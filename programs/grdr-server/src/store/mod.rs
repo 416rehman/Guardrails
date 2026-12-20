@@ -66,7 +66,7 @@ mod surfaces_holds;
 mod surfaces_operator;
 mod surfaces_operator_helpers;
 mod surfaces_operator_ops;
-mod surfaces_operator_rollout;
+pub(crate) mod surfaces_operator_rollout;
 mod surfaces_provider;
 #[cfg_attr(
     not(test),

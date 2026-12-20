@@ -49,17 +49,37 @@ fn prune_revisions(revisions: &mut Vec<OperatorRevisionRecord>, max_keep: usize)
                 ConfigRevLifecycle::Validated | ConfigRevLifecycle::Draft
             )
         });
+        let keep_applying = revisions
+            .iter()
+            .position(|r| r.state == ConfigRevLifecycle::Applying);
         let keep_applied = revisions
             .iter()
             .position(|r| r.state == ConfigRevLifecycle::Applied);
-        let keep_rollback = revisions.iter().position(|r| {
-            matches!(
-                r.state,
-                ConfigRevLifecycle::Superseded | ConfigRevLifecycle::RolledBack
-            )
-        });
+        let keep_rollback = keep_applying
+            .and_then(|idx| revisions.get(idx))
+            .and_then(|applying| {
+                super::surfaces_operator_rollout::find_previous_revision_index(revisions, applying)
+            })
+            .or_else(|| {
+                revisions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        matches!(
+                            r.state,
+                            ConfigRevLifecycle::Superseded | ConfigRevLifecycle::RolledBack
+                        )
+                    })
+                    .max_by_key(|(_, r)| {
+                        super::surfaces_operator_rollout::parse_timestamp(r.applied_at.as_deref())
+                    })
+                    .map(|(idx, _)| idx)
+            });
         let protected = |idx: usize| {
-            Some(idx) == keep_staged || Some(idx) == keep_applied || Some(idx) == keep_rollback
+            Some(idx) == keep_staged
+                || Some(idx) == keep_applying
+                || Some(idx) == keep_applied
+                || Some(idx) == keep_rollback
         };
         let drop_idx = revisions
             .iter()
@@ -217,6 +237,8 @@ impl AppState {
                     summary: summary_clean.clone(),
                     created_at: now.to_string(),
                     applied_at: None,
+                    previous_revision_id: None,
+                    apply_deadline_at: None,
                     diff_lines,
                     config: next_cfg,
                 };
@@ -259,8 +281,10 @@ impl AppState {
                 |before_put, mutated| {
                     let version = mutated.version;
                     let current = mutated.governance.current.clone();
-                    self.runtime_snapshots.record(&mutated.governance);
+                    let snapshots = self.runtime_snapshots.clone();
+                    let governance = mutated.governance.clone();
                     async move {
+                        snapshots.record_async(&governance).await;
                         self.refresh_operator_ceiling_after_commit(before_put, version, &current)
                             .await;
                     }
@@ -283,6 +307,8 @@ mod tests {
             summary: format!("rev {id}"),
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             applied_at: None,
+            previous_revision_id: None,
+            apply_deadline_at: None,
             diff_lines: Vec::new(),
             config: OperatorConfigSnapshot {
                 revision_id: id.to_owned(),
@@ -318,5 +344,25 @@ mod tests {
         prune_revisions(&mut revs, 3);
         let ids_after: Vec<&str> = revs.iter().map(|r| r.revision_id.as_str()).collect();
         assert_eq!(ids_after, vec!["cfg-rev-5", "cfg-rev-2", "cfg-rev-1"]);
+    }
+
+    #[test]
+    fn prune_revisions_preserves_applying_and_its_previous_revision() {
+        let mut applying = mk_rev("cfg-rev-4", 4, ConfigRevLifecycle::Applying);
+        applying.previous_revision_id = Some("cfg-rev-1".to_owned());
+        let mut old_superseded = mk_rev("cfg-rev-1", 1, ConfigRevLifecycle::Superseded);
+        old_superseded.applied_at = Some("2026-01-01T00:00:00Z".to_owned());
+        let mut newer_superseded = mk_rev("cfg-rev-2", 2, ConfigRevLifecycle::Superseded);
+        newer_superseded.applied_at = Some("2026-01-02T00:00:00Z".to_owned());
+        let mut revs = vec![
+            mk_rev("cfg-rev-5", 5, ConfigRevLifecycle::Validated),
+            applying,
+            newer_superseded,
+            old_superseded,
+            mk_rev("cfg-rev-3", 3, ConfigRevLifecycle::Discarded),
+        ];
+        prune_revisions(&mut revs, 2);
+        let ids: Vec<&str> = revs.iter().map(|r| r.revision_id.as_str()).collect();
+        assert_eq!(ids, vec!["cfg-rev-5", "cfg-rev-4", "cfg-rev-1"]);
     }
 }

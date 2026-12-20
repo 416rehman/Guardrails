@@ -294,7 +294,10 @@ pub(super) fn parse_table(text: &str, shown: &str) -> Result<toml::Table, CodedE
     })
 }
 
-pub(super) fn schema_error(err: toml::de::Error) -> CodedError {
+pub(super) fn schema_error(
+    err: toml::de::Error,
+    overlay_paths: &std::collections::BTreeSet<String>,
+) -> CodedError {
     let unknown = err
         .message()
         .strip_prefix("unknown field `")
@@ -305,10 +308,32 @@ pub(super) fn schema_error(err: toml::de::Error) -> CodedError {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
         });
     match unknown {
-        Some(key) if crate::is_runtime_setting(key) => crate::runtime_setting_in_boot(key),
-        Some(key) => invalid(format!("unknown boot configuration key `{key}`")),
+        Some(bare) => {
+            let resolved = resolve_unknown_key(bare, overlay_paths);
+            if crate::is_runtime_setting(&resolved) {
+                crate::runtime_setting_in_boot(&resolved)
+            } else {
+                invalid(format!("unknown boot configuration key `{resolved}`"))
+            }
+        }
         None => invalid("boot configuration contains a value or key of the wrong type".into()),
     }
+}
+
+fn resolve_unknown_key(bare: &str, overlay_paths: &std::collections::BTreeSet<String>) -> String {
+    if overlay_paths.contains(bare) && crate::is_runtime_setting(bare) {
+        return bare.to_owned();
+    }
+    overlay_paths
+        .iter()
+        .find(|path| {
+            path.rsplit('.').next() == Some(bare)
+                && !crate::BOOT_KEYS.iter().any(|entry| {
+                    entry.key == path.as_str() || entry.key.starts_with(&format!("{path}."))
+                })
+        })
+        .cloned()
+        .unwrap_or_else(|| bare.to_owned())
 }
 
 pub(super) fn merge_tables(base: &mut toml::Table, overlay: toml::Table) {

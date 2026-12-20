@@ -171,7 +171,12 @@ impl AppState {
     /// Runs one live probe. `Ok` says what was checked; `Err` says why the target is degraded.
     pub(super) async fn probe_target(&self, probe: TargetProbe) -> Result<String, String> {
         match probe {
-            TargetProbe::OperatorStore => self.probe_operator_store(),
+            TargetProbe::OperatorStore => {
+                let state = self.clone();
+                tokio::task::spawn_blocking(move || state.probe_operator_store())
+                    .await
+                    .unwrap_or_else(|err| Err(format!("Operator store probe task failed: {err}")))
+            }
             TargetProbe::OperatorAudit => self
                 .operator_audit_history()
                 .await
@@ -179,15 +184,21 @@ impl AppState {
                 .map_err(|e| e.message),
             TargetProbe::EventLake => match &self.storage {
                 None => Ok("No event lake: this server keeps data in memory only".to_owned()),
-                Some(_) => match self.lake_manifest() {
-                    Ok(Some(manifest)) => Ok(format!(
-                        "Lake manifest {} lists {} segments",
-                        manifest.manifest_seq,
-                        manifest.entries.len()
-                    )),
-                    Ok(None) => Ok("Lake reachable; no segments committed yet".to_owned()),
-                    Err(e) => Err(format!("Lake manifest could not be read: {}", e.message)),
-                },
+                Some(_) => {
+                    let state = self.clone();
+                    match tokio::task::spawn_blocking(move || state.lake_manifest()).await {
+                        Ok(Ok(Some(manifest))) => Ok(format!(
+                            "Lake manifest {} lists {} segments",
+                            manifest.manifest_seq,
+                            manifest.entries.len()
+                        )),
+                        Ok(Ok(None)) => Ok("Lake reachable; no segments committed yet".to_owned()),
+                        Ok(Err(e)) => {
+                            Err(format!("Lake manifest could not be read: {}", e.message))
+                        }
+                        Err(err) => Err(format!("Lake manifest probe task failed: {err}")),
+                    }
+                }
             },
             TargetProbe::TelemetryExporter => {
                 let guard = self.inner.read().await;

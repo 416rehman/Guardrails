@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
+use grdr_rel_postgres::CODE_PG_UNREACHABLE;
 use grdr_server_config::{BootConfig, CODE_BOOT_CONFIG_INVALID};
 use tracing::{error, info, warn};
 
@@ -62,9 +63,12 @@ async fn hold_until_store_returns(
         loop {
             tokio::time::sleep(interval).await;
             match tokio::task::block_in_place(&mut reopen) {
-                Ok(state) if state.snapshot_only_revision().is_none() => return state,
+                Ok(state) if state.snapshot_only_revision().is_none() => return Ok(state),
                 Ok(_) => {}
-                Err(err) => warn!(code = %err.code, "the relational store is still unavailable"),
+                Err(err) if err.code == CODE_PG_UNREACHABLE => {
+                    warn!(code = %err.code, "the relational store is still unavailable");
+                }
+                Err(err) => return Err(err),
             }
         }
     };
@@ -76,12 +80,13 @@ async fn hold_until_store_returns(
                 "Check server.management.listen.",
             ))?;
             info!("Server stopped");
-            None
+            Ok(None)
         }
-        state = waiting => Some(state),
+        state = waiting => state.map(Some),
     };
     serving.abort();
     let _ = serving.await;
+    let outcome = outcome?;
     if outcome.is_some() {
         info!("the relational store is reachable again; starting normally");
     }
@@ -153,7 +158,7 @@ mod tests {
                 attempts += 1;
                 if attempts < 3 {
                     Err(CodedError::new(
-                        "GRDR-PG-0001",
+                        CODE_PG_UNREACHABLE,
                         "unreachable",
                         "Restore the database.",
                     ))
@@ -165,5 +170,32 @@ mod tests {
             .expect("hold");
         assert!(started.is_some_and(|state| state.snapshot_only_revision().is_none()));
         assert_eq!(attempts, 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn non_connectivity_errors_fail_fast_instead_of_retrying() {
+        for code in [
+            grdr_rel_postgres::CODE_PG_WIRE,
+            grdr_rel_postgres::CODE_PG_CONFIG,
+            grdr_rel_postgres::CODE_PG_MIGRATION,
+            grdr_rel_postgres::CODE_PG_RLS,
+            grdr_model::error::CODE_STORE_CORRUPT,
+        ] {
+            let degraded = crate::store::snapshot_only_state_for_tests();
+            let mut attempts = 0_u32;
+            let err = hold_until_store_returns(&boot(), degraded, Duration::from_millis(5), || {
+                attempts += 1;
+                Err(CodedError::new(
+                    code,
+                    "permanent failure",
+                    "Fix the configuration.",
+                ))
+            })
+            .await
+            .err()
+            .expect("permanent failure stops degraded wait");
+            assert_eq!(err.code, code);
+            assert_eq!(attempts, 1, "must not retry {code}");
+        }
     }
 }

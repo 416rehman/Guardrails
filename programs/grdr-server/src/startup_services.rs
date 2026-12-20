@@ -63,6 +63,9 @@ impl RuntimeServices {
         tokio::spawn(crate::store::operator_ceiling::run_operator_ceiling_sync(
             state.clone(),
         ));
+        tokio::spawn(
+            crate::store::surfaces_operator_rollout::run_expired_apply_reaper(state.clone()),
+        );
         tokio::spawn(crate::routes::gitops::lock_sweep::run_stuck_operation_sweep(state.clone()));
         tokio::spawn(crate::store::support_access_audit::run_support_retention(
             state.clone(),

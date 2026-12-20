@@ -319,3 +319,84 @@ async fn a_target_that_does_not_report_in_time_has_failed() {
     assert_eq!(failed[0].name, "Event lake");
     assert!(failed[0].reason.contains("30 second apply timeout"));
 }
+
+#[tokio::test]
+async fn reap_expired_apply_rolls_back_only_past_deadline() {
+    let state = state();
+    let id = stage(&state, "works-council").await;
+    state.begin_apply(&id, &operator(), None).await.unwrap();
+
+    state.reap_expired_apply().await;
+    assert_eq!(
+        state_of(&governance(&state), &id),
+        ConfigRevLifecycle::Applying,
+        "an active apply before its deadline must stay applying"
+    );
+
+    let past = Timestamp::now()
+        .checked_sub(SignedDuration::from_secs(1))
+        .unwrap()
+        .to_string();
+    state
+        .mutate_governance_with_ceiling(None, |op| {
+            let slot = op
+                .revisions
+                .iter_mut()
+                .find(|r| r.revision_id == id)
+                .unwrap();
+            slot.apply_deadline_at = Some(past.clone());
+            Ok((
+                (),
+                OperatorAuditSpec {
+                    actor: SERVER_ACTOR.to_owned(),
+                    kind: "operator.test".to_owned(),
+                    summary: "age deadline".to_owned(),
+                    target: id.clone(),
+                },
+            ))
+        })
+        .await
+        .unwrap();
+
+    state.reap_expired_apply().await;
+    let after = governance(&state);
+    assert_eq!(state_of(&after, &id), ConfigRevLifecycle::RolledBack);
+    assert_eq!(state_of(&after, "cfg-rev-1"), ConfigRevLifecycle::Applied);
+}
+
+#[tokio::test]
+async fn recover_interrupted_apply_compares_parsed_timestamps_across_offsets() {
+    let state = state();
+    let id = stage(&state, "works-council").await;
+    state.begin_apply(&id, &operator(), None).await.unwrap();
+    let mut base = governance(&state);
+    let mut earlier_lex_later = base
+        .revisions
+        .iter()
+        .find(|r| r.revision_id == "cfg-rev-1")
+        .unwrap()
+        .clone();
+    earlier_lex_later.revision_id = "cfg-rev-offset-older".to_owned();
+    earlier_lex_later.config.revision_id = "cfg-rev-offset-older".to_owned();
+    earlier_lex_later.state = ConfigRevLifecycle::Superseded;
+    // 10:30+02:00 is 08:30Z, which is earlier than 09:00Z despite sorting higher lexicographically.
+    earlier_lex_later.applied_at = Some("2026-01-01T10:30:00+02:00".to_owned());
+    if let Some(applying) = base.revisions.iter_mut().find(|r| r.revision_id == id) {
+        applying.previous_revision_id = None;
+    }
+    if let Some(prev) = base
+        .revisions
+        .iter_mut()
+        .find(|r| r.revision_id == "cfg-rev-1")
+    {
+        prev.applied_at = Some("2026-01-01T09:00:00Z".to_owned());
+    }
+    base.revisions.push(earlier_lex_later);
+    let idx = base
+        .revisions
+        .iter()
+        .position(|r| r.revision_id == id)
+        .unwrap();
+    let picked = find_previous_revision_index(&base.revisions, &base.revisions[idx]).unwrap();
+    assert_eq!(base.revisions[picked].revision_id, "cfg-rev-1");
+}

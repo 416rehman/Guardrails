@@ -145,6 +145,8 @@ impl OperatorRealmStore {
             summary: applied.config.summary.clone(),
             created_at: applied.applied_at.clone(),
             applied_at: Some(applied.applied_at.clone()),
+            previous_revision_id: None,
+            apply_deadline_at: None,
             diff_lines: Vec::new(),
             config: applied.config.clone(),
         }];

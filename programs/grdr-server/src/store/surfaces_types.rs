@@ -281,6 +281,10 @@ pub struct OperatorRevisionRecord {
     pub summary: String,
     pub created_at: String,
     pub applied_at: Option<String>,
+    #[serde(default)]
+    pub previous_revision_id: Option<String>,
+    #[serde(default)]
+    pub apply_deadline_at: Option<String>,
     pub diff_lines: Vec<OperatorDiffRecord>,
     pub config: OperatorConfigSnapshot,
 }

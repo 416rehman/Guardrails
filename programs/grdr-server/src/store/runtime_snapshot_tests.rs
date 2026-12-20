@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 
 use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_model::CodedError;
+use grdr_model::error::CODE_STORE_CORRUPT;
 use grdr_ports::ProfileKind;
-use grdr_rel_postgres::CODE_PG_WIRE;
+use grdr_rel_postgres::{CODE_PG_UNREACHABLE, CODE_PG_WIRE};
 use grdr_server_config::state_layout::SIGNING_KEY_FILE;
 
 use super::operator_ceiling::OperatorCeiling;
@@ -111,7 +112,7 @@ async fn an_unreachable_store_starts_the_server_on_its_saved_revision() {
     assert_eq!(held, OperatorCeiling::from_snapshot(&governance.current));
     assert_eq!(
         state.storage_mode().await.unwrap_err().code,
-        CODE_PG_WIRE,
+        CODE_PG_UNREACHABLE,
         "readiness reports the store, not the saved revision"
     );
     remove(&site.root);
@@ -146,7 +147,7 @@ fn an_unreachable_store_without_a_saved_revision_stops_the_start() {
     let site = Site::new("unsaved");
     assert_eq!(
         site.start().err().map(|e| e.code),
-        Some(CODE_PG_WIRE.to_owned())
+        Some(CODE_PG_UNREACHABLE.to_owned())
     );
     remove(&site.root);
 }
@@ -163,7 +164,7 @@ fn an_edited_snapshot_is_never_run_on() {
     .unwrap();
     assert_eq!(
         site.start().err().map(|e| e.code),
-        Some(CODE_PG_WIRE.to_owned())
+        Some(CODE_STORE_CORRUPT.to_owned())
     );
     remove(&site.root);
 }
@@ -177,8 +178,39 @@ fn a_snapshot_from_another_server_is_never_run_on() {
     assert!(site.snapshot_file().exists());
     assert_eq!(
         site.start().err().map(|e| e.code),
-        Some(CODE_PG_WIRE.to_owned())
+        Some(CODE_STORE_CORRUPT.to_owned())
     );
+    remove(&site.root);
+}
+
+#[test]
+fn a_tls_refusal_stops_the_start_instead_of_using_the_snapshot() {
+    use std::io::{Read as _, Write as _};
+    let site = Site::new("tls-refused");
+    site.save(&narrowed_governance());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut req = [0u8; 8];
+        sock.read_exact(&mut req).unwrap();
+        sock.write_all(b"N").unwrap();
+    });
+    let backend = StorageBackend::Ha {
+        postgres_dsn: format!("postgres://grdr@{addr}/grdr?sslmode=verify-full").into(),
+        object_store_dir: site.root.join("objects"),
+        state_dir: site.root.join("state"),
+    };
+    let err = AppState::init_with_boot_trust(
+        ProfileKind::Ha,
+        backend,
+        SeedMode::Empty,
+        BackendTrust::default(),
+    )
+    .err()
+    .expect("TLS refusal stops the start");
+    assert_eq!(err.code, CODE_PG_WIRE);
+    srv.join().unwrap();
     remove(&site.root);
 }
 

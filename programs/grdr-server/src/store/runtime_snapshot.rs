@@ -16,7 +16,7 @@ use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_peer_os::PeerError;
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
 use grdr_peer_os::local_fs::atomic_write_private_in_verified_dir;
-use grdr_rel_postgres::{CODE_PG_IO, CODE_PG_WIRE};
+use grdr_rel_postgres::CODE_PG_UNREACHABLE;
 use serde::{Deserialize, Serialize};
 
 use super::operator_realm::RealmSource;
@@ -123,7 +123,7 @@ impl RuntimeSnapshots {
         &self,
         store_error: CodedError,
     ) -> Result<ResumedFromSnapshot, CodedError> {
-        if !matches!(store_error.code.as_str(), CODE_PG_IO | CODE_PG_WIRE) {
+        if store_error.code != CODE_PG_UNREACHABLE {
             return Err(store_error);
         }
         match self.load() {
@@ -144,7 +144,7 @@ impl RuntimeSnapshots {
                     code = %snapshot_error.code,
                     "the local runtime settings snapshot cannot be used"
                 );
-                Err(store_error)
+                Err(snapshot_error)
             }
         }
     }
@@ -159,12 +159,26 @@ impl RuntimeSnapshots {
         let Some(applied) = AppliedRuntimeSettings::of(governance) else {
             return;
         };
-        if let Err(err) = file.record(&applied) {
-            tracing::error!(
-                code = %err.code,
-                revision = %applied.revision_id,
-                "the applied runtime settings revision could not be saved locally"
-            );
+        log_record_result(&applied.revision_id, file.record(&applied));
+    }
+
+    /// Records the applied revision on a blocking thread so async callers never stall on disk I/O.
+    pub(crate) async fn record_async(&self, governance: &OperatorGovernanceState) {
+        let Self::Local(file) = self else {
+            return;
+        };
+        let Some(applied) = AppliedRuntimeSettings::of(governance) else {
+            return;
+        };
+        let file = Arc::clone(file);
+        let revision_id = applied.revision_id.clone();
+        match tokio::task::spawn_blocking(move || file.record(&applied)).await {
+            Ok(result) => log_record_result(&revision_id, result),
+            Err(err) => tracing::error!(
+                error = %err,
+                revision = %revision_id,
+                "the local runtime settings snapshot write task failed"
+            ),
         }
     }
 }
@@ -197,14 +211,23 @@ impl RuntimeSnapshotFile {
             &envelope.signature,
         )
         .map_err(|_| self.corrupt())?;
-        serde_json::from_str(&envelope.payload)
-            .map(Some)
-            .map_err(|_| self.corrupt())
+        let applied: AppliedRuntimeSettings =
+            serde_json::from_str(&envelope.payload).map_err(|_| self.corrupt())?;
+        if applied.revision_id.is_empty()
+            || applied.config.revision_id != applied.revision_id
+            || applied.config.version != applied.version
+            || applied.applied_at.parse::<jiff::Timestamp>().is_err()
+        {
+            return Err(self.corrupt());
+        }
+        Ok(Some(applied))
     }
 
+    // Explicit rollbacks can apply a lower revision version, so record tracks the active revision
+    // rather than rejecting version decreases.
     fn record(&self, applied: &AppliedRuntimeSettings) -> Result<(), CodedError> {
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        if written.as_ref() == Some(applied) {
+        if written.as_ref() == Some(applied) && self.path.exists() {
             return Ok(());
         }
         let payload = serde_json::to_string(applied).map_err(|err| self.io(&err.to_string()))?;
@@ -259,6 +282,16 @@ impl RuntimeSnapshotFile {
     }
 }
 
+fn log_record_result(revision_id: &str, result: Result<(), CodedError>) {
+    if let Err(err) = result {
+        tracing::error!(
+            code = %err.code,
+            revision = %revision_id,
+            "the applied runtime settings revision could not be saved locally"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +323,8 @@ mod tests {
             summary: "test".to_owned(),
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             applied_at: Some("2026-01-02T00:00:00Z".to_owned()),
+            previous_revision_id: None,
+            apply_deadline_at: None,
             diff_lines: Vec::new(),
             config: config(version),
         };
@@ -378,17 +413,48 @@ mod tests {
     }
 
     #[test]
-    fn recording_the_revision_already_on_disk_writes_nothing() {
+    fn recording_recreates_a_missing_file_and_skips_rewriting_an_existing_one() {
         let dir = scratch("idempotent");
         let snapshot = file(&dir, 1);
+        let path = dir.join(RUNTIME_SETTINGS_FILE);
         let applied = AppliedRuntimeSettings::of(&governance(2)).unwrap();
         snapshot.record(&applied).unwrap();
-        std::fs::remove_file(dir.join(RUNTIME_SETTINGS_FILE)).unwrap();
+        let older =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(older)
+            .unwrap();
         snapshot.record(&applied).unwrap();
-        assert!(!dir.join(RUNTIME_SETTINGS_FILE).exists());
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), older);
+        std::fs::remove_file(&path).unwrap();
+        snapshot.record(&applied).unwrap();
+        assert_eq!(snapshot.load().unwrap(), Some(applied));
         let next = AppliedRuntimeSettings::of(&governance(3)).unwrap();
         snapshot.record(&next).unwrap();
         assert_eq!(snapshot.load().unwrap(), Some(next));
+    }
+
+    #[test]
+    fn a_signed_snapshot_with_mismatched_fields_is_refused() {
+        let dir = scratch("inconsistent");
+        let snapshot = file(&dir, 1);
+        let mut bad = AppliedRuntimeSettings::of(&governance(2)).unwrap();
+        bad.config.revision_id = "cfg-rev-99".to_owned();
+        snapshot.record(&bad).unwrap();
+        assert_eq!(snapshot.load().unwrap_err().code, CODE_STORE_CORRUPT);
+
+        let mut bad_ver = AppliedRuntimeSettings::of(&governance(2)).unwrap();
+        bad_ver.config.version = 99;
+        snapshot.record(&bad_ver).unwrap();
+        assert_eq!(snapshot.load().unwrap_err().code, CODE_STORE_CORRUPT);
+
+        let mut bad_ts = AppliedRuntimeSettings::of(&governance(2)).unwrap();
+        bad_ts.applied_at = "not-a-timestamp".to_owned();
+        snapshot.record(&bad_ts).unwrap();
+        assert_eq!(snapshot.load().unwrap_err().code, CODE_STORE_CORRUPT);
     }
 
     #[test]

@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (753 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (754 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -553,6 +553,7 @@ Generated automatically from `contracts/codes/registry.toml` (753 registered cod
 | `GRDR-PG-0004` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0005` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0006` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
+| `GRDR-PG-0007` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-POL-0001` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0002` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0003` | `grdr-core` | `crates/grdr-core/src/policy.rs` |

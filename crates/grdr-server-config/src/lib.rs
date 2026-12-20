@@ -131,15 +131,17 @@ impl BootSettings {
         let mut merged = parse_table(BOOT_DEFAULTS_TOML, BOOT_DEFAULTS_NAME)?;
         let mut config_dir = None;
         let mut file_paths = BTreeSet::new();
+        let mut overlay_paths = BTreeSet::new();
         if let Some((text, shown, dir)) = overlay {
             config_dir = dir;
             let table = parse_table(text, shown)?;
             collect_leaf_keys(&table, "", &mut file_paths);
+            collect_all_keys(&table, "", &mut overlay_paths);
             merge_tables(&mut merged, table);
         }
         let file = toml::Value::Table(merged)
             .try_into()
-            .map_err(io::schema_error)?;
+            .map_err(|err| io::schema_error(err, &overlay_paths))?;
         let mut settings = Self {
             file,
             config_dir,
@@ -190,26 +192,50 @@ impl BootSettings {
     }
 }
 
-/// Whether `key` names a runtime setting, which the operator plane changes and a boot file never
-/// holds (`20` section 16.1).
+struct RuntimeSettingSchema {
+    tables: BTreeSet<String>,
+    leaves: BTreeSet<String>,
+}
+
+/// Whether `key` names a runtime setting (top-level table, dotted leaf key, or key under a
+/// runtime table), which the operator plane changes and a boot file never holds (`20` section 16.1).
 pub(crate) fn is_runtime_setting(key: &str) -> bool {
-    static SECTIONS: OnceLock<BTreeSet<String>> = OnceLock::new();
-    SECTIONS
-        .get_or_init(|| {
-            RUNTIME_SETTINGS_TOML
-                .parse::<toml::Table>()
-                .map(|table| {
-                    table
-                        .into_iter()
-                        .filter(|(name, value)| {
-                            value.is_table() && name != RUNTIME_SETTINGS_CATALOGUE_TABLE
-                        })
-                        .map(|(name, _)| name)
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
-        .contains(key)
+    static SCHEMA: OnceLock<RuntimeSettingSchema> = OnceLock::new();
+    let schema = SCHEMA.get_or_init(|| {
+        let mut tables = BTreeSet::new();
+        let mut leaves = BTreeSet::new();
+        if let Ok(table) = RUNTIME_SETTINGS_TOML.parse::<toml::Table>() {
+            for (name, value) in table {
+                if value.is_table()
+                    && name != RUNTIME_SETTINGS_CATALOGUE_TABLE
+                    && let toml::Value::Table(inner) = value
+                {
+                    collect_leaf_keys(&inner, &name, &mut leaves);
+                    tables.insert(name);
+                }
+            }
+        }
+        RuntimeSettingSchema { tables, leaves }
+    });
+    if schema.tables.contains(key) || schema.leaves.contains(key) {
+        return true;
+    }
+    key.split_once('.')
+        .is_some_and(|(top, _)| schema.tables.contains(top))
+}
+
+fn collect_all_keys(table: &toml::Table, prefix: &str, out: &mut BTreeSet<String>) {
+    for (key, value) in table {
+        let dotted = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        out.insert(dotted.clone());
+        if let toml::Value::Table(inner) = value {
+            collect_all_keys(inner, &dotted, out);
+        }
+    }
 }
 
 pub(crate) fn runtime_setting_in_boot(key: &str) -> CodedError {

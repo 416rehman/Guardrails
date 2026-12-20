@@ -65,7 +65,8 @@ test("a content field reached through another package, a nested message, a map o
     "message Inner { grdr.api.v1alpha1.Page page = 1; } Inner inner = 1;",
   ]) {
     const errors = validateOperatorDescriptors([api, OPERATOR_PROTO(`message Reply { ${field} }`)], CFG);
-    assert.equal(errors.length, 1, field);
+    const expected = field.includes("message Inner") ? 2 : 1;
+    assert.equal(errors.length, expected, field);
     assert.match(errors[0], /grdr\.api\.v1alpha1\.Row\.text/);
     assert.match(errors[0], /Reply/);
   }
@@ -84,18 +85,46 @@ test("content fields outside the operator descriptors, in comments and in enums 
   assert.deepEqual(errors, []);
 });
 
-test("an allow entry accepts exactly its content field and goes stale when the schema stops reaching it", () => {
-  const api = API_PROTO(`message Row { string text = 1 ${CONTENT}; }`);
+test("an allow entry accepts only its exact root, path and content field and goes stale when unused", () => {
+  const api = API_PROTO(`message Row { string text = 1 ${CONTENT}; string extra = 2 ${CONTENT}; }`);
   const reply = OPERATOR_PROTO(
     "message Reply { Wrapper wrapper = 1; }\nmessage Wrapper { grdr.api.v1alpha1.Row row = 1; }\nmessage Other { grdr.api.v1alpha1.Row row = 1; }",
   );
-  const allow = [{ via: "grdr.operator.v1alpha1.Wrapper.row", reason: "x" }];
+  const allow = [{
+    root: "grdr.operator.v1alpha1.Reply",
+    via_path: [
+      "grdr.operator.v1alpha1.Reply.wrapper",
+      "grdr.operator.v1alpha1.Wrapper.row",
+    ],
+    field: "grdr.api.v1alpha1.Row.text",
+    reason: "x",
+  }];
   const errors = validateOperatorDescriptors([api, reply], { ...CFG, allow });
-  assert.equal(errors.length, 1);
-  assert.match(errors[0], /grdr\.operator\.v1alpha1\.Other reaches/);
+  assert.equal(errors.length, 5, errors.join("\n"));
+  assert.ok(errors.some((e) => e.includes("Reply reaches DATA_CLASS_CONTENT field grdr.api.v1alpha1.Row.extra")));
+  assert.ok(errors.some((e) => e.includes("Other reaches DATA_CLASS_CONTENT field grdr.api.v1alpha1.Row.text")));
+  assert.ok(errors.some((e) => e.includes("Other reaches DATA_CLASS_CONTENT field grdr.api.v1alpha1.Row.extra")));
+  assert.ok(errors.some((e) => e.includes("Wrapper reaches DATA_CLASS_CONTENT field grdr.api.v1alpha1.Row.text")));
+  assert.ok(errors.some((e) => e.includes("Wrapper reaches DATA_CLASS_CONTENT field grdr.api.v1alpha1.Row.extra")));
   const stale = validateOperatorDescriptors([API_PROTO(`message Row { string text = 1 ${STRUCTURAL}; }`), reply], { ...CFG, allow });
   assert.equal(stale.length, 1);
-  assert.match(stale[0], /allow entry via grdr\.operator\.v1alpha1\.Wrapper\.row reaches no content field/);
+  assert.match(stale[0], /allow entry for grdr\.operator\.v1alpha1\.Reply -> grdr\.api\.v1alpha1\.Row\.text reaches no content field/);
+});
+
+test("an operator service RPC referencing a non-operator content message fails", () => {
+  const api = API_PROTO(`message SecretReply { string body = 1 ${CONTENT}; }\nmessage Empty {}`);
+  const svc = OPERATOR_PROTO("service Op { rpc Leak(grdr.api.v1alpha1.Empty) returns (grdr.api.v1alpha1.SecretReply) {} }");
+  const errors = validateOperatorDescriptors([api, svc], CFG);
+  assert.equal(errors.length, 1, errors.join("\n"));
+  assert.match(errors[0], /grdr\.api\.v1alpha1\.SecretReply reaches DATA_CLASS_CONTENT field grdr\.api\.v1alpha1\.SecretReply\.body/);
+});
+
+test("operator handler check follows #[path] modules", () => {
+  const rootFile = handler('#[path = "child_helper.rs"]\nmod child;\nfn ok() {}');
+  const child = handler("pub fn bad() { root_unwrap(); }", "programs/demo/src/rpc/child_helper.rs");
+  const errors = validateOperatorHandlers([rootFile, child], CFG);
+  assert.equal(errors.length, 1, errors.join("\n"));
+  assert.match(errors[0], /child_helper\.rs:1 names `root_unwrap`/);
 });
 
 test("the parser reads fields, options and nested messages", () => {
@@ -173,4 +202,22 @@ test("the repository check fails on a fixture that adds a content field to an op
   );
   const errors = validateOperatorNoContent(planted, sourceFiles, cfg);
   assert.ok(errors.some((e) => e.includes("ConfigDiffEntry.excerpt")), errors.join("\n"));
+});
+
+test("the repository check fails on a forbidden symbol in rpc/support_access.rs", () => {
+  const tracked = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
+    .split(/\r?\n/)
+    .filter(Boolean);
+  const cfg = parseSimpleToml(readFileSync(resolve(ROOT, "contracts/architecture.toml"), "utf8")).operator_no_content;
+  const { protoFiles, sourceFiles } = loadOperatorNoContentInputs(ROOT, tracked);
+  const planted = sourceFiles.map((s) =>
+    s.file === "programs/grdr-server/src/rpc/support_access.rs"
+      ? { ...s, content: `${s.content}\nfn planted_leak() { execute_query_ir(); }\n` }
+      : s,
+  );
+  const errors = validateOperatorNoContent(protoFiles, planted, cfg);
+  assert.ok(
+    errors.some((e) => e.includes("rpc/support_access.rs") && e.includes("execute_query_ir")),
+    errors.join("\n"),
+  );
 });

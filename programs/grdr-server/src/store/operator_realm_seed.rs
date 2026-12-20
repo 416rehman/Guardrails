@@ -144,6 +144,8 @@ pub(crate) fn seeded_operator_governance(
             summary: baseline.summary.clone(),
             created_at: now.to_string(),
             applied_at: Some(now.to_string()),
+            previous_revision_id: None,
+            apply_deadline_at: None,
             diff_lines: Vec::new(),
             config: baseline,
         }],

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_STORE_IO};
@@ -85,10 +85,25 @@ impl AppState {
         }
         let applying = self.begin_apply(target_id, auth, if_match).await?;
         auth.mark_confirm_audit_recorded();
-        let reports = self.probe_gating_targets().await;
-        let failed = reports.iter().find_map(TargetReport::failure);
-        self.settle_apply(&applying, &reports, failed.as_ref(), auth)
-            .await
+        let state = self.clone();
+        let auth = auth.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // Run probing and settlement on a server-owned task so client disconnects do not strand `applying`.
+        drop(tokio::spawn(async move {
+            let reports = state.probe_gating_targets().await;
+            let failed = reports.iter().find_map(TargetReport::failure);
+            let outcome = state
+                .settle_apply(&applying, &reports, failed.as_ref(), &auth)
+                .await;
+            let _ = tx.send(outcome);
+        }));
+        rx.await.map_err(|_| {
+            ApiError::from(CodedError::new(
+                CODE_STORE_IO,
+                "Configuration apply task ended before settling.",
+                "Reload revisions; expired applies roll back automatically.",
+            ))
+        })?
     }
 
     /// Puts the revision in force as `applying` and keeps the revision it replaces to fall back to.
@@ -98,6 +113,18 @@ impl AppState {
         auth: &AuthContext,
         if_match: Option<&str>,
     ) -> Result<Applying, ApiError> {
+        let timeout_s =
+            i64::try_from(self.limits.server.operator.settings_apply_timeout_s).unwrap_or(i64::MAX);
+        let deadline_at = Timestamp::now()
+            .checked_add(SignedDuration::from_secs(timeout_s))
+            .map_err(|_| {
+                CodedError::new(
+                    CODE_INVALID_INPUT,
+                    "settings_apply_timeout_s overflows the timestamp range.",
+                    "Lower server.operator.settings_apply_timeout_s in contracts/limits.toml.",
+                )
+            })?
+            .to_string();
         let precondition = Some(OperatorPrecondition {
             tenant_id: &auth.tenant_id,
             if_match,
@@ -152,6 +179,8 @@ impl AppState {
                     return Err(revision_missing().into());
                 };
                 slot.state = ConfigRevLifecycle::Applying;
+                slot.previous_revision_id = Some(previous_id.clone());
+                slot.apply_deadline_at = Some(deadline_at.clone());
                 op.current = slot.config.clone();
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
@@ -215,6 +244,8 @@ impl AppState {
                     };
                     slot.state = ConfigRevLifecycle::Applied;
                     slot.applied_at = Some(now.to_string());
+                    slot.previous_revision_id = None;
+                    slot.apply_deadline_at = None;
                     let spec = OperatorAuditSpec {
                         actor: auth.principal_id.clone(),
                         kind: KIND_APPLIED.to_owned(),
@@ -242,6 +273,30 @@ impl AppState {
     /// Ends an apply the server stopped in the middle of, as a rollback to the revision it
     /// replaced, so a restart never leaves a revision `applying` and nothing applied.
     pub(crate) async fn recover_interrupted_apply(&self) {
+        self.rollback_applying(
+            None,
+            "the server stopped before the health checks finished",
+            "an interrupted configuration apply was rolled back at start",
+        )
+        .await;
+    }
+
+    /// Rolls back an `applying` revision whose persisted deadline has passed (or cannot be parsed).
+    pub(crate) async fn reap_expired_apply(&self) {
+        self.rollback_applying(
+            Some(Timestamp::now()),
+            "the health checks did not finish within the apply timeout",
+            "an expired configuration apply was rolled back",
+        )
+        .await;
+    }
+
+    async fn rollback_applying(
+        &self,
+        only_expired_at: Option<Timestamp>,
+        cause: &str,
+        log_message: &str,
+    ) {
         let max_chars = self.limits.server.operator.max_operator_note_chars;
         let recovered = self
             .mutate_governance_with_ceiling(None, |op| {
@@ -250,31 +305,36 @@ impl AppState {
                     .iter()
                     .position(|r| r.state == ConfigRevLifecycle::Applying)
                     .ok_or_else(apply_interrupted)?;
-                let previous_id = op
-                    .revisions
-                    .iter()
-                    .filter(|r| r.state == ConfigRevLifecycle::Superseded)
-                    .max_by(|a, b| a.applied_at.cmp(&b.applied_at))
-                    .map(|r| r.revision_id.clone())
+                let Some(applying) = op.revisions.get(idx) else {
+                    return Err(revision_missing().into());
+                };
+                if let Some(now) = only_expired_at
+                    && parse_timestamp(applying.apply_deadline_at.as_deref())
+                        .is_some_and(|deadline| deadline > now)
+                {
+                    return Err(apply_interrupted().into());
+                }
+                let previous_idx = find_previous_revision_index(&op.revisions, applying)
                     .ok_or_else(no_applied_revision)?;
-                restore_previous(
-                    op,
-                    idx,
-                    &previous_id,
-                    "the server stopped before the health checks finished",
-                    max_chars,
-                )
+                let Some(previous_id) = op
+                    .revisions
+                    .get(previous_idx)
+                    .map(|r| r.revision_id.clone())
+                else {
+                    return Err(no_applied_revision().into());
+                };
+                restore_previous(op, idx, &previous_id, cause, max_chars)
             })
             .await;
         match recovered {
             Ok(done) => tracing::warn!(
                 revision = %done.outcome.revision_id,
-                "an interrupted configuration apply was rolled back at start"
+                "{log_message}"
             ),
             Err(_) if self.operator_realm.source() != &RealmSource::SharedStore => {}
             Err(err) => tracing::debug!(
                 reason = %err.reason(),
-                "no interrupted configuration apply to recover"
+                "no configuration apply needed recovery"
             ),
         }
     }
@@ -393,6 +453,40 @@ impl AppState {
     }
 }
 
+/// Periodically rolls back `applying` revisions whose persisted deadline has passed.
+pub(crate) async fn run_expired_apply_reaper(state: AppState) {
+    let mut interval = tokio::time::interval(Duration::from_secs(
+        state.limits.server.operator.settings_apply_timeout_s.max(1),
+    ));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        state.reap_expired_apply().await;
+    }
+}
+
+pub(super) fn parse_timestamp(raw: Option<&str>) -> Option<Timestamp> {
+    raw.and_then(|value| value.parse::<Timestamp>().ok())
+}
+
+pub(super) fn find_previous_revision_index(
+    revisions: &[OperatorRevisionRecord],
+    applying: &OperatorRevisionRecord,
+) -> Option<usize> {
+    applying
+        .previous_revision_id
+        .as_deref()
+        .and_then(|prev| revisions.iter().position(|r| r.revision_id == prev))
+        .or_else(|| {
+            revisions
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.state == ConfigRevLifecycle::Superseded)
+                .max_by_key(|(_, r)| parse_timestamp(r.applied_at.as_deref()))
+                .map(|(idx, _)| idx)
+        })
+}
+
 /// Probes each target in turn. A target that has not answered when `timeout` is spent has failed.
 async fn gather_reports<F, Fut>(
     specs: impl Iterator<Item = &'static TargetSpec>,
@@ -403,7 +497,15 @@ where
     F: Fn(TargetProbe) -> Fut,
     Fut: Future<Output = Result<String, String>>,
 {
-    let deadline = tokio::time::Instant::now() + timeout;
+    let Some(deadline) = tokio::time::Instant::now().checked_add(timeout) else {
+        return specs
+            .map(|spec| TargetReport {
+                spec,
+                health: Err("Apply timeout overflows the clock range".to_owned()),
+                elapsed_ms: 1,
+            })
+            .collect();
+    };
     let mut reports = Vec::new();
     for spec in specs {
         let started = Instant::now();
@@ -459,6 +561,8 @@ fn restore_previous(
     op.current = restored;
     let slot = op.revisions.get_mut(idx).ok_or_else(revision_missing)?;
     slot.state = ConfigRevLifecycle::RolledBack;
+    slot.previous_revision_id = None;
+    slot.apply_deadline_at = None;
     let spec = OperatorAuditSpec {
         actor: SERVER_ACTOR.to_owned(),
         kind: KIND_AUTO_ROLLED_BACK.to_owned(),

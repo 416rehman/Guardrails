@@ -34,8 +34,8 @@ mod wire_repos;
 
 pub use bus_pg::PostgresLogBus;
 pub use config::{
-    CODE_PG_CODEC, CODE_PG_CONFIG, CODE_PG_IO, CODE_PG_MIGRATION, CODE_PG_RLS, CODE_PG_WIRE,
-    PostgresConfig, PostgresSslMode, PostgresTransport,
+    CODE_PG_CODEC, CODE_PG_CONFIG, CODE_PG_IO, CODE_PG_MIGRATION, CODE_PG_RLS, CODE_PG_UNREACHABLE,
+    CODE_PG_WIRE, PostgresConfig, PostgresSslMode, PostgresTransport,
 };
 pub use dialect::{
     PostgresSqlRegistry, PostgresStatementId, operator_realm_statements, rls_session_statements,
@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn postgres_wire_adversarial_tls_cleartext_auth_and_nul_smuggling() {
-        // sslmode=require/verify-ca/verify-full must fail closed before TCP connect.
+        // sslmode=require/verify-ca/verify-full return CODE_PG_UNREACHABLE when TCP connect fails.
         for mode in [
             PostgresSslMode::Require,
             PostgresSslMode::VerifyCa,
@@ -623,7 +623,7 @@ mod tests {
                 ca_cert_pem: None,
             };
             let err = wire::execute_simple_query_wire(&conn, None, "SELECT 1").unwrap_err();
-            assert_eq!(err.code, CODE_PG_WIRE);
+            assert_eq!(err.code, CODE_PG_UNREACHABLE);
         }
 
         // NUL-byte smuggling must be rejected in encoders.
@@ -780,6 +780,96 @@ mod tests {
         let err = wire::execute_simple_query_wire(&conn, None, "SELECT 1").unwrap_err();
         assert_eq!(err.code, CODE_PG_WIRE);
         let _ = srv.join();
+    }
+
+    #[test]
+    fn postgres_wire_distinguishes_unreachable_from_tls_and_auth_refusals() {
+        let unreachable = WireConnParams {
+            endpoint: "127.0.0.1:1",
+            user: "grdr",
+            database: "guardrails",
+            app_name: "grdr-test",
+            timeout_ms: 500,
+            ssl_mode: PostgresSslMode::Disable,
+            ca_cert_pem: None,
+        };
+        assert_eq!(
+            wire::execute_simple_query_wire(&unreachable, None, "SELECT 1")
+                .unwrap_err()
+                .code,
+            CODE_PG_UNREACHABLE
+        );
+
+        let tls_refused = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tls_refused.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            let (mut sock, _) = tls_refused.accept().unwrap();
+            let mut req = [0u8; 8];
+            sock.read_exact(&mut req).unwrap();
+            sock.write_all(b"N").unwrap();
+        });
+        let addr_str = addr.to_string();
+        let conn = WireConnParams {
+            endpoint: &addr_str,
+            user: "grdr",
+            database: "guardrails",
+            app_name: "grdr-test",
+            timeout_ms: 2_000,
+            ssl_mode: PostgresSslMode::VerifyFull,
+            ca_cert_pem: None,
+        };
+        assert_eq!(
+            wire::execute_simple_query_wire(&conn, None, "SELECT 1")
+                .unwrap_err()
+                .code,
+            CODE_PG_WIRE
+        );
+        srv.join().unwrap();
+
+        for (name, frame) in [
+            ("md5", vec![b'R', 0, 0, 0, 8, 0, 0, 0, 5]),
+            (
+                "startup-error",
+                vec![b'E', 0, 0, 0, 12, b'M', b'b', b'a', b'd', 0, 0, 0, 0][..13].to_vec(),
+            ),
+            (
+                "scram-no-password",
+                vec![
+                    b'R', 0, 0, 0, 23, 0, 0, 0, 10, b'S', b'C', b'R', b'A', b'M', b'-', b'S', b'H',
+                    b'A', b'-', b'2', b'5', b'6', 0, 0,
+                ],
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let srv = thread::spawn(move || {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut len_buf = [0u8; 4];
+                sock.read_exact(&mut len_buf).unwrap();
+                let len = u32::from_be_bytes(len_buf) as usize;
+                let mut rest = vec![0u8; len.saturating_sub(4)];
+                sock.read_exact(&mut rest).unwrap();
+                sock.write_all(&frame).unwrap();
+            });
+            let addr_str = addr.to_string();
+            let conn = WireConnParams {
+                endpoint: &addr_str,
+                user: "grdr",
+                database: "guardrails",
+                app_name: "grdr-test",
+                timeout_ms: 2_000,
+                ssl_mode: PostgresSslMode::Disable,
+                ca_cert_pem: None,
+            };
+            assert_eq!(
+                wire::execute_simple_query_wire(&conn, None, "SELECT 1")
+                    .unwrap_err()
+                    .code,
+                CODE_PG_WIRE,
+                "{name}"
+            );
+            srv.join().unwrap();
+        }
     }
 
     fn send_row(sock: &mut TcpStream, vals: &[&str]) {
