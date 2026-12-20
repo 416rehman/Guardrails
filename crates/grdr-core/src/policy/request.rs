@@ -18,6 +18,7 @@ use super::entities::{build_entities, entity_uid, req_err};
 use super::request_ctx::{build_context, populate_uncertainty};
 use super::request_effects::{EffectRequest, attempt_effects, build_effect_requests};
 use super::request_grants::collect_matching_grants;
+pub use super::request_mcp::McpRequestHints;
 use super::signals::extract_cedar_signals;
 use crate::analyze::classify_target;
 use crate::analyze::pack_lists::default_signal_pattern_catalog;
@@ -34,7 +35,9 @@ pub enum ContextField {
     CloudMeta,
     LlmTenant,
     McpServerPin,
+    McpServerApproval,
     McpToolPin,
+    McpWriteCapable,
     McpArgs,
     ChildAgentMeta,
     ConfigClasses,
@@ -100,14 +103,6 @@ impl SkillRequestMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct McpRequestHints {
-    pub server_pinned: Option<bool>,
-    pub tool_pinned: Option<bool>,
-    pub args_extracted: bool,
-    pub read_only_hint: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VerificationHints {
     pub llm_tenant_verified: bool,
     pub cloud_verified: bool,
@@ -166,6 +161,8 @@ pub struct RequestBuildOptions {
     pub content_sha256: Option<String>,
     /// Additional deterministic enforcing labels resolved outside `session_state` (for example shared written files).
     pub extra_session_labels: BTreeSet<String>,
+    /// When true, evaluate without mutating session state, grants, lineage, or verdict cache.
+    pub dry_run: bool,
 }
 
 #[derive(Debug)]
@@ -259,6 +256,7 @@ impl Default for RequestBuildOptions {
             egress_payload: None,
             content_sha256: None,
             extra_session_labels: BTreeSet::new(),
+            dry_run: false,
         }
     }
 }

@@ -12,9 +12,11 @@ use std::io::{self, Read};
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+#[cfg(not(unix))]
+use crate::local_fs_stream::is_symlink_or_reparse_path;
 use crate::local_fs_stream::{
-    canonicalize_dir_impl, is_symlink_nofollow_impl, is_symlink_or_reparse_path,
-    resolve_symlink_target_impl, stream_regular_file_chunks_impl,
+    canonicalize_dir_impl, is_symlink_nofollow_impl, resolve_symlink_target_impl,
+    stream_regular_file_chunks_impl,
 };
 use crate::local_fs_write::atomic_write_nofollow_impl;
 pub use crate::local_fs_write::atomic_write_private_in_verified_dir;
@@ -23,7 +25,9 @@ use crate::unix_local_fs::{self, DirPrivacy, FilePrivacy, WriteParentPolicy};
 #[cfg(windows)]
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
-use grdr_ports::{LocalFsPort, RegularEntryKind, StreamReadOutcome, is_local_non_network_path};
+#[cfg(not(unix))]
+use grdr_ports::is_local_non_network_path;
+use grdr_ports::{LocalFsPort, RegularEntryKind, StreamReadOutcome};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;

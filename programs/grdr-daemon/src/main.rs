@@ -23,6 +23,7 @@ mod cli_startup;
 mod daemon_runtime;
 mod data_dir_lock;
 mod decision;
+mod decision_mcp;
 mod decision_outcome;
 mod dir_guard;
 mod engine_bundle;

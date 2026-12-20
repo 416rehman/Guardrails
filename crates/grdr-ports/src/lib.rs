@@ -11,6 +11,7 @@ pub mod clock;
 pub mod dist;
 mod dist_parse;
 mod dist_signing;
+pub mod dist_target;
 mod dist_toml;
 mod dist_trust;
 pub mod dlp;
