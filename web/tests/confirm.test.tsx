@@ -634,7 +634,7 @@ describe("Server-checked confirmations web client and UI", () => {
           open_incidents: 0,
           kill_switch: { state: "inactive" },
           tiles: [],
-          setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready" }],
+          setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready", action: "" }],
         };
       }
       if (url === CONNECT_PATHS.getComplianceWorkspace) {

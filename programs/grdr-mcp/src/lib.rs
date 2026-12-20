@@ -14,6 +14,7 @@ pub mod ipc_client;
 mod ipc_transport;
 pub mod oauth;
 pub mod pinning;
+pub mod response_scan;
 pub mod revisions;
 pub mod sse_filter;
 pub mod transport;

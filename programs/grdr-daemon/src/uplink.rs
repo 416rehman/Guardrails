@@ -1383,6 +1383,7 @@ mod tests {
             admission,
             readers: Vec::new(),
             locked_rules: Vec::new(),
+            capture_level: Default::default(),
         }
     }
 

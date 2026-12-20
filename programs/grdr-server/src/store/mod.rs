@@ -50,6 +50,7 @@ mod session_capture;
 mod session_evidence;
 pub(crate) use session_evidence::receipt_matches_attempt;
 mod session_ops;
+pub(crate) mod setup_progress;
 mod state_types;
 pub(crate) mod support_access;
 pub(crate) mod support_access_audit;
@@ -170,7 +171,8 @@ use crate::chat::ChatCallbacks;
 #[cfg(any(test, feature = "demo-seed"))]
 use crate::demo;
 use crate::feed::EventFeed;
-use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+use crate::fleet_key::FleetKey;
+use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
 pub(crate) use operator_realm::{
@@ -217,6 +219,7 @@ pub struct AppState {
     pub signing_key: SigningKeypair,
     /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
     pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,
+    pub(crate) fleet_key: Arc<FleetKey>,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
@@ -378,10 +381,9 @@ impl AppState {
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
-        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
-            identity_dir,
-            limits.server.keys.max_deployment_id_bytes,
-        )?));
+        let (fleet_key, deployment_id) =
+            FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
+        let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
         let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
             identity_dir,
         )?);
@@ -432,6 +434,7 @@ impl AppState {
             outbox_key_file: None,
             signing_key,
             enrolment_digest_key,
+            fleet_key: Arc::new(fleet_key),
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),

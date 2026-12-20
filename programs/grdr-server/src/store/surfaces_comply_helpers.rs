@@ -21,9 +21,11 @@ use grdr_proto::api::surfaces::{
     RetentionStateSummary,
 };
 use grdr_proto::common::ReidRequestStatus;
+use grdr_schema::setup::FactReading;
 use grdr_wire::defaults::RetentionDefaults;
 
 use super::StoreData;
+use super::setup_progress::{OrgSetupInputs, organisation_steps};
 use super::surfaces_types::{ComplianceGovernanceState, ReidLifecycle, ReidentificationRecord};
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -322,76 +324,34 @@ pub(crate) fn build_first_run_state(
     data: &StoreData,
     evidence: &StoreData,
     tenant_id: &str,
+    approval_method: FactReading,
 ) -> FirstRunState {
     let fr = data.first_run_for(tenant_id);
-    let agent_count = evidence
-        .devices
-        .iter()
-        .map(|d| d.agents.len())
-        .sum::<usize>();
-    let hook_count = evidence
-        .devices
-        .iter()
-        .flat_map(|d| d.agents.iter())
-        .filter(|a| a.hook_installed)
-        .count();
-    let rule_count = data
-        .packs_for(tenant_id)
-        .iter()
-        .map(|p| p.rules.len())
-        .sum::<usize>();
-
-    let steps = vec![
-        SetupStep {
-            id: "scan-agents".to_owned(),
-            label: "Read-only agent scan completed".to_owned(),
-            done: true,
-            detail: format!("{agent_count} local AI harnesses discovered"),
-        },
-        SetupStep {
-            id: "stage-baseline".to_owned(),
-            label: "Essentials protection rules staged".to_owned(),
-            done: true,
-            detail: format!("{rule_count} rules loaded with tamper locks"),
-        },
-        SetupStep {
-            id: "signing-ready".to_owned(),
-            label: "Local Ed25519 receipt signing ready".to_owned(),
-            done: true,
-            detail: "Every action writes a signed decision receipt".to_owned(),
-        },
-        SetupStep {
-            id: "confirm-profile".to_owned(),
-            label: "Confirm endpoint protection profile".to_owned(),
-            done: fr.confirmed,
-            detail: format!(
-                "Selected {} profile for enrolled hosts",
-                if fr.selected_profile == "protected" {
-                    "Protected"
-                } else {
-                    "User mode"
-                }
-            ),
-        },
-        SetupStep {
-            id: "verify-hooks".to_owned(),
-            label: "Prove pre-execution hooks in active session".to_owned(),
-            done: fr.confirmed && hook_count > 0,
-            detail: format!("{hook_count} of {agent_count} agents guarded by hooks"),
-        },
-        SetupStep {
-            id: "step-up-biometric".to_owned(),
-            label: "Enable OS step-up approval prompt".to_owned(),
-            done: fr.step_up_enabled,
-            detail: "Touch ID / Windows Hello / polkit verification".to_owned(),
-        },
-    ];
-
+    let inputs = OrgSetupInputs {
+        devices: &evidence.devices,
+        target_profile: fr.selected_profile.parse().ok(),
+        mode_confirmed: fr.confirmed,
+        enabled_rules: data
+            .packs_for(tenant_id)
+            .iter()
+            .map(|p| p.rules.iter().filter(|r| r.enabled).count())
+            .fold(0usize, usize::saturating_add),
+        approval_method,
+    };
     FirstRunState {
         selected_profile: fr.selected_profile.clone(),
         confirmed: fr.confirmed,
         step_up_enabled: fr.step_up_enabled,
-        steps,
+        steps: organisation_steps(&inputs)
+            .into_iter()
+            .map(|s| SetupStep {
+                id: s.id,
+                label: s.label,
+                done: s.done,
+                detail: s.detail,
+                action: s.action,
+            })
+            .collect(),
     }
 }
 
