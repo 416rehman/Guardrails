@@ -73,7 +73,7 @@ pub struct LinuxContainmentPlan {
     pub strategy: ContainmentStrategy,
     pub landlock_rw_paths: Vec<String>,
     pub landlock_deny_paths: Vec<String>,
-    pub seccomp_denied_syscalls: Vec<&'static str>,
+    pub seccomp_denied_syscalls: Vec<String>,
     pub cgroup_memory_bytes: u64,
     pub cgroup_pids_max: u32,
     pub unshare_network_except_proxy: bool,
@@ -229,15 +229,22 @@ pub fn build_linux_plan_with_snapshot(
     spec: &LinuxPlanSpec<'_>,
     snapshot: &LinuxProbeSnapshot,
 ) -> Result<LinuxContainmentPlan, RunError> {
+    let catalogue = SeccompCatalogue::embedded()
+        .map_err(|err| RunError::InvalidPlan(format!("seccomp syscall list: {err}")))?;
+    build_linux_plan(spec, snapshot, catalogue)
+}
+
+fn build_linux_plan(
+    spec: &LinuxPlanSpec<'_>,
+    snapshot: &LinuxProbeSnapshot,
+    catalogue: &SeccompCatalogue,
+) -> Result<LinuxContainmentPlan, RunError> {
     let mut rw_paths = vec![spec.workspace_root.to_string()];
     rw_paths.extend(spec.state_dirs.iter().cloned());
 
     let seccomp_available = !matches!(snapshot.profile.seccomp, SeccompKernelState::Unavailable);
-    let seccomp_denied_syscalls: Vec<&'static str> = if seccomp_available {
-        SeccompCatalogue::embedded()
-            .map_err(|err| RunError::InvalidPlan(format!("seccomp syscall list: {err}")))?
-            .default_denied()
-            .collect()
+    let seccomp_denied_syscalls: Vec<String> = if seccomp_available {
+        catalogue.default_denied().map(str::to_string).collect()
     } else {
         Vec::new()
     };
@@ -283,8 +290,11 @@ pub fn build_linux_plan_with_snapshot(
 mod tests {
     use super::*;
 
-    fn plan_with_limit(max_seccomp_rules: usize) -> Result<LinuxContainmentPlan, RunError> {
-        build_linux_plan_with_snapshot(
+    fn plan_with(
+        catalogue: &SeccompCatalogue,
+        max_seccomp_rules: usize,
+    ) -> Result<LinuxContainmentPlan, RunError> {
+        build_linux_plan(
             &LinuxPlanSpec {
                 strategy: ContainmentStrategy::RequestOnly,
                 workspace_root: "/work",
@@ -297,7 +307,13 @@ mod tests {
                 host_is_current_linux: false,
             },
             &LinuxProbeSnapshot::offline_baseline(),
+            catalogue,
         )
+    }
+
+    fn plan_with_limit(max_seccomp_rules: usize) -> Result<LinuxContainmentPlan, RunError> {
+        let catalogue = SeccompCatalogue::embedded().expect("shipped list");
+        plan_with(catalogue, max_seccomp_rules)
     }
 
     #[test]
@@ -308,6 +324,40 @@ mod tests {
         assert!(plan_with_limit(count).is_ok());
         assert!(matches!(
             plan_with_limit(count.saturating_sub(1)),
+            Err(RunError::InvalidPlan(_))
+        ));
+    }
+
+    #[test]
+    fn a_custom_syscall_list_changes_the_denied_set_of_the_plan() {
+        let custom = SeccompCatalogue::from_yaml(
+            "format: grdr.seccomp-syscalls.v1\nsyscalls:\n  - name: reboot\n    x86_64: 169\n    aarch64: 142\n    action: eperm\n    default_denied: true\n  - name: ptrace\n    x86_64: 101\n    aarch64: 117\n    action: eperm\n    default_denied: false\n",
+        )
+        .expect("custom list");
+        let shipped = plan_with_limit(0).expect("shipped plan");
+        let custom_plan = plan_with(&custom, 0).expect("custom plan");
+        assert_eq!(custom_plan.seccomp_denied_syscalls, vec!["reboot"]);
+        assert_ne!(
+            custom_plan.seccomp_denied_syscalls,
+            shipped.seccomp_denied_syscalls
+        );
+        assert!(
+            shipped
+                .seccomp_denied_syscalls
+                .iter()
+                .any(|s| s == "ptrace")
+        );
+    }
+
+    #[test]
+    fn the_rule_limit_applies_to_a_custom_list() {
+        let custom = SeccompCatalogue::from_yaml(
+            "format: grdr.seccomp-syscalls.v1\nsyscalls:\n  - name: reboot\n    x86_64: 169\n    action: eperm\n    default_denied: true\n  - name: kexec_load\n    x86_64: 246\n    action: eperm\n    default_denied: true\n",
+        )
+        .expect("custom list");
+        assert!(plan_with(&custom, 2).is_ok());
+        assert!(matches!(
+            plan_with(&custom, 1),
             Err(RunError::InvalidPlan(_))
         ));
     }

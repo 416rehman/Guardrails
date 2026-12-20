@@ -18,6 +18,7 @@ mod engine_snapshot_ext;
 mod engine_types;
 mod entities;
 mod essentials_cedar;
+mod floor_lowering;
 mod layers;
 mod lint;
 mod lint_scan;
@@ -27,6 +28,7 @@ mod render;
 mod replay;
 mod request;
 mod request_ctx;
+mod request_effects;
 mod schedule;
 mod schedule_yaml;
 mod session_eval;
@@ -61,6 +63,7 @@ pub use essentials_cedar::{
     ESSENTIALS_DISK_CEDAR, ESSENTIALS_DISK_SIG_JSON, ESSENTIALS_PARITY_CEDAR,
     ESSENTIALS_SIGNED_FILES, canonical_essentials_pack, compile_cedar_pack_from_sources,
 };
+pub(crate) use floor_lowering::with_lowered_patterns;
 pub use grdr_model::eval::{essentials_pack, sha256_hex};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, CommandParseStatus,
@@ -90,6 +93,7 @@ pub use request::{
     RequestBuildOptions, SessionFreezeState, SkillRequestMeta, VerificationHints,
     build_cedar_request_with_options,
 };
+pub use request_effects::EffectRequest;
 pub use schedule::{
     ScheduleContext, ScheduleWindow, ScheduleWindowCatalog, default_schedule_window_catalog,
 };

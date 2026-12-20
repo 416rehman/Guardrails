@@ -418,20 +418,19 @@ fn eval_replay_set(
         });
     }
     let primary_deny = primary_resp.decision() == Decision::Deny;
-    let df_deny = if let Some(ref df) = built.data_flow_request {
-        let df_resp = authorizer.is_authorized(df, set, &built.entities);
-        if df_resp.diagnostics().errors().next().is_some() {
+    let mut derived_deny = false;
+    for derived in built.derived() {
+        let derived_resp = authorizer.is_authorized(derived.request, set, derived.entities);
+        if derived_resp.diagnostics().errors().next().is_some() {
             return Err(PolicyError::CompileFailed {
                 rule_id: "replay".into(),
-                detail: "Cedar evaluation error on replay data.flow request".into(),
+                detail: "Cedar evaluation error on replay derived request".into(),
             });
         }
-        df_resp.decision() == Decision::Deny
-    } else {
-        false
-    };
+        derived_deny |= derived_resp.decision() == Decision::Deny;
+    }
     Ok(ReplayEvalOutcome {
-        matched: primary_deny || df_deny,
+        matched: primary_deny || derived_deny,
         uncertain,
     })
 }

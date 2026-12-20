@@ -44,6 +44,12 @@ stability = "experimental"
 publish = true
 notes = "Sans-IO 4-pass agent discovery and bounded pure-Rust YAML 1.2 subset parser."
 
+[crates.grdr-session-join]
+layer = 1
+stability = "experimental"
+publish = true
+notes = "Rule-free session/process/hook correlation, depth-bounded lineage graph, and outward pseudonyms."
+
 [crates.grdr-fastpath]
 layer = 1
 stability = "experimental"

@@ -210,7 +210,15 @@ fn build_probe_context_json(
         ),
         ("facts".into(), serde_json::json!([])),
         ("control_point".into(), serde_json::json!("hook")),
-        ("schedule".into(), serde_json::json!({})),
+        (
+            "schedule".into(),
+            serde_json::json!({
+                "window_tags": [],
+                "utc_hour": 0,
+                "utc_weekday": 1,
+                "in_maintenance": false
+            }),
+        ),
     ]);
     match action_name {
         "exec" => {

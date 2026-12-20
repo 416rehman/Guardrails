@@ -9,11 +9,11 @@ The evaluation engine program (`grdr-engine`), the `grdr` command line (offline 
 ## What it does
 
 - **Policy** (`policy`): loads Cedar policy packs, applies Grants and the kill switch, and returns a Verdict and Receipt data. It ships the Essentials pack. `Engine` keeps per-session state between calls. A rule can test `context.schedule` (the active schedule window names, the UTC hour and weekday, and whether a maintenance window is active), which the engine derives from the decision timestamp and the window lists, never from a clock; a verdict cached for such a rule expires at the next window edge.
-- **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets.
+- **Analyse** (`analyze`): turns raw input into facts a rule can use. It parses POSIX shell, PowerShell and cmd command lines, classifies paths and network targets, scans content for secrets and decodes nested encodings within fixed budgets. It also reads what a command or tool-server call will write, send or delete from the argument roles in [`packs/lists/argument-roles.yaml`](../../packs/lists/), so the Essentials rules judge the effect rather than the spelling.
 - **Detect** (`detect`): runs detection rules written in a Sigma-like YAML form, checks pack signatures and handles the kill switch.
-- **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left) and applies session rules.
+- **Session** (`session`): tracks what happened earlier in a session (for example a secret was read, then data left), applies session rules, and keeps the enforcement overlay (`overlay`) separate from [`grdr-session-join`](../grdr-session-join/).
 - **Audit** (`audit`): hash commitments and hash trees (Merkle trees, which let you prove one record belongs to a log without showing the rest) for the tamper-evident log.
-- **Compile** (`compile`): builds the small floor table that [`grdr-fastpath`](../grdr-fastpath/) checks when the engine is unreachable.
+- **Compile** (`compile`): builds the small floor table that [`grdr-fastpath`](../grdr-fastpath/) checks when the engine is unreachable. A `@final` Block rule whose Cedar condition names a list term, such as the `agent-control` class or the `--no-sandbox` flag, gets the paths and flags of that list as its patterns, so the floor table and the native settings fragments read the same rows. A rule reaches Claude Code settings or Codex requirements only when every action it covers can be enforced there; the rest stays with the engine. The pack keeps its declared matcher. A condition that is not one list term (a conjunction, a session fact) adds none, and the engine decides it.
 
 ## Use it
 
@@ -34,5 +34,6 @@ Used today by the engine program, the CLI, the server, the proxy and the MCP bro
 ## Related
 
 - [`grdr-discover`](../grdr-discover/): agent identity, behavioural discovery and the YAML parser.
+- [`grdr-session-join`](../grdr-session-join/): rule-free session/process/hook correlation and outward pseudonyms.
 - [`grdr-model`](../grdr-model/): the types it reads and returns.
 - [`grdr-policy-ref`](../grdr-policy-ref/): an independent second implementation used to cross-check it.

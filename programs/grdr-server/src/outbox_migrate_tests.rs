@@ -11,7 +11,8 @@ use grdr_server_config::outbox_sink::{
 };
 use serde_json::Value;
 
-use super::dispatch::{DeadLetterEntry, OutboxDestinationSpec, OutboxSinkKind};
+use super::dispatch::{DeadLetterEntry, OutboxDestinationSpec};
+use super::sink_spec::SinkSpec;
 use crate::feed::FeedSubscription;
 
 const MIGRATE_FIXTURE: &str =
@@ -43,7 +44,7 @@ fn a_signed_webhook_serialises_where_the_migration_looks_for_it() {
         destination_id: "hook".into(),
         endpoint_url: "https://hook.example/in".into(),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::WebhookEd25519,
+        sink_kind: SinkSpec::webhook_ed25519(),
         paused: false,
         feed: Default::default(),
     };
@@ -60,7 +61,7 @@ fn feed_streams_serialise_where_the_migration_looks_for_them() {
         destination_id: "splunk".into(),
         endpoint_url: "https://hec.example/services".into(),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::WebhookEd25519,
+        sink_kind: SinkSpec::webhook_ed25519(),
         paused: true,
         feed: serde_json::from_value(fixture("/feed")).unwrap(),
     };
