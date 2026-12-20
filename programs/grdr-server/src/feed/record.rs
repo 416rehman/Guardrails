@@ -16,14 +16,6 @@ use serde::{Deserialize, Serialize};
 use crate::store::StoreData;
 use crate::store::outbox::feed_log::{FeedLogRow, NewFeedRow};
 
-/// The streams the server produces from its own records.
-pub(crate) const FEED_STREAMS: [ExportStream; 4] = [
-    ExportStream::Finding,
-    ExportStream::Decision,
-    ExportStream::Approval,
-    ExportStream::Audit,
-];
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "record", rename_all = "snake_case")]
 pub(crate) enum FeedRecord {

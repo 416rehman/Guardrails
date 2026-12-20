@@ -25,6 +25,7 @@ use crate::routes::rest::idempotency::{IdempotencyCache, IdempotencyLookup, repl
 use crate::routes::rest::rate_limit::{RateDecision, attach_rate_limit_headers};
 use crate::store::AppState;
 use crate::store::kv::etag_mismatch;
+use crate::store::write_revision::WriteRealm;
 
 use super::quota::RpcQuota;
 
@@ -262,16 +263,22 @@ pub(crate) fn check_if_match(
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
     match desc.collection {
-        Some(collection) => if_match_holds(state, &auth.tenant_id, collection, headers),
+        Some(collection) => if_match_holds(
+            state.write_realm(auth.plane),
+            &auth.tenant_id,
+            collection,
+            headers,
+        ),
         None if headers.contains_key(header::IF_MATCH) => Err(precondition_unsupported(desc)),
         None => Ok(()),
     }
 }
 
 /// Succeeds when the request has no `If-Match`, names `*`, or names an etag of the collection's
-/// current write revision in this organisation. The caller holds the collection's write lock.
+/// current write revision in this organisation of `realm`. The caller holds the collection's
+/// write lock in that realm.
 pub(crate) fn if_match_holds(
-    state: &AppState,
+    realm: &WriteRealm,
     tenant: &str,
     collection: CollectionKind,
     headers: &HeaderMap,
@@ -282,8 +289,8 @@ pub(crate) fn if_match_holds(
     let current = scope_tag(
         collection,
         tenant,
-        state
-            .write_revision(tenant, collection)
+        realm
+            .revision(tenant, collection)
             .map_err(ApiError::from_coded)?,
     );
     let matches = raw.to_str().is_ok_and(|tags| {

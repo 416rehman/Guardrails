@@ -8,7 +8,7 @@ Integrators implementing SCIM 2.0 directory provisioning or OAuth 2.0 and OpenID
 
 ## What is here
 
-- [`scim.openapi.json`](scim.openapi.json): SCIM 2.0 provisioning API (RFC 7643, RFC 7644, RFC 9865) for users, groups, and agents under `/scim/v2/*`.
+- [`scim.openapi.json`](scim.openapi.json): SCIM 2.0 provisioning API (RFC 7643, RFC 7644, RFC 9865) for users, groups, agents and the discovery documents (`ServiceProviderConfig`, `ResourceTypes`, `Schemas`) under `/scim/v2/*`. The discovery documents are served from [`contracts/scim/schema.json`](../scim/schema.json), which a test checks against the routes in `http-routes.toml`.
 - [`oauth-oidc.openapi.json`](oauth-oidc.openapi.json): OAuth 2.0 and OpenID Connect standards API covering discovery (`/.well-known/openid-configuration`), JWKS (`/.well-known/jwks.json`), RFC 9728 protected resource metadata (`/.well-known/oauth-protected-resource`), RFC 8628 device authorization (`/oauth2/device_authorization`, `/oauth2/device_authorize`), token issuance (`/oauth2/token`), OAuth Token Status List (`/oauth2/status-list`), and Transaction Tokens (`/oauth2/transaction-token`).
 
 ## Use it

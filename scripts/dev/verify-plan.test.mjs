@@ -33,9 +33,9 @@ test("a web package change checks that package, its dependents and the root suit
       kind: "pnpm",
       commands: [
         ["pnpm", "--dir", "web", "--filter", "...@grdr/ui", "run", "--if-present", "typecheck"],
-        ["pnpm", "--dir", "web", "exec", "tsc", "--noEmit"],
+        ["pnpm", "--dir", "web", "run", "typecheck"],
         ["pnpm", "--dir", "web", "--filter", "@grdr/ui", "run", "--if-present", "test"],
-        ["pnpm", "--dir", "web", "exec", "vitest", "run"],
+        ["pnpm", "--dir", "web", "run", "test"],
       ],
     },
   ]);
@@ -49,8 +49,8 @@ test("the root web suite runs once when several packages and apps change", (t) =
   });
   const steps = plan(root, ["web/packages/ui/src/a.tsx", "web/packages/kit/src/b.ts", "web/apps/console/src/c.tsx"]);
   const all = steps.flatMap((s) => s.commands.map((args) => args.join(" ")));
-  assert.equal(all.filter((c) => c === "pnpm --dir web exec vitest run").length, 1);
-  assert.equal(all.filter((c) => c === "pnpm --dir web exec tsc --noEmit").length, 1);
+  assert.equal(all.filter((c) => c === "pnpm --dir web run test").length, 1);
+  assert.equal(all.filter((c) => c === "pnpm --dir web run typecheck").length, 1);
   assert.ok(all.includes("pnpm --dir web --filter ...@grdr/kit run --if-present typecheck"));
   assert.ok(all.includes("pnpm --dir web --filter @grdr/console run typecheck"));
 });

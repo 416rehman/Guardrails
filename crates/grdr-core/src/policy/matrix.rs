@@ -249,15 +249,17 @@ pub(crate) fn collect_lifted_grants<'a>(
     built: &CedarRequest,
 ) -> Vec<(&'a CompiledRuleMeta, String)> {
     let mut lifted: Vec<(&'a CompiledRuleMeta, String)> = Vec::new();
-    for req_no_grants in [
-        built.request_without_grants.as_ref(),
-        built.data_flow_request_without_grants.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
+    let derived_without_grants = built
+        .derived()
+        .filter_map(|d| d.request_without_grants.map(|r| (r, d.entities)));
+    for (req_no_grants, entities) in built
+        .request_without_grants
+        .as_ref()
+        .map(|r| (r, &built.entities))
+        .into_iter()
+        .chain(derived_without_grants)
     {
-        let shadow_check =
-            authorizer.is_authorized(req_no_grants, &bundle.enforced, &built.entities);
+        let shadow_check = authorizer.is_authorized(req_no_grants, &bundle.enforced, entities);
         if shadow_check.decision() == Decision::Deny {
             for pid in shadow_check.diagnostics().reason() {
                 if let Some(meta) = bundle.meta_by_policy_id.get(&pid.to_string())
@@ -281,7 +283,7 @@ pub(crate) fn collect_uncertainty_and_obligations(
     bundle: &CompiledPolicyBundle,
     built: &CedarRequest,
     action_class: ActionClass,
-    has_data_flow: bool,
+    derived_classes: &[ActionClass],
     matched_metas: &[&CompiledRuleMeta],
     lifted_rules: &[(&CompiledRuleMeta, String)],
 ) -> (Vec<PendingRuleRef>, Vec<NotEvaluableRuleRef>, bool) {
@@ -294,7 +296,7 @@ pub(crate) fn collect_uncertainty_and_obligations(
         }
         let applies = rule.actions.is_empty()
             || rule.actions.contains(&action_class)
-            || (has_data_flow && rule.actions.contains(&ActionClass::DataFlow));
+            || derived_classes.iter().any(|c| rule.actions.contains(c));
         if !applies {
             continue;
         }
@@ -329,7 +331,7 @@ pub(crate) fn collect_uncertainty_and_obligations(
 fn rule_matches_protect_list(
     meta: &CompiledRuleMeta,
     action_class: ActionClass,
-    has_data_flow: bool,
+    derived_classes: &[ActionClass],
     raw_target: &str,
     norm_target: &str,
 ) -> bool {
@@ -338,7 +340,7 @@ fn rule_matches_protect_list(
     }
     let applies = meta.actions.is_empty()
         || meta.actions.contains(&action_class)
-        || (has_data_flow && meta.actions.contains(&ActionClass::DataFlow));
+        || derived_classes.iter().any(|c| meta.actions.contains(c));
     if !applies {
         return false;
     }
@@ -370,7 +372,7 @@ pub(crate) fn finalize_matched_and_lifted<'a>(
 ) -> Vec<(&'a CompiledRuleMeta, String)> {
     let (norm_target, _) = normalize_attempt_target(attempt.action_class, &attempt.target);
     let has_dotdot = has_traversal_segment(&attempt.target);
-    let has_df = built.data_flow_request.is_some();
+    let derived_classes = built.derived_classes();
 
     matched_metas
         .retain(|m| !rule_matches_allow_list(m, &attempt.target, &norm_target, has_dotdot));
@@ -381,7 +383,7 @@ pub(crate) fn finalize_matched_and_lifted<'a>(
             && rule_matches_protect_list(
                 meta,
                 attempt.action_class,
-                has_df,
+                &derived_classes,
                 &attempt.target,
                 &norm_target,
             )
@@ -422,13 +424,13 @@ pub(crate) fn finalize_shadow_hits<'a>(
 ) {
     let (norm_target, _) = normalize_attempt_target(attempt.action_class, &attempt.target);
     let has_dotdot = has_traversal_segment(&attempt.target);
-    let has_df = built.data_flow_request.is_some();
+    let derived_classes = built.derived_classes();
     for meta in &bundle.active_rules {
         if meta.mode == Mode::Watch
             && rule_matches_protect_list(
                 meta,
                 attempt.action_class,
-                has_df,
+                &derived_classes,
                 &attempt.target,
                 &norm_target,
             )
