@@ -59,6 +59,14 @@ pub(crate) struct RouterFlags {
     /// Base64 Ed25519 public key that verifies the router's routes.
     #[arg(long, env = "GRDR_CELL_ROUTER_KEY")]
     pub(crate) cell_router_key: Option<String>,
+
+    /// Optional PEM client certificate chain for mutual TLS to the router.
+    #[arg(long, env = "GRDR_CELL_ROUTER_CLIENT_CERT_FILE")]
+    pub(crate) cell_router_client_cert_file: Option<PathBuf>,
+
+    /// Optional PEM client private key for mutual TLS to the router.
+    #[arg(long, env = "GRDR_CELL_ROUTER_CLIENT_KEY_FILE")]
+    pub(crate) cell_router_client_key_file: Option<PathBuf>,
 }
 
 impl RouterFlags {
@@ -78,9 +86,17 @@ impl RouterFlags {
         let cell_any = self.cell_id.is_some()
             || self.cell_router_url.is_some()
             || self.cell_router_key.is_some();
-        if cell_any && !self.cell_guard_configured() {
+        let cell_mtls_any = self.cell_router_client_cert_file.is_some()
+            || self.cell_router_client_key_file.is_some();
+        if (cell_any || cell_mtls_any) && !self.cell_guard_configured() {
             return Err(config_error(
                 "Partial cell router configuration: --cell-id, --cell-router-url, and --cell-router-key must all be set together.",
+            ));
+        }
+        if self.cell_router_client_cert_file.is_some() != self.cell_router_client_key_file.is_some()
+        {
+            return Err(config_error(
+                "--cell-router-client-cert-file and --cell-router-client-key-file must be set together.",
             ));
         }
 

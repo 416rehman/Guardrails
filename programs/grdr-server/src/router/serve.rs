@@ -148,18 +148,28 @@ pub(crate) async fn run_standalone(
 }
 
 /// Replaces the first directory shard with the declaration file, then ends the process.
-pub(crate) fn import_directory(flags: &RouterFlags, declaration_file: &Path) -> ExitCode {
+pub(crate) fn import_directory(
+    flags: &RouterFlags,
+    declaration_file: &Path,
+    profile: ProfileKind,
+) -> ExitCode {
     let result = load_limits().and_then(|limits| {
         let shard = flags
             .router_directory
             .first()
             .ok_or_else(|| missing("--router-directory"))?;
+        let allow_plaintext_loopback = profile == ProfileKind::Embedded;
         let declaration = DirectoryDeclaration::read(
             declaration_file,
             limits.server.router.directory_file_max_bytes,
             limits.server.router.directory_organisations_max,
+            allow_plaintext_loopback,
         )?;
-        Directory::open(shard)?.replace(&declaration)
+        Directory::open_with_timeout(
+            shard,
+            Duration::from_millis(limits.server.router.fanout_timeout_ms),
+        )?
+        .replace(&declaration)
     });
     match result {
         Ok(revision) => {
@@ -194,6 +204,34 @@ pub(crate) fn cell_guard(settings: CellGuardSettings<'_>) -> Result<Option<CellG
     let limits = load_limits()?;
     let router = &limits.server.router;
     let rest = &limits.server.rest;
+    let max_pem_bytes = limits.server.tls.max_pem_bytes;
+    let client_identity_bytes = match (
+        settings.flags.cell_router_client_cert_file.as_deref(),
+        settings.flags.cell_router_client_key_file.as_deref(),
+    ) {
+        (Some(cert_path), Some(key_path)) => Some((
+            read_trusted_bytes(
+                cert_path,
+                BootFileKind::BootConfig,
+                max_pem_bytes,
+                "--cell-router-client-cert-file",
+            )?,
+            read_trusted_bytes(
+                key_path,
+                BootFileKind::Secret,
+                max_pem_bytes,
+                "--cell-router-client-key-file",
+            )?,
+        )),
+        _ => None,
+    };
+    let client_identity =
+        client_identity_bytes
+            .as_ref()
+            .map(|(cert, key)| grdr_egress::ClientIdentityPem {
+                cert_pem: cert.as_slice(),
+                key_pem: key.as_slice(),
+            });
     let client = RouterClient::new(RouterClientConfig {
         origin,
         public_key_b64: key,
@@ -205,6 +243,7 @@ pub(crate) fn cell_guard(settings: CellGuardSettings<'_>) -> Result<Option<CellG
         capacity: router.route_cache_entries,
         stale_if_error_s: router.route_stale_if_error_secs,
         ca_pem: settings.ca_pem,
+        client_identity,
         fips_mode: settings.fips_mode,
         allow_plaintext_loopback: settings.profile == ProfileKind::Embedded,
     })?;
@@ -243,10 +282,14 @@ pub(super) fn build_app(
     if flags.router_directory.is_empty() {
         return Err(missing("--router-directory"));
     }
+    let busy_timeout = Duration::from_millis(router.fanout_timeout_ms);
     let shards = flags
         .router_directory
         .iter()
-        .map(|path| Directory::open(path).map(|d| Arc::new(d) as Arc<dyn DirectoryShard>))
+        .map(|path| {
+            Directory::open_with_timeout(path, busy_timeout)
+                .map(|d| Arc::new(d) as Arc<dyn DirectoryShard>)
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let signer = RouteSigner::open(key_file, router.route_ttl_secs)?;
     let provider_token = flags
@@ -289,32 +332,54 @@ pub(super) fn build_app(
     }))
 }
 
-fn read_provider_token(path: &Path) -> Result<SecretToken, CodedError> {
+fn read_trusted_bytes(
+    path: &Path,
+    kind: BootFileKind,
+    max_bytes: u64,
+    flag: &str,
+) -> Result<Zeroizing<Vec<u8>>, CodedError> {
     let file = File::open(path).map_err(|err| {
         CodedError::new(
             CODE_ROUTER_CONFIG,
-            format!("The router provider token file could not be opened: {err}."),
-            "Check that --router-provider-token-file is readable and private to the router.",
+            format!("{flag} could not be opened: {err}."),
+            format!("Check that {flag} is readable by this process."),
         )
     })?;
-    crate::boot_config::verify_boot_file_trust(&file, path, BootFileKind::Secret)?;
-    let mut text = Zeroizing::new(String::new());
-    file.take(PROVIDER_TOKEN_MAX_BYTES.saturating_add(1))
-        .read_to_string(&mut text)
+    crate::boot_config::verify_boot_file_trust(&file, path, kind)?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|err| {
             CodedError::new(
                 CODE_ROUTER_CONFIG,
-                format!("The router provider token file could not be read: {err}."),
-                "Check that --router-provider-token-file contains a valid UTF-8 bearer token.",
+                format!("{flag} could not be read: {err}."),
+                format!("Check that {flag} is readable and not corrupt."),
             )
         })?;
-    if u64::try_from(text.len()).unwrap_or(u64::MAX) > PROVIDER_TOKEN_MAX_BYTES {
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
         return Err(CodedError::new(
             CODE_ROUTER_CONFIG,
-            "The router provider token file exceeds 4096 bytes.",
-            "Store a single bearer token in --router-provider-token-file.",
+            format!("{flag} exceeds {max_bytes} bytes."),
+            format!("Reduce {flag} to at most {max_bytes} bytes."),
         ));
     }
+    Ok(bytes)
+}
+
+fn read_provider_token(path: &Path) -> Result<SecretToken, CodedError> {
+    let bytes = read_trusted_bytes(
+        path,
+        BootFileKind::Secret,
+        PROVIDER_TOKEN_MAX_BYTES,
+        "--router-provider-token-file",
+    )?;
+    let text = std::str::from_utf8(bytes.as_slice()).map_err(|err| {
+        CodedError::new(
+            CODE_ROUTER_CONFIG,
+            format!("The router provider token file could not be read: {err}."),
+            "Check that --router-provider-token-file contains a valid UTF-8 bearer token.",
+        )
+    })?;
     let trimmed = Zeroizing::new(text.trim().to_owned());
     if !grdr_server_config::valid_bearer_token(&trimmed) {
         return Err(CodedError::new(

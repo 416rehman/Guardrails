@@ -4,21 +4,25 @@
 use std::fs::File;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use grdr_model::CodedError;
 use grdr_server_config::BootFileKind;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, InterruptHandle, params};
 
 use super::declaration::{DirectoryDeclaration, ShardState};
 use super::{CODE_ROUTER_DIRECTORY, CODE_ROUTER_STORE};
 
 const SCHEMA: &str = include_str!("directory.sql");
+#[cfg(test)]
+const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// One directory shard: a SQLite file holding cells, organisation shards and provider
 /// membership. A router serves one shard per region it answers for.
 pub(crate) struct Directory {
     name: String,
     connection: Mutex<Connection>,
+    interrupt: InterruptHandle,
 }
 
 /// Where an organisation's home shard lives, read at one directory revision.
@@ -39,8 +43,16 @@ const HOME_SHARD: &str = "s.bucket_lo = (SELECT bucket_lo FROM organisation_shar
      ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, bucket_lo ASC LIMIT 1)";
 
 impl Directory {
+    #[cfg(test)]
     pub(crate) fn open(path: &Path) -> Result<Self, CodedError> {
-        if path.exists() {
+        Self::open_with_timeout(path, DEFAULT_BUSY_TIMEOUT)
+    }
+
+    pub(crate) fn open_with_timeout(
+        path: &Path,
+        busy_timeout: Duration,
+    ) -> Result<Self, CodedError> {
+        let checked = if path.exists() {
             let file = File::open(path).map_err(|err| {
                 CodedError::new(
                     CODE_ROUTER_STORE,
@@ -49,12 +61,26 @@ impl Directory {
                 )
             })?;
             crate::boot_config::verify_boot_file_trust(&file, path, BootFileKind::BootConfig)?;
-        }
+            Some(file)
+        } else {
+            None
+        };
         let connection = Connection::open(path).map_err(store_error)?;
+        if let Some(file) = checked {
+            let linked = grdr_peer_os::verify_open_lock_file_linked(&file, path)
+                .map_err(|err| store_error_text(err.to_string()))?;
+            if !linked {
+                return Err(store_error_text(
+                    "the router directory file changed while opening".to_owned(),
+                ));
+            }
+        }
+        connection.busy_timeout(busy_timeout).map_err(store_error)?;
         connection
             .execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(store_error)?;
         connection.execute_batch(SCHEMA).map_err(store_error)?;
+        let interrupt = connection.get_interrupt_handle();
         let name = path.file_stem().map_or_else(
             || "directory".to_owned(),
             |stem| stem.to_string_lossy().into_owned(),
@@ -62,7 +88,13 @@ impl Directory {
         Ok(Self {
             name,
             connection: Mutex::new(connection),
+            interrupt,
         })
+    }
+
+    /// Cancels any active SQLite read or busy-wait on this shard.
+    pub(crate) fn interrupt(&self) {
+        self.interrupt.interrupt();
     }
 
     /// The name a provider read reports when this shard does not answer in time.
@@ -201,9 +233,13 @@ fn parse_state(text: &str) -> Result<ShardState, CodedError> {
 }
 
 fn store_error(err: rusqlite::Error) -> CodedError {
+    store_error_text(err.to_string())
+}
+
+fn store_error_text(detail: String) -> CodedError {
     CodedError::new(
         CODE_ROUTER_STORE,
-        format!("The router directory could not be read or written: {err}."),
+        format!("The router directory could not be read or written: {detail}."),
         "Check that the directory file is writable by the router and not corrupt.",
     )
 }

@@ -117,6 +117,7 @@ impl DirectoryDeclaration {
         path: &Path,
         max_bytes: u64,
         max_organisations: usize,
+        allow_plaintext_loopback: bool,
     ) -> Result<Self, CodedError> {
         let file = File::open(path)
             .map_err(|err| invalid(format!("{} cannot be opened: {err}", path.display())))?;
@@ -131,16 +132,24 @@ impl DirectoryDeclaration {
                 path.display()
             )));
         }
-        Self::parse(&text, max_organisations)
+        Self::parse(&text, max_organisations, allow_plaintext_loopback)
     }
 
-    pub(crate) fn parse(text: &str, max_organisations: usize) -> Result<Self, CodedError> {
+    pub(crate) fn parse(
+        text: &str,
+        max_organisations: usize,
+        allow_plaintext_loopback: bool,
+    ) -> Result<Self, CodedError> {
         let declaration: Self = toml::from_str(text).map_err(|err| invalid(err.to_string()))?;
-        declaration.validate(max_organisations)?;
+        declaration.validate(max_organisations, allow_plaintext_loopback)?;
         Ok(declaration)
     }
 
-    fn validate(&self, max_organisations: usize) -> Result<(), CodedError> {
+    fn validate(
+        &self,
+        max_organisations: usize,
+        allow_plaintext_loopback: bool,
+    ) -> Result<(), CodedError> {
         if self.organisation.len() > max_organisations {
             return Err(invalid(format!(
                 "{} organisations exceed the limit of {max_organisations}",
@@ -149,7 +158,7 @@ impl DirectoryDeclaration {
         }
         let mut cells = BTreeSet::new();
         for cell in &self.cell {
-            validate_origin(&cell.origin, true).map_err(|err| {
+            validate_origin(&cell.origin, allow_plaintext_loopback).map_err(|err| {
                 invalid(format!(
                     "origin of cell `{}` is invalid: {}",
                     cell.id, err.message

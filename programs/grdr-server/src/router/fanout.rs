@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use grdr_model::CodedError;
@@ -23,6 +24,20 @@ pub(crate) trait DirectoryShard: Send + Sync + 'static {
         provider_id: &str,
         limit: usize,
     ) -> Result<Vec<OrganisationRoute>, CodedError>;
+    fn interrupt(&self) {}
+}
+
+struct InterruptOnDrop {
+    shard: Arc<dyn DirectoryShard>,
+    finished: Arc<AtomicBool>,
+}
+
+impl Drop for InterruptOnDrop {
+    fn drop(&mut self) {
+        if !self.finished.load(Ordering::Acquire) {
+            self.shard.interrupt();
+        }
+    }
 }
 
 /// The bounds of one read across shards, from `[server.router]` of `contracts/limits.toml`.
@@ -64,6 +79,10 @@ impl DirectoryShard for Directory {
         limit: usize,
     ) -> Result<Vec<OrganisationRoute>, CodedError> {
         Directory::provider_routes(self, provider_id, limit)
+    }
+
+    fn interrupt(&self) {
+        Directory::interrupt(self);
     }
 }
 
@@ -113,13 +132,22 @@ impl FanOut {
                 let answer = tokio::time::timeout(timeout, async {
                     let slot = slots.acquire_owned().await.ok()?;
                     let worker = Arc::clone(&shard);
-                    tokio::task::spawn_blocking(move || {
+                    let finished = Arc::new(AtomicBool::new(false));
+                    let worker_finished = Arc::clone(&finished);
+                    let interrupt = InterruptOnDrop {
+                        shard: Arc::clone(&shard),
+                        finished,
+                    };
+                    let result = tokio::task::spawn_blocking(move || {
                         let rows = read(worker.as_ref());
+                        worker_finished.store(true, Ordering::Release);
                         drop(slot);
                         rows
                     })
                     .await
-                    .ok()
+                    .ok();
+                    drop(interrupt);
+                    result
                 })
                 .await;
                 let rows = match answer {

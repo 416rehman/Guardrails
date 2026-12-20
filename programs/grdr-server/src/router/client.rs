@@ -32,6 +32,7 @@ pub(crate) struct RouterClientConfig<'a> {
     pub(crate) capacity: usize,
     pub(crate) stale_if_error_s: u32,
     pub(crate) ca_pem: Option<&'a [u8]>,
+    pub(crate) client_identity: Option<grdr_egress::ClientIdentityPem<'a>>,
     pub(crate) fips_mode: FipsStartupMode,
     pub(crate) allow_plaintext_loopback: bool,
 }
@@ -119,9 +120,17 @@ impl RouterClient {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(cfg.timeout);
         if base.scheme() == "https" {
-            let tls_cfg = grdr_egress::tls_client_config_for_mode(cfg.fips_mode, cfg.ca_pem)
-                .map_err(|err| failed(format!("the router TLS settings were rejected: {err}")))?;
+            let tls_cfg = grdr_egress::tls_client_config_for_mode_with_identity(
+                cfg.fips_mode,
+                cfg.ca_pem,
+                cfg.client_identity,
+            )
+            .map_err(|err| failed(format!("the router TLS settings were rejected: {err}")))?;
             builder = builder.tls_backend_preconfigured((*tls_cfg).clone());
+        } else if cfg.client_identity.is_some() {
+            return Err(failed(
+                "client mTLS identity requires an https:// router origin".to_owned(),
+            ));
         }
         let http = builder
             .build()

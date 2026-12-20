@@ -9,7 +9,7 @@ use grdr_wire::x509_ca::parse_x509_ca_constraints_der;
 use rustls::crypto::CryptoProvider;
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::pem::PemObject as _;
-use rustls_pki_types::{CertificateDer, ServerName};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls_platform_verifier::BuilderVerifierExt;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -121,26 +121,69 @@ pub fn tls_client_config_with_roots(
     Ok(Arc::new(cfg))
 }
 
+/// PEM client certificate chain and private key for mutual TLS authentication.
+pub struct ClientIdentityPem<'a> {
+    pub cert_pem: &'a [u8],
+    pub key_pem: &'a [u8],
+}
+
 /// Builds TLS client settings for `startup_mode`, trusting only `ca_pem` when supplied and
 /// platform roots otherwise.
 pub fn tls_client_config_for_mode(
     startup_mode: FipsStartupMode,
     ca_pem: Option<&[u8]>,
 ) -> Result<Arc<ClientConfig>, EgressError> {
+    tls_client_config_for_mode_with_identity(startup_mode, ca_pem, None)
+}
+
+/// Builds TLS client settings for `startup_mode`, optionally presenting `client_identity` for mTLS.
+pub fn tls_client_config_for_mode_with_identity(
+    startup_mode: FipsStartupMode,
+    ca_pem: Option<&[u8]>,
+    client_identity: Option<ClientIdentityPem<'_>>,
+) -> Result<Arc<ClientConfig>, EgressError> {
     let provider = rustls_provider_for_mode(startup_mode)?;
     let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| EgressError::Settings(format!("TLS protocol setup failed: {e}")))?;
-    let cfg = match ca_pem {
+    let wants_auth = match ca_pem {
         Some(pem) => {
             let certs = parse_pem_ca_roots(pem)?;
             let roots = root_store_from_certs(&certs)?;
-            builder.with_root_certificates(roots).with_no_client_auth()
+            builder.with_root_certificates(roots)
         }
         None => builder
             .with_platform_verifier()
-            .map_err(|e| EgressError::Settings(format!("TLS verifier setup failed: {e}")))?
-            .with_no_client_auth(),
+            .map_err(|e| EgressError::Settings(format!("TLS verifier setup failed: {e}")))?,
+    };
+    let cfg = match client_identity {
+        Some(identity) => {
+            let max_pem_bytes = usize::try_from(embedded_limits_config()?.server.tls.max_pem_bytes)
+                .unwrap_or(usize::MAX);
+            if identity.cert_pem.len() > max_pem_bytes || identity.key_pem.len() > max_pem_bytes {
+                return Err(EgressError::Settings(format!(
+                    "client identity PEM exceeds {max_pem_bytes} byte cap"
+                )));
+            }
+            let mut certs = Vec::new();
+            for item in CertificateDer::pem_slice_iter(identity.cert_pem) {
+                certs.push(item.map_err(|e| {
+                    EgressError::Settings(format!("client certificate PEM invalid: {e}"))
+                })?);
+            }
+            if certs.is_empty() {
+                return Err(EgressError::Settings(
+                    "client certificate PEM contained no certificates".to_owned(),
+                ));
+            }
+            let key = PrivateKeyDer::from_pem_slice(identity.key_pem).map_err(|e| {
+                EgressError::Settings(format!("client private key PEM invalid: {e}"))
+            })?;
+            wants_auth
+                .with_client_auth_cert(certs, key)
+                .map_err(|e| EgressError::Settings(format!("client identity rejected: {e}")))?
+        }
+        None => wants_auth.with_no_client_auth(),
     };
     Ok(Arc::new(cfg))
 }

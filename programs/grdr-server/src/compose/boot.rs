@@ -8,7 +8,7 @@ use std::sync::Arc;
 use grdr_crypto::{FipsSelfTestReport, FipsTlsPolicy};
 use grdr_model::{KeyPurpose, SigningKeypairExt as _, StorageMode};
 use grdr_ports::ProfileKind;
-use grdr_server_config::{BootConfig, BootReferences};
+use grdr_server_config::{BootConfig, BootReferences, TokenRealms};
 use tracing::{error, info};
 
 use crate::auth::{SecretToken, ServerSecurityConfig};
@@ -51,9 +51,6 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         error!(code = %err.code, message = %err.message, next_step = %err.next_step, "Invalid router configuration");
         return Err(ExitCode::FAILURE);
     }
-    if let Some(declaration) = args.router.router_directory_import.as_deref() {
-        return Err(router::import_directory(&args.router, declaration));
-    }
     let env = |name: &str| std::env::var(name).ok();
     let mut settings = args.boot.load(&env).map_err(|err| {
         error!(code = %err.code, message = %err.message, "Invalid boot configuration");
@@ -66,7 +63,10 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         || selection.runs_task(Task::ConsoleSessionExpiry)
         || selection.runs_task(Task::OperatorSessionExpiry)
         || selection.runs_task(Task::OperatorBootstrap);
-    let browser_cfg = if selection.router_only() || !needs_browser {
+    let browser_cfg = if selection.router_only()
+        || args.router.router_directory_import.is_some()
+        || !needs_browser
+    {
         ParsedConfig::default()
     } else {
         bff::config::read(args.browser_auth_file.as_deref())
@@ -88,6 +88,13 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         error!(code = %err.code, message = %err.message, "Unsupported boot configuration");
         return Err(ExitCode::FAILURE);
     }
+    if let Some(declaration) = args.router.router_directory_import.as_deref() {
+        return Err(router::import_directory(
+            &args.router,
+            declaration,
+            boot.profile,
+        ));
+    }
     if selection.router_only() {
         return Err(router::run_standalone(
             &args.router,
@@ -101,10 +108,10 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
     let BootReferences {
         database_dsn,
         bus_credentials,
-        mut tokens,
+        tokens,
         ca_pem,
     } = boot
-        .resolve_references(
+        .resolve_references_for(
             args.postgres_dsn.map(SecretToken::expose_for_boot),
             serves_console
                 .then_some(args.api_token)
@@ -118,19 +125,17 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
                 .then_some(args.enroll_token)
                 .flatten()
                 .map(SecretToken::expose_for_boot),
+            TokenRealms {
+                api: serves_console,
+                operator: serves_operator,
+                enrolment: serves_console,
+            },
             &crate::boot_config::verify_boot_file_trust,
         )
         .map_err(|err| {
             error!(code = %err.code, message = %err.message, "Invalid boot configuration reference");
             ExitCode::FAILURE
         })?;
-    if !serves_console {
-        tokens.api = None;
-        tokens.enrolment = None;
-    }
-    if !serves_operator {
-        tokens.operator = None;
-    }
 
     if let Err(err) = boot.validate_storage(database_dsn.is_some()) {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");

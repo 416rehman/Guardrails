@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -105,7 +105,7 @@ fn limits() -> LimitsConfig {
 }
 
 fn declaration() -> DirectoryDeclaration {
-    DirectoryDeclaration::parse(DECLARATION, usize::MAX).expect("declaration")
+    DirectoryDeclaration::parse(DECLARATION, usize::MAX, true).expect("declaration")
 }
 
 fn directory(scratch: &Scratch, name: &str) -> Directory {
@@ -129,6 +129,8 @@ fn flags(scratch: &Scratch, shards: &[&str]) -> RouterFlags {
         cell_id: None,
         cell_router_url: None,
         cell_router_key: None,
+        cell_router_client_cert_file: None,
+        cell_router_client_key_file: None,
     }
 }
 
@@ -206,6 +208,52 @@ fn router_flags_reject_partial_configurations() {
         partial_tls.validate_partial().unwrap_err().code,
         super::CODE_ROUTER_CONFIG
     );
+
+    let mut partial_mtls = flags(&scratch, &["eu.db"]);
+    partial_mtls.router_bind = Some("127.0.0.1:0".to_owned());
+    partial_mtls.cell_id = Some("cell-a".to_owned());
+    partial_mtls.cell_router_url = Some("https://router.example".to_owned());
+    partial_mtls.cell_router_key = Some(router_public_key(&scratch));
+    partial_mtls.cell_router_client_cert_file = Some(scratch.path("client.pem"));
+    assert_eq!(
+        partial_mtls.validate_partial().unwrap_err().code,
+        super::CODE_ROUTER_CONFIG
+    );
+
+    let mut mtls_without_cell = flags(&scratch, &[]);
+    mtls_without_cell.router_key_file = None;
+    mtls_without_cell.router_provider_token_file = None;
+    mtls_without_cell.cell_router_client_cert_file = Some(scratch.path("client.pem"));
+    mtls_without_cell.cell_router_client_key_file = Some(scratch.path("client.key"));
+    assert_eq!(
+        mtls_without_cell.validate_partial().unwrap_err().code,
+        super::CODE_ROUTER_CONFIG
+    );
+}
+
+#[test]
+fn router_client_rejects_mtls_identity_over_plaintext_http() {
+    let scratch = Scratch::new();
+    let key = router_public_key(&scratch);
+    let result = RouterClient::new(RouterClientConfig {
+        origin: "http://127.0.0.1:8787",
+        public_key_b64: &key,
+        timeout: Duration::from_millis(200),
+        max_response_bytes: 4096,
+        max_clock_skew_secs: 60,
+        max_ttl_secs: 300,
+        negative_ttl_secs: 30,
+        capacity: 16,
+        stale_if_error_s: 60,
+        ca_pem: None,
+        client_identity: Some(grdr_egress::ClientIdentityPem {
+            cert_pem: b"cert",
+            key_pem: b"key",
+        }),
+        fips_mode: FipsStartupMode::BestEffort,
+        allow_plaintext_loopback: true,
+    });
+    assert!(result.is_err());
 }
 
 #[test]
@@ -270,12 +318,21 @@ region = "eu"
         ),
     ] {
         assert!(
-            DirectoryDeclaration::parse(&broken, usize::MAX).is_err(),
+            DirectoryDeclaration::parse(&broken, usize::MAX, true).is_err(),
             "{why} was accepted"
         );
     }
     assert!(
-        DirectoryDeclaration::parse(DECLARATION, 2).is_err(),
+        DirectoryDeclaration::parse(
+            "[[cell]]\nid = \"c\"\norigin = \"http://127.0.0.1:8787\"\nregion = \"eu\"\n",
+            usize::MAX,
+            false
+        )
+        .is_err(),
+        "loopback plaintext must be rejected when allow_plaintext_loopback is false"
+    );
+    assert!(
+        DirectoryDeclaration::parse(DECLARATION, 2, true).is_err(),
         "more organisations than the limit were accepted"
     );
 }
@@ -306,7 +363,8 @@ buckets = [2048, 4095]
 state = "active"
 "#;
     assert_eq!(
-        directory.replace(&DirectoryDeclaration::parse(draining_first, usize::MAX).expect("decl")),
+        directory
+            .replace(&DirectoryDeclaration::parse(draining_first, usize::MAX, true).expect("decl")),
         Ok(1)
     );
     let moved = directory
@@ -348,7 +406,7 @@ state = "active"
         "fetch cap returns limit + 1 rows so overflow is detected"
     );
     assert_eq!(
-        directory.replace(&DirectoryDeclaration::parse("", usize::MAX).expect("empty")),
+        directory.replace(&DirectoryDeclaration::parse("", usize::MAX, true).expect("empty")),
         Ok(3)
     );
     assert_eq!(
@@ -529,7 +587,17 @@ async fn router_lookup_is_rate_limited_with_no_store() {
     );
 }
 
-struct SlowShard;
+struct SlowShard {
+    interrupted: AtomicBool,
+}
+
+impl SlowShard {
+    fn new() -> Self {
+        Self {
+            interrupted: AtomicBool::new(false),
+        }
+    }
+}
 
 impl DirectoryShard for SlowShard {
     fn name(&self) -> &str {
@@ -544,6 +612,10 @@ impl DirectoryShard for SlowShard {
     fn provider_routes(&self, _: &str, _: usize) -> Result<Vec<OrganisationRoute>, CodedError> {
         std::thread::sleep(Duration::from_millis(400));
         Ok(Vec::new())
+    }
+
+    fn interrupt(&self) {
+        self.interrupted.store(true, Ordering::Release);
     }
 }
 
@@ -564,7 +636,7 @@ fn shard_with(
     imports: usize,
 ) -> Arc<dyn DirectoryShard> {
     let shard = Directory::open(&scratch.path(name)).expect("shard");
-    let decl = DirectoryDeclaration::parse(text, usize::MAX).expect("declaration");
+    let decl = DirectoryDeclaration::parse(text, usize::MAX, true).expect("declaration");
     for _ in 0..imports {
         shard.replace(&decl).expect("import");
     }
@@ -612,8 +684,13 @@ async fn router_provider_read_names_a_shard_that_did_not_answer() {
         "[[cell]]\nid = \"cell-a\"\norigin = \"https://cell-a.example\"\nregion = \"eu\"\n[[organisation]]\nid = \"org-a\"\nproviders = [\"prov-9\"]\n[[organisation.shard]]\ncell = \"cell-a\"\nbuckets = [0, 4095]\n",
         1,
     );
-    let fan_out = fan_out(vec![eu, Arc::new(SlowShard)]);
+    let slow = Arc::new(SlowShard::new());
+    let fan_out = fan_out(vec![eu, Arc::clone(&slow) as Arc<dyn DirectoryShard>]);
     let gathered = fan_out.provider("prov-9", 10).await;
+    assert!(
+        slow.interrupted.load(Ordering::Acquire),
+        "timed-out shard reads must trigger interrupt"
+    );
     assert_eq!(gathered.unavailable, ["slow"]);
     assert_eq!(
         gathered.routes.len(),
@@ -697,6 +774,7 @@ fn cell(id: &str, router_origin: &str, key: &str) -> Router {
         capacity: 16,
         stale_if_error_s: 60,
         ca_pem: None,
+        client_identity: None,
         fips_mode: FipsStartupMode::BestEffort,
         allow_plaintext_loopback: true,
     })

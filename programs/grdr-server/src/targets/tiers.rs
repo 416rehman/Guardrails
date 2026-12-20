@@ -130,13 +130,19 @@ impl TierRuntimes {
         if runtimes.is_empty() {
             return;
         }
-        let per_runtime = drain;
-        let _ = tokio::task::spawn_blocking(move || {
-            for runtime in runtimes {
-                runtime.shutdown_timeout(per_runtime);
-            }
-        })
-        .await;
+        let deadline = std::time::Instant::now().checked_add(drain);
+        let tasks: Vec<_> = runtimes
+            .into_iter()
+            .map(|runtime| {
+                tokio::task::spawn_blocking(move || {
+                    let remaining = deadline
+                        .map(|end| end.saturating_duration_since(std::time::Instant::now()))
+                        .unwrap_or(drain);
+                    runtime.shutdown_timeout(remaining);
+                })
+            })
+            .collect();
+        let _ = futures_util::future::join_all(tasks).await;
     }
 }
 
@@ -192,8 +198,10 @@ impl Admission {
         let retry_after_secs = retry_after_from_wait(self.wait);
         let deadline = tokio::time::Instant::now() + self.wait;
         loop {
-            // Register the waiter before checking state so a release between check and await is not missed.
+            // Pin and enable the waiter before checking state so a release between check and await is not missed.
             let notified = self.budget.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.try_reserve(body_bytes) {
                 return Ok(Admitted {
                     budget: Arc::clone(&self.budget),

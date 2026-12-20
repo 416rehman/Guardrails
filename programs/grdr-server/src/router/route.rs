@@ -37,11 +37,23 @@ pub(crate) struct RouteSigner {
 
 impl RouteSigner {
     pub(crate) fn open(key_file: &Path, ttl_s: u32) -> Result<Self, CodedError> {
-        if key_file.exists() {
+        let checked = if key_file.exists() {
             let file = File::open(key_file).map_err(|err| key_error(err.to_string()))?;
             crate::boot_config::verify_boot_file_trust(&file, key_file, BootFileKind::Secret)?;
-        }
+            Some(file)
+        } else {
+            None
+        };
         let keypair = load_or_create_keypair(key_file).map_err(|err| key_error(err.to_string()))?;
+        if let Some(file) = checked {
+            let linked = grdr_peer_os::verify_open_lock_file_linked(&file, key_file)
+                .map_err(|err| key_error(err.to_string()))?;
+            if !linked {
+                return Err(key_error(
+                    "the router key file changed while opening".to_owned(),
+                ));
+            }
+        }
         Ok(Self { keypair, ttl_s })
     }
 

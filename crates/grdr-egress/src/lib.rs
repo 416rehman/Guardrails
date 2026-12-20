@@ -31,6 +31,7 @@ pub use target::{
     validate_host_port, validate_url,
 };
 pub use tls::{
-    connect_tcp, connect_tls, default_tls_client_config, fips_rustls_provider,
-    rustls_provider_for_mode, tls_client_config_for_mode, tls_client_config_with_roots,
+    ClientIdentityPem, connect_tcp, connect_tls, default_tls_client_config, fips_rustls_provider,
+    rustls_provider_for_mode, tls_client_config_for_mode, tls_client_config_for_mode_with_identity,
+    tls_client_config_with_roots,
 };
