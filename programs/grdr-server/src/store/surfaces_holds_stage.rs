@@ -55,19 +55,18 @@ pub(super) fn lake_hold_request_for(hold: &Hold, evidence: &StoreData) -> Option
     for ps in &hold.scope.pseudonyms {
         let (_, resolved_sessions) = collect_subject_targets(evidence, ps);
         sessions.extend(resolved_sessions.into_iter().filter(|s| !s.is_empty()));
-        for user in &evidence.user_directory {
-            if user.id == *ps || user.email == *ps || user.pseudonym_id == *ps {
-                for dev in &evidence.devices {
-                    if dev.user_id.as_deref() == Some(user.id.as_str()) {
-                        devices.insert(dev.id.clone());
+    }
+    if sessions.is_empty() {
+        for ps in &hold.scope.pseudonyms {
+            for user in &evidence.user_directory {
+                if user.id == *ps || user.email == *ps || user.pseudonym_id == *ps {
+                    for dev in &evidence.devices {
+                        if dev.user_id.as_deref() == Some(user.id.as_str()) {
+                            devices.insert(dev.id.clone());
+                        }
                     }
                 }
             }
-        }
-    }
-    for att in &evidence.attempts {
-        if sessions.contains(&att.session_id) && !att.device_id.is_empty() {
-            devices.insert(att.device_id.clone());
         }
     }
     if sessions.is_empty() && devices.is_empty() {

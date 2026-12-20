@@ -2566,7 +2566,7 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
         g.compliance_mut(org_b).unwrap().legal_holds.push(beta_hold);
     }
     assert_eq!(state.flag_overdue_legal_holds(org_b, now).await.unwrap(), 1);
-    {
+    let beta_finding_id = {
         let g = state.inner.read().await;
         let beta_finding = g
             .findings
@@ -2582,7 +2582,22 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
             assert!(scoped_b.findings.iter().any(|f| f.id == beta_finding.id));
             assert!(!scoped_a.findings.iter().any(|f| f.id == beta_finding.id));
         }
-    }
+        beta_finding.id.clone()
+    };
+    assert!(
+        state
+            .findings_for(org_b)
+            .await
+            .iter()
+            .any(|f| f.id == beta_finding_id)
+    );
+    assert!(
+        !state
+            .findings_for(org_a)
+            .await
+            .iter()
+            .any(|f| f.id == beta_finding_id)
+    );
 
     // H2: Pseudonym-only hold protects matching attempts and receipts in trim_retained.
     {

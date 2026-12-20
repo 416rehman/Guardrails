@@ -95,6 +95,16 @@ impl AppState {
                 )
             })
             .unwrap_or_default();
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let prior_lake_req = if self.storage.is_some() && was_synced {
+            let tenant_evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+            existing_holds
+                .iter()
+                .find(|h| h.hold_id == trimmed_id && h.organisation == auth.tenant_id)
+                .and_then(|h| lake_hold_request_for(h, &tenant_evidence))
+        } else {
+            None
+        };
         let mut ledger = HoldsLedger {
             holds: existing_holds,
         };
@@ -110,9 +120,12 @@ impl AppState {
             .clone();
 
         let org_id = OrgId::new(&auth.tenant_id)?;
-        if self.storage.is_some() && was_synced {
+        let released_from_lake = if self.storage.is_some() && was_synced {
             self.release_lake_hold(&org_id, &released.hold_id, now.as_millisecond())?;
-        }
+            true
+        } else {
+            false
+        };
 
         let evidence_list: Vec<String> = evidence
             .iter()
@@ -160,7 +173,19 @@ impl AppState {
             released.hold_id.clone(),
         );
         // Persist released state before cascading erasures so ledger and lake stay idempotent on retry.
-        self.persist_store(&guard)?;
+        if let Err(err) = self.persist_store(&guard) {
+            if released_from_lake
+                && let Some(ref prior) = prior_lake_req
+                && let Err(rb_err) = self.place_lake_hold(&org_id, prior)
+            {
+                tracing::error!(
+                    hold_id = %released.hold_id,
+                    code = %rb_err.code,
+                    "failed to re-place released lake hold after persist_store error"
+                );
+            }
+            return Err(err);
+        }
         auth.mark_confirm_audit_recorded();
 
         let reprocessed = self
