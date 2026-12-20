@@ -42,6 +42,8 @@ pub struct ArtifactEntry {
     pub kind_other: Option<String>,
     pub scope: ArtifactScope,
     pub source_agent: String,
+    #[serde(default)]
+    pub source_agents: Vec<String>,
     pub path: String,
     pub content_digest: String,
     pub file_count: usize,

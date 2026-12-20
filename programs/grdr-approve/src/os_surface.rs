@@ -316,12 +316,13 @@ fn present_macos_dialog(prompt: &CanonicalApprovalPrompt) -> Result<ApprovalChoi
             "-e",
             "on run argv",
             "-e",
-            "choose from list (items 3 thru -1 of argv) with title (item 2 of argv) with prompt (item 1 of argv) default items {item 3 of argv} OK button name \"OK\" cancel button name (item 3 of argv)",
+            "choose from list (items 4 thru -1 of argv) with title (item 2 of argv) with prompt (item 1 of argv) default items {item 4 of argv} OK button name (item 3 of argv) cancel button name (item 4 of argv)",
             "-e",
             "end run",
             "--",
             &body,
             &title,
+            &say(prompt.locale, MessageKey::ApproveButtonConfirm, &[]),
         ]);
         for c in &prompt.choices {
             cmd.arg(prompt.button_label(*c));

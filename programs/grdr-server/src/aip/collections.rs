@@ -190,6 +190,18 @@ pub const ARTIFACT_FILTERS: &[FilterFieldSpec] = &[
         ty: FilterFieldType::Text,
     },
     FilterFieldSpec {
+        name: "content_digest",
+        ty: FilterFieldType::Text,
+    },
+    FilterFieldSpec {
+        name: "usage_count",
+        ty: FilterFieldType::U64,
+    },
+    FilterFieldSpec {
+        name: "risk_signals",
+        ty: FilterFieldType::TextSet,
+    },
+    FilterFieldSpec {
         name: "detected_at",
         ty: FilterFieldType::Timestamp,
     },
@@ -316,6 +328,14 @@ impl FilterRecord for ArtifactEntry {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "user_id" => self.user_id.clone().map(FilterValue::Text),
+            "content_digest" => Some(FilterValue::Text(self.content_digest.clone())),
+            "usage_count" => Some(FilterValue::U64(u64::from(self.usage_count))),
+            "risk_signals" => Some(FilterValue::TextSet(
+                self.risk_signals
+                    .iter()
+                    .map(|signal| signal.rule_id.clone())
+                    .collect(),
+            )),
             "detected_at" => Some(FilterValue::Timestamp(self.detected_at)),
             _ => None,
         }

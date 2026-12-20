@@ -3,7 +3,7 @@
 
 //! Dynamic P14 agent artifact route compilation and scan orchestration (`docs/design/05`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -16,9 +16,9 @@ use crate::artifact_tables::{kind_row, scope_row};
 use crate::artifacts_scan::{ArtifactRouteSpec, ScanContext, scan_route_set};
 use crate::catalogue::{AgentCatalogue, ArtifactRoute};
 use crate::inspection_pack::InspectionPack;
+use crate::resolved_set::ResolvedSet;
 
 const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
-const SHARED_SOURCE_AGENT: &str = "Shared";
 
 static EMBEDDED_ARTIFACT_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
 
@@ -45,24 +45,17 @@ fn push_route(
         return;
     };
     let key = (scope_rank, rel.to_owned(), kind_rank);
-    match specs.get_mut(&key) {
-        Some(existing) if existing.source_agent != agent_name => {
-            existing.source_agent = SHARED_SOURCE_AGENT.into();
-        }
-        None => {
-            specs.insert(
-                key,
-                ArtifactRouteSpec {
-                    relative_path: rel.to_owned(),
-                    kind,
-                    scope,
-                    source_agent: agent_name.to_owned(),
-                    mode: route.mode.clone(),
-                },
-            );
-        }
-        _ => {}
-    }
+    specs
+        .entry(key)
+        .or_insert_with(|| ArtifactRouteSpec {
+            relative_path: rel.to_owned(),
+            kind,
+            scope,
+            source_agents: BTreeSet::new(),
+            mode: route.mode.clone(),
+        })
+        .source_agents
+        .insert(agent_name.to_owned());
 }
 
 fn build_routes_from_catalogue(
@@ -140,14 +133,15 @@ pub fn scan_artifacts_for_roots_with_catalogue(
         now,
         fs,
     };
-    let mut entries = Vec::new();
+    let mut found = ResolvedSet::default();
     for (root, routes) in [(home, &home_routes), (workspace, &ws_routes)] {
         if let Some(root) = root {
-            scan_route_set(root, routes, &ctx, scanned_paths, warnings, &mut entries);
+            scan_route_set(root, routes, &ctx, scanned_paths, warnings, &mut found);
         }
     }
-    entries.sort_by(|a, b| a.id.cmp(&b.id));
-    entries.dedup_by(|a, b| a.id == b.id);
+    let mut entries = found.into_entries();
+    entries
+        .sort_by(|a, b| (a.kind, a.scope, &a.name, &a.id).cmp(&(b.kind, b.scope, &b.name, &b.id)));
     entries
 }
 

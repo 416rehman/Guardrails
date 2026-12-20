@@ -5,6 +5,7 @@
 
 pub mod abom;
 pub mod abom_formats;
+mod artifact_identity;
 mod artifact_tables;
 pub mod artifacts;
 mod artifacts_entry;
@@ -32,7 +33,8 @@ mod inspection_engine;
 #[cfg(feature = "content-scan")]
 mod inspection_load;
 pub mod inspection_pack;
-#[cfg(all(test, feature = "content-scan"))]
+#[cfg(test)]
+#[cfg(feature = "content-scan")]
 mod inspection_tests;
 pub mod install;
 mod install_entries;
@@ -41,6 +43,7 @@ mod json_edit;
 pub mod lineage;
 pub mod mdm_render;
 mod parse;
+mod resolved_set;
 #[cfg(test)]
 mod test_fs;
 pub mod triage;

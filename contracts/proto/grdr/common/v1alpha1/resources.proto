@@ -53,12 +53,14 @@ message McpServerEntry {
   string transport = 2 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Executable command or endpoint URL.
   string command = 3 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
-  // Agent harness that declared this MCP server.
+  // First of source_agents: the agent harness that declared this MCP server.
   string source_agent = 4 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Host configuration file path.
   string config_path = 5 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   // True when pinned to an approved digest or manifest.
   bool pinned = 6 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Every agent harness that declares this server in the same configuration file, sorted by name.
+  repeated string source_agents = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -89,7 +91,7 @@ message DiscoveredAgent {
 
 // Discovered agent artifact such as a skill, rule, plugin, command, or subagent.
 message ArtifactEntry {
-  // Unique artifact identifier.
+  // Stable identity over install scope, route and relative path; content_digest is the version.
   string id = 1 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // Artifact name.
   string name = 2 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
@@ -97,18 +99,18 @@ message ArtifactEntry {
   ArtifactKind kind = 3 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // Filesystem installation scope.
   ArtifactScope scope = 4 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
-  // Originating agent harness.
+  // First of source_agents: the originating agent harness.
   string source_agent = 5 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Host path of the artifact manifest or file.
   string path = 6 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   // SHA-256 content digest.
-  string content_digest = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  string content_digest = 7 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // File count inside the artifact directory.
   uint64 file_count = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Total byte size.
   uint64 total_bytes = 9 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Observed invocation count.
-  uint32 usage_count = 10 [(data_class) = DATA_CLASS_STRUCTURAL, (sortable) = true];
+  uint32 usage_count = 10 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // True when pinned by policy or digest.
   bool pinned = 11 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Retired: risk flags are now rule matches in `risk_signals`.
@@ -124,8 +126,10 @@ message ArtifactEntry {
   string detected_at = 16 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // Optional custom artifact kind label when ARTIFACT_KIND_OTHER is used.
   optional string kind_other = 17 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Every agent harness whose route leads to this artifact, sorted by name.
+  repeated string source_agents = 18 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Rules of the artifact-inspection pack that matched the artifact.
-  repeated ArtifactRiskSignal risk_signals = 18 [(data_class) = DATA_CLASS_DERIVED];
+  repeated ArtifactRiskSignal risk_signals = 19 [(data_class) = DATA_CLASS_DERIVED, (filterable) = true];
   reserved 900 to 999;
 }
 

@@ -4,6 +4,7 @@
 //! Symlink-safe walk of the artifact routes a catalogue declares. How each route is read comes
 //! from its declared mode; what is risky comes from the inspection pack.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -11,10 +12,12 @@ use jiff::Timestamp;
 use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope};
 use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 
+use crate::artifact_identity::kind_tag;
 use crate::artifacts_entry::build_artifact_entry;
 use crate::catalogue::ArtifactRouteMode;
 use crate::inspection_pack::InspectionPack;
 use crate::parse::display_path;
+use crate::resolved_set::{ResolvedSet, resolved_path};
 
 const SKILL_MANIFEST: &str = "SKILL.md";
 
@@ -22,7 +25,7 @@ pub(crate) struct ArtifactRouteSpec {
     pub(crate) relative_path: String,
     pub(crate) kind: ArtifactKind,
     pub(crate) scope: ArtifactScope,
-    pub(crate) source_agent: String,
+    pub(crate) source_agents: BTreeSet<String>,
     pub(crate) mode: ArtifactRouteMode,
 }
 
@@ -39,7 +42,7 @@ pub(crate) fn scan_route_set(
     ctx: &ScanContext<'_>,
     scanned_paths: &mut Vec<String>,
     warnings: &mut Vec<String>,
-    out: &mut Vec<ArtifactEntry>,
+    out: &mut ResolvedSet<ArtifactEntry>,
 ) {
     for spec in routes {
         if validate_safe_rel_path(&spec.relative_path, false, false, false).is_err() {
@@ -68,20 +71,22 @@ fn scan_single_file(
     target: &Path,
     ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
-    out: &mut Vec<ArtifactEntry>,
+    out: &mut ResolvedSet<ArtifactEntry>,
 ) {
     if !ctx.fs.is_regular_file_nofollow(target) {
         return;
     }
     let name = file_name(target, "rule");
-    out.extend(build_artifact_entry(
+    if let Some(entry) = build_artifact_entry(
         ctx,
         spec,
         &name,
         target,
         std::slice::from_ref(&target.to_path_buf()),
         warnings,
-    ));
+    ) {
+        out.absorb(resolved_path(target), kind_tag(spec.kind), entry);
+    }
 }
 
 fn scan_dir_children(
@@ -89,7 +94,7 @@ fn scan_dir_children(
     target: &Path,
     ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
-    out: &mut Vec<ArtifactEntry>,
+    out: &mut ResolvedSet<ArtifactEntry>,
 ) {
     let fs = ctx.fs;
     if !fs.is_regular_dir_nofollow(target) {
@@ -118,14 +123,9 @@ fn scan_dir_children(
             continue;
         }
         let name = file_name(&child_path, "artifact");
-        out.extend(build_artifact_entry(
-            ctx,
-            spec,
-            &name,
-            &child_path,
-            &files,
-            warnings,
-        ));
+        if let Some(entry) = build_artifact_entry(ctx, spec, &name, &child_path, &files, warnings) {
+            out.absorb(resolved_path(&child_path), kind_tag(spec.kind), entry);
+        }
     }
 }
 
@@ -135,7 +135,7 @@ fn scan_file_children(
     extension: &str,
     ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
-    out: &mut Vec<ArtifactEntry>,
+    out: &mut ResolvedSet<ArtifactEntry>,
 ) {
     if !ctx.fs.is_regular_dir_nofollow(target) {
         return;
@@ -156,14 +156,16 @@ fn scan_file_children(
             .and_then(|s| s.to_str())
             .unwrap_or("rule")
             .to_string();
-        out.extend(build_artifact_entry(
+        if let Some(entry) = build_artifact_entry(
             ctx,
             spec,
             &name,
             &child_path,
             std::slice::from_ref(&child_path),
             warnings,
-        ));
+        ) {
+            out.absorb(resolved_path(&child_path), kind_tag(spec.kind), entry);
+        }
     }
 }
 

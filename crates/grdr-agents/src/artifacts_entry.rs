@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 use grdr_crypto::{Sha256Hasher, encode_lower_hex};
 use grdr_model::{ArtifactEntry, slugify_id};
 
-use crate::artifact_tables::{kind_row, scope_row};
+use crate::artifact_identity::artifact_id;
 use crate::artifacts_scan::{ArtifactRouteSpec, ScanContext};
+use crate::catalogue::ArtifactRouteMode;
 use crate::inspection_engine::Inspection;
 use crate::parse::display_path;
+use crate::resolved_set::AgentSourced;
 
 pub(crate) fn build_artifact_entry(
     ctx: &ScanContext<'_>,
@@ -22,8 +24,6 @@ pub(crate) fn build_artifact_entry(
     files: &[PathBuf],
     warnings: &mut Vec<String>,
 ) -> Option<ArtifactEntry> {
-    let (_, kind_tag) = kind_row(spec.kind)?;
-    let (_, scope_tag) = scope_row(spec.scope)?;
     let bounds = ctx.inspection.bounds;
     let mut tree_hasher = Sha256Hasher::new();
     let mut total_bytes: u64 = 0;
@@ -80,16 +80,21 @@ pub(crate) fn build_artifact_entry(
         ));
     }
 
-    Some(ArtifactEntry {
-        id: format!(
-            "art_{kind_tag}_{scope_tag}_{}",
-            slugify_id(name, 36, "artifact")
-        ),
+    let item = match spec.mode {
+        ArtifactRouteMode::File => String::new(),
+        _ => root_path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
+    let mut entry = ArtifactEntry {
+        id: artifact_id(spec.kind, spec.scope, &spec.relative_path, &item),
         name: name.to_string(),
         kind: spec.kind,
         kind_other: None,
         scope: spec.scope,
-        source_agent: spec.source_agent.to_string(),
+        source_agent: String::new(),
+        source_agents: Vec::new(),
         path: display_path(root_path),
         content_digest: encode_lower_hex(&tree_hasher.finalize_digest()),
         file_count,
@@ -101,5 +106,7 @@ pub(crate) fn build_artifact_entry(
         device_name: ctx.device_name.to_string(),
         user_id: None,
         detected_at: ctx.now,
-    })
+    };
+    entry.set_source_agents(spec.source_agents.iter().cloned().collect());
+    Some(entry)
 }
