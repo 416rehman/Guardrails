@@ -9,6 +9,7 @@ use unicode_normalization::UnicodeNormalization as _;
 use crate::analyze::mcp_diff::{is_combining_mark, is_invisible_or_bidi_char, map_confusable_char};
 
 const RAW_SCAN_MULTIPLIER: usize = 4;
+const MAX_PHRASE_NORM_BYTES: usize = 512;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct NormalizedViews {
@@ -17,6 +18,7 @@ pub(crate) struct NormalizedViews {
     pub(crate) confusable_stripped: String,
     pub(crate) confusable_spaced: String,
     pub(crate) case_preserved: String,
+    pub(crate) case_preserved_spaced: String,
     pub(crate) invisible_char_count: usize,
     pub(crate) truncated: bool,
 }
@@ -25,41 +27,63 @@ pub(crate) struct NormalizedViews {
 pub(crate) struct NormalizedSlices {
     pub(crate) head: NormalizedViews,
     pub(crate) tail: Option<NormalizedViews>,
+    pub(crate) comment_stripped_head: Option<NormalizedViews>,
+    pub(crate) comment_stripped_tail: Option<NormalizedViews>,
     pub(crate) truncated: bool,
 }
 
 /// Normalises a bounded head slice (stripping invisible/whitespace padding before filling `max_bytes`)
 /// and, when raw bytes remain unread, a bounded non-overlapping tail slice so tail payloads are scanned.
+/// Primary views keep HTML comment contents; when `<!--` appears within the scanned slice, secondary
+/// comment-stripped views are also produced so mid-phrase comments cannot split directives.
 pub(crate) fn normalize_bounded_slices(raw: &str, max_bytes: usize) -> NormalizedSlices {
     let cap = max_bytes.clamp(1, MAX_INSTRUCTION_SCAN_BYTES_CAP);
     let max_raw = cap
         .saturating_mul(RAW_SCAN_MULTIPLIER)
         .min(MAX_INSTRUCTION_SCAN_BYTES_CAP);
-    let (head, consumed) = normalize_window(raw, cap, max_raw, true);
-    let truncated = head.truncated || consumed < raw.len();
-    let tail = if truncated && consumed < raw.len() {
+    let (head, consumed) = normalize_window(raw, cap, max_raw, true, false);
+    let head_prefix = raw
+        .get(..floor_char_boundary(raw, raw.len().min(max_raw)))
+        .unwrap_or("");
+    let comment_stripped_head = head_prefix
+        .contains("<!--")
+        .then(|| normalize_window(raw, cap, max_raw, true, true).0);
+    let mut truncated = head.truncated
+        || consumed < raw.len()
+        || comment_stripped_head.as_ref().is_some_and(|v| v.truncated);
+    let (tail, comment_stripped_tail) = if truncated && consumed < raw.len() {
         let tail_start = floor_char_boundary(raw, raw.len().saturating_sub(cap)).max(consumed);
         let tail_slice = raw.get(tail_start..).unwrap_or("");
         if tail_slice.is_empty() {
-            None
+            (None, None)
         } else {
-            let (views, _) = normalize_window(tail_slice, cap, cap, true);
-            Some(views)
+            let (views, _) = normalize_window(tail_slice, cap, cap, true, false);
+            let stripped = tail_slice
+                .contains("<!--")
+                .then(|| normalize_window(tail_slice, cap, cap, true, true).0);
+            truncated |= views.truncated || stripped.as_ref().is_some_and(|v| v.truncated);
+            (Some(views), stripped)
         }
     } else {
-        None
+        (None, None)
     };
     NormalizedSlices {
         head,
         tail,
+        comment_stripped_head,
+        comment_stripped_tail,
         truncated,
     }
 }
 
 /// Normalises a single short catalog phrase using the exact same character folding rules.
-pub(crate) fn normalize_phrase(raw: &str) -> (String, String) {
-    let (views, _) = normalize_window(raw, raw.len().saturating_mul(4).max(16), usize::MAX, true);
-    (views.lowered_stripped, views.confusable_stripped)
+pub(crate) fn normalize_phrase(raw: &str) -> Result<(String, String), &'static str> {
+    let max_raw = MAX_PHRASE_NORM_BYTES.saturating_mul(RAW_SCAN_MULTIPLIER);
+    let (views, consumed) = normalize_window(raw, MAX_PHRASE_NORM_BYTES, max_raw, true, false);
+    if views.truncated || consumed < raw.len() {
+        return Err("phrase exceeds normalised byte cap");
+    }
+    Ok((views.lowered_stripped, views.confusable_stripped))
 }
 
 #[derive(Default)]
@@ -96,11 +120,18 @@ impl ViewState {
     }
 }
 
+enum EscapeScan {
+    Complete(usize),
+    Unterminated,
+    Other,
+}
+
 fn normalize_window(
     raw: &str,
     max_out_bytes: usize,
     max_raw_bytes: usize,
     strip_emphasis: bool,
+    strip_html_comments: bool,
 ) -> (NormalizedViews, usize) {
     let mut invisible_count: usize = 0;
     let mut lowered_stripped = String::new();
@@ -108,12 +139,14 @@ fn normalize_window(
     let mut confusable_stripped = String::new();
     let mut confusable_spaced = String::new();
     let mut case_preserved = String::new();
+    let mut case_preserved_spaced = String::new();
 
     let mut st_ls = ViewState { prev_space: true };
     let mut st_lsp = ViewState { prev_space: true };
     let mut st_cs = ViewState { prev_space: true };
     let mut st_csp = ViewState { prev_space: true };
     let mut st_cp = ViewState { prev_space: true };
+    let mut st_cps = ViewState { prev_space: true };
 
     let mut truncated = false;
     let bytes = raw.as_bytes();
@@ -122,39 +155,86 @@ fn normalize_window(
 
     while idx < raw_limit {
         let b = bytes.get(idx).copied().unwrap_or(0);
-        // Strip ANSI CSI / OSC escape sequences without regex backtracking.
+        // Strip ANSI CSI / OSC escape sequences strictly within `raw_limit`.
         if b == 0x1B {
-            if let Some(next_idx) = skip_ansi_escape(bytes, idx) {
-                invisible_count = invisible_count.saturating_add(1);
-                idx = next_idx;
+            invisible_count = invisible_count.saturating_add(1);
+            match skip_ansi_escape(bytes, idx, raw_limit) {
+                EscapeScan::Complete(next_idx) => {
+                    idx = next_idx;
+                    continue;
+                }
+                EscapeScan::Unterminated => {
+                    truncated = true;
+                    idx = idx.saturating_add(1);
+                    continue;
+                }
+                EscapeScan::Other => {
+                    idx = idx.saturating_add(1);
+                    continue;
+                }
+            }
+        }
+        if b == b'<'
+            && idx.saturating_add(4) <= raw_limit
+            && bytes.get(idx..idx.saturating_add(4)) == Some(b"<!--")
+        {
+            if strip_html_comments {
+                if let Some(next_idx) = skip_html_comment(bytes, idx, raw_limit) {
+                    if !st_lsp.push_space(&mut lowered_spaced, max_out_bytes)
+                        || !st_csp.push_space(&mut confusable_spaced, max_out_bytes)
+                        || !st_cp.push_space(&mut case_preserved, max_out_bytes)
+                        || !st_cps.push_space(&mut case_preserved_spaced, max_out_bytes)
+                    {
+                        truncated = true;
+                        break;
+                    }
+                    idx = next_idx;
+                    continue;
+                }
+                truncated = true;
+                idx = idx.saturating_add(4);
                 continue;
             }
-            invisible_count = invisible_count.saturating_add(1);
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        // Strip HTML comments (<!-- ... -->) so mid-phrase comments cannot split directives.
-        if b == b'<'
-            && bytes.get(idx..idx.saturating_add(4)) == Some(b"<!--")
-            && let Some(next_idx) = skip_html_comment(bytes, idx)
-        {
-            if !st_lsp.push_space(&mut lowered_spaced, max_out_bytes)
-                || !st_csp.push_space(&mut confusable_spaced, max_out_bytes)
-                || !st_cp.push_space(&mut case_preserved, max_out_bytes)
-            {
+            let ok = st_ls.push_space(&mut lowered_stripped, max_out_bytes)
+                && st_lsp.push_space(&mut lowered_spaced, max_out_bytes)
+                && st_cs.push_space(&mut confusable_stripped, max_out_bytes)
+                && st_csp.push_space(&mut confusable_spaced, max_out_bytes)
+                && st_cp.push_space(&mut case_preserved, max_out_bytes)
+                && st_cps.push_space(&mut case_preserved_spaced, max_out_bytes);
+            if !ok {
                 truncated = true;
                 break;
             }
-            idx = next_idx;
+            idx = idx.saturating_add(4);
+            continue;
+        }
+        if !strip_html_comments
+            && b == b'-'
+            && idx.saturating_add(3) <= raw_limit
+            && bytes.get(idx..idx.saturating_add(3)) == Some(b"-->")
+        {
+            let ok = st_ls.push_space(&mut lowered_stripped, max_out_bytes)
+                && st_lsp.push_space(&mut lowered_spaced, max_out_bytes)
+                && st_cs.push_space(&mut confusable_stripped, max_out_bytes)
+                && st_csp.push_space(&mut confusable_spaced, max_out_bytes)
+                && st_cp.push_space(&mut case_preserved, max_out_bytes)
+                && st_cps.push_space(&mut case_preserved_spaced, max_out_bytes);
+            if !ok {
+                truncated = true;
+                break;
+            }
+            idx = idx.saturating_add(3);
             continue;
         }
         // Join hyphenated line breaks (`-\n` or `-\r\n`) in phrase views.
         if b == b'-' {
-            if bytes.get(idx.saturating_add(1)) == Some(&b'\n') {
+            if idx.saturating_add(1) < raw_limit && bytes.get(idx.saturating_add(1)) == Some(&b'\n')
+            {
                 idx = idx.saturating_add(2);
                 continue;
             }
-            if bytes.get(idx.saturating_add(1)) == Some(&b'\r')
+            if idx.saturating_add(2) < raw_limit
+                && bytes.get(idx.saturating_add(1)) == Some(&b'\r')
                 && bytes.get(idx.saturating_add(2)) == Some(&b'\n')
             {
                 idx = idx.saturating_add(3);
@@ -177,11 +257,12 @@ fn normalize_window(
 
         for ch in raw_ch.nfkc() {
             if is_invisible_or_bidi_char(ch)
-                || (ch.is_ascii_control() && !matches!(ch, '\n' | '\r' | '\t'))
+                || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
             {
                 invisible_count = invisible_count.saturating_add(1);
                 if !st_lsp.push_space(&mut lowered_spaced, max_out_bytes)
                     || !st_csp.push_space(&mut confusable_spaced, max_out_bytes)
+                    || !st_cps.push_space(&mut case_preserved_spaced, max_out_bytes)
                 {
                     truncated = true;
                     break;
@@ -194,7 +275,8 @@ fn normalize_window(
                     && st_lsp.push_space(&mut lowered_spaced, max_out_bytes)
                     && st_cs.push_space(&mut confusable_stripped, max_out_bytes)
                     && st_csp.push_space(&mut confusable_spaced, max_out_bytes)
-                    && st_cp.push_space(&mut case_preserved, max_out_bytes);
+                    && st_cp.push_space(&mut case_preserved, max_out_bytes)
+                    && st_cps.push_space(&mut case_preserved_spaced, max_out_bytes);
                 if !ok {
                     truncated = true;
                     break;
@@ -207,7 +289,8 @@ fn normalize_window(
                     && st_lsp.push_space(&mut lowered_spaced, max_out_bytes)
                     && st_cs.push_space(&mut confusable_stripped, max_out_bytes)
                     && st_csp.push_space(&mut confusable_spaced, max_out_bytes)
-                    && st_cp.push_space(&mut case_preserved, max_out_bytes);
+                    && st_cp.push_space(&mut case_preserved, max_out_bytes)
+                    && st_cps.push_space(&mut case_preserved_spaced, max_out_bytes);
                 if !ok {
                     truncated = true;
                     break;
@@ -216,7 +299,9 @@ fn normalize_window(
             }
             let mut cp_buf = [0_u8; 4];
             let cp_str = mapped.encode_utf8(&mut cp_buf);
-            if !st_cp.push_str(&mut case_preserved, cp_str, max_out_bytes) {
+            if !st_cp.push_str(&mut case_preserved, cp_str, max_out_bytes)
+                || !st_cps.push_str(&mut case_preserved_spaced, cp_str, max_out_bytes)
+            {
                 truncated = true;
                 break;
             }
@@ -258,6 +343,7 @@ fn normalize_window(
     ViewState::finish(&mut confusable_stripped);
     ViewState::finish(&mut confusable_spaced);
     ViewState::finish(&mut case_preserved);
+    ViewState::finish(&mut case_preserved_spaced);
 
     (
         NormalizedViews {
@@ -266,6 +352,7 @@ fn normalize_window(
             confusable_stripped,
             confusable_spaced,
             case_preserved,
+            case_preserved_spaced,
             invisible_char_count: invisible_count,
             truncated,
         },
@@ -281,36 +368,53 @@ fn normalize_punctuation(ch: char) -> char {
     }
 }
 
-fn skip_ansi_escape(bytes: &[u8], esc_idx: usize) -> Option<usize> {
-    let next = bytes.get(esc_idx.saturating_add(1)).copied()?;
+fn skip_ansi_escape(bytes: &[u8], esc_idx: usize, raw_limit: usize) -> EscapeScan {
+    let limit = raw_limit.min(bytes.len());
+    let next_idx = esc_idx.saturating_add(1);
+    if next_idx >= limit {
+        return EscapeScan::Unterminated;
+    }
+    let Some(&next) = bytes.get(next_idx) else {
+        return EscapeScan::Unterminated;
+    };
     let mut i = esc_idx.saturating_add(2);
     if next == b'[' {
-        while let Some(&cur) = bytes.get(i) {
+        while i < limit {
+            let Some(&cur) = bytes.get(i) else {
+                break;
+            };
             i = i.saturating_add(1);
             if (0x40..=0x7E).contains(&cur) {
-                return Some(i);
+                return EscapeScan::Complete(i);
             }
         }
-        return Some(bytes.len());
+        return EscapeScan::Unterminated;
     }
     if next == b']' {
-        while let Some(&cur) = bytes.get(i) {
+        while i < limit {
+            let Some(&cur) = bytes.get(i) else {
+                break;
+            };
             if cur == 0x07 {
-                return Some(i.saturating_add(1));
+                return EscapeScan::Complete(i.saturating_add(1));
             }
-            if cur == 0x1B && bytes.get(i.saturating_add(1)) == Some(&b'\\') {
-                return Some(i.saturating_add(2));
+            if cur == 0x1B
+                && i.saturating_add(1) < limit
+                && bytes.get(i.saturating_add(1)) == Some(&b'\\')
+            {
+                return EscapeScan::Complete(i.saturating_add(2));
             }
             i = i.saturating_add(1);
         }
-        return Some(bytes.len());
+        return EscapeScan::Unterminated;
     }
-    None
+    EscapeScan::Other
 }
 
-fn skip_html_comment(bytes: &[u8], start: usize) -> Option<usize> {
+fn skip_html_comment(bytes: &[u8], start: usize, raw_limit: usize) -> Option<usize> {
+    let limit = raw_limit.min(bytes.len());
     let mut i = start.saturating_add(4);
-    while i.saturating_add(2) < bytes.len() {
+    while i.saturating_add(2) < limit {
         if bytes.get(i..i.saturating_add(3)) == Some(b"-->") {
             return Some(i.saturating_add(3));
         }

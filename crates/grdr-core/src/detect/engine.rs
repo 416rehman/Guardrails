@@ -364,11 +364,8 @@ impl SigmaDetectionEngine {
         let finding_id = finding.id.clone();
         out.findings.push(finding);
         if rule.status != SigmaStatus::Deprecated && rule.origin == RuleOrigin::Official {
-            let target_session_id = if ev.root_session_id.is_empty() {
-                ev.session_id
-            } else {
-                ev.root_session_id
-            };
+            let root = ev.root_session_id.trim();
+            let target_session_id = if root.is_empty() { ev.session_id } else { root };
             for label in &rule.sets_labels {
                 if effective_mode == Mode::Watch && !label_allows_watch(label) {
                     continue;

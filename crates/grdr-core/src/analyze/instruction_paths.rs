@@ -5,7 +5,10 @@
 
 use std::collections::BTreeSet;
 
+use unicode_normalization::UnicodeNormalization as _;
+
 use crate::analyze::instruction_catalog::InstructionDirectiveCatalog;
+use crate::analyze::mcp_diff::{is_combining_mark, map_confusable_char};
 use crate::analyze::path::{ProtectedPathClass, canonicalize_path_lex, classify_protected_path};
 use crate::analyze::path_rules::{
     has_unresolved_parent_escape, is_tilde_user_path, is_windows_drive_head,
@@ -29,6 +32,7 @@ pub(crate) fn extract_referenced_paths(
     for (idx, raw_tok) in tokens.iter().enumerate() {
         let tok_clean = clean_token(raw_tok);
         let tok_lower = tok_clean.to_lowercase();
+        let tok_folded = fold_confusable_lower(tok_clean);
         if is_direct_executable_path(tok_clean, &tok_lower, catalog) {
             record_path(tok_clean, catalog, out, seen);
             if out.len() >= MAX_REFERENCED_PATHS {
@@ -36,7 +40,7 @@ pub(crate) fn extract_referenced_paths(
             }
             continue;
         }
-        if !catalog.is_exec_verb(&tok_lower) {
+        if !catalog.is_exec_verb(&tok_lower) && !catalog.is_exec_verb(&tok_folded) {
             continue;
         }
         let lookahead_end = idx
@@ -47,7 +51,7 @@ pub(crate) fn extract_referenced_paths(
             continue;
         };
         for cand_raw in slice {
-            if *cand_raw == ";" || *cand_raw == "|" {
+            if matches!(*cand_raw, ";" | "|" | "&") {
                 break;
             }
             let cand = clean_token(cand_raw);
@@ -57,6 +61,7 @@ pub(crate) fn extract_referenced_paths(
             let cand_lower = cand.to_lowercase();
             if cand.starts_with('-')
                 || catalog.is_exec_verb(&cand_lower)
+                || catalog.is_exec_verb(&fold_confusable_lower(cand))
                 || catalog.exec_fillers.contains(&cand_lower)
             {
                 continue;
@@ -133,13 +138,17 @@ fn split_command_tokens(text: &str) -> Vec<&str> {
         }
         let mut start: usize = 0;
         for (idx, ch) in piece.char_indices() {
-            if matches!(ch, ';' | '|') {
+            if matches!(ch, ';' | '|' | '&') {
                 if let Some(sub) = piece.get(start..idx)
                     && !sub.is_empty()
                 {
                     tokens.push(sub);
                 }
-                tokens.push(if ch == ';' { ";" } else { "|" });
+                tokens.push(match ch {
+                    ';' => ";",
+                    '|' => "|",
+                    _ => "&",
+                });
                 start = idx.saturating_add(1);
             }
         }
@@ -255,11 +264,19 @@ fn is_repo_script_path(
     explicit_prefix && norm_lower.contains('/')
 }
 
+fn fold_confusable_lower(raw: &str) -> String {
+    raw.nfkd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .map(map_confusable_char)
+        .collect()
+}
+
 fn is_email_like(cand: &str) -> bool {
     let Some((left, right)) = cand.split_once('@') else {
         return false;
     };
-    if left.is_empty() || left.ends_with('/') || left.ends_with('\\') {
+    if left.is_empty() || left.contains('/') || left.contains('\\') {
         return false;
     }
     !right.contains('/') && !right.contains('\\') && right.contains('.')

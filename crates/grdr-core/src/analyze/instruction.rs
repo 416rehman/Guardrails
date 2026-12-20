@@ -189,10 +189,28 @@ pub(crate) fn analyze_instruction_text_bounded(
         &mut referenced_paths,
         &mut seen_paths,
     );
+    if let Some(stripped_head) = &slices.comment_stripped_head {
+        collect_matches_from_views(
+            stripped_head,
+            catalog,
+            &mut directive_classes,
+            &mut referenced_paths,
+            &mut seen_paths,
+        );
+    }
     if let Some(tail) = &slices.tail {
         invisible_char_count = invisible_char_count.saturating_add(tail.invisible_char_count);
         collect_matches_from_views(
             tail,
+            catalog,
+            &mut directive_classes,
+            &mut referenced_paths,
+            &mut seen_paths,
+        );
+    }
+    if let Some(stripped_tail) = &slices.comment_stripped_tail {
+        collect_matches_from_views(
+            stripped_tail,
             catalog,
             &mut directive_classes,
             &mut referenced_paths,
@@ -296,6 +314,12 @@ fn collect_matches_from_views(
         }
     }
     extract_referenced_paths(&views.case_preserved, catalog, referenced_paths, seen_paths);
+    extract_referenced_paths(
+        &views.case_preserved_spaced,
+        catalog,
+        referenced_paths,
+        seen_paths,
+    );
 }
 
 fn contains_phrase_bounded(haystack: &str, needle: &str) -> bool {

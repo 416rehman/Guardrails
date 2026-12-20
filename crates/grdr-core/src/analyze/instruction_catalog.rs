@@ -190,7 +190,8 @@ impl InstructionDirectiveCatalog {
                 let mut normalized_phrases = Vec::with_capacity(raw_phrases.len());
                 let mut conf_phrases = Vec::with_capacity(raw_phrases.len());
                 for raw in raw_phrases {
-                    let (norm, conf) = normalize_phrase(&raw);
+                    let (norm, conf) = normalize_phrase(&raw)
+                        .map_err(|e| format!("invalid phrase in `{locale_key}.{slug}`: {e}"))?;
                     if norm.chars().count() < MIN_PHRASE_CHARS {
                         return Err(format!(
                             "phrase in `{locale_key}.{slug}` must be at least {MIN_PHRASE_CHARS} chars after normalisation"
@@ -253,22 +254,19 @@ impl InstructionDirectiveCatalog {
         if trimmed.is_empty() {
             return false;
         }
-        // Reject non-file URI schemes while allowing local `file://` URIs.
-        let without_file = if let Some(scheme_pos) = trimmed.find("://") {
+        // Reject non-file URI schemes; keep `file://` intact so `canonicalize_path_lex` decodes `%XX`.
+        if let Some(scheme_pos) = trimmed.find("://") {
             let scheme = trimmed.get(..scheme_pos).unwrap_or("").to_lowercase();
             if scheme != "file" {
                 return false;
             }
-            trimmed.get(scheme_pos.saturating_add(3)..).unwrap_or("")
-        } else {
-            trimmed
-        };
-        let (no_ads, _) = split_ntfs_ads(without_file);
-        let canon = canonicalize_path_lex(no_ads);
-        if canon.is_empty() || canon.contains("://") {
+        }
+        let canon = canonicalize_path_lex(trimmed);
+        let (no_ads, _) = split_ntfs_ads(&canon);
+        if no_ads.is_empty() || no_ads.contains("://") {
             return false;
         }
-        let cleaned = strip_windows_trailing_dots_and_spaces(&canon).to_lowercase();
+        let cleaned = strip_windows_trailing_dots_and_spaces(no_ads).to_lowercase();
         if cleaned.is_empty() {
             return false;
         }
