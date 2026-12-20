@@ -5,20 +5,17 @@
 //! Local SQLite flight recorder (`recorder.db`) with RFC 8878 zstd compression,
 //! 256 MiB cache cap, `secure_delete`, >=24h TTL retention, and bounded look-back queries.
 
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use grdr_schema::capture::{CaptureDisposition, CaptureLevel};
 use rusqlite::{Connection, params};
 use thiserror::Error;
 
-use crate::fs_hardening::{ensure_verified_parent_dir, redact_path_label, set_private_file_perms};
 pub use crate::recorder_activity::RecordOwner;
 use crate::recorder_retention::{
-    enforce_cache_cap_rows, enforce_sqlite_sidecars_private, ensure_sqlite_family_not_symlink,
-    purge_expired_rows,
+    enforce_cache_cap_rows, enforce_sqlite_sidecars_private, purge_expired_rows,
 };
+use crate::sqlite_open::open_private_connection;
 use crate::zstd_frame::{ZstdFrameError, compress_zstd_frame, decompress_zstd_frame};
 
 pub const DEFAULT_RECORDER_TTL_SECS: i64 = 72 * 3600;
@@ -86,36 +83,7 @@ impl FlightRecorderDb {
             });
         }
         let target = path.as_ref();
-        if let Some(parent) = target.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            ensure_verified_parent_dir(parent)
-                .map_err(|detail| RecorderError::InvalidArgument { detail })?;
-        }
-        ensure_sqlite_family_not_symlink(target)?;
-        #[cfg(unix)]
-        let pre_meta = std::fs::symlink_metadata(target).ok();
-
-        let conn = Connection::open(target).map_err(|err| RecorderError::Sqlite {
-            detail: format!("open {}: {err}", redact_path_label(target)),
-        })?;
-        ensure_sqlite_family_not_symlink(target)?;
-        #[cfg(unix)]
-        if let Some(pre) = pre_meta {
-            let post = std::fs::symlink_metadata(target).map_err(|err| RecorderError::Sqlite {
-                detail: format!("re-stat {}: {err}", redact_path_label(target)),
-            })?;
-            if pre.dev() != post.dev() || pre.ino() != post.ino() {
-                return Err(RecorderError::InvalidArgument {
-                    detail: format!(
-                        "recorder file swapped during open at {}",
-                        redact_path_label(target)
-                    ),
-                });
-            }
-        }
-        set_private_file_perms(target)
-            .map_err(|detail| RecorderError::InvalidArgument { detail })?;
+        let conn = open_private_connection(target)?;
         conn.execute_batch(
             "PRAGMA auto_vacuum = INCREMENTAL;\
              PRAGMA journal_mode = WAL;\

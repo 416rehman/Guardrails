@@ -77,10 +77,22 @@ pub(crate) fn append_auth_scheme_spans(
                     .get(cred_start..cred_end)
                     .is_some_and(|c| c.chars().count() >= min_credential_chars)
             {
-                spans.push((start, cred_end));
+                let span_start = if preceded_by_flag_dash(lower, start) {
+                    cred_start
+                } else {
+                    start
+                };
+                spans.push((span_start, cred_end));
             }
         }
     }
+}
+
+fn preceded_by_flag_dash(lower: &str, start: usize) -> bool {
+    lower
+        .get(..start)
+        .and_then(|s| s.chars().next_back())
+        .is_some_and(|c| c == '-')
 }
 
 pub(crate) fn append_key_separator_spans(

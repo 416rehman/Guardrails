@@ -14,7 +14,7 @@ use grdr_model::enrolment::{CaptureLevel, DeviceAdmission, validate_server_field
 use grdr_model::proto_conv::{
     device_to_proto, grant_to_proto, key_to_proto, kill_switch_to_proto, pack_to_proto,
     proto_to_device, proto_to_grant, proto_to_key, proto_to_kill_switch, proto_to_pack,
-    proto_to_spki_pins,
+    proto_to_signed_org_intel_pack, proto_to_spki_pins, signed_org_intel_pack_to_proto,
 };
 use grdr_model::{DeviceCheckinResponse, DeviceEnrolment, KeyPurpose, TrustedKeyInfo};
 use grdr_proto::api::inventory as pb;
@@ -136,6 +136,11 @@ pub fn checkin_reply_to_proto(reply: &DeviceCheckinResponse) -> pb::DeviceChecki
             locked_rules: e.locked_rules.clone(),
             capture_level: e.capture_level.as_str().to_owned(),
         }),
+        org_intel_packs: reply
+            .org_intel_packs
+            .iter()
+            .map(signed_org_intel_pack_to_proto)
+            .collect(),
     }
 }
 
@@ -212,6 +217,11 @@ pub fn decode_checkin_reply(reply_bytes: &[u8]) -> Result<DeviceCheckinResponse,
             .collect::<Result<_, _>>()?,
         tls_pins: proto_to_spki_pins(message.tls_pins).map_err(codec)?,
         enrolment: message.enrolment.map(decode_enrolment).transpose()?,
+        org_intel_packs: message
+            .org_intel_packs
+            .into_iter()
+            .map(|p| proto_to_signed_org_intel_pack(p).map_err(codec))
+            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -234,6 +244,18 @@ mod tests {
             signature: None,
         };
         fleet.sign_pack(&mut pack).expect("sign pack");
+        let org_intel = grdr_model::org_intel::sign_org_intel_pack(
+            fleet,
+            grdr_model::org_intel::OrgIntelPackDraft {
+                id: "org.sample",
+                version: 1,
+                expires_at: Timestamp::from_second(1_760_003_600).expect("ts"),
+                mode: grdr_model::Mode::Ask,
+                signer_role: grdr_model::org_intel::OrgIntelSignerRole::Deployment,
+                pack: "{\"pack_id\":\"org.sample\"}",
+            },
+        )
+        .expect("sign org intel pack");
         DeviceCheckinResponse {
             device: Device {
                 id: "dev-1".into(),
@@ -271,6 +293,7 @@ mod tests {
                 locked_rules: vec!["essentials.no-secret-exfil".into()],
                 capture_level: CaptureLevel::RedactedArguments,
             }),
+            org_intel_packs: vec![org_intel],
         }
     }
 
@@ -286,6 +309,13 @@ mod tests {
             grdr_model::verify_pack(pack, &decoded.trusted_keys),
             grdr_model::SignatureStatus::Verified
         );
+        let org_pack = decoded.org_intel_packs.first().expect("org intel pack");
+        grdr_model::org_intel::verify_org_intel_pack(
+            org_pack,
+            &decoded.trusted_keys,
+            Timestamp::from_second(1_760_000_000).expect("ts"),
+        )
+        .expect("verified org intel pack after roundtrip");
     }
 
     #[test]

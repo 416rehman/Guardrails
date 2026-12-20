@@ -23,7 +23,10 @@
       Condition="Installed OR (VersionNT &gt;= 603 AND NOT (TerminalServer AND NOT RemoteAdminTS) AND NOT (WINDOWS_EDITION = &quot;ServerRdsh&quot;))"
       Message="$(var.ProductName) Windows sensor requires Windows 10/Server 2016+ single-session workstation or RemoteAdmin host; multi-session Terminal Server/RDSH/AVD (ServerRdsh) is unsupported." />
 
-    <Property Id="GRDR_INSTALL_FILE" Hidden="yes" />
+    <!-- GRDR_INSTALL_FILE=<path> names the install settings file (install.toml). After the
+         services start, `grdr install apply` reads it, keeps its settings and enrols the machine
+         it names; the file's credential sources are deleted once the join is accepted. -->
+    <Property Id="GRDR_INSTALL_FILE" Secure="yes" Hidden="yes" />
     <Property Id="GRDR_UPDATE_AUTHORITY" Value="self" Hidden="yes" />
     <!-- Removal: GRDR_KEEP_DATA=1 keeps this device's state and identity for a reinstall;
          GRDR_UNINSTALL_AUTHORISATION=<file> is the console-signed authorisation an enrolled
@@ -112,54 +115,10 @@
 
       <Component Id="CoreEngine" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475602">
         <File Id="GrdrEngineExe" Source="$(var.BinDir)\grdr-engine.exe" KeyPath="yes" />
-        <ServiceInstall
-          Id="GrdrEngineSvc"
-          Name="$(var.EngineServiceName)"
-          DisplayName="$(var.EngineDisplayName)"
-          Description="$(var.EngineDescription)"
-          Type="ownProcess"
-          Start="$(var.EngineStartType)"
-          Account="$(var.EngineAccount)"
-          Arguments="$(var.EngineMsiArgs)"
-          ErrorControl="normal">
-          <?include $(var.GeneratedWxiDir)\engine-service-aces.wxi ?>
-          <ServiceConfig
-            ServiceSid="$(var.EngineSidType)"
-            OnInstall="yes"
-            OnReinstall="yes" />
-        </ServiceInstall>
-        <ServiceControl
-          Id="GrdrEngineCtrl"
-          Name="$(var.EngineServiceName)"
-          Stop="both"
-          Remove="uninstall"
-          Wait="yes" />
       </Component>
 
       <Component Id="CoreUplink" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475603">
         <File Id="GrdrUplinkExe" Source="$(var.BinDir)\grdr-uplink.exe" KeyPath="yes" />
-        <ServiceInstall
-          Id="GrdrUplinkSvc"
-          Name="$(var.UplinkServiceName)"
-          DisplayName="$(var.UplinkDisplayName)"
-          Description="$(var.UplinkDescription)"
-          Type="ownProcess"
-          Start="$(var.UplinkStartType)"
-          Account="$(var.UplinkAccount)"
-          Arguments="$(var.UplinkMsiArgs)"
-          ErrorControl="normal">
-          <?include $(var.GeneratedWxiDir)\uplink-service-aces.wxi ?>
-          <ServiceConfig
-            ServiceSid="$(var.UplinkSidType)"
-            OnInstall="yes"
-            OnReinstall="yes" />
-        </ServiceInstall>
-        <ServiceControl
-          Id="GrdrUplinkCtrl"
-          Name="$(var.UplinkServiceName)"
-          Stop="both"
-          Remove="uninstall"
-          Wait="yes" />
       </Component>
 
       <Component Id="CoreCliAndHook" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475604">
@@ -187,35 +146,8 @@
     </ComponentGroup>
 
     <ComponentGroup Id="ProxyComponents" Directory="BinDir">
-      <Component Id="ProxyDataDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560B" Directory="DataDir">
-        <CreateFolder>
-          <?include $(var.GeneratedWxiDir)\proxy-datadir-aces.wxi ?>
-        </CreateFolder>
-      </Component>
-      <Component Id="ProxyService" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475605">
+      <Component Id="ProxyBinary" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475605">
         <File Id="GrdrProxyExe" Source="$(var.BinDir)\grdr-proxy.exe" KeyPath="yes" />
-        <ServiceInstall
-          Id="GrdrProxySvc"
-          Name="$(var.ProxyServiceName)"
-          DisplayName="$(var.ProxyDisplayName)"
-          Description="$(var.ProxyDescription)"
-          Type="ownProcess"
-          Start="$(var.ProxyStartType)"
-          Account="$(var.ProxyAccount)"
-          Arguments="$(var.ProxyMsiArgs)"
-          ErrorControl="normal">
-          <?include $(var.GeneratedWxiDir)\proxy-service-aces.wxi ?>
-          <ServiceConfig
-            ServiceSid="$(var.ProxySidType)"
-            OnInstall="yes"
-            OnReinstall="yes" />
-        </ServiceInstall>
-        <ServiceControl
-          Id="GrdrProxyCtrl"
-          Name="$(var.ProxyServiceName)"
-          Stop="both"
-          Remove="uninstall"
-          Wait="yes" />
       </Component>
     </ComponentGroup>
 
@@ -237,7 +169,10 @@
     <SetProperty Id="GrdrKeepDataArg" Value="--keep-data" Before="GrdrUninstall" Sequence="execute" Condition="GRDR_KEEP_DATA" />
     <SetProperty Id="GrdrAuthorisationArg" Value="--authorisation &quot;[GRDR_UNINSTALL_AUTHORISATION]&quot;" Before="GrdrUninstall" Sequence="execute" Condition="GRDR_UNINSTALL_AUTHORISATION" />
     <CustomAction Id="GrdrUninstall" FileRef="GrdrCliExe" ExeCommand="uninstall --package-removal [GrdrKeepDataArg] [GrdrAuthorisationArg]" Execute="deferred" Impersonate="no" Return="check" />
+    <SetProperty Id="GrdrInstallFileArg" Value="--install-file &quot;[GRDR_INSTALL_FILE]&quot;" Before="GrdrInstallApply" Sequence="execute" Condition="GRDR_INSTALL_FILE" />
+    <CustomAction Id="GrdrInstallApply" FileRef="GrdrCliExe" ExeCommand="install apply [GrdrInstallFileArg]" Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
+      <Custom Action="GrdrInstallApply" After="StartServices" Condition="GRDR_INSTALL_FILE AND NOT REMOVE" />
       <Custom Action="GrdrUninstall" After="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 

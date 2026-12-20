@@ -15,7 +15,7 @@ use grdr_peer_os::fs_open::{
     verify_open_file_trust,
 };
 
-use crate::json_lexer::JsonScanner;
+use grdr_hook_capture::json_lexer::JsonScanner;
 
 pub const HANDOVER_MARKER_MAX_MS: u64 = 2_000;
 const HANDOVER_MARKER_DOMAIN: &str = "grdr-handover-marker-v1";
@@ -207,7 +207,7 @@ fn parse_handover_marker_fields(raw: &str) -> Option<HandoverFields> {
 
 fn scan_handover_object(scanner: &mut JsonScanner<'_>, out: &mut HandoverFields) -> Result<(), ()> {
     scanner.skip_ws();
-    if scanner.next() != Some(b'{') {
+    if scanner.next_byte() != Some(b'{') {
         return Err(());
     }
     scanner.skip_ws();
@@ -219,7 +219,7 @@ fn scan_handover_object(scanner: &mut JsonScanner<'_>, out: &mut HandoverFields)
         scanner.skip_ws();
         let key = scanner.read_string().map_err(|_| ())?;
         scanner.skip_ws();
-        if scanner.next() != Some(b':') {
+        if scanner.next_byte() != Some(b':') {
             return Err(());
         }
         scanner.skip_ws();
@@ -263,7 +263,7 @@ fn scan_handover_object(scanner: &mut JsonScanner<'_>, out: &mut HandoverFields)
             _ => return Err(()),
         }
         scanner.skip_ws();
-        match scanner.next() {
+        match scanner.next_byte() {
             Some(b',') => continue,
             Some(b'}') => return Ok(()),
             _ => return Err(()),
@@ -284,7 +284,7 @@ fn skip_nested_value(scanner: &mut JsonScanner<'_>, depth: usize) -> Result<(), 
         Some(b't' | b'f' | b'n') => scanner.skip_keyword().map_err(|_| ()),
         Some(b'-' | b'0'..=b'9') => scanner.skip_number().map_err(|_| ()),
         Some(b'{') => {
-            let _ = scanner.next();
+            let _ = scanner.next_byte();
             scanner.skip_ws();
             if scanner.peek() == Some(b'}') {
                 scanner.advance(1);
@@ -294,12 +294,12 @@ fn skip_nested_value(scanner: &mut JsonScanner<'_>, depth: usize) -> Result<(), 
                 scanner.skip_ws();
                 let _ = scanner.read_string().map_err(|_| ())?;
                 scanner.skip_ws();
-                if scanner.next() != Some(b':') {
+                if scanner.next_byte() != Some(b':') {
                     return Err(());
                 }
                 skip_nested_value(scanner, depth.saturating_add(1))?;
                 scanner.skip_ws();
-                match scanner.next() {
+                match scanner.next_byte() {
                     Some(b',') => continue,
                     Some(b'}') => return Ok(()),
                     _ => return Err(()),
@@ -307,7 +307,7 @@ fn skip_nested_value(scanner: &mut JsonScanner<'_>, depth: usize) -> Result<(), 
             }
         }
         Some(b'[') => {
-            let _ = scanner.next();
+            let _ = scanner.next_byte();
             scanner.skip_ws();
             if scanner.peek() == Some(b']') {
                 scanner.advance(1);
@@ -316,7 +316,7 @@ fn skip_nested_value(scanner: &mut JsonScanner<'_>, depth: usize) -> Result<(), 
             loop {
                 skip_nested_value(scanner, depth.saturating_add(1))?;
                 scanner.skip_ws();
-                match scanner.next() {
+                match scanner.next_byte() {
                     Some(b',') => continue,
                     Some(b']') => return Ok(()),
                     _ => return Err(()),

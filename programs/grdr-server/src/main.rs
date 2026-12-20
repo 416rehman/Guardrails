@@ -29,6 +29,7 @@ mod cors;
 mod demo;
 #[cfg(any(test, feature = "demo-seed"))]
 mod demo_devices;
+mod detect;
 mod device_auth;
 #[cfg(test)]
 mod device_auth_hardening_tests;
@@ -163,6 +164,13 @@ async fn main() -> ExitCode {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
         return ExitCode::FAILURE;
     }
+    let keys_config = match boot.read_keys_config(&crate::boot_config::verify_boot_file_trust) {
+        Ok(text) => text,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid boot configuration reference");
+            return ExitCode::FAILURE;
+        }
+    };
     let profile = boot.profile;
     let backend = match StorageBackend::from_profile_flags(
         profile,
@@ -208,6 +216,7 @@ async fn main() -> ExitCode {
             ca_pem: ca_pem.as_deref(),
             bus_credentials: bus_credentials.as_deref().map(String::as_str),
             object_store_endpoint: boot.object_store.endpoint.as_deref(),
+            keys_config: keys_config.as_deref(),
         },
     ) {
         Ok(s) => s,

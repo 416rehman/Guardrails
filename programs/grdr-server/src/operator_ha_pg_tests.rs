@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use grdr_ports::{OperatorKvRepo as _, ProfileKind};
+use grdr_ports::{KvSnapshotRepo as _, OperatorKvRepo as _, ProfileKind};
 use grdr_proto::api::operator::{GetOperatorStateRequest, StageConfigRevisionRequest};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
 use crate::auth::ServerSecurityConfig;
 use crate::routes;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
 
 const OPERATOR_TOKEN: &str = "ha-operator-token";
 const STATE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/GetOperatorState";
@@ -76,36 +76,54 @@ async fn begin_ha_pg_test(
             pg.delete_operator_kv(ns, &key).unwrap();
         }
     }
+    let installation = grdr_ports::SingleCtx::new(
+        grdr_ports::OrgId::new(grdr_server_config::state_layout::EMBEDDED_ORG_ID).unwrap(),
+    );
+    for secret in grdr_keys::ServerSecret::ALL {
+        pg.delete_kv(
+            &installation,
+            grdr_keys::SERVER_SECRETS_NAMESPACE,
+            secret.record_name(),
+        )
+        .unwrap();
+    }
     let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7()));
     (guard, dsn, dir)
 }
 
-/// One replica of a cluster. Replicas share the cluster's `signing.key`, as every replica's state
-/// directory does in a deployment; the operator audit ledger is signed with a key derived from it.
+/// One replica of a cluster. Replicas open the cluster's signing key through one Keys back end
+/// (a `local` root key they share, as replicas share a KMS key), and none keeps a key file; the
+/// operator audit ledger is signed with a key derived from the signing key.
 fn replica(dsn: &str, dir: &std::path::Path, name: &str) -> (AppState, Router) {
     ensure_schema(dsn);
-    let cluster_key = dir.join("cluster-signing.key");
-    let key_file = dir
-        .join(name)
-        .join(grdr_server_config::state_layout::SIGNING_KEY_FILE);
-    if let Ok(key) = std::fs::read(&cluster_key) {
-        std::fs::create_dir_all(dir.join(name)).unwrap();
-        grdr_crypto::write_private_key_bytes(
-            &key_file,
-            &key,
-            grdr_crypto::KeyFileScope::User,
-            false,
-        )
-        .unwrap();
-    }
+    let keys_config = serde_json::json!({
+        "backend": "local",
+        "key_file": dir.join("root.key").display().to_string(),
+    })
+    .to_string();
     let backend = StorageBackend::Ha {
         postgres_dsn: dsn.to_owned().into(),
         object_store_dir: dir.join("objects"),
         state_dir: dir.join(name),
     };
-    let state = AppState::init_with_profile(ProfileKind::Ha, backend, false).unwrap();
-    if !cluster_key.exists() {
-        std::fs::write(&cluster_key, std::fs::read(&key_file).unwrap()).unwrap();
+    let state = AppState::init_with_boot_trust(
+        ProfileKind::Ha,
+        backend,
+        SeedMode::Empty,
+        BackendTrust {
+            keys_config: Some(&keys_config),
+            ..BackendTrust::default()
+        },
+    )
+    .unwrap();
+    for secret_file in [
+        grdr_server_config::state_layout::SIGNING_KEY_FILE,
+        grdr_server_config::state_layout::LAKE_KEK_FILE,
+    ] {
+        assert!(
+            !dir.join(name).join(secret_file).exists(),
+            "a replica kept {secret_file}"
+        );
     }
     let security = ServerSecurityConfig {
         operator_token: Some(OPERATOR_TOKEN.into()),

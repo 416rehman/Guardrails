@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::capture::CaptureLevel;
 
 pub const DEFAULTS_SCHEMA_V1ALPHA1: &str = "grdr.defaults.v1alpha1";
+/// The schema an `install.toml` names; the defaults reader accepts it on the install layer.
+pub const INSTALL_SCHEMA_V1ALPHA1: &str = "grdr.install.v1alpha1";
 pub const CODE_DEFAULTS_INVALID: &str = "GRDR-CFG-0040";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -376,7 +376,7 @@ mod tests {
                 CODE_BOOT_CONFIG_INVALID,
             ),
             (
-                "kms-no-endpoint",
+                "removed-keys-backend",
                 "[keys]\nbackend = \"kms\"\n",
                 CODE_BOOT_CONFIG_INVALID,
             ),
