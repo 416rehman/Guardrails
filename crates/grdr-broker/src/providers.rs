@@ -9,12 +9,15 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use grdr_discover::yaml::{YamlValue, parse_yaml};
-use grdr_model::CodedError;
+use grdr_model::{CodedError, TrustedKeyInfo};
 use grdr_ports::{LocalFsPort, RegularEntryKind};
 
 use crate::providers_parse::{
     brk_manifest_err, is_valid_provider_id, parse_capabilities_map, parse_provider_kind,
     parse_string_list, req_nonempty_str, validate_provider_transport,
+};
+use crate::providers_sig::{
+    CODE_BRK_SIGNATURE, MAX_PROVIDER_SIGNATURE_BYTES, verify_provider_manifest_dsse,
 };
 
 pub const PROVIDER_MANIFEST_SCHEMA: &str = "grdr.hook-broker.provider/v1alpha1";
@@ -269,6 +272,7 @@ impl ProviderManifest {
 pub fn load_providers_dir(
     dir: &Path,
     fs: &dyn LocalFsPort,
+    trusted_keys: &[TrustedKeyInfo],
 ) -> Result<Vec<ProviderManifest>, CodedError> {
     match fs.inspect_nofollow(dir).map_err(brk_manifest_err)? {
         RegularEntryKind::Missing => return Ok(Vec::new()),
@@ -294,14 +298,31 @@ pub fn load_providers_dir(
 
     let mut manifests = Vec::with_capacity(paths.len());
     for path in paths {
-        let raw = fs
-            .read_bounded_regular_string(&path, MAX_PROVIDER_MANIFEST_BYTES)
+        let raw_bytes = fs
+            .read_bounded_regular_bytes(&path, MAX_PROVIDER_MANIFEST_BYTES)
             .map_err(brk_manifest_err)?;
+        let sig_path = companion_signature_path(&path);
+        let sig_json = fs
+            .read_bounded_regular_string(&sig_path, MAX_PROVIDER_SIGNATURE_BYTES)
+            .map_err(|err| {
+                CodedError::new(
+                    CODE_BRK_SIGNATURE,
+                    format!(
+                        "missing or unreadable companion signature for `{}`: {err}",
+                        path.display()
+                    ),
+                    "Ship a signed companion <manifest>.sig DSSE envelope beside every providers.d manifest.",
+                )
+            })?;
+        // Verify raw manifest bytes against trusted provider-signing keys before parsing.
+        verify_provider_manifest_dsse(&raw_bytes, &sig_json, trusted_keys)?;
+        let raw = std::str::from_utf8(&raw_bytes)
+            .map_err(|err| brk_manifest_err(format!("manifest is not valid UTF-8: {err}")))?;
         let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
         let manifest = if ext == "json" {
-            ProviderManifest::from_json_str(&raw)?
+            ProviderManifest::from_json_str(raw)?
         } else {
-            ProviderManifest::from_yaml_str(&raw)?
+            ProviderManifest::from_yaml_str(raw)?
         };
         if manifest.enabled {
             manifests.push(manifest);
@@ -311,6 +332,12 @@ pub fn load_providers_dir(
     validate_provider_set(&manifests)?;
     manifests.sort_by_key(|m| (m.capabilities.priority, m.id.clone()));
     Ok(manifests)
+}
+
+fn companion_signature_path(manifest_path: &Path) -> std::path::PathBuf {
+    let mut name = manifest_path.as_os_str().to_owned();
+    name.push(".sig");
+    std::path::PathBuf::from(name)
 }
 
 pub fn validate_provider_set(manifests: &[ProviderManifest]) -> Result<(), CodedError> {

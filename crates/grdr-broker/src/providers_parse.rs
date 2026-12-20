@@ -135,17 +135,19 @@ pub(crate) fn validate_ipc_endpoint(endpoint: &str) -> Result<(), CodedError> {
         return Ok(());
     }
     let stripped = endpoint
-        .strip_prefix("http://")
-        .or_else(|| endpoint.strip_prefix("https://"))
-        .or_else(|| endpoint.strip_prefix("ipc://"))
-        .unwrap_or(endpoint)
+        .strip_prefix("mtls://")
+        .ok_or_else(|| {
+            brk_manifest_err(
+                "endpoint must be peer-authenticated (unix:///, \\\\.\\pipe\\, or mtls://127.0.0.1:<port> / mtls://[::1]:<port>); plain HTTP and unauthenticated loopback endpoints are rejected",
+            )
+        })?
         .trim_end_matches('/');
     let port_str = stripped
         .strip_prefix("127.0.0.1:")
         .or_else(|| stripped.strip_prefix("[::1]:"))
         .ok_or_else(|| {
             brk_manifest_err(
-                "endpoint must use unix:///, \\\\.\\pipe\\, or loopback IPC (127.0.0.1 / [::1])",
+                "mtls:// endpoint must target loopback 127.0.0.1:<port> or [::1]:<port>",
             )
         })?;
     let port: u16 = port_str

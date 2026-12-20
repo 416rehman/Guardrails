@@ -241,6 +241,7 @@ fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
         }
         sensor.dispatch_fault = first_dispatch_error;
     }
+    state.run_session_reconciliation();
     state.publish_sensor_reports(sensor.reports());
 }
 

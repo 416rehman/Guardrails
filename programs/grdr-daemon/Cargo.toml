@@ -16,6 +16,7 @@ fips = ["grdr-crypto/fips"]
 
 [dependencies]
 clap = { workspace = true }
+grdr-broker = { workspace = true, default-features = false }
 grdr-crypto = { workspace = true }
 grdr-fastpath = { workspace = true }
 grdr-identity = { workspace = true }

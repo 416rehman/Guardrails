@@ -12,12 +12,13 @@ use grdr_broker::{
     BrokerBrand, CircuitBreakerState, HookBrokerEngine, ProviderCapabilities,
     ProviderCaptureCeiling, ProviderEvalError, ProviderEvalRequest, ProviderManifest,
     ProviderOnFailure, ProviderTrustModel, ProviderVerdictKind, ProviderVerdictResponse,
-    VerdictProvider, load_providers_dir,
+    VerdictProvider, load_providers_dir, sign_provider_manifest_dsse,
 };
 use grdr_core::policy::{essentials_pack, evaluate_mut};
+use grdr_model::eval::SigningKeypair;
 use grdr_model::{
-    ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, KillSwitchState,
-    PolicyPack,
+    ActionAttempt, ActionClass, CodedError, ControlPoint, DecisionReceipt, Grant, KeyPurpose,
+    KillSwitchState, PolicyPack, TrustedKeyInfo,
 };
 use grdr_ports::{DecisionEnginePort, LocalFsPort, RegularEntryKind};
 use jiff::Timestamp;
@@ -174,14 +175,27 @@ fn providers_dir_enforces_model_backed_and_single_writer_modify_constraints() {
     let dir = root.join("providers.d");
     fs::create_dir_all(&dir).unwrap();
 
+    let signer = SigningKeypair::generate().unwrap();
+    let trusted_keys = vec![TrustedKeyInfo {
+        key_id: signer.key_id().to_owned(),
+        public_key_b64: signer.public_key_b64(),
+        purposes: vec![KeyPurpose::ConnectorPlugin],
+    }];
+    let write_signed = |name: &str, body: &str| {
+        let path = dir.join(name);
+        fs::write(&path, body).unwrap();
+        let sig = sign_provider_manifest_dsse(body.as_bytes(), &signer).unwrap();
+        fs::write(dir.join(format!("{name}.sig")), sig).unwrap();
+    };
+
     let spec_sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../spec/hook-broker/sample-provider.yaml");
     let raw_sample = fs::read_to_string(spec_sample).unwrap();
-    fs::write(dir.join("01-dlp.yaml"), raw_sample).unwrap();
+    write_signed("01-dlp.yaml", &raw_sample);
 
     // Model-backed provider forces on_failure=ignore cleanly when may_modify=false.
-    fs::write(
-        dir.join("02-ml.yaml"),
+    write_signed(
+        "02-ml.yaml",
         r#"schema: grdr.hook-broker.provider/v1alpha1
 id: com.example.llm-judge
 enabled: true
@@ -195,9 +209,8 @@ capabilities:
   timeout_ms: 150
   priority: 20
 "#,
-    )
-    .unwrap();
-    let loaded = load_providers_dir(&dir, &TestLocalFs).unwrap();
+    );
+    let loaded = load_providers_dir(&dir, &TestLocalFs, &trusted_keys).unwrap();
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded[1].capabilities.on_failure, ProviderOnFailure::Ignore);
 
@@ -218,8 +231,8 @@ capabilities:
     assert_eq!(bad_ml.unwrap_err().code, "GRDR-BRK-0005");
 
     // Rejects two concurrent may_modify=true providers.
-    fs::write(
-        dir.join("03-mod-a.yaml"),
+    write_signed(
+        "03-mod-a.yaml",
         r#"schema: grdr.hook-broker.provider/v1alpha1
 id: com.example.mod-a
 endpoint: unix:///run/grdr/providers/mod-a.sock
@@ -228,10 +241,9 @@ capabilities:
   may_modify: true
   timeout_ms: 100
 "#,
-    )
-    .unwrap();
-    fs::write(
-        dir.join("04-mod-b.yaml"),
+    );
+    write_signed(
+        "04-mod-b.yaml",
         r#"schema: grdr.hook-broker.provider/v1alpha1
 id: com.example.mod-b
 endpoint: unix:///run/grdr/providers/mod-b.sock
@@ -240,10 +252,11 @@ capabilities:
   may_modify: true
   timeout_ms: 100
 "#,
-    )
-    .unwrap();
+    );
     assert_eq!(
-        load_providers_dir(&dir, &TestLocalFs).unwrap_err().code,
+        load_providers_dir(&dir, &TestLocalFs, &trusted_keys)
+            .unwrap_err()
+            .code,
         "GRDR-BRK-0006"
     );
 
@@ -325,10 +338,11 @@ fn fanout_merges_conservatively_clamps_model_backed_and_reevaluates_modify() {
     assert!(reeval.reevaluated_after_modify);
     assert_ne!(reeval.verdict, ProviderVerdictKind::Allow);
 
-    // Without a core re-evaluator, MODIFY must fail safe to StepUp rather than forwarding unverified rewrites.
+    // Without a core policy receipt, finalize_merged_decision must fail closed to Deny.
     let no_engine_dec =
         mod_broker.evaluate_action::<CorePolicyAdapter>(&sample_attempt("echo ok"), None, 2_100);
-    assert_eq!(no_engine_dec.verdict, ProviderVerdictKind::StepUp);
+    assert_eq!(no_engine_dec.verdict, ProviderVerdictKind::Deny);
+    assert_eq!(no_engine_dec.reason_code, "GRDR-BRK-0001");
 }
 
 struct TailFailureProvider {
