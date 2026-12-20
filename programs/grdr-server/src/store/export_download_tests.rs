@@ -444,3 +444,38 @@ async fn duplicate_attempt_keys_keep_every_receipt_in_downloads_and_streams() {
         assert_eq!(with_uid(&streamed, uid)["metadata"]["uid"], uid);
     }
 }
+
+#[tokio::test]
+async fn foreign_directory_user_matching_pseudonymous_audit_emits_prn_masked() {
+    let state = state_with(|data| {
+        seed(data, "b", ORG_B);
+        let chg = policy_change("a", "admin-b@example.test", "forbid (principal);");
+        let mut entry = audit_entry("a", ORG_A, Some(chg));
+        entry.actor = "admin-b@example.test".into();
+        data.audit.push(entry);
+        data.privacy_by_org
+            .entry(ORG_A.into())
+            .or_default()
+            .identity_mode = IdentityMode::Pseudonymous;
+    })
+    .await;
+
+    for events in [
+        download(&state, ORG_A).await,
+        stream_records(&state, ORG_A).await,
+    ] {
+        let aud = with_uid(&events, "aud-a");
+        assert_eq!(aud["actor"]["user"]["uid"], "prn_masked");
+        assert_eq!(aud["unmapped"]["policy_change"]["approver"], "prn_masked");
+        let text = aud.to_string();
+        assert!(!text.contains("prn_admin_b"), "{text}");
+        assert!(!text.contains("admin-b@example.test"), "{text}");
+    }
+    let jsonl = state
+        .org_audit_jsonl(&tenant(ORG_A), ORG_A)
+        .await
+        .expect("audit jsonl");
+    assert!(jsonl.contains("\"prn_masked\""), "{jsonl}");
+    assert!(!jsonl.contains("prn_admin_b"), "{jsonl}");
+    assert!(!jsonl.contains("admin-b@example.test"), "{jsonl}");
+}

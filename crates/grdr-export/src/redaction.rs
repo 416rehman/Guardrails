@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 pub use grdr_model::redaction::{
     RedactionPolicy, cedar_rule_max_chars, export_field_max_chars, metadata_redaction_placeholder,
     redact_untrusted_text, redact_untrusted_text_with, strip_control_and_bidi,
-    strip_control_and_bidi_multiline,
+    strip_control_and_bidi_full, strip_control_and_bidi_multiline,
+    strip_control_and_bidi_multiline_full,
 };
 use grdr_schema::BrandManifest;
 use serde::{Deserialize, Serialize};

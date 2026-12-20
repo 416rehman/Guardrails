@@ -20,7 +20,9 @@ use serde_json::Value;
 
 use super::StoreData;
 use super::device_admission::capture_level;
-use super::users::mask_attempts;
+use super::device_audit::audit_belongs_to_org;
+use super::surfaces_exports::{org_owns_device, org_owns_record, owns_unassigned};
+use super::users::{DirectoryUserRecord, mask_attempts};
 
 type AttemptKey<'a> = (&'a str, &'a str, &'a str);
 
@@ -109,10 +111,102 @@ pub(crate) fn export_failure(err: ExportError) -> CodedError {
     )
 }
 
+/// Directory records attributable to `org`: users on `org`'s devices, attempts, or audit
+/// actors/approvers, excluding any user referenced by another organisation.
+pub(crate) fn scope_user_directory(
+    data: &StoreData,
+    org: &str,
+    local: bool,
+) -> Vec<DirectoryUserRecord> {
+    let allow_unassigned = owns_unassigned(org, local);
+    let mut owned_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut owned_lower: BTreeSet<String> = BTreeSet::new();
+    let mut foreign_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut foreign_lower: BTreeSet<String> = BTreeSet::new();
+    fn record_ref<'a>(
+        owned: bool,
+        raw: &'a str,
+        owned_ids: &mut BTreeSet<&'a str>,
+        owned_lower: &mut BTreeSet<String>,
+        foreign_ids: &mut BTreeSet<&'a str>,
+        foreign_lower: &mut BTreeSet<String>,
+    ) {
+        if raw.is_empty() {
+            return;
+        }
+        if owned {
+            owned_ids.insert(raw);
+            owned_lower.insert(raw.to_ascii_lowercase());
+        } else {
+            foreign_ids.insert(raw);
+            foreign_lower.insert(raw.to_ascii_lowercase());
+        }
+    }
+    for device in &data.devices {
+        if let Some(uid) = device.user_id.as_deref() {
+            record_ref(
+                org_owns_device(data, org, &device.id, local),
+                uid,
+                &mut owned_ids,
+                &mut owned_lower,
+                &mut foreign_ids,
+                &mut foreign_lower,
+            );
+        }
+    }
+    for attempt in &data.attempts {
+        if let Some(uid) = attempt.user_id.as_deref() {
+            record_ref(
+                org_owns_record(data, org, &attempt.session_id, &attempt.device_id, local),
+                uid,
+                &mut owned_ids,
+                &mut owned_lower,
+                &mut foreign_ids,
+                &mut foreign_lower,
+            );
+        }
+    }
+    for entry in &data.audit {
+        let owned = audit_belongs_to_org(entry, org);
+        record_ref(
+            owned,
+            &entry.actor,
+            &mut owned_ids,
+            &mut owned_lower,
+            &mut foreign_ids,
+            &mut foreign_lower,
+        );
+        if let Some(approver) = entry
+            .policy_change
+            .as_deref()
+            .and_then(|c| c.approver.as_deref())
+        {
+            record_ref(
+                owned,
+                approver,
+                &mut owned_ids,
+                &mut owned_lower,
+                &mut foreign_ids,
+                &mut foreign_lower,
+            );
+        }
+    }
+    data.user_directory
+        .iter()
+        .filter(|u| {
+            let email_lower = u.email.to_ascii_lowercase();
+            let is_foreign =
+                foreign_ids.contains(u.id.as_str()) || foreign_lower.contains(&email_lower);
+            let is_owned = owned_ids.contains(u.id.as_str()) || owned_lower.contains(&email_lower);
+            !is_foreign && (is_owned || allow_unassigned)
+        })
+        .cloned()
+        .collect()
+}
+
 /// Every record of `owned` as an OCSF event: each attempt with its decisions, the decisions
 /// whose attempt is gone, the Findings and the audit entries.
 pub(crate) fn ocsf_events(
-    store: &StoreData,
     owned: &StoreData,
     audit: &[AuditEntry],
     org_id: &str,
@@ -127,10 +221,10 @@ pub(crate) fn ocsf_events(
             .push((idx, receipt));
     }
     let attempts: Vec<&ActionAttempt> = owned.attempts.iter().collect();
-    let actions = exported_actions(store, org_id, &attempts);
+    let actions = exported_actions(owned, org_id, &attempts);
     let exported_audits: Vec<ExportedAudit> = audit
         .iter()
-        .map(|entry| exported_audit(store, org_id, entry))
+        .map(|entry| exported_audit(owned, org_id, entry))
         .collect();
 
     let mut subjects = Vec::new();
@@ -169,7 +263,6 @@ pub(crate) fn ocsf_events(
 
 /// The decisions, incidents and audit entries of `owned` as one JSON record per line.
 pub(crate) fn audit_jsonl(
-    store: &StoreData,
     owned: &StoreData,
     incidents: &[Incident],
     audit: &[AuditEntry],
@@ -183,7 +276,7 @@ pub(crate) fn audit_jsonl(
         .collect();
     let masked_audits: Vec<AuditEntry> = audit
         .iter()
-        .map(|entry| exported_audit(store, org_id, entry).masked_entry())
+        .map(|entry| exported_audit(owned, org_id, entry).masked_entry())
         .collect();
     let records = owned
         .receipts

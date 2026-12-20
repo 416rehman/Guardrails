@@ -12,7 +12,7 @@ use crate::ExportError;
 use crate::mapping::{ExportMappingManifest, native_manifest};
 use crate::redaction::{
     RedactionPolicy, cedar_rule_max_chars, export_field_max_chars, metadata_redaction_placeholder,
-    redact_untrusted_text, strip_control_and_bidi, strip_control_and_bidi_multiline,
+    redact_untrusted_text, strip_control_and_bidi_full, strip_control_and_bidi_multiline_full,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,11 +46,17 @@ impl Scrub {
     }
 
     pub(crate) fn clean(&self, raw: &str) -> String {
-        let cleaned = strip_control_and_bidi(raw, self.max_chars);
-        match &self.markers {
+        let cleaned = strip_control_and_bidi_full(raw);
+        let scrubbed = match &self.markers {
             Ok(pack) => pack.scrub(&cleaned),
-            Err(_) => metadata_redaction_placeholder(raw),
-        }
+            Err(_) => return metadata_redaction_placeholder(raw),
+        };
+        scrubbed
+            .chars()
+            .take(self.max_chars)
+            .collect::<String>()
+            .trim()
+            .to_owned()
     }
 
     pub(crate) fn clean_free_text(&self, raw: &str) -> String {
@@ -65,7 +71,10 @@ impl Scrub {
             return metadata_redaction_placeholder(raw);
         }
         match (&self.markers, &self.cedar_max_chars) {
-            (Ok(pack), Ok(max)) => pack.scrub(&strip_control_and_bidi_multiline(raw, *max)),
+            (Ok(pack), Ok(max)) => {
+                let cleaned = strip_control_and_bidi_multiline_full(raw);
+                pack.scrub(&cleaned).chars().take(*max).collect()
+            }
             _ => metadata_redaction_placeholder(raw),
         }
     }
@@ -252,5 +261,53 @@ mod tests {
                 .map(|s| s.chars().count()),
             Some(max)
         );
+    }
+
+    #[test]
+    fn secrets_crossing_max_chars_cutoff_and_c1_escapes_never_leak() {
+        let single_max = export_field_max_chars();
+        let prefix = "x".repeat(single_max.saturating_sub(5));
+        let secret_body = "sk-live-secret-across-cutoff";
+        let mut single = json!({
+            "title": format!("{prefix}Bearer {secret_body} \u{009b}31mred\u{009d}0;spoof\u{009c}"),
+        });
+        sanitize_native_record(&mut single, RedactionPolicy::StrictP8).expect("sanitize");
+        let single_out = single["title"].as_str().expect("string");
+        assert!(single_out.chars().count() <= single_max);
+        assert!(
+            !single_out.contains("Bearer") && !single_out.contains("sk-"),
+            "partial secret leaked: {single_out}"
+        );
+
+        let cedar_max = cedar_rule_max_chars().expect("cedar max");
+        let cedar_prefix = "a".repeat(cedar_max.saturating_sub(5));
+        let mut multi = json!({
+            "policy_change": {
+                "after": {
+                    "cedar": format!("{cedar_prefix}Bearer {secret_body}\n\u{009b}31m\u{009d}0;spoof\x07")
+                }
+            }
+        });
+        sanitize_native_record(&mut multi, RedactionPolicy::StrictP8).expect("sanitize");
+        let multi_out = multi["policy_change"]["after"]["cedar"]
+            .as_str()
+            .expect("string");
+        assert!(multi_out.chars().count() <= cedar_max);
+        assert!(
+            !multi_out.contains("Bearer") && !multi_out.contains("sk-"),
+            "partial secret leaked in cedar: {multi_out}"
+        );
+
+        let mut c1 = json!({
+            "title": "a \u{009b}31mred\u{009b}0m \u{009d}0;spoof\u{009c}b \u{009d}0;spoof2\x07c",
+            "policy_change": {
+                "before": {
+                    "cedar": "ok\n\u{009b}33mwarn\u{009b}0m \u{009d}0;spoof\u{009c}end"
+                }
+            }
+        });
+        sanitize_native_record(&mut c1, RedactionPolicy::StrictP8).expect("sanitize");
+        assert_eq!(c1["title"], "a red b c");
+        assert_eq!(c1["policy_change"]["before"]["cedar"], "ok\nwarn end");
     }
 }

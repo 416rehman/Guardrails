@@ -18,6 +18,7 @@ use crate::store::StoreData;
 use crate::store::device_audit::audit_belongs_to_org;
 use crate::store::export_download::{
     attempt_key, export_redaction, exported_actions, exported_audit, receipt_key,
+    scope_user_directory,
 };
 use crate::store::outbox::feed_log::{FeedLogRow, NewFeedRow};
 use crate::store::{org_owns_device, org_owns_record};
@@ -217,7 +218,13 @@ pub(crate) fn changes_since(
         .copied()
         .filter(|r| unseen(ExportStream::Decision, &r.receipt_id, 1).0)
         .collect();
-    let mut actions = actions_by_receipt(data, org_id, local, &unseen_decisions);
+    let scoped_dir = StoreData {
+        privacy: data.org_privacy(org_id).clone(),
+        held_ceiling: data.held_ceiling,
+        user_directory: scope_user_directory(data, org_id, local),
+        ..StoreData::default()
+    };
+    let mut actions = actions_by_receipt(data, &scoped_dir, org_id, local, &unseen_decisions);
     for r in decisions {
         let (is_new, key) = unseen(ExportStream::Decision, &r.receipt_id, 1);
         let event = is_new.then(|| {
@@ -248,7 +255,7 @@ pub(crate) fn changes_since(
                 1,
                 e.timestamp,
                 redaction,
-                FeedRecord::Audit(Box::new(exported_audit(data, org_id, e))),
+                FeedRecord::Audit(Box::new(exported_audit(&scoped_dir, org_id, e))),
             )
         });
         visit(event, key);
@@ -259,6 +266,7 @@ pub(crate) fn changes_since(
 /// The attempt each decision was made on, keyed by receipt id, scoped to `org_id`.
 fn actions_by_receipt(
     data: &StoreData,
+    scoped_dir: &StoreData,
     org_id: &str,
     local: bool,
     receipts: &[&DecisionReceipt],
@@ -279,7 +287,7 @@ fn actions_by_receipt(
         .filter_map(|r| attempts.get(&receipt_key(r)).map(|a| (*r, *a)))
         .collect();
     let attempt_refs: Vec<&ActionAttempt> = matched.iter().map(|(_, a)| *a).collect();
-    exported_actions(data, org_id, &attempt_refs)
+    exported_actions(scoped_dir, org_id, &attempt_refs)
         .into_iter()
         .zip(matched)
         .map(|(action, (receipt, _))| (receipt.receipt_id.clone(), action))

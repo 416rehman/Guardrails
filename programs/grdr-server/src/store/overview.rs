@@ -251,7 +251,7 @@ impl AppState {
         let owned = tenant_evidence(&guard, tenant, local);
         let audit = self.audit_snapshot_for(&guard, tenant_id)?;
         let redaction = export_redaction(&guard, tenant_id);
-        ocsf_events(&guard, &owned, &audit, tenant_id, redaction)
+        ocsf_events(&owned, &audit, tenant_id, redaction)
     }
 
     pub(crate) async fn org_audit_jsonl(
@@ -266,6 +266,6 @@ impl AppState {
         let states = session::replay_session_states(&owned.attempts, &owned.receipts);
         let incidents = detect::correlate_incidents(&owned.findings, &states);
         let redaction = export_redaction(&guard, tenant_id);
-        audit_jsonl(&guard, &owned, &incidents, &audit, tenant_id, redaction)
+        audit_jsonl(&owned, &incidents, &audit, tenant_id, redaction)
     }
 }

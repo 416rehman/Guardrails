@@ -93,7 +93,6 @@ pub(crate) fn org_owns_record(
 
 pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
     let org = ctx.organisation_id().as_str();
-    let owns_unassigned = owns_unassigned(org, local);
     let owns = |session: &str, device: &str| org_owns_record(data, org, session, device, local);
     let mut scoped = StoreData {
         packs: data.packs_for(org).to_vec(),
@@ -139,33 +138,7 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
             .filter(|r| owns(&r.session_id, &r.device_id))
             .cloned(),
     );
-    let owned_users: std::collections::BTreeSet<&str> = scoped
-        .devices
-        .iter()
-        .filter_map(|d| d.user_id.as_deref())
-        .chain(scoped.attempts.iter().filter_map(|a| a.user_id.as_deref()))
-        .collect();
-    let foreign_users: std::collections::BTreeSet<&str> = data
-        .devices
-        .iter()
-        .filter(|d| !org_owns_device(data, org, &d.id, local))
-        .filter_map(|d| d.user_id.as_deref())
-        .chain(
-            data.attempts
-                .iter()
-                .filter(|r| !owns(&r.session_id, &r.device_id))
-                .filter_map(|a| a.user_id.as_deref()),
-        )
-        .collect();
-    scoped.user_directory.extend(
-        data.user_directory
-            .iter()
-            .filter(|u| {
-                let id = u.id.as_str();
-                owned_users.contains(id) || (owns_unassigned && !foreign_users.contains(id))
-            })
-            .cloned(),
-    );
+    scoped.user_directory = super::export_download::scope_user_directory(data, org, local);
     scoped
 }
 
