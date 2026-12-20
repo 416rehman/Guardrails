@@ -177,7 +177,10 @@ mod tests {
         drop(listener);
         let err = LakeBlobs::open(&ClusterLake::S3(lake(&endpoint))).unwrap_err();
         assert_eq!(err.code, CODE_STORE_LAKE_PROBE);
-        assert!(!err.message.contains("s3cr3t"), "{}", err.message);
+        assert!(
+            !err.message.contains("s3cr3t"),
+            "probe error leaked secret access key"
+        );
     }
 
     #[test]

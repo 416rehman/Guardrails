@@ -328,7 +328,10 @@ fn an_object_the_bucket_stores_wrongly_fails_the_migration() {
     .unwrap_err();
 
     assert_eq!(err.code, CODE_MIGRATE_INCOMPLETE, "{err:?}");
-    assert!(err.message.contains(CODE_MIGRATE_PARITY), "{}", err.message);
+    assert!(
+        err.message.contains(CODE_MIGRATE_PARITY),
+        "expected {CODE_MIGRATE_PARITY} in migration error message"
+    );
     assert!(!data.join("state").exists());
     assert_eq!(
         unfinished(&cluster).unwrap_err().code,
@@ -375,7 +378,10 @@ fn a_bucket_target_needs_the_clusters_data_directory() {
     let err = migrate_with_targets(&opts, &offline()).unwrap_err();
 
     assert_eq!(err.code, CODE_MIGRATE_INVALID_TARGET);
-    assert!(err.message.contains("data_dir"), "{}", err.message);
+    assert!(
+        err.message.contains("data_dir"),
+        "expected data_dir in migration error message"
+    );
 }
 
 #[test]
