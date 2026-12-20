@@ -72,12 +72,11 @@ fn probe_daemon_ipc(
             let details: serde_json::Value =
                 serde_json::from_slice(&resp.payload).unwrap_or(serde_json::Value::Null);
             let uplink_health = parse_uplink_health(&details);
-            let daemon_version = details
-                .get("daemon_version")
-                .or_else(|| details.get("version"))
-                .and_then(|v| v.as_str())
+            let daemon_version = health
+                .daemon_version
+                .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|version| !version.is_empty())
                 .map(str::to_owned);
             let sensor_gaps = extract_sensor_gaps(&details);
 
