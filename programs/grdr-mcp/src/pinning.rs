@@ -123,6 +123,17 @@ impl PinRegistry {
             })
     }
 
+    #[must_use]
+    pub fn other_server_tool_names(&self, server_name: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for (owner_server, tool_name) in self.canonical_owners.values() {
+            if owner_server != server_name && !names.contains(tool_name) {
+                names.push(tool_name.clone());
+            }
+        }
+        names
+    }
+
     /// Inspects a `tools/list` catalog from `server_name`:
     /// - verifies against approved manifest hash if present (drift rejects all tools),
     /// - drops tools containing poisoning findings,

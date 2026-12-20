@@ -23,6 +23,7 @@ use crate::approval_ops::{
 use crate::local_queries::{
     handle_list_receipts, handle_local_status, handle_query_history, handle_query_spool,
 };
+use crate::mcp_obs::handle_mcp_observation_frame;
 use crate::p8_scrub::scrub_p8_text;
 use crate::sensor_ingest::handle_sensor_ingest_frame;
 use crate::state::{AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin};
@@ -100,6 +101,17 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     &mut chan,
                     stream_id,
                     &req,
+                    state,
+                    &clock,
+                    &client.principal,
+                    client.decide_origin,
+                );
+            }
+            Some(WirePayload::McpObservation(obs)) if service == EndpointServiceKind::Decide => {
+                handle_mcp_observation_frame(
+                    &mut chan,
+                    stream_id,
+                    &obs,
                     state,
                     &clock,
                     &client.principal,

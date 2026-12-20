@@ -534,13 +534,30 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     chan.send_frame(WireFrame::with_payload(
         1,
         14,
-        WirePayload::EngineForward(forward),
+        WirePayload::EngineForward(forward.clone()),
     ))?;
     let retry = recv_engine_result(&mut chan)?;
     if retry.verdict != WireVerdict::Allow as i32
         || retry.consumed_grant_ids != grant_res.consumed_grant_ids
     {
         return Err(format!("engine spent a grant before daemon confirmation: {retry:?}").into());
+    }
+
+    // A new attempt reusing pre-taint grants after curl tainted the session must fail closed.
+    forward.request_id = "req-curl-after-taint".to_owned();
+    forward.attempt_id = "att-curl-after-taint".to_owned();
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        14,
+        WirePayload::EngineForward(forward),
+    ))?;
+    let post_taint = recv_engine_result(&mut chan)?;
+    if post_taint.verdict == WireVerdict::Allow as i32 || !post_taint.consumed_grant_ids.is_empty()
+    {
+        return Err(format!(
+            "pre-taint grant must not authorize a new attempt after untrusted-web taint: {post_taint:?}"
+        )
+        .into());
     }
 
     // Verify essentials_pack was NOT displaced by pack-custom.
