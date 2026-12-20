@@ -15,13 +15,13 @@ use grdr_peer_os::fs_open::{
     verify_open_dir_trust, verify_open_file_trust,
 };
 
-use crate::json_scan::HookCodecError;
 pub use crate::provider_index::{
     MAX_COMMAND_HOOK_TIMEOUT_MS, MAX_PROVIDER_INDEX_BYTES, ProviderFailureMode,
     ProviderHookOutcome, ProviderIndexEntry, evaluate_command_hook_outcome, failure_mode_outcome,
     lookup_provider_index, parse_provider_index_entry, verify_signed_provider_index,
 };
 use crate::provider_proc::ContainedChild;
+use grdr_hook_capture::HookCodecError;
 
 pub const MAX_PROVIDER_STDOUT_BYTES: usize = 64 * 1024;
 

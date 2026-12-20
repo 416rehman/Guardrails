@@ -44,6 +44,7 @@ Run `cargo bench --locked -p grdr-hook --bench hook_lookup` to check release-bui
 
 ## Related
 
+- [`grdr-hook-capture`](../../crates/grdr-hook-capture/): bounded hook payload parser and dialect classifier.
 - [`grdr-daemon`](../grdr-daemon/): the service it asks.
 - [`grdr`](../grdr/): installs and removes the hook.
 - [`spec/hook-broker`](../../spec/hook-broker/): the provider protocol.
