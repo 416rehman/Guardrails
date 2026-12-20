@@ -183,9 +183,21 @@ fn pattern_excluded(
     };
 
     let positive_mentions_dot = rules.iter().any(|r| {
-        matches!(r, ExpandedRule::Include(g) if g.replace('\\', "/").split('/').any(|s| s.starts_with('.') && s != "." && s != ".."))
+        matches!(r, ExpandedRule::Include(g) if g.replace('\\', "/").split('/').any(seg_may_match_dot))
     });
-    if requires_hidden && !ctx.include_hidden && !positive_mentions_dot {
+    let clean_pat_lower = normalize_case(pat.trim_matches('/'), ctx.case_sensitive);
+    let is_env_prefix =
+        !is_ext_suffix && clean_pat_lower.starts_with('.') && clean_pat_lower.ends_with('.');
+    let include_hits_env_prefix = is_env_prefix
+        && rules.iter().any(|r| {
+            matches!(r, ExpandedRule::Include(g) if {
+                let norm = normalize_case(g.trim(), ctx.case_sensitive);
+                let base = norm.rsplit('/').next().unwrap_or(&norm);
+                glob_has_wildcard(base) && base.contains(&clean_pat_lower)
+            })
+        });
+    if requires_hidden && !ctx.include_hidden && !positive_mentions_dot && !include_hits_env_prefix
+    {
         return true;
     }
 
@@ -318,11 +330,15 @@ fn rule_may_include_pattern(
     if norm_glob.contains('/') && !pat.starts_with('/') {
         return true;
     }
+    if norm_glob.contains('[') {
+        return true;
+    }
     let clean_pat = normalize_case(pat.trim_matches('/'), case_sensitive);
     let glob_base = norm_glob.rsplit('/').next().unwrap_or(&norm_glob);
     if is_ext_suffix {
         let probe = format!("key{clean_pat}");
         return glob_base.ends_with(&clean_pat)
+            || (glob_has_wildcard(glob_base) && glob_base.contains(&clean_pat))
             || glob_matches_with_case(&norm_glob, &probe, case_sensitive)
             || glob_matches_with_case(&norm_glob, &format!("sub/{probe}"), case_sensitive);
     }
@@ -330,12 +346,24 @@ fn rule_may_include_pattern(
         let local = format!("{clean_pat}local");
         let prod = format!("{clean_pat}prod");
         return glob_base.starts_with(&clean_pat)
+            || (glob_has_wildcard(glob_base) && glob_base.contains(&clean_pat))
             || glob_matches_with_case(&norm_glob, &local, case_sensitive)
             || glob_matches_with_case(&norm_glob, &prod, case_sensitive)
             || glob_matches_with_case(&norm_glob, &format!("sub/{local}"), case_sensitive);
     }
-    glob_matches_with_case(&norm_glob, &clean_pat, case_sensitive)
+    (glob_has_wildcard(glob_base) && glob_base.contains(&clean_pat))
+        || glob_matches_with_case(&norm_glob, &clean_pat, case_sensitive)
         || glob_matches_with_case(&norm_glob, &format!("sub/{clean_pat}"), case_sensitive)
+}
+
+fn seg_may_match_dot(seg: &str) -> bool {
+    (seg.starts_with('.') && seg != "." && seg != "..")
+        || seg.starts_with('?')
+        || seg.starts_with('[')
+}
+
+fn glob_has_wildcard(glob: &str) -> bool {
+    glob.contains(['*', '?', '['])
 }
 
 fn rule_provably_excludes_pattern(
@@ -348,7 +376,7 @@ fn rule_provably_excludes_pattern(
     case_sensitive: bool,
 ) -> bool {
     let norm = normalize_case(ex.trim().trim_end_matches('/'), case_sensitive);
-    if norm.is_empty() {
+    if norm.is_empty() || norm.contains('[') {
         return false;
     }
     if requires_hidden

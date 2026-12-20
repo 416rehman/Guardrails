@@ -13,7 +13,7 @@ use crate::analyze::pack_lists::{ProtectedPathCatalog, default_protected_path_ca
 use crate::analyze::path::canonicalize_path_lex;
 use crate::analyze::path_rules::ProtectedPathClass;
 use crate::analyze::search_glob::{GlobEvalContext, SearchGlobRule, first_reachable_probe};
-use crate::analyze::search_profiles::SearchProfile;
+use crate::analyze::search_profiles::{SearchProfile, ShortBundleValue};
 
 const RECURSIVE_MARK: &str = "--recursive";
 
@@ -204,16 +204,25 @@ pub(crate) fn extract_clause_search_scopes(
                 i = i.saturating_add(1);
                 continue;
             }
-            if let Some((flag_str, val)) = profile.split_attached_short(arg) {
-                classify_flag_value(
-                    profile,
-                    flag_str,
-                    val,
-                    &mut rules,
-                    &mut explicit_roots,
-                    &mut extra_reads,
-                );
-                i = i.saturating_add(1);
+            if let Some(bundle) = profile.short_bundle_value(arg) {
+                let (flag_ch, val, step) = match bundle {
+                    ShortBundleValue::Attached { flag, value } => (flag, Some(value), 1),
+                    ShortBundleValue::NextArg { flag } => {
+                        (flag, args.get(i.saturating_add(1)).map(String::as_str), 2)
+                    }
+                };
+                if let Some(v) = val {
+                    let flag_str = format!("-{flag_ch}");
+                    classify_flag_value(
+                        profile,
+                        &flag_str,
+                        v,
+                        &mut rules,
+                        &mut explicit_roots,
+                        &mut extra_reads,
+                    );
+                }
+                i = i.saturating_add(step);
                 continue;
             }
             if profile.takes_value_flag(arg) {
@@ -403,10 +412,7 @@ fn has_flag_in_scan(
                 i = i.saturating_add(1);
                 continue;
             }
-            if split_attached_value(arg).is_none()
-                && profile.split_attached_short(arg).is_none()
-                && profile.takes_value_flag(arg)
-            {
+            if consumes_next_arg(profile, arg) {
                 i = i.saturating_add(2);
                 continue;
             }
@@ -460,6 +466,17 @@ fn strip_trailing_wildcard(raw: &str) -> String {
     s
 }
 
+fn consumes_next_arg(profile: &SearchProfile, arg: &str) -> bool {
+    if split_attached_value(arg).is_some() {
+        return false;
+    }
+    match profile.short_bundle_value(arg) {
+        Some(ShortBundleValue::Attached { .. }) => false,
+        Some(ShortBundleValue::NextArg { .. }) => true,
+        None => profile.takes_value_flag(arg),
+    }
+}
+
 fn split_attached_value(arg: &str) -> Option<(&str, &str)> {
     let (flag, val) = arg.split_once(['=', ':'])?;
     (!flag.is_empty() && !val.is_empty()).then_some((flag, val))
@@ -483,10 +500,7 @@ fn first_operand_of(
             continue;
         }
         if !after_sep && is_flag_token(catalog, arg) {
-            if split_attached_value(arg).is_none()
-                && profile.split_attached_short(arg).is_none()
-                && profile.takes_value.iter().any(|f| f.matches_exact(arg))
-            {
+            if consumes_next_arg(profile, arg) {
                 i = i.saturating_add(2);
             } else {
                 i = i.saturating_add(1);

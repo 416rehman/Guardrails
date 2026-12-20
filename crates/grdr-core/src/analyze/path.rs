@@ -342,32 +342,34 @@ fn canonicalize_clean_lex(input: &str, windows_mode: bool) -> String {
 
 fn canonicalize_clean_lex_pass(raw_slashed: &str, force_win_dots: bool) -> String {
     let mut slashed = raw_slashed.to_owned();
-    loop {
-        if slashed
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("//?/unc/"))
-        {
+    for _ in 0..8 {
+        if slashed.get(..8).is_some_and(|p| {
+            p.eq_ignore_ascii_case("//?/unc/") || p.eq_ignore_ascii_case("//./unc/")
+        }) {
             let tail = slashed.get(8..).unwrap_or("").trim_start_matches('/');
             slashed = format!("//{tail}");
             continue;
         }
-        if let Some(dev) = slashed.strip_prefix("//?/")
-            && (is_windows_drive_head(dev)
-                || dev.starts_with("//?/")
-                || dev
-                    .get(..8)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("//?/unc/")))
+        if let Some(dev) = slashed
+            .strip_prefix("//?/")
+            .or_else(|| slashed.strip_prefix("//./"))
+            && (is_windows_drive_head(dev) || dev.starts_with("//?/") || dev.starts_with("//./"))
         {
             slashed = dev.to_owned();
             continue;
         }
+        if !slashed.starts_with("//./")
+            && !slashed.starts_with("//?/")
+            && slashed.starts_with("///")
+        {
+            slashed = format!("/{}", slashed.trim_start_matches('/'));
+            continue;
+        }
+        if let Some(normalized) = normalize_admin_share_or_wsl(&slashed) {
+            slashed = normalized;
+            continue;
+        }
         break;
-    }
-    if !slashed.starts_with("//./") && !slashed.starts_with("//?/") && slashed.starts_with("///") {
-        slashed = format!("/{}", slashed.trim_start_matches('/'));
-    }
-    if let Some(normalized) = normalize_admin_share_or_wsl(&slashed) {
-        slashed = normalized;
     }
 
     let strip_win_dots = force_win_dots
@@ -758,7 +760,7 @@ mod tests {
         assert_eq!(canonicalize_path_lex(&rel_win), rel_win);
 
         let dev_dots = canonicalize_path_lex("//./C:/ws/.claude. ");
-        assert_eq!(dev_dots, "//./C:/ws/.claude");
+        assert_eq!(dev_dots, "C:/ws/.claude");
         assert_eq!(canonicalize_path_lex(&dev_dots), dev_dots);
 
         let double_nt = canonicalize_path_lex("//?///?/a");

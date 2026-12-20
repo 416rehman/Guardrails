@@ -276,6 +276,24 @@ mod suite {
             canonicalize_path_lex("/mnt/c/Users/dev/.kube"),
             "c:/Users/dev/.kube"
         );
+        for raw in [
+            r"\\wsl$\Ubuntu\mnt\c\Users\alice\.ssh\id_rsa",
+            r"\\?\UNC\wsl$\Ubuntu\mnt\c\Users\alice\.ssh\id_rsa",
+            r"\\.\C:\Users\alice\.ssh\id_rsa",
+            r"\\127.0.0.2\c$\Users\alice\.ssh\id_rsa",
+            r"\\localhost.\c$\Users\alice\.ssh\id_rsa",
+            r"\\[::1]\c$\Users\alice\.ssh\id_rsa",
+        ] {
+            let canon = canonicalize_path_lex(raw);
+            assert!(
+                canon.eq_ignore_ascii_case("c:/Users/alice/.ssh/id_rsa"),
+                "expected c:/Users/alice/.ssh/id_rsa for {raw}, got {canon}"
+            );
+            assert!(
+                classify_protected_path(&canon).contains(&ProtectedPathClass::PrivateKey),
+                "expected PrivateKey for {raw} ({canon})"
+            );
+        }
         assert!(classify_protected_path("~/.kube").contains(&ProtectedPathClass::CredStore));
         assert!(
             classify_protected_path("//remote/c$/Users/dev/.kube")
@@ -913,5 +931,59 @@ mod suite {
             grep_r_effects.unresolved,
             "grep -R with --exclude must remain unresolved"
         );
+
+        for (glob, label) in [
+            ("[i]d_rsa", "rg -g '[i]d_rsa'"),
+            ("*.[p]em", "rg -g '*.[p]em'"),
+            ("[.]env", "rg -g '[.]env'"),
+            ("[.]ssh/**", "rg -g '[.]ssh/**'"),
+            ("?ssh/*", "rg -g '?ssh/*'"),
+            ("?.env", "rg -g '?.env'"),
+            ("server.pem*", "rg -g 'server.pem*'"),
+            ("app.env.*", "rg -g 'app.env.*'"),
+        ] {
+            let scope = SearchScope {
+                program: "rg".into(),
+                root: "/work/repo".into(),
+                rules: vec![SearchGlobRule::Include(glob.into())],
+                include_hidden: false,
+                recursive: true,
+                last_match_wins: true,
+                case_sensitive: true,
+            };
+            let probes = analyze_search_scope(&scope, protected);
+            assert!(
+                !probes.is_empty(),
+                "{label} must fail closed and emit protected-path probes"
+            );
+        }
+
+        for cmd in [
+            "grep -rf ~/.ssh/id_rsa /work/repo",
+            "find /work/repo -files0-from ~/.ssh/id_rsa",
+        ] {
+            let grdr_core::analyze::Resolution::Resolved(tree) =
+                grdr_core::analyze::cmd::canonicalise_shell_plausible(
+                    cmd.as_bytes(),
+                    &std::collections::BTreeMap::new(),
+                    &limits,
+                )
+            else {
+                panic!("command `{cmd}` must resolve");
+            };
+            let effects = grdr_core::analyze::effects::analyze_command_with_cwd(
+                Some(&tree),
+                cmd,
+                Some("/work/repo"),
+            );
+            assert!(
+                effects
+                    .actions
+                    .iter()
+                    .any(|a| a.target.ends_with(".ssh/id_rsa")),
+                "command `{cmd}` must surface ~/.ssh/id_rsa read, got {:?}",
+                effects.actions
+            );
+        }
     }
 }

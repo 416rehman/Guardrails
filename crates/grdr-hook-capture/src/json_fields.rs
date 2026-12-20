@@ -331,16 +331,28 @@ impl ExtractedFields {
         self.input.search_hidden |= value;
     }
 
-    pub(crate) fn search_rules(&self) -> Vec<String> {
-        if self.input.search_overflow {
-            Vec::new()
-        } else {
-            self.input.search_rules.clone()
-        }
+    fn search_overflow(&self) -> bool {
+        self.input.search_overflow
+            || self.params.search_overflow
+            || self
+                .input
+                .search_rules
+                .len()
+                .saturating_add(self.params.search_rules.len())
+                > MAX_SEARCH_RULES
     }
 
-    pub(crate) const fn search_hidden(&self) -> bool {
-        self.input.search_hidden || self.input.search_overflow
+    pub(crate) fn search_rules(&self) -> Vec<String> {
+        if self.search_overflow() {
+            return Vec::new();
+        }
+        let mut merged = self.input.search_rules.clone();
+        merged.extend(self.params.search_rules.iter().cloned());
+        merged
+    }
+
+    pub(crate) fn search_hidden(&self) -> bool {
+        self.input.search_hidden || self.params.search_hidden || self.search_overflow()
     }
 }
 
@@ -369,7 +381,7 @@ impl ScopeValues {
     fn push_search_rule(&mut self, prefix: char, pattern: &str) {
         if self.search_overflow
             || self.search_rules.len() >= MAX_SEARCH_RULES
-            || pattern.len() > MAX_SEARCH_RULE_BYTES
+            || pattern.len().saturating_add(1) > MAX_SEARCH_RULE_BYTES
         {
             self.search_overflow = true;
             self.search_rules.clear();

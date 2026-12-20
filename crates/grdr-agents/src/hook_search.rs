@@ -14,6 +14,7 @@ use crate::hook_dialects::HookDialectTable;
 
 const MAX_SEARCH_RULES: usize = 64;
 const MAX_SEARCH_RULE_BYTES: usize = 1024;
+const MAX_TOOL_INPUT_DEPTH: u8 = 2;
 
 #[derive(Default)]
 struct ScannedSearchPayload {
@@ -30,7 +31,7 @@ impl ScannedSearchPayload {
         }
         if self.overflow
             || self.rules.len() >= MAX_SEARCH_RULES
-            || pattern.len() > MAX_SEARCH_RULE_BYTES
+            || pattern.len().saturating_add(1) > MAX_SEARCH_RULE_BYTES
         {
             self.overflow = true;
             self.rules.clear();
@@ -70,6 +71,7 @@ impl<'de> Visitor<'de> for RootSearchVisitor<'_> {
                 map.next_value_seed(ToolInputSeed {
                     table: self.table,
                     out: &mut out,
+                    depth: 0,
                 })?;
             } else {
                 let _ = map.next_value::<IgnoredAny>()?;
@@ -82,6 +84,7 @@ impl<'de> Visitor<'de> for RootSearchVisitor<'_> {
 struct ToolInputSeed<'a> {
     table: &'a HookDialectTable,
     out: &'a mut ScannedSearchPayload,
+    depth: u8,
 }
 
 impl<'de> DeserializeSeed<'de> for ToolInputSeed<'_> {
@@ -103,6 +106,7 @@ impl<'de> Visitor<'de> for ToolInputSeed<'_> {
         let glob_keys = field_keys(self.table, "search_glob", false);
         let exclude_keys = field_keys(self.table, "search_exclude", false);
         let hidden_keys = field_keys(self.table, "search_hidden", false);
+        let params_keys = field_keys(self.table, "tool_input", false);
         while let Some(key) = map.next_key::<String>()? {
             if glob_keys.iter().any(|k| k == &key) {
                 map.next_value_seed(RuleSeed {
@@ -116,6 +120,18 @@ impl<'de> Visitor<'de> for ToolInputSeed<'_> {
                 })?;
             } else if hidden_keys.iter().any(|k| k == &key) {
                 self.out.hidden |= map.next_value::<HiddenFlag>()?.0;
+            } else if params_keys.iter().any(|k| k == &key) {
+                if self.depth >= MAX_TOOL_INPUT_DEPTH {
+                    self.out.overflow = true;
+                    self.out.rules.clear();
+                    let _ = map.next_value::<IgnoredAny>()?;
+                } else {
+                    map.next_value_seed(ToolInputSeed {
+                        table: self.table,
+                        out: self.out,
+                        depth: self.depth.saturating_add(1),
+                    })?;
+                }
             } else {
                 let _ = map.next_value::<IgnoredAny>()?;
             }
@@ -127,11 +143,16 @@ impl<'de> Visitor<'de> for ToolInputSeed<'_> {
         let trimmed = value.trim_start_matches('\u{FEFF}').trim_start();
         if trimmed.starts_with('{') {
             let mut de = serde_json::Deserializer::from_str(trimmed);
-            let _ = ToolInputSeed {
+            let res = ToolInputSeed {
                 table: self.table,
                 out: self.out,
+                depth: self.depth,
             }
             .deserialize(&mut de);
+            if res.is_err() || de.end().is_err() {
+                self.out.overflow = true;
+                self.out.rules.clear();
+            }
         }
         Ok(())
     }

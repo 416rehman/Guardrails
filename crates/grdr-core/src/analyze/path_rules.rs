@@ -145,11 +145,7 @@ pub(crate) fn normalize_admin_share_or_wsl(slashed: &str) -> Option<String> {
                 format!("/{rest}")
             });
         }
-        let is_local_host = srv.eq_ignore_ascii_case("localhost")
-            || srv == "127.0.0.1"
-            || srv == "::1"
-            || srv == ".";
-        if is_local_host {
+        if is_local_windows_host(srv) {
             let (share, rest) = tail.split_once('/').unwrap_or((tail, ""));
             let mut chars = share.chars();
             if let (Some(drive), Some('$'), None) = (chars.next(), chars.next(), chars.next())
@@ -170,6 +166,29 @@ pub(crate) fn normalize_admin_share_or_wsl(slashed: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn is_local_windows_host(srv: &str) -> bool {
+    if srv == "." {
+        return true;
+    }
+    let trimmed = srv.trim_end_matches('.');
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if unbracketed.is_empty() {
+        return false;
+    }
+    if unbracketed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    unbracketed
+        .parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_loopback())
+        || unbracketed
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[must_use]

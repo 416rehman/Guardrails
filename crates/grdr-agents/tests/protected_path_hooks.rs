@@ -258,6 +258,38 @@ mod suite {
             ordered_attrs.get("search.rules").map(String::as_str),
             Some(r#"["-*.pem","+server.pem"]"#)
         );
+
+        let nested = br#"{"tool_name":"Grep","tool_input":{"path":"/work/repo","exclude":"*.pem","parameters":{"glob":"server.pem","include_hidden":true}}}"#;
+        let nested_attrs = grdr_agents::hook_codec::extract_search_attributes("Grep", nested);
+        assert_eq!(
+            nested_attrs.get("search.hidden").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            nested_attrs.get("search.rules").map(String::as_str),
+            Some(r#"["-*.pem","+server.pem"]"#)
+        );
+
+        let malformed = br#"{"tool_name":"Grep","tool_input":"{not valid json"}"#;
+        let malformed_attrs = grdr_agents::hook_codec::extract_search_attributes("Grep", malformed);
+        assert_eq!(
+            malformed_attrs.get("search.hidden").map(String::as_str),
+            Some("true"),
+            "malformed stringified tool_input must fail closed to hidden/overflow"
+        );
+        assert!(!malformed_attrs.contains_key("search.rules"));
+
+        let boundary = "a".repeat(1024);
+        let too_long = format!(
+            r#"{{"tool_name":"Grep","tool_input":{{"path":"/work/repo","glob":"{boundary}"}}}}"#
+        );
+        let overflow_attrs =
+            grdr_agents::hook_codec::extract_search_attributes("Grep", too_long.as_bytes());
+        assert_eq!(
+            overflow_attrs.get("search.hidden").map(String::as_str),
+            Some("true")
+        );
+        assert!(!overflow_attrs.contains_key("search.rules"));
     }
 
     #[test]

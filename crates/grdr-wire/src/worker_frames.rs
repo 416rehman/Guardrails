@@ -86,10 +86,10 @@ pub struct EngineForwardFrame {
     #[prost(bool, tag = "28")]
     pub dry_run: bool,
     /// `Restricted`: bounded ordered search-tool glob/exclude rules (`"+"` include, `"-"` exclude).
-    #[prost(string, repeated, tag = "29")]
+    #[prost(string, repeated, tag = "30")]
     pub search_rules: Vec<String>,
     /// `LogSafe`: whether a search hidden flag (or rule overflow) was set.
-    #[prost(bool, tag = "30")]
+    #[prost(bool, tag = "31")]
     pub search_hidden: bool,
 }
 

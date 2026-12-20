@@ -824,4 +824,20 @@ fn search_fields_captured_before_raw_truncation_in_order_and_duplicate_hidden_re
         ),
         "duplicate identical JSON key must fail closed in capture_hook"
     );
+
+    let nested = br#"{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Grep","tool_input":{"path":"/work/repo","exclude":"*.pem","parameters":{"glob":"server.pem","include_hidden":true}}}"#;
+    let nested_obs = capture_hook(nested, claude).expect("nested params grep");
+    assert!(nested_obs.search_hidden());
+    assert_eq!(
+        nested_obs.search_rules(),
+        &["-*.pem".to_owned(), "+server.pem".to_owned()]
+    );
+
+    let boundary = "a".repeat(1024);
+    let too_long = format!(
+        r#"{{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Grep","tool_input":{{"path":"/work/repo","glob":"{boundary}"}}}}"#
+    );
+    let overflow_obs = capture_hook(too_long.as_bytes(), claude).expect("1024-byte glob");
+    assert!(overflow_obs.search_rules().is_empty());
+    assert!(overflow_obs.search_hidden());
 }

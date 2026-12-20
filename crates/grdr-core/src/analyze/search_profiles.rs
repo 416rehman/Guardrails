@@ -13,6 +13,12 @@ const MAX_SEARCH_PROFILES: usize = 128;
 const MAX_CREDENTIAL_ENV_VARS: usize = 256;
 const MAX_CHDIR_WRAPPERS: usize = 64;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShortBundleValue<'a> {
+    Attached { flag: char, value: &'a str },
+    NextArg { flag: char },
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct SearchProfile {
     names: Vec<String>,
@@ -103,20 +109,32 @@ impl SearchProfile {
             || self.file_flags.iter().any(|f| f.matches_exact(arg))
     }
 
-    pub(crate) fn split_attached_short<'a>(&self, arg: &'a str) -> Option<(&'a str, &'a str)> {
+    pub(crate) fn short_bundle_value<'a>(&self, arg: &'a str) -> Option<ShortBundleValue<'a>> {
         let rest = arg.strip_prefix('-')?;
-        if rest.starts_with('-') || rest.len() < 2 {
+        if rest.starts_with('-') || rest.is_empty() {
             return None;
         }
-        let ch = rest.chars().next()?;
-        let ch_len = 1usize.saturating_add(ch.len_utf8());
-        let flag_slice = arg.get(..ch_len)?;
-        let val = arg.get(ch_len..)?;
-        if val.is_empty() {
-            return None;
+        for (idx, ch) in rest.char_indices() {
+            if self.is_short_value_flag(ch) {
+                let tail = rest.get(idx.saturating_add(ch.len_utf8())..)?;
+                return Some(if tail.is_empty() {
+                    if idx == 0 {
+                        return None;
+                    }
+                    ShortBundleValue::NextArg { flag: ch }
+                } else {
+                    ShortBundleValue::Attached {
+                        flag: ch,
+                        value: tail,
+                    }
+                });
+            }
         }
-        let matches_short = self
-            .glob_flags
+        None
+    }
+
+    fn is_short_value_flag(&self, ch: char) -> bool {
+        self.glob_flags
             .iter()
             .chain(&self.exclude_flags)
             .chain(&self.exclude_file_flags)
@@ -125,8 +143,7 @@ impl SearchProfile {
             .chain(&self.pattern_flags)
             .chain(&self.file_flags)
             .chain(&self.takes_value)
-            .any(|f| matches!(f, FlagSpelling::Short(letter) if *letter == ch));
-        matches_short.then_some((flag_slice, val))
+            .any(|f| matches!(f, FlagSpelling::Short(letter) if *letter == ch))
     }
 }
 

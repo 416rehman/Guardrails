@@ -549,8 +549,9 @@ search_profiles:
     dereference_flags: ["-L"]
     hidden_by_default: true
     hidden_flags: []
+    file_flags: ["-files0-from"]
     skip_first_operand_if_no_pattern_flag: false
-    takes_value: ["-name", "-iname", "-path", "-ipath", "-regex", "-type", "-maxdepth", "-mindepth", "-perm", "-user", "-group", "-size", "-mtime", "-fls", "-fprint", "-fprintf", "-fprint0"]
+    takes_value: ["-name", "-iname", "-path", "-ipath", "-regex", "-type", "-maxdepth", "-mindepth", "-perm", "-user", "-group", "-size", "-mtime", "-fls", "-fprint", "-fprintf", "-fprint0", "-files0-from"]
   - names: ["findstr"]
     recursive_by_default: false
     recursive_flags: ["/s"]
