@@ -31,7 +31,7 @@ variable "aks_oidc_issuer_url" {
 
 variable "kubernetes_namespace" {
   type        = string
-  description = "Kubernetes namespace for grdr-server."
+  description = "Kubernetes namespace for grdr-server and its Secrets."
   default     = "grdr-system"
 }
 
@@ -69,6 +69,47 @@ variable "backup_retention_days" {
   }
 }
 
+variable "geo_redundant_backup_enabled" {
+  type        = bool
+  description = "Enable geo-redundant backups on PostgreSQL Flexible Server. Requires geo_backup_key_vault_key_id when CMK is enabled."
+  default     = false
+}
+
+variable "geo_backup_key_vault_key_id" {
+  type        = string
+  description = "Secondary-region Key Vault key ID encrypting geo-redundant PostgreSQL backups. Required when geo_redundant_backup_enabled is true."
+  default     = null
+}
+
+variable "geo_backup_user_assigned_identity_id" {
+  type        = string
+  description = "Optional user-assigned managed identity ID authorized for geo_backup_key_vault_key_id. Defaults to the primary CMK identity."
+  default     = null
+}
+
+variable "backup_container_name" {
+  type        = string
+  description = "Optional existing external or cross-account backup container name. When null, creates a locked container in this storage account."
+  default     = null
+
+  validation {
+    condition     = var.backup_container_name == null || length(trimspace(var.backup_container_name)) > 0
+    error_message = "backup_container_name must be null or non-empty."
+  }
+}
+
+variable "backup_container_resource_id" {
+  type        = string
+  description = "Optional resource ID of an external backup container for granting Storage Blob Data Contributor."
+  default     = null
+}
+
+variable "backup_storage_account_endpoint" {
+  type        = string
+  description = "Optional blob endpoint of an external backup storage account (for reference and outputs)."
+  default     = null
+}
+
 variable "vnet_cidr" {
   type        = string
   description = "Virtual network address space."
@@ -82,40 +123,45 @@ variable "ingress_host" {
 
 variable "ingress_tls_secret_name" {
   type        = string
-  description = "TLS secret name for tenant API ingress."
-  default     = "grdr-api-tls"
+  description = "Optional TLS secret name for tenant API ingress. Null issues one from a private CA."
+  default     = null
 
   validation {
-    condition     = length(var.ingress_tls_secret_name) > 0
-    error_message = "ingress_tls_secret_name must not be empty."
+    condition     = var.ingress_tls_secret_name == null || length(trimspace(var.ingress_tls_secret_name)) > 0
+    error_message = "ingress_tls_secret_name must be null or non-empty."
   }
 }
 
 variable "ingress_proxy_tls_secret_name" {
   type        = string
-  description = "Secret containing the CA for the Console HTTPS backend."
-  default     = "grdr-api-proxy-tls"
+  description = "Secret containing the CA for the Console HTTPS backend. Required when ingress_tls_secret_name is set."
+  default     = null
 }
 
 variable "operator_proxy_tls_secret_name" {
   type        = string
-  description = "Secret containing the CA for the Operator HTTPS backend and a client identity if Operator mTLS is enabled."
-  default     = "grdr-operator-proxy-tls"
+  description = "Secret containing the CA for the Operator HTTPS backend. Required when operator_tls_secret_name is set."
+  default     = null
 }
 
 variable "operator_host" {
   type        = string
   description = "Distinct hostname for D-70 operator plane ingress."
+
+  validation {
+    condition     = length(trimspace(var.operator_host)) > 0
+    error_message = "operator_host must be configured separately from ingress_host (D-70)."
+  }
 }
 
 variable "operator_tls_secret_name" {
   type        = string
-  description = "TLS secret name for D-70 operator plane ingress."
-  default     = "grdr-operator-tls"
+  description = "Optional TLS secret name for D-70 operator plane ingress. Null issues one from a private CA."
+  default     = null
 
   validation {
-    condition     = length(var.operator_tls_secret_name) > 0
-    error_message = "operator_tls_secret_name must not be empty."
+    condition     = var.operator_tls_secret_name == null || length(trimspace(var.operator_tls_secret_name)) > 0
+    error_message = "operator_tls_secret_name must be null or non-empty."
   }
 }
 
@@ -149,26 +195,26 @@ variable "postgres_administrator_object_id" {
   description = "Entra principal object id assigned PostgreSQL Active Directory admin role (passwordless auth)."
 }
 
+variable "postgres_administrator_principal_name" {
+  type        = string
+  description = "Optional Entra principal name for the PostgreSQL administrator. Defaults to <name_prefix>-pg-admin."
+  default     = null
+}
+
 variable "operator_ingress_namespaces" {
   type        = list(string)
   description = "Namespaces of ingress controllers permitted to reach the Operator HTTPS backend."
   default     = ["ingress-nginx"]
 }
 
-variable "bootstrap_existing_secret" {
+variable "server_existing_secret" {
   type        = string
-  description = "Existing Kubernetes Secret name holding api-token and enroll-token."
-  default     = "grdr-bootstrap"
-}
-
-variable "operator_existing_secret" {
-  type        = string
-  description = "Existing Kubernetes Secret name holding operator-token (D-70)."
-  default     = "grdr-operator"
+  description = "Optional Kubernetes Secret holding api-token, enroll-token, operator-token and key (outbox). Null creates one with generated values."
+  default     = null
 
   validation {
-    condition     = length(trimspace(var.operator_existing_secret)) > 0
-    error_message = "operator_existing_secret must not be empty when operator plane is non-loopback."
+    condition     = var.server_existing_secret == null || length(trimspace(var.server_existing_secret)) > 0
+    error_message = "server_existing_secret must be null or non-empty."
   }
 }
 
@@ -186,14 +232,68 @@ variable "object_store_existing_secret" {
 
 variable "database_existing_secret" {
   type        = string
-  description = "Existing Kubernetes Secret name carrying the PostgreSQL connection URI."
-  default     = "grdr-db-credentials"
+  description = "Optional Kubernetes Secret holding database-url, migration-url and operator-url. Null uses <name_prefix>-database."
+  default     = null
+
+  validation {
+    condition     = var.database_existing_secret == null || length(trimspace(var.database_existing_secret)) > 0
+    error_message = "database_existing_secret must be null or non-empty."
+  }
+}
+
+variable "database_owner_password" {
+  type        = string
+  description = "Optional PostgreSQL owner password used only when password authentication is enabled externally. Azure Flexible Server stays Entra-only by default."
+  default     = null
+  sensitive   = true
+}
+
+variable "database_runtime_username" {
+  type        = string
+  description = "Least-privilege serving PostgreSQL role."
+  default     = "grdr_runtime"
+}
+
+variable "database_operator_username" {
+  type        = string
+  description = "Isolated operator-realm PostgreSQL role (D-70)."
+  default     = "grdr_operator"
+}
+
+variable "database_ca_cert_pem" {
+  type        = string
+  description = "Optional CA bundle PEM used by the database-roles Job under verify-full."
+  default     = null
+}
+
+variable "database_roles_image" {
+  type        = string
+  description = "PostgreSQL client image used by the database-roles Job. Keep the digest in step with deploy/compose/ha.yml."
+  default     = "docker.io/library/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71"
+}
+
+variable "chart_repository" {
+  type        = string
+  description = "OCI registry hosting the published grdr-server chart (deploy/release/dist.toml)."
+  default     = "oci://ghcr.io/416rehman/charts"
+}
+
+variable "chart_version" {
+  type        = string
+  description = "Published grdr-server chart version. Null selects the latest published version."
+  default     = null
 }
 
 variable "helm_chart_path" {
   type        = string
-  description = "Path or OCI ref for grdr-server chart."
-  default     = "../../helm/grdr-server"
+  description = "Optional local chart directory overriding chart_repository and chart_version."
+  default     = null
+}
+
+variable "tls_validity_hours" {
+  type        = number
+  description = "Lifetime of generated leaf TLS certificates in hours."
+  default     = 8760
 }
 
 variable "server_image_digest" {

@@ -1,6 +1,6 @@
 # terraform
 
-Terraform modules that prepare a cloud account for a Guardrails server and install the server Helm chart on an existing Kubernetes cluster.
+Terraform modules that prepare a cloud account for a Guardrails server and install the published `grdr-server` Helm chart (`oci://ghcr.io/416rehman/charts`) on an existing Kubernetes cluster.
 
 ## Who uses it
 
@@ -10,11 +10,12 @@ Platform teams deploying the `ha` or `distributed` server profile on AWS, Azure 
 
 | Module | What it creates |
 | --- | --- |
-| [`aws`](aws/) | A VPC (or uses yours), PostgreSQL on RDS, S3 buckets for the lake and for backups (versioned and encrypted, and the backup bucket has object lock), a KMS (key management) key, an IAM (access management) role for the workload through EKS Pod Identity, and the Helm release |
-| [`azure`](azure/) | A resource group and network, PostgreSQL Flexible Server with a private endpoint, a storage account with customer-managed key and immutability, a Key Vault, a managed identity federated with the cluster, and the Helm release |
-| [`gcp`](gcp/) | A network, Cloud SQL for PostgreSQL, Cloud Storage buckets, a KMS key ring and key, a service account for the workload, and the Helm release |
+| [`aws`](aws/) | A VPC (or uses yours), PostgreSQL 18 on RDS with Secrets Manager master password, encrypted versioned S3 lake bucket, optional COMPLIANCE object-locked backup bucket (or external cross-account bucket), rotating KMS key, EKS Pod Identity IAM role, and `modules/server` |
+| [`azure`](azure/) | A resource group and VNet, PostgreSQL 18 Flexible Server with Entra AD auth and optional geo-redundant backup CMK, private Blob storage account with CMK and locked backup container (or external container), Key Vault, federated managed identity, and `modules/server` |
+| [`gcp`](gcp/) | A VPC with Private Services Access peering (or uses yours), Cloud SQL PostgreSQL 18, versioned GCS lake bucket, retention-locked GCS backup bucket (without conflicting object versioning, or external/cross-project bucket), Cloud KMS key, Workload Identity service account, and `modules/server` |
+| [`modules/server`](modules/server/) | Restricted namespace, generated server Secret (`api-token`, `enroll-token`, `operator-token`, `key`), optional 3-role database Secret and `database-roles` Job, private ECDSA P-384 CA and Console/Operator TLS Secrets, and the `helm_release` defaulting to the published OCI chart |
 
-Each module takes variables for names, region, network, the server image digest and the Console and Operator host names, and has outputs for the database address, bucket names, key and the workload identity. The Console and Operator host names must differ.
+Each cloud module exports `console_url`, `operator_url`, `enrolment_file_locations`, `server_secret_name`, `database_secret_name`, database endpoint, bucket/container names, KMS key ID/ARN/URI, and workload identity outputs. The Console and Operator host names must differ (D-70).
 
 ## Use it
 
@@ -24,14 +25,28 @@ terraform init
 terraform plan
 ```
 
-Read `variables.tf` in the module for the full list and defaults. Each module has a native test in `tests/module.tftest.hcl`; run it with `terraform test`.
+Read `variables.tf` in each module for the full list of inputs and defaults. By default the modules install the published OCI chart (`chart_repository = "oci://ghcr.io/416rehman/charts"`, optional `chart_version`); set `helm_chart_path` to override with a local directory.
 
-Create the Console and Operator TLS Secrets and their backend trust Secrets in the release namespace. Set `ingress_proxy_tls_secret_name` and `operator_proxy_tls_secret_name` to the backend trust Secrets. For Operator client authentication, include the ingress controller's client certificate and key in the Operator backend trust Secret. See the [Helm setup](../helm/README.md).
+### Secrets and database wiring
+
+- **Server and TLS Secrets:** Created automatically unless you supply `server_existing_secret`, `ingress_tls_secret_name` (with `ingress_proxy_tls_secret_name`) or `operator_tls_secret_name` (with `operator_proxy_tls_secret_name`). Never reuse `server_secret_name` for `grdr-node-sensor`'s `enrollExistingSecret`, because it also carries `api-token`, `operator-token` and the outbox key.
+- **Database Secret (`database-url`, `migration-url`, `operator-url`):**
+  - Recommended: leave `database_owner_password = null` so cloud-managed passwords never enter Terraform state. Sync the three `sslmode=verify-full` DSNs (`grdr_runtime`, migration owner, `grdr_operator`) into `database_existing_secret` (or `<name_prefix>-database`) using External Secrets Operator or the Secrets Store CSI driver. On AWS, `database_master_user_secret_arn` points to the RDS-managed Secrets Manager secret. On Azure, Flexible Server stays Entra-only (`password_auth_enabled = false`).
+  - Optional: when password authentication is enabled on the database and you supply `database_owner_password`, `modules/server` generates passwords for `grdr_runtime` and `grdr_operator`, creates `<name_prefix>-database` (DSNs only) and `<name_prefix>-database-roles` (Job credentials only), and runs a `psql` Job using `\getenv` so passwords never appear in container `argv`.
+
+### Tests
+
+Each cloud module has a native plan test in `tests/module.tftest.hcl`:
+
+```sh
+terraform -chdir=deploy/terraform/aws init -backend=false && terraform -chdir=deploy/terraform/aws test
+```
 
 ## Limits
 
 - The modules do not create the Kubernetes cluster.
 - They need your own cloud account and credentials. Nothing is applied until you run `terraform apply`.
+- The `grdr-server` Helm chart does not yet declare a `keys`/`kms` value in `values.schema.json` (and `grdr-keys` does not yet include an Azure Key Vault backend), so KMS key identifiers are exported as outputs rather than passed into `helm_release.grdr_server`.
 
 ## Related
 
