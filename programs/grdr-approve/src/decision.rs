@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use grdr_model::{ActionClass, ApprovalGrade, GrantScope, InstallProfile};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
-use grdr_ui_model::ApprovalChoice;
+use grdr_strings::MessageKey;
+use grdr_ui_model::{ApprovalChoice, say};
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::LocalCommandKind;
 use grdr_wire::peer_auth::Profile;
@@ -53,6 +54,21 @@ enum Route {
 }
 
 impl ApproveReport {
+    /// The line a person reads when the helper ends without `--json`, in the prompt's language.
+    #[must_use]
+    pub fn summary_line(&self) -> String {
+        let locale = self.prompt.locale;
+        let outcome_key = match self.status {
+            DecisionStatus::ProposalSubmitted => MessageKey::ApproveOutcomeProposalSubmitted,
+            DecisionStatus::Approved | DecisionStatus::Denied => self.choice.outcome_key(),
+        };
+        say(
+            locale,
+            MessageKey::ApproveCliDecision,
+            &[("outcome", &say(locale, outcome_key, &[]))],
+        )
+    }
+
     fn denied(prompt: &CanonicalApprovalPrompt, message: &str) -> Self {
         Self {
             status: DecisionStatus::Denied,
