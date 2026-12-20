@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { admissionApi } from "./client-admissions";
+import { inventoryApi } from "./client-inventory";
 import {
   CONNECT_PATHS,
   connectConfirmedPost,
@@ -577,6 +578,7 @@ export const api = {
     ),
   ...surfaceApi,
   ...admissionApi,
+  ...inventoryApi,
   ...roleApi,
   ...supportApi,
 };
