@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import type { ConfigOption, OperatorRuntimeConfig } from "@grdr/api";
+import {
+  captureRank,
+  isCaptureLevelWidening,
+  type ConfigOption,
+  type OperatorRuntimeConfig,
+} from "@grdr/api";
 
 export type EnumSelectOption = ConfigOption;
 
@@ -12,13 +17,6 @@ export const RELEASE_CHANNEL_OPTIONS: readonly EnumSelectOption[] = [
   { value: "lts", label: "LTS" },
   { value: "airgap", label: "Air-gapped" },
 ];
-
-// Capture levels arrive ordered from the most private to the most permissive, so the position in
-// the list is the rank. A level the list does not know ranks as the most permissive.
-function captureRank(options: readonly ConfigOption[], value: string): number {
-  const position = options.findIndex((opt) => opt.value === value);
-  return position < 0 ? options.length : position;
-}
 
 function labelFrom(options: readonly ConfigOption[] | undefined, value: string): string {
   return options?.find((opt) => opt.value === value)?.label ?? value.replace(/-/g, " ");
@@ -59,17 +57,22 @@ export function isRuntimeConfigWidening(
   captureLevels: readonly ConfigOption[] = [],
 ): boolean {
   if (!candidate) {
+    const currentRank = captureRank(captureLevels, current.capture_level);
     return (
       current.privacy_profile === "works-council" ||
-      captureRank(captureLevels, current.capture_level) === 0
+      currentRank === null ||
+      currentRank === 0
     );
   }
   const lowersPrivacy =
     current.privacy_profile === "works-council" && candidate.privacy_profile !== "works-council";
-  const currentRank = captureRank(captureLevels, current.capture_level);
-  const candidateRank = captureRank(captureLevels, candidate.capture_level);
+  const widensCapture = isCaptureLevelWidening(
+    captureLevels,
+    current.capture_level,
+    candidate.capture_level,
+  );
   const enablesOtlp = !current.otlp_enabled && candidate.otlp_enabled;
-  return lowersPrivacy || candidateRank > currentRank || enablesOtlp;
+  return lowersPrivacy || widensCapture || enablesOtlp;
 }
 
 export function detectPlatformPasskeyLabel(): string {

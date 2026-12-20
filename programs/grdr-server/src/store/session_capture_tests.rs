@@ -301,3 +301,147 @@ async fn a_signed_receipt_that_carries_content_is_refused() {
         .await
         .expect("fingerprinted receipt");
 }
+
+fn signed_proxy_pair(
+    endpoint: &TestEndpoint,
+    id: &str,
+    raw_target: &str,
+    receipt_raw_target: &str,
+    level: CaptureLevel,
+) -> (ActionAttempt, DecisionReceipt) {
+    use grdr_model::SigningKeypairExt as _;
+    use grdr_model::content_capture::{CaptureSite, capture_wire_attempt};
+    use grdr_model::proto_conv::{attempt_to_proto, proto_to_attempt};
+
+    let mut raw = attempt(&endpoint.id, id, raw_target);
+    raw.control_point = ControlPoint::Proxy;
+    let (wire, _) = capture_wire_attempt(&attempt_to_proto(&raw), level, CaptureSite::Device)
+        .expect("device capture");
+    let captured = proto_to_attempt(wire).expect("model attempt");
+    let mut receipt = DecisionReceipt {
+        receipt_id: format!("rcpt-{id}"),
+        attempt_id: raw.id.clone(),
+        session_id: raw.session_id.clone(),
+        device_id: endpoint.id.clone(),
+        agent_name: raw.agent_name.clone(),
+        action_class: raw.action_class,
+        control_point: ControlPoint::Proxy,
+        target: receipt_target_fingerprint(receipt_raw_target),
+        verdict: Verdict::Allow,
+        would_be: None,
+        rule_id: None,
+        pack_id: None,
+        mode_applied: None,
+        grant_id: None,
+        reason: "allowed".into(),
+        next_step: String::new(),
+        receipt_digest: "digest".into(),
+        decided_at: Timestamp::now(),
+        key_id: None,
+        signature: None,
+        signature_verified: None,
+        claimed_session_id: None,
+        root_session_id: None,
+    };
+    endpoint.key.sign_receipt(&mut receipt).expect("sign");
+    (captured, receipt)
+}
+
+async fn ingest_pair(
+    state: &AppState,
+    endpoint: &TestEndpoint,
+    pair: (ActionAttempt, DecisionReceipt),
+) -> ActionAttempt {
+    let id = pair.0.id.clone();
+    let proof = endpoint.endpoint_request(state, grdr_wire::device_request::INGEST_PATH, b"{}");
+    state
+        .ingest_batch(
+            &proof,
+            BatchEventsInput {
+                device_id: endpoint.id.clone(),
+                attempts: vec![pair.0],
+                receipts: vec![pair.1],
+            },
+        )
+        .await
+        .expect("ingest pair");
+    stored_attempt(state, &id).await
+}
+
+#[tokio::test]
+async fn device_captured_mediated_attempts_keep_provenance_at_metadata_and_redacted_levels() {
+    use grdr_model::ProvenanceSource;
+
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let endpoint = enrolled(&state, "cap-prov").await;
+
+    let meta_pair = signed_proxy_pair(
+        &endpoint,
+        "att-meta-ok",
+        COMMAND,
+        COMMAND,
+        CaptureLevel::Metadata,
+    );
+    assert!(meta_pair.0.target.is_empty());
+    let stored_meta = ingest_pair(&state, &endpoint, meta_pair).await;
+    assert_eq!(stored_meta.provenance, ProvenanceSource::Mediated);
+
+    set_level(&state, CaptureLevel::RedactedArguments).await;
+    let leaked = format!("deploy --token {}", token());
+    let scrubbed_pair = signed_proxy_pair(
+        &endpoint,
+        "att-scrub-ok",
+        &leaked,
+        &leaked,
+        CaptureLevel::RedactedArguments,
+    );
+    assert!(!scrubbed_pair.0.target.contains(&token()));
+    let stored_scrubbed = ingest_pair(&state, &endpoint, scrubbed_pair).await;
+    assert_eq!(stored_scrubbed.provenance, ProvenanceSource::Mediated);
+    assert!(!format!("{stored_scrubbed:?}").contains(&token()));
+}
+
+#[tokio::test]
+async fn mismatched_target_receipt_never_promotes_to_mediated() {
+    use grdr_model::ProvenanceSource;
+
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let endpoint = enrolled(&state, "cap-prov-bad").await;
+
+    let meta_unwithheld = signed_proxy_pair(
+        &endpoint,
+        "att-meta-mismatch",
+        "ls -la",
+        COMMAND,
+        CaptureLevel::RedactedArguments,
+    );
+    let stored_meta_bad = ingest_pair(&state, &endpoint, meta_unwithheld).await;
+    assert_eq!(stored_meta_bad.provenance, ProvenanceSource::Unverified);
+
+    set_level(&state, CaptureLevel::RedactedArguments).await;
+    let wrong_clean = signed_proxy_pair(
+        &endpoint,
+        "att-clean-mismatch",
+        "ls -la",
+        COMMAND,
+        CaptureLevel::RedactedArguments,
+    );
+    assert_eq!(
+        ingest_pair(&state, &endpoint, wrong_clean).await.provenance,
+        ProvenanceSource::Unverified
+    );
+
+    let stripped_at_redacted = signed_proxy_pair(
+        &endpoint,
+        "att-empty-at-redacted",
+        COMMAND,
+        COMMAND,
+        CaptureLevel::Metadata,
+    );
+    assert_eq!(
+        ingest_pair(&state, &endpoint, stripped_at_redacted)
+            .await
+            .provenance,
+        ProvenanceSource::Unverified
+    );
+}

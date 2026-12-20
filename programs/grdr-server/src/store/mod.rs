@@ -49,6 +49,7 @@ mod response_ops;
 mod session_capture;
 mod session_evidence;
 pub(crate) use session_evidence::receipt_matches_attempt;
+mod session_ingest;
 mod session_ops;
 pub(crate) mod setup_progress;
 mod state_types;

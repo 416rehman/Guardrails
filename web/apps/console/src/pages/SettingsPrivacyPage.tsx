@@ -6,6 +6,7 @@ import {
   api,
   canUseBrowserPasskey,
   CONNECT_PATHS,
+  isCaptureLevelWidening,
   previewAction,
   type ComplianceWorkspaceResponse,
   type ConfigOption,
@@ -66,12 +67,6 @@ function readServerCaptureLevel(retention: RetentionStateSummary | undefined): s
     return retention.capture_level;
   }
   return null;
-}
-
-// Capture levels arrive ordered from the most private to the most permissive.
-function captureRank(options: readonly ConfigOption[], value: string): number {
-  const position = options.findIndex((option) => option.value === value);
-  return position < 0 ? options.length : position;
 }
 
 function optionListWithCurrent(
@@ -142,7 +137,11 @@ export function SettingsPrivacyPage({
     retention?.privacy_profile === "works-council" && privacyProfile === "standard";
   const isWideningCapture =
     Boolean(retention) &&
-    captureRank(captureOptions, captureLevel) > captureRank(captureOptions, serverCaptureLevel);
+    isCaptureLevelWidening(
+      ws?.config_options?.capture_levels ?? [],
+      serverCaptureLevel,
+      captureLevel,
+    );
   const requiresEthicalStepUp = isDowngradingWorksCouncil || isWideningCapture;
   const passkeys = useConsolePasskeys();
   const noPasskeyRegistered = passkeys.kind === "ready" && passkeys.passkeys.length === 0;

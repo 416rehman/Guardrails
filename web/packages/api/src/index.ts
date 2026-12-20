@@ -3,6 +3,7 @@
 
 export * from "./enum_tables";
 export * from "./enum_helpers";
+export * from "./capture";
 export * from "./types";
 export * from "./types-connect";
 export * from "./types-surfaces";

@@ -88,6 +88,35 @@ pub fn capture_wire_attempt(
     Ok((from_wire_value(value)?, filter.out))
 }
 
+/// Disposition of `ActionAttempt.target` under `level`, including reclassification holds.
+pub fn attempt_target_disposition(level: CaptureLevel) -> Result<CaptureDisposition, CodedError> {
+    let index = registry_index()?;
+    let schema = index
+        .messages
+        .get(ATTEMPT_MESSAGE)
+        .ok_or_else(|| rejected(&format!("`{ATTEMPT_MESSAGE}` is not a registered message")))?;
+    let spec = *schema.by_json_key.get("target").ok_or_else(|| {
+        rejected(&format!(
+            "`{ATTEMPT_MESSAGE}.target` is not a registered field"
+        ))
+    })?;
+    Ok(effective_disposition_with_holds(
+        level.spec(),
+        spec,
+        RECLASSIFICATION_HOLDS,
+    ))
+}
+
+/// True when `text` contains the redaction marker and holds no remaining secret spans.
+/// Fails closed (`false`) if the marker pack cannot load.
+#[must_use]
+pub fn is_scrubbed_content(text: &str) -> bool {
+    default_secret_markers().ok().is_some_and(|markers| {
+        text.contains(markers.replacement.as_str())
+            && markers.find_secret_spans(text) == SecretSpans::None
+    })
+}
+
 /// Applies `level` to a model attempt through its wire form, which is what the device sends.
 pub fn capture_attempt(
     attempt: &ActionAttempt,

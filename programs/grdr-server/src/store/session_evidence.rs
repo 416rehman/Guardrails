@@ -3,10 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use grdr_model::content_capture::is_scrubbed_content;
 use grdr_model::{
     ActionAttempt, BatchEventsInput, DecisionReceipt, ProvenanceSource, SignatureStatus,
     TrustedKeyInfo, is_target_fingerprint, receipt_target_fingerprint, verify_receipt,
 };
+use grdr_schema::capture::CaptureDisposition;
 
 use super::StoreData;
 
@@ -16,8 +18,10 @@ type ReceiptsByAttempt<'a> = HashMap<&'a str, Vec<&'a DecisionReceipt>>;
 /// the organisation's capture level, so only its receipt's fingerprint is left to bind it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TargetBinding {
+    #[cfg(test)]
     Required,
     MayBeWithheld,
+    ForCaptureLevel(CaptureDisposition),
 }
 
 pub(super) fn resolve_stored_provenance(
@@ -48,6 +52,7 @@ pub(super) fn resolve_batch_provenance(
     data: &mut StoreData,
     batch: &mut BatchEventsInput,
     keys: &[TrustedKeyInfo],
+    target_disposition: CaptureDisposition,
 ) -> Vec<ActionAttempt> {
     let mut receipts = ReceiptsByAttempt::new();
     for receipt in &batch.receipts {
@@ -100,7 +105,7 @@ pub(super) fn resolve_batch_provenance(
             attempt,
             &receipts,
             |receipt| is_signed_by(receipt, keys),
-            TargetBinding::Required,
+            TargetBinding::ForCaptureLevel(target_disposition),
         );
     }
     updated
@@ -161,11 +166,27 @@ fn target_binds(
     receipt: &DecisionReceipt,
     attempt: &ActionAttempt,
 ) -> bool {
-    receipt.target == attempt.target
+    if receipt.target == attempt.target
         || receipt.target == receipt_target_fingerprint(&attempt.target)
-        || (binding == TargetBinding::MayBeWithheld
-            && attempt.target.is_empty()
-            && is_target_fingerprint(&receipt.target))
+    {
+        return true;
+    }
+    if !is_target_fingerprint(&receipt.target) {
+        return false;
+    }
+    match binding {
+        #[cfg(test)]
+        TargetBinding::Required => false,
+        TargetBinding::MayBeWithheld => attempt.target.is_empty(),
+        TargetBinding::ForCaptureLevel(
+            CaptureDisposition::Withheld
+            | CaptureDisposition::DigestOnly
+            | CaptureDisposition::Pseudonymous,
+        ) => attempt.target.is_empty(),
+        TargetBinding::ForCaptureLevel(CaptureDisposition::Redacted | CaptureDisposition::Full) => {
+            is_scrubbed_content(&attempt.target)
+        }
+    }
 }
 
 fn is_signed_by(receipt: &DecisionReceipt, keys: &[TrustedKeyInfo]) -> bool {
