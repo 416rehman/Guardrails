@@ -76,9 +76,17 @@ fn executable_matches(candidate: &str, executable: &str, case_insensitive: bool)
     }
 }
 
+fn command_tail_is_safe(tail: &str) -> bool {
+    (tail.is_empty() || tail.starts_with(|c: char| c.is_ascii_whitespace()))
+        && !tail
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ';' | '|' | '&' | '<' | '>' | '`'))
+        && !tail.contains("$(")
+}
+
 fn leading_command_token(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
         return None;
     }
     if let Some(after_quote) = trimmed.strip_prefix('"') {
@@ -96,10 +104,7 @@ fn leading_command_token(raw: &str) -> Option<String> {
                     out.push('"');
                     backslashes = 0;
                 } else {
-                    let rest = chars.as_str();
-                    return (rest.is_empty()
-                        || rest.starts_with(|c: char| c.is_ascii_whitespace()))
-                    .then_some(out);
+                    return command_tail_is_safe(chars.as_str()).then_some(out);
                 }
             } else {
                 for _ in 0..backslashes {
@@ -122,13 +127,16 @@ fn leading_command_token(raw: &str) -> Option<String> {
                 out.push('\'');
                 rest = after_escaped;
             } else {
-                return (tail.is_empty() || tail.starts_with(|c: char| c.is_ascii_whitespace()))
-                    .then_some(out);
+                return command_tail_is_safe(tail).then_some(out);
             }
         }
         return None;
     }
-    trimmed.split_ascii_whitespace().next().map(str::to_owned)
+    let (token, tail) = match trimmed.find(|c: char| c.is_ascii_whitespace()) {
+        Some(idx) => (trimmed.get(..idx)?, trimmed.get(idx..)?),
+        None => (trimmed, ""),
+    };
+    command_tail_is_safe(tail).then(|| token.to_owned())
 }
 
 fn json_is_disabled(obj: &Map<String, Value>) -> bool {
@@ -425,6 +433,24 @@ mod tests {
         let chained = r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"\"C:\\Program Files\\Guardrails ADR\\bin\\grdr-hook.exe\";id"}]}]}}"#;
         assert!(!windows_policy_contains_hook(chained, &claude, win_exe));
 
+        for tail in [" || true", " ; exit 0", " && id", "\nid", " $(id)", " `id`"] {
+            let payload = serde_json::json!({
+                "hooks": {
+                    "PreToolUse": [{
+                        "hooks": [{
+                            "type": "command",
+                            "command": format!("\"{win_exe}\"{tail}")
+                        }]
+                    }]
+                }
+            })
+            .to_string();
+            assert!(
+                !windows_policy_contains_hook(&payload, &claude, win_exe),
+                "shell chaining/control tail must be rejected: {tail:?}"
+            );
+        }
+
         assert!(!windows_policy_contains_hook(
             "{not valid json",
             &claude,
@@ -574,5 +600,17 @@ mod tests {
             &codex,
             exe
         ));
+
+        for tail in [" || true", " ; exit 0", " && id", "\nid", " $(id)", " `id`"] {
+            let cmd = format!("{exe}{tail}");
+            let body = format!(
+                "[features]\nhooks = true\n[[hooks.\"PreToolUse\"]]\n[[hooks.\"PreToolUse\".hooks]]\ntype = \"command\"\ncommand = {}\n",
+                toml::Value::String(cmd)
+            );
+            assert!(
+                !plist_bytes_contain_hook(wrap_toml(&body).as_bytes(), &codex, exe),
+                "TOML hook with shell chaining/control tail must be rejected: {tail:?}"
+            );
+        }
     }
 }
