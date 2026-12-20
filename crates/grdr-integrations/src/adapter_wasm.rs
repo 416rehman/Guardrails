@@ -135,7 +135,7 @@ impl IntegrationAdapter for WasmComponentAdapter {
                 .iter()
                 .enumerate()
                 .map(|(idx, rec)| emitted_record_to_polled_event(idx, rec))
-                .collect();
+                .collect::<Result<Vec<_>, IntegrationError>>()?;
             self.retain_emitted_records(report.emitted_records).await;
             let mut resp = if report.output.is_empty() {
                 AdapterPollResponse {
@@ -254,7 +254,10 @@ async fn run_component(
     })
 }
 
-fn emitted_record_to_polled_event(idx: usize, rec: &EmittedConnectorRecord) -> AdapterPolledEvent {
+fn emitted_record_to_polled_event(
+    idx: usize,
+    rec: &EmittedConnectorRecord,
+) -> Result<AdapterPolledEvent, IntegrationError> {
     let event_id = rec
         .record
         .get("event_id")
@@ -273,17 +276,26 @@ fn emitted_record_to_polled_event(idx: usize, rec: &EmittedConnectorRecord) -> A
                 .and_then(|v| v.as_str().map(ToOwned::to_owned))
                 .unwrap_or_else(|| "connector".to_owned())
         });
-    let observed_at = rec
+    let observed_raw = rec
         .record
         .get("observed_at")
         .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<Timestamp>().ok())
-        .unwrap_or(Timestamp::UNIX_EPOCH);
-    let payload_json = serde_json::to_vec(&rec.record).unwrap_or_default();
-    AdapterPolledEvent {
+        .ok_or_else(|| {
+            IntegrationError::MalformedPayload(format!(
+                "wasm emitted record `{event_id}` missing observed_at"
+            ))
+        })?;
+    let observed_at = observed_raw.parse::<Timestamp>().map_err(|_| {
+        IntegrationError::MalformedPayload(format!(
+            "wasm emitted record `{event_id}` has invalid observed_at"
+        ))
+    })?;
+    let payload_json = serde_json::to_vec(&rec.record)
+        .map_err(|e| IntegrationError::MalformedPayload(e.to_string()))?;
+    Ok(AdapterPolledEvent {
         event_id,
         source_kind,
         observed_at,
         payload_json,
-    }
+    })
 }

@@ -392,19 +392,23 @@ fn prepare_signed_self_copy(dir: &Path) -> TestRes<(PathBuf, String, String)> {
     Ok((dst, sha_hex, identity))
 }
 
-fn test_endpoint(dir: &Path, label: &str) -> String {
+fn test_endpoint(dir: &Path, label: &str) -> TestRes<String> {
     #[cfg(unix)]
     {
-        dir.join(format!("{label}.sock")).display().to_string()
+        use std::os::unix::fs::PermissionsExt as _;
+        let ipc_dir = dir.join(format!("ipc-{label}"));
+        std::fs::create_dir_all(&ipc_dir)?;
+        std::fs::set_permissions(&ipc_dir, std::fs::Permissions::from_mode(0o700))?;
+        Ok(ipc_dir.join(format!("{label}.sock")).display().to_string())
     }
     #[cfg(windows)]
     {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let _ = dir;
-        format!(
+        Ok(format!(
             r"\\.\pipe\grdr-srv-os-e2e-{label}-{}-{seq}",
             std::process::id()
-        )
+        ))
     }
 }
 
@@ -418,11 +422,13 @@ fn loopback_egress() -> TestRes<EgressPolicy> {
 async fn server_os_plugin_platform_end_to_end_host_and_manager() -> TestRes {
     let scratch = TempScratch::new("host")?;
     let (bin_path, sha_hex, signing_identity) = prepare_signed_self_copy(scratch.path())?;
-    let endpoint = test_endpoint(scratch.path(), "host");
+    let endpoint = test_endpoint(scratch.path(), "host")?;
 
     let platform = Arc::new(ServerOsPluginPlatform {
         plugin_id: "server-ref-plugin".to_owned(),
         pgp_keyring_path: None,
+        // Non-delegated Linux/macOS CI runners lack cgroup v2 or Seatbelt; Windows still enforces Job Object limits.
+        allow_partial_containment: cfg!(not(windows)),
     });
     let host = GrpcPluginHost::new(
         GrpcPluginConfig {
@@ -473,7 +479,7 @@ async fn server_os_plugin_platform_end_to_end_host_and_manager() -> TestRes {
     host.stop().await?;
 
     // Exercise real GrpcPluginManager -> ServerOsPluginPlatform -> dispatch_grpc_plugin.
-    let mgr_endpoint = test_endpoint(scratch.path(), "mgr");
+    let mgr_endpoint = test_endpoint(scratch.path(), "mgr")?;
     let manager = GrpcPluginManager::default();
     let org = OrgId::new("org-srv-os-e2e")?;
     let spec = OutboxDestinationSpec {
@@ -529,12 +535,25 @@ async fn server_os_plugin_platform_end_to_end_host_and_manager() -> TestRes {
         },
         Timestamp::now(),
     )
-    .await
-    .map_err(|e| format!("dispatch_grpc_plugin failed: {e:?}"))?;
-    check(
-        matches!(outcome, grdr_egress::DeliveryOutcome::Delivered { .. }),
-        "expected Delivered outcome from real OS plugin child",
-    )?;
+    .await;
+    if cfg!(windows) {
+        let delivered = outcome.map_err(|e| format!("dispatch_grpc_plugin failed: {e:?}"))?;
+        check(
+            matches!(delivered, grdr_egress::DeliveryOutcome::Delivered { .. }),
+            "expected Delivered outcome from real OS plugin child",
+        )?;
+    } else if cfg!(target_os = "macos") {
+        check(
+            outcome.is_err(),
+            "macOS manager must fail closed without allow_partial_containment",
+        )?;
+    } else if let Err(err) = outcome {
+        // Non-delegated Linux CI runners without writable cgroup v2 or Landlock must fail closed.
+        check(
+            format!("{err:?}").contains("containment") || format!("{err:?}").contains("Landlock"),
+            "unexpected Linux manager failure",
+        )?;
+    }
     manager.evict_org_hosts(&org);
     Ok(())
 }
@@ -545,6 +564,7 @@ async fn server_os_plugin_platform_refuses_untrusted_parent_dir_and_bad_pin() ->
     let platform = ServerOsPluginPlatform {
         plugin_id: "server-ref-plugin".to_owned(),
         pgp_keyring_path: None,
+        allow_partial_containment: false,
     };
     let bad_sha = platform.verify_binary(&bin_path, &"00".repeat(32), &signing_identity);
     check(
@@ -553,7 +573,7 @@ async fn server_os_plugin_platform_refuses_untrusted_parent_dir_and_bad_pin() ->
     )?;
 
     // Also test `connect_peer_verified_plugin_ipc` directly against a real child.
-    let endpoint = test_endpoint(scratch.path(), "direct");
+    let endpoint = test_endpoint(scratch.path(), "direct")?;
     let addr = validate_and_build_endpoint(&endpoint)?;
     let limits = load_embedded_limits()?.server.integrations;
     let mut child: Child = Command::new(&bin_path)

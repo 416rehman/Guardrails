@@ -438,3 +438,35 @@ fn collect_secret_refs(value: &serde_json::Value, found: &mut Vec<SecretRef>) {
         _ => {}
     }
 }
+
+pub(crate) fn validate_manifest_request_path(
+    base: &url::Url,
+    request_path: &str,
+) -> Result<(), IntegrationError> {
+    if !request_path.starts_with('/')
+        || request_path.starts_with("//")
+        || request_path
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '@' | '?' | '#'))
+        || request_path.split('/').any(|seg| seg == "..")
+    {
+        return Err(IntegrationError::InvalidManifest(format!(
+            "manifest request_path `{request_path}` must be a clean absolute path without traversal, query, or authority characters"
+        )));
+    }
+    let joined = format!("{}{}", base.as_str().trim_end_matches('/'), request_path);
+    let parsed = url::Url::parse(&joined).map_err(|e| {
+        IntegrationError::InvalidManifest(format!("invalid joined manifest URL: {e}"))
+    })?;
+    if parsed.scheme() != base.scheme()
+        || parsed.host_str() != base.host_str()
+        || parsed.port_or_known_default() != base.port_or_known_default()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(IntegrationError::InvalidManifest(format!(
+            "manifest request_path `{request_path}` changes destination origin"
+        )));
+    }
+    Ok(())
+}

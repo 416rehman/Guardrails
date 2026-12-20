@@ -5,6 +5,7 @@
 //! construction for out-of-process gRPC plugin dispatches.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use grdr_crypto::sha256_hex;
 use grdr_egress::EgressPolicy;
@@ -24,54 +25,44 @@ use grdr_proto::canonical::telemetry::export::{ExportCursor, ExportRecord, expor
 use grdr_proto::canonical::telemetry_action::Action;
 use grdr_proto::common::ExportDialect;
 use grdr_schema::limits::load_embedded_limits;
+use grdr_schema::registry::REGISTERED_FIELDS;
+use grdr_schema::{ContentKind, DataClass};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::deliver::DispatchError;
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
 
-const METADATA_ONLY_SENSITIVE_KEYS: &[&str] = &[
-    "text",
-    "message",
-    "input",
-    "output",
-    "url",
-    "path",
-    "body",
-    "prompt",
-    "payload",
-    "content",
-    "raw",
-    "stdin",
-    "stdout",
-    "stderr",
-    "transcript",
-    "secret",
-    "token",
-    "authorization",
-    "arguments",
-    "args",
-    "command",
-    "cmd",
-    "target_detail",
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum FieldCeilingClass {
+    Structural = 0,
+    Derived = 1,
+    Identifier = 2,
+    Argument = 3,
+    Body = 4,
+}
 
-const BODY_ONLY_SENSITIVE_KEYS: &[&str] = &[
-    "body",
-    "prompt",
-    "payload",
-    "content",
-    "raw",
-    "stdin",
-    "stdout",
-    "stderr",
-    "transcript",
-    "secret",
-    "token",
-    "authorization",
-];
-
-const ARGUMENT_KEYS: &[&str] = &["arguments", "args", "command", "cmd", "target_detail"];
+static REGISTRY_FIELD_CLASSES: LazyLock<BTreeMap<&'static str, FieldCeilingClass>> =
+    LazyLock::new(|| {
+        let mut map: BTreeMap<&'static str, FieldCeilingClass> = BTreeMap::new();
+        for spec in REGISTERED_FIELDS {
+            let class = match (spec.data_class, spec.content_kind) {
+                (DataClass::Content, Some(ContentKind::Argument)) => FieldCeilingClass::Argument,
+                (DataClass::Content, Some(ContentKind::Body) | None) => FieldCeilingClass::Body,
+                (DataClass::Identifier, _) => FieldCeilingClass::Identifier,
+                (DataClass::Derived, _) => FieldCeilingClass::Derived,
+                (DataClass::Structural, _) => FieldCeilingClass::Structural,
+            };
+            map.entry(spec.field)
+                .and_modify(|existing| {
+                    if class > *existing {
+                        *existing = class;
+                    }
+                })
+                .or_insert(class);
+        }
+        map
+    });
 
 pub(super) fn sanitize_error_text(raw: &str) -> String {
     let max_chars = load_embedded_limits()
@@ -99,6 +90,9 @@ pub(super) fn build_host_cache_digest(
         .iter()
         .map(ToString::to_string)
         .collect();
+    let mut custom_ca_sha256s: Vec<String> =
+        egress.custom_tls_roots_der().map(sha256_hex).collect();
+    custom_ca_sha256s.sort();
     let payload = json!({
         "route": dest.route_fingerprint(),
         "secrets": secret_parts,
@@ -109,7 +103,7 @@ pub(super) fn build_host_cache_digest(
             "timeout_ms": egress.request_timeout().as_millis(),
             "smtp_timeout_ms": egress.smtp_timeout().as_millis(),
             "max_bytes": egress.max_response_bytes(),
-            "custom_ca": egress.has_custom_tls_roots(),
+            "custom_ca_sha256s": custom_ca_sha256s,
         }
     });
     sha256_hex(payload.to_string().as_bytes())
@@ -134,7 +128,19 @@ pub(super) fn build_delivery_items(
             .collect(),
         OutboxDispatchPayload::GrcEnvelope(env) => {
             let mut val = serde_json::to_value(env).map_err(DispatchError::from)?;
-            clamp_value_to_ceiling(&mut val, ceiling, max_chars);
+            if let Some(map) = val.as_object_mut() {
+                let envelope_keys = ["dedup_key", "organization_id", "collected_at"];
+                let keys: Vec<String> = map.keys().cloned().collect();
+                for key in keys {
+                    if envelope_keys.contains(&key.as_str()) {
+                        if let Some(Value::String(text)) = map.get_mut(&key) {
+                            *text = strip_control_and_bidi(text, max_chars);
+                        }
+                    } else if let Some(entry) = map.get_mut(&key) {
+                        clamp_value_to_ceiling(entry, ceiling, max_chars);
+                    }
+                }
+            }
             let bytes = serde_json::to_vec(&val).map_err(DispatchError::from)?;
             Ok(vec![AdapterDeliveryItem {
                 dedup_key: env.dedup_key.clone(),
@@ -241,25 +247,37 @@ fn parse_typed_export_item(stream: &str, record: &Value) -> Option<export_record
     }
 }
 
+/// Applies a strict structural allowlist derived from `grdr_schema::registry::REGISTERED_FIELDS`.
+/// Unknown fields and disallowed classes are removed under `Metadata` and `RedactedArguments`.
 fn clamp_value_to_ceiling(val: &mut Value, ceiling: CaptureCeiling, max_chars: usize) {
     match val {
         Value::Object(map) => {
+            if ceiling == CaptureCeiling::Content {
+                for entry in map.values_mut() {
+                    clamp_value_to_ceiling(entry, ceiling, max_chars);
+                }
+                return;
+            }
+            let classes = &*REGISTRY_FIELD_CLASSES;
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
-                let lower = key.to_ascii_lowercase();
-                if let Some(entry) = map.get_mut(&key) {
-                    if (ceiling == CaptureCeiling::Metadata
-                        && METADATA_ONLY_SENSITIVE_KEYS.contains(&lower.as_str()))
-                        || (ceiling == CaptureCeiling::RedactedArguments
-                            && BODY_ONLY_SENSITIVE_KEYS.contains(&lower.as_str()))
-                    {
-                        *entry = redact_entry(entry, RedactionPolicy::MetadataOnly);
-                    } else if ceiling == CaptureCeiling::RedactedArguments
-                        && ARGUMENT_KEYS.contains(&lower.as_str())
-                    {
-                        *entry = redact_entry(entry, RedactionPolicy::StrictP8);
-                    } else {
-                        clamp_value_to_ceiling(entry, ceiling, max_chars);
+                let class = classes.get(key.as_str()).copied();
+                match (ceiling, class) {
+                    (
+                        CaptureCeiling::Metadata | CaptureCeiling::RedactedArguments,
+                        Some(FieldCeilingClass::Structural | FieldCeilingClass::Derived),
+                    ) => {
+                        if let Some(entry) = map.get_mut(&key) {
+                            clamp_value_to_ceiling(entry, ceiling, max_chars);
+                        }
+                    }
+                    (CaptureCeiling::RedactedArguments, Some(FieldCeilingClass::Argument)) => {
+                        if let Some(entry) = map.get_mut(&key) {
+                            *entry = redact_entry(entry, RedactionPolicy::StrictP8);
+                        }
+                    }
+                    _ => {
+                        map.remove(&key);
                     }
                 }
             }

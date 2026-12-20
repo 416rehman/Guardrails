@@ -58,20 +58,32 @@ pub fn verify_platform_binary_signature(
     detached_sig_path: Option<&Path>,
     pin: &BinarySignaturePin<'_>,
 ) -> Result<BinarySignatureOutcome, PeerError> {
+    verify_platform_binary_signature_pinned(binary_path, None, detached_sig_path, pin)
+}
+
+/// Verify a staged binary, reusing an already-open `FILE_SHARE_READ` handle on platforms whose
+/// native verifier accepts one (Windows Authenticode, Linux OpenPGP).
+pub fn verify_platform_binary_signature_pinned(
+    binary_path: &Path,
+    pinned_file: Option<&fs::File>,
+    detached_sig_path: Option<&Path>,
+    pin: &BinarySignaturePin<'_>,
+) -> Result<BinarySignatureOutcome, PeerError> {
     check_no_ancestor_symlinks(binary_path)?;
     verify_parent_dir_trust(binary_path, false)?;
     #[cfg(windows)]
     {
         let _ = detached_sig_path;
-        crate::binary_sig_os::verify_windows_authenticode_cache_only(binary_path, pin)
+        crate::binary_sig_os::verify_windows_authenticode_cache_only(binary_path, pinned_file, pin)
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = detached_sig_path;
+        let _ = (pinned_file, detached_sig_path);
         crate::binary_sig_os::verify_macos_sec_static_code(binary_path, pin)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
+        let _ = pinned_file;
         verify_linux_openpgp_binary(binary_path, detached_sig_path, pin.linux_pgp_keyring)
     }
 }
@@ -180,6 +192,7 @@ pub fn resolve_trusted_openpgp_keyring(
         let trimmed = raw_env.to_string_lossy();
         let trimmed = trimmed.trim();
         if !trimmed.is_empty() {
+            validate_env_keyring_path(trimmed)?;
             return read_bounded_trusted_nofollow(Path::new(trimmed), max_bytes).map(Some);
         }
     }
@@ -192,6 +205,25 @@ pub fn resolve_trusted_openpgp_keyring(
         }
     }
     Ok(None)
+}
+
+fn validate_env_keyring_path(trimmed: &str) -> Result<(), PeerError> {
+    let path = Path::new(trimmed);
+    if trimmed.chars().any(|c| c == '\0' || c.is_control())
+        || !path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+        || grdr_wire::endpoint::is_under_forbidden_temp_prefix(trimmed)
+    {
+        return Err(PeerError::PathUnsafe(format!(
+            "{PLUGIN_PGP_KEYRING_ENV} must be a clean absolute path outside shared temporary directories"
+        )));
+    }
+    Ok(())
 }
 
 /// Locate a trust-verified colocated detached OpenPGP signature (`<binary>.sig` or `<binary>.asc`).

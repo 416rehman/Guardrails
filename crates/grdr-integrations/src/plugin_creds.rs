@@ -81,7 +81,8 @@ pub enum PluginRootCredential {
     },
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize, Deserialize))]
 pub struct MintedShortLivedCredential {
     pub credential_id: String,
     pub kind: PluginCredentialKind,
@@ -278,11 +279,12 @@ pub async fn exchange_short_lived_plugin_credential(
 ) -> Result<MintedShortLivedCredential, IntegrationError> {
     let digest_ok =
         reg.binary_sha256.len() == 64 && reg.binary_sha256.bytes().all(|b| b.is_ascii_hexdigit());
-    if !digest_ok || reg.signing_identity.trim().is_empty() {
+    if !digest_ok {
         return Err(IntegrationError::PluginBinaryUntrusted(
             "plugin registration must pin 64-hex SHA-256 and signing identity".into(),
         ));
     }
+    crate::plugin_binary::parse_binary_policy(&reg.signing_identity)?;
     if root.kind() != reg.credential_kind {
         return Err(IntegrationError::PluginCredentialExchange(
             "root credential flow does not match plugin credential_kind".into(),

@@ -106,7 +106,7 @@ fn plugin_integration_entry(
         provider: plugin_id.to_owned(),
         category: IntegrationCategory::ExportSink,
         state,
-        synced_users: u32::try_from(health.delivered_total).unwrap_or(u32::MAX),
+        synced_users: 0,
         last_sync_at: None,
         credential_expires_in_days: None,
         detail: detail.clone(),

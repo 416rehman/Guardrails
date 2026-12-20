@@ -6,22 +6,73 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
+use grdr_egress::{EgressPolicy, OrgEgressSettings, validate_url};
 use grdr_integrations::plugin_host::parse_binary_policy;
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_ipc_os::endpoint::{TargetOsKind, validate_endpoint_address};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_ports::OrgId;
-use url::{Host, Url};
+use url::Host;
 
 use super::dispatch::OutboxDestinationSpec;
 use super::engine::OrgOutboxState;
 use super::plugin::GrpcPluginCredentialSpec;
 use super::tuning::tuning;
 
+pub(crate) fn check_sqlite_unique_plugin_endpoint(
+    conn: &rusqlite::Connection,
+    org_id: &OrgId,
+    spec: &OutboxDestinationSpec,
+) -> Result<(), CodedError> {
+    let Some(plugin) = &spec.sink_kind.settings.plugin else {
+        return Ok(());
+    };
+    let target = normalize_plugin_ipc_endpoint(&plugin.ipc_endpoint);
+    let map_err = |e: rusqlite::Error| {
+        CodedError::new(
+            grdr_model::error::CODE_STORE_IO,
+            format!("Outbox SQLite store error: {e}"),
+            "Verify SQLite storage path and permissions.",
+        )
+    };
+    let mut stmt = conn
+        .prepare("SELECT organisation_id, destination_id, spec_json FROM outbox_destination")
+        .map_err(map_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(map_err)?;
+    for row in rows {
+        let (other_org, other_dest, other_json) = row.map_err(map_err)?;
+        if other_org == org_id.as_str() && other_dest == spec.destination_id {
+            continue;
+        }
+        if let Ok(other_spec) = serde_json::from_str::<OutboxDestinationSpec>(&other_json)
+            && let Some(other_plugin) = &other_spec.sink_kind.settings.plugin
+            && normalize_plugin_ipc_endpoint(&other_plugin.ipc_endpoint) == target
+        {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                format!(
+                    "Duplicate gRPC plugin ipc_endpoint `{}` shared with `{other_org}/{other_dest}`.",
+                    plugin.ipc_endpoint
+                ),
+                "Assign a distinct ipc_endpoint to each organisation and destination.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn normalize_plugin_ipc_endpoint(raw: &str) -> String {
     let trimmed = raw.trim();
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         trimmed.to_ascii_lowercase()
     } else {
         trimmed.to_owned()
@@ -132,6 +183,39 @@ pub(crate) fn validate_grpc_plugin_spec(spec: &OutboxDestinationSpec) -> Result<
     if let Some(flow) = credential_flow {
         validate_credential_flow(&spec.destination_id, flow, &invalid)?;
     }
+    validate_plugin_settings(&spec.destination_id, &plugin.settings, &invalid)?;
+    Ok(())
+}
+
+fn validate_plugin_settings(
+    dest_id: &str,
+    settings: &BTreeMap<String, String>,
+    invalid: &impl Fn(String) -> CodedError,
+) -> Result<(), CodedError> {
+    let integ = &tuning()?.integrations;
+    let max_entries = usize::try_from(integ.feed_batch_max_events).unwrap_or(usize::MAX);
+    let max_key_chars = integ.identifier_max_chars;
+    let max_val_chars = integ.deny_reason_max_chars;
+    if settings.len() > max_entries {
+        return Err(invalid(format!(
+            "Destination `{dest_id}` plugin.settings exceeds {max_entries} entries."
+        )));
+    }
+    for (key, value) in settings {
+        if key.trim().is_empty()
+            || key.chars().count() > max_key_chars
+            || key.chars().any(char::is_control)
+        {
+            return Err(invalid(format!(
+                "Destination `{dest_id}` plugin.settings contains invalid key."
+            )));
+        }
+        if value.chars().count() > max_val_chars || value.chars().any(char::is_control) {
+            return Err(invalid(format!(
+                "Destination `{dest_id}` plugin.settings value for `{key}` is invalid or too long."
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -194,12 +278,45 @@ fn validate_credential_flow(
     flow: &GrpcPluginCredentialSpec,
     invalid: &impl Fn(String) -> CodedError,
 ) -> Result<(), CodedError> {
+    let syntax_policy = EgressPolicy::for_org(&OrgEgressSettings {
+        allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
+        ..OrgEgressSettings::default()
+    })
+    .map_err(|e| invalid(format!("Destination `{dest_id}` egress syntax policy: {e}")))?;
     let check_url = |raw: &str, field: &str| -> Result<(), CodedError> {
-        let parsed = Url::parse(raw.trim()).map_err(|e| {
+        let trimmed = raw.trim();
+        let parsed = url::Url::parse(trimmed).map_err(|e| {
             invalid(format!(
                 "Destination `{dest_id}` invalid credential_flow {field}: {e}"
             ))
         })?;
+        // Reuse grdr_egress::validate_url syntax rules; substitute [::1] with 127.0.0.1 for the
+        // syntax check because ::1 falls inside grdr-egress's ::/96 IPv4-compatible CIDR rule.
+        let check_target = if parsed.scheme() == "http"
+            && matches!(parsed.host(), Some(Host::Ipv6(ip)) if ip.is_loopback())
+        {
+            let mut v4_probe = parsed.clone();
+            let _ = v4_probe.set_host(Some("127.0.0.1"));
+            v4_probe.to_string()
+        } else {
+            trimmed.to_owned()
+        };
+        let _ = validate_url(&check_target, &syntax_policy).map_err(|e| {
+            invalid(format!(
+                "Destination `{dest_id}` invalid credential_flow {field}: {e}"
+            ))
+        })?;
+        if trimmed
+            .chars()
+            .any(|c| c.is_ascii_control() || c.is_ascii_whitespace() || matches!(c, '\\' | '#'))
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.port() == Some(0)
+        {
+            return Err(invalid(format!(
+                "Destination `{dest_id}` credential_flow {field} contains invalid syntax or embedded credentials."
+            )));
+        }
         let ok = match parsed.scheme() {
             "https" => parsed.has_host(),
             "http" => {

@@ -316,6 +316,7 @@ fn server_os_platform_refuses_untrusted_digest_and_signing_identity_with_coded_e
     let platform = ServerOsPluginPlatform {
         plugin_id: "test-plugin".to_owned(),
         pgp_keyring_path: None,
+        allow_partial_containment: false,
     };
     let good_id = format!("ed25519:{}", kp.public_key_b64());
     let pinned = platform
@@ -390,7 +391,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
             plugin_id: "kafka-sink".to_owned(),
             binary_path: missing_bin,
             binary_sha256: "ab".repeat(32),
-            signing_identity: "ed25519:test".to_owned(),
+            signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
             ipc_endpoint: missing_ep,
             pgp_keyring_path: None,
             credential_flow: Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
@@ -449,7 +450,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
             plugin_id: "reference-plugin".to_owned(),
             binary_path: ref_bin.clone(),
             binary_sha256: "cd".repeat(32),
-            signing_identity: "ed25519:test".to_owned(),
+            signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
             ipc_endpoint: ref_ep.clone(),
             pgp_keyring_path: None,
             credential_flow: None,
@@ -473,7 +474,8 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
                     plugin_id: "reference-plugin".to_owned(),
                     unix_socket_path: ref_ep,
                     binary_sha256: "cd".repeat(32),
-                    signing_identity: "ed25519:test".to_owned(),
+                    signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                        .to_owned(),
                     credential_kind: PluginCredentialKind::OAuthAccessToken,
                     allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
                 },
@@ -596,7 +598,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
             plugin_id: "siem-sync".to_owned(),
             binary_path: valid_bin.clone(),
             binary_sha256: "ab".repeat(32),
-            signing_identity: "ed25519:test".to_owned(),
+            signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
             ipc_endpoint: ep.to_owned(),
             pgp_keyring_path: None,
             credential_flow: None,
@@ -672,7 +674,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                         "plugin_id": "p",
                         "binary_path": valid_bin,
                         "binary_sha256": "ab".repeat(32),
-                        "signing_identity": "ed25519:test",
+                        "signing_identity": "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                         "ipc_endpoint": ep_a,
                         "capture_ceiling": "metadata"
                     }
@@ -690,7 +692,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                         "plugin_id": "p",
                         "binary_path": valid_bin,
                         "binary_sha256": "cd".repeat(32),
-                        "signing_identity": "ed25519:test",
+                        "signing_identity": "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                         "ipc_endpoint": ep_a,
                         "capture_ceiling": "metadata"
                     }
@@ -725,7 +727,8 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                     plugin_id: "siem-sync".to_owned(),
                     unix_socket_path: ep_a.clone(),
                     binary_sha256: "ab".repeat(32),
-                    signing_identity: "ed25519:test".to_owned(),
+                    signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                        .to_owned(),
                     credential_kind: PluginCredentialKind::OAuthAccessToken,
                     allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
                 },
@@ -869,7 +872,8 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                     plugin_id: "siem-sync".to_owned(),
                     unix_socket_path: ep_ev,
                     binary_sha256: "ab".repeat(32),
-                    signing_identity: "ed25519:test".to_owned(),
+                    signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                        .to_owned(),
                     credential_kind: PluginCredentialKind::OAuthAccessToken,
                     allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
                 },
@@ -1036,7 +1040,7 @@ fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
             plugin_id: "siem".to_owned(),
             binary_path: bin_path.clone(),
             binary_sha256: "ab".repeat(32),
-            signing_identity: "ed25519:test".to_owned(),
+            signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
             ipc_endpoint: ep.clone(),
             pgp_keyring_path: kr.map(str::to_owned),
             credential_flow: None,
@@ -1119,6 +1123,7 @@ fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
             let platform = ServerOsPluginPlatform {
                 plugin_id: "siem".to_owned(),
                 pgp_keyring_path: None,
+                allow_partial_containment: false,
             };
             let pinned = platform
                 .verify_binary(&dst, &actual_hex, &signing_identity)
@@ -1294,7 +1299,7 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
             plugin_id: "rot-siem".to_owned(),
             binary_path: bin,
             binary_sha256: "ef".repeat(32),
-            signing_identity: "ed25519:test".to_owned(),
+            signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
             ipc_endpoint: ep,
             pgp_keyring_path: None,
             credential_flow: Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
@@ -1393,31 +1398,32 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
 fn plugin_spec_validation_enforces_ttl_bounds_temp_paths_and_entra_dot_segments() {
     use super::dispatch::OutboxDestinationSpec;
 
-    let base_spec =
-        |bin_path: &str, keyring: Option<&str>, flow: Option<GrpcPluginCredentialSpec>| {
-            OutboxDestinationSpec {
-                destination_id: "plug-validate".to_owned(),
-                endpoint_url: "unix://plug-validate".to_owned(),
-                host_constraints: vec!["idp.example.test".to_owned()],
-                sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
-                    plugin_id: "siem".to_owned(),
-                    binary_path: bin_path.to_owned(),
-                    binary_sha256: "aa".repeat(32),
-                    signing_identity: "ed25519:dGVzdA==".to_owned(),
-                    ipc_endpoint: if cfg!(windows) {
-                        r"\\.\pipe\grdr-plug-validate-test".to_owned()
-                    } else {
-                        "/opt/grdr/plug-validate.sock".to_owned()
-                    },
-                    pgp_keyring_path: keyring.map(str::to_owned),
-                    credential_flow: flow.map(Box::new),
-                    settings: BTreeMap::new(),
-                    capture_ceiling: CaptureCeiling::Metadata,
-                }),
-                paused: false,
-                feed: Default::default(),
-            }
-        };
+    let base_spec = |bin_path: &str,
+                     keyring: Option<&str>,
+                     flow: Option<GrpcPluginCredentialSpec>| {
+        OutboxDestinationSpec {
+            destination_id: "plug-validate".to_owned(),
+            endpoint_url: "unix://plug-validate".to_owned(),
+            host_constraints: vec!["idp.example.test".to_owned()],
+            sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
+                plugin_id: "siem".to_owned(),
+                binary_path: bin_path.to_owned(),
+                binary_sha256: "aa".repeat(32),
+                signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
+                ipc_endpoint: if cfg!(windows) {
+                    r"\\.\pipe\grdr-plug-validate-test".to_owned()
+                } else {
+                    "/opt/grdr/plug-validate.sock".to_owned()
+                },
+                pgp_keyring_path: keyring.map(str::to_owned),
+                credential_flow: flow.map(Box::new),
+                settings: BTreeMap::new(),
+                capture_ceiling: CaptureCeiling::Metadata,
+            }),
+            paused: false,
+            feed: Default::default(),
+        }
+    };
 
     let good_bin = if cfg!(windows) {
         r"C:\opt\grdr\plug.exe"
@@ -1667,7 +1673,7 @@ fn an_unknown_capture_ceiling_is_rejected_when_the_spec_is_parsed() {
                     "plugin_id": "p",
                     "binary_path": "/opt/p",
                     "binary_sha256": "ab".repeat(32),
-                    "signing_identity": "ed25519:test",
+                    "signing_identity": "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                     "ipc_endpoint": "/run/p.sock",
                     "capture_ceiling": ceiling
                 }
@@ -1708,7 +1714,8 @@ async fn supervision_restarts_slow_plugins_concurrently() {
                         plugin_id: plugin_id.clone(),
                         unix_socket_path: format!("/run/slow-{n}.sock"),
                         binary_sha256: "cd".repeat(32),
-                        signing_identity: "ed25519:test".to_owned(),
+                        signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                            .to_owned(),
                         credential_kind: PluginCredentialKind::OAuthAccessToken,
                         allowed_egress_hosts: Vec::new(),
                     },
@@ -1731,7 +1738,7 @@ async fn supervision_restarts_slow_plugins_concurrently() {
                 plugin_id: plugin_id.clone(),
                 binary_path: "/opt/slow".to_owned(),
                 binary_sha256: "cd".repeat(32),
-                signing_identity: "ed25519:test".to_owned(),
+                signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
                 ipc_endpoint: format!("/run/slow-{n}.sock"),
                 pgp_keyring_path: None,
                 credential_flow: None,
@@ -1762,6 +1769,175 @@ async fn supervision_restarts_slow_plugins_concurrently() {
         elapsed < launch_delay * 2,
         "two {launch_delay:?} launches took {elapsed:?}: they ran one after the other"
     );
+}
+
+#[test]
+fn security_regressions_b3_b5_h2_h3() {
+    use super::dispatch::OutboxDestinationSpec;
+
+    // B3: Unix peer verification must fail closed when PID is None or mismatched.
+    assert!(super::plugin_ipc::verify_unix_peer_claims(1000, 1000, Some(42), 42).is_ok());
+    assert!(super::plugin_ipc::verify_unix_peer_claims(1000, 1000, None, 42).is_err());
+    assert!(super::plugin_ipc::verify_unix_peer_claims(1000, 1000, Some(99), 42).is_err());
+    assert!(super::plugin_ipc::verify_unix_peer_claims(1001, 1000, Some(42), 42).is_err());
+
+    // B5: Strict structural allowlist drops unknown sensitive fields under Metadata and RedactedArguments.
+    for ceiling in [CaptureCeiling::Metadata, CaptureCeiling::RedactedArguments] {
+        let env = StreamExportEnvelope {
+            grdr_export: "1".to_owned(),
+            stream: "finding".to_owned(),
+            record_id: "rec-sec-1".to_owned(),
+            revision: 1,
+            dedup_key: "dd-sec-1".to_owned(),
+            emitted_at: jiff::Timestamp::now().to_string(),
+            organisation: "org-1".to_owned(),
+            replay: false,
+            schema: MappingSchemaRef {
+                dialect: "native".to_owned(),
+                version: "1.0".to_owned(),
+                mapping_rev: "1".to_owned(),
+            },
+            record: json!({
+                "verdict": "deny",
+                "severity": "high",
+                "password": "pw-secret-value",
+                "api_key": "ak-secret-value",
+                "headers": {"Authorization": "Bearer secret-tok"},
+                "env": {"AWS_SECRET_ACCESS_KEY": "aws-sec"},
+                "request_body": "raw-body-secret",
+                "sql": "SELECT password FROM users"
+            }),
+        };
+        let dest = OutboxDestinationSpec {
+            destination_id: "dest-sec".to_owned(),
+            endpoint_url: "unix://dest-sec".to_owned(),
+            host_constraints: vec![],
+            sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
+                plugin_id: "siem".to_owned(),
+                binary_path: if cfg!(windows) {
+                    r"C:\opt\grdr\plug.exe".to_owned()
+                } else {
+                    "/opt/grdr/plug".to_owned()
+                },
+                binary_sha256: "aa".repeat(32),
+                signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
+                ipc_endpoint: if cfg!(windows) {
+                    r"\\.\pipe\grdr-dest-sec".to_owned()
+                } else {
+                    "/opt/grdr/ipc-sec/dest.sock".to_owned()
+                },
+                pgp_keyring_path: None,
+                credential_flow: None,
+                settings: BTreeMap::new(),
+                capture_ceiling: ceiling,
+            }),
+            paused: false,
+            feed: Default::default(),
+        };
+        let items = super::plugin_payload::build_delivery_items(
+            &OutboxDispatchPayload::ExportEnvelopes {
+                envelopes: vec![env],
+            },
+            &dest,
+            jiff::Timestamp::now(),
+        )
+        .expect("build delivery items");
+        let text = String::from_utf8(items[0].payload_json.clone()).expect("utf8");
+        for secret in [
+            "pw-secret-value",
+            "ak-secret-value",
+            "secret-tok",
+            "aws-sec",
+            "raw-body-secret",
+            "SELECT password FROM users",
+        ] {
+            assert!(
+                !text.contains(secret),
+                "{ceiling:?} leaked {secret}: {text}"
+            );
+        }
+        assert!(text.contains("\"verdict\":\"deny\""));
+        assert!(text.contains("\"severity\":\"high\""));
+    }
+
+    // H2: GrpcPluginCredentialSpec denies unknown fields.
+    let unknown_cred = json!({
+        "flow": "oauth_client_credentials",
+        "token_endpoint": "https://idp.example.test/token",
+        "client_id": "cid",
+        "client_secret_ref": {"store": "keystore", "key": "k1"},
+        "unexpected_extra": "boom"
+    });
+    assert!(serde_json::from_value::<GrpcPluginCredentialSpec>(unknown_cred).is_err());
+
+    // H2: plugin.settings rejects control characters and oversized keys/values.
+    let mut bad_settings = OutboxDestinationSpec {
+        destination_id: "dest-settings".to_owned(),
+        endpoint_url: "unix://dest-settings".to_owned(),
+        host_constraints: vec![],
+        sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
+            plugin_id: "siem".to_owned(),
+            binary_path: if cfg!(windows) {
+                r"C:\opt\grdr\plug.exe".to_owned()
+            } else {
+                "/opt/grdr/plug".to_owned()
+            },
+            binary_sha256: "aa".repeat(32),
+            signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
+            ipc_endpoint: if cfg!(windows) {
+                r"\\.\pipe\grdr-dest-settings".to_owned()
+            } else {
+                "/opt/grdr/ipc-settings/dest.sock".to_owned()
+            },
+            pgp_keyring_path: None,
+            credential_flow: None,
+            settings: BTreeMap::from([("mode".to_owned(), "bad\nval".to_owned())]),
+            capture_ceiling: CaptureCeiling::Metadata,
+        }),
+        paused: false,
+        feed: Default::default(),
+    };
+    assert!(super::plugin_validate::validate_grpc_plugin_spec(&bad_settings).is_err());
+    if let Some(p) = &mut bad_settings.sink_kind.settings.plugin {
+        p.settings = BTreeMap::from([("mode".to_owned(), "x".repeat(2_000))]);
+    }
+    assert!(super::plugin_validate::validate_grpc_plugin_spec(&bad_settings).is_err());
+
+    // H3: rotating custom CA bytes (both non-empty) changes build_host_cache_digest.
+    let make_test_ca_pem = |cn: &str| -> String {
+        let mut params = rcgen::CertificateParams::new(vec![cn.to_owned()]).expect("ca params");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let key_pair = rcgen::KeyPair::generate().expect("ca key");
+        params.self_signed(&key_pair).expect("ca cert").pem()
+    };
+    let ca1 = make_test_ca_pem("ca1.example.test");
+    let ca2 = make_test_ca_pem("ca2.example.test");
+    let eg_ca1 = EgressPolicy::for_org(&OrgEgressSettings::default())
+        .expect("eg")
+        .with_custom_ca_pem(ca1.as_bytes())
+        .expect("ca1 pem");
+    let eg_ca2 = EgressPolicy::for_org(&OrgEgressSettings::default())
+        .expect("eg")
+        .with_custom_ca_pem(ca2.as_bytes())
+        .expect("ca2 pem");
+    let refs = super::secrets::secret_refs(&bad_settings);
+    let d1 = super::plugin_payload::build_host_cache_digest(
+        &bad_settings,
+        &refs,
+        &BTreeMap::new(),
+        &eg_ca1,
+    );
+    let d2 = super::plugin_payload::build_host_cache_digest(
+        &bad_settings,
+        &refs,
+        &BTreeMap::new(),
+        &eg_ca2,
+    );
+    assert_ne!(d1, d2, "rotating custom CA PEM must change cache digest");
 }
 
 impl GrpcPluginManager {

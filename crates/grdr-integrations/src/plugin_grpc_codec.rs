@@ -85,12 +85,52 @@ pub fn decode_grpc_frame<M: Message + Default>(
     M::decode(body).map_err(|e| IntegrationError::PluginRpc(format!("protobuf decode: {e}")))
 }
 
+pub(crate) fn validate_grpc_content_type(
+    headers: &HeaderMap,
+    context: &str,
+) -> Result<(), IntegrationError> {
+    let mut values = headers.get_all(http::header::CONTENT_TYPE).iter();
+    let Some(raw) = values.next() else {
+        return Err(IntegrationError::PluginRpc(format!(
+            "missing content-type header on gRPC {context}"
+        )));
+    };
+    if values.next().is_some() {
+        return Err(IntegrationError::PluginRpc(format!(
+            "duplicate content-type header on gRPC {context}"
+        )));
+    }
+    let text = raw.to_str().map_err(|_| {
+        IntegrationError::PluginRpc(format!("non-UTF-8 content-type header on gRPC {context}"))
+    })?;
+    let trimmed = text.trim();
+    let matches_grpc = trimmed
+        .get(..CONTENT_TYPE_GRPC.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CONTENT_TYPE_GRPC))
+        && trimmed
+            .as_bytes()
+            .get(CONTENT_TYPE_GRPC.len())
+            .is_none_or(|b| matches!(b, b'+' | b';'));
+    if !matches_grpc {
+        return Err(IntegrationError::PluginRpc(format!(
+            "invalid gRPC content-type `{trimmed}` on {context}"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_grpc_status_checked(
     headers: &HeaderMap,
 ) -> Result<Option<(i32, String)>, IntegrationError> {
-    let Some(raw) = headers.get("grpc-status") else {
+    let mut values = headers.get_all("grpc-status").iter();
+    let Some(raw) = values.next() else {
         return Ok(None);
     };
+    if values.next().is_some() {
+        return Err(IntegrationError::PluginRpc(
+            "duplicate grpc-status metadata".into(),
+        ));
+    }
     let raw_code = raw
         .to_str()
         .map_err(|_| IntegrationError::PluginRpc("non-UTF-8 grpc-status metadata".into()))?

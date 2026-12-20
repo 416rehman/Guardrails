@@ -14,15 +14,21 @@ use grdr_proto::canonical::plugin::{
     HealthRequest, HealthResponse, PollRequest, PollResponse,
 };
 use grdr_schema::limits::load_embedded_limits;
-use http::{HeaderMap, HeaderValue, Request, Response};
+use http::{HeaderMap, HeaderValue, Method, Request, Response};
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Semaphore;
 
 use crate::IntegrationError;
 use crate::plugin_grpc::PLUGIN_SERVICE_PATH;
 use crate::plugin_grpc_codec::{
     CONTENT_TYPE_GRPC, GRPC_HEADER_LEN, decode_grpc_frame, encode_grpc_frame, sanitize_plugin_text,
+    validate_grpc_content_type,
 };
+
+const H2_MIN_FRAME_BYTES: u32 = 16_384;
+const H2_MAX_FRAME_BYTES: u32 = 1_048_576;
+const H2_MAX_HEADER_LIST_BYTES: u32 = 16_384;
 
 pub type RpcFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, IntegrationError>> + Send + 'a>>;
 
@@ -45,11 +51,33 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     H: GrpcPluginHandler,
 {
-    let mut conn = h2::server::handshake(io)
+    let limits = load_embedded_limits()
+        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?
+        .server
+        .integrations;
+    let max_streams = limits.plugin_max_concurrent_streams.max(1);
+    let max_streams_u32 = u32::try_from(max_streams).unwrap_or(u32::MAX);
+    let frame_cap = u32::try_from(max_message_bytes.max(16_384))
+        .unwrap_or(H2_MAX_FRAME_BYTES)
+        .clamp(H2_MIN_FRAME_BYTES, H2_MAX_FRAME_BYTES);
+    let window = u32::try_from(limits.plugin_ipc_duplex_buffer_bytes.max(65_535))
+        .unwrap_or(65_535)
+        .min(H2_MAX_FRAME_BYTES.saturating_mul(2));
+    let mut builder = h2::server::Builder::new();
+    builder
+        .max_concurrent_streams(max_streams_u32)
+        .max_concurrent_reset_streams(max_streams)
+        .initial_window_size(window)
+        .initial_connection_window_size(window.saturating_mul(2))
+        .max_frame_size(frame_cap)
+        .max_header_list_size(H2_MAX_HEADER_LIST_BYTES);
+    let mut conn = builder
+        .handshake(io)
         .await
         .map_err(|e| IntegrationError::PluginTransport(format!("h2 server handshake: {e}")))?;
+    let semaphore = Arc::new(Semaphore::new(max_streams));
     while let Some(next_req) = conn.accept().await {
-        let (req, respond) = match next_req {
+        let (req, mut respond) = match next_req {
             Ok(pair) => pair,
             Err(err) => {
                 return Err(IntegrationError::PluginTransport(format!(
@@ -57,8 +85,13 @@ where
                 )));
             }
         };
+        let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
+            let _ = send_grpc_error(&mut respond, 8, "too many concurrent plugin streams");
+            continue;
+        };
         let handler = Arc::clone(&handler);
         tokio::spawn(async move {
+            let _permit = permit;
             handle_server_request(req, respond, handler, max_message_bytes).await;
         });
     }
@@ -71,6 +104,14 @@ async fn handle_server_request<H: GrpcPluginHandler>(
     handler: Arc<H>,
     max_message_bytes: usize,
 ) {
+    if req.method() != Method::POST {
+        let _ = send_grpc_error(&mut respond, 3, "gRPC requests must use HTTP POST");
+        return;
+    }
+    if let Err(err) = validate_grpc_content_type(req.headers(), "request") {
+        let _ = send_grpc_error(&mut respond, 3, &err.to_string());
+        return;
+    }
     let path = req.uri().path().to_owned();
     let mut body = req.into_body();
     let cap = GRPC_HEADER_LEN.saturating_add(max_message_bytes);

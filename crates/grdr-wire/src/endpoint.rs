@@ -14,7 +14,13 @@ const LINUX_SUN_PATH_LIMIT: usize = 108;
 const MACOS_SUN_PATH_LIMIT: usize = 104;
 const WINDOWS_PIPE_PREFIX: &str = r"\\.\pipe\";
 const MAX_PIPE_LEAF_LEN: usize = 128;
-pub const FORBIDDEN_TEMP_PREFIXES: &[&str] = &["/tmp", "/var/tmp", "/private/tmp", "/dev/shm"];
+pub const FORBIDDEN_TEMP_PREFIXES: &[&str] = &[
+    "/tmp",
+    "/var/tmp",
+    "/private/tmp",
+    "/private/var/tmp",
+    "/dev/shm",
+];
 const NAMED_ENDPOINT_SERVICES: [EndpointServiceKind; 6] = [
     EndpointServiceKind::Decide,
     EndpointServiceKind::Local,
@@ -295,23 +301,44 @@ pub fn validate_windows_pipe_name(pipe_name: &str) -> Result<(), Refusal> {
 #[must_use]
 pub fn is_under_forbidden_temp_prefix(raw: &str) -> bool {
     let trimmed = raw.trim();
-    if !trimmed.starts_with('/') {
-        return false;
-    }
-    let segments = trimmed.split('/').filter(|s| !s.is_empty());
-    FORBIDDEN_TEMP_PREFIXES.iter().any(|&prefix| {
-        let mut actual = segments.clone();
-        let mut matched_any = false;
-        for expected in prefix.split('/').filter(|s| !s.is_empty()) {
-            let Some(seg) = actual.next() else {
-                return false;
-            };
-            if !seg.eq_ignore_ascii_case(expected) {
-                return false;
+    if trimmed.starts_with('/') {
+        let segments = trimmed.split('/').filter(|s| !s.is_empty());
+        return FORBIDDEN_TEMP_PREFIXES.iter().any(|&prefix| {
+            let mut actual = segments.clone();
+            let mut matched_any = false;
+            for expected in prefix.split('/').filter(|s| !s.is_empty()) {
+                let Some(seg) = actual.next() else {
+                    return false;
+                };
+                if !seg.eq_ignore_ascii_case(expected) {
+                    return false;
+                }
+                matched_any = true;
             }
-            matched_any = true;
-        }
-        matched_any
+            matched_any
+        });
+    }
+    let normalized = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix(r"//?/"))
+        .unwrap_or(trimmed);
+    let parts: Vec<&str> = normalized
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() >= 3
+        && parts
+            .get(1)
+            .is_some_and(|s| s.eq_ignore_ascii_case("windows"))
+        && parts.get(2).is_some_and(|s| s.eq_ignore_ascii_case("temp"))
+    {
+        return true;
+    }
+    parts.windows(3).any(|win| {
+        win.first()
+            .is_some_and(|s| s.eq_ignore_ascii_case("appdata"))
+            && win.get(1).is_some_and(|s| s.eq_ignore_ascii_case("local"))
+            && win.get(2).is_some_and(|s| s.eq_ignore_ascii_case("temp"))
     })
 }
 

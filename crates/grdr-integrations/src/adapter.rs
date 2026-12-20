@@ -149,7 +149,8 @@ impl ManifestSinkAdapter {
         let scoped = egress
             .try_narrow_host_constraints(&host_constraints)
             .map_err(|e| IntegrationError::EgressDenied(e.to_string()))?;
-        validate_url(&instance.base_url, &scoped)?;
+        let base = validate_url(&instance.base_url, &scoped)?;
+        crate::manifest::validate_manifest_request_path(&base, &manifest.request_path)?;
         Ok(Self {
             manifest,
             instance,

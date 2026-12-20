@@ -334,20 +334,19 @@ impl OutboxWorker {
         if self.store.postgres().is_some() {
             self.sync_shared_destinations()?;
         }
-        {
-            let engine = self.lock_engine()?;
-            plugin_validate::check_unique_plugin_endpoint(&engine.orgs, org_id, &spec)?;
-        }
-        self.store.save_destination(org_id, &spec)?;
-        self.plugin_hosts.sync_destination(org_id, &spec);
         let destination_id = spec.destination_id.clone();
-        let replaced = self
-            .lock_engine()?
-            .orgs
-            .entry(org_id.clone())
-            .or_default()
-            .destinations
-            .insert(destination_id.clone(), spec.clone());
+        let replaced = {
+            let mut engine = self.lock_engine()?;
+            plugin_validate::check_unique_plugin_endpoint(&engine.orgs, org_id, &spec)?;
+            self.store.save_destination(org_id, &spec)?;
+            engine
+                .orgs
+                .entry(org_id.clone())
+                .or_default()
+                .destinations
+                .insert(destination_id.clone(), spec.clone())
+        };
+        self.plugin_hosts.sync_destination(org_id, &spec);
         if replaced.is_some_and(|previous| previous != spec) {
             self.requeue_dead_letters(org_id, &destination_id, &spec.route_fingerprint())?;
         }

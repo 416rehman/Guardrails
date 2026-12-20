@@ -341,7 +341,7 @@ fn base_host_config(egress: EgressPolicy) -> GrpcPluginConfig {
             plugin_id: "siem-plug".to_owned(),
             unix_socket_path: r"\\.\pipe\grdr-unit-mock".to_owned(),
             binary_sha256: "aa".repeat(32),
-            signing_identity: "ed25519:test".to_owned(),
+            signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
             credential_kind: PluginCredentialKind::OAuthAccessToken,
             allowed_egress_hosts: vec!["siem.example.test".to_owned()],
         },
@@ -673,7 +673,7 @@ async fn credential_exchange_releases_inner_lock_and_fails_closed() {
         plugin_id: "p".to_owned(),
         unix_socket_path: r"\\.\pipe\grdr-disjoint".to_owned(),
         binary_sha256: "bb".repeat(32),
-        signing_identity: "ed25519:test".to_owned(),
+        signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
         credential_kind: PluginCredentialKind::OAuthAccessToken,
         allowed_egress_hosts: vec!["other.example.com".to_owned()],
     };
@@ -847,6 +847,7 @@ async fn grpc_client_aborts_on_http_or_header_error_before_body_and_sanitizes() 
         {
             let resp = axum::http::Response::builder()
                 .status(StatusCode::OK)
+                .header(http::header::CONTENT_TYPE, "application/grpc")
                 .header("grpc-status", "7")
                 .header("grpc-message", "permission denied")
                 .body(())
@@ -1297,7 +1298,7 @@ async fn credential_exchange_maps_transient_http_statuses_for_oauth_and_sts() {
         plugin_id: "siem-plug".to_owned(),
         unix_socket_path: "/opt/grdr/plug.sock".to_owned(),
         binary_sha256: "aa".repeat(32),
-        signing_identity: "ed25519:test".to_owned(),
+        signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
         credential_kind: PluginCredentialKind::OAuthAccessToken,
         allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
     };
@@ -1428,6 +1429,11 @@ async fn ensure_client_transient_refresh_failure_degrades_host_health_and_return
         .expect_err("503 refresh failure must propagate as Transient");
     assert!(matches!(err, IntegrationError::Transient(_)));
     assert_eq!(host.snapshot_health().state, ConnectorHealth::Degraded);
+    assert_eq!(
+        plat.last_child_running(),
+        Some(true),
+        "transient refresh failure with unexpired lease must not kill healthy plugin"
+    );
     assert_eq!(
         host.health().await.expect("health").state,
         ConnectorHealth::Degraded
@@ -1638,4 +1644,129 @@ async fn supervise_tick_keeps_a_plugin_reported_unhealthy_state() {
             "a stopped host must not carry the last probe"
         );
     }
+}
+
+#[tokio::test]
+async fn security_regressions_h1_h2_h5_h6_h7() {
+    use crate::plugin_grpc_codec::{parse_grpc_status_checked, validate_grpc_content_type};
+    use http::{HeaderMap, HeaderValue};
+
+    // H1: duplicate grpc-status and invalid/missing content-type rejected.
+    let mut dup_headers = HeaderMap::new();
+    dup_headers.append("grpc-status", HeaderValue::from_static("0"));
+    dup_headers.append("grpc-status", HeaderValue::from_static("13"));
+    assert!(parse_grpc_status_checked(&dup_headers).is_err());
+
+    let mut bad_ct = HeaderMap::new();
+    bad_ct.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    assert!(validate_grpc_content_type(&bad_ct, "response").is_err());
+    let mut good_ct = HeaderMap::new();
+    good_ct.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/grpc+proto"),
+    );
+    assert!(validate_grpc_content_type(&good_ct, "response").is_ok());
+
+    // H2: ed25519 key length check in parse_binary_policy.
+    assert!(parse_binary_policy("ed25519:dGVzdA==").is_err());
+    assert!(parse_binary_policy("ed25519:not-valid-base64!!!").is_err());
+    assert!(parse_binary_policy("ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").is_ok());
+
+    // H2: Windows temp roots and macOS /private/var/tmp refused.
+    for bad_path in [
+        "/private/var/tmp/plugin",
+        r"C:\Windows\Temp\plugin.exe",
+        r"C:\Users\alice\AppData\Local\Temp\plugin.exe",
+        r"\\?\C:\Windows\Temp\plugin.exe",
+    ] {
+        assert!(
+            grdr_wire::endpoint::is_under_forbidden_temp_prefix(bad_path),
+            "{bad_path} must be refused"
+        );
+    }
+
+    // H5: STS XML rejects newline attrs, DTD, PIs, and comments.
+    let now = "2026-12-07T00:00:00Z".parse::<Timestamp>().expect("ts");
+    for bad_xml in [
+        "<AssumeRoleResult\nid=\"1\"><Credentials><AccessKeyId>A</AccessKeyId><SecretAccessKey>S</SecretAccessKey><SessionToken>T</SessionToken><Expiration>2026-12-07T01:00:00Z</Expiration></Credentials></AssumeRoleResult>",
+        "<AssumeRoleResult><Credentials\r\nx=\"1\"><AccessKeyId>A</AccessKeyId><SecretAccessKey>S</SecretAccessKey><SessionToken>T</SessionToken><Expiration>2026-12-07T01:00:00Z</Expiration></Credentials></AssumeRoleResult>",
+        "<?xml-stylesheet type=\"text/xsl\" href=\"x\"?><AssumeRoleResult/>",
+        "<!DOCTYPE foo><AssumeRoleResult/>",
+    ] {
+        assert!(
+            crate::plugin_sts::parse_sts_credentials_xml(bad_xml, 300, now, "us-east-1", "s")
+                .is_err(),
+            "STS XML must reject: {bad_xml}"
+        );
+    }
+
+    // H6: host-observed metrics are authoritative over inflated plugin-reported counts.
+    let plat = MockPlatform::new("siem-plug", MockBehavior::default());
+    let host = host_with_fast_limits(base_host_config(loopback_policy()), Arc::clone(&plat), 5);
+    host.start_or_recover().await.expect("start");
+    let health = host.health().await.expect("health");
+    assert_eq!(health.delivered_total, 0);
+    assert_eq!(health.error_total, 0);
+
+    // H2: manifest request_path refuses traversal, query, authority, and protocol-relative forms.
+    let base = url::Url::parse("https://siem.example.test/api").expect("base");
+    for bad_req_path in [
+        "//evil.example/x",
+        "/ok/../escape",
+        "/ok?a=1",
+        "/ok#frag",
+        "/a\\b",
+        "rel",
+    ] {
+        assert!(
+            crate::manifest::validate_manifest_request_path(&base, bad_req_path).is_err(),
+            "request_path `{bad_req_path}` must fail"
+        );
+    }
+    assert!(crate::manifest::validate_manifest_request_path(&base, "/v1/ingest").is_ok());
+
+    // H1: server rejects non-POST requests and wrong content-type.
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let srv_handler = Arc::clone(&plat.handler);
+    let srv_task = tokio::spawn(async move {
+        let _ =
+            crate::plugin_grpc::serve_plugin_connection(server_io, srv_handler, 64 * 1024).await;
+    });
+    let (mut send_req, conn) = h2::client::handshake(client_io).await.expect("h2");
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let req = http::Request::builder()
+        .method(http::Method::GET)
+        .uri("http://localhost/grdr.plugin.v1alpha1.PluginService/Health")
+        .header(http::header::CONTENT_TYPE, "application/grpc")
+        .body(())
+        .expect("req");
+    let (resp_fut, _) = send_req.send_request(req, true).expect("send");
+    let resp = resp_fut.await.expect("resp");
+    assert_eq!(
+        resp.headers()
+            .get("grpc-status")
+            .and_then(|v| v.to_str().ok()),
+        Some("3")
+    );
+    let bad_ct_req = http::Request::builder()
+        .method(http::Method::POST)
+        .uri("http://localhost/grdr.plugin.v1alpha1.PluginService/Health")
+        .header(http::header::CONTENT_TYPE, "text/plain")
+        .body(())
+        .expect("bad ct req");
+    let (resp_fut2, _) = send_req.send_request(bad_ct_req, true).expect("send");
+    let resp2 = resp_fut2.await.expect("resp2");
+    assert_eq!(
+        resp2
+            .headers()
+            .get("grpc-status")
+            .and_then(|v| v.to_str().ok()),
+        Some("3")
+    );
+    srv_task.abort();
 }

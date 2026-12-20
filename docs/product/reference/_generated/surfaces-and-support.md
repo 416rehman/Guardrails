@@ -30,7 +30,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (54)
+## Registered Surfaces (55)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |

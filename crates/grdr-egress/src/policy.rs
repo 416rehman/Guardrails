@@ -188,6 +188,11 @@ impl EgressPolicy {
         !self.custom_tls_roots.is_empty()
     }
 
+    /// Raw DER bytes for each configured custom root CA certificate.
+    pub fn custom_tls_roots_der(&self) -> impl Iterator<Item = &[u8]> {
+        self.custom_tls_roots.iter().map(CertificateDer::as_ref)
+    }
+
     #[must_use]
     pub fn request_timeout(&self) -> Duration {
         self.request_timeout

@@ -29,8 +29,8 @@ pub use crate::plugin_host_state::PluginLifecycleState;
 #[cfg(test)]
 pub(crate) use crate::plugin_host_state::apply_backoff_jitter;
 use crate::plugin_host_state::{
-    HostInner, StartingCancelGuard, build_status_snapshot, kill_runtime, record_error_locked,
-    retryable_startup_error, transition_to_restart,
+    ActiveRuntime, HostInner, build_status_snapshot, kill_runtime_blocking, kill_runtimes_async,
+    record_error_locked, take_runtime, transition_to_restart,
 };
 
 pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -116,6 +116,7 @@ impl GrpcPluginHost {
                 error_total: 0,
                 started_at: None,
                 probe_health: None,
+                credential_refresh_error: None,
             }),
             startup_lock: AsyncMutex::new(()),
             credential_lock: AsyncMutex::new(()),
@@ -183,18 +184,24 @@ impl GrpcPluginHost {
     }
 
     pub(crate) fn abort_cancelled_startup(&self, generation: u64) {
-        if let Ok(mut inner) = self.inner.lock()
+        let stale = if let Ok(mut inner) = self.inner.lock()
             && inner.generation == generation
             && inner.state == PluginLifecycleState::Starting
         {
             inner.error_total = inner.error_total.saturating_add(1);
-            transition_to_restart(
+            let rt = transition_to_restart(
                 &mut inner,
                 &self.limits,
                 "plugin startup cancelled or timed out",
                 Instant::now(),
             );
             self.sync_snapshot_from_inner(&inner);
+            rt
+        } else {
+            None
+        };
+        if let Some(rt) = stale {
+            kill_runtime_blocking(rt);
         }
     }
 
@@ -221,22 +228,42 @@ impl GrpcPluginHost {
     pub(crate) async fn record_remote_health(
         &self,
         remote_state: i32,
-        status: AdapterHealthStatus,
-    ) {
+        mut status: AdapterHealthStatus,
+    ) -> AdapterHealthStatus {
         if let Ok(mut inner) = self.lock_inner() {
+            if let Some(reason) = inner.credential_refresh_error.clone()
+                && status.state == ConnectorHealth::Healthy
+            {
+                status.state = ConnectorHealth::Degraded;
+                status.detail = reason;
+            }
             if remote_state == ProtoHealthState::Healthy as i32
                 && inner.state == PluginLifecycleState::Healthy
+                && inner.credential_refresh_error.is_none()
             {
                 inner.restart_attempts = 0;
             }
             inner.last_detail = status.detail.clone();
             inner.probe_health = (status.state != ConnectorHealth::Healthy).then_some(status.state);
-            self.update_status_snapshot(status);
+            self.update_status_snapshot(status.clone());
         }
+        status
     }
 
-    fn clean_text(&self, text: &str) -> String {
+    pub(crate) fn plugin_id_ref(&self) -> &str {
+        &self.config.registration.plugin_id
+    }
+
+    pub(crate) fn startup_lock_ref(&self) -> &AsyncMutex<()> {
+        &self.startup_lock
+    }
+
+    fn clean_text_inner(&self, text: &str) -> String {
         sanitize_plugin_text(text, self.limits.plugin_error_max_chars.max(32))
+    }
+
+    pub(crate) fn clean_text(&self, text: &str) -> String {
+        self.clean_text_inner(text)
     }
 
     pub(crate) fn sync_snapshot_from_inner(&self, inner: &HostInner) {
@@ -258,147 +285,40 @@ impl GrpcPluginHost {
             .and_then(|g| g.runtime.as_ref().map(|rt| rt.describe.clone()))
     }
 
-    pub async fn stop(&self) -> Result<(), IntegrationError> {
-        self.stop_sync()
+    pub(crate) fn kill_timeout(&self) -> Duration {
+        Duration::from_millis(self.limits.plugin_rpc_timeout_ms.max(1))
     }
 
-    pub fn stop_sync(&self) -> Result<(), IntegrationError> {
-        let mut inner = self.lock_inner()?;
-        inner.generation = inner.generation.saturating_add(1);
-        if let Some(mut rt) = inner.runtime.take() {
-            let _ = rt.process.kill();
+    pub async fn stop(&self) -> Result<(), IntegrationError> {
+        let stale = self.take_and_mark_stopped()?;
+        if let Some(rt) = stale {
+            kill_runtimes_async(vec![rt], self.kill_timeout()).await;
         }
-        inner.state = PluginLifecycleState::Stopped;
-        inner.probe_health = None;
-        inner.restart_attempts = 0;
-        inner.last_detail = "plugin host stopped".to_owned();
-        self.sync_snapshot_from_inner(&inner);
         Ok(())
     }
 
-    pub async fn start_or_recover(&self) -> Result<(), IntegrationError> {
-        let _startup_guard = self.startup_lock.lock().await;
-        let now_inst = Instant::now();
-        let target_gen = {
-            let mut inner = self.lock_inner()?;
-            let live_ok = match inner.runtime.as_mut() {
-                Some(rt) => rt.process.is_running().unwrap_or(false) && rt.client.is_alive(),
-                None => false,
-            };
-            if live_ok && inner.state == PluginLifecycleState::Healthy {
-                return Ok(());
-            }
-            if !live_ok && inner.runtime.is_some() {
-                kill_runtime(&mut inner);
-                inner.error_total = inner.error_total.saturating_add(1);
-                transition_to_restart(
-                    &mut inner,
-                    &self.limits,
-                    "plugin process exited unexpectedly",
-                    now_inst,
-                );
-            }
-            match &inner.state {
-                PluginLifecycleState::Misconfigured { reason } => {
-                    let msg = reason.clone();
-                    kill_runtime(&mut inner);
-                    return Err(IntegrationError::PluginBinaryUntrusted(msg));
-                }
-                PluginLifecycleState::Failing {
-                    reason,
-                    next_retry_at,
-                } => {
-                    if now_inst < *next_retry_at {
-                        return Err(IntegrationError::Transient(reason.clone()));
-                    }
-                }
-                PluginLifecycleState::DegradedRestarting {
-                    next_retry_at,
-                    reason,
-                    ..
-                } => {
-                    if now_inst < *next_retry_at {
-                        return Err(IntegrationError::Transient(format!(
-                            "plugin `{}` restarting after backoff ({reason})",
-                            self.config.registration.plugin_id
-                        )));
-                    }
-                }
-                PluginLifecycleState::Stopped
-                | PluginLifecycleState::Starting
-                | PluginLifecycleState::Healthy => {}
-            }
-            kill_runtime(&mut inner);
-            inner.generation = inner.generation.saturating_add(1);
-            inner.state = PluginLifecycleState::Starting;
-            inner.last_detail = "starting plugin host".to_owned();
-            self.sync_snapshot_from_inner(&inner);
-            inner.generation
-        };
-
-        let mut cancel_guard = StartingCancelGuard {
-            host: self,
-            generation: target_gen,
-            armed: true,
-        };
-        let launch_res = self.launch_and_initialize().await;
-        cancel_guard.armed = false;
-
-        match launch_res {
-            Ok(mut rt) => {
-                let mut inner = self.lock_inner()?;
-                if inner.generation != target_gen || inner.state != PluginLifecycleState::Starting {
-                    let _ = rt.process.kill();
-                    return Err(IntegrationError::PluginSupervisor(
-                        "plugin host stopped while startup was completing".into(),
-                    ));
-                }
-                rt.generation = target_gen;
-                if let Some(mut old) = inner.runtime.replace(rt) {
-                    let _ = old.process.kill();
-                }
-                inner.state = PluginLifecycleState::Healthy;
-                inner.last_detail = "plugin verified, connected, and ready".to_owned();
-                if inner.started_at.is_none() {
-                    inner.started_at = Some(Instant::now());
-                }
-                self.sync_snapshot_from_inner(&inner);
-                Ok(())
-            }
-            Err(err) => {
-                let mut inner = self.lock_inner()?;
-                if inner.generation == target_gen {
-                    inner.error_total = inner.error_total.saturating_add(1);
-                    if matches!(
-                        err,
-                        IntegrationError::PluginBinaryUntrusted(_)
-                            | IntegrationError::InvalidManifest(_)
-                    ) {
-                        kill_runtime(&mut inner);
-                        let msg = self.clean_text(&err.to_string());
-                        inner.state = PluginLifecycleState::Misconfigured {
-                            reason: msg.clone(),
-                        };
-                        inner.last_detail = msg;
-                    } else {
-                        transition_to_restart(
-                            &mut inner,
-                            &self.limits,
-                            &self.clean_text(&err.to_string()),
-                            Instant::now(),
-                        );
-                    }
-                    self.sync_snapshot_from_inner(&inner);
-                }
-                Err(retryable_startup_error(err))
-            }
+    pub fn stop_sync(&self) -> Result<(), IntegrationError> {
+        if let Some(rt) = self.take_and_mark_stopped()? {
+            kill_runtime_blocking(rt);
         }
+        Ok(())
+    }
+
+    fn take_and_mark_stopped(&self) -> Result<Option<ActiveRuntime>, IntegrationError> {
+        let mut inner = self.lock_inner()?;
+        inner.generation = inner.generation.saturating_add(1);
+        let stale = take_runtime(&mut inner);
+        inner.state = PluginLifecycleState::Stopped;
+        inner.restart_attempts = 0;
+        inner.last_detail = "plugin host stopped".to_owned();
+        self.sync_snapshot_from_inner(&inner);
+        Ok(stale)
     }
 
     pub(crate) async fn ensure_client(&self) -> Result<Arc<GrpcPluginClient>, IntegrationError> {
         self.start_or_recover().await?;
         let _cred_guard = self.credential_lock.lock().await;
-        let (client, rt_gen, needs_mint) = {
+        let (client, rt_gen, needs_mint, lease_still_valid) = {
             let inner = self.lock_inner()?;
             let Some(rt) = inner.runtime.as_ref() else {
                 return Err(IntegrationError::PluginSupervisor(
@@ -412,27 +332,34 @@ impl GrpcPluginHost {
                 .checked_div(divisor)
                 .unwrap_or(self.limits.plugin_credential_min_ttl_secs)
                 .max(1);
-            let needs_mint = if self.config.root_credential.is_none() {
-                false
+            let now_sec = Timestamp::now().as_second();
+            let (needs_mint, lease_still_valid) = if self.config.root_credential.is_none() {
+                (false, true)
             } else {
                 match &rt.active_credential {
-                    Some(existing) => {
-                        existing
-                            .expires_at
-                            .as_second()
-                            .saturating_sub(Timestamp::now().as_second())
-                            <= refresh_margin
-                    }
-                    None => true,
+                    Some(existing) => (
+                        existing.expires_at.as_second().saturating_sub(now_sec) <= refresh_margin,
+                        existing.expires_at.as_second() > now_sec,
+                    ),
+                    None => (true, false),
                 }
             };
-            (Arc::clone(&rt.client), rt.generation, needs_mint)
+            (
+                Arc::clone(&rt.client),
+                rt.generation,
+                needs_mint,
+                lease_still_valid,
+            )
         };
         if needs_mint {
             let minted = match self.mint_and_push_credential(&client).await {
                 Ok(minted) => minted,
                 Err(err) => {
-                    let _ = self.handle_health_error(&err, true).await;
+                    let restart = !lease_still_valid;
+                    if lease_still_valid && let Ok(mut inner) = self.lock_inner() {
+                        inner.credential_refresh_error = Some(self.clean_text(&err.to_string()));
+                    }
+                    let _ = self.handle_health_error(&err, restart).await;
                     return Err(err);
                 }
             };
@@ -441,15 +368,24 @@ impl GrpcPluginHost {
                 && rt.generation == rt_gen
             {
                 rt.active_credential = minted;
+                if inner.credential_refresh_error.take().is_some() {
+                    inner.probe_health = None;
+                }
             }
         }
         Ok(client)
     }
 
     pub(crate) async fn handle_call_error(&self, err: &IntegrationError) {
-        if let Ok(mut inner) = self.lock_inner() {
-            record_error_locked(&mut inner, &self.limits, err, false);
+        let stale = if let Ok(mut inner) = self.lock_inner() {
+            let rt = record_error_locked(&mut inner, &self.limits, err, false);
             self.sync_snapshot_from_inner(&inner);
+            rt
+        } else {
+            None
+        };
+        if let Some(rt) = stale {
+            kill_runtimes_async(vec![rt], self.kill_timeout()).await;
         }
     }
 
@@ -460,21 +396,27 @@ impl GrpcPluginHost {
         err: &IntegrationError,
         restart: bool,
     ) -> AdapterHealthStatus {
-        let Ok(mut inner) = self.lock_inner() else {
-            return AdapterHealthStatus {
-                state: ConnectorHealth::Degraded,
-                detail: err.to_string(),
-                uptime_secs: 0,
-                delivered_total: 0,
-                error_total: 1,
+        let (status, stale) = {
+            let Ok(mut inner) = self.lock_inner() else {
+                return AdapterHealthStatus {
+                    state: ConnectorHealth::Degraded,
+                    detail: err.to_string(),
+                    uptime_secs: 0,
+                    delivered_total: 0,
+                    error_total: 1,
+                };
             };
+            let rt = record_error_locked(&mut inner, &self.limits, err, restart);
+            if inner.state == PluginLifecycleState::Healthy {
+                inner.probe_health = Some(ConnectorHealth::Degraded);
+            }
+            let status = build_status_snapshot(&inner);
+            self.update_status_snapshot(status.clone());
+            (status, rt)
         };
-        record_error_locked(&mut inner, &self.limits, err, restart);
-        if inner.state == PluginLifecycleState::Healthy {
-            inner.probe_health = Some(ConnectorHealth::Degraded);
+        if let Some(rt) = stale {
+            kill_runtimes_async(vec![rt], self.kill_timeout()).await;
         }
-        let status = build_status_snapshot(&inner);
-        self.update_status_snapshot(status.clone());
         status
     }
 }

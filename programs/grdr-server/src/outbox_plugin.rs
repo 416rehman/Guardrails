@@ -349,6 +349,7 @@ impl GrpcPluginManager {
         let platform: Arc<dyn PluginPlatform> = Arc::new(ServerOsPluginPlatform {
             plugin_id: plugin_id.clone(),
             pgp_keyring_path: pgp_keyring_path.as_deref().map(PathBuf::from),
+            allow_partial_containment: false,
         });
         let host = match GrpcPluginHost::new(cfg, platform) {
             Ok(h) => Arc::new(h),

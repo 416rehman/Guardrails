@@ -96,11 +96,15 @@ pub(super) fn build_and_validate_endpoint(
 #[cfg(unix)]
 pub(super) fn cleanup_trusted_unix_socket(endpoint: &str) -> Result<(), IntegrationError> {
     use grdr_peer_os::fs_open::{open_nofollow_dir, verify_open_dir_trust};
-    use std::os::unix::fs::FileTypeExt as _;
+    use grdr_peer_os::unix_socket_dir::unlink_socket_in_dir;
+    use std::os::fd::AsFd as _;
 
     let sock_path = Path::new(endpoint);
     let parent = sock_path.parent().ok_or_else(|| {
         IntegrationError::PluginTransport("plugin Unix endpoint missing parent directory".into())
+    })?;
+    let leaf = sock_path.file_name().ok_or_else(|| {
+        IntegrationError::PluginTransport("plugin Unix endpoint missing socket filename".into())
     })?;
     check_no_ancestor_symlinks(parent).map_err(|e| {
         IntegrationError::PluginTransport(format!("untrusted endpoint parent: {e}"))
@@ -109,27 +113,31 @@ pub(super) fn cleanup_trusted_unix_socket(endpoint: &str) -> Result<(), Integrat
         .map_err(|e| IntegrationError::PluginTransport(format!("open endpoint dir: {e}")))?;
     verify_open_dir_trust(&dir_handle, parent, false)
         .map_err(|e| IntegrationError::PluginTransport(format!("untrusted endpoint dir: {e}")))?;
-    if let Ok(meta) = std::fs::symlink_metadata(sock_path) {
-        if meta.file_type().is_symlink() || meta.is_dir() {
-            return Err(IntegrationError::PluginTransport(format!(
-                "refusing non-socket path at {}",
-                sock_path.display()
-            )));
-        }
-        if !meta.file_type().is_socket() {
-            return Err(IntegrationError::PluginTransport(format!(
-                "refusing existing non-socket file at {}",
-                sock_path.display()
-            )));
-        }
-        std::fs::remove_file(sock_path).map_err(|e| {
-            IntegrationError::PluginTransport(format!(
-                "unlink stale plugin socket {}: {e}",
-                sock_path.display()
-            ))
-        })?;
+    unlink_socket_in_dir(dir_handle.as_fd(), parent, leaf)
+        .map_err(|e| IntegrationError::PluginTransport(e.to_string()))
+}
+
+#[cfg(any(unix, test))]
+pub(crate) fn verify_unix_peer_claims(
+    peer_uid: u32,
+    expected_uid: u32,
+    peer_pid: Option<u32>,
+    expected_pid: u32,
+) -> Result<(), IntegrationError> {
+    if peer_uid != expected_uid {
+        return Err(IntegrationError::PluginTransport(
+            "unix peer uid mismatch".into(),
+        ));
     }
-    Ok(())
+    match peer_pid {
+        Some(pid) if pid == expected_pid => Ok(()),
+        Some(pid) => Err(IntegrationError::PluginTransport(format!(
+            "unix peer pid mismatch: {pid} != {expected_pid}"
+        ))),
+        None => Err(IntegrationError::PluginTransport(
+            "unix peer pid unavailable; refusing unverified peer".into(),
+        )),
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -216,18 +224,12 @@ pub(super) async fn connect_peer_verified_ipc(
                     let peer_hold =
                         grdr_peer_os::unix_peer::read_unix_socket_peer(link.borrowed_fd(), stamp)
                             .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;
-                    if peer_hold.claims.uid != my_uid {
-                        return Err(IntegrationError::PluginTransport(
-                            "unix peer uid mismatch".into(),
-                        ));
-                    }
-                    if let Some(pid) = peer_hold.claims.pid
-                        && pid != expected_pid
-                    {
-                        return Err(IntegrationError::PluginTransport(format!(
-                            "unix peer pid mismatch: {pid} != {expected_pid}"
-                        )));
-                    }
+                    verify_unix_peer_claims(
+                        peer_hold.claims.uid,
+                        my_uid,
+                        peer_hold.claims.pid,
+                        expected_pid,
+                    )?;
                     let std_stream = link
                         .try_clone_stream()
                         .map_err(|e| IntegrationError::PluginTransport(e.to_string()))?;

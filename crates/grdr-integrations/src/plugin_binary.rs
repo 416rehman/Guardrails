@@ -63,10 +63,16 @@ pub fn parse_binary_policy(raw: &str) -> Result<PluginBinaryPolicy, IntegrationE
     }
     if let Some(key_b64) = trimmed.strip_prefix("ed25519:") {
         let key_clean = key_b64.trim();
-        if key_clean.is_empty() {
-            return Err(IntegrationError::PluginBinaryUntrusted(
-                "ed25519 signing_identity requires base64 public key".into(),
-            ));
+        let decoded = STANDARD.decode(key_clean).map_err(|_| {
+            IntegrationError::PluginBinaryUntrusted(
+                "ed25519 signing_identity must be valid base64".into(),
+            )
+        })?;
+        if decoded.len() != 32 {
+            return Err(IntegrationError::PluginBinaryUntrusted(format!(
+                "ed25519 signing_identity must decode to 32 bytes, got {}",
+                decoded.len()
+            )));
         }
         return Ok(PluginBinaryPolicy::DetachedEd25519 {
             expected_pubkey_b64: key_clean.to_owned(),

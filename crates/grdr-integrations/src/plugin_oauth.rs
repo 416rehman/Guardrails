@@ -131,7 +131,7 @@ pub(crate) async fn exchange_oauth2_token(
             "root OAuth client_id and client_secret must be non-empty".into(),
         ));
     }
-    let _ = validate_exchange_endpoint_url(token_endpoint, egress)?;
+    let parsed_url = validate_exchange_endpoint_url(token_endpoint, egress)?;
     let bounded_egress = egress
         .clone()
         .with_max_response_bytes_cap(token_bounds.max_bytes);
@@ -147,7 +147,7 @@ pub(crate) async fn exchange_oauth2_token(
     };
     let req = HttpRequest {
         method: "POST".to_owned(),
-        url: token_endpoint.to_owned(),
+        url: parsed_url.as_str().to_owned(),
         content_type: "application/x-www-form-urlencoded".to_owned(),
         headers: BTreeMap::from([("accept".to_owned(), "application/json".to_owned())]),
         body: body_raw.as_bytes().to_vec(),

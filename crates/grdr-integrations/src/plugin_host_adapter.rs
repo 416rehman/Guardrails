@@ -131,18 +131,26 @@ impl IntegrationAdapter for GrpcPluginHost {
                 .events
                 .into_iter()
                 .map(|ev| {
-                    let observed_at = ev
-                        .observed_at
-                        .and_then(|ts| Timestamp::new(ts.seconds, ts.nanos).ok())
-                        .unwrap_or(Timestamp::UNIX_EPOCH);
-                    AdapterPolledEvent {
+                    let ts = ev.observed_at.ok_or_else(|| {
+                        IntegrationError::MalformedPayload(format!(
+                            "polled event `{}` missing observed_at",
+                            ev.event_id
+                        ))
+                    })?;
+                    let observed_at = Timestamp::new(ts.seconds, ts.nanos).map_err(|_| {
+                        IntegrationError::MalformedPayload(format!(
+                            "polled event `{}` has invalid observed_at",
+                            ev.event_id
+                        ))
+                    })?;
+                    Ok(AdapterPolledEvent {
                         event_id: ev.event_id,
                         source_kind: ev.source_kind,
                         observed_at,
                         payload_json: ev.payload_json,
-                    }
+                    })
                 })
-                .collect();
+                .collect::<Result<Vec<_>, IntegrationError>>()?;
             Ok(AdapterPollResponse {
                 events,
                 next_cursor: resp.next_cursor,
@@ -213,14 +221,11 @@ impl IntegrationAdapter for GrpcPluginHost {
                             let status = AdapterHealthStatus {
                                 state: map_proto_health(resp.state),
                                 detail: sanitize_plugin_text(&resp.detail, self.error_max_chars()),
-                                uptime_secs: resp
-                                    .uptime
-                                    .and_then(|d| u64::try_from(d.seconds.max(0)).ok())
-                                    .unwrap_or(uptime),
-                                delivered_total: resp.delivered_total.max(local_delivered),
-                                error_total: resp.error_total.max(local_errors),
+                                uptime_secs: uptime,
+                                delivered_total: local_delivered,
+                                error_total: local_errors,
                             };
-                            self.record_remote_health(resp.state, status.clone()).await;
+                            let status = self.record_remote_health(resp.state, status).await;
                             Ok(status)
                         }
                         Err(err) => Ok(self.handle_health_error(&err, false).await),

@@ -96,7 +96,7 @@ pub(crate) async fn exchange_aws_sts_session(
     )?;
     let req = HttpRequest {
         method: "POST".to_owned(),
-        url: sts_endpoint.to_owned(),
+        url: parsed_url.as_str().to_owned(),
         content_type: "application/x-www-form-urlencoded; charset=utf-8".to_owned(),
         headers,
         body: body.into_bytes(),
@@ -120,21 +120,17 @@ pub(crate) async fn exchange_aws_sts_session(
     parse_sts_credentials_xml(&xml, capped_ttl, now, region, role_session_name)
 }
 
-fn parse_sts_credentials_xml(
+pub(crate) fn parse_sts_credentials_xml(
     xml: &str,
     capped_ttl: i64,
     now: Timestamp,
     region: &str,
     role_session_name: &str,
 ) -> Result<MintedShortLivedCredential, IntegrationError> {
-    let upper = xml.to_ascii_uppercase();
-    if upper.contains("<!DOCTYPE")
-        || upper.contains("<!ENTITY")
-        || upper.contains("<![CDATA[")
-        || xml.contains("<!--")
-    {
+    if xml.contains("<!") || xml.contains("<?") {
         return Err(IntegrationError::PluginCredentialExchange(
-            "STS XML contains forbidden DTD, entity, CDATA, or comment".into(),
+            "STS XML contains forbidden declaration, entity, CDATA, comment, or processing instruction"
+                .into(),
         ));
     }
     if xml.contains("<ErrorResponse") || xml.contains("<Error>") || xml.contains("<Error ") {
@@ -272,12 +268,19 @@ fn extract_unique_element<'a>(
     tag: &str,
     allow_nested: bool,
 ) -> Result<&'a str, IntegrationError> {
-    let open_with_attr = format!("<{tag} ");
-    let open_tab_attr = format!("<{tag}\t");
-    if xml.contains(&open_with_attr) || xml.contains(&open_tab_attr) {
-        return Err(IntegrationError::PluginCredentialExchange(format!(
-            "STS XML <{tag}> contains unexpected attributes"
-        )));
+    let open_prefix = format!("<{tag}");
+    let mut search_from = 0;
+    while let Some(rel) = xml.get(search_from..).and_then(|s| s.find(&open_prefix)) {
+        let pos = search_from.saturating_add(rel);
+        let next = xml
+            .get(pos.saturating_add(open_prefix.len())..)
+            .and_then(|s| s.chars().next());
+        if matches!(next, Some(c) if c.is_ascii_whitespace() || c == '/') {
+            return Err(IntegrationError::PluginCredentialExchange(format!(
+                "STS XML <{tag}> contains unexpected attributes or self-closing syntax"
+            )));
+        }
+        search_from = pos.saturating_add(open_prefix.len());
     }
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");

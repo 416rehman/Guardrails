@@ -1,18 +1,128 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Linux sandbox for supervised gRPC plugin children: Landlock path rules, a seccomp denylist and
-//! cgroup v2 memory and process caps.
+//! OS sandbox, private working directory, and process-tree teardown for gRPC plugin children.
 
-#[cfg(any(target_os = "linux", test))]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::Command;
 
-#[cfg(any(target_os = "linux", test))]
 use grdr_integrations::IntegrationError;
 #[cfg(target_os = "linux")]
 use grdr_schema::limits::load_embedded_limits;
+
+/// Private empty per-plugin working directory created on Windows so a plugin never inherits the
+/// server's cwd or shares `bin_path.parent()`. Removed on drop.
+pub(crate) struct PrivatePluginCwd {
+    pub(crate) path: PathBuf,
+    remove_on_drop: bool,
+}
+
+impl Drop for PrivatePluginCwd {
+    fn drop(&mut self) {
+        if self.remove_on_drop {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn verify_plugin_ipc_dir_and_cwd(
+    bin_path: &Path,
+    ipc_endpoint: &str,
+) -> Result<PrivatePluginCwd, IntegrationError> {
+    use grdr_peer_os::fs_open::{open_nofollow_dir, verify_open_dir_trust};
+    use grdr_peer_os::unix_path::current_effective_ids;
+    use grdr_peer_os::unix_socket_dir::verify_private_plugin_ipc_dir;
+    use std::os::fd::AsFd as _;
+
+    let sock_path = Path::new(ipc_endpoint);
+    let ipc_dir = sock_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| {
+            IntegrationError::PluginTransport(
+                "plugin Unix endpoint missing parent directory".into(),
+            )
+        })?;
+    let leaf = sock_path.file_name().ok_or_else(|| {
+        IntegrationError::PluginTransport("plugin Unix endpoint missing socket filename".into())
+    })?;
+    if bin_path.parent().is_some_and(|bp| bp == ipc_dir) {
+        return Err(IntegrationError::PluginSupervisor(
+            "plugin ipc_endpoint directory must be dedicated and separate from binary_path parent"
+                .into(),
+        ));
+    }
+    let (my_uid, _) = current_effective_ids().ok_or_else(|| {
+        IntegrationError::PluginTransport("current effective uid unavailable".into())
+    })?;
+    let dir_handle = open_nofollow_dir(ipc_dir)
+        .map_err(|e| IntegrationError::PluginTransport(format!("open endpoint dir: {e}")))?;
+    verify_open_dir_trust(&dir_handle, ipc_dir, false)
+        .map_err(|e| IntegrationError::PluginTransport(format!("untrusted endpoint dir: {e}")))?;
+    verify_private_plugin_ipc_dir(dir_handle.as_fd(), ipc_dir, my_uid, leaf)
+        .map_err(|e| IntegrationError::PluginTransport(format!("plugin IPC dir isolation: {e}")))?;
+    Ok(PrivatePluginCwd {
+        path: ipc_dir.to_path_buf(),
+        remove_on_drop: false,
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn create_private_plugin_cwd(
+    plugin_id: &str,
+) -> Result<PrivatePluginCwd, IntegrationError> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsHandle as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const READ_CONTROL: u32 = 0x0002_0000;
+    const WRITE_DAC: u32 = 0x0004_0000;
+    static CWD_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+        .join("grdr")
+        .join("plugin-cwd");
+    let safe_id: String = plugin_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(32)
+        .collect();
+    let seq = CWD_SEQ.fetch_add(1, Ordering::Relaxed);
+    let leaf = format!(
+        "{}-{}-{seq}",
+        if safe_id.is_empty() {
+            "plugin"
+        } else {
+            &safe_id
+        },
+        std::process::id()
+    );
+    let dir = base.join(leaf);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        IntegrationError::PluginSupervisor(format!("create private plugin cwd: {e}"))
+    })?;
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(GENERIC_READ | READ_CONTROL | WRITE_DAC)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&dir)
+        .map_err(|e| IntegrationError::PluginSupervisor(format!("open private plugin cwd: {e}")))?;
+    grdr_peer_os::win_peer::restrict_windows_dir_handle_dacl(opened.as_handle()).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&dir);
+        IntegrationError::PluginSupervisor(format!("restrict private plugin cwd DACL: {e}"))
+    })?;
+    Ok(PrivatePluginCwd {
+        path: dir,
+        remove_on_drop: true,
+    })
+}
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn plan_plugin_linux_landlock(
@@ -34,10 +144,7 @@ pub(crate) fn plan_plugin_linux_landlock(
     let Some(abi) = probe_landlock_abi() else {
         return Ok((None, Vec::new()));
     };
-    let mut read_only_paths = Vec::new();
-    if let Some(bin_dir) = bin_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        read_only_paths.push(bin_dir.to_path_buf());
-    }
+    let read_only_paths = vec![bin_path.to_path_buf()];
     let mut writable_paths = Vec::new();
     let ipc_dir = Path::new(ipc_endpoint)
         .parent()
@@ -53,7 +160,8 @@ pub(crate) fn plan_plugin_linux_landlock(
         workdir: None,
         writable_paths,
         read_only_paths,
-        deny_paths: Vec::new(),
+        // Triggers ETC_ESSENTIALS restriction in linux_landlock_plan instead of exposing all of /etc.
+        deny_paths: vec![PathBuf::from("/etc/shadow")],
         extra_allow_env: Vec::new(),
         strip_secret_env: true,
         extra_env: Vec::new(),
@@ -99,6 +207,7 @@ pub(crate) fn install_linux_sandbox_pre_exec(
     cmd: &mut Command,
     bin_path: &Path,
     ipc_endpoint: &str,
+    allow_partial_containment: bool,
 ) -> Result<(), IntegrationError> {
     use grdr_sandbox_engine::linux_seccomp::{SeccompTargetArch, build_seccomp_denylist_bpf};
     use grdr_sandbox_engine::linux_sys::{ChildPrivilegeStep, install_linux_pre_exec};
@@ -117,6 +226,11 @@ pub(crate) fn install_linux_sandbox_pre_exec(
     let seccomp = build_seccomp_denylist_bpf(&denied, arch, max_rules)
         .map_err(|e| IntegrationError::PluginSupervisor(format!("seccomp BPF: {e}")))?;
     let (landlock_abi, landlock_entries) = plan_plugin_linux_landlock(bin_path, ipc_endpoint)?;
+    if landlock_abi.is_none() && !allow_partial_containment {
+        return Err(IntegrationError::PluginSupervisor(
+            "Landlock filesystem isolation unavailable; refusing plugin launch without explicit allow_partial_containment".into(),
+        ));
+    }
     install_linux_pre_exec(
         cmd,
         ChildPrivilegeStep::DropCapabilities,
@@ -136,7 +250,14 @@ pub(crate) fn install_linux_sandbox_pre_exec(
 /// process caps. Dropping it removes the directory once the child has exited.
 #[cfg(target_os = "linux")]
 pub(crate) struct PluginCgroup {
-    dir: std::path::PathBuf,
+    dir: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl PluginCgroup {
+    pub(crate) fn kill_all(&self) {
+        let _ = std::fs::write(self.dir.join("cgroup.kill"), b"1");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -149,13 +270,14 @@ impl Drop for PluginCgroup {
 #[cfg(target_os = "linux")]
 const CGROUP_V2_ROOT: &str = "/sys/fs/cgroup";
 
-/// Puts the spawned plugin `pid` under cgroup v2 `memory.max` and `pids.max`. A server that is
-/// not delegated a writable cgroup tree runs the plugin without the caps and says so in the log.
+/// Puts spawned plugin `pid` under cgroup v2 `memory.max` and `pids.max`, failing closed unless
+/// `allow_partial_containment` is explicitly set.
 #[cfg(target_os = "linux")]
 pub(crate) fn confine_plugin_cgroup(
     pid: u32,
     limits: &grdr_schema::limits::ServerIntegrationsLimits,
-) -> Option<PluginCgroup> {
+    allow_partial_containment: bool,
+) -> Result<Option<PluginCgroup>, IntegrationError> {
     use grdr_sandbox_engine::linux_bwrap::{
         CgroupV2Plan, attach_pid_to_cgroup_v2, prepare_cgroup_v2_dir,
     };
@@ -170,10 +292,105 @@ pub(crate) fn confine_plugin_cgroup(
         dir: plan.dir.clone(),
     };
     match result.and_then(|()| attach_pid_to_cgroup_v2(&plan.dir, pid)) {
-        Ok(()) => Some(cgroup),
-        Err(err) => {
-            tracing::warn!(pid, error = %err, "plugin memory and process caps not applied: no writable cgroup v2 tree");
-            None
+        Ok(()) => Ok(Some(cgroup)),
+        Err(err) if allow_partial_containment => {
+            tracing::warn!(pid, error = %err, "plugin memory and process caps not applied: allow_partial_containment enabled");
+            Ok(None)
+        }
+        Err(err) => Err(IntegrationError::PluginSupervisor(format!(
+            "cgroup v2 memory and process containment failed: {err}"
+        ))),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn kill_plugin_tree(pid: u32, cgroup: Option<&PluginCgroup>) {
+    if let Some(cg) = cgroup {
+        cg.kill_all();
+    }
+    let _ = grdr_peer_os::unix_parent_death::kill_unix_process_group(pid);
+}
+
+pub(crate) fn verify_platform_attested_binary(
+    path: &Path,
+    pinned_file: &mut std::fs::File,
+    pgp_keyring_path: Option<&Path>,
+    att_pin: &grdr_integrations::plugin_host::PlatformAttestationPin,
+) -> Result<String, IntegrationError> {
+    use grdr_integrations::plugin_host::PlatformAttestationPin;
+    use grdr_peer_os::binary_sig::{
+        BinarySignatureOutcome, BinarySignaturePin, verify_platform_binary_signature_pinned,
+    };
+
+    let outcome = match att_pin {
+        PlatformAttestationPin::LinuxOpenPgp { .. } => {
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                use grdr_peer_os::binary_sig::{
+                    MAX_OPENPGP_KEYRING_BYTES, read_trusted_openpgp_sig,
+                    resolve_trusted_openpgp_keyring, verify_linux_openpgp_binary_pinned,
+                };
+                let sig_bytes = read_trusted_openpgp_sig(path)
+                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+                let keyring = resolve_trusted_openpgp_keyring(
+                    path,
+                    pgp_keyring_path,
+                    MAX_OPENPGP_KEYRING_BYTES,
+                )
+                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
+                verify_linux_openpgp_binary_pinned(
+                    pinned_file,
+                    path,
+                    sig_bytes.as_deref(),
+                    keyring.as_deref(),
+                )
+                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                let _ = (pinned_file, pgp_keyring_path);
+                return Err(IntegrationError::PluginBinaryUntrusted(
+                    "openpgp signing_identity is only supported on Linux hosts".into(),
+                ));
+            }
+        }
+        PlatformAttestationPin::WindowsAuthenticode {
+            sha256_thumbprint,
+            subject,
+        } => {
+            let thumbs = [sha256_thumbprint.as_str()];
+            let subjects = subject.as_deref().map_or_else(Vec::new, |s| vec![s]);
+            let sig_pin = BinarySignaturePin {
+                windows_sha256_thumbprints: &thumbs,
+                windows_subjects: &subjects,
+                macos_team_id: None,
+                macos_signing_id_prefix: None,
+                linux_pgp_keyring: None,
+            };
+            verify_platform_binary_signature_pinned(path, Some(pinned_file), None, &sig_pin)
+                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
+        }
+        PlatformAttestationPin::MacOsCodeSign {
+            team_id,
+            signing_id_prefix,
+        } => {
+            let sig_pin = BinarySignaturePin {
+                windows_sha256_thumbprints: &[],
+                windows_subjects: &[],
+                macos_team_id: Some(team_id.as_str()),
+                macos_signing_id_prefix: signing_id_prefix.as_deref(),
+                linux_pgp_keyring: None,
+            };
+            verify_platform_binary_signature_pinned(path, Some(pinned_file), None, &sig_pin)
+                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
+        }
+    };
+    match outcome {
+        BinarySignatureOutcome::Verified { signer, .. } => Ok(signer),
+        BinarySignatureOutcome::MissingSignature(why)
+        | BinarySignatureOutcome::UntrustedChain(why)
+        | BinarySignatureOutcome::InvalidSignature(why) => {
+            Err(IntegrationError::PluginBinaryUntrusted(why))
         }
     }
 }

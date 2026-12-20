@@ -13,17 +13,8 @@ use std::time::Duration;
 use grdr_integrations::IntegrationError;
 use grdr_integrations::adapter::AdapterFuture;
 use grdr_integrations::plugin_host::{
-    PinnedPluginBinary, PlatformAttestationPin, PluginBinaryPolicy, PluginPlatform,
-    PluginProcessHandle, SpawnedPluginProcess, detached_sig_path, parse_binary_policy,
-    verify_plugin_binary_file,
-};
-use grdr_peer_os::binary_sig::{
-    BinarySignatureOutcome, BinarySignaturePin, verify_platform_binary_signature,
-};
-#[cfg(not(any(windows, target_os = "macos")))]
-use grdr_peer_os::binary_sig::{
-    MAX_OPENPGP_KEYRING_BYTES, read_trusted_openpgp_sig, resolve_trusted_openpgp_keyring,
-    verify_linux_openpgp_binary_pinned,
+    PinnedPluginBinary, PluginBinaryPolicy, PluginPlatform, PluginProcessHandle,
+    SpawnedPluginProcess, detached_sig_path, parse_binary_policy, verify_plugin_binary_file,
 };
 #[cfg(not(target_os = "linux"))]
 use grdr_peer_os::fs_open::verify_same_open_file_identity;
@@ -47,10 +38,15 @@ const ALLOWED_PLUGIN_ENV_VARS: &[&str] = &[
     "TMP",
 ];
 
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
 pub struct ServerOsPluginPlatform {
     pub plugin_id: String,
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     pub pgp_keyring_path: Option<PathBuf>,
+    /// Permits launch when full OS containment is unavailable (e.g. macOS or non-delegated Linux CI).
+    pub allow_partial_containment: bool,
 }
 
 struct ServerChildProcess {
@@ -58,6 +54,7 @@ struct ServerChildProcess {
     pid: u32,
     #[cfg(target_os = "linux")]
     _cgroup: Option<super::plugin_sandbox::PluginCgroup>,
+    _cwd: super::plugin_sandbox::PrivatePluginCwd,
     _pinned_file: Option<Arc<File>>,
     #[cfg(windows)]
     _job: grdr_peer_os::win_job::KillOnCloseJob,
@@ -65,6 +62,9 @@ struct ServerChildProcess {
 
 pub(crate) struct SpawnedChildGuard {
     child: Option<Child>,
+    #[cfg(target_os = "linux")]
+    cgroup: Option<super::plugin_sandbox::PluginCgroup>,
+    cwd: Option<super::plugin_sandbox::PrivatePluginCwd>,
     #[cfg(windows)]
     job: Option<grdr_peer_os::win_job::KillOnCloseJob>,
 }
@@ -73,6 +73,9 @@ impl SpawnedChildGuard {
     pub(crate) fn new(child: Child) -> Self {
         Self {
             child: Some(child),
+            #[cfg(target_os = "linux")]
+            cgroup: None,
+            cwd: None,
             #[cfg(windows)]
             job: None,
         }
@@ -87,7 +90,14 @@ impl SpawnedChildGuard {
     #[cfg(windows)]
     fn disarm(
         mut self,
-    ) -> Result<(Child, grdr_peer_os::win_job::KillOnCloseJob), IntegrationError> {
+    ) -> Result<
+        (
+            Child,
+            grdr_peer_os::win_job::KillOnCloseJob,
+            super::plugin_sandbox::PrivatePluginCwd,
+        ),
+        IntegrationError,
+    > {
         let child = self
             .child
             .take()
@@ -96,31 +106,67 @@ impl SpawnedChildGuard {
             .job
             .take()
             .ok_or_else(|| IntegrationError::PluginSupervisor("windows job missing".into()))?;
-        Ok((child, job))
+        let cwd = self
+            .cwd
+            .take()
+            .ok_or_else(|| IntegrationError::PluginSupervisor("plugin cwd missing".into()))?;
+        Ok((child, job, cwd))
     }
 
     #[cfg(not(windows))]
-    fn disarm(mut self) -> Result<Child, IntegrationError> {
-        self.child
+    fn disarm(
+        mut self,
+    ) -> Result<(Child, super::plugin_sandbox::PrivatePluginCwd), IntegrationError> {
+        let child = self
+            .child
             .take()
-            .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))
+            .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))?;
+        let cwd = self
+            .cwd
+            .take()
+            .ok_or_else(|| IntegrationError::PluginSupervisor("plugin cwd missing".into()))?;
+        Ok((child, cwd))
     }
 }
 
 impl Drop for SpawnedChildGuard {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            let _ = job.terminate(1);
+        }
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_child_tree(
+                &mut child,
+                #[cfg(target_os = "linux")]
+                self.cgroup.as_ref(),
+            );
         }
     }
 }
 
 impl Drop for ServerChildProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        #[cfg(windows)]
+        let _ = self._job.terminate(1);
+        terminate_child_tree(
+            &mut self.child,
+            #[cfg(target_os = "linux")]
+            self._cgroup.as_ref(),
+        );
     }
+}
+
+fn terminate_child_tree(
+    child: &mut Child,
+    #[cfg(target_os = "linux")] cgroup: Option<&super::plugin_sandbox::PluginCgroup>,
+) {
+    #[cfg(target_os = "linux")]
+    super::plugin_sandbox::kill_plugin_tree(child.id(), cgroup);
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let _ = grdr_peer_os::unix_parent_death::kill_unix_process_group(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl PluginProcessHandle for ServerChildProcess {
@@ -137,8 +183,13 @@ impl PluginProcessHandle for ServerChildProcess {
     }
 
     fn kill(&mut self) -> Result<(), IntegrationError> {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        #[cfg(windows)]
+        let _ = self._job.terminate(1);
+        terminate_child_tree(
+            &mut self.child,
+            #[cfg(target_os = "linux")]
+            self._cgroup.as_ref(),
+        );
         Ok(())
     }
 }
@@ -155,12 +206,14 @@ impl PluginPlatform for ServerOsPluginPlatform {
 
         let policy = parse_binary_policy(expected_signing_identity)?;
         let observed_signer = match &policy {
-            PluginBinaryPolicy::PlatformAttested(att_pin) => Some(verify_platform_attested_binary(
-                path,
-                &mut file,
-                self.pgp_keyring_path.as_deref(),
-                att_pin,
-            )?),
+            PluginBinaryPolicy::PlatformAttested(att_pin) => {
+                Some(super::plugin_sandbox::verify_platform_attested_binary(
+                    path,
+                    &mut file,
+                    self.pgp_keyring_path.as_deref(),
+                    att_pin,
+                )?)
+            }
             PluginBinaryPolicy::DetachedEd25519 { .. } => None,
         };
         let mut sig_file = if matches!(policy, PluginBinaryPolicy::DetachedEd25519 { .. }) {
@@ -199,12 +252,23 @@ impl PluginPlatform for ServerOsPluginPlatform {
         let pinned_file = binary.pinned_file.clone();
         let endpoint = ipc_endpoint.to_owned();
         let plugin_id = self.plugin_id.clone();
+        let allow_partial = self.allow_partial_containment;
         Box::pin(async move {
+            #[cfg(target_os = "macos")]
+            if !allow_partial {
+                return Err(IntegrationError::PluginSupervisor(
+                    "macOS lacks plugin filesystem/memory containment; set allow_partial_containment explicitly or run on Linux".into(),
+                ));
+            }
             let limits = load_embedded_limits()
                 .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?
                 .server
                 .integrations;
             let addr = build_and_validate_endpoint(&endpoint)?;
+            #[cfg(unix)]
+            let cwd = super::plugin_sandbox::verify_plugin_ipc_dir_and_cwd(&bin_path, &endpoint)?;
+            #[cfg(windows)]
+            let cwd = super::plugin_sandbox::create_private_plugin_cwd(&plugin_id)?;
             #[cfg(unix)]
             cleanup_trusted_unix_socket(&endpoint)?;
 
@@ -213,21 +277,38 @@ impl PluginPlatform for ServerOsPluginPlatform {
                 .arg(&endpoint)
                 .arg("--plugin-id")
                 .arg(&plugin_id)
+                .current_dir(&cwd.path)
                 .env_clear()
                 .envs(collect_minimal_plugin_env())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt as _;
+                cmd.process_group(0);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt as _;
+                cmd.creation_flags(CREATE_SUSPENDED);
+            }
 
-            apply_os_child_containment(&mut cmd, &limits, &bin_path, &endpoint)?;
+            apply_os_child_containment(&mut cmd, &limits, &bin_path, &endpoint, allow_partial)?;
 
             let child = cmd.spawn().map_err(|e| {
                 IntegrationError::PluginTransport(format!("spawn {}: {e}", bin_path.display()))
             })?;
             let pid = child.id();
-            #[cfg(target_os = "linux")]
-            let cgroup = super::plugin_sandbox::confine_plugin_cgroup(pid, &limits);
             let mut child_guard = SpawnedChildGuard::new(child);
+            child_guard.cwd = Some(cwd);
+            #[cfg(target_os = "linux")]
+            let cgroup = super::plugin_sandbox::confine_plugin_cgroup(pid, &limits, allow_partial)?;
+            #[cfg(target_os = "linux")]
+            let cgroup_keep = {
+                child_guard.cgroup = cgroup;
+                child_guard.cgroup.take()
+            };
 
             #[cfg(windows)]
             {
@@ -241,6 +322,9 @@ impl PluginPlatform for ServerOsPluginPlatform {
                 job.assign(child_guard.child_mut()?.as_handle())
                     .map_err(|e| IntegrationError::PluginSupervisor(e.to_string()))?;
                 child_guard.job = Some(job);
+                grdr_peer_os::win_job::resume_suspended_process_main_thread(pid).map_err(|e| {
+                    IntegrationError::PluginSupervisor(format!("resume plugin: {e}"))
+                })?;
             };
 
             let stream = connect_peer_verified_ipc(
@@ -252,15 +336,16 @@ impl PluginPlatform for ServerOsPluginPlatform {
             )
             .await?;
             #[cfg(windows)]
-            let (child, job) = child_guard.disarm()?;
+            let (child, job, cwd) = child_guard.disarm()?;
             #[cfg(not(windows))]
-            let child = child_guard.disarm()?;
+            let (child, cwd) = child_guard.disarm()?;
             Ok(SpawnedPluginProcess {
                 process: Box::new(ServerChildProcess {
                     child,
                     pid,
                     #[cfg(target_os = "linux")]
-                    _cgroup: cgroup,
+                    _cgroup: cgroup_keep,
+                    _cwd: cwd,
                     _pinned_file: pinned_file,
                     #[cfg(windows)]
                     _job: job,
@@ -315,88 +400,12 @@ pub(crate) fn build_pinned_command(
     }
 }
 
-fn verify_platform_attested_binary(
-    path: &Path,
-    pinned_file: &mut File,
-    pgp_keyring_path: Option<&Path>,
-    att_pin: &PlatformAttestationPin,
-) -> Result<String, IntegrationError> {
-    let outcome = match att_pin {
-        PlatformAttestationPin::LinuxOpenPgp { .. } => {
-            #[cfg(not(any(windows, target_os = "macos")))]
-            {
-                let sig_bytes = read_trusted_openpgp_sig(path)
-                    .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
-                let keyring = resolve_trusted_openpgp_keyring(
-                    path,
-                    pgp_keyring_path,
-                    MAX_OPENPGP_KEYRING_BYTES,
-                )
-                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?;
-                verify_linux_openpgp_binary_pinned(
-                    pinned_file,
-                    path,
-                    sig_bytes.as_deref(),
-                    keyring.as_deref(),
-                )
-                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
-            }
-            #[cfg(any(windows, target_os = "macos"))]
-            {
-                let _ = (pinned_file, pgp_keyring_path);
-                return Err(IntegrationError::PluginBinaryUntrusted(
-                    "openpgp signing_identity is only supported on Linux hosts".into(),
-                ));
-            }
-        }
-        PlatformAttestationPin::WindowsAuthenticode {
-            sha256_thumbprint,
-            subject,
-        } => {
-            let _ = pinned_file;
-            let thumbs = [sha256_thumbprint.as_str()];
-            let subjects = subject.as_deref().map_or_else(Vec::new, |s| vec![s]);
-            let sig_pin = BinarySignaturePin {
-                windows_sha256_thumbprints: &thumbs,
-                windows_subjects: &subjects,
-                macos_team_id: None,
-                macos_signing_id_prefix: None,
-                linux_pgp_keyring: None,
-            };
-            verify_platform_binary_signature(path, None, &sig_pin)
-                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
-        }
-        PlatformAttestationPin::MacOsCodeSign {
-            team_id,
-            signing_id_prefix,
-        } => {
-            let _ = pinned_file;
-            let sig_pin = BinarySignaturePin {
-                windows_sha256_thumbprints: &[],
-                windows_subjects: &[],
-                macos_team_id: Some(team_id.as_str()),
-                macos_signing_id_prefix: signing_id_prefix.as_deref(),
-                linux_pgp_keyring: None,
-            };
-            verify_platform_binary_signature(path, None, &sig_pin)
-                .map_err(|e| IntegrationError::PluginBinaryUntrusted(e.to_string()))?
-        }
-    };
-    match outcome {
-        BinarySignatureOutcome::Verified { signer, .. } => Ok(signer),
-        BinarySignatureOutcome::MissingSignature(why)
-        | BinarySignatureOutcome::UntrustedChain(why)
-        | BinarySignatureOutcome::InvalidSignature(why) => {
-            Err(IntegrationError::PluginBinaryUntrusted(why))
-        }
-    }
-}
-
 fn apply_os_child_containment(
     cmd: &mut Command,
     limits: &ServerIntegrationsLimits,
     bin_path: &Path,
     ipc_endpoint: &str,
+    allow_partial_containment: bool,
 ) -> Result<(), IntegrationError> {
     install_child_containment(
         cmd,
@@ -408,8 +417,13 @@ fn apply_os_child_containment(
     )
     .map_err(|e| IntegrationError::PluginSupervisor(format!("child containment: {e}")))?;
     #[cfg(target_os = "linux")]
-    super::plugin_sandbox::install_linux_sandbox_pre_exec(cmd, bin_path, ipc_endpoint)?;
+    super::plugin_sandbox::install_linux_sandbox_pre_exec(
+        cmd,
+        bin_path,
+        ipc_endpoint,
+        allow_partial_containment,
+    )?;
     #[cfg(not(target_os = "linux"))]
-    let _ = (bin_path, ipc_endpoint);
+    let _ = (bin_path, ipc_endpoint, allow_partial_containment);
     Ok(())
 }

@@ -57,6 +57,9 @@ pub(crate) struct HostInner {
     /// Last Health probe result that was not healthy. It outlives the periodic snapshot rebuild
     /// and is cleared with the runtime it described.
     pub(crate) probe_health: Option<ConnectorHealth>,
+    /// Set when host-side credential refresh fails while the current lease is still valid so a
+    /// plugin self-reporting Healthy does not hide the degraded refresh state.
+    pub(crate) credential_refresh_error: Option<String>,
 }
 
 pub(crate) struct ChildKillGuard(pub(crate) Option<Box<dyn PluginProcessHandle>>);
@@ -92,11 +95,26 @@ impl Drop for StartingCancelGuard<'_> {
     }
 }
 
-pub(crate) fn kill_runtime(inner: &mut HostInner) {
+pub(crate) fn take_runtime(inner: &mut HostInner) -> Option<ActiveRuntime> {
     inner.probe_health = None;
-    if let Some(mut rt) = inner.runtime.take() {
-        let _ = rt.process.kill();
+    inner.credential_refresh_error = None;
+    inner.runtime.take()
+}
+
+pub(crate) async fn kill_runtimes_async(mut runtimes: Vec<ActiveRuntime>, timeout: Duration) {
+    if runtimes.is_empty() {
+        return;
     }
+    let handle = tokio::task::spawn_blocking(move || {
+        for rt in &mut runtimes {
+            let _ = rt.process.kill();
+        }
+    });
+    let _ = tokio::time::timeout(timeout, handle).await;
+}
+
+pub(crate) fn kill_runtime_blocking(mut rt: ActiveRuntime) {
+    let _ = rt.process.kill();
 }
 
 pub(crate) fn build_status_snapshot(inner: &HostInner) -> AdapterHealthStatus {
@@ -117,7 +135,7 @@ pub(crate) fn record_error_locked(
     limits: &ServerIntegrationsLimits,
     err: &IntegrationError,
     degrade_on_rpc_error: bool,
-) {
+) -> Option<ActiveRuntime> {
     inner.error_total = inner.error_total.saturating_add(1);
     let dead = match inner.runtime.as_mut() {
         Some(rt) => !rt.process.is_running().unwrap_or(false) || !rt.client.is_alive(),
@@ -128,9 +146,10 @@ pub(crate) fn record_error_locked(
         || matches!(err, IntegrationError::PluginTransport(_))
         || (degrade_on_rpc_error && inner.state == PluginLifecycleState::Healthy)
     {
-        transition_to_restart(inner, limits, &reason, Instant::now());
+        transition_to_restart(inner, limits, &reason, Instant::now())
     } else {
         inner.last_detail = reason;
+        None
     }
 }
 
@@ -139,9 +158,9 @@ pub(crate) fn transition_to_restart(
     limits: &ServerIntegrationsLimits,
     reason: &str,
     now: Instant,
-) {
-    // Drop and kill any lingering child before queuing restart so no stale socket/pipe owner remains.
-    kill_runtime(inner);
+) -> Option<ActiveRuntime> {
+    // Caller must drop the host mutex before killing the returned runtime.
+    let stale = take_runtime(inner);
     let next_attempt = inner.restart_attempts.saturating_add(1);
     inner.restart_attempts = next_attempt;
     if next_attempt > limits.plugin_restart_max_attempts {
@@ -157,7 +176,7 @@ pub(crate) fn transition_to_restart(
                 .unwrap_or(now),
         };
         inner.last_detail = msg;
-        return;
+        return stale;
     }
     let exp = next_attempt.saturating_sub(1);
     let factor = 1_u64.checked_shl(exp).unwrap_or(u64::MAX);
@@ -176,6 +195,7 @@ pub(crate) fn transition_to_restart(
         reason: reason.to_owned(),
     };
     inner.last_detail = format!("degraded (restart {next_attempt} queued): {reason}");
+    stale
 }
 
 pub(crate) fn apply_backoff_jitter(base_ms: u64, jitter_pct: u64, max_backoff_ms: u64) -> u64 {

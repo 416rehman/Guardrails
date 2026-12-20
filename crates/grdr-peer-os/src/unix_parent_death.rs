@@ -181,6 +181,32 @@ pub fn is_unix_process_alive(pid: u32) -> io::Result<bool> {
     }
 }
 
+/// Sends `SIGKILL` to Unix process group `pgid` so a plugin and its descendants exit together.
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "send SIGKILL to an isolated child process group via POSIX kill(-pgid, SIGKILL)"
+)]
+pub fn kill_unix_process_group(pgid: u32) -> io::Result<()> {
+    let pgid_i32 = libc::pid_t::try_from(pgid)
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let neg_pgid = pgid_i32
+        .checked_neg()
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: `neg_pgid` is strictly negative (targeting only the child's dedicated process group).
+    if unsafe { libc::kill(neg_pgid, libc::SIGKILL) } == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(err)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn verify_parent_pid_match(current_ppid: libc::pid_t, expected_parent_pid: u32) -> io::Result<()> {
     if u32::try_from(current_ppid).ok() != Some(expected_parent_pid) {

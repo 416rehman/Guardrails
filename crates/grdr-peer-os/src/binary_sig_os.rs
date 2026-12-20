@@ -12,6 +12,7 @@ use crate::binary_sig::{BinarySignatureOutcome, BinarySignaturePin};
 #[cfg(windows)]
 pub(crate) fn verify_windows_authenticode_cache_only(
     binary_path: &Path,
+    pinned_file: Option<&std::fs::File>,
     pin: &BinarySignaturePin<'_>,
 ) -> Result<BinarySignatureOutcome, PeerError> {
     use crate::binary_sig::{
@@ -111,19 +112,29 @@ pub(crate) fn verify_windows_authenticode_cache_only(
         return Ok(BinarySignatureOutcome::UntrustedChain(reason));
     }
 
-    let meta = fs::symlink_metadata(binary_path)
-        .map_err(|e| PeerError::Unverifiable(format!("stat `{}`: {e}", binary_path.display())))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(PeerError::PathUnsafe(format!(
-            "cannot verify non-regular binary `{}`",
-            binary_path.display()
-        )));
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(binary_path)
-        .map_err(|e| PeerError::Unverifiable(format!("open `{}`: {e}", binary_path.display())))?;
+    let owned_file;
+    let file = match pinned_file {
+        Some(existing) => existing,
+        None => {
+            let meta = fs::symlink_metadata(binary_path).map_err(|e| {
+                PeerError::Unverifiable(format!("stat `{}`: {e}", binary_path.display()))
+            })?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(PeerError::PathUnsafe(format!(
+                    "cannot verify non-regular binary `{}`",
+                    binary_path.display()
+                )));
+            }
+            owned_file = OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(binary_path)
+                .map_err(|e| {
+                    PeerError::Unverifiable(format!("open `{}`: {e}", binary_path.display()))
+                })?;
+            &owned_file
+        }
+    };
     let handle = file.as_raw_handle() as HANDLE;
     let open_dos = crate::win_tcb_trust::final_path_by_handle(handle, 0).ok_or_else(|| {
         PeerError::PathUnsafe(format!(

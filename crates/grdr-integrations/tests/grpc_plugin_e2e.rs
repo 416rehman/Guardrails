@@ -872,7 +872,7 @@ async fn credential_exchanges_mint_short_lived_tokens_over_egress_and_cap_ttl() 
         plugin_id: "oauth-plug".to_owned(),
         unix_socket_path: "/tmp/oauth.sock".to_owned(),
         binary_sha256: "ab".repeat(32),
-        signing_identity: "ed25519:test".to_owned(),
+        signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
         credential_kind: PluginCredentialKind::KafkaSaslOAuthBearer,
         allowed_egress_hosts: vec!["127.0.0.1".to_owned()],
     };
@@ -920,7 +920,7 @@ async fn credential_exchanges_mint_short_lived_tokens_over_egress_and_cap_ttl() 
         plugin_id: "sts-plug".to_owned(),
         unix_socket_path: "/tmp/sts.sock".to_owned(),
         binary_sha256: "cd".repeat(32),
-        signing_identity: "ed25519:test".to_owned(),
+        signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
         credential_kind: PluginCredentialKind::AwsStsSession,
         allowed_egress_hosts: vec![],
     };
@@ -972,7 +972,7 @@ async fn credential_exchanges_mint_short_lived_tokens_over_egress_and_cap_ttl() 
         plugin_id: "entra-plug".to_owned(),
         unix_socket_path: "/tmp/entra.sock".to_owned(),
         binary_sha256: "ef".repeat(32),
-        signing_identity: "ed25519:test".to_owned(),
+        signing_identity: "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
         credential_kind: PluginCredentialKind::EntraToken,
         allowed_egress_hosts: vec![],
     };
