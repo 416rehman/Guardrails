@@ -170,6 +170,14 @@ pub(crate) fn validate_decide_control_point(
         Some(WireControlPoint::Browser) => &["grdr-browser", "grdr"],
     };
 
+    verify_sibling_caller(guard, caller, sibling_candidates)
+}
+
+pub(crate) fn verify_sibling_caller(
+    guard: &DaemonData,
+    caller: &CallerPrincipal,
+    sibling_candidates: &[&str],
+) -> Result<(), String> {
     if caller.containment != Containment::Standard {
         return Err(
             "GRDR-DAEM-0004: non-hook control points are restricted to uncontained sibling components"

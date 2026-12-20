@@ -12,10 +12,12 @@ use jiff::Timestamp;
 
 use super::PolicyError;
 use super::caps::{Obligation, control_point_caps_without_hold};
-use super::engine::{CachedVerdictEntry, Engine};
-use super::engine_snapshot::build_receipt;
+use super::engine::{CachedVerdictEntry, Engine, MAX_PENDING_GRANT_ATTEMPTS, PendingGrantAttempt};
+use super::engine_snapshot::{build_receipt, parse_note_epoch};
+use super::engine_snapshot_ext::MAX_EXTRA_LABELS_PER_SESSION;
 use super::engine_types::EngineOutput;
 use super::matrix::degrade_verdict;
+use crate::analyze::mcp_content::is_invisible_or_bidi_char;
 use crate::session::SessionRuleState;
 use crate::session::baseline::{MassChangeBreakerState, WorkspaceBaselineTracker};
 use crate::session::file_labels::{
@@ -208,6 +210,144 @@ impl Engine {
         Ok(EngineOutput::StateAdvanced {
             session_state_seq: self.session_state_seq,
         })
+    }
+
+    pub(crate) fn step_record_session_labels(
+        &mut self,
+        session_id: String,
+        labels: BTreeSet<String>,
+        now: Timestamp,
+    ) -> Result<EngineOutput, PolicyError> {
+        let sid = session_id.trim().to_owned();
+        if sid.is_empty() || sid.len() > 512 || !self.allocate_session_slot(&sid, now) {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: "session.mcp-observation".into(),
+                detail: "invalid session or capacity exhausted".into(),
+            });
+        }
+        let mut normalized = BTreeSet::new();
+        for raw in labels {
+            let lbl = raw.trim().to_ascii_lowercase().replace('_', "-");
+            if lbl.is_empty()
+                || lbl.len() > 128
+                || !lbl.starts_with("untrusted-")
+                || lbl.len() <= "untrusted-".len()
+                || lbl
+                    .chars()
+                    .any(|c| c.is_control() || is_invisible_or_bidi_char(c))
+            {
+                return Err(PolicyError::ValidationFailed {
+                    rule_id: "session.mcp-observation".into(),
+                    detail: "observation label must be a bounded untrusted-* label".into(),
+                });
+            }
+            normalized.insert(lbl);
+        }
+        let changed = {
+            let entry = self
+                .sessions
+                .entry(sid.clone())
+                .or_insert_with(|| SessionRuleState::new(sid.clone()));
+            if entry.extra_labels.len().saturating_add(normalized.len())
+                > MAX_EXTRA_LABELS_PER_SESSION
+            {
+                return Err(PolicyError::ValidationFailed {
+                    rule_id: "session.mcp-observation".into(),
+                    detail: "session extra_labels capacity exceeded".into(),
+                });
+            }
+            let labels_before = entry.effective_labels();
+            let extra_before = entry.effective_extra_labels();
+            let taint_epoch_before = entry.taint.taint_epoch;
+            apply_labels_to_session(
+                &normalized,
+                &mut entry.labels,
+                &mut entry.extra_labels,
+                &mut entry.taint,
+            );
+            for lbl in &normalized {
+                entry.extra_labels.insert(lbl.clone());
+                entry.extra_labels.insert("untrusted-input".into());
+            }
+            entry.effective_labels() != labels_before
+                || entry.effective_extra_labels() != extra_before
+                || entry.taint.taint_epoch != taint_epoch_before
+        };
+        if changed {
+            self.bump_session_epoch(&sid, now);
+            self.verdict_cache.clear();
+        }
+        self.session_state_seq = self.session_state_seq.saturating_add(1);
+        Ok(EngineOutput::StateAdvanced {
+            session_state_seq: self.session_state_seq,
+        })
+    }
+
+    pub(crate) fn record_pending_grant_attempt(
+        &mut self,
+        state_key: String,
+        attempt_id: String,
+        entry: PendingGrantAttempt,
+    ) {
+        let key = (state_key, attempt_id);
+        if !self.pending_grant_attempts.contains_key(&key) {
+            while self.pending_grant_attempts.len() >= MAX_PENDING_GRANT_ATTEMPTS {
+                let Some(oldest) = self.pending_grant_order.pop_front() else {
+                    break;
+                };
+                self.pending_grant_attempts.remove(&oldest);
+            }
+            self.pending_grant_order.push_back(key.clone());
+        }
+        self.pending_grant_attempts.insert(key, entry);
+    }
+
+    pub(crate) fn lookup_pending_grant_retry(
+        &self,
+        state_key: &str,
+        attempt: &ActionAttempt,
+        options: &super::request::RequestBuildOptions,
+        eligible_grant_ids: &BTreeSet<String>,
+        current_label_epoch: u64,
+        now: Timestamp,
+    ) -> Option<&PendingGrantAttempt> {
+        let key = (state_key.to_owned(), attempt.id.clone());
+        let pending = self.pending_grant_attempts.get(&key)?;
+        if pending.bundle_hash != self.bundle.bundle_hash
+            || pending.post_eval_label_epoch != current_label_epoch
+            || pending.action_class != attempt.action_class
+            || pending.control_point != attempt.control_point
+            || pending.agent_name != attempt.agent_name
+            || pending.device_id != attempt.device_id
+            || pending.content_sha256 != options.content_sha256
+            || pending.egress_payload_digest
+                != options
+                    .egress_payload
+                    .as_deref()
+                    .map(grdr_crypto::sha256_hex)
+            || pending.local_approval_context != self.local_approval_context(state_key)
+        {
+            return None;
+        }
+        let fp = grdr_model::receipt_target_fingerprint(&attempt.target);
+        if pending.target_fingerprint != fp {
+            return None;
+        }
+        let all_valid = pending.consumed_grant_ids.iter().all(|gid| {
+            eligible_grant_ids.contains(gid)
+                && !self.spent_once_grants.contains_key(gid)
+                && self.grants.iter().any(|g| {
+                    if &g.grant_id != gid || !g.is_active(now) {
+                        return false;
+                    }
+                    let Ok(note_ep) = parse_note_epoch(&g.note) else {
+                        return false;
+                    };
+                    let g_ep = self.grant_label_epochs.get(gid).copied().unwrap_or(0);
+                    pending.grant_epochs.get(gid) == Some(&(g_ep, note_ep))
+                })
+        });
+        all_valid.then_some(pending)
     }
 
     pub(crate) fn bump_session_epoch(&mut self, session_id: &str, now: Timestamp) {
