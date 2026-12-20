@@ -59,6 +59,7 @@ pub(crate) const AGENT_CONTROL_FLOOR_NEEDLES: &[&str] = &[
     "ClaudeCode/managed-settings.json",
     "Code/User/mcp.json",
     "Cursor/hooks.json",
+    "Documents/Cline/Hooks",
     "GEMINI.md",
     "GeminiCli/settings.json",
     "GitHubCopilot/hooks.json",

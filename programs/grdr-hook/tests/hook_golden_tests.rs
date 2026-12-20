@@ -348,6 +348,7 @@ fn verdict_frame(verdict: WireVerdict, rule_id: &str, reason: &str) -> DecideVer
         binding_code: None,
         claimed_session_id: None,
         root_session_id: None,
+        approval_denied: false,
     }
 }
 
@@ -393,7 +394,7 @@ fn run_golden_checks() -> Result<(), Box<dyn Error>> {
             "claude",
             claude_payload.as_slice(),
             verdict_frame(WireVerdict::Block, "R-DENY", "golden block"),
-            Some(2),
+            Some(0),
             b"{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"golden block\"}}\n".as_slice(),
             "claude-code",
             "golden-cl-1",
@@ -462,7 +463,7 @@ fn run_golden_checks() -> Result<(), Box<dyn Error>> {
         "claude",
         claude_payload.as_slice(),
         ask_frame,
-        Some(2),
+        Some(0),
         ask_expected.as_slice(),
         "claude-code",
         "golden-cl-1",

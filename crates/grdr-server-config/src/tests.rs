@@ -16,6 +16,11 @@ use super::schema::BOOT_KEYS;
 use super::*;
 use zeroize::Zeroizing;
 
+const BOTH_DATABASES: DatabaseReferences = DatabaseReferences {
+    runtime: true,
+    operator: true,
+};
+
 fn no_env(_: &str) -> Option<String> {
     None
 }
@@ -722,7 +727,7 @@ fn outbox_key_file_reads_boot_and_env_and_rejects_embedded_or_missing_ha() {
         Some(PathBuf::from("/etc/grdr/secrets/outbox-key"))
     );
     assert_eq!(cfg.public_url_https(), Some("https://grdr.example.invalid"));
-    assert!(cfg.validate_storage(true).is_ok());
+    assert!(cfg.validate_storage(BOTH_DATABASES).is_ok());
 
     let missing_outbox = write_file(
         "ha-missing-outbox",
@@ -732,7 +737,7 @@ fn outbox_key_file_reads_boot_and_env_and_rejects_embedded_or_missing_ha() {
         .unwrap()
         .resolve()
         .unwrap();
-    let missing_err = missing_cfg.validate_storage(true).unwrap_err();
+    let missing_err = missing_cfg.validate_storage(BOTH_DATABASES).unwrap_err();
     assert_eq!(missing_err.code, CODE_BOOT_CONFIG_INVALID);
     assert!(missing_err.message.contains("storage.outbox.key_file"));
 
@@ -751,7 +756,9 @@ fn outbox_key_file_reads_boot_and_env_and_rejects_embedded_or_missing_ha() {
         .unwrap()
         .resolve()
         .unwrap();
-    let err = emb_cfg.validate_storage(false).unwrap_err();
+    let err = emb_cfg
+        .validate_storage(DatabaseReferences::NONE)
+        .unwrap_err();
     assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
     assert_eq!(emb_cfg.public_url_https(), None);
 }
@@ -792,4 +799,73 @@ fn the_release_manifest_path_is_a_boot_key_with_file_flag_and_environment_forms(
             .release_manifest
             .is_none()
     );
+}
+
+#[test]
+fn cluster_storage_needs_the_operator_database_beside_the_runtime_one() {
+    let path = write_file(
+        "ha-operator-dsn",
+        "[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.invalid\"\ndata_dir = \"/var/lib/grdr\"\n\n[storage.outbox]\nkey_file = \"/etc/grdr/secrets/outbox-key\"\n\n[storage.database]\noperator_dsn_file = \"/etc/grdr/secrets/operator-dsn\"\n",
+    );
+    let cfg = BootSettings::load_unchecked(Some(&path), &no_env)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    assert_eq!(
+        cfg.operator_database_dsn_file,
+        Some(PathBuf::from("/etc/grdr/secrets/operator-dsn"))
+    );
+    let runtime_only = DatabaseReferences {
+        runtime: true,
+        operator: false,
+    };
+    let err = cfg.validate_storage(runtime_only).unwrap_err();
+    assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
+    assert!(err.message.contains("operator PostgreSQL DSN"));
+    assert!(cfg.validate_storage(BOTH_DATABASES).is_ok());
+
+    let embedded = DatabaseReferences {
+        runtime: false,
+        operator: true,
+    };
+    let embedded_cfg = BootSettings::load_unchecked(None, &no_env)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    assert_eq!(
+        embedded_cfg.validate_storage(embedded).unwrap_err().code,
+        CODE_BOOT_CONFIG_INVALID
+    );
+
+    let env = BTreeMap::from([(
+        "GRDR_OPERATOR_POSTGRES_DSN_FILE",
+        "/run/secrets/operator-dsn",
+    )]);
+    let overridden = load(Some(&path), &env).unwrap().resolve().unwrap();
+    assert_eq!(
+        overridden.operator_database_dsn_file,
+        Some(PathBuf::from("/run/secrets/operator-dsn"))
+    );
+}
+
+#[test]
+fn operator_dsn_value_wins_over_the_referenced_file() {
+    let path = write_file(
+        "operator-dsn-file",
+        "[server]\nprofile = \"ha\"\n\n[storage.database]\noperator_dsn_file = \"/etc/grdr/secrets/operator-dsn\"\n",
+    );
+    let cfg = BootSettings::load_unchecked(Some(&path), &no_env)
+        .unwrap()
+        .resolve()
+        .unwrap();
+    let value = Zeroizing::new("postgres://grdr_operator@db/grdr".to_owned());
+    let resolved = cfg
+        .resolve_operator_database(Some(value), &no_trust)
+        .unwrap();
+    assert_eq!(
+        resolved.as_deref().map(String::as_str),
+        Some("postgres://grdr_operator@db/grdr")
+    );
+    let empty = cfg.resolve_operator_database(Some(Zeroizing::new(String::new())), &no_trust);
+    assert!(empty.is_err());
 }
