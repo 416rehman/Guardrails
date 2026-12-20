@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 
-const NAMESPACE: &str = "rest.idempotency";
+pub(crate) const NAMESPACE: &str = "rest.idempotency";
 const COUNT_NAMESPACE: &str = "rest.idempotency_count";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

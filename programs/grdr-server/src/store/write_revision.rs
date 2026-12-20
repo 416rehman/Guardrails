@@ -15,11 +15,12 @@ use grdr_proto::common::CollectionKind;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::aip::revision::collection_key;
+use crate::auth::AuthPlane;
 
 use super::AppState;
-use super::kv::KvError;
+use super::kv::{DurableKv, KvError};
 
-const NAMESPACE: &str = "api.write_revision";
+pub(crate) const NAMESPACE: &str = "api.write_revision";
 
 /// Serialises the mutations of one collection of one organisation in this process. Only the
 /// replica holding the store's writer lease writes, so this orders every write of the cluster.
@@ -54,9 +55,33 @@ impl WriteGate {
     }
 }
 
-impl AppState {
+/// One realm's write revisions: its durable store and the lock that orders its mutations. The
+/// console and the Operator Plane each own one, so an Operator mutation never reads, locks or
+/// moves a counter that lives in the tenant store (`D-70`).
+#[derive(Clone)]
+pub(crate) struct WriteRealm {
+    kv: DurableKv,
+    gate: Arc<WriteGate>,
+}
+
+impl WriteRealm {
+    pub(crate) fn new(kv: DurableKv, stripes: usize) -> Self {
+        Self {
+            kv,
+            gate: Arc::new(WriteGate::new(stripes)),
+        }
+    }
+
+    pub(crate) async fn lock(
+        &self,
+        tenant: &str,
+        collection: CollectionKind,
+    ) -> OwnedMutexGuard<()> {
+        self.gate.lock(tenant, collection).await
+    }
+
     /// The collection's write revision in the organisation; 0 before its first API mutation.
-    pub(crate) fn write_revision(
+    pub(crate) fn revision(
         &self,
         tenant: &str,
         collection: CollectionKind,
@@ -69,7 +94,7 @@ impl AppState {
 
     /// Moves the collection's write revision on after a mutation, so every etag read before it
     /// no longer matches.
-    pub(crate) fn advance_write_revision(
+    pub(crate) fn advance(
         &self,
         tenant: &str,
         collection: CollectionKind,
@@ -79,6 +104,16 @@ impl AppState {
                 rev.saturating_add(1)
             })
             .map_err(revision_error)
+    }
+}
+
+impl AppState {
+    /// The write revisions of the realm the caller's plane belongs to.
+    pub(crate) fn write_realm(&self, plane: AuthPlane) -> &WriteRealm {
+        match plane {
+            AuthPlane::Operator => &self.operator_writes,
+            AuthPlane::Console | AuthPlane::Device => &self.console_writes,
+        }
     }
 }
 

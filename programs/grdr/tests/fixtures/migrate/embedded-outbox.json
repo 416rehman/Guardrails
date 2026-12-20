@@ -7,7 +7,7 @@
       "paused": false,
       "sink_kind": {
         "kind": "splunk_hec",
-        "secret_ref": { "key": "hec", "store": "env" },
+        "auth": { "scheme": "bearer", "secret_ref": { "key": "hec", "store": "env" } },
         "index": "main"
       }
     },
