@@ -65,7 +65,7 @@ pub(crate) fn apply_rule_mode_mutation(
     next_mode: Mode,
     now: Timestamp,
     caller: Option<&CallerPrincipal>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     if let Some(reason) = guard.lifecycle.recovery_reason_string() {
         return Err(reason);
     }
@@ -73,6 +73,7 @@ pub(crate) fn apply_rule_mode_mutation(
     if !guard.packs.iter().any(|p| p.id == essentials.id) {
         guard.packs.insert(0, essentials);
     }
+    crate::policy_revisions::ensure_baseline_revision(guard, now);
 
     let mut located: Option<(usize, usize, Mode, bool)> = None;
     for (p_idx, pack) in guard.packs.iter().enumerate() {
@@ -123,10 +124,24 @@ pub(crate) fn apply_rule_mode_mutation(
         .sign_pack(pack)
         .map_err(|err| format!("GRDR-DAEM-0002: failed signing updated policy pack: {err}"))?;
     crate::approval_mutations::invalidate_approvals_for_rule_changes(guard, &previous_packs, now);
-    Ok(())
+    let rev = crate::policy_revisions::record_policy_revision(
+        guard,
+        grdr_store_local::policy_revisions::PolicyRevisionOrigin::SetMode {
+            rule_id: rule_id.to_owned(),
+            previous_mode: current_mode,
+            new_mode: next_mode,
+        },
+        format!(
+            "Set mode of `{rule_id}` from {} to {}",
+            mode_wire_str(current_mode),
+            mode_wire_str(next_mode)
+        ),
+        now,
+    );
+    Ok(rev)
 }
 
-fn find_active_config_change_grant(
+pub(crate) fn find_active_config_change_grant(
     guard: &DaemonData,
     approved_target: &str,
     rule_id: &str,
@@ -134,6 +149,24 @@ fn find_active_config_change_grant(
     caller: Option<&CallerPrincipal>,
 ) -> Option<String> {
     let required_grade = minimum_grade(guard, rule_id)?.max(ApprovalGrade::G2);
+    find_active_config_change_grant_for_grade(
+        guard,
+        approved_target,
+        rule_id,
+        required_grade,
+        now,
+        caller,
+    )
+}
+
+pub(crate) fn find_active_config_change_grant_for_grade(
+    guard: &DaemonData,
+    approved_target: &str,
+    rule_id: &str,
+    required_grade: ApprovalGrade,
+    now: Timestamp,
+    caller: Option<&CallerPrincipal>,
+) -> Option<String> {
     for grant in &guard.grants {
         if guard.revoked_grant_ids.iter().any(|r| r == &grant.grant_id) {
             continue;
@@ -197,9 +230,10 @@ pub(crate) fn handle_set_rule_mode(
         Ok(parsed) => parsed,
         Err(err) => return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err)),
     };
-    if let Err(err) = state.set_rule_mode(rule_id, next_mode, Some(caller)) {
-        return local_err_for_message(req, "GRDR-DAEM-0002", &err);
-    }
+    let revision = match state.set_rule_mode(rule_id, next_mode, Some(caller)) {
+        Ok(rev) => rev,
+        Err(err) => return local_err_for_message(req, "GRDR-DAEM-0002", &err),
+    };
     match state.rule_mode(rule_id) {
         Some(effective) if effective == next_mode => local_ok(
             req,
@@ -207,6 +241,7 @@ pub(crate) fn handle_set_rule_mode(
             RuleModeAppliedFrame {
                 rule_id: rule_id.to_owned(),
                 effective_mode: mode_wire_str(effective).to_owned(),
+                revision,
             }
             .encode_to_vec(),
             Some(state.health_summary()),

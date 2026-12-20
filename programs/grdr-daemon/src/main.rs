@@ -58,6 +58,7 @@ mod p8_scrub;
 mod peer_lineage;
 mod peer_transport;
 mod pinned_keys;
+mod policy_revisions;
 mod queued_proofs;
 mod receipt_audit;
 #[cfg(test)]

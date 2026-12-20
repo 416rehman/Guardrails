@@ -1585,6 +1585,7 @@ mod rule_mode_reply {
             payload: RuleModeAppliedFrame {
                 rule_id: rule.to_owned(),
                 effective_mode: mode.to_owned(),
+                revision: 2,
             }
             .encode_to_vec(),
             health: None,

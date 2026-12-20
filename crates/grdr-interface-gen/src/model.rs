@@ -189,6 +189,7 @@ pub struct CliCommandSpec {
     pub effect: CliEffect,
     pub read_verbs: Vec<String>,
     pub json_responses: std::collections::BTreeMap<String, String>,
+    pub propose_verbs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

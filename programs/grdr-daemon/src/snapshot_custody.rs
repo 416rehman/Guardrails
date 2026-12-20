@@ -274,6 +274,7 @@ fn first_start_snapshot(
         last_state_reset_id,
         org_intel_packs: Vec::new(),
         org_intel_watermarks: Default::default(),
+        policy_revisions: Vec::new(),
     }
 }
 

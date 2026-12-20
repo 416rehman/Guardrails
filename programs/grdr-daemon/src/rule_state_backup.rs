@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 
 use grdr_model::{KillSwitchState, PolicyPack, TrustedKeyInfo};
+use grdr_store_local::policy_revisions::LocalPolicyRevision;
 use grdr_wire::floor_bin::FloorRuleRecord;
 
 use crate::floor_compiler::CompiledFloorCache;
@@ -14,6 +15,7 @@ use crate::types::{CallerPrincipal, DaemonData};
 /// Everything a failed rule or policy change must put back.
 pub(crate) struct RuleStateBackup {
     packs: Vec<PolicyPack>,
+    policy_revisions: Vec<LocalPolicyRevision>,
     grants: Vec<grdr_model::Grant>,
     revoked_grant_ids: VecDeque<String>,
     local_grant_owners: std::collections::HashMap<String, CallerPrincipal>,
@@ -36,6 +38,7 @@ impl RuleStateBackup {
     pub(crate) fn capture(guard: &DaemonData) -> Self {
         Self {
             packs: guard.packs.clone(),
+            policy_revisions: guard.policy_revisions.clone(),
             grants: guard.grants.clone(),
             revoked_grant_ids: guard.revoked_grant_ids.clone(),
             local_grant_owners: guard.local_grant_owners.clone(),
@@ -57,6 +60,7 @@ impl RuleStateBackup {
 
     pub(crate) fn restore(self, guard: &mut DaemonData) {
         guard.packs = self.packs;
+        guard.policy_revisions = self.policy_revisions;
         guard.grants = self.grants;
         guard.revoked_grant_ids = self.revoked_grant_ids;
         guard.local_grant_owners = self.local_grant_owners;

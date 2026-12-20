@@ -8,6 +8,7 @@ mod compile_down_render;
 mod compile_down_targets;
 mod compile_down_verify;
 mod compiler;
+mod diff;
 mod engine;
 mod engine_bundle;
 mod engine_eval;
@@ -19,12 +20,16 @@ mod engine_types;
 mod entities;
 mod entities_mcp;
 mod essentials_cedar;
+mod explain;
 mod floor_lowering;
 mod layers;
 mod lint;
 mod lint_scan;
 mod matrix;
+mod pack_format;
 mod pack_meta;
+mod pack_vectors;
+mod pack_vectors_yaml;
 mod render;
 mod replay;
 mod request;
@@ -55,6 +60,10 @@ pub use compile_down_targets::{
 pub use compiler::{
     CompileOptions, CompiledPolicyBundle, CompiledRuleMeta, compile_packs_with_options,
 };
+pub use diff::{
+    PolicyDiffEffect, PolicyPackDiff, PolicyRuleChangeKind, PolicyRuleDiffEntry,
+    classify_mode_change, diff_policy_packs,
+};
 pub use engine::Engine;
 pub use engine_types::{
     EngineInput, EngineOutput, EngineSnapshot, InterestSet, SessionSnapshotEntry, VerifiedBundle,
@@ -62,7 +71,9 @@ pub use engine_types::{
 pub use essentials_cedar::{
     ESSENTIALS_DISK_CEDAR, ESSENTIALS_DISK_SIG_JSON, ESSENTIALS_PARITY_CEDAR,
     ESSENTIALS_SIGNED_FILES, canonical_essentials_pack, compile_cedar_pack_from_sources,
+    embedded_base_pack,
 };
+pub use explain::{RuleExplanation, explain_policy_rule};
 pub(crate) use floor_lowering::with_lowered_patterns;
 pub use grdr_model::eval::{essentials_pack, sha256_hex};
 use grdr_model::{
@@ -82,7 +93,16 @@ pub(crate) use lint_scan::{
     strip_comments_and_strings as strip_comments_for_compile,
 };
 pub use matrix::{degrade_verdict, derive_verdict, effective_timelock_allowance};
-pub use pack_meta::{load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir};
+pub use pack_format::{CedarFormatOutcome, format_cedar_source};
+pub use pack_meta::{
+    LoadedCedarPackDir, PackSignatureStatus, discover_policy_pack_dirs,
+    load_cedar_policy_pack_from_dir, load_draft_cedar_pack_from_dir,
+    load_signed_cedar_policy_pack_from_dir,
+};
+pub use pack_vectors::{
+    PackTestReport, PackTestVector, VectorCaseResult, VectorSessionFixture,
+    parse_policy_vectors_yaml, run_pack_vectors_dir, run_policy_vectors,
+};
 pub use render::{render_rule_cedar, validate_cedar_rule};
 pub use replay::{FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket, replay_rule};
 pub use request::{

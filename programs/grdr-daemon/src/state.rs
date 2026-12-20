@@ -152,6 +152,7 @@ impl DaemonState {
         let (
             device_id,
             packs,
+            policy_revisions,
             grants,
             revoked_grant_ids,
             trusted_keys,
@@ -281,6 +282,7 @@ impl DaemonState {
             org_intel_active_on_engine: false,
             discovery,
             packs,
+            policy_revisions,
             grants,
             approvers,
             grant_signer,
@@ -337,6 +339,7 @@ impl DaemonState {
             .into_iter()
             .filter(|grant| crate::grant_ops::valid_server_grant(&data, grant))
             .collect();
+        crate::policy_revisions::ensure_baseline_revision(&mut data, now_ts);
         let floor_meta = FastFloorMeta::new(data.floor.digest_hex.clone(), data.epoch);
         Ok(Self {
             inner: Arc::new(Mutex::new(data)),
@@ -499,27 +502,32 @@ impl DaemonState {
         rule_id: &str,
         next_mode: grdr_model::Mode,
         caller: Option<&CallerPrincipal>,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         let order = self.bundle_order();
         let now = now_wall_checked()?;
-        {
+        let revision = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
             let backup = RuleStateBackup::capture(&guard);
-            if let Err(err) = crate::rule_ops::apply_rule_mode_mutation(
+            let rev = match crate::rule_ops::apply_rule_mode_mutation(
                 &mut guard, rule_id, next_mode, now, caller,
             ) {
-                backup.restore(&mut guard);
-                return Err(err);
-            }
+                Ok(rev) => rev,
+                Err(err) => {
+                    backup.restore(&mut guard);
+                    return Err(err);
+                }
+            };
             if let Err(err) = self.prepare_engine_bundle_from_data(&mut guard) {
                 backup.restore(&mut guard);
                 return Err(err);
             }
-        }
-        self.push_bundle_in_order(&order)
+            rev
+        };
+        self.push_bundle_in_order(&order)?;
+        Ok(revision)
     }
 }
 

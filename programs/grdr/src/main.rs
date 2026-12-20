@@ -35,6 +35,7 @@ mod hook;
 mod import;
 mod lineage;
 mod mcp_proxy;
+mod policy_cmd;
 mod release_tuf;
 mod runner;
 mod server_cmd;
@@ -112,31 +113,6 @@ pub(crate) enum AuditCommand {
 
         #[arg(long)]
         path: Option<PathBuf>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum PolicyCommand {
-    /// List bundled baseline policy rules and modes.
-    List {
-        #[command(flatten)]
-        output: cli_inspect::OutputFlags,
-    },
-    /// Compile and validate baseline Essentials policy packs.
-    Check {
-        #[command(flatten)]
-        output: cli_inspect::OutputFlags,
-    },
-    /// Apply or propose a policy change (`exit 3` proposal from agent lineage).
-    Apply {
-        #[arg(long)]
-        target: String,
-
-        #[arg(long, default_value = "")]
-        reason: String,
-
-        #[arg(long, default_value_t = false)]
-        json: bool,
     },
 }
 
@@ -266,10 +242,10 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
-    /// Manage policy packs or submit a proposal from agent lineage (exits 3 on proposal).
+    /// Manage policy packs, local revisions, replay, and drafts (exits 3 on agent apply).
     Policy {
         #[command(subcommand)]
-        action: PolicyCommand,
+        action: policy_cmd::PolicyCommand,
     },
     /// Request an exception or grant (exits 3 on proposal from agent lineage).
     Exceptions {

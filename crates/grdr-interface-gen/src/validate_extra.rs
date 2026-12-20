@@ -356,6 +356,28 @@ pub fn validate_registry_uniqueness(bundle: &InterfaceBundle) -> Result<(), GenE
                     ),
                 });
             }
+            if let Some(verb) = cmd.propose_verbs.iter().find(|v| !cmd.verbs.contains(v)) {
+                return Err(GenError::Validation {
+                    file: "contracts/interface/cli.toml".to_owned(),
+                    detail: format!(
+                        "cli command '{}': propose verb '{verb}' is not one of its verbs",
+                        cmd.name
+                    ),
+                });
+            }
+            if let Some(verb) = cmd
+                .propose_verbs
+                .iter()
+                .find(|v| cmd.read_verbs.contains(v))
+            {
+                return Err(GenError::Validation {
+                    file: "contracts/interface/cli.toml".to_owned(),
+                    detail: format!(
+                        "cli command '{}': verb '{verb}' cannot be both read and propose",
+                        cmd.name
+                    ),
+                });
+            }
         }
     }
     Ok(())

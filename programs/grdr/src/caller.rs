@@ -46,6 +46,8 @@ struct ContractCommand {
     effect: Effect,
     #[serde(default)]
     read_verbs: Vec<String>,
+    #[serde(default)]
+    propose_verbs: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +76,7 @@ impl Contract {
         };
         match verb {
             Some(v) if row.read_verbs.iter().any(|r| r == v) => Effect::Read,
+            Some(v) if row.propose_verbs.iter().any(|p| p == v) => Effect::Propose,
             _ => row.effect,
         }
     }
@@ -158,7 +161,22 @@ mod tests {
     fn the_contract_marks_policy_apply_as_propose_and_unknown_commands_as_mutating() {
         let contract = Contract::load().unwrap();
         assert_eq!(contract.effect_of("policy", Some("apply")), Effect::Propose);
-        assert_eq!(contract.effect_of("policy", Some("list")), Effect::Read);
+        for verb in [
+            "status", "list", "check", "test", "replay", "diff", "explain",
+        ] {
+            assert_eq!(
+                contract.effect_of("policy", Some(verb)),
+                Effect::Read,
+                "{verb}"
+            );
+        }
+        for verb in ["set-mode", "undo", "fmt", "pull", "init"] {
+            assert_eq!(
+                contract.effect_of("policy", Some(verb)),
+                Effect::Mutate,
+                "{verb}"
+            );
+        }
         assert_eq!(
             contract.effect_of("exceptions", Some("request")),
             Effect::Propose
