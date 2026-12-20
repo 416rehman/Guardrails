@@ -3,19 +3,30 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use std::ffi::{CString, c_long, c_void};
+use std::sync::Mutex;
 
 use zeroize::Zeroizing;
 
 use crate::IdentityError;
 
 const KEY_TYPE_USER: &[u8] = b"user\0";
+const KEY_SPEC_SESSION_KEYRING: libc::c_int = -3;
 const KEY_SPEC_USER_KEYRING: libc::c_int = -4;
 const DEST_UNLINKED: libc::c_int = 0;
+const KEYCTL_GET_KEYRING_ID: c_long = 0;
 const KEYCTL_REVOKE: c_long = 3;
+const KEYCTL_SETPERM: c_long = 5;
+const KEYCTL_LINK: c_long = 8;
 const KEYCTL_UNLINK: c_long = 9;
 const KEYCTL_SEARCH: c_long = 10;
 const KEYCTL_READ: c_long = 11;
+const KEY_POS_ALL: c_long = 0x3f00_0000;
+const KEY_USR_ALL: c_long = 0x003f_0000;
+const USER_KEY_PERMS: c_long = KEY_POS_ALL | KEY_USR_ALL;
 const MAX_KEYRING_BYTES: usize = 65_536;
+const MAX_SESSION_LINKS: usize = 256;
+
+static SESSION_LINK_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn add_user_key(description: &str, payload: &[u8]) -> Result<i32, IdentityError> {
     if payload.is_empty() || payload.len() > MAX_KEYRING_BYTES {
@@ -47,8 +58,144 @@ pub(crate) fn add_user_key(description: &str, payload: &[u8]) -> Result<i32, Ide
             std::io::Error::last_os_error()
         )));
     }
-    i32::try_from(serial)
-        .map_err(|_| IdentityError::SecretStore("key serial out of range".to_string()))
+    let key_id = i32::try_from(serial)
+        .map_err(|_| IdentityError::SecretStore("key serial out of range".to_string()))?;
+    grant_owner_perms(key_id)?;
+    Ok(key_id)
+}
+
+// Linux defaults add_key permissions to KEY_POS_ALL | KEY_USR_VIEW (0x3f010000), which denies
+// KEYCTL_READ to same-UID processes whose session keyring does not link KEY_SPEC_USER_KEYRING.
+// Mirror possessor rights to the owning UID only (group and other stay 0).
+fn grant_owner_perms(serial: i32) -> Result<(), IdentityError> {
+    let first_err = match set_key_perms(serial) {
+        Ok(()) => return Ok(()),
+        Err(err) if err.raw_os_error() == Some(libc::EACCES) => err,
+        Err(err) => {
+            return Err(IdentityError::SecretStore(format!(
+                "Linux keyctl KEYCTL_SETPERM failed ({err})"
+            )));
+        }
+    };
+    let _link_lock = SESSION_LINK_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if session_links_user_keyring()? {
+        return Err(IdentityError::SecretStore(format!(
+            "Linux keyctl KEYCTL_SETPERM failed ({first_err})"
+        )));
+    }
+    #[allow(
+        unsafe_code,
+        reason = "Temporarily link KEY_SPEC_USER_KEYRING into session keyring so the creator possesses the new key for KEYCTL_SETPERM."
+    )]
+    // SAFETY: KEYCTL_LINK takes only keyring constants and no pointers.
+    let link_rc = unsafe {
+        libc::syscall(
+            libc::SYS_keyctl,
+            KEYCTL_LINK,
+            KEY_SPEC_USER_KEYRING,
+            KEY_SPEC_SESSION_KEYRING,
+        )
+    };
+    if link_rc < 0 {
+        return Err(IdentityError::SecretStore(format!(
+            "Linux keyctl KEYCTL_LINK failed ({})",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let retry = set_key_perms(serial);
+    #[allow(
+        unsafe_code,
+        reason = "Remove the temporary KEY_SPEC_USER_KEYRING link from the session keyring."
+    )]
+    // SAFETY: KEYCTL_UNLINK takes only keyring constants and no pointers.
+    let _ = unsafe {
+        libc::syscall(
+            libc::SYS_keyctl,
+            KEYCTL_UNLINK,
+            KEY_SPEC_USER_KEYRING,
+            KEY_SPEC_SESSION_KEYRING,
+        )
+    };
+    retry.map_err(|err| {
+        IdentityError::SecretStore(format!("Linux keyctl KEYCTL_SETPERM failed ({err})"))
+    })
+}
+
+fn set_key_perms(serial: i32) -> Result<(), std::io::Error> {
+    #[allow(
+        unsafe_code,
+        reason = "Grant owner UID access on user-keyring key via SYS_keyctl KEYCTL_SETPERM."
+    )]
+    // SAFETY: KEYCTL_SETPERM takes only integer key serial and permission mask.
+    let rc = unsafe { libc::syscall(libc::SYS_keyctl, KEYCTL_SETPERM, serial, USER_KEY_PERMS) };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn session_links_user_keyring() -> Result<bool, IdentityError> {
+    #[allow(
+        unsafe_code,
+        reason = "Resolve numeric serial of KEY_SPEC_USER_KEYRING via KEYCTL_GET_KEYRING_ID."
+    )]
+    // SAFETY: KEYCTL_GET_KEYRING_ID takes only integer keyring id and create flag.
+    let user_ring = unsafe {
+        libc::syscall(
+            libc::SYS_keyctl,
+            KEYCTL_GET_KEYRING_ID,
+            KEY_SPEC_USER_KEYRING,
+            0_i32,
+        )
+    };
+    if user_ring < 0 {
+        return Err(IdentityError::SecretStore(format!(
+            "Linux keyctl KEYCTL_GET_KEYRING_ID failed ({})",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let user_ring_id = i32::try_from(user_ring)
+        .map_err(|_| IdentityError::SecretStore("user keyring serial out of range".to_string()))?;
+    let mut links = vec![0_i32; MAX_SESSION_LINKS];
+    let byte_len = links.len().saturating_mul(std::mem::size_of::<i32>());
+    #[allow(
+        unsafe_code,
+        reason = "Inspect direct serial links in KEY_SPEC_SESSION_KEYRING via KEYCTL_READ."
+    )]
+    // SAFETY: links buffer is writable for byte_len bytes during KEYCTL_READ.
+    let read_len = unsafe {
+        libc::syscall(
+            libc::SYS_keyctl,
+            KEYCTL_READ,
+            KEY_SPEC_SESSION_KEYRING,
+            links.as_mut_ptr().cast::<c_void>(),
+            byte_len,
+        )
+    };
+    if read_len < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOKEY) {
+            return Ok(false);
+        }
+        return Err(IdentityError::SecretStore(format!(
+            "Linux keyctl KEYCTL_READ on session keyring failed ({err})"
+        )));
+    }
+    let used_bytes = usize::try_from(read_len)
+        .map_err(|_| IdentityError::SecretStore("negative keyring read length".to_string()))?;
+    if used_bytes > byte_len {
+        return Err(IdentityError::SecretStore(
+            "session keyring link list exceeds cap".to_string(),
+        ));
+    }
+    let count = used_bytes
+        .checked_div(std::mem::size_of::<i32>())
+        .unwrap_or(0);
+    Ok(links
+        .get(..count)
+        .is_some_and(|slice| slice.contains(&user_ring_id)))
 }
 
 pub(crate) fn lookup_user_key_serial(description: &str) -> Result<Option<i32>, IdentityError> {
@@ -185,4 +332,39 @@ pub(crate) fn revoke_user_key(serial: i32) -> Result<(), IdentityError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEYCTL_DESCRIBE: c_long = 6;
+
+    #[test]
+    fn added_user_key_grants_owner_uid_permissions_without_group_or_other() {
+        let desc = format!("grdr-test:perm-{}", uuid::Uuid::now_v7().simple());
+        let serial = add_user_key(&desc, b"secret-bytes").expect("add_user_key");
+        let mut buf = vec![0_u8; 256];
+        #[allow(
+            unsafe_code,
+            reason = "Read key permission mask in unit test via KEYCTL_DESCRIBE."
+        )]
+        // SAFETY: buf is writable for 256 bytes during KEYCTL_DESCRIBE.
+        let n = unsafe {
+            libc::syscall(
+                libc::SYS_keyctl,
+                KEYCTL_DESCRIBE,
+                serial,
+                buf.as_mut_ptr().cast::<c_void>(),
+                buf.len(),
+            )
+        };
+        let _ = revoke_user_key(serial);
+        assert!(n > 0, "KEYCTL_DESCRIBE failed");
+        let used = usize::try_from(n).expect("len").min(buf.len());
+        buf.truncate(used);
+        let text = String::from_utf8_lossy(&buf);
+        let perm = text.split(';').nth(3).expect("perm field");
+        assert_eq!(perm, "3f3f0000");
+    }
 }
