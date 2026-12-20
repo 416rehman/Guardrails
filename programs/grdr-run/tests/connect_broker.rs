@@ -69,6 +69,7 @@ fn request(root: &TestDir, proxy_port: u16, program: &str, args: Vec<String>) ->
         sandbox_sid: "S-1-15-2-1001".into(),
         extra_allow_env: Vec::new(),
         macos_supervise: None,
+        trust_bundle: None,
     }
 }
 
