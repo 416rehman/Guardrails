@@ -24,8 +24,9 @@ use crate::feed::subscription::NotifyPreferences;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::outbox::dispatch::{
-    OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind, ensure_dest_queue_with_limits,
+    OutboxDestinationSpec, OutboxDispatchPayload, ensure_dest_queue_with_limits,
 };
+use crate::store::outbox::sink_spec::SinkSpec;
 use crate::store::{AppState, StorageBackend};
 
 pub(super) const CONSOLE_URL: &str = "https://console.example.test";
@@ -55,7 +56,7 @@ pub(super) async fn capture_server() -> (SocketAddr, Captured) {
 pub(super) fn destination(
     id: &str,
     addr: SocketAddr,
-    sink_kind: OutboxSinkKind,
+    sink_kind: SinkSpec,
     feed: FeedSubscription,
 ) -> OutboxDestinationSpec {
     OutboxDestinationSpec {
@@ -186,11 +187,7 @@ pub(super) fn slack_destination(
     destination(
         "chat",
         addr,
-        OutboxSinkKind::Notification {
-            channel: NotificationChannelKind::Slack,
-            routing_key_secret: None,
-            signing: None,
-        },
+        SinkSpec::notification(NotificationChannelKind::Slack, None, None),
         FeedSubscription {
             streams: BTreeSet::from([ExportStream::Finding, ExportStream::Approval]),
             min_severity: None,
@@ -260,7 +257,7 @@ pub(super) fn webhook(
     destination(
         "siem",
         addr,
-        OutboxSinkKind::WebhookEd25519,
+        SinkSpec::webhook_ed25519(),
         subscription(streams),
     )
 }
