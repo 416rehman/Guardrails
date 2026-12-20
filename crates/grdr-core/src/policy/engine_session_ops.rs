@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use super::PolicyError;
 use super::caps::{Obligation, control_point_caps_without_hold};
 use super::engine::{CachedVerdictEntry, Engine, MAX_PENDING_GRANT_ATTEMPTS, PendingGrantAttempt};
-use super::engine_snapshot::build_receipt;
+use super::engine_snapshot::{build_receipt, parse_note_epoch};
 use super::engine_snapshot_ext::MAX_EXTRA_LABELS_PER_SESSION;
 use super::engine_types::EngineOutput;
 use super::matrix::degrade_verdict;
@@ -24,9 +24,7 @@ use crate::session::file_labels::{
     apply_labels_to_session, collect_enforcing_labels_from_parts,
     extract_file_candidates_from_attempt,
 };
-use crate::session::taint::{
-    DigestDeclassificationGrant, IntegrityTaintAxis, ReturnFieldSchema, TwoAxisTaintState,
-};
+use crate::session::taint::{DigestDeclassificationGrant, ReturnFieldSchema, TwoAxisTaintState};
 
 const CACHE_TTL_SECONDS: i64 = 60;
 const MAX_CACHE_ENTRIES: usize = 1024;
@@ -237,6 +235,7 @@ impl Engine {
             if lbl.is_empty()
                 || lbl.len() > 128
                 || !lbl.starts_with("untrusted-")
+                || lbl.len() <= "untrusted-".len()
                 || lbl
                     .chars()
                     .any(|c| c.is_control() || is_invisible_or_bidi_char(c))
@@ -273,11 +272,6 @@ impl Engine {
             for lbl in &normalized {
                 entry.extra_labels.insert(lbl.clone());
                 entry.extra_labels.insert("untrusted-input".into());
-                if lbl == "untrusted-mcp" {
-                    entry
-                        .taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
-                }
             }
             entry.effective_labels() != labels_before
                 || entry.effective_extra_labels() != extra_before
@@ -316,22 +310,46 @@ impl Engine {
         &self,
         state_key: &str,
         attempt: &ActionAttempt,
+        options: &super::request::RequestBuildOptions,
         eligible_grant_ids: &BTreeSet<String>,
+        current_label_epoch: u64,
         now: Timestamp,
     ) -> Option<&PendingGrantAttempt> {
         let key = (state_key.to_owned(), attempt.id.clone());
         let pending = self.pending_grant_attempts.get(&key)?;
+        if pending.bundle_hash != self.bundle.bundle_hash
+            || pending.post_eval_label_epoch != current_label_epoch
+            || pending.action_class != attempt.action_class
+            || pending.control_point != attempt.control_point
+            || pending.agent_name != attempt.agent_name
+            || pending.device_id != attempt.device_id
+            || pending.content_sha256 != options.content_sha256
+            || pending.egress_payload_digest
+                != options
+                    .egress_payload
+                    .as_deref()
+                    .map(grdr_crypto::sha256_hex)
+            || pending.local_approval_context != self.local_approval_context(state_key)
+        {
+            return None;
+        }
         let fp = grdr_model::receipt_target_fingerprint(&attempt.target);
-        if pending.action_class != attempt.action_class || pending.target_fingerprint != fp {
+        if pending.target_fingerprint != fp {
             return None;
         }
         let all_valid = pending.consumed_grant_ids.iter().all(|gid| {
             eligible_grant_ids.contains(gid)
                 && !self.spent_once_grants.contains_key(gid)
-                && self
-                    .grants
-                    .iter()
-                    .any(|g| &g.grant_id == gid && g.is_active(now))
+                && self.grants.iter().any(|g| {
+                    if &g.grant_id != gid || !g.is_active(now) {
+                        return false;
+                    }
+                    let Ok(note_ep) = parse_note_epoch(&g.note) else {
+                        return false;
+                    };
+                    let g_ep = self.grant_label_epochs.get(gid).copied().unwrap_or(0);
+                    pending.grant_epochs.get(gid) == Some(&(g_ep, note_ep))
+                })
         });
         all_valid.then_some(pending)
     }

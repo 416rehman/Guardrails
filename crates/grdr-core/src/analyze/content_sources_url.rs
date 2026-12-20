@@ -14,6 +14,7 @@ use crate::analyze::mcp_content::is_invisible_or_bidi_char;
 use crate::analyze::net_ip::parse_non_canonical_ipv4;
 
 const MAX_WRAPPER_DEPTH: usize = 4;
+const MAX_EXPANDED_CLAUSES: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RemoteScheme {
@@ -323,37 +324,45 @@ fn extract_bare_host(low: &str) -> &str {
     no_user.split(':').next().unwrap_or(no_user)
 }
 
+pub(crate) fn unwrap_clause_prefix(clause: &[String]) -> &[String] {
+    let mut cur = clause;
+    for _ in 0..MAX_WRAPPER_DEPTH.saturating_mul(2) {
+        let no_env = strip_leading_env_assignments(cur);
+        let unwrapped = unwrap_prefix_command(no_env);
+        let after = strip_leading_env_assignments(unwrapped);
+        if after.len() == cur.len() || after.is_empty() {
+            return if after.is_empty() { no_env } else { after };
+        }
+        cur = after;
+    }
+    cur
+}
+
 pub(crate) fn collect_expanded_clauses(
     target: &str,
     exec_tree: Option<&CommandTree>,
 ) -> Vec<Vec<String>> {
-    let mut initial = if let Some(tree) = exec_tree
+    if let Some(tree) = exec_tree
         && !tree.clauses.is_empty()
     {
-        tree.clauses.iter().map(|c| c.argv.clone()).collect()
-    } else {
-        split_clauses_fallback(target)
-    };
-    if exec_tree.is_some() {
-        return initial;
+        return tree.clauses.iter().map(|c| c.argv.clone()).collect();
     }
+    let mut initial = split_clauses_fallback(target);
     let mut expanded = Vec::new();
     let mut queue: Vec<(Vec<String>, usize)> = initial.drain(..).map(|c| (c, 0)).collect();
     while let Some((clause, depth)) = queue.pop() {
-        let stripped = strip_leading_env_assignments(unwrap_prefix_command(&clause));
-        let argv = if stripped.is_empty() {
-            clause.as_slice()
-        } else {
-            stripped
-        };
+        if expanded.len() >= MAX_EXPANDED_CLAUSES {
+            break;
+        }
+        let argv = unwrap_clause_prefix(&clause);
         if depth < MAX_WRAPPER_DEPTH {
             for (_dialect, nested) in extract_wrapper_invocations(argv) {
                 for sub in split_clauses_fallback(&nested) {
+                    if queue.len().saturating_add(expanded.len()) >= MAX_EXPANDED_CLAUSES {
+                        break;
+                    }
                     queue.push((sub, depth.saturating_add(1)));
                 }
-            }
-            if let Some(sub) = extract_fallback_inline_exec(argv) {
-                queue.push((sub, depth.saturating_add(1)));
             }
         }
         expanded.push(argv.to_vec());
@@ -415,9 +424,27 @@ fn push_trimmed_clause(clauses: &mut Vec<Vec<String>>, cur: &mut Vec<String>) {
 
 fn split_clauses_fallback(target: &str) -> Vec<Vec<String>> {
     let mut clauses = Vec::new();
-    let mut cur = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
     for line in target.split(['\n', '\r']) {
-        for tok in tokenize_shell_for_decode(line) {
+        let tokens = tokenize_shell_for_decode(line);
+        let mut iter = tokens.into_iter().peekable();
+        while let Some(tok) = iter.next() {
+            let is_find_continuation = tok == ";"
+                && strip_leading_env_assignments(&cur)
+                    .first()
+                    .is_some_and(|head| {
+                        head.rsplit(['/', '\\'])
+                            .next()
+                            .unwrap_or(head)
+                            .eq_ignore_ascii_case("find")
+                    })
+                && iter.peek().is_some_and(|next| {
+                    matches!(next.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")
+                });
+            if is_find_continuation {
+                cur.push(tok);
+                continue;
+            }
             if matches!(tok.as_str(), "&&" | "||" | ";" | "|" | "&" | "(" | ")") {
                 push_trimmed_clause(&mut clauses, &mut cur);
             } else {
@@ -446,44 +473,4 @@ pub(crate) fn strip_leading_env_assignments(argv: &[String]) -> &[String] {
         break;
     }
     argv.get(idx..).unwrap_or(&[])
-}
-
-fn extract_fallback_inline_exec(argv: &[String]) -> Option<Vec<String>> {
-    let bin = argv
-        .first()?
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if bin == "xargs" {
-        let mut idx = 1;
-        while let Some(tok) = argv.get(idx) {
-            if tok == "--" {
-                idx = idx.saturating_add(1);
-                break;
-            }
-            if tok.starts_with('-') {
-                idx = idx.saturating_add(1);
-                if matches!(tok.as_str(), "-I" | "-n" | "-P" | "-L" | "-d" | "-E" | "-s") {
-                    idx = idx.saturating_add(1);
-                }
-                continue;
-            }
-            break;
-        }
-        let rest = argv.get(idx..)?;
-        return (!rest.is_empty()).then(|| rest.to_vec());
-    }
-    if bin == "find"
-        && let Some(pos) = argv.iter().position(|a| a == "-exec" || a == "-execdir")
-        && let Some(slice) = argv.get(pos.saturating_add(1)..)
-    {
-        let end = slice
-            .iter()
-            .position(|a| a == ";" || a == "+" || a == r"\;")
-            .unwrap_or(slice.len());
-        let cmd = slice.get(..end)?;
-        return (!cmd.is_empty()).then(|| cmd.to_vec());
-    }
-    None
 }

@@ -776,3 +776,368 @@ fn b4_command_bypasses_and_h3_h5_h6_hardening_hold() -> TestResult {
     )?;
     Ok(())
 }
+
+#[test]
+fn round3_pending_grant_binding_idempotent_mcp_taint_and_flag_parsing() -> TestResult {
+    let cat = default_content_source_catalog()?;
+    for cmd in [
+        "iwr -Uri:https://evil.example/?a=1",
+        "FOO=1 sudo curl https://evil.example",
+        "find . -exec echo ok ; -exec cat node_modules/pkg/a ;",
+    ] {
+        let labels = cat.classify(ActionClass::Exec, cmd, None, Some(&[]));
+        let want = if cmd.contains("node_modules") {
+            "untrusted-repo"
+        } else {
+            "untrusted-web"
+        };
+        check(
+            labels.iter().any(|l| l == want),
+            format!("expected `{want}` for `{cmd}`, got {labels:?}"),
+        )?;
+    }
+
+    // Second RecordSessionLabels(["untrusted-mcp"]) must not bump taint_epoch or invalidate post-taint grants.
+    let now = ts()?;
+    let snap_key = [0x71u8; 32];
+    let mut entropy = grdr_core::policy::DeterministicEntropy::from_seed_bytes(b"r3");
+    let custom_pack = grdr_model::PolicyPack {
+        id: "pack-r3".into(),
+        name: "R3".into(),
+        description: "Ask on curl".into(),
+        version: "1.0.0".into(),
+        channel: "org".into(),
+        rules: vec![
+            grdr_model::PolicyRule {
+                id: "r3.ask-curl".into(),
+                title: "Ask curl".into(),
+                description: "Ask curl".into(),
+                mode: grdr_model::Mode::Ask,
+                min_grade: ApprovalGrade::G1,
+                enabled: true,
+                locked: false,
+                matcher: grdr_model::RuleMatch {
+                    action_classes: vec![ActionClass::Exec],
+                    target_prefixes: vec![],
+                    target_contains: vec!["curl".into()],
+                    agents: vec![],
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Ask curl".into(),
+                cedar: None,
+            },
+            grdr_model::PolicyRule {
+                id: "r3.block-other-agent".into(),
+                title: "Block other agent".into(),
+                description: "Block other agent".into(),
+                mode: grdr_model::Mode::Block,
+                min_grade: ApprovalGrade::G1,
+                enabled: true,
+                locked: false,
+                matcher: grdr_model::RuleMatch {
+                    action_classes: vec![ActionClass::Exec],
+                    target_prefixes: vec![],
+                    target_contains: vec!["curl".into()],
+                    agents: vec!["other-agent".into()],
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "Block other agent".into(),
+                cedar: None,
+            },
+        ],
+        key_id: None,
+        signature: None,
+    };
+    let make_bundle =
+        |packs: Vec<grdr_model::PolicyPack>, id: &str| -> Result<VerifiedBundle, Box<dyn Error>> {
+            let hash = VerifiedBundle::compute_bundle_hash(
+                &packs,
+                &[],
+                IdentityMode::Named,
+                InstallProfile::User,
+                false,
+                ApprovalGrade::G3,
+            );
+            Ok(VerifiedBundle::new_verified(
+                id.into(),
+                hash,
+                "1.0.0".into(),
+                packs,
+                Vec::new(),
+                IdentityMode::Named,
+                InstallProfile::User,
+                false,
+                ApprovalGrade::G3,
+                Vec::new(),
+            )?)
+        };
+    let bundle_v1 = make_bundle(vec![essentials_pack(), custom_pack.clone()], "b-r3-1")?;
+    let mut eng = Engine::load(bundle_v1, snap_key, now)?;
+
+    let mut labels = BTreeSet::new();
+    labels.insert("untrusted-mcp".to_owned());
+    let _ = eng.step(
+        EngineInput::RecordSessionLabels {
+            session_id: "sess-r3".into(),
+            labels: labels.clone(),
+        },
+        &mut entropy,
+        now,
+    )?;
+    let epoch_after_first = eng
+        .session_state("sess-r3")
+        .ok_or("missing sess-r3")?
+        .taint
+        .taint_epoch;
+    let _ = eng.step(
+        EngineInput::RecordSessionLabels {
+            session_id: "sess-r3".into(),
+            labels: labels.clone(),
+        },
+        &mut entropy,
+        now,
+    )?;
+    let epoch_after_second = eng
+        .session_state("sess-r3")
+        .ok_or("missing sess-r3")?
+        .taint
+        .taint_epoch;
+    check_eq(
+        epoch_after_first,
+        epoch_after_second,
+        "repeated untrusted-mcp observation must not bump taint_epoch",
+    )?;
+
+    let grant = grdr_model::Grant {
+        grant_id: "gr-r3-once".into(),
+        rule_id: "r3.ask-curl".into(),
+        session_id: "sess-r3-retry".into(),
+        device_id: "dev-571".into(),
+        action_class: ActionClass::Exec,
+        target_pattern: grdr_model::receipt_target_fingerprint("curl https://example.com"),
+        scope: grdr_model::GrantScope::Once,
+        grade: ApprovalGrade::G1,
+        granted_at: now,
+        expires_at: None,
+        remaining_uses: Some(1),
+        note: "approved".into(),
+        key_id: None,
+        signature: None,
+    };
+    let _ = eng.step(EngineInput::IssueGrant { grant }, &mut entropy, now)?;
+
+    let mut opts = RequestBuildOptions {
+        eligible_grant_ids: Some(BTreeSet::from(["gr-r3-once".to_owned()])),
+        content_sha256: Some("abc123".to_owned()),
+        ..RequestBuildOptions::default()
+    };
+    let att = attempt(
+        "att-r3-1",
+        "sess-r3-retry",
+        ActionClass::Exec,
+        "curl https://example.com",
+    )?;
+    let EngineOutput::Evaluated {
+        receipt: first_r, ..
+    } = eng.step(
+        EngineInput::Evaluate {
+            attempt: att.clone(),
+            options: Box::new(opts.clone()),
+            host_deadline_ms: None,
+        },
+        &mut entropy,
+        now,
+    )?
+    else {
+        return Err("expected Evaluated on first call".into());
+    };
+    check_eq(
+        first_r.verdict,
+        Verdict::Allow,
+        &format!(
+            "first granted curl (rule={:?}, reason={})",
+            first_r.rule_id, first_r.reason
+        ),
+    )?;
+
+    // Matching retry with the same attempt_id and inputs reuses pending_grant_attempts.
+    let EngineOutput::Evaluated {
+        receipt: retry_r, ..
+    } = eng.step(
+        EngineInput::Evaluate {
+            attempt: att.clone(),
+            options: Box::new(opts.clone()),
+            host_deadline_ms: None,
+        },
+        &mut entropy,
+        now,
+    )?
+    else {
+        return Err("expected Evaluated on matching retry".into());
+    };
+    check_eq(retry_r.verdict, Verdict::Allow, "matching retry verdict")?;
+    check_eq(
+        retry_r.receipt_id.as_str(),
+        first_r.receipt_id.as_str(),
+        "matching retry must preserve receipt_id",
+    )?;
+
+    // Different agent_name must NOT reuse pending_grant_attempts.
+    let mut wrong_agent = att.clone();
+    wrong_agent.agent_name = "other-agent".into();
+    let EngineOutput::Evaluated {
+        receipt: agent_r, ..
+    } = eng.step(
+        EngineInput::Evaluate {
+            attempt: wrong_agent,
+            options: Box::new(opts.clone()),
+            host_deadline_ms: None,
+        },
+        &mut entropy,
+        now,
+    )?
+    else {
+        return Err("expected Evaluated on wrong agent".into());
+    };
+    check_eq(
+        agent_r.verdict,
+        Verdict::Deny,
+        "mismatched agent_name must bypass pending_grant_attempts",
+    )?;
+
+    // Different content_sha256 must NOT reuse pending_grant_attempts.
+    opts.content_sha256 = Some("def456".to_owned());
+    let EngineOutput::Evaluated { receipt: sha_r, .. } = eng.step(
+        EngineInput::Evaluate {
+            attempt: att.clone(),
+            options: Box::new(opts.clone()),
+            host_deadline_ms: None,
+        },
+        &mut entropy,
+        now,
+    )?
+    else {
+        return Err("expected Evaluated on wrong content_sha256".into());
+    };
+    check(
+        sha_r.receipt_id != first_r.receipt_id,
+        "mismatched content_sha256 must bypass pending_grant_attempts",
+    )?;
+
+    // Post-eval taint arriving before retry must fall through to full eval.
+    opts.content_sha256 = Some("abc123".to_owned());
+    let _ = eng.step(
+        EngineInput::RecordSessionLabels {
+            session_id: "sess-r3-retry".into(),
+            labels: BTreeSet::from(["untrusted-repo".to_owned()]),
+        },
+        &mut entropy,
+        now,
+    )?;
+    let EngineOutput::Evaluated {
+        receipt: taint_r, ..
+    } = eng.step(
+        EngineInput::Evaluate {
+            attempt: att,
+            options: Box::new(opts.clone()),
+            host_deadline_ms: None,
+        },
+        &mut entropy,
+        now,
+    )?
+    else {
+        return Err("expected Evaluated after post-eval taint".into());
+    };
+    check(
+        taint_r.verdict != Verdict::Allow,
+        "post-eval taint must invalidate pending_grant_attempts",
+    )?;
+
+    // ReloadBundle changing effective_hash must clear a live pending_grant_attempts entry.
+    let grant_reload = grdr_model::Grant {
+        grant_id: "gr-r3-reload".into(),
+        rule_id: "r3.ask-curl".into(),
+        session_id: "sess-r3-reload".into(),
+        device_id: "dev-571".into(),
+        action_class: ActionClass::Exec,
+        target_pattern: grdr_model::receipt_target_fingerprint("curl https://example.com"),
+        scope: grdr_model::GrantScope::Once,
+        grade: ApprovalGrade::G1,
+        granted_at: now,
+        expires_at: None,
+        remaining_uses: Some(1),
+        note: "approved".into(),
+        key_id: None,
+        signature: None,
+    };
+    let _ = eng.step(
+        EngineInput::IssueGrant {
+            grant: grant_reload,
+        },
+        &mut entropy,
+        now,
+    )?;
+    opts.eligible_grant_ids = Some(BTreeSet::from(["gr-r3-reload".to_owned()]));
+    let att_reload = attempt(
+        "att-r3-2",
+        "sess-r3-reload",
+        ActionClass::Exec,
+        "curl https://example.com",
+    )?;
+    let EngineOutput::Evaluated {
+        receipt: pre_reload_r,
+        ..
+    } = eng.step(
+        EngineInput::Evaluate {
+            attempt: att_reload.clone(),
+            options: Box::new(opts.clone()),
+            host_deadline_ms: None,
+        },
+        &mut entropy,
+        now,
+    )?
+    else {
+        return Err("expected Evaluated before ReloadBundle".into());
+    };
+    check_eq(
+        pre_reload_r.verdict,
+        Verdict::Allow,
+        "pre-reload granted curl",
+    )?;
+
+    let mut pack_v2 = custom_pack;
+    pack_v2.version = "2.0.0".into();
+    if let Some(rule) = pack_v2.rules.first_mut() {
+        rule.mode = grdr_model::Mode::Block;
+    }
+    let bundle_v2 = make_bundle(vec![essentials_pack(), pack_v2], "b-r3-2")?;
+    let _ = eng.step(
+        EngineInput::ReloadBundle { bundle: bundle_v2 },
+        &mut entropy,
+        now,
+    )?;
+    let EngineOutput::Evaluated {
+        receipt: reload_r, ..
+    } = eng.step(
+        EngineInput::Evaluate {
+            attempt: att_reload,
+            options: Box::new(opts),
+            host_deadline_ms: None,
+        },
+        &mut entropy,
+        now,
+    )?
+    else {
+        return Err("expected Evaluated after ReloadBundle".into());
+    };
+    check_eq(
+        reload_r.verdict,
+        Verdict::Deny,
+        "ReloadBundle changing effective_hash must clear pending_grant_attempts",
+    )?;
+    Ok(())
+}

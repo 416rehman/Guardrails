@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use grdr_model::eval::CacheScope;
 use grdr_model::{
-    ActionClass, ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack, Verdict,
+    ActionClass, ControlPoint, ExecutedVerb, Grant, GrantScope, KillSwitchState, Mode, PolicyPack,
+    Verdict,
 };
 use grdr_schema::limits::EndpointSessionJoinLimits;
 use jiff::Timestamp;
@@ -33,7 +34,16 @@ pub(crate) const MAX_PENDING_GRANT_ATTEMPTS: usize = 256;
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingGrantAttempt {
+    pub(crate) bundle_hash: String,
     pub(crate) action_class: ActionClass,
+    pub(crate) control_point: ControlPoint,
+    pub(crate) agent_name: String,
+    pub(crate) device_id: String,
+    pub(crate) content_sha256: Option<String>,
+    pub(crate) egress_payload_digest: Option<String>,
+    pub(crate) local_approval_context: String,
+    pub(crate) post_eval_label_epoch: u64,
+    pub(crate) grant_epochs: BTreeMap<String, (u64, Option<u64>)>,
     pub(crate) target_fingerprint: String,
     pub(crate) consumed_grant_ids: Vec<String>,
     pub(crate) executed_verb: ExecutedVerb,
@@ -187,6 +197,7 @@ impl Engine {
     ) -> Result<EngineOutput, PolicyError> {
         match input {
             EngineInput::ReloadBundle { bundle } => {
+                let prev_effective_hash = self.compiled.effective_hash.clone();
                 let (effective_packs, compiled, interest, layer_overrides) =
                     compile_verified_bundle(&bundle, now)?;
                 self.bundle = bundle;
@@ -212,13 +223,18 @@ impl Engine {
                     self.grants.iter().map(|g| g.grant_id.as_str()).collect();
                 self.grant_label_epochs
                     .retain(|gid, _| live_ids.contains(gid.as_str()));
-                self.pending_grant_attempts.retain(|_, p| {
-                    p.consumed_grant_ids
-                        .iter()
-                        .all(|id| live_ids.contains(id.as_str()))
-                });
-                self.pending_grant_order
-                    .retain(|k| self.pending_grant_attempts.contains_key(k));
+                if self.compiled.effective_hash != prev_effective_hash {
+                    self.pending_grant_attempts.clear();
+                    self.pending_grant_order.clear();
+                } else {
+                    self.pending_grant_attempts.retain(|_, p| {
+                        p.consumed_grant_ids
+                            .iter()
+                            .all(|id| live_ids.contains(id.as_str()))
+                    });
+                    self.pending_grant_order
+                        .retain(|k| self.pending_grant_attempts.contains_key(k));
+                }
                 self.verdict_cache.clear();
                 self.session_state_seq = self.session_state_seq.saturating_add(1);
                 Ok(EngineOutput::BundleLoaded {

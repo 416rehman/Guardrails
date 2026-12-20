@@ -168,9 +168,18 @@ pub struct McpObservationFrame {
 pub const MAX_MCP_OBS_ID_BYTES: usize = 128;
 pub const MAX_MCP_OBS_METHOD_BYTES: usize = 64;
 pub const MAX_MCP_OBS_ITEMS: usize = 32;
+pub const ALLOWED_MCP_RESPONSE_FACT_KEYS: &[&str] = &[
+    "mcp.response.invisible_unicode",
+    "mcp.response.credential_path",
+    "mcp.response.instruction_phrasing",
+    "mcp.response.cross_server_ref",
+    "mcp.response.depth_exceeded",
+    "mcp.response.truncated",
+    "mcp.response.catalog_unavailable",
+];
 
 impl McpObservationFrame {
-    /// Checks bounds, P8-safe key/label prefixes, and absence of control characters.
+    /// Checks bounds, allowlisted P8-safe fact keys, `untrusted-*` labels, and absence of control/invisible chars.
     pub fn validate(&self) -> Result<(), &'static str> {
         let check_field = |val: &str, max: usize, allow_empty: bool| -> bool {
             (allow_empty || !val.is_empty())
@@ -195,15 +204,16 @@ impl McpObservationFrame {
             return Err("MCP observation list exceeds bound");
         }
         if self.fact_keys.iter().any(|k| {
-            !check_field(k, MAX_MCP_OBS_ID_BYTES, false) || !k.starts_with("mcp.response.")
+            !check_field(k, MAX_MCP_OBS_ID_BYTES, false)
+                || !ALLOWED_MCP_RESPONSE_FACT_KEYS.contains(&k.as_str())
         }) {
             return Err("invalid MCP observation fact key");
         }
-        if self
-            .labels
-            .iter()
-            .any(|l| !check_field(l, MAX_MCP_OBS_ID_BYTES, false) || !l.starts_with("untrusted-"))
-        {
+        if self.labels.iter().any(|l| {
+            !check_field(l, MAX_MCP_OBS_ID_BYTES, false)
+                || !l.starts_with("untrusted-")
+                || l.len() <= "untrusted-".len()
+        }) {
             return Err("invalid MCP observation label");
         }
         if self.source_label.contains('?')
@@ -213,10 +223,16 @@ impl McpObservationFrame {
         {
             return Err("MCP observation source_label must be redacted");
         }
+        if let Some((_, rest)) = self.source_label.split_once("://")
+            && rest.contains('/')
+        {
+            return Err("MCP observation source_label must not carry URL path segments");
+        }
         Ok(())
     }
 }
 
+// Mirrors `grdr_core::analyze::mcp_content::is_invisible_or_bidi_char` (grdr-wire is below grdr-core).
 fn is_disallowed_obs_char(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -230,9 +246,13 @@ fn is_disallowed_obs_char(c: char) -> bool {
                 | '\u{200B}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{2069}'
+                | '\u{2800}'
+                | '\u{3164}'
                 | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
+                | '\u{FFA0}'
                 | '\u{E0000}'..='\u{E007F}'
+                | '\u{E0100}'..='\u{E01EF}'
         )
 }
 
@@ -261,9 +281,21 @@ mod mcp_obs_tests {
         bad_file.source_label = "file:///home/alice/.ssh/config".to_owned();
         assert!(bad_file.validate().is_err());
 
+        let mut bad_path = valid.clone();
+        bad_path.source_label = "https://api.example.com/secret/path".to_owned();
+        assert!(bad_path.validate().is_err());
+
         let mut bad_key = valid.clone();
-        bad_key.fact_keys = vec!["custom.raw".to_owned()];
+        bad_key.fact_keys = vec!["mcp.response.arbitrary_suffix".to_owned()];
         assert!(bad_key.validate().is_err());
+
+        let mut bad_empty_untrusted = valid.clone();
+        bad_empty_untrusted.labels = vec!["untrusted-".to_owned()];
+        assert!(bad_empty_untrusted.validate().is_err());
+
+        let mut bad_braille = valid.clone();
+        bad_braille.server_name = "ext\u{2800}docs".to_owned();
+        assert!(bad_braille.validate().is_err());
 
         let mut bad_lbl = valid;
         bad_lbl.labels = vec!["trusted".to_owned()];

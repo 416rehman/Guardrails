@@ -14,7 +14,7 @@ use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream};
 use serde::Serialize;
 
 use crate::p8_scrub::scrub_p8_text;
-use crate::session_lineage::resolve_caller_session;
+use crate::session_lineage::{resolve_caller_session, verify_sibling_caller};
 use crate::state::{CallerPrincipal, DaemonState, DecisionOrigin};
 
 const LOCAL_CMD_RECORD_MCP_OBSERVATION: &str = "record_mcp_observation";
@@ -66,6 +66,21 @@ pub(crate) fn process_mcp_observation(
             );
         }
     };
+    let now_mono_ms = clock
+        .boot_uptime()
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let allowed = state
+        .mcp_obs_limiter
+        .lock()
+        .map(|mut lim| lim.try_acquire(now_mono_ms))
+        .unwrap_or(false);
+    if !allowed {
+        return err_resp(
+            &obs.request_id,
+            "GRDR-DAEM-0005",
+            "MCP observation rate limit exceeded",
+        );
+    }
     let synthetic_req = DecideRequestFrame {
         request_id: obs.request_id.clone(),
         session_id: obs.session_id.clone(),
@@ -77,12 +92,15 @@ pub(crate) fn process_mcp_observation(
         let Ok(mut guard) = state.inner.lock() else {
             return err_resp(&obs.request_id, "GRDR-DAEM-0002", "state lock poisoned");
         };
+        if let Err(err) = verify_sibling_caller(&guard, caller, &["grdr-mcp"]) {
+            return err_resp(&obs.request_id, "GRDR-DAEM-0004", &err);
+        }
         let resolved = resolve_caller_session(&mut guard, &synthetic_req, caller, origin, now);
         (
             resolved.session_id,
             resolved.caller_principal,
             guard.device_id.clone(),
-            guard.device_id.clone(),
+            crate::brand::platform_hostname(),
         )
     };
     if !obs.fact_keys.is_empty() {

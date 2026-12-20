@@ -137,12 +137,28 @@ impl Engine {
             };
         }
 
+        let breaker_tripped = self.sessions.get(&state_key).is_some_and(|s| {
+            s.effective_breaker_state()
+                == crate::session::baseline::MassChangeBreakerState::TrippedPausedForRestore
+        });
+        let has_quarantined_children = self
+            .sessions
+            .get(&state_key)
+            .is_some_and(|s| !s.taint.quarantined_children.is_empty());
         if !ks_active
             && !session_frozen
+            && !breaker_tripped
+            && !has_quarantined_children
             && let Some(ref eligible) = options.eligible_grant_ids
             && !eligible.is_empty()
-            && let Some(pending) =
-                self.lookup_pending_grant_retry(&state_key, &attempt, eligible, now)
+            && let Some(pending) = self.lookup_pending_grant_retry(
+                &state_key,
+                &attempt,
+                &options,
+                eligible,
+                label_epoch,
+                now,
+            )
         {
             let mut receipt = build_receipt(
                 &attempt,
@@ -399,8 +415,34 @@ impl Engine {
             && resolved.verdict == Verdict::Allow
             && !resolved.consumed_grant_ids.is_empty()
         {
+            let post_eval_label_epoch = self
+                .session_label_epochs
+                .get(&state_key)
+                .copied()
+                .unwrap_or(0);
+            let mut grant_epochs = std::collections::BTreeMap::new();
+            for gid in &resolved.consumed_grant_ids {
+                if let Some(g) = self.grants.iter().find(|g| &g.grant_id == gid)
+                    && let Ok(note_ep) = parse_note_epoch(&g.note)
+                {
+                    let g_ep = self.grant_label_epochs.get(gid).copied().unwrap_or(0);
+                    grant_epochs.insert(gid.clone(), (g_ep, note_ep));
+                }
+            }
             let pending = super::engine::PendingGrantAttempt {
+                bundle_hash: self.bundle.bundle_hash.clone(),
                 action_class: attempt.action_class,
+                control_point: attempt.control_point,
+                agent_name: attempt.agent_name.clone(),
+                device_id: attempt.device_id.clone(),
+                content_sha256: options.content_sha256.clone(),
+                egress_payload_digest: options
+                    .egress_payload
+                    .as_deref()
+                    .map(grdr_crypto::sha256_hex),
+                local_approval_context: self.local_approval_context(&state_key),
+                post_eval_label_epoch,
+                grant_epochs,
                 target_fingerprint: grdr_model::receipt_target_fingerprint(&attempt.target),
                 consumed_grant_ids: resolved.consumed_grant_ids.clone(),
                 executed_verb: resolved.executed_verb,

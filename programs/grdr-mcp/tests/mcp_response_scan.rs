@@ -274,12 +274,25 @@ async fn resources_read_prompts_get_and_org_server_responses_follow_content_poli
 #[tokio::test]
 async fn redacts_resource_uris_scans_errors_and_handles_structured_content() -> TestResult {
     let emitted = Arc::new(Mutex::new(Vec::new()));
+    let bad_source = RecordingSource {
+        verdict: Verdict::Allow,
+        observations: Arc::clone(&emitted),
+    };
+    check(
+        McpBrokerService::try_new(
+            bad_source,
+            "ext-docs",
+            "claude-code",
+            "sess\u{200B}-bad\nlog",
+        )
+        .is_err(),
+        "session_id with control or invisible chars must fail closed",
+    )?;
     let source = RecordingSource {
         verdict: Verdict::Allow,
         observations: Arc::clone(&emitted),
     };
-    let mut service =
-        McpBrokerService::try_new(source, "ext-docs", "claude-code", "sess\u{200B}-clean\nlog")?;
+    let mut service = McpBrokerService::try_new(source, "ext-docs", "claude-code", "sess-clean")?;
     let limits = service.mcp_limits.clone();
     let server = McpServerIdentity::stdio("ext-docs", &["ext-docs".into()]);
 

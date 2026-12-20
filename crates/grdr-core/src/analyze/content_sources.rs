@@ -10,12 +10,11 @@ use std::sync::OnceLock;
 use grdr_model::ActionClass;
 
 use crate::analyze::cmd::CommandTree;
-use crate::analyze::cmd_wrappers::unwrap_prefix_command;
 use crate::analyze::content_sources_parse::parse_content_sources_yaml;
 pub use crate::analyze::content_sources_url::is_org_remote;
 use crate::analyze::content_sources_url::{
     collect_expanded_clauses, is_git_remote_operand, is_web_url_operand,
-    split_raw_clauses_preserving_backslash, strip_leading_env_assignments,
+    split_raw_clauses_preserving_backslash, unwrap_clause_prefix,
 };
 use crate::analyze::pack_io::{pack_list_max_bytes, read_pack_child_text};
 use crate::analyze::path::canonicalize_path_lex;
@@ -112,24 +111,13 @@ impl ContentSourceCatalog {
             }
             ActionClass::Exec | ActionClass::Elevate => {
                 for clause in collect_expanded_clauses(target, exec_tree) {
-                    let effective = strip_leading_env_assignments(unwrap_prefix_command(&clause));
-                    let argv = if effective.is_empty() {
-                        clause.as_slice()
-                    } else {
-                        effective
-                    };
+                    let argv = unwrap_clause_prefix(&clause);
                     self.classify_command_clause(argv, org_remotes, &mut labels);
                 }
                 // Preserve Windows/PowerShell backslashes when the shell parser picked POSIX escapes.
                 if target.contains('\\') {
                     for clause in split_raw_clauses_preserving_backslash(target) {
-                        let effective =
-                            strip_leading_env_assignments(unwrap_prefix_command(&clause));
-                        let argv = if effective.is_empty() {
-                            clause.as_slice()
-                        } else {
-                            effective
-                        };
+                        let argv = unwrap_clause_prefix(&clause);
                         if let Some(cmd0) = argv.first()
                             && self.read_commands.contains(&normalize_program_name(cmd0))
                         {
@@ -291,7 +279,7 @@ fn extract_positionals<'a>(
                 continue;
             }
             if arg.starts_with('-') {
-                if let Some((flag, value)) = arg.split_once('=').or_else(|| arg.split_once(':')) {
+                if let Some((flag, value)) = split_flag_value(arg) {
                     if operand_flags.iter().any(|op| op.eq_ignore_ascii_case(flag))
                         && !value.is_empty()
                     {
@@ -315,6 +303,18 @@ fn extract_positionals<'a>(
         out.push(arg.as_str());
     }
     out
+}
+
+fn split_flag_value(arg: &str) -> Option<(&str, &str)> {
+    let idx = match (arg.find('='), arg.find(':')) {
+        (Some(eq), Some(col)) => eq.min(col),
+        (Some(eq), None) => eq,
+        (None, Some(col)) => col,
+        (None, None) => return None,
+    };
+    let flag = arg.get(..idx)?;
+    let value = arg.get(idx.saturating_add(1)..)?;
+    Some((flag, value))
 }
 
 fn matched_subcommand_len(subcommands: &[Vec<String>], positionals: &[&str]) -> Option<usize> {

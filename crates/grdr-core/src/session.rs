@@ -166,7 +166,7 @@ impl SessionRuleState {
         labels
     }
 
-    fn effective_breaker_state(&self) -> MassChangeBreakerState {
+    pub(crate) fn effective_breaker_state(&self) -> MassChangeBreakerState {
         if self.breaker_state == MassChangeBreakerState::TrippedPausedForRestore
             || self
                 .baseline
