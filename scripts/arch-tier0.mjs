@@ -3,42 +3,65 @@
 // ARCH-014 `tier0-no-port`: no relational, bus, lake or blob port handle is reachable from a
 // tier 0 request handler (docs/design/03, docs/design/20 section 1).
 
-import { stripTestItems } from "./rust-scan.mjs";
+import { stripTestItems, tokenize } from "./rust-scan.mjs";
 
-function forbiddenPattern(prefixes) {
-  const escaped = prefixes.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp(`(?<![A-Za-z0-9_])(?:${escaped.join("|")})`, "g");
+function isIdentChar(ch) {
+  return (
+    (ch >= "A" && ch <= "Z") ||
+    (ch >= "a" && ch <= "z") ||
+    (ch >= "0" && ch <= "9") ||
+    ch === "_"
+  );
 }
 
 function liveCode(content) {
   return stripTestItems(content).prodMasked;
 }
 
-function namedHits(code, pattern) {
-  return [...new Set([...code.matchAll(pattern)].map((m) => m[0]))];
+function namedHits(code, forbidden) {
+  const hits = new Set();
+  for (const prefix of forbidden) {
+    if (!prefix) continue;
+    let idx = code.indexOf(prefix);
+    while (idx >= 0) {
+      if (idx === 0 || !isIdentChar(code[idx - 1])) {
+        hits.add(prefix);
+        break;
+      }
+      idx = code.indexOf(prefix, idx + 1);
+    }
+  }
+  return [...hits];
 }
 
 function functionText(code, name) {
-  const header = new RegExp(`(?<![A-Za-z0-9_])fn\\s+${name}\\b`).exec(code);
-  if (!header) return null;
-  const open = code.indexOf("{", header.index);
+  const tokens = tokenize(code);
+  let headerIdx = -1;
+  for (let i = 0; i + 1 < tokens.length; i += 1) {
+    if (tokens[i].ident && tokens[i].text === "fn" && tokens[i + 1].ident && tokens[i + 1].text === name) {
+      headerIdx = tokens[i].pos;
+      break;
+    }
+  }
+  if (headerIdx < 0) return null;
+  const open = code.indexOf("{", headerIdx);
   if (open < 0) return null;
   let depth = 0;
   for (let i = open; i < code.length; i += 1) {
     if (code[i] === "{") depth += 1;
     else if (code[i] === "}") {
       depth -= 1;
-      if (depth === 0) return code.slice(header.index, i + 1);
+      if (depth === 0) return code.slice(headerIdx, i + 1);
     }
   }
   return null;
 }
 
-function checkModules(modules, pattern, sources) {
+function checkModules(modules, forbidden, sources) {
   const errors = [];
   for (const { file, content } of sources) {
     if (!modules.some((prefix) => file.startsWith(prefix))) continue;
-    const hits = namedHits(liveCode(content), pattern);
+    const hits = namedHits(liveCode(content), forbidden);
     if (hits.length > 0) {
       errors.push(
         `ARCH-014 tier0-no-port: ${file} is a tier 0 module and names ${hits.join(", ")}; serve from memory and hand the write to the tier 1 outbox`,
@@ -48,7 +71,7 @@ function checkModules(modules, pattern, sources) {
   return errors;
 }
 
-function checkHandler(handler, pattern, byFile) {
+function checkHandler(handler, forbidden, byFile) {
   const where = `${handler.file}::${handler.name}`;
   const content = byFile.get(handler.file);
   if (content === undefined) {
@@ -58,7 +81,7 @@ function checkHandler(handler, pattern, byFile) {
   if (body === null) {
     return [`ARCH-014 tier0-no-port: handler ${where} is declared in contracts/architecture.toml but no such function exists`];
   }
-  const hits = namedHits(body, pattern);
+  const hits = namedHits(body, forbidden);
   if (hits.length > 0 && !handler.tracked) {
     return [`ARCH-014 tier0-no-port: tier 0 handler ${where} names ${hits.join(", ")}; serve from memory and hand the write to the tier 1 outbox`];
   }
@@ -72,10 +95,9 @@ export function validateTier0NoPort(cfg, sources) {
   if (!cfg || !Array.isArray(cfg.forbidden) || cfg.forbidden.length === 0) {
     return ["ARCH-014 tier0-no-port: contracts/architecture.toml [tier0_no_port] must list `forbidden` identifiers"];
   }
-  const pattern = forbiddenPattern(cfg.forbidden);
   const byFile = new Map(sources.map((s) => [s.file, s.content]));
   return [
-    ...checkModules(cfg.modules || [], pattern, sources),
-    ...(cfg.handler || []).flatMap((handler) => checkHandler(handler, pattern, byFile)),
+    ...checkModules(cfg.modules || [], cfg.forbidden, sources),
+    ...(cfg.handler || []).flatMap((handler) => checkHandler(handler, cfg.forbidden, byFile)),
   ];
 }

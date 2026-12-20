@@ -120,29 +120,20 @@ impl OsKind {
 
 impl ModeLevel {
     #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Watch => "Watch",
-            Self::Ask => "Ask",
-            Self::Block => "Block",
-        }
-    }
-
-    #[must_use]
     pub fn is_widening(self, target: Self) -> bool {
         (target as u8) < (self as u8)
     }
 }
 
 impl ApprovalChoice {
+    /// The language token that says what was chosen, for a line reporting a finished decision.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn outcome_key(self) -> MessageKey {
         match self {
-            Self::Deny => "Deny",
-            Self::AllowOnce => "Allow once",
-            Self::AllowSession => "Allow for this session",
-            Self::AllowOneHour => "Allow for one hour",
+            Self::Deny => MessageKey::ApproveOutcomeDeny,
+            Self::AllowOnce => MessageKey::ApproveOutcomeAllowOnce,
+            Self::AllowSession => MessageKey::ApproveOutcomeAllowSession,
+            Self::AllowOneHour => MessageKey::ApproveOutcomeAllowHour,
         }
     }
 }

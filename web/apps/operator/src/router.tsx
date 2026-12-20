@@ -398,10 +398,10 @@ function DeploymentRoute({ children }: { children: (snapshot: OperatorSnapshot) 
   if (!snapshot.deployment) {
     return (
       <EmptyState
-        title="Deployment read access required"
-        description="Your operator session can manage support access only. Open Support access to review or approve break-glass grants."
+        title={t("operator.support.deployment_required_title")}
+        description={t("operator.support.deployment_required_description")}
         icon={<GrdrIcon name="shield" size={20} />}
-        actions={<Button variant="primary" label="Open Support access" onClick={() => navigateRoute("op.support")} />}
+        actions={<Button variant="primary" label={t("operator.support.deployment_required_action")} onClick={() => navigateRoute("op.support")} />}
       />
     );
   }
