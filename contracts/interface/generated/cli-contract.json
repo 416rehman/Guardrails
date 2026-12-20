@@ -740,6 +740,24 @@
       "read_verbs": [
         "status"
       ]
+    },
+    {
+      "name": "restore",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Restore workspace files from a session snapshot",
+      "flags": [
+        "--session",
+        "--path",
+        "--state-dir",
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
     }
   ]
 }

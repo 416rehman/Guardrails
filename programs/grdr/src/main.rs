@@ -35,6 +35,7 @@ mod hook;
 mod import;
 mod lineage;
 mod mcp_proxy;
+mod restore;
 mod runner;
 mod server_cmd;
 mod server_init;
@@ -362,6 +363,8 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: cli_ops::ConsoleCommand,
     },
+    /// Restore workspace files from a session snapshot.
+    Restore(restore::RestoreArgs),
 }
 
 fn effective_effect(command: &Command, contract: &Contract) -> Effect {
