@@ -78,6 +78,8 @@ mod win_wfp_filters;
 #[cfg(windows)]
 mod win_wfp_sys;
 #[cfg(windows)]
+mod win_wfp_tier;
+#[cfg(windows)]
 mod win_wsl_listener;
 
 use std::collections::VecDeque;
@@ -179,6 +181,8 @@ pub use win_wfp::{
 };
 #[cfg(windows)]
 pub use win_wfp_bfe::{BfeWfpEngine, WfpBfeWatch};
+#[cfg(windows)]
+pub use win_wfp_tier::ChildPermitWfpEngine;
 #[cfg(windows)]
 pub use win_wsl_host::WslEnrollPipeServer;
 pub use win_wsl_host::{WslGuestStreamRecord, brand_wsl_guest_path, decode_wsl_guest_vsock_frame};

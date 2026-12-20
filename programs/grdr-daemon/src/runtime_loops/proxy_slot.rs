@@ -160,6 +160,12 @@ fn capture_supervised_proxy_identity(
 }
 
 #[cfg(windows)]
+fn proxy_memory_hard_bytes() -> u64 {
+    let soft_mb = grdr_wire::limits::embedded_limits().map_or(32, |cfg| cfg.proxy_memory_mb);
+    crate::supervisor::hard_limit_bytes(soft_mb)
+}
+
+#[cfg(windows)]
 fn spawn_and_register_proxy_windows(
     spec: &ProxyRestartSpec,
     state: &DaemonState,
@@ -167,7 +173,7 @@ fn spawn_and_register_proxy_windows(
     let sandbox = crate::win_egress::daemon_worker_sandbox_spec(
         "daemon-proxy",
         spec.state_dir.is_dir().then(|| spec.state_dir.clone()),
-        0,
+        proxy_memory_hard_bytes(),
         1,
         grdr_sandbox_engine::policy::PrivilegePolicy::DropAll,
         false,

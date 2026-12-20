@@ -68,6 +68,7 @@ pub enum WfpTraffic {
 #[serde(rename_all = "snake_case")]
 pub enum WfpProtocol {
     Tcp,
+    Udp,
 }
 
 /// Exact remote address a rule is limited to. `LoopbackHost` is `127.0.0.1` on IPv4
@@ -291,20 +292,26 @@ pub fn plan_daemon_child_egress_permit_for_model(
         WindowsChildRole::Proxy => "proxy",
         WindowsChildRole::Updater => "updater",
     };
-    let mut rules = Vec::with_capacity(2);
+    let mut rules = Vec::with_capacity(4);
     for layer in [WfpLayer::AleAuthConnectV4, WfpLayer::AleAuthConnectV6] {
-        rules.push(WfpFilterRule {
-            rule_name: format!("{namespace}-child-egress-permit-{role_label}-{daemon_service_sid}"),
-            layer,
-            principal: principal.clone(),
-            action: WfpFilterAction::AllowServiceChildEgress,
-            weight: limits.wfp_weight_allow_proxy,
-            persistent: false,
-            remote_port: None,
-            traffic: WfpTraffic::Any,
-            protocol: None,
-            remote_address: None,
-        });
+        // Restrict outbound child permits to TCP (HTTPS/HTTP/DNS) and UDP (DNS/QUIC), blocking
+        // raw, ICMP, and other IP protocols.
+        for (protocol, proto_label) in [(WfpProtocol::Tcp, "tcp"), (WfpProtocol::Udp, "udp")] {
+            rules.push(WfpFilterRule {
+                rule_name: format!(
+                    "{namespace}-child-egress-permit-{role_label}-{proto_label}-{daemon_service_sid}"
+                ),
+                layer,
+                principal: principal.clone(),
+                action: WfpFilterAction::AllowServiceChildEgress,
+                weight: limits.wfp_weight_allow_proxy,
+                persistent: false,
+                remote_port: None,
+                traffic: WfpTraffic::Any,
+                protocol: Some(protocol),
+                remote_address: None,
+            });
+        }
     }
     Ok(WfpSublayerPlan {
         provider_key: WFP_PROVIDER_KEY,
@@ -573,10 +580,11 @@ mod tests {
         for allowed_role in [WindowsChildRole::Uplink, WindowsChildRole::Proxy] {
             let plan = plan_daemon_child_egress_permit(sid, allowed_role, abs_path)
                 .expect("egress child receives dynamic soft permit");
-            assert_eq!(plan.rules.len(), 2);
+            assert_eq!(plan.rules.len(), 4);
             assert!(plan.rules.iter().all(|r| !r.persistent
                 && r.action == WfpFilterAction::AllowServiceChildEgress
-                && r.weight > limits.wfp_weight_block_all));
+                && r.weight > limits.wfp_weight_block_all
+                && matches!(r.protocol, Some(WfpProtocol::Tcp | WfpProtocol::Udp))));
             assert!(plan.rules.iter().all(|r| matches!(
                 &r.principal,
                 WfpPrincipalKey::ServiceSidAndAppId { service_sid, app_path }

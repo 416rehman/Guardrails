@@ -187,20 +187,15 @@ fn create_child_pipe(child_reads: bool) -> Result<(OwnedHandle, OwnedHandle), Sa
     Ok((child_h, parent_h))
 }
 
-#[allow(unsafe_code, reason = "open inheritable NUL handle for child stdio")]
-fn open_inheritable_nul(for_write: bool) -> Result<OwnedHandle, SandboxError> {
+#[allow(unsafe_code, reason = "open inheritable NUL handle for child stderr")]
+fn open_inheritable_nul() -> Result<OwnedHandle, SandboxError> {
     let mut wide: Vec<u16> = OsStr::new(r"\\.\NUL").encode_wide().collect();
     wide.push(0);
-    let access = if for_write {
-        GENERIC_WRITE
-    } else {
-        windows_sys::Win32::Foundation::GENERIC_READ
-    };
     // SAFETY: wide is NUL-terminated UTF-16 device path; result is checked before wrapping.
     let raw = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            access,
+            GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             null(),
             OPEN_EXISTING,
@@ -290,7 +285,7 @@ pub(crate) fn spawn_windows_contained_piped(
 
     let (child_stdin, parent_stdin) = create_child_pipe(true)?;
     let (child_stdout, parent_stdout) = create_child_pipe(false)?;
-    let child_stderr = open_inheritable_nul(true)?;
+    let child_stderr = open_inheritable_nul()?;
     let mut handle_list: Vec<HANDLE> = vec![
         child_stdin.as_raw_handle() as HANDLE,
         child_stdout.as_raw_handle() as HANDLE,

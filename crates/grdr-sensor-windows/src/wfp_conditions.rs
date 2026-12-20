@@ -12,6 +12,7 @@ use crate::wfp::{
 };
 
 const IPPROTO_TCP: u8 = 6;
+const IPPROTO_UDP: u8 = 17;
 /// `127.0.0.1` in host byte order, as `FWPM_CONDITION_IP_REMOTE_ADDRESS` takes it.
 const LOOPBACK_V4_HOST_ORDER: u32 = 0x7F00_0001;
 const LOOPBACK_V6: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
@@ -57,10 +58,14 @@ pub fn rule_conditions(rule: &WfpFilterRule) -> Result<Vec<WfpConditionSpec>, Wi
         WfpTraffic::Any => {}
         WfpTraffic::LoopbackOnly => out.push(WfpConditionSpec::LoopbackOnly),
     }
-    if let Some(WfpProtocol::Tcp) = rule.protocol {
-        out.push(WfpConditionSpec::IpProtocol {
+    match rule.protocol {
+        Some(WfpProtocol::Tcp) => out.push(WfpConditionSpec::IpProtocol {
             protocol: IPPROTO_TCP,
-        });
+        }),
+        Some(WfpProtocol::Udp) => out.push(WfpConditionSpec::IpProtocol {
+            protocol: IPPROTO_UDP,
+        }),
+        None => {}
     }
     if let Some(WfpRemoteAddress::LoopbackHost) = rule.remote_address {
         out.push(if layer_is_v6(rule.layer) {

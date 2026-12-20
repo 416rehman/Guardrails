@@ -4,34 +4,28 @@
 
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{
-    E_ACCESSDENIED, ERROR_ACCESS_DENIED, FWP_E_ALREADY_EXISTS, FWP_E_PROVIDER_NOT_FOUND,
-    FWP_E_SUBLAYER_NOT_FOUND, HANDLE,
-};
+use windows_sys::Win32::Foundation::{E_ACCESSDENIED, ERROR_ACCESS_DENIED, HANDLE};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FWPM_DISPLAY_DATA0, FWPM_PROVIDER_FLAG_PERSISTENT, FWPM_PROVIDER0,
-    FWPM_SUBLAYER_FLAG_PERSISTENT, FWPM_SUBLAYER0, FwpmEngineClose0, FwpmEngineOpen0,
-    FwpmFilterDeleteById0, FwpmFreeMemory0, FwpmProviderAdd0, FwpmProviderCreateEnumHandle0,
-    FwpmProviderDestroyEnumHandle0, FwpmProviderEnum0, FwpmProviderGetByKey0, FwpmSubLayerAdd0,
-    FwpmSubLayerGetByKey0, FwpmTransactionAbort0, FwpmTransactionBegin0, FwpmTransactionCommit0,
+    FWPM_PROVIDER_FLAG_PERSISTENT, FWPM_PROVIDER0, FWPM_SESSION_FLAG_DYNAMIC, FWPM_SESSION0,
+    FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterDeleteById0, FwpmFreeMemory0,
+    FwpmProviderCreateEnumHandle0, FwpmProviderDestroyEnumHandle0, FwpmProviderEnum0,
+    FwpmTransactionAbort0, FwpmTransactionBegin0, FwpmTransactionCommit0,
 };
 use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 use windows_sys::core::GUID;
 
 use crate::WindowsSensorError;
-use crate::wfp::{WfpFilterAction, WfpFilterRule, WfpPrincipalKey, WfpSublayerPlan};
+use crate::wfp::{WfpFilterAction, WfpPrincipalKey, WfpSublayerPlan};
 use crate::win_wfp::{AppliedWfpRules, WfpCoexistenceReport, WfpEngineAccess, WfpProviderInfo};
-use crate::win_wfp_filters::{encode_utf16_nul, install_single_filter, validate_wfp_sid_str};
+use crate::win_wfp_filters::{install_single_filter, validate_wfp_sid_str};
+pub(crate) use crate::win_wfp_tier::sync_persistent_win_wfp_plan;
+use crate::win_wfp_tier::{
+    GRDR_WFP_PROVIDER_CHILD_PERMIT_GUID, GRDR_WFP_SUBLAYER_DYNAMIC_GUID,
+    GRDR_WFP_SUBLAYER_PERSISTENT_GUID, check_sublayer_present, ensure_provider,
+    ensure_tier_provider_and_sublayer, rule_tier_guids,
+};
 
 const MAX_ENUM_PROVIDERS: u32 = 64;
-pub(crate) const GRDR_WFP_PROVIDER_DYNAMIC_GUID: GUID =
-    GUID::from_u128(0x6772_6472_0001_4000_8000_0000_0000_0001);
-const GRDR_WFP_SUBLAYER_DYNAMIC_GUID: GUID =
-    GUID::from_u128(0x6772_6472_0001_4000_8000_0000_0000_0002);
-const GRDR_WFP_PROVIDER_PERSISTENT_GUID: GUID =
-    GUID::from_u128(0x6772_6472_0001_4000_8000_0000_0000_0003);
-const GRDR_WFP_SUBLAYER_PERSISTENT_GUID: GUID =
-    GUID::from_u128(0x6772_6472_0001_4000_8000_0000_0000_0004);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WfpCallError {
@@ -41,7 +35,7 @@ pub(crate) enum WfpCallError {
     ConversionFailed { op: &'static str, detail: String },
 }
 
-trait WfpTxOps {
+pub(crate) trait WfpTxOps {
     fn commit_tx(&self) -> u32;
     fn abort_tx(&self) -> u32;
 }
@@ -50,12 +44,19 @@ pub(crate) struct WfpEngineGuard {
     pub(crate) handle: HANDLE,
 }
 
+#[allow(
+    unsafe_code,
+    reason = "WFP engine handle from FwpmEngineOpen0 is an opaque kernel handle safe to transfer across threads under synchronization."
+)]
+// SAFETY: handle is an opaque BFE kernel handle; all concurrent callers serialize access via Mutex.
+unsafe impl Send for WfpEngineGuard {}
+
 struct WfpEnumGuard<'a> {
     engine: &'a WfpEngineGuard,
     enum_handle: HANDLE,
 }
 
-struct WfpTxGuard<'a, B: WfpTxOps = WfpEngineGuard> {
+pub(crate) struct WfpTxGuard<'a, B: WfpTxOps = WfpEngineGuard> {
     ops: &'a B,
     active: bool,
 }
@@ -94,6 +95,28 @@ impl WfpEngineGuard {
         )]
         // SAFETY: FwpmEngineOpen0 writes valid engine handle on zero status.
         let rc = unsafe { FwpmEngineOpen0(null(), RPC_C_AUTHN_WINNT, null(), null(), &mut handle) };
+        if rc != 0 {
+            return Err(rc);
+        }
+        Ok(Self { handle })
+    }
+
+    pub(crate) fn open_dynamic_session() -> Result<Self, u32> {
+        #[allow(
+            unsafe_code,
+            reason = "Zero-initialize FWPM_SESSION0 before setting dynamic flag."
+        )]
+        // SAFETY: FWPM_SESSION0 is a plain C struct where zero initializes optional fields.
+        let mut session: FWPM_SESSION0 = unsafe { std::mem::zeroed() };
+        session.flags = FWPM_SESSION_FLAG_DYNAMIC;
+        let mut handle: HANDLE = null_mut();
+        #[allow(
+            unsafe_code,
+            reason = "Open dynamic WFP BFE session whose filters vanish on handle close or process exit."
+        )]
+        // SAFETY: session lives across FwpmEngineOpen0 and handle receives a valid handle on rc=0.
+        let rc =
+            unsafe { FwpmEngineOpen0(null(), RPC_C_AUTHN_WINNT, null(), &session, &mut handle) };
         if rc != 0 {
             return Err(rc);
         }
@@ -146,7 +169,7 @@ impl Drop for WfpEnumGuard<'_> {
 }
 
 impl<'a> WfpTxGuard<'a, WfpEngineGuard> {
-    fn begin(engine: &'a WfpEngineGuard) -> Result<Self, u32> {
+    pub(crate) fn begin(engine: &'a WfpEngineGuard) -> Result<Self, u32> {
         #[allow(unsafe_code, reason = "Begin atomic BFE WFP transaction.")]
         // SAFETY: engine holds a live opened WFP engine handle.
         let rc = unsafe { FwpmTransactionBegin0(engine.handle, 0) };
@@ -161,7 +184,7 @@ impl<'a> WfpTxGuard<'a, WfpEngineGuard> {
 }
 
 impl<'a, B: WfpTxOps> WfpTxGuard<'a, B> {
-    fn commit(mut self) -> Result<(), u32> {
+    pub(crate) fn commit(mut self) -> Result<(), u32> {
         let rc = self.ops.commit_tx();
         if rc == 0 {
             self.active = false;
@@ -249,7 +272,7 @@ pub(crate) fn apply_win_wfp_plan(
     }
 }
 
-fn validate_wfp_plan_inputs(plan: &WfpSublayerPlan) -> Result<(), WfpCallError> {
+pub(crate) fn validate_wfp_plan_inputs(plan: &WfpSublayerPlan) -> Result<(), WfpCallError> {
     for rule in &plan.rules {
         if rule.rule_name.contains('\0') {
             return Err(WfpCallError::InvalidInput(
@@ -274,65 +297,6 @@ fn validate_wfp_plan_inputs(plan: &WfpSublayerPlan) -> Result<(), WfpCallError> 
     Ok(())
 }
 
-pub(crate) fn sync_persistent_win_wfp_plan(
-    plan: &WfpSublayerPlan,
-) -> Result<AppliedWfpRules, WindowsSensorError> {
-    match sync_persistent_win_wfp_plan_tx(plan) {
-        Ok(applied) => Ok(applied),
-        Err(WfpCallError::AccessDenied { op, code }) => Ok(AppliedWfpRules {
-            applied: false,
-            filter_ids: Vec::new(),
-            detail: format!("{op} denied (0x{code:08x})"),
-        }),
-        Err(err) => Err(err.into()),
-    }
-}
-
-fn sync_persistent_win_wfp_plan_tx(
-    plan: &WfpSublayerPlan,
-) -> Result<AppliedWfpRules, WfpCallError> {
-    if plan.rules.iter().any(|r| !r.persistent) {
-        return Err(WfpCallError::InvalidInput(
-            "persistent service WFP sync refuses non-persistent rules".to_string(),
-        ));
-    }
-    validate_wfp_plan_inputs(plan)?;
-    let guard =
-        WfpEngineGuard::open().map_err(|rc| WfpCallError::from_status("FwpmEngineOpen0", rc))?;
-    let tx = WfpTxGuard::begin(&guard)
-        .map_err(|rc| WfpCallError::from_status("FwpmTransactionBegin0", rc))?;
-    ensure_tier_provider_and_sublayer(guard.handle, plan.sublayer_weight, true)?;
-    let existing =
-        crate::win_wfp_bfe::provider_filter_ids(guard.handle, &GRDR_WFP_PROVIDER_PERSISTENT_GUID)?;
-    for id in existing {
-        #[allow(
-            unsafe_code,
-            reason = "Delete stale persistent WFP filter in sync transaction."
-        )]
-        // SAFETY: guard.handle is open in a transaction and id came from our persistent provider.
-        let rc = unsafe { FwpmFilterDeleteById0(guard.handle, id) };
-        if rc != 0 {
-            return Err(WfpCallError::from_status("FwpmFilterDeleteById0", rc));
-        }
-    }
-    let mut filter_ids = Vec::with_capacity(plan.rules.len());
-    for rule in &plan.rules {
-        filter_ids.push(install_single_filter(
-            guard.handle,
-            rule,
-            GRDR_WFP_PROVIDER_PERSISTENT_GUID,
-            GRDR_WFP_SUBLAYER_PERSISTENT_GUID,
-        )?);
-    }
-    tx.commit()
-        .map_err(|rc| WfpCallError::from_status("FwpmTransactionCommit0", rc))?;
-    Ok(AppliedWfpRules {
-        applied: true,
-        filter_ids,
-        detail: format!("synced {} persistent WFP filters", plan.rules.len()),
-    })
-}
-
 fn apply_win_wfp_plan_tx(plan: &WfpSublayerPlan) -> Result<AppliedWfpRules, WfpCallError> {
     validate_wfp_plan_inputs(plan)?;
     let guard =
@@ -341,16 +305,23 @@ fn apply_win_wfp_plan_tx(plan: &WfpSublayerPlan) -> Result<AppliedWfpRules, WfpC
         .map_err(|rc| WfpCallError::from_status("FwpmTransactionBegin0", rc))?;
 
     let mut filter_ids = Vec::with_capacity(plan.rules.len());
-    let needs_dyn = plan.rules.iter().any(|r| !r.persistent);
-    let needs_pers = plan
+    let needs_dyn = plan
         .rules
         .iter()
-        .any(|r| r.persistent || r.action == WfpFilterAction::AllowServiceChildEgress);
+        .any(|r| !r.persistent && r.action != WfpFilterAction::AllowServiceChildEgress);
+    let needs_child = plan
+        .rules
+        .iter()
+        .any(|r| r.action == WfpFilterAction::AllowServiceChildEgress);
+    let needs_pers = plan.rules.iter().any(|r| r.persistent) || needs_child;
     if needs_dyn || plan.rules.is_empty() {
         ensure_tier_provider_and_sublayer(guard.handle, plan.sublayer_weight, false)?;
     }
     if needs_pers {
         ensure_tier_provider_and_sublayer(guard.handle, plan.sublayer_weight, true)?;
+    }
+    if needs_child {
+        ensure_provider(guard.handle, &GRDR_WFP_PROVIDER_CHILD_PERMIT_GUID, false)?;
     }
 
     for rule in &plan.rules {
@@ -397,81 +368,6 @@ pub(crate) fn remove_win_wfp_filters(
         WindowsSensorError::from(WfpCallError::from_status("FwpmTransactionCommit0", rc))
     })?;
     Ok(removed)
-}
-
-fn ensure_tier_provider_and_sublayer(
-    engine: HANDLE,
-    weight: u16,
-    persistent: bool,
-) -> Result<(), WfpCallError> {
-    let (prov_guid, sub_guid) = tier_guids(persistent);
-    let mut existing_prov: *mut FWPM_PROVIDER0 = null_mut();
-    #[allow(unsafe_code, reason = "Check Guardrails WFP provider registration.")]
-    // SAFETY: engine is open and existing_prov receives optional BFE allocation.
-    let prov_rc = unsafe { FwpmProviderGetByKey0(engine, &prov_guid, &mut existing_prov) };
-    if !existing_prov.is_null() {
-        #[allow(unsafe_code, reason = "Free FWPM_PROVIDER0 allocated by BFE.")]
-        // SAFETY: existing_prov was returned by BFE and freed once unconditionally.
-        unsafe {
-            let mut free_target = existing_prov as *mut core::ffi::c_void;
-            FwpmFreeMemory0(&mut free_target);
-        }
-    }
-    let brand = crate::brand_config::load_windows_brand_config()
-        .map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
-    if prov_rc == hresult_to_u32(FWP_E_PROVIDER_NOT_FOUND) {
-        let mut name = encode_utf16_nul(&brand.wfp_provider_name)?;
-        let mut desc = encode_utf16_nul(&brand.wfp_provider_description)?;
-        #[allow(unsafe_code, reason = "Register Guardrails WFP provider.")]
-        // SAFETY: name and desc UTF-16 buffers outlive FwpmProviderAdd0.
-        let add_rc = unsafe {
-            let mut prov: FWPM_PROVIDER0 = std::mem::zeroed();
-            prov.providerKey = prov_guid;
-            prov.flags = if persistent {
-                FWPM_PROVIDER_FLAG_PERSISTENT
-            } else {
-                0
-            };
-            prov.displayData = FWPM_DISPLAY_DATA0 {
-                name: name.as_mut_ptr(),
-                description: desc.as_mut_ptr(),
-            };
-            FwpmProviderAdd0(engine, &prov, null_mut())
-        };
-        if add_rc != 0 && add_rc != hresult_to_u32(FWP_E_ALREADY_EXISTS) {
-            return Err(WfpCallError::from_status("FwpmProviderAdd0", add_rc));
-        }
-    } else if prov_rc != 0 {
-        return Err(WfpCallError::from_status("FwpmProviderGetByKey0", prov_rc));
-    }
-
-    if !check_sublayer_present(engine, &sub_guid)? {
-        let mut name = encode_utf16_nul(&brand.wfp_sublayer_name)?;
-        let mut desc = encode_utf16_nul(&brand.wfp_sublayer_description)?;
-        let mut prov_key = prov_guid;
-        #[allow(unsafe_code, reason = "Register Guardrails WFP sublayer.")]
-        // SAFETY: name, desc, and prov_key outlive FwpmSubLayerAdd0.
-        let add_rc = unsafe {
-            let mut sub: FWPM_SUBLAYER0 = std::mem::zeroed();
-            sub.subLayerKey = sub_guid;
-            sub.flags = if persistent {
-                FWPM_SUBLAYER_FLAG_PERSISTENT
-            } else {
-                0
-            };
-            sub.displayData = FWPM_DISPLAY_DATA0 {
-                name: name.as_mut_ptr(),
-                description: desc.as_mut_ptr(),
-            };
-            sub.providerKey = &mut prov_key;
-            sub.weight = weight;
-            FwpmSubLayerAdd0(engine, &sub, null_mut())
-        };
-        if add_rc != 0 && add_rc != hresult_to_u32(FWP_E_ALREADY_EXISTS) {
-            return Err(WfpCallError::from_status("FwpmSubLayerAdd0", add_rc));
-        }
-    }
-    Ok(())
 }
 
 fn enumerate_providers(
@@ -534,70 +430,12 @@ fn enumerate_providers(
     Ok(providers)
 }
 
-fn check_sublayer_present(engine: HANDLE, sub_guid: &GUID) -> Result<bool, WfpCallError> {
-    let mut sublayer_ptr: *mut FWPM_SUBLAYER0 = null_mut();
-    #[allow(
-        unsafe_code,
-        reason = "Check whether Guardrails WFP sublayer is present."
-    )]
-    // SAFETY: engine is open and sublayer_ptr receives optional BFE allocation freed below.
-    let sub_rc = unsafe { FwpmSubLayerGetByKey0(engine, sub_guid, &mut sublayer_ptr) };
-    let non_null = !sublayer_ptr.is_null();
-    if non_null {
-        #[allow(
-            unsafe_code,
-            reason = "Free FWPM_SUBLAYER0 structure allocated by BFE."
-        )]
-        // SAFETY: sublayer_ptr was allocated by FwpmSubLayerGetByKey0 and is freed once unconditionally.
-        unsafe {
-            let mut free_target = sublayer_ptr as *mut core::ffi::c_void;
-            FwpmFreeMemory0(&mut free_target);
-        }
-    }
-    if sub_rc == 0 {
-        return Ok(non_null);
-    }
-    if sub_rc == hresult_to_u32(FWP_E_SUBLAYER_NOT_FOUND) {
-        return Ok(false);
-    }
-    Err(WfpCallError::from_status("FwpmSubLayerGetByKey0", sub_rc))
-}
-
-/// Returns `(provider_guid, sublayer_guid)` for a filter rule. Non-persistent child egress
-/// permits share the persistent sublayer with the service-SID block so their higher weight
-/// overrides the block within that sublayer while disappearing on BFE restart (`docs/design/08`).
-const fn rule_tier_guids(rule: &WfpFilterRule) -> (GUID, GUID) {
-    match rule.action {
-        WfpFilterAction::AllowServiceChildEgress => (
-            GRDR_WFP_PROVIDER_DYNAMIC_GUID,
-            GRDR_WFP_SUBLAYER_PERSISTENT_GUID,
-        ),
-        WfpFilterAction::HardBlock | WfpFilterAction::AllowLoopbackProxyOnly => {
-            tier_guids(rule.persistent)
-        }
-    }
-}
-
-const fn tier_guids(persistent: bool) -> (GUID, GUID) {
-    if persistent {
-        (
-            GRDR_WFP_PROVIDER_PERSISTENT_GUID,
-            GRDR_WFP_SUBLAYER_PERSISTENT_GUID,
-        )
-    } else {
-        (
-            GRDR_WFP_PROVIDER_DYNAMIC_GUID,
-            GRDR_WFP_SUBLAYER_DYNAMIC_GUID,
-        )
-    }
-}
-
 pub(crate) const fn is_access_denied(code: u32) -> bool {
     // Winerror.h has no FWP_E_ACCESS_DENIED; BFE returns ERROR_ACCESS_DENIED or E_ACCESSDENIED.
     code == ERROR_ACCESS_DENIED || code == hresult_to_u32(E_ACCESSDENIED)
 }
 
-const fn hresult_to_u32(hr: windows_sys::core::HRESULT) -> u32 {
+pub(crate) const fn hresult_to_u32(hr: windows_sys::core::HRESULT) -> u32 {
     u32::from_ne_bytes(hr.to_ne_bytes())
 }
 
@@ -943,7 +781,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn child_egress_permit_shares_persistent_sublayer_under_dynamic_provider() {
+    fn child_egress_permit_uses_dedicated_provider_in_persistent_sublayer() {
+        use crate::wfp::WfpFilterRule;
+        use crate::win_wfp_tier::{
+            GRDR_WFP_PROVIDER_CHILD_PERMIT_GUID, GRDR_WFP_PROVIDER_DYNAMIC_GUID,
+            GRDR_WFP_PROVIDER_PERSISTENT_GUID,
+        };
+
         let block = WfpFilterRule {
             rule_name: "block".into(),
             layer: crate::wfp::WfpLayer::AleAuthConnectV4,
@@ -972,14 +816,45 @@ pub(crate) mod tests {
         );
         assert_eq!(
             format_guid(&permit_prov),
+            format_guid(&GRDR_WFP_PROVIDER_CHILD_PERMIT_GUID)
+        );
+        assert_ne!(
+            format_guid(&permit_prov),
             format_guid(&GRDR_WFP_PROVIDER_DYNAMIC_GUID)
         );
         assert_eq!(format_guid(&block_sub), format_guid(&permit_sub));
     }
 
     #[test]
+    fn child_permit_engine_rejects_persistent_and_block_rules() {
+        use crate::wfp_fences::WfpFenceEngine;
+        use crate::win_wfp_tier::ChildPermitWfpEngine;
+
+        let engine = ChildPermitWfpEngine::new();
+        let svc =
+            crate::wfp::plan_service_wfp_filters(&["S-1-5-80-99".into()]).expect("service plan");
+        assert!(engine.apply(&svc).is_err());
+        let sandbox = crate::wfp::plan_session_wfp_filters(
+            WfpPrincipalKey::SandboxSid {
+                sid: "S-1-5-21-1-2-3-1001".into(),
+            },
+            28_080,
+            Some(28_191),
+        )
+        .expect("sandbox plan");
+        assert!(engine.apply(&sandbox).is_err());
+    }
+
+    #[test]
     #[ignore = "requires elevated Windows VM with BFE write access"]
     fn vm_persistent_block_and_dynamic_child_permit_coexist_and_sync_idempotently() {
+        use crate::wfp_fences::{WfpFenceEngine, WfpFenceRegistry};
+        use crate::win_wfp_tier::{
+            ChildPermitWfpEngine, GRDR_WFP_PROVIDER_CHILD_PERMIT_GUID,
+            GRDR_WFP_PROVIDER_DYNAMIC_GUID, GRDR_WFP_SUBLAYER_DYNAMIC_GUID,
+            GRDR_WFP_SUBLAYER_PERSISTENT_GUID,
+        };
+
         let test_sid = std::env::var("GRDR_VM_TEST_SERVICE_SID").unwrap_or_else(|_| {
             "S-1-5-80-1000000001-1000000002-1000000003-1000000004-1000000005".into()
         });
@@ -990,6 +865,7 @@ pub(crate) mod tests {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
+        let skip_cleanup = std::env::var("GRDR_VM_SKIP_CLEANUP").is_ok_and(|v| v == "1");
         let ready_file = std::env::var("GRDR_VM_READY_FILE").ok();
 
         let block_plan = crate::wfp::plan_service_wfp_filters(std::slice::from_ref(&test_sid))
@@ -1002,21 +878,43 @@ pub(crate) mod tests {
         );
         assert_eq!(first_block.filter_ids.len(), 2);
 
+        let sandbox_plan = crate::wfp::plan_session_wfp_filters(
+            WfpPrincipalKey::SandboxSid {
+                sid: "S-1-5-21-1000-2000-3000-9991".into(),
+            },
+            28_080,
+            Some(28_191),
+        )
+        .expect("sandbox plan");
+        let sandbox_applied = apply_win_wfp_plan(&sandbox_plan).expect("apply sandbox fence");
+        assert!(sandbox_applied.applied, "sandbox fence denied");
+
         struct Cleanup {
             pers: AppliedWfpRules,
-            dyn_permit: Option<AppliedWfpRules>,
+            sandbox: AppliedWfpRules,
+            child_engine: ChildPermitWfpEngine,
+            skip_cleanup: bool,
         }
         impl Drop for Cleanup {
             fn drop(&mut self) {
-                if let Some(ref d) = self.dyn_permit {
-                    let _ = remove_win_wfp_filters(d);
+                if self.skip_cleanup {
+                    return;
                 }
+                let _ = self.child_engine.scrub_stale_child_permits();
+                let _ = remove_win_wfp_filters(&self.sandbox);
                 let _ = remove_win_wfp_filters(&self.pers);
             }
         }
+        let child_engine = ChildPermitWfpEngine::new();
+        let _ = child_engine.scrub_stale_child_permits();
+        child_engine
+            .reset_dynamic_session()
+            .expect("open dynamic session");
         let mut cleanup = Cleanup {
             pers: first_block,
-            dyn_permit: None,
+            sandbox: sandbox_applied,
+            child_engine,
+            skip_cleanup,
         };
 
         let second_block = sync_persistent_win_wfp_plan(&block_plan).expect("second sync");
@@ -1034,14 +932,53 @@ pub(crate) mod tests {
             &allow_exe,
         )
         .expect("plan dynamic child permit");
-        let applied_permit = apply_win_wfp_plan(&permit_plan).expect("apply dynamic permit");
+        let applied_permit = cleanup
+            .child_engine
+            .apply(&permit_plan)
+            .expect("apply dynamic-session permit");
         assert!(
             applied_permit.applied,
             "permit denied: {}",
             applied_permit.detail
         );
-        assert_eq!(applied_permit.filter_ids.len(), 2);
-        cleanup.dyn_permit = Some(applied_permit);
+        assert_eq!(applied_permit.filter_ids.len(), 4);
+
+        let guard = WfpEngineGuard::open().expect("open inspect handle");
+        let sandbox_ids_before = crate::win_wfp_bfe::provider_filter_ids(
+            guard.handle,
+            &GRDR_WFP_PROVIDER_DYNAMIC_GUID,
+            Some(&GRDR_WFP_SUBLAYER_DYNAMIC_GUID),
+        )
+        .expect("enum sandbox before");
+        assert_eq!(sandbox_ids_before.len(), cleanup.sandbox.filter_ids.len());
+
+        let child_ids = crate::win_wfp_bfe::provider_filter_ids(
+            guard.handle,
+            &GRDR_WFP_PROVIDER_CHILD_PERMIT_GUID,
+            Some(&GRDR_WFP_SUBLAYER_PERSISTENT_GUID),
+        )
+        .expect("enum child permits");
+        assert_eq!(child_ids.len(), 4);
+
+        let mut reg = WfpFenceRegistry::new(ChildPermitWfpEngine::new());
+        reg.reconcile().expect("reconcile child permit engine");
+        let sandbox_ids_after = crate::win_wfp_bfe::provider_filter_ids(
+            guard.handle,
+            &GRDR_WFP_PROVIDER_DYNAMIC_GUID,
+            Some(&GRDR_WFP_SUBLAYER_DYNAMIC_GUID),
+        )
+        .expect("enum sandbox after");
+        assert_eq!(
+            sandbox_ids_after, sandbox_ids_before,
+            "child-permit reconcile must never wipe live sandbox HardBlock fences"
+        );
+        drop(reg);
+        let reinstalled = cleanup
+            .child_engine
+            .apply(&permit_plan)
+            .expect("reinstall dynamic-session permit");
+        assert!(reinstalled.applied);
+        assert_eq!(reinstalled.filter_ids.len(), 4);
 
         let third_block = sync_persistent_win_wfp_plan(&block_plan).expect("third sync");
         assert!(
@@ -1065,6 +1002,74 @@ pub(crate) mod tests {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires elevated Windows VM with BFE write access"]
+    fn vm_dynamic_session_child_permit_holder() {
+        use crate::wfp_fences::WfpFenceEngine;
+        use crate::win_wfp_tier::ChildPermitWfpEngine;
+
+        let test_sid =
+            std::env::var("GRDR_VM_TEST_SERVICE_SID").expect("GRDR_VM_TEST_SERVICE_SID required");
+        let allow_exe = std::env::var("GRDR_VM_TEST_ALLOW_EXE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::env::current_exe().expect("current exe"));
+        let ready_file = std::env::var("GRDR_VM_READY_FILE").expect("GRDR_VM_READY_FILE required");
+
+        let block_plan = crate::wfp::plan_service_wfp_filters(std::slice::from_ref(&test_sid))
+            .expect("plan persistent block");
+        let applied_block = sync_persistent_win_wfp_plan(&block_plan).expect("sync block");
+        assert!(applied_block.applied, "{}", applied_block.detail);
+
+        let engine = ChildPermitWfpEngine::new();
+        engine
+            .reset_dynamic_session()
+            .expect("open dynamic session");
+        let permit_plan = crate::wfp::plan_daemon_child_egress_permit(
+            &test_sid,
+            grdr_schema::WindowsChildRole::Uplink,
+            &allow_exe,
+        )
+        .expect("plan permit");
+        let applied_permit = engine.apply(&permit_plan).expect("apply permit");
+        assert!(applied_permit.applied, "{}", applied_permit.detail);
+        std::fs::write(&ready_file, "ready").expect("write ready marker");
+        // Wait for external TerminateProcess so BFE proves dynamic session auto-removal.
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    #[ignore = "requires elevated Windows VM with BFE write access"]
+    fn vm_cleanup_all_test_wfp_filters() {
+        use crate::win_wfp_tier::{
+            ChildPermitWfpEngine, GRDR_WFP_PROVIDER_DYNAMIC_GUID,
+            GRDR_WFP_PROVIDER_PERSISTENT_GUID, GRDR_WFP_SUBLAYER_DYNAMIC_GUID,
+            GRDR_WFP_SUBLAYER_PERSISTENT_GUID,
+        };
+
+        let _ = ChildPermitWfpEngine::new().scrub_stale_child_permits();
+        let guard = WfpEngineGuard::open().expect("open engine");
+        for (prov, sub) in [
+            (
+                &GRDR_WFP_PROVIDER_DYNAMIC_GUID,
+                &GRDR_WFP_SUBLAYER_DYNAMIC_GUID,
+            ),
+            (
+                &GRDR_WFP_PROVIDER_PERSISTENT_GUID,
+                &GRDR_WFP_SUBLAYER_PERSISTENT_GUID,
+            ),
+        ] {
+            let ids = crate::win_wfp_bfe::provider_filter_ids(guard.handle, prov, Some(sub))
+                .expect("enum");
+            if !ids.is_empty() {
+                let _ = remove_win_wfp_filters(&AppliedWfpRules {
+                    applied: true,
+                    filter_ids: ids.into_iter().collect(),
+                    detail: String::new(),
+                });
             }
         }
     }

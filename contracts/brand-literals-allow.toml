@@ -150,7 +150,7 @@ path = "crates/grdr-sensor-windows/src/win_wfp_sys.rs"
 owner = "#288"
 reason = "Windows sensor WFP display names"
 values = ["Guardrails"]
-count = 5
+count = 1
 
 [[allow]]
 path = "crates/grdr-ui-model/src/demo.rs"
