@@ -121,6 +121,7 @@ pub(crate) fn extract_mcp_servers_by_key(
             transport: transport.into(),
             command,
             source_agent: source_agent.into(),
+            source_agents: vec![source_agent.into()],
             config_path: display_path(config_path),
             pinned: cfg.get("digest").is_some() || cfg.get("sha256").is_some(),
         });
@@ -160,6 +161,7 @@ fn flush_toml_mcp(
         transport: transport.into(),
         command,
         source_agent: source_agent.into(),
+        source_agents: vec![source_agent.into()],
         config_path: display_path(config_path),
         pinned: entry.pinned,
     });

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "sentinel_logs"
+transport = "http_post"
+codec = "sentinel_logs"
+streams = ["decision"]
+
+[auth]
+schemes = ["oauth2_client_credentials", "bearer"]

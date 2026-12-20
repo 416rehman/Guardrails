@@ -3,9 +3,8 @@
 
 //! Markdown reference-link definition parser and external image URL normalizer (`D-16`, `D-28`).
 
+use grdr_schema::limits::ResponseScanLimits;
 use url::Url;
-
-use crate::response_markdown::{MAX_PARSED_URL_LEN, MAX_REF_LABEL_LEN};
 
 pub(crate) struct RefDefScanOutput {
     pub(crate) complete: Vec<(String, String)>,
@@ -21,7 +20,11 @@ enum RefDefParseLine {
 }
 
 /// Scans `s` line by line for `[label]: url` reference definitions and incomplete trailing lines.
-pub(crate) fn scan_ref_def_lines(s: &str, max_open_keep: usize) -> RefDefScanOutput {
+pub(crate) fn scan_ref_def_lines(
+    s: &str,
+    max_open_keep: usize,
+    limits: &ResponseScanLimits,
+) -> RefDefScanOutput {
     let mut complete = Vec::new();
     let mut trailing = None;
     let mut open_start = None;
@@ -32,7 +35,7 @@ pub(crate) fn scan_ref_def_lines(s: &str, max_open_keep: usize) -> RefDefScanOut
         offset = offset.saturating_add(raw_line.len());
         let has_newline = raw_line.ends_with('\n');
         let line = raw_line.trim_end_matches(['\r', '\n']);
-        match parse_ref_def_line(line, has_newline) {
+        match parse_ref_def_line(line, has_newline, limits) {
             RefDefParseLine::Complete { label, url } => complete.push((label, url)),
             RefDefParseLine::Trailing { label, url } => {
                 trailing = Some((label, url));
@@ -56,19 +59,26 @@ pub(crate) fn scan_ref_def_lines(s: &str, max_open_keep: usize) -> RefDefScanOut
     }
 }
 
-fn parse_ref_def_line(line: &str, has_newline: bool) -> RefDefParseLine {
+fn parse_ref_def_line(
+    line: &str,
+    has_newline: bool,
+    limits: &ResponseScanLimits,
+) -> RefDefParseLine {
     let trimmed = line.trim_start();
     let Some(after_open) = trimmed.strip_prefix('[') else {
         return RefDefParseLine::Ignore;
     };
-    let Some((label_raw, close_pos)) = read_ref_label_bracketed(after_open) else {
-        if !has_newline && after_open.len() <= MAX_REF_LABEL_LEN && !after_open.contains('[') {
+    let Some((label_raw, close_pos)) =
+        read_ref_label_bracketed(after_open, limits.max_ref_label_len)
+    else {
+        if !has_newline && after_open.len() <= limits.max_ref_label_len && !after_open.contains('[')
+        {
             return RefDefParseLine::OpenPrefix;
         }
         return RefDefParseLine::Ignore;
     };
     let key = label_raw.trim().to_ascii_lowercase();
-    if key.is_empty() || key.len() > MAX_REF_LABEL_LEN {
+    if key.is_empty() || key.len() > limits.max_ref_label_len {
         return RefDefParseLine::Ignore;
     }
     let after_label = after_open.get(close_pos..).unwrap_or("");
@@ -90,8 +100,9 @@ fn parse_ref_def_line(line: &str, has_newline: bool) -> RefDefParseLine {
             RefDefParseLine::OpenPrefix
         };
     }
-    let (cand, terminated) = extract_ref_url_candidate(after_ws, has_newline);
-    match normalize_external_image_url(cand) {
+    let (cand, terminated) =
+        extract_ref_url_candidate(after_ws, has_newline, limits.max_parsed_url_len);
+    match normalize_external_image_url(cand, limits.max_parsed_url_len) {
         Some(url) if terminated => RefDefParseLine::Complete { label: key, url },
         Some(url) => RefDefParseLine::Trailing { label: key, url },
         None if !terminated => RefDefParseLine::OpenPrefix,
@@ -99,10 +110,10 @@ fn parse_ref_def_line(line: &str, has_newline: bool) -> RefDefParseLine {
     }
 }
 
-fn read_ref_label_bracketed(s: &str) -> Option<(&str, usize)> {
+fn read_ref_label_bracketed(s: &str, max_label_len: usize) -> Option<(&str, usize)> {
     let mut escaped = false;
     for (idx, ch) in s.char_indices() {
-        if idx > MAX_REF_LABEL_LEN {
+        if idx > max_label_len {
             return None;
         }
         if escaped {
@@ -119,11 +130,15 @@ fn read_ref_label_bracketed(s: &str) -> Option<(&str, usize)> {
     None
 }
 
-fn extract_ref_url_candidate(after_ws: &str, has_newline: bool) -> (&str, bool) {
+fn extract_ref_url_candidate(
+    after_ws: &str,
+    has_newline: bool,
+    max_url_len: usize,
+) -> (&str, bool) {
     if let Some(after_lt) = after_ws.strip_prefix('<') {
         let mut escaped = false;
         for (idx, ch) in after_lt.char_indices() {
-            if idx > MAX_PARSED_URL_LEN {
+            if idx > max_url_len {
                 return ("", true);
             }
             if escaped {
@@ -174,7 +189,7 @@ pub(crate) fn looks_like_external_scheme(raw: &str) -> bool {
 }
 
 /// Validates and canonicalizes an external markdown image URL, expanding `//` to `https://`.
-pub(crate) fn normalize_external_image_url(raw: &str) -> Option<String> {
+pub(crate) fn normalize_external_image_url(raw: &str, max_url_len: usize) -> Option<String> {
     let trimmed = raw.trim();
     let without_title = if trimmed.starts_with('<') {
         trimmed
@@ -185,7 +200,7 @@ pub(crate) fn normalize_external_image_url(raw: &str) -> Option<String> {
     } else {
         trimmed.split_ascii_whitespace().next().unwrap_or("").trim()
     };
-    if without_title.is_empty() || without_title.len() > MAX_PARSED_URL_LEN {
+    if without_title.is_empty() || without_title.len() > max_url_len {
         return None;
     }
     let normalized = if without_title.starts_with("//") {
@@ -202,12 +217,14 @@ pub(crate) fn normalize_external_image_url(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::response_scan::test_support::shipped_scan_limits;
 
     #[test]
     fn parses_complete_trailing_and_open_reference_definitions() {
         let complete = scan_ref_def_lines(
             "  [RefOne]: <https://deny-me.example/a.png>\n[rel]: //cdn.example/b.png \"t\"\n",
             8192,
+            &shipped_scan_limits(),
         );
         assert_eq!(
             complete.complete,
@@ -222,7 +239,11 @@ mod tests {
         assert!(complete.trailing.is_none());
         assert!(complete.open_start.is_none());
 
-        let trailing = scan_ref_def_lines("ok\n[Partial]: https://deny-me.example/part", 8192);
+        let trailing = scan_ref_def_lines(
+            "ok\n[Partial]: https://deny-me.example/part",
+            8192,
+            &shipped_scan_limits(),
+        );
         assert_eq!(
             trailing.trailing,
             Some((
@@ -232,10 +253,17 @@ mod tests {
         );
         assert_eq!(trailing.open_start, Some(3));
 
-        let open_prefix = scan_ref_def_lines("ok\n[OpenLabel]: https:", 8192);
+        let open_prefix =
+            scan_ref_def_lines("ok\n[OpenLabel]: https:", 8192, &shipped_scan_limits());
         assert!(open_prefix.trailing.is_none());
         assert_eq!(open_prefix.open_start, Some(3));
 
-        assert!(normalize_external_image_url("javascript:alert(1)").is_none());
+        assert!(
+            normalize_external_image_url(
+                "javascript:alert(1)",
+                shipped_scan_limits().max_parsed_url_len
+            )
+            .is_none()
+        );
     }
 }

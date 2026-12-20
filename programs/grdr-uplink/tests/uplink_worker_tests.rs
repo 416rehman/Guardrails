@@ -574,6 +574,7 @@ fn run_uplink_worker_security_checks() -> Result<(), Box<dyn Error>> {
             kind_other: None,
             scope: ArtifactScope::User,
             source_agent: "claude".to_string(),
+            source_agents: vec!["claude".to_string()],
             path: "/home/alice/.claude/skill.md".to_string(),
             content_digest: sha256_hex(b"skill"),
             file_count: 1,

@@ -13,7 +13,7 @@ use std::path::Path;
 use grdr_crypto::{SigningKeypair, sha256_hex};
 use grdr_fastpath::{FastActionClass, FastVerdict};
 use grdr_model::eval::essentials_pack;
-use grdr_model::{ActionClass, Mode, PolicyPack};
+use grdr_model::{ActionClass, FloorPattern, Mode, PolicyPack};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, sync_parent_dir,
 };
@@ -115,53 +115,25 @@ impl CompiledFloorCache {
                         .map(|&cls| map_action_class(cls))
                         .collect()
                 };
+                let patterns = rule.floor_patterns();
                 for fast_cls in classes {
                     if engine_required && verdict == FastVerdict::Deny {
                         let mut agents = rule.matcher.agents.clone();
                         agents.sort();
                         engine_loss.insert((fast_cls as u8, agents));
                     }
-                    let has_contains = rule
-                        .matcher
-                        .target_contains
-                        .iter()
-                        .any(|p| !p.trim().is_empty());
-                    let has_prefixes = rule
-                        .matcher
-                        .target_prefixes
-                        .iter()
-                        .any(|p| !p.trim().is_empty());
-                    for pat in &rule.matcher.target_contains {
-                        if !pat.trim().is_empty() {
-                            rules.push(FloorRuleRecord {
-                                action_class: fast_cls,
-                                verdict,
-                                match_kind: FloorMatchKind::Contains,
-                                rule_id: rule.id.clone(),
-                                pattern: pat.clone(),
-                                agents: rule.matcher.agents.clone(),
-                            });
-                        }
-                    }
-                    for pfx in &rule.matcher.target_prefixes {
-                        if !pfx.trim().is_empty() {
-                            rules.push(FloorRuleRecord {
-                                action_class: fast_cls,
-                                verdict,
-                                match_kind: FloorMatchKind::Prefix,
-                                rule_id: rule.id.clone(),
-                                pattern: pfx.clone(),
-                                agents: rule.matcher.agents.clone(),
-                            });
-                        }
-                    }
-                    if !has_contains && !has_prefixes {
+                    for pattern in &patterns {
+                        let (match_kind, pattern) = match *pattern {
+                            FloorPattern::Contains(text) => (FloorMatchKind::Contains, text),
+                            FloorPattern::Prefix(text) => (FloorMatchKind::Prefix, text),
+                            FloorPattern::Any => (FloorMatchKind::Any, ""),
+                        };
                         rules.push(FloorRuleRecord {
                             action_class: fast_cls,
                             verdict,
-                            match_kind: FloorMatchKind::Any,
+                            match_kind,
                             rule_id: rule.id.clone(),
-                            pattern: String::new(),
+                            pattern: pattern.to_owned(),
                             agents: rule.matcher.agents.clone(),
                         });
                     }
@@ -613,5 +585,73 @@ mod tests {
                 .expect_err("non-privileged owner must be rejected by Protected floor ACL grant");
             assert!(matches!(err, FloorCompileError::Failed(_)));
         }
+    }
+
+    #[test]
+    fn a_cedar_rule_without_static_patterns_adds_no_whole_class_row() {
+        let mut pack = pack_with(
+            "pack.cedar",
+            "cedar.dynamic",
+            Mode::Block,
+            ActionClass::Exec,
+        );
+        if let Some(rule) = pack.rules.first_mut() {
+            rule.matcher.target_prefixes = Vec::new();
+            rule.cedar = Some("forbid (principal, action, resource);".to_owned());
+        }
+        let floor = compile(&[pack], &[], false);
+        assert!(
+            floor
+                .doc
+                .rules
+                .iter()
+                .all(|rule| rule.rule_id != "cedar.dynamic"),
+            "the engine decides this rule; the floor holds no row for it"
+        );
+        let (v, rule_id) = verdict(&floor, WireActionClass::Exec, WireControlPoint::Hook, "ls");
+        assert_eq!(
+            (v, rule_id.as_str()),
+            (FastVerdict::Allow, "FLOOR-OVERLOAD-ALLOW"),
+        );
+    }
+
+    #[test]
+    fn a_cedar_rule_with_lowered_patterns_denies_every_spelling_of_its_paths() {
+        let mut pack = pack_with(
+            "pack.cedar",
+            "cedar.control",
+            Mode::Block,
+            ActionClass::FileWrite,
+        );
+        if let Some(rule) = pack.rules.first_mut() {
+            rule.matcher.target_prefixes = Vec::new();
+            rule.matcher.target_contains = vec!["lowered/needle.txt".to_owned()];
+            rule.cedar = Some("forbid (principal, action, resource);".to_owned());
+        }
+        let floor = compile(&[pack], &[], false);
+        for target in [
+            "/work/lowered/needle.txt",
+            r"C:\work\lowered\needle.txt",
+            "/work/app/../lowered/./needle.txt",
+        ] {
+            let (v, rule_id) = verdict(
+                &floor,
+                WireActionClass::FileWrite,
+                WireControlPoint::Hook,
+                target,
+            );
+            assert_eq!(
+                (v, rule_id.as_str()),
+                (FastVerdict::Deny, "cedar.control"),
+                "{target}"
+            );
+        }
+        let (v, _) = verdict(
+            &floor,
+            WireActionClass::FileWrite,
+            WireControlPoint::Hook,
+            "/work/src/main.rs",
+        );
+        assert_eq!(v, FastVerdict::Allow);
     }
 }

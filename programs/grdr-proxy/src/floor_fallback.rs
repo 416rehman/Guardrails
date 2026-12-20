@@ -176,9 +176,14 @@ fn rule_to_receipt(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
 
     use grdr_crypto::SigningKeypair;
     use grdr_model::ControlPoint;
+    use grdr_peer_os::fs_open::{
+        check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
+        verify_open_dir_trust,
+    };
     use grdr_wire::floor_bin::{FloorMatchKind, FloorTableDocument, encode_signed_floor_table};
 
     use super::*;
@@ -193,6 +198,83 @@ mod tests {
             target: "curl https://blocked.example".to_owned(),
             timestamp: Timestamp::from_second(1_900_000_000).expect("ts"),
             ..Default::default()
+        }
+    }
+
+    struct StateDir(PathBuf);
+
+    impl Drop for StateDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn private_base_dir() -> PathBuf {
+        #[cfg(unix)]
+        let keys = ["XDG_RUNTIME_DIR", "HOME"];
+        #[cfg(windows)]
+        let keys = ["LOCALAPPDATA", "USERPROFILE"];
+        #[cfg(any(unix, windows))]
+        for key in keys {
+            if let Some(val) = std::env::var_os(key) {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute()
+                    && check_no_ancestor_symlinks(&candidate).is_ok()
+                    && open_nofollow_dir(&candidate)
+                        .and_then(|dir| verify_open_dir_trust(&dir, &candidate, false))
+                        .is_ok()
+                {
+                    return candidate;
+                }
+            }
+        }
+        std::env::temp_dir()
+    }
+
+    fn row(class: FastActionClass, rule_id: &str, pattern: &str) -> FloorRuleRecord {
+        FloorRuleRecord {
+            action_class: class,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: rule_id.to_owned(),
+            pattern: pattern.to_owned(),
+            agents: Vec::new(),
+        }
+    }
+
+    fn signed_state_dir(rules: Vec<FloorRuleRecord>) -> StateDir {
+        let dir = private_base_dir().join(format!(
+            ".grdr-floor-canonical-{}-{}",
+            env!("CARGO_PKG_NAME"),
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        create_private_dir_all(&dir).expect("create private floor dir");
+        let key = SigningKeypair::generate().expect("generate floor signing key");
+        fs::write(
+            dir.join("floor.pub"),
+            format!("{}:{}", key.key_id(), key.public_key_b64()),
+        )
+        .expect("write floor.pub");
+        let doc = FloorTableDocument {
+            epoch: 1,
+            expires_at_unix_s: i64::MAX / 2,
+            signer_key_id: key.key_id().to_string(),
+            rules,
+        };
+        let bin = encode_signed_floor_table(&doc, &key).expect("encode signed floor");
+        fs::write(dir.join("floor.bin"), bin).expect("write floor.bin");
+        StateDir(dir)
+    }
+
+    fn attempt(class: ActionClass, target: &str) -> ActionAttempt {
+        ActionAttempt {
+            id: "att-canonical".to_owned(),
+            session_id: "sess-canonical".to_owned(),
+            agent_name: "claude-code".to_owned(),
+            action_class: class,
+            target: target.to_owned(),
+            ..ActionAttempt::default()
         }
     }
 
@@ -261,5 +343,51 @@ mod tests {
         assert_eq!(receipt.rule_id.as_deref(), Some("FLOOR-TEST-CURL"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signed_floor_rows_match_windows_paths_dot_segments_and_split_flags() {
+        let state = signed_state_dir(vec![
+            row(
+                FastActionClass::FileWrite,
+                "FLOOR-CONTROL",
+                ".claude/settings.json",
+            ),
+            row(FastActionClass::Exec, "FLOOR-EXEC-RM", "rm -rf /"),
+        ]);
+        for (class, target, rule_id) in [
+            (
+                ActionClass::FileWrite,
+                r"C:\work\.claude\settings.json",
+                "FLOOR-CONTROL",
+            ),
+            (
+                ActionClass::FileWrite,
+                "/work/app/../.claude/./settings.json",
+                "FLOOR-CONTROL",
+            ),
+            (ActionClass::Exec, "rm -r -f /", "FLOOR-EXEC-RM"),
+            (ActionClass::Exec, "rm \"-r\" '-f' /", "FLOOR-EXEC-RM"),
+        ] {
+            let receipt = evaluate_signed_floor(
+                &attempt(class, target),
+                &state.0,
+                false,
+                "daemon-down",
+                Timestamp::UNIX_EPOCH,
+            )
+            .expect("a verified floor answers");
+            assert_eq!(receipt.verdict, Verdict::Deny, "{target}");
+            assert_eq!(receipt.rule_id.as_deref(), Some(rule_id), "{target}");
+        }
+        let unmatched = evaluate_signed_floor(
+            &attempt(ActionClass::FileWrite, "src/main.rs"),
+            &state.0,
+            false,
+            "daemon-down",
+            Timestamp::UNIX_EPOCH,
+        )
+        .expect("a verified floor answers");
+        assert_eq!(unmatched.rule_id.as_deref(), Some("floor.fail-closed"));
     }
 }

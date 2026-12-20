@@ -21,6 +21,7 @@ use grdr_llm_proto::stream::LlmStreamDelta;
 use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, parse_strict_json_bytes};
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_schema::limits::ResponseScanLimits;
 use grdr_strings::sanitize_untrusted_text;
 
 use crate::router::{MAX_PROXY_BODY_BYTES, ProxyGatewayState};
@@ -28,7 +29,6 @@ use crate::router_http::{bad_gateway_response, denial_403};
 use crate::{ProxyDecisionClient, ProxyError};
 
 pub const MAX_DECOMPRESSION_RATIO: usize = 100;
-const BLOCKING_UNARY_JSON_SCAN_THRESHOLD_BYTES: usize = 16 * 1024;
 
 pub(crate) struct UnaryDecompressArgs {
     pub(crate) session_id: String,
@@ -351,14 +351,15 @@ pub(crate) async fn enforce_uncompressed_unary_json<C: ProxyDecisionClient + 'st
     max_bytes: usize,
     body: &Bytes,
 ) -> Result<(), ProxyError> {
-    let signals = if body.len() > BLOCKING_UNARY_JSON_SCAN_THRESHOLD_BYTES {
+    let scan_limits = state.response_scan;
+    let signals = if body.len() > scan_limits.blocking_unary_json_scan_threshold_bytes {
         let owned = body.clone();
         state
             .mitm_body_budget
-            .run_blocking(move || extract_unary_json_signals(&owned, max_bytes))
+            .run_blocking(move || extract_unary_json_signals(&owned, max_bytes, scan_limits))
             .await??
     } else {
-        extract_unary_json_signals(body, max_bytes)?
+        extract_unary_json_signals(body, max_bytes, scan_limits)?
     };
     if !signals.tool_names.is_empty() {
         enforce_streamed_tool_calls(state, session_id, route_id, &signals.tool_names)
@@ -374,13 +375,14 @@ pub(crate) async fn enforce_uncompressed_unary_json<C: ProxyDecisionClient + 'st
 fn extract_unary_json_signals(
     body: &[u8],
     max_bytes: usize,
+    scan_limits: ResponseScanLimits,
 ) -> Result<UnaryJsonSignals, ProxyError> {
     let parsed = parse_strict_json_bytes(body, max_bytes, MAX_JSON_DEPTH).map_err(|err| {
         ProxyError::UpstreamPayloadRejected(format!("JSON response rejected: {err}"))
     })?;
     let mut tool_names = BTreeSet::new();
     collect_json_tool_names(&parsed, 0, &mut tool_names)?;
-    let mut tracker = crate::response_scan::ResponseMarkdownTracker::default();
+    let mut tracker = crate::response_scan::ResponseMarkdownTracker::new(scan_limits);
     let markdown_urls = crate::response_scan::scan_json_response_markdown(&parsed, &mut tracker);
     Ok(UnaryJsonSignals {
         tool_names,
