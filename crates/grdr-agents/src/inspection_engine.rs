@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
-use grdr_discover::yaml::{YamlValue, parse_yaml, split_map_key};
+use grdr_discover::yaml::{
+    YamlValue, parse_yaml, split_map_key, strip_unquoted_comment, unescape_double_quoted_scalar,
+    unescape_single_quoted_scalar,
+};
 use grdr_model::ArtifactRiskSignal;
 
 use crate::inspection_pack::{InspectionPack, Matcher};
@@ -241,13 +244,12 @@ fn wanted_entries(block: &str, wanted_keys: &BTreeSet<String>) -> Result<String,
             }
             continue;
         }
-        if has_tab_indent(line) {
+        let continues_entry = line.starts_with([' ', '-']);
+        if (keeping || !continues_entry) && has_tab_indent(line) {
             return Err(());
         }
-        let continues_entry = line.starts_with([' ', '-']);
         if !continues_entry {
             if trimmed.starts_with('#') {
-                keeping = false;
                 continue;
             }
             let Some((key, rest)) = split_map_key(line).map_err(|_| ())? else {
@@ -269,22 +271,23 @@ fn wanted_entries(block: &str, wanted_keys: &BTreeSet<String>) -> Result<String,
 fn raw_front_matter_has(block: &str, keys: &[String], values: &[String]) -> bool {
     let mut state = RawEntryState::None;
     for line in block.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        let cleaned = strip_unquoted_comment(line);
+        let trimmed = cleaned.trim_start();
+        if trimmed.is_empty() {
             continue;
         }
-        let tab_indented = has_tab_indent(line);
-        let indented = line.starts_with([' ', '\t']);
-        if indented && !tab_indented {
+        let tab_indented = has_tab_indent(&cleaned);
+        let indented = cleaned.starts_with([' ', '\t']);
+        if indented {
             match state {
-                RawEntryState::UnwantedBlockScalar => continue,
                 RawEntryState::WantedBlockScalar => {
                     if raw_value_matches(trimmed, values) {
                         return true;
                     }
                     continue;
                 }
-                RawEntryState::WantedList => {
+                RawEntryState::UnwantedBlockScalar if !tab_indented => continue,
+                RawEntryState::WantedList if !tab_indented => {
                     if let Some(item) = strip_seq_prefix(trimmed) {
                         if raw_value_matches(item, values) {
                             return true;
@@ -292,7 +295,7 @@ fn raw_front_matter_has(block: &str, keys: &[String], values: &[String]) -> bool
                         continue;
                     }
                 }
-                RawEntryState::None => {}
+                _ => {}
             }
         } else if matches!(state, RawEntryState::WantedList)
             && let Some(item) = strip_seq_prefix(trimmed)
@@ -343,13 +346,27 @@ fn strip_seq_prefix(trimmed: &str) -> Option<&str> {
 
 fn raw_value_matches(raw: &str, values: &[String]) -> bool {
     raw.split(',')
-        .map(|part| {
-            part.trim()
-                .trim_matches(RAW_VALUE_TRIM)
-                .trim()
-                .to_lowercase()
-        })
+        .map(|part| unescape_raw_item(part.trim()))
         .any(|item| !item.is_empty() && values.contains(&item))
+}
+
+fn unescape_raw_item(part: &str) -> String {
+    let unwrapped = part.trim_matches(['[', ']']).trim();
+    if let Some(inner) = unwrapped
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        && let Ok(unescaped) = unescape_double_quoted_scalar(inner)
+    {
+        return unescaped.trim().to_lowercase();
+    }
+    if let Some(inner) = unwrapped
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        && let Ok(unescaped) = unescape_single_quoted_scalar(inner)
+    {
+        return unescaped.trim().to_lowercase();
+    }
+    unwrapped.trim_matches(RAW_VALUE_TRIM).trim().to_lowercase()
 }
 
 fn has_tab_indent(line: &str) -> bool {

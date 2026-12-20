@@ -520,6 +520,21 @@ fn front_matter_bypasses_still_flag_broad_tools_and_warn_when_malformed() {
             "---\ndescription: >\n  note\n\tallowed-tools: \"*\"\n---\nBody.\n",
             true,
         ),
+        (
+            "comment-before-list-item",
+            "---\nallowed-tools:\n# comment\n- \"*\"\n---\nBody.\n",
+            false,
+        ),
+        (
+            "escaped-value-with-comment-in-fallback",
+            "---\nallowed-tools: \"\\u002a\" # all\nallowed-tools: Read\n---\nBody.\n",
+            true,
+        ),
+        (
+            "block-scalar-tab-indented",
+            "---\nallowed-tools: |\n\t*\n---\nBody.\n",
+            true,
+        ),
     ];
     for (name, body, expect_warning) in cases {
         let sandbox = Sandbox::new();
@@ -543,6 +558,27 @@ fn front_matter_bypasses_still_flag_broad_tools_and_warn_when_malformed() {
         "---\nname: safe\ndescription: |\n  allowed-tools: *\n---\nPlain body.\n",
     );
     assert!(safe.rules_of("desc-only").is_empty());
+
+    let desc_tab = Sandbox::new();
+    desc_tab.skill(
+        "desc-tab",
+        "---\ndescription: >\n  \ttab inside note\nallowed-tools: Read\n---\nPlain body.\n",
+    );
+    let (tab_entries, tab_warnings) = desc_tab.scan_with(InspectionPack::embedded().unwrap());
+    assert!(tab_entries[0].risk_signals.is_empty());
+    assert!(tab_warnings.is_empty(), "{tab_warnings:?}");
+
+    let comment_fallback = Sandbox::new();
+    comment_fallback.skill(
+        "comment-fallback",
+        "---\nallowed-tools: Read # allow *\nallowed-tools: Grep\n---\nPlain body.\n",
+    );
+    let (cf_entries, cf_warnings) = comment_fallback.scan_with(InspectionPack::embedded().unwrap());
+    assert!(cf_entries[0].risk_signals.is_empty());
+    assert!(
+        cf_warnings.iter().any(|w| w.contains("front matter")),
+        "{cf_warnings:?}"
+    );
 }
 
 #[test]
@@ -688,6 +724,24 @@ fn signed_loader_enforces_version_floor_and_inspection_size_cap() {
         Some("1.0.0"),
     );
     assert_eq!(oversized.unwrap_err().code, "GRDR-AGENTS-0011");
+
+    let link_dir = mirror.packs_root.join("pack-link");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&mirror.pack_dir, &link_dir).is_ok();
+    #[cfg(windows)]
+    let linked = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link_dir.to_string_lossy().replace('/', "\\"))
+        .arg(mirror.pack_dir.to_string_lossy().replace('/', "\\"))
+        .output()
+        .is_ok_and(|out| out.status.success());
+    assert!(linked, "failed to create test symlink/junction");
+    let refused = InspectionPack::load_signed_dir(&link_dir, &mirror.trust_roots).unwrap_err();
+    assert_eq!(refused.code, "GRDR-AGENTS-0011");
+    assert!(
+        refused.message.contains("real non-symlink directory"),
+        "{refused:?}"
+    );
 }
 
 #[test]

@@ -79,12 +79,33 @@ fn inspection_max_bytes() -> Result<u64, String> {
         .ok_or_else(|| "packs.artifact_inspection_max_kb overflows".into())
 }
 
+fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 fn precheck_rules_size(pack_dir: &Path, max_bytes: u64) -> Result<(), String> {
+    let root_meta = fs::symlink_metadata(pack_dir)
+        .map_err(|e| format!("failed inspecting signed pack dir: {e}"))?;
+    if is_symlink_or_reparse(&root_meta) || !root_meta.is_dir() {
+        return Err("signed pack dir must be a real non-symlink directory".into());
+    }
     let rules_dir = pack_dir.join("rules");
     let Ok(dir_meta) = fs::symlink_metadata(&rules_dir) else {
         return Ok(());
     };
-    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+    if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
         return Err("signed pack `rules` entry must be a real directory".into());
     }
     let entries =
@@ -94,7 +115,7 @@ fn precheck_rules_size(pack_dir: &Path, max_bytes: u64) -> Result<(), String> {
         let entry = entry.map_err(|e| format!("failed reading signed pack `rules`: {e}"))?;
         let meta = fs::symlink_metadata(entry.path())
             .map_err(|e| format!("failed inspecting signed pack rule file: {e}"))?;
-        if meta.file_type().is_symlink() || !meta.is_file() {
+        if is_symlink_or_reparse(&meta) || !meta.is_file() {
             return Err("signed pack `rules` may hold only regular files".into());
         }
         total = total

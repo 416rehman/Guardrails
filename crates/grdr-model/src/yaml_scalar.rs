@@ -239,7 +239,7 @@ fn split_top_level_commas(inner: &str, base_depth: usize) -> Result<Vec<String>,
     Ok(out)
 }
 
-pub(super) fn strip_unquoted_comment(line: &str) -> String {
+pub fn strip_unquoted_comment(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut quote: Option<char> = None;
     let mut prev_ws = true;
@@ -273,7 +273,7 @@ pub(super) fn strip_unquoted_comment(line: &str) -> String {
     out
 }
 
-fn unescape_single_quoted_scalar(raw: &str) -> Result<String, String> {
+pub fn unescape_single_quoted_scalar(raw: &str) -> Result<String, String> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(ch) = chars.next() {
@@ -290,7 +290,7 @@ fn unescape_single_quoted_scalar(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn unescape_double_quoted_scalar(raw: &str) -> Result<String, String> {
+pub fn unescape_double_quoted_scalar(raw: &str) -> Result<String, String> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
     while let Some(ch) = chars.next() {
