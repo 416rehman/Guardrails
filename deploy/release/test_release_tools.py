@@ -1251,6 +1251,51 @@ class ReleaseToolsTests(unittest.TestCase):
                     base_dist.replace('role = "targets"', 'role = "mirror"'),
                     "role = 'targets'",
                 ),
+                (
+                    "dot-segment-dup",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://416rehman.github.io/Guardrails/a/../tuf"',
+                        1,
+                    ),
+                    "appears twice",
+                ),
+                (
+                    "bad-ipv6",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[2001:db8::zzzz]/docs"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "c1-control",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/\u0085x"',
+                        1,
+                    ),
+                    "valid https://",
+                ),
+                (
+                    "double-slash-keyring",
+                    base_dist.replace(
+                        'linux_pgp_keyring_path = ""',
+                        'linux_pgp_keyring_path = "//server/share/key.asc"',
+                        1,
+                    ),
+                    "must not start with '//'",
+                ),
+                (
+                    "percent-host",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs%2eexample/x"',
+                        1,
+                    ),
+                    "percent-encoded host",
+                ),
             ]:
                 bad_dist = Path(tmp) / f"{label}.toml"
                 bad_dist.write_text(mutated, "utf-8")

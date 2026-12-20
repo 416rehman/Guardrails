@@ -135,10 +135,32 @@ fn cli_egress_reports_installed_dist_defaults_and_enforces_operator_dropins() {
     assert!(config_isolated.destinations.is_empty());
 
     std::fs::write(
+        dir.join("config.d/15-allow.toml"),
+        "[network]\nallow = [\"status.airgap.test\"]\n",
+    )
+    .expect("write allow drop-in");
+    std::fs::write(
         dir.join("config.d/20-operator-endpoint.toml"),
+        "[endpoints]\nstatus_origin = \"https://status.airgap.test\"\n",
+    )
+    .expect("write allowed operator status_origin drop-in");
+    let status_only = evaluate_egress(
+        &resolve_cli_egress_options(cli_args(Some(dir.clone()), false))
+            .expect("resolve status-only operator endpoint"),
+    )
+    .expect("shipped default docs_origin must stay dropped when drop-in sets only status_origin");
+    assert_eq!(status_only.destinations.len(), 1);
+    assert_eq!(status_only.destinations[0].purpose, EgressPurpose::Status);
+    assert_eq!(
+        status_only.destinations[0].destination,
+        "status.airgap.test"
+    );
+
+    std::fs::write(
+        dir.join("config.d/25-operator-endpoint-unallowed.toml"),
         "[endpoints]\ndocs_origin = \"https://outside.example\"\n",
     )
-    .expect("write operator endpoint drop-in");
+    .expect("write unallowed operator endpoint drop-in");
     let op_ep_err = evaluate_egress(
         &resolve_cli_egress_options(cli_args(Some(dir.clone()), false))
             .expect("resolve operator endpoint"),

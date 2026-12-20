@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import ipaddress
+import posixpath
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -15,6 +18,7 @@ FORBIDDEN_ENDPOINT_UPDATE_KEYS = (
 )
 DEFAULT_SOURCE_PRIORITY = 100
 ENDPOINT_FIELDS = ("docs_origin", "status_origin", "enrol_origin", "telemetry_origin")
+HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
 
 def _parse_priority(raw: Any) -> int:
@@ -23,9 +27,17 @@ def _parse_priority(raw: Any) -> int:
     return raw
 
 
+def _is_forbidden_char(ch: str) -> bool:
+    code = ord(ch)
+    return ch.isspace() or code < 0x20 or (0x7F <= code <= 0x9F)
+
+
 def _validate_https_url(field: str, value: str) -> str:
-    if not value or "\\" in value or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+    if not value.startswith("https://") or "\\" in value or any(_is_forbidden_char(ch) for ch in value):
         raise ValueError(f"dist.toml {field} must be a valid https:// URL: {value!r}")
+    authority = value[len("https://") :].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    if not authority:
+        raise ValueError(f"dist.toml {field} missing host authority: {value!r}")
     parsed = urlsplit(value)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
         raise ValueError(f"dist.toml {field} must be an https:// URL without userinfo: {value!r}")
@@ -35,17 +47,38 @@ def _validate_https_url(field: str, value: str) -> str:
         raise ValueError(f"dist.toml {field} has invalid port: {value!r}") from err
     if port == 0:
         raise ValueError(f"dist.toml {field} must not use port 0: {value!r}")
-    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname.rstrip(".").lower()
+    raw_host = parsed.hostname
+    if "%" in raw_host:
+        raise ValueError(f"dist.toml {field} must not contain percent-encoded host: {value!r}")
+    if ":" in raw_host or "[" in raw_host:
+        try:
+            addr = ipaddress.ip_address(raw_host)
+        except ValueError as err:
+            raise ValueError(f"dist.toml {field} has invalid IP host: {value!r}") from err
+        host = f"[{addr.compressed}]" if addr.version == 6 else str(addr)
+    else:
+        norm = raw_host.rstrip(".").lower()
+        labels = norm.split(".")
+        if not norm or len(norm) > 253 or any(not HOSTNAME_LABEL_RE.match(lbl) for lbl in labels):
+            raise ValueError(f"dist.toml {field} has invalid hostname: {value!r}")
+        host = norm
     eff_port = port if port is not None else 443
-    key = f"https://{host}:{eff_port}{parsed.path.rstrip('/')}"
+    norm_path = posixpath.normpath(parsed.path) if parsed.path else ""
+    if norm_path in (".", "/"):
+        norm_path = ""
+    elif not norm_path.startswith("/"):
+        norm_path = f"/{norm_path}"
+    key = f"https://{host}:{eff_port}{norm_path.rstrip('/')}"
     if parsed.query:
         key += f"?{parsed.query}"
     return key
 
 
 def _check_safe_path(field: str, path: str, *, allow_absolute: bool) -> None:
-    if not path or "\\" in path or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path):
+    if not path or "\\" in path or any(ord(ch) < 0x20 or (0x7F <= ord(ch) <= 0x9F) for ch in path):
         raise ValueError(f"dist.toml invalid {field}: {path!r}")
+    if path.startswith("//"):
+        raise ValueError(f"dist.toml {field} must not start with '//': {path!r}")
     if path.startswith("/") and not allow_absolute:
         raise ValueError(f"dist.toml {field} must be relative: {path!r}")
     if ":" in path.split("/", 1)[0]:

@@ -8,8 +8,7 @@ use std::path::Path;
 use grdr_model::InstallProfile;
 use grdr_wire::data_dirs::{current_platform, data_dirs};
 use grdr_wire::install_settings::{
-    InstallEndpoints, InstallNetworkMode, InstallSettings, load_install_settings,
-    merge_config_dropins,
+    InstallNetworkMode, InstallSettings, load_install_settings, merge_config_dropins,
 };
 use grdr_wire::peer_auth::Profile;
 
@@ -57,10 +56,12 @@ pub(crate) fn resolve_egress_options_with_install(
     } else {
         Vec::new()
     };
-    let endpoints = if network_mode != NetworkMode::Isolated || install.operator_endpoints {
+    let endpoints = if network_mode != NetworkMode::Isolated {
         install.endpoints.clone()
     } else {
-        InstallEndpoints::default()
+        install
+            .operator_endpoints
+            .filter_endpoints(&install.endpoints)
     };
     Ok(EgressEvalOptions {
         component: EgressComponent::Endpoint,

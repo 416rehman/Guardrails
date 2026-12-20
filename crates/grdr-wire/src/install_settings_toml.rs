@@ -16,7 +16,11 @@ use crate::install_settings::{
 };
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawInstallDoc {
+    #[serde(default)]
+    #[allow(dead_code)]
+    schema: Option<String>,
     #[serde(default)]
     profile: Option<String>,
     #[serde(default)]
@@ -28,6 +32,9 @@ struct RawInstallDoc {
     #[serde(default)]
     install: Option<RawInstallSection>,
     #[serde(default)]
+    #[allow(dead_code)]
+    enrolment: Option<RawEnrolmentSection>,
+    #[serde(default)]
     updates: Option<RawUpdatesSection>,
     #[serde(default)]
     network: Option<RawNetworkSection>,
@@ -38,14 +45,36 @@ struct RawInstallDoc {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawInstallSection {
     #[serde(default)]
     profile: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)]
+    first_run: Option<String>,
+    #[serde(default)]
     update_authority: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    start: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RawEnrolmentSection {
+    #[serde(default)]
+    server_origin: Option<String>,
+    #[serde(default)]
+    enrol_file: Option<String>,
+    #[serde(default)]
+    key_file: Option<String>,
+    #[serde(default)]
+    server_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawUpdatesSection {
     #[serde(default)]
     authority: Option<String>,
@@ -74,6 +103,7 @@ struct RawUpdatesSection {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawNetworkSection {
     #[serde(default)]
     mode: Option<String>,
@@ -82,6 +112,7 @@ struct RawNetworkSection {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawEndpointsSection {
     #[serde(default)]
     docs_origin: Option<String>,
@@ -94,6 +125,7 @@ struct RawEndpointsSection {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawTrustSection {
     #[serde(default)]
     initial_root_path: Option<String>,
@@ -166,16 +198,16 @@ pub fn parse_install_toml_strict(raw: &str) -> Result<InstallSettings, String> {
             cfg.update_sources = validate_string_list("updates.sources", sources)?;
             cfg.update_sources_set = true;
         }
-        if let Some(root) = updates.project_root.or(updates.project_root_path) {
+        if let Some(root) = clean_non_empty(updates.project_root.or(updates.project_root_path)) {
             cfg.project_root_path = Some(parse_safe_path("updates.project_root", &root)?);
         }
-        if let Some(keyring) = updates.pgp_keyring.or(updates.pgp_keyring_path) {
+        if let Some(keyring) = clean_non_empty(updates.pgp_keyring.or(updates.pgp_keyring_path)) {
             cfg.pgp_keyring_path = Some(parse_safe_path("updates.pgp_keyring", &keyring)?);
         }
     }
 
     if cfg.pgp_keyring_path.is_none()
-        && let Some(keyring) = doc.pgp_keyring.or(doc.pgp_keyring_path)
+        && let Some(keyring) = clean_non_empty(doc.pgp_keyring.or(doc.pgp_keyring_path))
     {
         cfg.pgp_keyring_path = Some(parse_safe_path("pgp_keyring", &keyring)?);
     }
@@ -286,21 +318,38 @@ pub(crate) fn is_existing_bounded_regular_file(path: &Path, max_bytes: u64) -> b
     meta.len() > 0 && meta.len() <= max_bytes
 }
 
-pub(crate) fn read_regular_bounded_utf8(path: &Path, max_bytes: usize) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
+pub(crate) enum ReadDropin {
+    Missing,
+    Ok(String),
+    Invalid(&'static str),
+}
+
+pub(crate) fn read_dropin_bounded_utf8(path: &Path, max_bytes: usize) -> ReadDropin {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return ReadDropin::Missing;
+    };
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
+        return ReadDropin::Missing;
     }
-    let file = fs::File::open(path).ok()?;
+    let Ok(file) = fs::File::open(path) else {
+        return ReadDropin::Invalid("unreadable config file");
+    };
     let cap = max_bytes.saturating_add(1);
     let mut buf = Vec::new();
-    file.take(u64::try_from(cap).unwrap_or(u64::MAX))
+    if file
+        .take(u64::try_from(cap).unwrap_or(u64::MAX))
         .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() > max_bytes {
-        return None;
+        .is_err()
+    {
+        return ReadDropin::Invalid("unreadable config file");
     }
-    String::from_utf8(buf).ok()
+    if buf.len() > max_bytes {
+        return ReadDropin::Invalid("config file exceeds maximum size");
+    }
+    match String::from_utf8(buf) {
+        Ok(text) => ReadDropin::Ok(text),
+        Err(_) => ReadDropin::Invalid("config file is not valid UTF-8"),
+    }
 }
 
 fn clean_non_empty(value: Option<String>) -> Option<String> {
@@ -381,6 +430,50 @@ pub(crate) fn push_anchored_candidate(
             push_unique_path(out, dir.join(&pb));
         }
         push_unique_path(out, data_dir.join(pb));
+    }
+}
+
+/// Tracks which `[endpoints]` fields were set by operator `config.d/*.toml` drop-ins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OperatorEndpoints {
+    pub docs: bool,
+    pub status: bool,
+    pub enrol: bool,
+    pub telemetry: bool,
+}
+
+impl OperatorEndpoints {
+    #[must_use]
+    pub fn from_endpoints(ep: &InstallEndpoints) -> Self {
+        Self {
+            docs: ep.docs_origin.is_some(),
+            status: ep.status_origin.is_some(),
+            enrol: ep.enrol_origin.is_some(),
+            telemetry: ep.telemetry_origin.is_some(),
+        }
+    }
+
+    #[must_use]
+    pub fn merged(self, other: Self) -> Self {
+        Self {
+            docs: self.docs || other.docs,
+            status: self.status || other.status,
+            enrol: self.enrol || other.enrol,
+            telemetry: self.telemetry || other.telemetry,
+        }
+    }
+
+    #[must_use]
+    pub fn filter_endpoints(self, ep: &InstallEndpoints) -> InstallEndpoints {
+        InstallEndpoints {
+            docs_origin: self.docs.then(|| ep.docs_origin.clone()).flatten(),
+            status_origin: self.status.then(|| ep.status_origin.clone()).flatten(),
+            enrol_origin: self.enrol.then(|| ep.enrol_origin.clone()).flatten(),
+            telemetry_origin: self
+                .telemetry
+                .then(|| ep.telemetry_origin.clone())
+                .flatten(),
+        }
     }
 }
 
