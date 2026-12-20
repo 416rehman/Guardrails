@@ -32,6 +32,15 @@ pub(crate) struct ScmBounds {
 
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InitialStartAction {
+    ReturnRunning(u32),
+    CallStartService,
+    WaitPending,
+    Reject(&'static str),
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DemandStartStep {
     Running(u32),
     Pending,
@@ -107,6 +116,32 @@ pub(crate) fn validate_start_args(
 }
 
 #[cfg(any(windows, test))]
+pub(crate) const fn evaluate_initial_start(
+    probe: ScmServiceProbe,
+    has_args: bool,
+) -> InitialStartAction {
+    if probe.state_code == SERVICE_STOPPED_RAW {
+        return InitialStartAction::CallStartService;
+    }
+    if has_args {
+        return InitialStartAction::Reject(
+            "SCM service is not stopped; stop before restarting with start arguments",
+        );
+    }
+    if probe.running
+        && let Some(pid) = probe.pid
+    {
+        return InitialStartAction::ReturnRunning(pid);
+    }
+    match probe.state_code {
+        SERVICE_STOP_PENDING_RAW | SERVICE_PAUSED_RAW => {
+            InitialStartAction::Reject("SCM service cannot demand-start while stopping or paused")
+        }
+        _ => InitialStartAction::WaitPending,
+    }
+}
+
+#[cfg(any(windows, test))]
 pub(crate) const fn evaluate_demand_start_step(probe: ScmServiceProbe) -> DemandStartStep {
     if probe.running
         && let Some(pid) = probe.pid
@@ -179,6 +214,68 @@ mod tests {
             }),
             DemandStartStep::FailedUnexpectedState
         );
+    }
+
+    #[test]
+    fn initial_start_rejects_args_whenever_service_is_not_stopped() {
+        let start_pending = ScmServiceProbe {
+            state_code: SERVICE_START_PENDING_RAW,
+            pid: Some(4242),
+            running: false,
+        };
+        let running = ScmServiceProbe {
+            state_code: 4,
+            pid: Some(4242),
+            running: true,
+        };
+        let stopped = ScmServiceProbe {
+            state_code: SERVICE_STOPPED_RAW,
+            pid: None,
+            running: false,
+        };
+        let stop_pending = ScmServiceProbe {
+            state_code: SERVICE_STOP_PENDING_RAW,
+            pid: Some(4242),
+            running: false,
+        };
+        let paused = ScmServiceProbe {
+            state_code: SERVICE_PAUSED_RAW,
+            pid: Some(4242),
+            running: false,
+        };
+
+        assert_eq!(
+            evaluate_initial_start(stopped, true),
+            InitialStartAction::CallStartService
+        );
+        assert_eq!(
+            evaluate_initial_start(stopped, false),
+            InitialStartAction::CallStartService
+        );
+        assert!(matches!(
+            evaluate_initial_start(start_pending, true),
+            InitialStartAction::Reject(_)
+        ));
+        assert_eq!(
+            evaluate_initial_start(start_pending, false),
+            InitialStartAction::WaitPending
+        );
+        assert!(matches!(
+            evaluate_initial_start(running, true),
+            InitialStartAction::Reject(_)
+        ));
+        assert_eq!(
+            evaluate_initial_start(running, false),
+            InitialStartAction::ReturnRunning(4242)
+        );
+        assert!(matches!(
+            evaluate_initial_start(stop_pending, false),
+            InitialStartAction::Reject(_)
+        ));
+        assert!(matches!(
+            evaluate_initial_start(paused, false),
+            InitialStartAction::Reject(_)
+        ));
     }
 
     #[test]

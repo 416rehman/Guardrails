@@ -9,8 +9,8 @@ use std::path::Path;
 use grdr_fastpath::{FastActionClass, FastVerdict};
 use grdr_model::{ActionAttempt, ActionClass, DecisionReceipt, Verdict};
 use grdr_peer_os::fs_open::{
-    OpenNofollowAccess, open_nofollow_dir, open_nofollow_file, verify_open_dir_trust,
-    verify_open_file_trust,
+    OpenNofollowAccess, open_nofollow_dir_for_inspection, open_nofollow_file,
+    verify_open_dir_trust, verify_open_file_trust,
 };
 use grdr_wire::floor_bin::{
     EngineReach, FloorRuleRecord, FloorTableFreshness, MAX_FLOOR_BYTES, strictest_floor_match,
@@ -22,6 +22,43 @@ use crate::ipc_transport::system_state_dir;
 use crate::{CODE_PROXY_DEGRADED, build_proxy_receipt};
 
 const MAX_FLOOR_PUB_BYTES: usize = 512;
+
+#[derive(Debug, Clone, Copy)]
+enum FloorUnavailableKind {
+    StateDirOpen,
+    StateDirTrust,
+    FloorRead,
+    PubKeyRead,
+    PubKeyFormat,
+    FloorVerify,
+}
+
+impl FloorUnavailableKind {
+    const fn public_reason(self) -> &'static str {
+        match self {
+            Self::StateDirOpen => "state directory inaccessible",
+            Self::StateDirTrust => "state directory failed trust check",
+            Self::FloorRead => "floor table unreadable",
+            Self::PubKeyRead => "floor signing key unreadable",
+            Self::PubKeyFormat => "floor signing key invalid",
+            Self::FloorVerify => "floor table verification failed",
+        }
+    }
+}
+
+struct FloorLoadError {
+    kind: FloorUnavailableKind,
+    detail: String,
+}
+
+impl FloorLoadError {
+    fn new(kind: FloorUnavailableKind, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            detail: detail.into(),
+        }
+    }
+}
 
 pub(crate) fn evaluate_signed_floor(
     attempt: &ActionAttempt,
@@ -41,12 +78,18 @@ pub(crate) fn evaluate_signed_floor(
     let verified = match load_verified_floor(state_dir, protected, now) {
         Ok(table) => table,
         Err(floor_err) => {
-            tracing::warn!(error = %floor_err, protected, "signed floor fallback unavailable");
+            tracing::warn!(
+                error = %floor_err.detail,
+                kind = ?floor_err.kind,
+                protected,
+                "signed floor fallback unavailable"
+            );
             return Some(synthetic_deny_receipt(
                 attempt,
                 "proxy.fail-closed",
                 &format!(
-                    "daemon unreachable ({daemon_err}); signed floor unavailable: {floor_err}"
+                    "daemon unreachable ({daemon_err}); signed floor unavailable: {}",
+                    floor_err.kind.public_reason()
                 ),
                 now,
             ));
@@ -80,28 +123,35 @@ fn load_verified_floor(
     state_dir: &Path,
     protected: bool,
     now: Timestamp,
-) -> Result<grdr_wire::floor_bin::VerifiedFloorTable, String> {
-    let dir_file = open_nofollow_dir(state_dir).map_err(|e| format!("open state dir: {e}"))?;
+) -> Result<grdr_wire::floor_bin::VerifiedFloorTable, FloorLoadError> {
+    let dir_file = open_nofollow_dir_for_inspection(state_dir)
+        .map_err(|e| FloorLoadError::new(FloorUnavailableKind::StateDirOpen, e.to_string()))?;
     verify_open_dir_trust(&dir_file, state_dir, protected)
-        .map_err(|e| format!("verify state dir: {e}"))?;
+        .map_err(|e| FloorLoadError::new(FloorUnavailableKind::StateDirTrust, e.to_string()))?;
     let floor_bytes =
         read_trusted_bounded_file(&state_dir.join("floor.bin"), MAX_FLOOR_BYTES, protected)
-            .map_err(|e| format!("read floor.bin: {e}"))?;
+            .map_err(|e| FloorLoadError::new(FloorUnavailableKind::FloorRead, e))?;
     let pub_bytes =
         read_trusted_bounded_file(&state_dir.join("floor.pub"), MAX_FLOOR_PUB_BYTES, protected)
-            .map_err(|e| format!("read floor.pub: {e}"))?;
-    let pub_text =
-        std::str::from_utf8(&pub_bytes).map_err(|_| "floor.pub is not valid UTF-8".to_string())?;
-    let (key_id, key_b64) = pub_text
-        .trim()
-        .split_once(':')
-        .ok_or_else(|| "floor.pub missing key_id:pubkey delimiter".to_string())?;
+            .map_err(|e| FloorLoadError::new(FloorUnavailableKind::PubKeyRead, e))?;
+    let pub_text = std::str::from_utf8(&pub_bytes).map_err(|_| {
+        FloorLoadError::new(
+            FloorUnavailableKind::PubKeyFormat,
+            "floor.pub is not valid UTF-8",
+        )
+    })?;
+    let (key_id, key_b64) = pub_text.trim().split_once(':').ok_or_else(|| {
+        FloorLoadError::new(
+            FloorUnavailableKind::PubKeyFormat,
+            "floor.pub missing key_id:pubkey delimiter",
+        )
+    })?;
     verify_and_decode_floor_table(
         &floor_bytes,
         &[(key_id.trim(), key_b64.trim())],
         now.as_second(),
     )
-    .map_err(|e| format!("verify floor.bin: {e}"))
+    .map_err(|e| FloorLoadError::new(FloorUnavailableKind::FloorVerify, e.to_string()))
 }
 
 pub(crate) fn synthetic_deny_receipt(
@@ -279,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_signed_floor_surfaces_acl_or_io_failure_instead_of_swallowing() {
+    fn evaluate_signed_floor_surfaces_redacted_reason_without_leaking_paths() {
         let missing_dir = std::env::temp_dir().join(format!(
             "grdr-floor-missing-{}",
             uuid::Uuid::now_v7().simple()
@@ -294,9 +344,16 @@ mod tests {
         .expect("must return fail-closed receipt with diagnostic reason");
         assert_eq!(receipt.verdict, Verdict::Deny);
         assert!(
-            receipt.reason.contains("signed floor unavailable:")
-                && receipt.reason.contains("open state dir:"),
+            receipt
+                .reason
+                .contains("signed floor unavailable: state directory inaccessible"),
             "unexpected reason: {}",
+            receipt.reason
+        );
+        let dir_text = missing_dir.to_string_lossy();
+        assert!(
+            !receipt.reason.contains(dir_text.as_ref()),
+            "receipt reason must not leak filesystem path: {}",
             receipt.reason
         );
     }

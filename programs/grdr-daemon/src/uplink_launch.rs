@@ -489,7 +489,9 @@ fn retire_if_leaving_or_settled(state: &DaemonState, prev: Option<&FleetLink>, n
 fn retire_uplink(state: &DaemonState) {
     if let Ok(mut slot) = state.uplink_child.lock() {
         crate::child_loop::slot_restart::stop_worker(&mut slot);
+        let pending = slot.pending_restart.take();
         *slot = crate::types::ChildSlot::empty();
+        slot.pending_restart = pending;
     }
 }
 

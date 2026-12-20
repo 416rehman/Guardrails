@@ -192,6 +192,7 @@
           <?include $(var.GeneratedWxiDir)\proxy-datadir-aces.wxi ?>
         </CreateFolder>
       </Component>
+      <!-- Traverse/inspect only; floor.bin and floor.pub carry explicit protected DACLs from grdr-daemon. -->
       <Component Id="ProxyStateDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560D" Directory="StateDir">
         <CreateFolder>
           <?include $(var.GeneratedWxiDir)\proxy-statedir-aces.wxi ?>

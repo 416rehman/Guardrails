@@ -111,7 +111,7 @@ pub(crate) fn stop_worker(slot: &mut ChildSlot) {
     if pending.is_none() && old.is_none() {
         return;
     }
-    let _ = PendingRestart::start(move || {
+    slot.pending_restart = PendingRestart::start(move || {
         drop(pending.map(PendingRestart::join));
         drop(old);
         None

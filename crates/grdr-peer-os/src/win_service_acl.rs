@@ -13,7 +13,7 @@ use crate::PeerError;
 use crate::win_acl::{apply_handle_protected_sddl_dacl, query_handle_security_sddl};
 use crate::win_acl_sddl::{
     build_restricted_handle_sddl_for, is_declared_product_service_sid_for, parse_owner_sddl_token,
-    validate_owner_sid,
+    validate_daemon_or_admin_owner_sid,
 };
 use crate::win_peer::current_process_sid;
 
@@ -51,7 +51,12 @@ fn ensure_dir_chain_reparse_safe(
                 match std::fs::create_dir(&acc) {
                     Ok(()) => {
                         let dac_handle = crate::fs_open::open_nofollow_dir_write_dac(&acc)?;
-                        validate_owner_before_dacl(dac_handle.as_handle(), caller_sid, protected)?;
+                        validate_owner_before_dacl(
+                            dac_handle.as_handle(),
+                            identities,
+                            caller_sid,
+                            protected,
+                        )?;
                         let daemon_trustee = daemon_sddl_trustee(identities)?;
                         let caller_ace = match caller_sid {
                             Some(caller) if !identities.is_trusted_service_sid(caller) => {
@@ -160,12 +165,19 @@ pub(crate) fn build_protected_shared_dir_sddl_for(
 
 fn validate_owner_before_dacl(
     handle: BorrowedHandle<'_>,
+    identities: &DeclaredWindowsIdentities,
     caller_sid: Option<&str>,
     protected: bool,
 ) -> Result<(), PeerError> {
     let sec = query_handle_security_sddl(handle)?;
     let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
-    validate_owner_sid(&sec.owner_sid, owner_token, caller_sid, protected)
+    validate_daemon_or_admin_owner_sid(
+        &sec.owner_sid,
+        owner_token,
+        identities,
+        caller_sid,
+        protected,
+    )
 }
 
 /// Creates `dir` safely (no ancestor or leaf reparse points) with a protected
@@ -184,7 +196,12 @@ pub(crate) fn ensure_service_writable_private_dir_checked(
     let caller_sid = (!protected).then(current_process_sid).transpose()?;
     ensure_dir_chain_reparse_safe(dir, identities, caller_sid.as_deref(), protected)?;
     let dac_handle = crate::fs_open::open_nofollow_dir_write_dac(dir)?;
-    validate_owner_before_dacl(dac_handle.as_handle(), caller_sid.as_deref(), protected)?;
+    validate_owner_before_dacl(
+        dac_handle.as_handle(),
+        identities,
+        caller_sid.as_deref(),
+        protected,
+    )?;
     let mut sddl = build_restricted_handle_sddl_for("OICI", service_sid, identities)?;
     if let Some(caller) = caller_sid.as_deref()
         && !identities.is_trusted_service_sid(caller)
@@ -213,7 +230,12 @@ pub(crate) fn ensure_protected_shared_dir_checked(
     let sddl = build_protected_shared_dir_sddl_for(reader_sids, caller_sid.as_deref(), identities)?;
     ensure_dir_chain_reparse_safe(dir, identities, caller_sid.as_deref(), protected)?;
     let dac_handle = crate::fs_open::open_nofollow_dir_write_dac(dir)?;
-    validate_owner_before_dacl(dac_handle.as_handle(), caller_sid.as_deref(), protected)?;
+    validate_owner_before_dacl(
+        dac_handle.as_handle(),
+        identities,
+        caller_sid.as_deref(),
+        protected,
+    )?;
     apply_handle_protected_sddl_dacl(dac_handle.as_handle(), &sddl, "protected-shared-directory")?;
     let verified_handle = crate::fs_open::open_nofollow_dir(dir)?;
     crate::fs_open::verify_open_dir_trust(&verified_handle, dir, protected)
@@ -228,6 +250,36 @@ pub fn ensure_service_readable_private_file(
     ensure_service_readable_private_file_checked(path, service_sid, true)
 }
 
+/// Applies a protected DACL granting full access to the daemon and Administrators (`BA`) plus
+/// read-only access (`FR`) to `service_sid` directly on an already-open file handle, then verifies
+/// trust on that same handle.
+pub fn apply_service_readable_dacl_to_handle(
+    file: &std::fs::File,
+    service_sid: &str,
+    protected: bool,
+) -> Result<(), PeerError> {
+    let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
+    require_declared_service_sid(service_sid, identities, "service file grant")?;
+    let caller_sid = (!protected).then(current_process_sid).transpose()?;
+    validate_owner_before_dacl(
+        file.as_handle(),
+        identities,
+        caller_sid.as_deref(),
+        protected,
+    )?;
+    let daemon_trustee = daemon_sddl_trustee(identities)?;
+    let caller_ace = match caller_sid.as_deref() {
+        Some(caller) if !identities.is_trusted_service_sid(caller) => {
+            format!("(A;;FA;;;{caller})")
+        }
+        _ => String::new(),
+    };
+    let sddl =
+        format!("D:P(A;;FA;;;{daemon_trustee})(A;;FA;;;BA){caller_ace}(A;;FR;;;{service_sid})");
+    apply_handle_protected_sddl_dacl(file.as_handle(), &sddl, "service-file")?;
+    crate::fs_open_trust::verify_open_file_trust(file, protected)
+}
+
 pub(crate) fn ensure_service_readable_private_file_checked(
     path: &Path,
     service_sid: &str,
@@ -235,6 +287,7 @@ pub(crate) fn ensure_service_readable_private_file_checked(
 ) -> Result<(), PeerError> {
     use std::os::windows::fs::OpenOptionsExt as _;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SHARE_READ: u32 = 0x0001;
     const WRITE_DAC_AND_QUERY: u32 = 0x0016_0081;
 
     let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
@@ -250,6 +303,7 @@ pub(crate) fn ensure_service_readable_private_file_checked(
     }
     let mut opts = std::fs::OpenOptions::new();
     opts.access_mode(WRITE_DAC_AND_QUERY);
+    opts.share_mode(FILE_SHARE_READ);
     opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     let dac_file = opts
         .open(path)
@@ -263,22 +317,5 @@ pub(crate) fn ensure_service_readable_private_file_checked(
             path.display()
         )));
     }
-    let caller_sid = (!protected).then(current_process_sid).transpose()?;
-    validate_owner_before_dacl(dac_file.as_handle(), caller_sid.as_deref(), protected)?;
-    let daemon_trustee = daemon_sddl_trustee(identities)?;
-    let caller_ace = match caller_sid.as_deref() {
-        Some(caller) if !identities.is_trusted_service_sid(caller) => {
-            format!("(A;;FA;;;{caller})")
-        }
-        _ => String::new(),
-    };
-    let sddl =
-        format!("D:P(A;;FA;;;{daemon_trustee})(A;;FA;;;BA){caller_ace}(A;;FR;;;{service_sid})");
-    apply_handle_protected_sddl_dacl(dac_file.as_handle(), &sddl, "service-file")?;
-    let verified = crate::fs_open::open_nofollow_file(
-        path,
-        crate::fs_open::OpenNofollowAccess::ReadOnly,
-        0o600,
-    )?;
-    crate::fs_open_trust::verify_open_file_trust(&verified, protected)
+    apply_service_readable_dacl_to_handle(&dac_file, service_sid, protected)
 }

@@ -14,7 +14,9 @@ use grdr_os_service::win_scm::{query_service_process, stop_service};
 #[cfg(windows)]
 use grdr_peer_os::win_job::KillOnCloseJob;
 #[cfg(windows)]
-use grdr_peer_os::win_worker_containment::{process_handle_has_exited, terminate_process_handle};
+use grdr_peer_os::win_worker_containment::{
+    process_handle_has_exited, terminate_process_handle, wait_process_handle_exit,
+};
 
 #[cfg(windows)]
 const SERVICE_STOPPED_RAW: u32 = 1;
@@ -168,11 +170,26 @@ impl ScmWorkerProcess {
     #[cfg(windows)]
     fn force_terminate(&self) -> io::Result<()> {
         use std::os::windows::io::AsHandle as _;
+        use std::time::{Duration, Instant};
 
+        let wait_ms = u32::try_from(self.stop_timeout_ms)
+            .unwrap_or(u32::MAX)
+            .min(FORCE_TERMINATE_WAIT_MS);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_millis(u64::from(wait_ms)))
+            .unwrap_or_else(Instant::now);
         if let Some(ref job) = self.job
             && job.terminate(1).is_ok()
         {
-            return Ok(());
+            if let Some(ref handle) = self.process_handle
+                && wait_process_handle_exit(handle.as_handle(), wait_ms).is_none()
+            {
+                return Err(io::Error::other(format!(
+                    "{}: worker still running after job terminate",
+                    self.service_name
+                )));
+            }
+            return self.confirm_service_stopped(deadline);
         }
         let handle = self.process_handle.as_ref().ok_or_else(|| {
             io::Error::other(format!(
@@ -180,15 +197,41 @@ impl ScmWorkerProcess {
                 self.service_name
             ))
         })?;
-        let wait_ms = u32::try_from(self.stop_timeout_ms)
-            .unwrap_or(u32::MAX)
-            .min(FORCE_TERMINATE_WAIT_MS);
         match terminate_process_handle(handle.as_handle(), 1, wait_ms)? {
-            Some(_) => Ok(()),
+            Some(_) => self.confirm_service_stopped(deadline),
             None => Err(io::Error::other(format!(
                 "{}: worker still running after TerminateProcess",
                 self.service_name
             ))),
+        }
+    }
+
+    #[cfg(windows)]
+    fn confirm_service_stopped(&self, deadline: std::time::Instant) -> io::Result<()> {
+        use std::time::{Duration, Instant};
+
+        if self.liveness != WorkerLivenessProbe::ScmService {
+            return Ok(());
+        }
+        loop {
+            match query_service_process(&self.service_name) {
+                Ok(None) => return Ok(()),
+                Ok(Some(info)) if info.state_code == SERVICE_STOPPED_RAW => return Ok(()),
+                Ok(Some(_)) => {}
+                Err(err) => {
+                    return Err(io::Error::other(format!(
+                        "{}: query service after terminate: {err}",
+                        self.service_name
+                    )));
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::other(format!(
+                    "{}: service did not reach SERVICE_STOPPED after terminate",
+                    self.service_name
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
 
@@ -219,19 +262,34 @@ impl ScmWorkerProcess {
                 );
                 stop_err = self.force_terminate().err();
             }
-            if let Some(ref handle) = self.process_handle
-                && let Some(code) = process_handle_has_exited(handle.as_handle())
-            {
-                let status = ExitStatus::from_raw(code.cast_unsigned());
-                self.cached_exit = Some(status);
-                return Ok(status);
+            if let Some(ref handle) = self.process_handle {
+                if let Some(code) = process_handle_has_exited(handle.as_handle()) {
+                    let status = ExitStatus::from_raw(code.cast_unsigned());
+                    self.cached_exit = Some(status);
+                    return Ok(status);
+                }
+                if let Some(err) = stop_err {
+                    return Err(err);
+                }
+                let wait_ms = u32::try_from(self.stop_timeout_ms)
+                    .unwrap_or(u32::MAX)
+                    .min(FORCE_TERMINATE_WAIT_MS);
+                if let Some(code) = wait_process_handle_exit(handle.as_handle(), wait_ms) {
+                    let status = ExitStatus::from_raw(code.cast_unsigned());
+                    self.cached_exit = Some(status);
+                    return Ok(status);
+                }
+                return Err(io::Error::other(format!(
+                    "{}: worker process handle still active after stop",
+                    self.service_name
+                )));
             }
-            let status = ExitStatus::from_raw(u32::from(stop_err.is_some()));
+            if let Some(err) = stop_err {
+                return Err(err);
+            }
+            let status = ExitStatus::from_raw(0);
             self.cached_exit = Some(status);
-            match stop_err {
-                Some(err) => Err(err),
-                None => Ok(status),
-            }
+            Ok(status)
         }
         #[cfg(not(windows))]
         {

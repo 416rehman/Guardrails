@@ -24,7 +24,10 @@ use grdr_ipc_os::windows_pipe_server::{WindowsNamedPipeAcceptor, WindowsServerPi
 #[cfg(windows)]
 use grdr_os_service::pipe_dacl::build_declared_private_worker_pipe_dacl;
 #[cfg(windows)]
-use grdr_os_service::win_scm::demand_start_service_with_args;
+use grdr_os_service::win_scm::{
+    ExpectedServiceConfig, demand_start_service_with_args,
+    demand_start_service_with_verified_config,
+};
 #[cfg(windows)]
 use grdr_peer_os::win_job::KillOnCloseJob;
 #[cfg(windows)]
@@ -84,6 +87,7 @@ pub(crate) struct WindowsScmLaunchRequest<'a> {
     pub(crate) role_args: &'a [String],
     pub(crate) budget: &'a LinkBudget,
     pub(crate) engine_job: Option<ScmWorkerJobSpec>,
+    pub(crate) expected_bin_path: Option<&'a Path>,
 }
 
 #[cfg(windows)]
@@ -180,6 +184,7 @@ pub(crate) fn spawn_scm_supervised_child(
             role_args: &start_args,
             budget: &budget,
             engine_job: job_spec,
+            expected_bin_path: Some(&spec.bin_path),
         },
         None::<fn(&VerifiedPeer, &HelloFrame) -> Result<(), Refusal>>,
         None,
@@ -298,6 +303,7 @@ where
     stop_stale_worker(
         &ScmServiceControl {
             service_name: &service_name,
+            expected_account_sid: &expected_worker_sid,
         },
         StaleStopWait::from_limits(timeout_ms, limits.scm_poll_interval_ms),
     )
@@ -309,8 +315,20 @@ where
     owned_args.extend(req.role_args.iter().cloned());
     let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
 
-    let started_pid = demand_start_service_with_args(&service_name, &arg_refs, timeout_ms)
-        .map_err(|e| SupervisorError::ChildError(format!("{service_name}: SCM start: {e}")))?;
+    let started_pid = if let Some(bin_path) = req.expected_bin_path {
+        demand_start_service_with_verified_config(
+            &service_name,
+            &arg_refs,
+            timeout_ms,
+            ExpectedServiceConfig {
+                binary_path: bin_path,
+                account_name: &worker.account,
+            },
+        )
+    } else {
+        demand_start_service_with_args(&service_name, &arg_refs, timeout_ms)
+    }
+    .map_err(|e| SupervisorError::ChildError(format!("{service_name}: SCM start: {e}")))?;
     let mut rollback = StopServiceOnErr {
         service_name: service_name.clone(),
         timeout_ms,

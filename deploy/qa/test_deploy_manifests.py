@@ -496,6 +496,9 @@ class DeployManifestTests(unittest.TestCase):
             self.assertEqual({el.attrib["User"] for el in proxy_aces}, {os_id["windows_proxy_service"]})
             proxy_state_aces = ET.parse(pathlib.Path(tmpdir) / "proxy-statedir-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual({el.attrib["User"] for el in proxy_state_aces}, {os_id["windows_proxy_service"]})
+            for el in proxy_state_aces:
+                self.assertNotIn("Read", el.attrib)
+                self.assertEqual(el.attrib.get("Traverse"), "yes")
             for svc in win_svc["services"]:
                 svc_aces = ET.parse(pathlib.Path(tmpdir) / f"{svc['role']}-service-aces.wxi").findall("util:PermissionEx", ns)
                 self.assertGreaterEqual(len(svc_aces), 2, f"{svc['role']}-service-aces.wxi must have ACEs")

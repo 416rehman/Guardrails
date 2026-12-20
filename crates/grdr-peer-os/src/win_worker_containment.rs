@@ -254,10 +254,7 @@ mod win_impl {
 
     /// Force-terminates the process behind a handle opened with `PROCESS_TERMINATE`, then waits up
     /// to `wait_ms` for exit. Returns the exit code once the process is gone.
-    #[allow(
-        unsafe_code,
-        reason = "Win32 TerminateProcess and WaitForSingleObject on a held worker handle"
-    )]
+    #[allow(unsafe_code, reason = "Win32 TerminateProcess on a held worker handle")]
     pub fn terminate_process_handle(
         handle: BorrowedHandle<'_>,
         exit_code: u32,
@@ -268,9 +265,35 @@ mod win_impl {
         if unsafe { TerminateProcess(raw, exit_code) } == 0 {
             return Err(std::io::Error::last_os_error());
         }
+        Ok(wait_process_handle_exit(handle, wait_ms))
+    }
+
+    /// Waits up to `wait_ms` for the held process handle to exit and returns its exit code.
+    #[allow(
+        unsafe_code,
+        reason = "Win32 WaitForSingleObject on a held worker handle"
+    )]
+    #[must_use]
+    pub fn wait_process_handle_exit(handle: BorrowedHandle<'_>, wait_ms: u32) -> Option<i32> {
+        let raw = handle.as_raw_handle() as HANDLE;
         // SAFETY: `raw` is live and carries SYNCHRONIZE.
         unsafe { WaitForSingleObject(raw, wait_ms) };
-        Ok(process_handle_has_exited(handle))
+        process_handle_has_exited(handle)
+    }
+
+    /// Confirms the held process handle's token user SID matches `expected_sid`.
+    pub fn verify_worker_process_sid(
+        handle: BorrowedHandle<'_>,
+        expected_sid: &str,
+    ) -> Result<(), PeerError> {
+        let raw = handle.as_raw_handle() as HANDLE;
+        let (actual_sid, _) = crate::win_token::read_process_token_sid_and_integrity(raw)?;
+        if !actual_sid.eq_ignore_ascii_case(expected_sid) {
+            return Err(PeerError::Unverifiable(format!(
+                "worker process token SID mismatch (expected {expected_sid}, got {actual_sid})"
+            )));
+        }
+        Ok(())
     }
 
     /// Returns `Some(exit_code)` when the process handle has signaled exit, or `None` if active.
@@ -525,7 +548,7 @@ pub use win_impl::{
     apply_engine_mitigations, apply_engine_self_containment, daemon_client_identity_policy,
     lower_engine_to_low_integrity, open_worker_process_for_job, process_handle_has_exited,
     should_dispatch_as_scm_worker, stdio_is_inherited_pipe, terminate_process_handle,
-    worker_server_identity_policy,
+    verify_worker_process_sid, wait_process_handle_exit, worker_server_identity_policy,
 };
 
 #[cfg(not(windows))]

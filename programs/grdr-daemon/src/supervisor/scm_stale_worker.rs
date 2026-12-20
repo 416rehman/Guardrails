@@ -8,7 +8,9 @@ use std::os::windows::io::{AsHandle as _, OwnedHandle};
 use std::time::{Duration, Instant};
 
 use grdr_os_service::win_scm::{ScmServiceProbe, query_service_process, stop_service};
-use grdr_peer_os::win_worker_containment::{open_worker_process_for_job, terminate_process_handle};
+use grdr_peer_os::win_worker_containment::{
+    open_worker_process_for_job, terminate_process_handle, verify_worker_process_sid,
+};
 
 use super::worker_process::FORCE_TERMINATE_WAIT_MS;
 
@@ -26,6 +28,7 @@ pub(crate) trait StaleServiceControl {
 /// The real service control manager for one service.
 pub(crate) struct ScmServiceControl<'a> {
     pub(crate) service_name: &'a str,
+    pub(crate) expected_account_sid: &'a str,
 }
 
 impl StaleServiceControl for ScmServiceControl<'_> {
@@ -38,7 +41,10 @@ impl StaleServiceControl for ScmServiceControl<'_> {
     }
 
     fn pin(&self, pid: u32) -> Result<OwnedHandle, String> {
-        open_worker_process_for_job(pid, None).map_err(|err| err.to_string())
+        let handle = open_worker_process_for_job(pid, None).map_err(|err| err.to_string())?;
+        verify_worker_process_sid(handle.as_handle(), self.expected_account_sid)
+            .map_err(|err| err.to_string())?;
+        Ok(handle)
     }
 }
 
@@ -76,7 +82,21 @@ pub(crate) fn stop_stale_worker<C: StaleServiceControl>(
     if probe.state_code == SERVICE_STOPPED_RAW {
         return Ok(());
     }
-    let pinned = probe.pid.map(|pid| control.pin(pid));
+    let pinned = match probe.pid {
+        Some(pid) => match control.pin(pid) {
+            Ok(handle) => match control.probe()? {
+                None => return Ok(()),
+                Some(after) if after.state_code == SERVICE_STOPPED_RAW => return Ok(()),
+                Some(after) if after.pid == Some(pid) => Some(Ok(handle)),
+                Some(after) => Some(Err(format!(
+                    "service pid changed while pinning (before={pid}, after={:?})",
+                    after.pid
+                ))),
+            },
+            Err(open_err) => Some(Err(open_err)),
+        },
+        None => None,
+    };
     let Err(stop_err) = control.stop(wait.stop_timeout_ms) else {
         return Ok(());
     };

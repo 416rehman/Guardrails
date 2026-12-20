@@ -200,18 +200,14 @@ impl CompiledFloorCache {
         crate::dir_guard::ensure_dir_secure(state_dir, true, dir_trust)
             .map_err(FloorCompileError::Failed)?;
         let floor_bin_path = state_dir.join("floor.bin");
-        atomic_write_sync(state_dir, &floor_bin_path, &bytes)?;
+        atomic_write_sync(state_dir, &floor_bin_path, &bytes, dir_trust)?;
         let pub_record = format!(
             "{}:{}\n",
             signing_key.key_id(),
             signing_key.public_key_b64()
         );
         let floor_pub_path = state_dir.join("floor.pub");
-        atomic_write_sync(state_dir, &floor_pub_path, pub_record.as_bytes())?;
-        if dir_trust == DirTrust::PrivilegedOwned {
-            grant_protected_floor_read_access(&floor_bin_path)?;
-            grant_protected_floor_read_access(&floor_pub_path)?;
-        }
+        atomic_write_sync(state_dir, &floor_pub_path, pub_record.as_bytes(), dir_trust)?;
 
         Ok(Self {
             epoch,
@@ -318,49 +314,88 @@ fn engine_unavailable_rule_id(class: FastActionClass) -> String {
     format!("{ENGINE_UNAVAILABLE_RULE_PREFIX}{label}")
 }
 
-fn atomic_write_sync(state_dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), FloorCompileError> {
+struct TempFileCleanup<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for TempFileCleanup<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(self.path);
+        }
+    }
+}
+
+fn atomic_write_sync(
+    state_dir: &Path,
+    path: &Path,
+    bytes: &[u8],
+    dir_trust: DirTrust,
+) -> Result<(), FloorCompileError> {
     check_no_ancestor_symlinks(path).map_err(|err| FloorCompileError::Failed(err.to_string()))?;
-    let suffix = grdr_wire::generate_nonce()
-        .map(|s| s.chars().take(12).collect::<String>())
-        .unwrap_or_else(|_| std::process::id().to_string());
+    let suffix: String = grdr_wire::generate_nonce()
+        .map_err(|err| FloorCompileError::Failed(format!("floor temp nonce: {err}")))?
+        .chars()
+        .take(12)
+        .collect();
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| FloorCompileError::Failed("invalid floor target path".to_string()))?;
     let tmp = path.with_file_name(format!(".{file_name}.tmp.{suffix}"));
+    let mut cleanup = TempFileCleanup {
+        path: &tmp,
+        armed: true,
+    };
     {
-        let mut f = open_nofollow_file(&tmp, OpenNofollowAccess::TruncateCreate, 0o644)
+        let mut f = open_nofollow_file(&tmp, OpenNofollowAccess::CreateNew, 0o644)
             .map_err(|err| FloorCompileError::Failed(err.to_string()))?;
         f.write_all(bytes)
             .map_err(|err| FloorCompileError::Failed(format!("write tmp: {err}")))?;
         f.sync_all()
             .map_err(|err| FloorCompileError::Failed(format!("fsync tmp: {err}")))?;
+        if dir_trust == DirTrust::PrivilegedOwned {
+            apply_protected_floor_read_access_on_handle(&f)?;
+        }
     }
     fs::rename(&tmp, path)
         .map_err(|err| FloorCompileError::Failed(format!("rename floor file: {err}")))?;
+    cleanup.armed = false;
     sync_parent_dir(state_dir).map_err(|err| FloorCompileError::Failed(err.to_string()))?;
     Ok(())
 }
 
-fn grant_protected_floor_read_access(path: &Path) -> Result<(), FloorCompileError> {
+fn apply_protected_floor_read_access_on_handle(file: &fs::File) -> Result<(), FloorCompileError> {
     #[cfg(windows)]
     {
-        use grdr_wire::windows_identity::{DeclaredWindowsIdentities, WindowsServiceRole};
-        let ids = DeclaredWindowsIdentities::embedded().map_err(FloorCompileError::Failed)?;
-        let proxy_sid = ids
-            .service(WindowsServiceRole::Proxy)
-            .map(|svc| svc.service_sid.as_str())
-            .ok_or_else(|| {
-                FloorCompileError::Failed("missing declared Windows proxy service identity".into())
-            })?;
-        grdr_peer_os::win_peer::ensure_service_readable_private_file(path, proxy_sid)
+        let proxy_sid = declared_proxy_service_sid()?;
+        grdr_peer_os::win_peer::apply_service_readable_dacl_to_handle(file, proxy_sid, true)
             .map_err(|err| FloorCompileError::Failed(err.to_string()))
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = file;
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn declared_proxy_service_sid() -> Result<&'static str, FloorCompileError> {
+    use grdr_wire::windows_identity::{DeclaredWindowsIdentities, WindowsServiceRole};
+    let ids = DeclaredWindowsIdentities::embedded().map_err(FloorCompileError::Failed)?;
+    ids.service(WindowsServiceRole::Proxy)
+        .map(|svc| svc.service_sid.as_str())
+        .ok_or_else(|| {
+            FloorCompileError::Failed("missing declared Windows proxy service identity".into())
+        })
+}
+
+#[cfg(all(test, windows))]
+fn grant_protected_floor_read_access(path: &Path) -> Result<(), FloorCompileError> {
+    let proxy_sid = declared_proxy_service_sid()?;
+    grdr_peer_os::win_peer::ensure_service_readable_private_file(path, proxy_sid)
+        .map_err(|err| FloorCompileError::Failed(err.to_string()))
 }
 
 const fn map_action_class(cls: ActionClass) -> FastActionClass {

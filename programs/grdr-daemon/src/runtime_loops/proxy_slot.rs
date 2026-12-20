@@ -29,6 +29,7 @@ pub(crate) struct ProxyProcessSlot {
     pub(crate) spec: Option<ProxyRestartSpec>,
     process: Option<SupervisedProxyProcess>,
     pending_scm_start: Option<JoinHandle<Result<ScmProxyWorker, SupervisorError>>>,
+    pending_scm_stop: Option<JoinHandle<()>>,
     retry_not_before_s: i64,
 }
 
@@ -86,6 +87,7 @@ impl ProxyProcessSlot {
             spec: None,
             process: None,
             pending_scm_start: None,
+            pending_scm_stop: None,
             retry_not_before_s: 0,
         }
     }
@@ -96,6 +98,13 @@ impl ProxyProcessSlot {
             return;
         };
         let (exit_backoff_s, spawn_backoff_s) = restart_backoffs_s();
+        if let Some(handle) = self.pending_scm_stop.take() {
+            if !handle.is_finished() {
+                self.pending_scm_stop = Some(handle);
+                return;
+            }
+            let _ = handle.join();
+        }
         if let Some(handle) = self.pending_scm_start.take() {
             if !handle.is_finished() {
                 self.pending_scm_start = Some(handle);
@@ -148,7 +157,7 @@ impl ProxyProcessSlot {
                     if let Err(err) = worker.tick(state, now_wall()) {
                         tracing::warn!(error = %err, "SCM grdr-proxy faulted; scheduling restart");
                         clear_supervised_proxy_identity(state);
-                        stop_scm_proxy_off_loop(self.process.take());
+                        self.pending_scm_stop = stop_scm_proxy_off_loop(self.process.take());
                         self.retry_not_before_s = now_s.saturating_add(exit_backoff_s);
                     } else {
                         return;
@@ -208,6 +217,9 @@ impl ProxyProcessSlot {
                 worker.close_and_stop();
             }
         }
+        if let Some(handle) = self.pending_scm_stop.take() {
+            let _ = handle.join();
+        }
         drop(self.process.take());
         clear_supervised_proxy_identity(state);
     }
@@ -216,12 +228,16 @@ impl ProxyProcessSlot {
 /// Stops a faulted SCM proxy on its own thread: the service stop can block for the whole child
 /// startup timeout and must not stall the daemon main loop.
 #[cfg(windows)]
-fn stop_scm_proxy_off_loop(process: Option<SupervisedProxyProcess>) {
-    if let Err(err) = std::thread::Builder::new()
+fn stop_scm_proxy_off_loop(process: Option<SupervisedProxyProcess>) -> Option<JoinHandle<()>> {
+    match std::thread::Builder::new()
         .name("proxy-scm-stop".to_owned())
         .spawn(move || drop(process))
     {
-        tracing::warn!(error = %err, "failed spawning SCM grdr-proxy stop thread");
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            tracing::warn!(error = %err, "failed spawning SCM grdr-proxy stop thread");
+            None
+        }
     }
 }
 
@@ -460,6 +476,55 @@ mod tests {
             *state.supervised_proxy.lock().expect("proxy lock"),
             SupervisedProxyIdentity::Inactive
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_waits_for_pending_scm_stop_and_kill_joins_it() {
+        let dir = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-proxy-stop-test-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            dir.join("data"),
+            dir.join("data").join("state"),
+            grdr_model::InstallProfile::Protected,
+        )
+        .expect("init DaemonState");
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_flag = Arc::clone(&finished);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let stop_handle = std::thread::spawn(move || {
+            let _ = release_rx.recv();
+            done_flag.store(true, std::sync::atomic::Ordering::Release);
+        });
+
+        let mut slot = ProxyProcessSlot::empty();
+        slot.spec = Some(ProxyRestartSpec {
+            bin_path: PathBuf::from("grdr-proxy"),
+            protected_profile: true,
+            decide_endpoint: None,
+            local_endpoint: None,
+            control_endpoint: None,
+            http_port: None,
+            tunnel_port: None,
+            state_dir: dir.join("data").join("state"),
+        });
+        slot.pending_scm_stop = Some(stop_handle);
+        slot.start_or_supervise(&state, 1);
+        assert!(
+            slot.pending_scm_start.is_none(),
+            "must not launch a new proxy while stop thread is still running"
+        );
+        assert!(slot.pending_scm_stop.is_some());
+
+        release_tx.send(()).expect("release stop");
+        slot.kill_and_wait(&state);
+        assert!(
+            finished.load(std::sync::atomic::Ordering::Acquire),
+            "kill_and_wait must join pending_scm_stop before returning"
+        );
+        assert!(slot.pending_scm_stop.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

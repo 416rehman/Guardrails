@@ -6,7 +6,8 @@
 //! Pure SDDL parsing and Windows trustee classification for filesystem ancestors vs Guardrails spool and private-file policies.
 
 use grdr_wire::windows_identity::{
-    DeclaredWindowsIdentities, SID_LOCAL_SYSTEM, SID_TRUSTED_INSTALLER,
+    DeclaredWindowsIdentities, SID_LOCAL_SERVICE, SID_LOCAL_SYSTEM, SID_NETWORK_SERVICE,
+    SID_TRUSTED_INSTALLER,
 };
 
 use crate::PeerError;
@@ -195,6 +196,42 @@ pub(crate) fn validate_private_file_dacl_for(
         }
     }
     Ok(())
+}
+
+/// Daemon service account and local Administrators only; rejects `TrustedInstaller` and worker
+/// service SIDs for private staging directories and floor files.
+#[must_use]
+pub(crate) fn is_daemon_or_admin_sid_for(
+    sid: &str,
+    identities: &DeclaredWindowsIdentities,
+) -> bool {
+    if matches!(sid, "S-1-5-32-544" | "BA" | "LA") {
+        return true;
+    }
+    identities.daemon().is_some_and(|daemon| {
+        sid == daemon.account_sid
+            || (daemon.account_sid == SID_LOCAL_SYSTEM && sid == "SY")
+            || (daemon.account_sid == SID_LOCAL_SERVICE && sid == "LS")
+            || (daemon.account_sid == SID_NETWORK_SERVICE && sid == "NS")
+    })
+}
+
+pub(crate) fn validate_daemon_or_admin_owner_sid(
+    owner_sid: &str,
+    owner_sddl_token: Option<&str>,
+    identities: &DeclaredWindowsIdentities,
+    caller_sid: Option<&str>,
+    protected: bool,
+) -> Result<(), PeerError> {
+    if is_daemon_or_admin_sid_for(owner_sid, identities)
+        || owner_sddl_token.is_some_and(|token| is_daemon_or_admin_sid_for(token, identities))
+    {
+        return Ok(());
+    }
+    if !protected && caller_sid.is_some_and(|caller| caller == owner_sid) {
+        return Ok(());
+    }
+    Err(PeerError::PathForeign)
 }
 
 pub(crate) fn validate_owner_sid(
@@ -765,7 +802,44 @@ mod tests {
         assert!(is_privileged_os_filesystem_sid(&declared_engine));
         assert!(is_trusted_product_service_principal(&declared_engine));
         assert!(is_declared_product_service_sid(&declared_engine));
-        assert!(validate_owner_sid(&declared_engine, None, None, true).is_ok());
+        assert!(
+            validate_owner_sid(&declared_engine, None, None, true).is_ok(),
+            "OS ancestor checks still recognise declared service SIDs"
+        );
+        let embedded = DeclaredWindowsIdentities::embedded().unwrap();
+        let declared_proxy =
+            grdr_wire::windows_identity::derive_windows_service_sid("grdr-proxy").unwrap();
+        assert!(
+            validate_daemon_or_admin_owner_sid("S-1-5-18", Some("SY"), embedded, None, true)
+                .is_ok()
+        );
+        assert!(
+            validate_daemon_or_admin_owner_sid("S-1-5-32-544", Some("BA"), embedded, None, true)
+                .is_ok()
+        );
+        assert_eq!(
+            validate_daemon_or_admin_owner_sid(
+                SID_TRUSTED_INSTALLER,
+                Some(SID_TRUSTED_INSTALLER),
+                embedded,
+                None,
+                true,
+            ),
+            Err(PeerError::PathForeign)
+        );
+        for worker_sid in [declared_engine.as_str(), declared_proxy.as_str()] {
+            assert_eq!(
+                validate_daemon_or_admin_owner_sid(
+                    worker_sid,
+                    Some(worker_sid),
+                    embedded,
+                    Some(worker_sid),
+                    true,
+                ),
+                Err(PeerError::PathForeign),
+                "worker SID {worker_sid} must not own protected private dirs or files"
+            );
+        }
 
         for denied in [spooler.as_str(), "S-1-5-19", "LS", "S-1-5-20", "NS"] {
             assert!(!is_privileged_os_filesystem_sid(denied), "{denied}");

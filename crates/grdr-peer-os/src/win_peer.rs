@@ -695,8 +695,8 @@ pub use crate::win_acl::{
 };
 #[cfg(windows)]
 pub use crate::win_service_acl::{
-    ensure_protected_shared_dir, ensure_service_readable_private_file,
-    ensure_service_writable_private_dir,
+    apply_service_readable_dacl_to_handle, ensure_protected_shared_dir,
+    ensure_service_readable_private_file, ensure_service_writable_private_dir,
 };
 #[cfg(windows)]
 pub use win_impl::{

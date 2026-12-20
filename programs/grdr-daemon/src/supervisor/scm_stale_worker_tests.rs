@@ -129,3 +129,95 @@ fn a_service_that_honours_stop_is_not_terminated_again() {
     stop_stale_worker(&service, FakeService::wait(2_000)).expect("stopped");
     assert!(service.exited());
 }
+
+struct PostPinProbeService {
+    child: RefCell<Child>,
+    second_probe: Option<ScmServiceProbe>,
+    probes: RefCell<usize>,
+    calls: RefCell<Vec<&'static str>>,
+}
+
+impl PostPinProbeService {
+    fn new(second_probe: Option<ScmServiceProbe>) -> Self {
+        let root = std::env::var_os("SystemRoot")
+            .map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
+        let child = Command::new(root.join(r"System32\ping.exe"))
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn ping");
+        Self {
+            child: RefCell::new(child),
+            second_probe,
+            probes: RefCell::new(0),
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn exited(&self) -> bool {
+        self.child.borrow_mut().try_wait().expect("poll").is_some()
+    }
+}
+
+impl Drop for PostPinProbeService {
+    fn drop(&mut self) {
+        let mut child = self.child.borrow_mut();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+impl StaleServiceControl for PostPinProbeService {
+    fn probe(&self) -> Result<Option<ScmServiceProbe>, String> {
+        self.calls.borrow_mut().push("probe");
+        let mut count = self.probes.borrow_mut();
+        let current = *count;
+        *count = count.saturating_add(1);
+        if current == 0 {
+            return Ok(Some(ScmServiceProbe {
+                state_code: RUNNING_RAW,
+                pid: Some(self.child.borrow().id()),
+                running: true,
+            }));
+        }
+        Ok(self.second_probe)
+    }
+
+    fn stop(&self, _timeout_ms: u64) -> Result<(), String> {
+        self.calls.borrow_mut().push("stop");
+        Err("stop timed out".to_owned())
+    }
+
+    fn pin(&self, pid: u32) -> Result<OwnedHandle, String> {
+        self.calls.borrow_mut().push("pin");
+        open_worker_process_for_job(pid, None).map_err(|err| err.to_string())
+    }
+}
+
+#[test]
+fn post_pin_reprobe_stopped_or_changed_pid_never_terminates_pinned_handle() {
+    let stopped_svc = PostPinProbeService::new(Some(ScmServiceProbe {
+        state_code: SERVICE_STOPPED_RAW,
+        pid: None,
+        running: false,
+    }));
+    stop_stale_worker(&stopped_svc, FakeService::wait(200)).expect("already stopped after pin");
+    assert!(
+        !stopped_svc.exited(),
+        "stopped re-probe must not terminate the pinned process"
+    );
+    assert!(!stopped_svc.calls.borrow().contains(&"stop"));
+
+    let changed_svc = PostPinProbeService::new(Some(ScmServiceProbe {
+        state_code: RUNNING_RAW,
+        pid: Some(u32::MAX),
+        running: true,
+    }));
+    let err = stop_stale_worker(&changed_svc, FakeService::wait(200))
+        .expect_err("changed pid after pin must refuse force-terminate");
+    assert!(err.contains("service pid changed while pinning"), "{err}");
+    assert!(
+        !changed_svc.exited(),
+        "changed-pid re-probe must not terminate the pinned process"
+    );
+}

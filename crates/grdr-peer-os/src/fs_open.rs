@@ -28,6 +28,7 @@ pub enum OpenNofollowAccess {
     ExecuteImage,
     ReadWriteCreate,
     TruncateCreate,
+    CreateNew,
     AppendCreate,
 }
 
@@ -84,6 +85,9 @@ pub fn open_nofollow_file(
         OpenNofollowAccess::TruncateCreate => {
             opts.create(true).truncate(true).write(true);
         }
+        OpenNofollowAccess::CreateNew => {
+            opts.create_new(true).write(true);
+        }
         OpenNofollowAccess::AppendCreate => {
             opts.create(true).append(true);
         }
@@ -109,6 +113,10 @@ pub fn open_nofollow_file(
             }
             OpenNofollowAccess::TruncateCreate => {
                 opts.access_mode(GENERIC_WRITE | READ_CONTROL | WRITE_DAC);
+            }
+            OpenNofollowAccess::CreateNew => {
+                opts.access_mode(GENERIC_WRITE | READ_CONTROL | WRITE_DAC);
+                opts.share_mode(0);
             }
             OpenNofollowAccess::AppendCreate => {
                 opts.access_mode(

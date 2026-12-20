@@ -153,10 +153,20 @@ function dirPrincipalAttrs(serviceName, accountKind, sidType) {
   return { User: resolveAccount(accountKind, serviceName) };
 }
 
-function permissionExForDir(serviceName, accountKind, sidType, access) {
+function permissionExForDir(serviceName, accountKind, sidType, access, dirId) {
   const principal = dirPrincipalAttrs(serviceName, accountKind, sidType);
   if (access === "generic_all") {
     return xmlElement("util:PermissionEx", { ...principal, GenericAll: "yes" });
+  }
+  if (access === "read" && dirId === "StateDir") {
+    return xmlElement("util:PermissionEx", {
+      ...principal,
+      Traverse: "yes",
+      ReadAttributes: "yes",
+      ReadExtendedAttributes: "yes",
+      ReadPermission: "yes",
+      Synchronize: "yes",
+    });
   }
   if (access === "read") {
     return xmlElement("util:PermissionEx", {
@@ -336,7 +346,7 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
       if (!VALID_DIR_ACLS.has(access)) {
         throw new Error(`invalid dir ACL \`${access}\` on \`${role}.${dirId}\``);
       }
-      const ace = permissionExForDir(serviceName, accountKind, sidType, access);
+      const ace = permissionExForDir(serviceName, accountKind, sidType, access, dirId);
       if (feature === "Core" && dirId === "DataDir") {
         coreDataDirAces.push(ace);
       } else if (feature === "Core" && dirId === "StateDir") {

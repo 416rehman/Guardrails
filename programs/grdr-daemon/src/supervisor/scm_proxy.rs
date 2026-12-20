@@ -220,6 +220,7 @@ pub(crate) fn spawn_scm_proxy_worker(
             role_args: &extra,
             budget: &budget,
             engine_job: None,
+            expected_bin_path: Some(&spec.bin_path),
         },
         Some(move |peer: &VerifiedPeer, _hello: &HelloFrame| {
             let pid = peer.pid().filter(|p| *p != 0).ok_or_else(|| {

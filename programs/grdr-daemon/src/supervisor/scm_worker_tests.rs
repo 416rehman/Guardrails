@@ -504,3 +504,45 @@ fn failed_scm_stop_terminates_a_worker_that_has_no_job() {
     );
     child.wait().expect("reap");
 }
+
+#[cfg(windows)]
+#[test]
+fn failed_scm_stop_waits_for_job_terminated_worker_exit() {
+    use std::os::windows::io::AsHandle as _;
+    use std::process::{Command, Stdio};
+
+    use grdr_peer_os::win_job::KillOnCloseJob;
+    use grdr_peer_os::win_worker_containment::open_worker_process_for_job;
+
+    use super::worker_process::{ScmWorkerProcess, WorkerLivenessProbe};
+
+    let root = std::env::var_os("SystemRoot")
+        .map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
+    let mut child = Command::new(root.join(r"System32\ping.exe"))
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("spawn ping");
+    let handle = open_worker_process_for_job(child.id(), None).expect("open worker handle");
+    let job = KillOnCloseJob::create().expect("create job");
+    job.assign(handle.as_handle()).expect("assign job");
+    let mut worker = ScmWorkerProcess::new_for_test(
+        "GuardrailsNonExistentServiceForUnitTest",
+        child.id(),
+        0,
+        2_000,
+        Some(handle),
+    );
+    worker.liveness = WorkerLivenessProbe::ScmService;
+    worker.job = Some(job);
+    worker
+        .stop_and_wait()
+        .expect("job forced stop must wait for exit");
+    assert!(
+        grdr_peer_os::win_worker_containment::process_handle_has_exited(
+            worker.process_handle.as_ref().expect("handle").as_handle()
+        )
+        .is_some()
+    );
+    child.wait().expect("reap");
+}

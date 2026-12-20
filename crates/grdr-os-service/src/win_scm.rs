@@ -4,12 +4,15 @@
 
 //! Win32 Service Control Manager (SCM) hosting, status query, and demand-start.
 
+#[path = "win_scm_config.rs"]
+mod config;
 #[cfg(windows)]
 #[path = "win_scm_host.rs"]
 mod host;
 #[path = "win_scm_state.rs"]
 mod state;
 
+pub use config::ExpectedServiceConfig;
 #[cfg(windows)]
 pub use host::{
     ScmDispatchOutcome, dispatch_service, dispatch_service_with_args, report_scm_state,
@@ -17,7 +20,8 @@ pub use host::{
 };
 #[cfg(windows)]
 pub(crate) use state::{
-    DemandStartStep, StopStateAction, evaluate_demand_start_step, evaluate_stop_step,
+    DemandStartStep, InitialStartAction, StopStateAction, evaluate_demand_start_step,
+    evaluate_initial_start, evaluate_stop_step,
 };
 pub(crate) use state::{scm_bounds, validate_service_name, validate_start_args};
 
@@ -46,6 +50,15 @@ pub struct ScmServiceProbe {
 #[cfg(not(windows))]
 use crate::ServiceError;
 
+#[cfg(any(windows, test))]
+fn debug_log_wide_nul(message: &str) -> Vec<u16> {
+    message
+        .encode_utf16()
+        .map(|unit| if unit == 0 { u16::from(b' ') } else { unit })
+        .chain(std::iter::once(0))
+        .collect()
+}
+
 #[cfg(windows)]
 fn to_wide_nul(name: &str) -> Vec<u16> {
     name.encode_utf16().chain(std::iter::once(0)).collect()
@@ -63,14 +76,16 @@ mod win_impl {
     use windows_sys::Win32::System::Services::{
         CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx,
         SC_HANDLE, SC_MANAGER_CONNECT, SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP,
-        SERVICE_PAUSED, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_STATUS,
-        SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED, StartServiceW,
+        SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_STATUS,
+        SERVICE_STATUS_PROCESS, SERVICE_STOP, StartServiceW,
     };
 
+    use super::config::{ExpectedServiceConfig, query_and_verify_service_config};
     use super::state::scm_bounds;
     use super::{
-        DemandStartStep, ScmServiceProbe, StopStateAction, evaluate_demand_start_step,
-        evaluate_stop_step, to_wide_nul, validate_service_name, validate_start_args,
+        DemandStartStep, InitialStartAction, ScmServiceProbe, StopStateAction, debug_log_wide_nul,
+        evaluate_demand_start_step, evaluate_initial_start, evaluate_stop_step, to_wide_nul,
+        validate_service_name, validate_start_args,
     };
     use crate::ServiceError;
 
@@ -144,6 +159,28 @@ mod win_impl {
         args: &[&str],
         timeout_ms: u64,
     ) -> Result<u32, ServiceError> {
+        demand_start_service_inner(service_name, args, timeout_ms, None)
+    }
+
+    pub fn demand_start_service_with_verified_config(
+        service_name: &str,
+        args: &[&str],
+        timeout_ms: u64,
+        expected: ExpectedServiceConfig<'_>,
+    ) -> Result<u32, ServiceError> {
+        demand_start_service_inner(service_name, args, timeout_ms, Some(expected))
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "OpenSCManagerW, OpenServiceW, QueryServiceConfigW, and StartServiceW require Win32 SCM FFI"
+    )]
+    fn demand_start_service_inner(
+        service_name: &str,
+        args: &[&str],
+        timeout_ms: u64,
+        expected: Option<ExpectedServiceConfig<'_>>,
+    ) -> Result<u32, ServiceError> {
         let name = validate_service_name(service_name)?;
         let bounds = scm_bounds()?;
         let wide_args = validate_start_args(args, bounds)?;
@@ -161,14 +198,13 @@ mod win_impl {
         }
         let _scm = ScopedScHandle(scm_raw);
         let wide_name = to_wide_nul(name);
-        // SAFETY: `wide_name` is NUL-terminated UTF-16.
-        let svc_raw = unsafe {
-            OpenServiceW(
-                scm_raw,
-                wide_name.as_ptr(),
-                SERVICE_QUERY_STATUS | SERVICE_START,
-            )
+        let desired_access = if expected.is_some() {
+            SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START
+        } else {
+            SERVICE_QUERY_STATUS | SERVICE_START
         };
+        // SAFETY: `wide_name` is NUL-terminated UTF-16.
+        let svc_raw = unsafe { OpenServiceW(scm_raw, wide_name.as_ptr(), desired_access) };
         if svc_raw.is_null() {
             return Err(ServiceError::NotifyFailed(format!(
                 "OpenServiceW failed: {}",
@@ -176,39 +212,31 @@ mod win_impl {
             )));
         }
         let _svc = ScopedScHandle(svc_raw);
+        if let Some(expected_cfg) = expected {
+            query_and_verify_service_config(svc_raw, name, expected_cfg)?;
+        }
 
         let initial = query_handle_status(svc_raw, name)?;
-        if initial.running
-            && let Some(pid) = initial.pid
-        {
-            if !args.is_empty() {
-                return Err(ServiceError::NotifyFailed(
-                    "SCM service already running; stop before restarting with start arguments"
-                        .to_string(),
-                ));
-            }
-            return Ok(pid);
-        }
-        if initial.state_code == SERVICE_STOP_PENDING || initial.state_code == SERVICE_PAUSED {
-            return Err(ServiceError::NotifyFailed(
-                "SCM service cannot demand-start while stopping or paused".to_string(),
-            ));
-        }
-        if initial.state_code == SERVICE_STOPPED {
-            let argv_ptr = if arg_ptrs.is_empty() {
-                null()
-            } else {
-                arg_ptrs.as_ptr()
-            };
-            // SAFETY: valid handle opened with SERVICE_START; `wide_args` stays alive across call.
-            let ok = unsafe { StartServiceW(svc_raw, argc, argv_ptr) };
-            if ok == 0 {
-                // SAFETY: GetLastError has no safety preconditions.
-                let err = unsafe { GetLastError() };
-                if !(args.is_empty() && err == ERROR_SERVICE_ALREADY_RUNNING) {
-                    return Err(ServiceError::NotifyFailed(format!(
-                        "StartServiceW failed with win32 error {err}"
-                    )));
+        match evaluate_initial_start(initial, !args.is_empty()) {
+            InitialStartAction::ReturnRunning(pid) => return Ok(pid),
+            InitialStartAction::Reject(msg) => return Err(ServiceError::NotifyFailed(msg.into())),
+            InitialStartAction::WaitPending => {}
+            InitialStartAction::CallStartService => {
+                let argv_ptr = if arg_ptrs.is_empty() {
+                    null()
+                } else {
+                    arg_ptrs.as_ptr()
+                };
+                // SAFETY: valid handle opened with SERVICE_START; `wide_args` stays alive across call.
+                let ok = unsafe { StartServiceW(svc_raw, argc, argv_ptr) };
+                if ok == 0 {
+                    // SAFETY: GetLastError has no safety preconditions.
+                    let err = unsafe { GetLastError() };
+                    if !(args.is_empty() && err == ERROR_SERVICE_ALREADY_RUNNING) {
+                        return Err(ServiceError::NotifyFailed(format!(
+                            "StartServiceW failed with win32 error {err}"
+                        )));
+                    }
                 }
             }
         }
@@ -389,7 +417,7 @@ mod win_impl {
         reason = "Win32 OutputDebugStringW emits UTF-16 debug string"
     )]
     pub fn emit_windows_debug_log(message: &str) {
-        let wide = to_wide_nul(message);
+        let wide = debug_log_wide_nul(message);
         // SAFETY: `wide` is NUL-terminated UTF-16 valid for the call duration.
         unsafe {
             windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW(wide.as_ptr())
@@ -399,8 +427,9 @@ mod win_impl {
 
 #[cfg(windows)]
 pub use win_impl::{
-    demand_start_service, demand_start_service_with_args, emit_windows_debug_log,
-    query_service_process, stop_service,
+    demand_start_service, demand_start_service_with_args,
+    demand_start_service_with_verified_config, emit_windows_debug_log, query_service_process,
+    stop_service,
 };
 
 #[cfg(not(windows))]
@@ -426,6 +455,16 @@ pub fn demand_start_service_with_args(
     Err(ServiceError::NotifyFailed(format!(
         "Win32 SCM demand-start unavailable on non-Windows host for '{name}'"
     )))
+}
+
+#[cfg(not(windows))]
+pub fn demand_start_service_with_verified_config(
+    service_name: &str,
+    args: &[&str],
+    timeout_ms: u64,
+    _expected: ExpectedServiceConfig<'_>,
+) -> Result<u32, ServiceError> {
+    demand_start_service_with_args(service_name, args, timeout_ms)
 }
 
 #[cfg(not(windows))]
@@ -462,6 +501,20 @@ pub fn try_dispatch_service_with_args(
 ) -> Result<ScmDispatchOutcome, ServiceError> {
     let _ = validate_service_name(service_name)?;
     Ok(ScmDispatchOutcome::NotStartedByScm)
+}
+
+#[cfg(test)]
+mod debug_log_tests {
+    use super::debug_log_wide_nul;
+
+    #[test]
+    fn debug_log_wide_nul_replaces_interior_nuls() {
+        let wide = debug_log_wide_nul("alpha\0beta\0");
+        assert_eq!(wide.last().copied(), Some(0));
+        let inner = &wide[..wide.len().saturating_sub(1)];
+        assert!(!inner.contains(&0));
+        assert_eq!(String::from_utf16(inner).expect("utf16"), "alpha beta ");
+    }
 }
 
 #[cfg(test)]
