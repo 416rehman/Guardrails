@@ -47,3 +47,8 @@ hook:
   timeout_ms: 250
   fail_mode: open
   mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts: []

@@ -58,3 +58,8 @@ hook:
   mdm_ids:
     plist_domain: dev.opencode.cli
     registry_subkey: 'Software\Policies\OpenCode'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts: []

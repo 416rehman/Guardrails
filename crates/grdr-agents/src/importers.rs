@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
-    HookSpec, MacosSandbox, validate_slug_id,
+    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentIcon, AgentManifest,
+    AgentRoutes, AgentSupportTier, HookSpec, MacosSandbox, validate_slug_id,
 };
 
 const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
@@ -372,6 +372,7 @@ fn manifest_from_imported(
             autonomy_flags: Vec::new(),
         },
         hook: HookSpec::default(),
+        attribution: AgentAttributionSpec::default(),
     })
 }
 

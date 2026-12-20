@@ -62,3 +62,8 @@ hook:
   mdm_ids:
     plist_domain: com.google.gemini-cli
     registry_subkey: 'Software\Policies\Google\GeminiCli'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts: []

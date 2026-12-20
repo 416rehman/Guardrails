@@ -4,6 +4,8 @@
 use std::sync::OnceLock;
 
 use crate::limits_airgap::parse_airgap;
+pub use crate::limits_attribution::EndpointAttributionLimits;
+use crate::limits_attribution::parse_attribution;
 pub use crate::limits_connector_wasm::WasmComponentLimits;
 pub use crate::limits_docs::DocsLimits;
 use crate::limits_egress::parse_egress;
@@ -172,6 +174,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         },
         local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
         session_join: parse_session_join(sections)?,
+        attribution: parse_attribution(sections)?,
         hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
         mcp: parse_mcp(sections)?,
@@ -292,6 +295,10 @@ mod tests {
         assert_eq!(cfg.endpoint.windows_sensor.driver_max_payload_bytes, 65_536);
         assert_eq!(cfg.endpoint.sandbox.floor_pubkey_max_bytes, 512);
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
+        assert_eq!(cfg.endpoint.attribution.min_precision_bp, 9_900);
+        assert_eq!(cfg.endpoint.attribution.max_undetermined_bp, 500);
+        assert_eq!(cfg.endpoint.attribution.min_runs_per_family, 20);
+        assert_eq!(cfg.endpoint.attribution.max_candidate_sessions, 3);
         assert_eq!(cfg.endpoint.hook.offline_lock_timeout_ms, 50);
         assert_eq!(cfg.endpoint.hook.offline_lock_poll_ms, 5);
     }
