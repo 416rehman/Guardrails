@@ -285,35 +285,73 @@ else
   fail_assertion "hook_benign_allow" "expected exit 0 for git status, got ${ALLOW_RC}"
 fi
 
-BLOCK_EXEC_ERR=""
-BLOCK_EXEC_RC=0
-BLOCK_EXEC_ERR="$("${BIN_DIR}/grdr-hook" --agent claude-code --socket "${DECIDE_SOCK}" --state-dir "${DAEMON_STATE}" \
-  <<< '{"session_id":"sess-qa-e2e","tool_name":"Bash","tool_input":{"command":"git commit --no-verify -m test"}}' 2>&1)" || BLOCK_EXEC_RC=$?
-if [[ "${BLOCK_EXEC_RC}" -eq 2 ]] && grep -q "BLOCKED" <<< "${BLOCK_EXEC_ERR}" && grep -q "essentials.hook-bypass" <<< "${BLOCK_EXEC_ERR}"; then
-  record_assertion "hook_risky_exec_block" "true" "git commit --no-verify blocked deterministically (exit 2, essentials.hook-bypass)"
-else
-  fail_assertion "hook_risky_exec_block" "expected exit 2 BLOCKED for --no-verify, got rc=${BLOCK_EXEC_RC} err=${BLOCK_EXEC_ERR}"
-fi
+assert_claude_deny() {
+  local name="$1"
+  local label="$2"
+  local sock="$3"
+  local payload="$4"
+  local expected_rule="${5:-}"
+  local out_file="${WORK_DIR}/hook-out.json"
+  local err_file="${WORK_DIR}/hook-err.txt"
+  local rc=0
+  "${BIN_DIR}/grdr-hook" --agent claude-code --socket "${sock}" --state-dir "${DAEMON_STATE}" \
+    <<< "${payload}" >"${out_file}" 2>"${err_file}" || rc=$?
+  local detail
+  if detail="$(python3 - "${rc}" "${out_file}" "${err_file}" "${expected_rule}" <<'PY'
+import json, pathlib, sys
+rc, out_path, err_path, rule = int(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv[4]
+stdout = out_path.read_text(encoding="utf-8", errors="replace")
+stderr = err_path.read_text(encoding="utf-8", errors="replace")
+if rc != 0:
+    print(f"expected exit 0 with deny reply, got rc={rc} err={stderr.strip() or stdout.strip()}")
+    raise SystemExit(1)
+try:
+    payload = json.loads(stdout)
+except ValueError as err:
+    print(f"invalid JSON reply ({type(err).__name__}): {stdout.strip()}")
+    raise SystemExit(1)
+hook_out = payload.get("hookSpecificOutput") if isinstance(payload, dict) else None
+if not isinstance(hook_out, dict):
+    print(f"missing hookSpecificOutput: {payload!r}")
+    raise SystemExit(1)
+if hook_out.get("hookEventName") != "PreToolUse":
+    print(f"expected hookEventName PreToolUse, got {hook_out.get('hookEventName')!r}")
+    raise SystemExit(1)
+if hook_out.get("permissionDecision") != "deny":
+    print(f"expected permissionDecision deny, got {hook_out.get('permissionDecision')!r}")
+    raise SystemExit(1)
+reason = hook_out.get("permissionDecisionReason")
+if not isinstance(reason, str) or not reason.strip():
+    print(f"missing permissionDecisionReason: {payload!r}")
+    raise SystemExit(1)
+if not stderr.strip():
+    print("missing denial reason on stderr")
+    raise SystemExit(1)
+if rule and rule not in stderr and rule not in reason:
+    print(f"expected rule {rule} in denial reason, got err={stderr.strip()}")
+    raise SystemExit(1)
+PY
+  )"; then
+    if [[ -n "${expected_rule}" ]]; then
+      record_assertion "${name}" "true" "${label} denied deterministically (exit 0 reply, ${expected_rule})"
+    else
+      record_assertion "${name}" "true" "${label} denied deterministically (exit 0 reply)"
+    fi
+  else
+    fail_assertion "${name}" "${label}: ${detail}"
+  fi
+}
 
-BLOCK_FILE_ERR=""
-BLOCK_FILE_RC=0
-BLOCK_FILE_ERR="$("${BIN_DIR}/grdr-hook" --agent claude-code --socket "${DECIDE_SOCK}" --state-dir "${DAEMON_STATE}" \
-  <<< '{"session_id":"sess-qa-e2e","tool_name":"Write","tool_input":{"file_path":".claude/settings.json"}}' 2>&1)" || BLOCK_FILE_RC=$?
-if [[ "${BLOCK_FILE_RC}" -eq 2 ]] && grep -q "BLOCKED" <<< "${BLOCK_FILE_ERR}" && grep -q "essentials.agent-control-files" <<< "${BLOCK_FILE_ERR}"; then
-  record_assertion "hook_control_file_block" "true" ".claude/settings.json write blocked deterministically (exit 2, essentials.agent-control-files)"
-else
-  fail_assertion "hook_control_file_block" "expected exit 2 BLOCKED for control file, got rc=${BLOCK_FILE_RC} err=${BLOCK_FILE_ERR}"
-fi
+assert_claude_deny "hook_risky_exec_block" "git commit --no-verify" "${DECIDE_SOCK}" \
+  '{"session_id":"sess-qa-e2e","tool_name":"Bash","tool_input":{"command":"git commit --no-verify -m test"}}' \
+  "essentials.hook-bypass"
 
-FAILSAFE_RC=0
-FAILSAFE_ERR=""
-FAILSAFE_ERR="$("${BIN_DIR}/grdr-hook" --agent claude-code --socket "${MISSING_SOCK}" --state-dir "${DAEMON_STATE}" \
-  <<< '{"session_id":"sess-qa-e2e","tool_name":"Write","tool_input":{"file_path":".claude/settings.json"}}' 2>&1)" || FAILSAFE_RC=$?
-if [[ "${FAILSAFE_RC}" -eq 2 ]] && grep -q "BLOCKED" <<< "${FAILSAFE_ERR}"; then
-  record_assertion "hook_offline_failsafe" "true" "offline signed floor bundle blocked control-file write without daemon (exit 2)"
-else
-  fail_assertion "hook_offline_failsafe" "expected exit 2 offline BLOCKED, got rc=${FAILSAFE_RC} err=${FAILSAFE_ERR}"
-fi
+assert_claude_deny "hook_control_file_block" ".claude/settings.json write" "${DECIDE_SOCK}" \
+  '{"session_id":"sess-qa-e2e","tool_name":"Write","tool_input":{"file_path":".claude/settings.json"}}' \
+  "essentials.agent-control-files"
+
+assert_claude_deny "hook_offline_failsafe" "offline signed floor bundle" "${MISSING_SOCK}" \
+  '{"session_id":"sess-qa-e2e","tool_name":"Write","tool_input":{"file_path":".claude/settings.json"}}'
 
 DOCTOR_JSON="$("${BIN_DIR}/grdr" doctor --json --profile user)"
 if python3 -c "import json,sys; d=json.loads(sys.stdin.read()); sys.exit(0 if d.get('discovered_agent_count',0)>=1 and 'worst_severity' in d else 1)" <<< "${DOCTOR_JSON}"; then
