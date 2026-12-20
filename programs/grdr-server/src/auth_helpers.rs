@@ -23,11 +23,10 @@ pub(super) async fn run_console_request(
 ) -> Response {
     use grdr_schema::cedar::{TenantAction, TenantCaller, tenant_allows};
 
-    let caller = match ctx.kind {
-        super::PrincipalKind::AgentSession => TenantCaller::AgentSession,
-        super::PrincipalKind::Person
-        | super::PrincipalKind::ServiceAccount
-        | super::PrincipalKind::Device => TenantCaller::Account,
+    let caller = if crate::routes::gitops::GitopsStore::is_agent_lineage(&ctx) {
+        TenantCaller::AgentSession
+    } else {
+        TenantCaller::Account
     };
     let path = request
         .extensions()

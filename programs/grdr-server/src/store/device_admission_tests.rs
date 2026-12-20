@@ -1452,3 +1452,84 @@ async fn revoked_or_reenrolment_allowed_pending_devices_leave_waiting_queue_and_
         .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+impl Fleet {
+    async fn publish_org_intel(&self, id: &str) {
+        let sample =
+            include_str!("../../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+        let expires_at = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs(3600))
+            .expect("expiry");
+        self.state
+            .upsert_org_intel_pack(
+                DEFAULT_TENANT,
+                "acc-admin",
+                crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                    id: id.into(),
+                    version: 1,
+                    expires_at,
+                    mode: grdr_model::Mode::Ask,
+                    pack: sample.to_owned(),
+                },
+                jiff::Timestamp::now(),
+            )
+            .await
+            .expect("org intel pack");
+    }
+}
+
+#[tokio::test]
+async fn organisation_intel_follows_the_enrolment_lifecycle() {
+    let fleet = Fleet::new();
+    fleet.publish_org_intel("org.lifecycle").await;
+    let token = fleet.key(DEFAULT_TENANT, true, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "intel-lifecycle");
+
+    let (_, waiting) = fleet.device_call(&device, Some(&token), false).await;
+    let waiting = waiting.expect("reply");
+    assert_eq!(admission(&waiting), DeviceAdmission::Pending);
+    assert!(waiting.org_intel_packs.is_empty());
+
+    let (status, _) = fleet
+        .console("ApproveDeviceAdmission", json!({ "deviceId": device.id }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, admitted) = fleet.device_call(&device, None, false).await;
+    let admitted = admitted.expect("reply");
+    assert_eq!(admission(&admitted), DeviceAdmission::Admitted);
+    assert_eq!(admitted.org_intel_packs.len(), 1);
+
+    let (_, left) = fleet.device_call(&device, None, true).await;
+    let left = left.expect("reply");
+    assert_eq!(admission(&left), DeviceAdmission::Released);
+    assert!(left.org_intel_packs.is_empty());
+}
+
+#[tokio::test]
+async fn an_organisation_intel_store_fault_does_not_block_the_check_in() {
+    let fleet = Fleet::new();
+    fleet.publish_org_intel("org.fault").await;
+    let org = grdr_ports::OrgId::new(DEFAULT_TENANT).expect("org");
+    {
+        let _gate = fleet.state.kv.lock().await;
+        fleet
+            .state
+            .kv
+            .for_org(&org)
+            .expect("view")
+            .put(
+                "org_intel",
+                &crate::store::org_intel_store::org_watermarks_key(&org),
+                crate::store::kv::Expect::Any,
+                &"corrupt-seal".to_owned(),
+            )
+            .expect("corrupt the watermark row");
+    }
+    let token = fleet.key(DEFAULT_TENANT, false, 5).await;
+    let device = TestEndpoint::named(&fleet.state, "intel-fault");
+    let (status, reply) = fleet.device_call(&device, Some(&token), false).await;
+    assert_eq!(status, StatusCode::OK);
+    let reply = reply.expect("reply");
+    assert_eq!(admission(&reply), DeviceAdmission::Admitted);
+    assert!(reply.org_intel_packs.is_empty());
+}

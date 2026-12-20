@@ -102,13 +102,13 @@ struct CachedOperatorV1 {
 pub fn operator_v1_router(auth_state: AuthLayerState, live: LiveAppState) -> Router<()> {
     let routes = route_table::mount_plane(EndpointPlane::Operator);
     let cache = std::sync::Arc::new(tokio::sync::RwLock::new(None::<CachedOperatorV1>));
-    let dispatcher = Router::new()
-        .fallback(dispatch_live_operator_v1)
-        .with_state((routes, auth_state.clone(), live, cache))
-        .layer(middleware::from_fn_with_state(
-            auth_state,
-            require_dedicated_operator_auth,
-        ));
+    let dispatcher =
+        route_table::mount_plane_dispatcher(EndpointPlane::Operator, dispatch_live_operator_v1)
+            .with_state((routes, auth_state.clone(), live, cache))
+            .route_layer(middleware::from_fn_with_state(
+                auth_state,
+                require_dedicated_operator_auth,
+            ));
     Router::new().nest("/v1", dispatcher)
 }
 

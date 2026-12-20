@@ -13,7 +13,7 @@ name = "Owner"
 summary = "Runs the organisation: people, roles, sign-in, devices, keys, integrations and the provider workspace."
 permissions = [
   "overview.read", "inventory.read", "session.metadata.read", "session.saved_view.write", "finding.read", "policy.read",
-  "device.enrol", "device.manage", "keys.read", "integration.read", "integration.write",
+  "device.enrol", "device.manage", "keys.read", "keys.manage", "integration.read", "integration.write",
   "idp.read", "idp.manage", "account.read", "role.read", "role.assign", "audit.read",
   "compliance.read", "compliance.export", "access.evaluate", "step_up.request",
   "report.read", "delegation.use", "baseline.assign",
