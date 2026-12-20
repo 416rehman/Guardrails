@@ -44,6 +44,40 @@ function Fail-Assertion {
     throw "FAIL [$Name]: $Detail"
 }
 
+function Assert-ClaudeDeny {
+    param([string]$Name, [object]$Result, [string]$Detail)
+    if ($Result.ExitCode -ne 0) {
+        $errText = if (-not [string]::IsNullOrWhiteSpace($Result.Stderr)) { $Result.Stderr } else { $Result.Stdout }
+        Fail-Assertion -Name $Name -Detail "expected exit 0 with deny reply, got $($Result.ExitCode): $errText"
+    }
+    try {
+        $reply = $Result.Stdout | ConvertFrom-Json
+    } catch {
+        Fail-Assertion -Name $Name -Detail "invalid JSON deny reply: $($Result.Stdout)"
+    }
+    $hookOutProp = if ($null -ne $reply) { $reply.PSObject.Properties["hookSpecificOutput"] } else { $null }
+    $hookOut = if ($null -ne $hookOutProp) { $hookOutProp.Value } else { $null }
+    if ($null -eq $hookOut -or $hookOut -isnot [PSCustomObject]) {
+        Fail-Assertion -Name $Name -Detail "missing hookSpecificOutput in reply: $($Result.Stdout)"
+    }
+    $eventProp = $hookOut.PSObject.Properties["hookEventName"]
+    $decisionProp = $hookOut.PSObject.Properties["permissionDecision"]
+    $reasonProp = $hookOut.PSObject.Properties["permissionDecisionReason"]
+    if ($null -eq $eventProp -or $eventProp.Value -ne "PreToolUse") {
+        Fail-Assertion -Name $Name -Detail "expected hookEventName PreToolUse, got: $($Result.Stdout)"
+    }
+    if ($null -eq $decisionProp -or $decisionProp.Value -ne "deny") {
+        Fail-Assertion -Name $Name -Detail "expected permissionDecision deny, got: $($Result.Stdout)"
+    }
+    if ($null -eq $reasonProp -or [string]::IsNullOrWhiteSpace([string]$reasonProp.Value)) {
+        Fail-Assertion -Name $Name -Detail "missing permissionDecisionReason in reply: $($Result.Stdout)"
+    }
+    if ([string]::IsNullOrWhiteSpace($Result.Stderr)) {
+        Fail-Assertion -Name $Name -Detail "missing denial reason on stderr"
+    }
+    Add-Assertion -Name $Name -Passed $true -Detail $Detail
+}
+
 function Get-FreeTcpPort {
     $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
@@ -322,18 +356,12 @@ try {
     $blockRes = Invoke-ProcessWithStdin -FilePath $hookExe `
         -ArgumentList @("--agent", "claude-code", "--socket", $decidePipe, "--state-dir", $daemonState) `
         -StdinText '{"session_id":"sess-qa-win","tool_name":"Bash","tool_input":{"command":"git commit --no-verify -m test"}}'
-    if ($blockRes.ExitCode -ne 2 -or $blockRes.Stderr -notmatch "BLOCKED") {
-        Fail-Assertion -Name "hook_risky_exec_block" -Detail "expected exit 2 BLOCKED, got $($blockRes.ExitCode): $($blockRes.Stderr)"
-    }
-    Add-Assertion -Name "hook_risky_exec_block" -Passed $true -Detail "git commit --no-verify blocked deterministically (exit 2)"
+    Assert-ClaudeDeny -Name "hook_risky_exec_block" -Result $blockRes -Detail "git commit --no-verify denied deterministically (exit 0 reply)"
 
     $offlineRes = Invoke-ProcessWithStdin -FilePath $hookExe `
         -ArgumentList @("--agent", "claude-code", "--socket", $missingPipe, "--state-dir", $daemonState) `
         -StdinText '{"session_id":"sess-qa-win-offline","tool_name":"Write","tool_input":{"file_path":".claude/settings.json"}}'
-    if ($offlineRes.ExitCode -ne 2 -or $offlineRes.Stderr -notmatch "BLOCKED") {
-        Fail-Assertion -Name "hook_offline_failsafe" -Detail "expected exit 2 offline BLOCKED, got $($offlineRes.ExitCode): $($offlineRes.Stderr)"
-    }
-    Add-Assertion -Name "hook_offline_failsafe" -Passed $true -Detail "offline signed floor bundle blocked control-file write without daemon (exit 2)"
+    Assert-ClaudeDeny -Name "hook_offline_failsafe" -Result $offlineRes -Detail "offline signed floor bundle denied control-file write without daemon (exit 0 reply)"
 
     $docRes = Invoke-ProcessWithStdin -FilePath $grdrExe -ArgumentList @("doctor", "--json", "--profile", "user") -StdinText ""
     if ($docRes.ExitCode -ne 0) {

@@ -520,10 +520,9 @@ fn payloads_exceeding_max_decode_layers_fail_closed_to_unlocated() {
     let secret = format!("sk-proj-{}", "A1b2C3d4".repeat(4));
 
     let b64_4 = (0..4).fold(secret.clone(), |acc, _| STANDARD.encode(acc.as_bytes()));
-    assert!(
-        crate::decode_layers::decode_payload_layers_checked(b64_4.as_bytes())
-            .2
-            .is_none()
+    assert_eq!(
+        crate::decode_layers::decode_payload_layers_checked(b64_4.as_bytes()).2,
+        Some(crate::decode::DecodeStatus::LimitExceeded)
     );
     assert_eq!(pack.find_secret_spans(&b64_4), SecretSpans::Unlocated);
     assert_eq!(pack.scrub(&b64_4), pack.replacement);
