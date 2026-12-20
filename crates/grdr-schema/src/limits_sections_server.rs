@@ -24,6 +24,10 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        crate::limits_types_ops::DETECT_SECTION,
+        crate::limits_types_ops::DETECT_KEYS,
+    ),
+    (
         "server.lake",
         &[
             "small_org_day_max_objects",

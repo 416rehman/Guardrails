@@ -221,7 +221,7 @@ fn doc06_lineage_graph_depth_outward_identity_and_reconciliation() {
         })
         .unwrap();
     assert_eq!(
-        graph.descendants_bounded("sess-parent", 8),
+        graph.descendants_bounded("sess-parent", 8).unwrap(),
         vec!["sess-child"]
     );
 
@@ -547,9 +547,12 @@ fn doc06_endpoint_session_join_limits_drive_caps_depth_and_walk_bounds() {
             observed_at_ms: 300,
         })
         .unwrap_err();
-    assert_eq!(edge_cap_err.code, "GRDR-SESS-0002");
+    assert_eq!(edge_cap_err.code, "GRDR-SESS-0005");
 
     // Walk hop cap from config bounds both bounded and default traversals.
-    assert_eq!(graph.descendants_bounded("root", 8), vec!["child-1"]);
-    assert_eq!(graph.descendants("root"), vec!["child-1"]);
+    assert_eq!(
+        graph.descendants_bounded("root", 8).unwrap(),
+        vec!["child-1"]
+    );
+    assert_eq!(graph.descendants("root").unwrap(), vec!["child-1"]);
 }

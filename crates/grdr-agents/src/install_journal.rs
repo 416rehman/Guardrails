@@ -12,11 +12,20 @@ use serde::{Deserialize, Serialize};
 
 const MAX_JOURNAL_BYTES: u64 = 1_048_576;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "content", rename_all = "snake_case")]
 pub(crate) enum PriorFile {
     Absent,
     Present(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LayoutFileRecord {
+    pub(crate) path: PathBuf,
+    pub(crate) prior: PriorFile,
+    #[serde(default)]
+    pub(crate) prior_executable: bool,
+    pub(crate) post_install_sha256: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -26,6 +35,8 @@ pub(crate) struct HookBackupJournal {
     pub(crate) post_install_sha256: Option<String>,
     #[serde(default)]
     pub(crate) hook_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) files: Vec<LayoutFileRecord>,
 }
 
 pub(crate) struct JournalRestoreOutcome {
@@ -99,11 +110,68 @@ pub(crate) fn write_journal_if_absent(
         prior,
         post_install_sha256: Some(sha256_hex(post_install_bytes)),
         hook_command: Some(hook_command.to_owned()),
+        files: Vec::new(),
     };
     let journal_bytes = serde_json::to_vec_pretty(&journal)
         .map_err(|e| format!("failed serializing backup journal: {e}"))?;
     fs.atomic_write_nofollow(journal_path, &journal_bytes, true)?;
     Ok(true)
+}
+
+pub(crate) fn read_layout_journal(
+    journal_path: &Path,
+    fs: &dyn LocalFsPort,
+) -> Result<Option<HookBackupJournal>, String> {
+    fs.check_no_ancestor_symlinks(journal_path)?;
+    match fs.inspect_nofollow(journal_path)? {
+        RegularEntryKind::Missing => return Ok(None),
+        RegularEntryKind::File => {}
+        RegularEntryKind::Dir | RegularEntryKind::UnsafeOrOther => {
+            return Err(format!(
+                "refusing symlink or non-regular backup journal at {}",
+                journal_path.display()
+            ));
+        }
+    }
+    let raw_journal = fs.read_bounded_regular_string(journal_path, MAX_JOURNAL_BYTES)?;
+    let journal: HookBackupJournal = serde_json::from_str(&raw_journal)
+        .map_err(|e| format!("corrupt backup journal {}: {e}", journal_path.display()))?;
+    Ok(Some(journal))
+}
+
+pub(crate) fn write_layout_journal(
+    journal_path: &Path,
+    records: Vec<LayoutFileRecord>,
+    hook_command: &str,
+    fs: &dyn LocalFsPort,
+) -> Result<(), String> {
+    fs.check_no_ancestor_symlinks(journal_path)?;
+    match fs.inspect_nofollow(journal_path)? {
+        RegularEntryKind::Missing | RegularEntryKind::File => {}
+        RegularEntryKind::Dir | RegularEntryKind::UnsafeOrOther => {
+            return Err(format!(
+                "refusing symlink or non-regular backup journal at {}",
+                journal_path.display()
+            ));
+        }
+    }
+    let prior = records
+        .first()
+        .map_or(PriorFile::Absent, |rec| rec.prior.clone());
+    let first_sha = records.first().map(|rec| rec.post_install_sha256.clone());
+    let journal = HookBackupJournal {
+        prior,
+        post_install_sha256: first_sha,
+        hook_command: Some(hook_command.to_owned()),
+        files: records,
+    };
+    let journal_bytes = serde_json::to_vec_pretty(&journal)
+        .map_err(|e| format!("failed serializing backup journal: {e}"))?;
+    fs.atomic_write_nofollow(journal_path, &journal_bytes, true)
+}
+
+pub(crate) fn content_sha256_hex(bytes: &[u8]) -> String {
+    sha256_hex(bytes)
 }
 
 pub(crate) fn read_journal_hook_command(

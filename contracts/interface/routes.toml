@@ -44,6 +44,10 @@ id = "policy.changed"
 query_keys = ["packs", "browserPolicies", "overview"]
 
 [[topic]]
+id = "policy.org_intel"
+query_keys = ["packs", "overview"]
+
+[[topic]]
 id = "inventory.device"
 query_keys = ["devices", "devicesPage", "agentsPage", "mcpServersPage", "artifactsPage", "overview"]
 

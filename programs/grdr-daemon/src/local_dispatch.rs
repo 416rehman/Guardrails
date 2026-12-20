@@ -23,6 +23,7 @@ use crate::approval_ops::{
 use crate::local_queries::{
     handle_list_receipts, handle_local_status, handle_query_history, handle_query_spool,
 };
+use crate::mcp_obs::handle_mcp_observation_frame;
 use crate::p8_scrub::scrub_p8_text;
 use crate::sensor_ingest::handle_sensor_ingest_frame;
 use crate::state::{AuthenticatedClientInfo, CallerPrincipal, DaemonState, DecisionOrigin};
@@ -100,6 +101,17 @@ pub fn handle_authenticated_client<S: FrameStream>(
                     &mut chan,
                     stream_id,
                     &req,
+                    state,
+                    &clock,
+                    &client.principal,
+                    client.decide_origin,
+                );
+            }
+            Some(WirePayload::McpObservation(obs)) if service == EndpointServiceKind::Decide => {
+                handle_mcp_observation_frame(
+                    &mut chan,
+                    stream_id,
+                    &obs,
                     state,
                     &clock,
                     &client.principal,
@@ -204,6 +216,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
             claimed_session_id: (!req.session_id.trim().is_empty())
                 .then(|| req.session_id.trim().to_owned()),
             root_session_id: None,
+            approval_denied: false,
         },
     };
     if let Err(err) = chan.send_frame(WireFrame::with_payload(
@@ -395,7 +408,7 @@ mod tests {
         ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, SigningKeypairExt,
     };
     use grdr_store_local::daemon_codecs::{decode_history_entries_json, encode_grant_json};
-    use grdr_wire::messages::{WireActionClass, WireControlPoint};
+    use grdr_wire::messages::{WireActionClass, WireControlPoint, WireEnforcementMode};
     use std::path::PathBuf;
 
     #[test]
@@ -457,6 +470,16 @@ mod tests {
         assert_eq!(
             doc.get("identity_signing_custody").and_then(|v| v.as_str()),
             Some("software-file")
+        );
+        let health = status_resp.health.as_ref().expect("status carries health");
+        assert_eq!(
+            health.daemon_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert!(!health.active_pack_ids.is_empty());
+        assert_ne!(
+            health.enforcement_mode,
+            WireEnforcementMode::Unspecified as i32
         );
 
         // Privileged DecideRequest evaluation, grant issue/revoke, kill-switch, and history query.

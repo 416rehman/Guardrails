@@ -8,6 +8,7 @@ pub enum LiveTopic {
     SessionVerdict,
     ApprovalDecided,
     PolicyChanged,
+    PolicyOrgIntel,
     InventoryDevice,
     FindingUpdated,
     KillSwitchUpdated,
@@ -23,10 +24,11 @@ pub enum LiveTopic {
 }
 
 impl LiveTopic {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::SessionVerdict,
         Self::ApprovalDecided,
         Self::PolicyChanged,
+        Self::PolicyOrgIntel,
         Self::InventoryDevice,
         Self::FindingUpdated,
         Self::KillSwitchUpdated,
@@ -47,6 +49,7 @@ impl LiveTopic {
             Self::SessionVerdict => "session.verdict",
             Self::ApprovalDecided => "approval.decided",
             Self::PolicyChanged => "policy.changed",
+            Self::PolicyOrgIntel => "policy.org_intel",
             Self::InventoryDevice => "inventory.device",
             Self::FindingUpdated => "finding.updated",
             Self::KillSwitchUpdated => "kill_switch.updated",
@@ -68,6 +71,7 @@ impl LiveTopic {
             "session.verdict" => Some(Self::SessionVerdict),
             "approval.decided" => Some(Self::ApprovalDecided),
             "policy.changed" => Some(Self::PolicyChanged),
+            "policy.org_intel" => Some(Self::PolicyOrgIntel),
             "inventory.device" => Some(Self::InventoryDevice),
             "finding.updated" => Some(Self::FindingUpdated),
             "kill_switch.updated" => Some(Self::KillSwitchUpdated),

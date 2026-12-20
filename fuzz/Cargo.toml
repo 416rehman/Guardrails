@@ -16,6 +16,7 @@ grdr-agents = { path = "../crates/grdr-agents" }
 grdr-conformance = { path = "../crates/grdr-conformance" }
 grdr-core = { path = "../crates/grdr-core" }
 grdr-fastpath = { path = "../crates/grdr-fastpath" }
+grdr-hook-capture = { path = "../crates/grdr-hook-capture" }
 grdr-llm-proto = { path = "../crates/grdr-llm-proto" }
 grdr-mcp-proto = { path = "../crates/grdr-mcp-proto" }
 grdr-model = { path = "../crates/grdr-model" }
@@ -39,6 +40,13 @@ bench = false
 [[bin]]
 name = "fuzz_hook_codec"
 path = "fuzz_targets/fuzz_hook_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_hook_capture"
+path = "fuzz_targets/fuzz_hook_capture.rs"
 test = false
 doc = false
 bench = false
