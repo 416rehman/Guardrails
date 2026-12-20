@@ -473,8 +473,8 @@ impl AppState {
         let _ = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
         report.reported_at = report.reported_at.min(now);
 
+        let device_org = self.org_for_device_or_credential(&device_id).await?;
         let mut guard = self.inner.write().await;
-        let device_org = guard.org_for_device(&device_id).to_owned();
         let audit = AuditEntry {
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
@@ -570,13 +570,12 @@ impl AppState {
                     return None;
                 }
                 let profile = match &credential.issuer {
-                    CredentialIssuer::DeploymentKey { id } => credentials
+                    CredentialIssuer::DeploymentKey(id) => credentials
                         .deployment_keys
                         .get(id)
                         .and_then(|dk| deployment_profile_from_str(&dk.key.install_profile).ok())
                         .unwrap_or(InstallProfile::User),
-                    CredentialIssuer::AttestedHardware { install_profile }
-                    | CredentialIssuer::WorkloadOidc { install_profile } => *install_profile,
+                    CredentialIssuer::EnrolmentRule(_) => InstallProfile::Protected,
                 };
                 Some((
                     device.id.clone(),

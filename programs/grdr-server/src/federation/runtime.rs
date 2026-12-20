@@ -26,6 +26,7 @@ use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, CODE_API_INTERNAL, ConnectCode,
 };
+use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
 
 use super::ledger::TokenUseLedger;
@@ -75,7 +76,8 @@ impl TenantFederationState {
             trusted_idp_keys_by_issuer: BTreeMap::new(),
             trusted_ssf_keys_by_issuer: BTreeMap::new(),
             workload_trust_anchors: BTreeMap::new(),
-            trusted_hardware_ca_keys: BTreeMap::new(),
+            trusted_hardware_roots: BTreeMap::new(),
+            enrolment_rules: BTreeMap::new(),
             user_bindings: BTreeMap::new(),
             scim_users: BTreeMap::new(),
             scim_groups: BTreeMap::new(),
@@ -94,6 +96,7 @@ impl TenantFederationState {
             },
             ssf_events: Vec::new(),
             outward_receipts: Vec::new(),
+            enrolled_devices: BTreeMap::new(),
             adopted_credentials: Vec::new(),
             external_registries: Vec::new(),
             agent365_license: Agent365LicenseState::Licensed,
@@ -219,10 +222,13 @@ fn build_federation_state(
         }
     }
     let ledger = TokenUseLedger::from_app(&app);
+    let enrol_limiter = TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits));
     FederationState {
         app,
         runtime: Arc::new(RwLock::new(rt)),
         ledger,
+        enrol_limiter,
+        trusted_proxies: Arc::default(),
         state_dir,
         load_error,
     }
@@ -239,8 +245,13 @@ fn empty_runtime(
     let dev_sig = app
         .signing_key
         .sign_bytes("grdr.fed.dev.v1", b"dev-hmac-key");
+    let challenge_sig = app
+        .signing_key
+        .sign_bytes("grdr.fed.enrol_challenge.v1", b"enrol-challenge-hmac-key");
     let org_hmac_key = Zeroizing::new(grdr_crypto::sha256_digest(org_sig.as_bytes()));
     let device_hmac_key = Zeroizing::new(grdr_crypto::sha256_digest(dev_sig.as_bytes()));
+    let enrol_challenge_hmac_key =
+        Zeroizing::new(grdr_crypto::sha256_digest(challenge_sig.as_bytes()));
     let snapshot_key = app.signing_key.derive_aead_key("grdr.fed.snapshot.v1");
     let key_ring = TokenKeyRing::from_active(Arc::new(app.signing_key.clone()));
     FederationRuntime {
@@ -248,12 +259,31 @@ fn empty_runtime(
         limits,
         org_hmac_key,
         device_hmac_key,
+        enrol_challenge_hmac_key,
         snapshot_key,
         key_ring,
         device_codes: BTreeMap::new(),
         user_code_index: BTreeMap::new(),
         tenants: BTreeMap::new(),
     }
+}
+
+/// The organisation whose trust domain is `trust_domain`, which a machine names to say where it joins.
+pub(super) fn tenant_for_trust_domain<'a>(
+    rt: &'a FederationRuntime,
+    trust_domain: &str,
+) -> Option<&'a str> {
+    let wanted = trust_domain.trim().to_ascii_lowercase();
+    let mut matches = rt
+        .tenants
+        .keys()
+        .map(String::as_str)
+        .filter(|tenant_id| tenant_trust_domain(tenant_id) == wanted);
+    let only = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(only)
 }
 
 pub fn tenant_trust_domain(tenant_id: &str) -> String {

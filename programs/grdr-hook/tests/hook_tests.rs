@@ -921,6 +921,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskValidMetadata => send_verdict(
@@ -943,6 +944,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskMalformedMetadata => send_verdict(
@@ -963,6 +965,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::WrongAckId => {
@@ -1153,6 +1156,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskValidMetadata => send_verdict(
@@ -1175,6 +1179,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskMalformedMetadata => send_verdict(
@@ -1195,6 +1200,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::WrongAckId => {

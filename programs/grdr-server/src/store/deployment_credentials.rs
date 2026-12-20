@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::device_credentials::{
-    CredentialIssuer, DeploymentCredential, DeviceCredential, check_enrol_slot,
-    ensure_tenant_realm, forbidden, invalid_proof, valid_key,
+    DeploymentCredential, DeviceCredential, check_enrol_slot, ensure_tenant_realm, forbidden,
+    invalid_proof, valid_key,
 };
 
 /// The domain of the keyed digest a deployment key is stored as.
@@ -26,12 +26,11 @@ pub(super) fn require_issuing_key(
     keys: &BTreeMap<String, DeploymentCredential>,
     device: &DeviceCredential,
 ) -> Result<(), CodedError> {
-    match &device.issuer {
-        CredentialIssuer::DeploymentKey { id } if keys.contains_key(id) => Ok(()),
-        CredentialIssuer::DeploymentKey { .. } => {
+    match device.issuer.deployment_key_id() {
+        Some(id) if !keys.contains_key(id) => {
             Err(forbidden("Issuing deployment key is unavailable."))
         }
-        CredentialIssuer::AttestedHardware { .. } | CredentialIssuer::WorkloadOidc { .. } => Ok(()),
+        _ => Ok(()),
     }
 }
 
@@ -271,7 +270,7 @@ impl AppState {
         body_device_id: Option<&str>,
         body_key: Option<&TrustedKeyInfo>,
     ) -> Result<(), CodedError> {
-        let deployment = self.active_deployment_key(token, Timestamp::now())?;
+        let _ = self.active_deployment_key(token, Timestamp::now())?;
         if body_device_id.is_some_and(|id| id != proof.device_id) {
             return Err(forbidden(
                 "Check-in device ID does not match the credential.",
@@ -295,10 +294,17 @@ impl AppState {
         };
         let has_inventory = in_memory || in_storage;
         let credentials = self.credentials()?;
+        let token_digest = self.enrolment_key_digest(token);
+        let entry = find_active_deployment_key(
+            &credentials.deployment_keys,
+            &token_digest,
+            Timestamp::now(),
+        )
+        .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?;
         let max_devices = self.limits.server.enrolment.max_devices_default as usize;
         check_enrol_slot(
             &credentials,
-            &deployment.org_id,
+            &entry.org_id,
             &proof.device_id,
             key,
             has_inventory,

@@ -33,6 +33,7 @@ import {
   useInventorySummary,
 } from "../components/useInventorySummary";
 import type { ConsoleSearchParams } from "../searchSchema";
+import { EnrolmentRulesSection } from "./EnrolmentRulesSection";
 
 type InventoryView = "hexmap" | "table";
 type LifecycleView = "current" | DeviceLifecycle | "all";
@@ -557,6 +558,8 @@ export function InventoryEndpointsSection({
           />
         </VStack>
       </Card>
+
+      <EnrolmentRulesSection onSelectDevice={onSelectDevice} />
     </>
   );
 }
