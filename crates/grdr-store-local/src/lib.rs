@@ -11,11 +11,13 @@ mod principal_records;
 pub mod recorder;
 mod recorder_activity;
 mod recorder_retention;
+pub mod session_spill;
 mod snapshot_hwm;
 pub mod snapshot_seal;
 pub mod spool;
 pub mod spool_io;
 mod spool_recover;
+mod sqlite_open;
 pub mod zstd_frame;
 
 use std::collections::BTreeMap;

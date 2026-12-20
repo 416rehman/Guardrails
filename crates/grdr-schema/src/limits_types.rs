@@ -86,6 +86,7 @@ pub struct EndpointLimits {
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
     pub mcp: crate::limits_mcp::EndpointMcpLimits,
+    pub session: crate::limits_session::EndpointSessionLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
