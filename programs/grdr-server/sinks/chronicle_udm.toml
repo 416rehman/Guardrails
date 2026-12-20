@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "chronicle_udm"
+transport = "http_post"
+codec = "chronicle_udm"
+streams = ["decision"]
+
+[auth]
+schemes = ["bearer", "oauth2_client_credentials"]

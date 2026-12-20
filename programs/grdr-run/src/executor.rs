@@ -107,11 +107,7 @@ pub fn build_os_containment_spec(
         PlatformContainmentPlan::Linux { plan: linux_plan } => (
             linux_plan.cgroup_memory_bytes,
             linux_plan.cgroup_pids_max,
-            linux_plan
-                .seccomp_denied_syscalls
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
+            linux_plan.seccomp_denied_syscalls.clone(),
             if linux_plan.unshare_network_except_proxy
                 && plan.strategy == ContainmentStrategy::WrapAgent
             {

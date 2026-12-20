@@ -255,7 +255,7 @@ fn plans_delegate_wrap_tools_wrap_agent_and_scrubs_secrets() {
     match lin_plan.platform {
         PlatformContainmentPlan::Linux { plan } => {
             assert!(plan.unshare_network_except_proxy);
-            assert!(plan.seccomp_denied_syscalls.contains(&"ptrace"));
+            assert!(plan.seccomp_denied_syscalls.iter().any(|s| s == "ptrace"));
         }
         _ => panic!("expected Linux plan"),
     }
