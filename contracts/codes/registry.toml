@@ -367,6 +367,8 @@ GRDR-INFER-0003 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs
 GRDR-INFER-0004 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs" }
 GRDR-INFER-0005 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs" }
 GRDR-INFER-0006 = { owner = "grdr-infer", file = "programs/grdr-infer/src/lib.rs" }
+GRDR-INST-0001 = { owner = "grdr-wire", file = "crates/grdr-wire/src/install_file.rs", shared_with = ["grdr", "grdr-server"] }
+GRDR-INST-0002 = { owner = "grdr", file = "programs/grdr/src/enrol_install.rs" }
 GRDR-INT-0001 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
 GRDR-INT-0002 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
 GRDR-INT-0003 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
@@ -389,13 +391,13 @@ GRDR-INT-0018 = { owner = "grdr-integrations", file = "crates/grdr-integrations/
 GRDR-INT-0019 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
 GRDR-INT-0020 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
 GRDR-INT-0021 = { owner = "grdr-integrations", file = "crates/grdr-integrations/src/lib.rs" }
-GRDR-HOOK-0001 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
-GRDR-HOOK-0002 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
-GRDR-HOOK-0003 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
-GRDR-HOOK-0004 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
-GRDR-HOOK-0005 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
-GRDR-HOOK-0006 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
-GRDR-HOOK-0007 = { owner = "grdr-hook", file = "programs/grdr-hook/src/json_scan.rs" }
+GRDR-HOOK-0001 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture/src/json_scan.rs" }
+GRDR-HOOK-0002 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture/src/json_scan.rs" }
+GRDR-HOOK-0003 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture/src/json_scan.rs" }
+GRDR-HOOK-0004 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture/src/json_scan.rs" }
+GRDR-HOOK-0005 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture/src/json_scan.rs" }
+GRDR-HOOK-0006 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture/src/json_scan.rs" }
+GRDR-HOOK-0007 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture/src/json_scan.rs" }
 GRDR-HOOK-0008 = { owner = "grdr-hook", file = "programs/grdr-hook/src/ipc_client.rs" }
 GRDR-HOOK-0009 = { owner = "grdr-hook", file = "programs/grdr-hook/benches/hook_lookup.rs" }
 GRDR-INTEL-0001 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
@@ -589,6 +591,7 @@ GRDR-RUN-0004 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-RUN-0005 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-RUN-0006 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-RUN-0007 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
+GRDR-RUN-0008 = { owner = "grdr-run", file = "programs/grdr-run/src/lib.rs" }
 GRDR-SAAS-0001 = { owner = "grdr-saas", file = "crates/grdr-saas/src/lib.rs" }
 GRDR-SAAS-0002 = { owner = "grdr-saas", file = "crates/grdr-saas/src/lib.rs" }
 GRDR-SAAS-0003 = { owner = "grdr-saas", file = "crates/grdr-saas/src/lib.rs" }

@@ -46,6 +46,9 @@ hook:
   all_events: [PreToolUse, PostToolUse]
   payload_session_keys: [session_id]
   response_format: decision-reason
+  observe_response:
+    stdout: ""
+    exit_code: 0
   default_event: PreToolUse
   timeout_ms: 250
   fail_mode: closed

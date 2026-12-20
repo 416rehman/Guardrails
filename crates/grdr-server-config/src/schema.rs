@@ -14,14 +14,6 @@ pub(crate) struct BootKey {
     pub(crate) apply: fn(&mut BootFile, &str) -> Result<(), String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum KeysBackendKind {
-    Local,
-    Kms,
-    Pkcs11,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BootFile {
@@ -122,10 +114,7 @@ pub(crate) struct ObjectStoreKeys {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct KeysKeys {
-    pub(crate) backend: Option<KeysBackendKind>,
-    pub(crate) endpoint: Option<String>,
-    pub(crate) key_id: Option<String>,
-    pub(crate) pkcs11_socket: Option<PathBuf>,
+    pub(crate) config_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -157,7 +146,8 @@ pub struct BootConfig {
     pub bus_credentials_file: Option<PathBuf>,
     pub outbox_key_file: Option<PathBuf>,
     pub object_store: ObjectStoreConfig,
-    pub keys: KeysConfig,
+    /// The Keys back end settings file; unset means the `local` root key in the state directory.
+    pub keys_config_file: Option<PathBuf>,
     pub tls: TlsConfig,
 }
 
@@ -186,19 +176,6 @@ pub struct ObjectStoreConfig {
     pub backup_bucket: Option<String>,
     pub region: Option<String>,
     pub path_style: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeysConfig {
-    Local,
-    Kms {
-        endpoint: String,
-        key_id: Option<String>,
-    },
-    Pkcs11 {
-        socket: PathBuf,
-        key_id: Option<String>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,27 +335,9 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         },
     },
     BootKey {
-        key: "keys.backend",
-        env: "GRDR_KEYS_BACKEND",
-        apply: |f, v| {
-            f.keys.backend = Some(KeysBackendKind::parse(v)?);
-            Ok(())
-        },
-    },
-    BootKey {
-        key: "keys.endpoint",
-        env: "GRDR_KEYS_ENDPOINT",
-        apply: |f, v| set_text(&mut f.keys.endpoint, v),
-    },
-    BootKey {
-        key: "keys.key_id",
-        env: "GRDR_KEYS_KEY_ID",
-        apply: |f, v| set_text(&mut f.keys.key_id, v),
-    },
-    BootKey {
-        key: "keys.pkcs11_socket",
-        env: "GRDR_KEYS_PKCS11_SOCKET",
-        apply: |f, v| set_path(&mut f.keys.pkcs11_socket, v),
+        key: "keys.config_file",
+        env: "GRDR_KEYS_CONFIG_FILE",
+        apply: |f, v| set_path(&mut f.keys.config_file, v),
     },
     BootKey {
         key: "tls.cert_file",
@@ -421,17 +380,6 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         apply: |f, v| set_path(&mut f.tls.operator_client_ca_file, v),
     },
 ];
-
-impl KeysBackendKind {
-    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "local" => Ok(Self::Local),
-            "kms" => Ok(Self::Kms),
-            "pkcs11" => Ok(Self::Pkcs11),
-            _ => Err("expected local, kms, or pkcs11".into()),
-        }
-    }
-}
 
 impl ServerTlsConfig {
     pub fn is_enabled(&self) -> bool {

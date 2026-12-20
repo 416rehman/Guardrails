@@ -69,7 +69,7 @@ web_dir = "/usr/share/grdr/operator-web"  # GRDR_OPERATOR_WEB_DIR, --operator-we
 listen = "0.0.0.0:9091"               # GRDR_MANAGEMENT_BIND, --management-bind; serves /livez and /readyz
 
 [keys]
-backend = "local"                     # GRDR_KEYS_BACKEND: local, kms or pkcs11
+config_file = "/etc/grdr/keys.json"  # GRDR_KEYS_CONFIG_FILE; Keys back end settings, unset: a local root key in the state directory
 
 [tls]
 ca_file = "/etc/grdr/certs/ca.crt"    # GRDR_TLS_CA_FILE; private CA bundle for server storage and preflight
@@ -147,9 +147,9 @@ Every API method declares its rate class, idempotency, etag and audit class, and
 
 ## Device enrollment and reporting
 
-Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. The key belongs to that organisation, and every machine that joins with it lands there. Set `requires_approval` to hold new machines in the admission queue until an administrator approves them (`ListDeviceAdmissions`, `ApproveDeviceAdmission`); a held machine keeps its local protection but receives no organisation packs or grants. `ReleaseDevice` lets a joined machine leave. The server keeps only a digest of each key, keyed by its `enrolment-digest.key` secret, and shows the key once when it creates it. Rotating the fleet signing key (`signing.key`) keeps outstanding deployment keys valid, whereas `enrol.toml` files signed with the old fleet key end and must be re-issued; replacing `enrolment-digest.key` invalidates outstanding deployment keys. Each use is counted atomically, so a key's `max_uses` holds under concurrent joins. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
+Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. The key belongs to that organisation, and every machine that joins with it lands there. Set `requires_approval` to hold new machines in the admission queue until an administrator approves them (`ListDeviceAdmissions`, `ApproveDeviceAdmission`); a held machine keeps its local protection but receives no organisation packs or grants. `ReleaseDevice` lets a joined machine leave. The server keeps only a digest of each key, keyed by its `enrolment-digest.key` secret, and shows the key once when it creates it. Rotating the fleet signing key (`signing.key` in the `embedded` profile; the Keys back end holds it in `ha` and `distributed`) keeps outstanding deployment keys valid, whereas `enrol.toml` files signed with the old fleet key end and must be re-issued; replacing `enrolment-digest.key` invalidates outstanding deployment keys. Each use is counted atomically, so a key's `max_uses` holds under concurrent joins. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
 
-`RenderMdmConfig` builds the script or profile for an MDM from the same `grdr join` line the CLI parses, with the installed program's absolute path. Each MDM receives the enrolment key through its own secret channel, never inside a shared script:
+`RenderMdmConfig` builds the script or profile for an MDM from the same `grdr install apply` line the CLI parses, with the installed program's absolute path. The script writes the signed `enrol.toml` and an `install.toml` (schema `grdr.install.v1alpha1`, the one install settings file the packages read) to a private folder: Protected, protect on first run, the update authority you asked for and the server to join. Each MDM receives the enrolment key through its own secret channel, never inside a shared script:
 
 | MDM | Where the key goes |
 | --- | --- |
