@@ -1447,7 +1447,7 @@ verification = ["cargo test -p grdr-identity"]
 crate = "grdr-identity"
 file = "crates/grdr-identity/src/linux_keyring.rs"
 symbol = "add_user_key"
-lines = "20-52"
+lines = "31-65"
 invariant = "Invokes Linux SYS_add_key syscall with NUL-terminated CStr type/description and bounded secret byte slice returning KEY_SPEC_USER_KEYRING key serial."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
@@ -1455,8 +1455,35 @@ verification = ["cargo test -p grdr-identity"]
 [[entry]]
 crate = "grdr-identity"
 file = "crates/grdr-identity/src/linux_keyring.rs"
+symbol = "grant_owner_perms"
+lines = "70-124"
+invariant = "Temporarily invokes Linux SYS_keyctl KEYCTL_LINK and KEYCTL_UNLINK with integer keyring constants only (no pointers) under SESSION_LINK_LOCK to set owner-only permissions on a user-keyring key."
+owner = "identity"
+verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-identity"
+file = "crates/grdr-identity/src/linux_keyring.rs"
+symbol = "set_key_perms"
+lines = "126-137"
+invariant = "Invokes Linux SYS_keyctl(KEYCTL_SETPERM) with integer key serial and USER_KEY_PERMS bitmask (KEY_POS_ALL | KEY_USR_ALL; group and other stay 0) with no pointers."
+owner = "identity"
+verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-identity"
+file = "crates/grdr-identity/src/linux_keyring.rs"
+symbol = "session_links_user_keyring"
+lines = "139-199"
+invariant = "Invokes Linux SYS_keyctl KEYCTL_GET_KEYRING_ID and KEYCTL_READ against a bounded Vec<i32> buffer (MAX_SESSION_LINKS) and fails closed if kernel size exceeds the buffer."
+owner = "identity"
+verification = ["cargo test -p grdr-identity"]
+
+[[entry]]
+crate = "grdr-identity"
+file = "crates/grdr-identity/src/linux_keyring.rs"
 symbol = "lookup_user_key_serial"
-lines = "54-114"
+lines = "201-261"
 invariant = "Invokes Linux SYS_request_key and fallback SYS_keyctl(KEYCTL_SEARCH) over NUL-terminated CStr type and description strings to resolve key serial."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
@@ -1465,7 +1492,7 @@ verification = ["cargo test -p grdr-identity"]
 crate = "grdr-identity"
 file = "crates/grdr-identity/src/linux_keyring.rs"
 symbol = "request_user_key"
-lines = "116-152"
+lines = "263-299"
 invariant = "Invokes Linux SYS_keyctl(KEYCTL_READ) against bounded Zeroizing buffer up to MAX_KEYRING_BYTES and fails closed if kernel size exceeds buffer."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
@@ -1474,7 +1501,7 @@ verification = ["cargo test -p grdr-identity"]
 crate = "grdr-identity"
 file = "crates/grdr-identity/src/linux_keyring.rs"
 symbol = "revoke_user_key"
-lines = "154-188"
+lines = "301-335"
 invariant = "Invokes Linux SYS_keyctl(KEYCTL_REVOKE) then KEYCTL_UNLINK on resolved i32 key serial inside KEY_SPEC_USER_KEYRING."
 owner = "identity"
 verification = ["cargo test -p grdr-identity"]
