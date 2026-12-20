@@ -248,7 +248,8 @@ impl WslGuestListener {
             VmId: GUID::from_u128(0),
             ServiceId: GUID::from_u128(0),
         };
-        let mut peer_len = i32::try_from(std::mem::size_of::<SOCKADDR_HV>()).ok()?;
+        let expected_len = i32::try_from(std::mem::size_of::<SOCKADDR_HV>()).ok()?;
+        let mut peer_len = expected_len;
         #[allow(unsafe_code, reason = "Accept one pending guest connection.")]
         // SAFETY: self.socket is a listening socket; peer is a SOCKADDR_HV of peer_len bytes.
         let raw = unsafe {
@@ -267,6 +268,10 @@ impl WslGuestListener {
         )]
         // SAFETY: raw is a fresh socket returned by accept and is owned only here.
         let socket = unsafe { OwnedSocket::from_raw_socket(raw as u64 as _) };
+        if peer_len < expected_len || peer.Family != AF_HYPERV {
+            drop(socket);
+            return None;
+        }
         Some(GuestConnection {
             stream: TcpStream::from(socket),
             vm_id: guid_text(&peer.VmId),

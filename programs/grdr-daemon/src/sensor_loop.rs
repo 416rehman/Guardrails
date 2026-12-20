@@ -24,6 +24,13 @@ const SENSOR_INTERACTIVE_YIELD_STEP: Duration = Duration::from_millis(5);
 const MAX_SENSOR_INTERACTIVE_YIELD_STEPS: u32 = 50;
 const DISPATCH_SOURCE: &str = "sensor-dispatch";
 
+fn sensor_batch_limit() -> usize {
+    grdr_schema::limits::load_embedded_limits()
+        .map(|limits| limits.endpoint.windows_sensor.wsl_stream_max_frames_per_s as usize)
+        .unwrap_or(MAX_SENSOR_BATCH)
+        .max(MAX_SENSOR_BATCH)
+}
+
 /// The thread that polls the OS sensor host and dispatches its events.
 pub(crate) enum SensorThread {
     Running {
@@ -230,7 +237,7 @@ fn windows_etw_config_from(
 }
 
 fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
-    let attempts = sensor.host.poll(MAX_SENSOR_BATCH);
+    let attempts = sensor.host.poll(sensor_batch_limit());
     let mut first_dispatch_error = None;
     if !attempts.is_empty() {
         let mono_ms = SystemClock::new()
@@ -241,7 +248,13 @@ fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
             wait_while_interactive_active(state);
             sensor.hook_seq = sensor.hook_seq.saturating_add(1);
             let req = decide_frame(&attempt, sensor.hook_seq, mono_ms);
-            if let Err(err) = state.decide_sensor_request(&req, attempt.workload.as_deref()) {
+            let meta = crate::decision::SensorDecisionMeta {
+                workload: attempt.workload.as_deref(),
+                attributes: Some(&attempt.attributes),
+                device_name: (!attempt.device_name.is_empty())
+                    .then_some(attempt.device_name.as_str()),
+            };
+            if let Err(err) = state.decide_sensor_request_with_meta(&req, meta) {
                 tracing::warn!(error = %err, "sensor event decide dispatch failed");
                 first_dispatch_error.get_or_insert_with(|| {
                     SensorReason::with_detail(SensorReasonCode::DispatchFailed, &err)

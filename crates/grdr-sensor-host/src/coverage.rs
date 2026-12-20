@@ -63,6 +63,8 @@ pub enum SensorReasonCode {
     WslGuestMissing,
     #[cfg(target_os = "windows")]
     WslGuestEventsDropped,
+    #[cfg(target_os = "windows")]
+    WslGuestRefused,
     PollFailed,
     DispatchFailed,
     #[cfg(unix)]
@@ -145,6 +147,8 @@ impl SensorReasonCode {
             Self::WslGuestMissing => "wsl_guest_missing",
             #[cfg(target_os = "windows")]
             Self::WslGuestEventsDropped => "wsl_guest_events_dropped",
+            #[cfg(target_os = "windows")]
+            Self::WslGuestRefused => "wsl_guest_refused",
             Self::PollFailed => "poll_failed",
             Self::DispatchFailed => "dispatch_failed",
             #[cfg(unix)]

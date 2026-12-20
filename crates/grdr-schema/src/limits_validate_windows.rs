@@ -362,13 +362,33 @@ pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Resul
         ws.wsl_guest_max_connections as u64,
     )?;
     ensure_le(
+        "endpoint.windows_sensor.wsl_stream_max_payload_bytes (minimum usable event payload)",
+        256,
+        ws.wsl_stream_max_payload_bytes as u64,
+    )?;
+    ensure_le(
         "endpoint.windows_sensor.wsl_stream_max_payload_bytes (the 16-bit frame length field)",
         ws.wsl_stream_max_payload_bytes as u64,
         u64::from(u16::MAX),
     )?;
     ensure_le(
-        "endpoint.windows_sensor.wsl_stream_heartbeat_ms (the host must see a heartbeat before it times out)",
-        u64::from(ws.wsl_stream_heartbeat_ms).saturating_add(1),
+        "endpoint.windows_sensor.wsl_stream_max_frames_per_s",
+        u64::from(ws.wsl_stream_max_frames_per_s),
+        4_096,
+    )?;
+    ensure_le(
+        "endpoint.windows_sensor.wsl_stream_queue_events",
+        ws.wsl_stream_queue_events as u64,
+        65_536,
+    )?;
+    ensure_le(
+        "endpoint.windows_sensor.wsl_guest_poll_ms (must poll within heartbeat timeout)",
+        u64::from(ws.wsl_guest_poll_ms).saturating_add(1),
+        u64::from(ws.wsl_stream_heartbeat_timeout_ms),
+    )?;
+    ensure_le(
+        "endpoint.windows_sensor.wsl_stream_heartbeat_ms (needs at least 2x headroom before timeout)",
+        u64::from(ws.wsl_stream_heartbeat_ms).saturating_mul(2),
         u64::from(ws.wsl_stream_heartbeat_timeout_ms),
     )?;
     Ok(())

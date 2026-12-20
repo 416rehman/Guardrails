@@ -26,6 +26,8 @@ pub mod win_wfp;
 pub mod win_wsl_host;
 mod wsl_enroll;
 #[cfg(any(windows, test))]
+mod wsl_event_decode;
+#[cfg(any(windows, test))]
 mod wsl_event_queue;
 #[cfg(any(windows, test))]
 mod wsl_guest_session;

@@ -474,3 +474,33 @@ pub(crate) fn extract_trusted_proxy_attributes_for_session(
     }
     out
 }
+
+/// Returns allowlisted attributes trusted for `origin`: mediated proxy keys for
+/// `SupervisedProxy`, or host-stamped `wsl.*` keys for `BuiltInSensor`.
+pub(crate) fn extract_trusted_attributes_for_origin(
+    req: &DecideRequestFrame,
+    origin: DecisionOrigin,
+    claimed_session_id: Option<&str>,
+    host_sensor_attributes: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, String> {
+    const SENSOR_ALLOWED_KEYS: &[&str] = &["wsl.session_id", "wsl.vm_id", "wsl.distro"];
+    if origin == DecisionOrigin::BuiltInSensor {
+        let mut out = BTreeMap::new();
+        if req.control_point != WireControlPoint::Sensor as i32 {
+            return out;
+        }
+        let Some(attrs) = host_sensor_attributes else {
+            return out;
+        };
+        for key in SENSOR_ALLOWED_KEYS {
+            if let Some(value) = attrs.get(*key)
+                && value.len() <= 256
+                && !value.chars().any(char::is_control)
+            {
+                out.insert((*key).to_owned(), value.clone());
+            }
+        }
+        return out;
+    }
+    extract_trusted_proxy_attributes_for_session(req, origin, claimed_session_id)
+}

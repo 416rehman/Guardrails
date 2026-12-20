@@ -83,6 +83,9 @@ pub struct EngineForwardFrame {
     pub session_claim_mismatch: bool,
     #[prost(string, repeated, tag = "27")]
     pub ancestor_session_ids: Vec<String>,
+    /// Host device name stamped by the daemon for built-in sensors.
+    #[prost(string, tag = "28")]
+    pub device_name: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

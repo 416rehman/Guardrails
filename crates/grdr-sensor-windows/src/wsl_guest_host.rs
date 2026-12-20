@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -17,13 +17,15 @@ use crate::win_wsl_host::WslEnrollPipeServer;
 use crate::win_wsl_listener::{WslGuestListener, hyperv_sockets_available, register_guest_service};
 use crate::wsl_event_queue::WslEventQueue;
 use crate::wsl_guest_session::{
-    ConnectionBudget, GuestConnection, GuestServices, WslEnrollmentEvent, serve_connection,
+    ConnectionBudget, GuestConnection, GuestServices, HandshakeBackoff, WslEnrollmentEvent,
+    serve_connection,
 };
 use crate::wsl_registry::{RegistryBudget, WslGuestCoverage, WslGuestRegistry};
 use crate::wsl_stream::{DeviceStamp, GuestStreamPolicy};
 use crate::wsl_tokens::WslEnrollmentTokenStore;
 
 const TOKEN_RANDOM_BYTES: usize = 32;
+const REFUSAL_REASON_MAX_BYTES: usize = 128;
 
 /// Where guest connections come from: the Hyper-V socket listener in production.
 pub trait GuestAcceptor: Sync {
@@ -45,18 +47,60 @@ pub struct WslGuestHost {
     shared: Arc<HostShared>,
     stop: Arc<AtomicBool>,
     pipe_name: String,
-    threads: Vec<JoinHandle<()>>,
+    pipe_thread: Option<JoinHandle<()>>,
+    guest_thread: Option<JoinHandle<()>>,
+}
+
+struct RefusalRecord {
+    count: AtomicU64,
+    last_reason: Mutex<Option<String>>,
 }
 
 struct HostShared {
     store: WslEnrollmentTokenStore,
     registry: WslGuestRegistry,
     queue: WslEventQueue,
+    refusals: RefusalRecord,
     device: DeviceStamp,
     policy: GuestStreamPolicy,
     max_connections: usize,
     max_connections_per_vm: usize,
     pipe_poll: Duration,
+}
+
+impl RefusalRecord {
+    fn new() -> Self {
+        Self {
+            count: AtomicU64::new(0),
+            last_reason: Mutex::new(None),
+        }
+    }
+
+    fn record(&self, reason: &str) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        let mut trimmed = reason.to_owned();
+        if trimmed.len() > REFUSAL_REASON_MAX_BYTES {
+            let mut cut = REFUSAL_REASON_MAX_BYTES;
+            while !trimmed.is_char_boundary(cut) {
+                cut = cut.saturating_sub(1);
+            }
+            trimmed.truncate(cut);
+        }
+        *self
+            .last_reason
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(trimmed);
+    }
+
+    fn snapshot(&self) -> (u64, Option<String>) {
+        let count = self.count.load(Ordering::Relaxed);
+        let reason = self
+            .last_reason
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        (count, reason)
+    }
 }
 
 impl WslGuestHost {
@@ -82,6 +126,11 @@ impl WslGuestHost {
         A: GuestAcceptor + Send + 'static,
     {
         let limits = windows_sensor_limits()?;
+        let per_session = limits
+            .wsl_stream_queue_events
+            .checked_div(limits.wsl_guest_max_connections.max(1))
+            .unwrap_or(1)
+            .max(1);
         let shared = Arc::new(HostShared {
             store: WslEnrollmentTokenStore::new()?,
             registry: WslGuestRegistry::new(RegistryBudget {
@@ -93,7 +142,8 @@ impl WslGuestHost {
                     .wsl_guest_max_connections
                     .saturating_add(limits.wsl_max_pending_tokens),
             }),
-            queue: WslEventQueue::new(limits.wsl_stream_queue_events),
+            queue: WslEventQueue::with_per_session(limits.wsl_stream_queue_events, per_session),
+            refusals: RefusalRecord::new(),
             device,
             policy: stream_policy(limits),
             max_connections: limits.wsl_guest_max_connections,
@@ -102,25 +152,24 @@ impl WslGuestHost {
         });
         let stop = Arc::new(AtomicBool::new(false));
         let pipe_name = pipe.dacl_spec().pipe_name.clone();
-        let threads = vec![
-            spawn_named("grdr-wsl-enrol-pipe", {
-                let (shared, stop) = (Arc::clone(&shared), Arc::clone(&stop));
-                move || serve_enrolment_pipe(&pipe, &shared, &stop)
-            })?,
-            spawn_named("grdr-wsl-guests", {
-                let (shared, stop) = (Arc::clone(&shared), Arc::clone(&stop));
-                move || serve_guest_streams(&acceptor, &shared, &stop)
-            })?,
-        ];
+        let pipe_thread = spawn_named("grdr-wsl-enrol-pipe", {
+            let (shared, stop) = (Arc::clone(&shared), Arc::clone(&stop));
+            move || serve_enrolment_pipe(&pipe, &shared, &stop)
+        })?;
+        let guest_thread = spawn_named("grdr-wsl-guests", {
+            let (shared, stop) = (Arc::clone(&shared), Arc::clone(&stop));
+            move || serve_guest_streams(&acceptor, &shared, &stop)
+        })?;
         Ok(Self {
             shared,
             stop,
             pipe_name,
-            threads,
+            pipe_thread: Some(pipe_thread),
+            guest_thread: Some(guest_thread),
         })
     }
 
-    /// Takes up to `max` guest events, oldest first, ready for the engine.
+    /// Takes up to `max` guest events fairly across sessions, ready for the engine.
     pub fn drain_events(&self, max: usize) -> Vec<ActionAttempt> {
         self.shared.queue.drain(max)
     }
@@ -130,16 +179,36 @@ impl WslGuestHost {
         self.shared.registry.coverage(Instant::now())
     }
 
+    /// Refused guest handshakes seen by this host and the latest refusal reason.
+    pub fn refusals(&self) -> (u64, Option<String>) {
+        self.shared.refusals.snapshot()
+    }
+
     fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // The pipe thread waits in ConnectNamedPipe; a connection from here wakes it.
-        drop(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(&self.pipe_name),
-        );
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
+        // Retry waking ConnectNamedPipe until the pipe thread exits so ERROR_PIPE_BUSY or a
+        // loop transition cannot leave stop_and_join blocked indefinitely.
+        if let Some(pipe_thread) = self.pipe_thread.take() {
+            let deadline = Instant::now()
+                .checked_add(self.shared.policy.frame_deadline.saturating_mul(2))
+                .unwrap_or_else(Instant::now);
+            while !pipe_thread.is_finished() {
+                drop(
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&self.pipe_name),
+                );
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(self.shared.pipe_poll);
+            }
+            if pipe_thread.is_finished() {
+                let _ = pipe_thread.join();
+            }
+        }
+        if let Some(guest_thread) = self.guest_thread.take() {
+            let _ = guest_thread.join();
         }
     }
 }
@@ -172,18 +241,35 @@ fn spawn_named(
 fn serve_enrolment_pipe(pipe: &WslEnrollPipeServer, shared: &HostShared, stop: &AtomicBool) {
     while !stop.load(Ordering::Relaxed) {
         if keep_one_token_ready(&shared.store).is_err() {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
             std::thread::sleep(shared.pipe_poll);
         }
-        match pipe.dispense_one(&shared.store) {
-            Ok(Some(session)) => shared.registry.expect_guest(session, Instant::now()),
-            Ok(None) => {}
-            Err(_) => std::thread::sleep(shared.pipe_poll),
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut prepared_session = None;
+        let outcome = pipe.dispense_one_with_hook(&shared.store, |session| {
+            prepared_session = Some(session);
+            shared.registry.expect_guest(session, Instant::now());
+        });
+        match outcome {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => {
+                if let Some(session) = prepared_session {
+                    shared.registry.cancel_expected(session);
+                }
+                if !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(shared.pipe_poll);
+                }
+            }
         }
     }
 }
 
 fn keep_one_token_ready(store: &WslEnrollmentTokenStore) -> Result<(), WindowsSensorError> {
-    if store.pending_count() > 0 {
+    if store.pending_count() > 0 || store.available_slots() == 0 {
         return Ok(());
     }
     let mut random = zeroize::Zeroizing::new([0u8; TOKEN_RANDOM_BYTES]);
@@ -198,11 +284,14 @@ fn keep_one_token_ready(store: &WslEnrollmentTokenStore) -> Result<(), WindowsSe
     store.register_token(std::mem::take(&mut *token))
 }
 
-/// Accepts guests until the stop flag is set, serving each on its own thread within `budget`.
+/// Accepts guests until the stop flag is set, keeping pre-auth handshakes separate from
+/// authenticated stream slots and backing off VMs with repeated failed handshakes.
 fn serve_guests<A, F>(
     acceptor: &A,
     services: &GuestServices<'_>,
-    budget: &ConnectionBudget,
+    handshake_budget: &ConnectionBudget,
+    stream_budget: &ConnectionBudget,
+    backoff: &HandshakeBackoff,
     on_event: &F,
 ) where
     A: GuestAcceptor,
@@ -213,7 +302,13 @@ fn serve_guests<A, F>(
             let Some(connection) = acceptor.accept(services.policy.frame_deadline) else {
                 continue;
             };
-            let permit = match budget.admit(&connection.vm_id) {
+            if !backoff.allow(&connection.vm_id, Instant::now()) {
+                on_event(WslEnrollmentEvent::Refused(
+                    "virtual machine is temporarily backed off after failed enrolments".to_string(),
+                ));
+                continue;
+            }
+            let handshake_permit = match handshake_budget.admit(&connection.vm_id) {
                 Ok(permit) => permit,
                 Err(reason) => {
                     on_event(WslEnrollmentEvent::Refused(reason.to_string()));
@@ -221,15 +316,29 @@ fn serve_guests<A, F>(
                 }
             };
             scope.spawn(move || {
-                let _permit = permit;
-                serve_connection(&connection, services, on_event);
+                serve_connection(
+                    &connection,
+                    handshake_permit,
+                    stream_budget,
+                    backoff,
+                    services,
+                    on_event,
+                );
             });
         }
     });
 }
 
 fn serve_guest_streams<A: GuestAcceptor>(acceptor: &A, shared: &HostShared, stop: &AtomicBool) {
-    let budget = ConnectionBudget::new(shared.max_connections, shared.max_connections_per_vm);
+    let handshake_budget =
+        ConnectionBudget::new(shared.max_connections, shared.max_connections_per_vm);
+    let stream_budget =
+        ConnectionBudget::new(shared.max_connections, shared.max_connections_per_vm);
+    let backoff = HandshakeBackoff::new(
+        shared.max_connections.saturating_mul(8),
+        shared.policy.frame_deadline,
+        shared.policy.heartbeat_timeout,
+    );
     let services = GuestServices {
         store: &shared.store,
         registry: &shared.registry,
@@ -238,7 +347,18 @@ fn serve_guest_streams<A: GuestAcceptor>(acceptor: &A, shared: &HostShared, stop
         policy: &shared.policy,
         stop,
     };
-    serve_guests(acceptor, &services, &budget, &|_| {});
+    serve_guests(
+        acceptor,
+        &services,
+        &handshake_budget,
+        &stream_budget,
+        &backoff,
+        &|event| {
+            if let WslEnrollmentEvent::Refused(reason) = event {
+                shared.refusals.record(&reason);
+            }
+        },
+    );
 }
 
 #[cfg(test)]
@@ -382,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_without_a_token_the_plugin_handed_out_never_streams() {
+    fn a_guest_without_a_token_the_plugin_handed_out_never_streams_and_refusal_is_recorded() {
         let (host, _pipe_name, addr) = started_host("forged");
         let mut guest = TcpStream::connect(addr).expect("connect");
         let enrolment = encode_wsl_frame(&WslFrame {
@@ -399,7 +519,7 @@ mod tests {
         let frame = encode_stream_frame(WslStreamKind::Heartbeat, SESSION, b"", PAYLOAD_MAX)
             .expect("frame");
         let _ = guest.write_all(&frame);
-        std::thread::sleep(Duration::from_millis(200));
+        wait_until("refusal recorded", || host.refusals().0 >= 1);
         assert!(host.coverage().is_empty());
         assert!(host.drain_events(10).is_empty());
     }

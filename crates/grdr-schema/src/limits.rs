@@ -304,13 +304,31 @@ mod tests {
             "wsl_stream_max_payload_bytes = 16384",
             "wsl_stream_max_payload_bytes = 65536",
         );
+        let tiny_payload = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_max_payload_bytes = 16384",
+            "wsl_stream_max_payload_bytes = 128",
+        );
         let late_heartbeat = EMBEDDED_LIMITS_TOML.replace(
             "wsl_stream_heartbeat_ms = 5000",
-            "wsl_stream_heartbeat_ms = 15000",
+            "wsl_stream_heartbeat_ms = 10000",
+        );
+        let slow_poll =
+            EMBEDDED_LIMITS_TOML.replace("wsl_guest_poll_ms = 1000", "wsl_guest_poll_ms = 15000");
+        let huge_rate = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_max_frames_per_s = 256",
+            "wsl_stream_max_frames_per_s = 5000",
+        );
+        let huge_queue = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_queue_events = 1024",
+            "wsl_stream_queue_events = 70000",
         );
         for (text, key) in [
             (over_the_length_field, "wsl_stream_max_payload_bytes"),
+            (tiny_payload, "wsl_stream_max_payload_bytes"),
             (late_heartbeat, "wsl_stream_heartbeat_ms"),
+            (slow_poll, "wsl_guest_poll_ms"),
+            (huge_rate, "wsl_stream_max_frames_per_s"),
+            (huge_queue, "wsl_stream_queue_events"),
         ] {
             assert!(matches!(
                 parse_limits_toml(&text),

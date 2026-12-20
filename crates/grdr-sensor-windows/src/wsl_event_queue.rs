@@ -2,16 +2,23 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use grdr_model::ActionAttempt;
 
-/// Events of every WSL guest, waiting for the daemon's sensor poll. It never grows past its
-/// capacity, so a guest that floods the host fills only this queue.
+/// Events of every WSL guest, partitioned per session and drained round-robin so one noisy guest
+/// cannot starve another or exceed its share of the queue.
 pub struct WslEventQueue {
-    events: Mutex<VecDeque<ActionAttempt>>,
-    capacity: usize,
+    state: Mutex<QueueState>,
+    total_capacity: usize,
+    per_session_capacity: usize,
+}
+
+struct QueueState {
+    by_session: BTreeMap<u32, VecDeque<ActionAttempt>>,
+    total_len: usize,
+    last_drained_session: Option<u32>,
 }
 
 /// The queue had no room, so the newest event was not kept.
@@ -19,27 +26,75 @@ pub struct WslEventQueue {
 pub struct QueueFull;
 
 impl WslEventQueue {
-    pub fn new(capacity: usize) -> Self {
+    #[cfg(test)]
+    pub fn new(total_capacity: usize) -> Self {
+        Self::with_per_session(total_capacity, total_capacity)
+    }
+
+    pub fn with_per_session(total_capacity: usize, per_session_capacity: usize) -> Self {
         Self {
-            events: Mutex::new(VecDeque::new()),
-            capacity,
+            state: Mutex::new(QueueState {
+                by_session: BTreeMap::new(),
+                total_len: 0,
+                last_drained_session: None,
+            }),
+            total_capacity,
+            per_session_capacity: per_session_capacity.min(total_capacity),
         }
     }
 
-    pub fn push(&self, attempt: ActionAttempt) -> Result<(), QueueFull> {
-        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        if events.len() >= self.capacity {
+    pub fn push(&self, session_id: u32, attempt: ActionAttempt) -> Result<(), QueueFull> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.total_len >= self.total_capacity {
             return Err(QueueFull);
         }
-        events.push_back(attempt);
+        let session_len = state.by_session.get(&session_id).map_or(0, VecDeque::len);
+        if session_len >= self.per_session_capacity {
+            return Err(QueueFull);
+        }
+        state
+            .by_session
+            .entry(session_id)
+            .or_default()
+            .push_back(attempt);
+        state.total_len = state.total_len.saturating_add(1);
         Ok(())
     }
 
-    /// Takes up to `max` events, oldest first.
+    /// Takes up to `max` events fairly across sessions, rotating from the last served session.
     pub fn drain(&self, max: usize) -> Vec<ActionAttempt> {
-        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
-        let take = max.min(events.len());
-        events.drain(..take).collect()
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let take = max.min(state.total_len);
+        let mut out = Vec::with_capacity(take);
+        while out.len() < take {
+            let next_key = state
+                .last_drained_session
+                .and_then(|last| {
+                    state
+                        .by_session
+                        .keys()
+                        .copied()
+                        .find(|session| *session > last)
+                })
+                .or_else(|| state.by_session.keys().copied().next());
+            let Some(session_id) = next_key else {
+                break;
+            };
+            state.last_drained_session = Some(session_id);
+            let (popped, empty) = if let Some(queue) = state.by_session.get_mut(&session_id) {
+                (queue.pop_front(), queue.is_empty())
+            } else {
+                (None, false)
+            };
+            if let Some(attempt) = popped {
+                out.push(attempt);
+                state.total_len = state.total_len.saturating_sub(1);
+            }
+            if empty {
+                state.by_session.remove(&session_id);
+            }
+        }
+        out
     }
 }
 
@@ -84,22 +139,34 @@ mod tests {
     #[test]
     fn the_queue_keeps_order_and_refuses_the_newest_when_full() {
         let queue = WslEventQueue::new(2);
-        assert_eq!(queue.push(attempt("a")), Ok(()));
-        assert_eq!(queue.push(attempt("b")), Ok(()));
-        assert_eq!(queue.push(attempt("c")), Err(QueueFull));
+        assert_eq!(queue.push(1, attempt("a")), Ok(()));
+        assert_eq!(queue.push(1, attempt("b")), Ok(()));
+        assert_eq!(queue.push(1, attempt("c")), Err(QueueFull));
         let ids: Vec<String> = queue.drain(10).into_iter().map(|a| a.id).collect();
         assert_eq!(ids, ["a", "b"]);
-        assert_eq!(queue.push(attempt("d")), Ok(()));
+        assert_eq!(queue.push(1, attempt("d")), Ok(()));
     }
 
     #[test]
     fn drain_respects_the_batch_size() {
         let queue = WslEventQueue::new(4);
         for id in ["a", "b", "c"] {
-            queue.push(attempt(id)).expect("room");
+            queue.push(1, attempt(id)).expect("room");
         }
         assert_eq!(queue.drain(2).len(), 2);
         assert_eq!(queue.drain(2).len(), 1);
         assert!(queue.drain(2).is_empty());
+    }
+
+    #[test]
+    fn one_noisy_session_cannot_fill_the_queue_or_starve_another() {
+        let queue = WslEventQueue::with_per_session(4, 2);
+        assert_eq!(queue.push(1, attempt("a1")), Ok(()));
+        assert_eq!(queue.push(1, attempt("a2")), Ok(()));
+        assert_eq!(queue.push(1, attempt("a3")), Err(QueueFull));
+        assert_eq!(queue.push(2, attempt("b1")), Ok(()));
+        assert_eq!(queue.push(2, attempt("b2")), Ok(()));
+        let ids: Vec<String> = queue.drain(4).into_iter().map(|a| a.id).collect();
+        assert_eq!(ids, ["a1", "b1", "a2", "b2"]);
     }
 }

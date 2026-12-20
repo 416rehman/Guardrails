@@ -8,9 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use grdr_model::{ActionAttempt, ControlPoint, ProvenanceSource};
-use grdr_windows_wire::wsl_stream::{WSL_STREAM_HEADER_BYTES, WslStreamKind, decode_stream_header};
+use grdr_windows_wire::wsl_frame::is_valid_distro;
+use grdr_windows_wire::wsl_stream::{
+    WSL_STREAM_HEADER_BYTES, WslStreamKind, decode_status_payload, decode_stream_header,
+};
 
 use crate::win_wsl_host::WslGuestStreamRecord;
+use crate::wsl_event_decode::decode_guest_event;
 use crate::wsl_event_queue::WslEventQueue;
 use crate::wsl_registry::{StreamEnd, WslGuestRegistry};
 
@@ -18,6 +22,7 @@ const ATTRIBUTE_PREFIX: &str = "wsl.";
 const ATTRIBUTE_SESSION: &str = "wsl.session_id";
 const ATTRIBUTE_VM: &str = "wsl.vm_id";
 const ATTRIBUTE_DISTRO: &str = "wsl.distro";
+const FALLBACK_DISTRO: &str = "wsl2";
 const FRAME_RATE_WINDOW: Duration = Duration::from_secs(1);
 const MIN_READ_SLICE: Duration = Duration::from_millis(1);
 
@@ -54,11 +59,12 @@ pub(crate) struct DeadlineReader<'a> {
     pub deadline: Instant,
 }
 
-/// Frames admitted in the current one-second window.
+/// Continuous token bucket (nanosecond units) preventing 2x bursts across window boundaries.
 struct FrameRate {
-    window_start: Instant,
-    admitted: u32,
-    limit: u32,
+    tokens_ns: u128,
+    capacity_ns: u128,
+    cost_ns: u128,
+    last_refill: Instant,
 }
 
 impl Read for DeadlineReader<'_> {
@@ -74,20 +80,26 @@ impl Read for DeadlineReader<'_> {
 
 impl FrameRate {
     fn new(limit: u32, now: Instant) -> Self {
+        let capacity_ns = FRAME_RATE_WINDOW.as_nanos();
+        let divisor = u128::from(limit.max(1));
+        let cost_ns = capacity_ns.checked_div(divisor).unwrap_or(capacity_ns);
         Self {
-            window_start: now,
-            admitted: 0,
-            limit,
+            tokens_ns: capacity_ns,
+            capacity_ns,
+            cost_ns,
+            last_refill: now,
         }
     }
 
     fn admit(&mut self, now: Instant) -> bool {
-        if now.saturating_duration_since(self.window_start) >= FRAME_RATE_WINDOW {
-            self.window_start = now;
-            self.admitted = 0;
+        let elapsed = now.saturating_duration_since(self.last_refill).as_nanos();
+        self.last_refill = now;
+        self.tokens_ns = self.tokens_ns.saturating_add(elapsed).min(self.capacity_ns);
+        if self.tokens_ns < self.cost_ns {
+            return false;
         }
-        self.admitted = self.admitted.saturating_add(1);
-        self.admitted <= self.limit
+        self.tokens_ns = self.tokens_ns.saturating_sub(self.cost_ns);
+        true
     }
 }
 
@@ -110,8 +122,7 @@ pub(crate) fn serve_stream(
             Err(end) => return end,
         };
         let now = Instant::now();
-        let outcome = read_frame(stream, first, now, session, &mut rate, deps);
-        match outcome {
+        match read_frame(stream, first, now, session, &mut rate, deps) {
             Ok(()) => last_frame = Instant::now(),
             Err(end) => return end,
         }
@@ -171,11 +182,22 @@ fn read_frame(
     }
     let mut payload = vec![0u8; header.payload_len];
     read_exact_or_end(&mut reader, &mut payload)?;
-    deps.registry
-        .frame_received(session.session_id, Instant::now());
+    let now = Instant::now();
     match header.kind {
-        WslStreamKind::Heartbeat => Ok(()),
-        WslStreamKind::Event => deliver_event(&payload, session, deps),
+        WslStreamKind::Heartbeat => {
+            deps.registry.frame_received(session.session_id, now);
+            Ok(())
+        }
+        WslStreamKind::Status => {
+            let status = decode_status_payload(&payload).map_err(StreamEnd::Protocol)?;
+            deps.registry
+                .status_received(session.session_id, status, now);
+            Ok(())
+        }
+        WslStreamKind::Event => {
+            deps.registry.frame_received(session.session_id, now);
+            deliver_event(&payload, session, deps, now)
+        }
     }
 }
 
@@ -202,23 +224,28 @@ fn deliver_event(
     payload: &[u8],
     session: &WslGuestStreamRecord,
     deps: &StreamDeps<'_>,
+    now: Instant,
 ) -> Result<(), StreamEnd> {
-    let attempt: ActionAttempt =
-        serde_json::from_slice(payload).map_err(|_| StreamEnd::MalformedEvent)?;
+    let attempt = decode_guest_event(payload).map_err(|()| StreamEnd::MalformedEvent)?;
     let attributed = attribute_event(attempt, session, deps.device);
-    if deps.queue.push(attributed).is_err() {
-        deps.registry.event_dropped(session.session_id);
+    if deps.queue.push(session.session_id, attributed).is_err() {
+        deps.registry.event_dropped(session.session_id, now);
     }
     Ok(())
 }
 
-/// Stamps an event with what the host knows: its own device, and the session, VM and
+/// Stamps an event with what the host knows: its own device, and the session, VM and validated
 /// distribution of the enrolment record. Anything the guest put under those names is replaced.
 pub(crate) fn attribute_event(
     mut attempt: ActionAttempt,
     session: &WslGuestStreamRecord,
     device: &DeviceStamp,
 ) -> ActionAttempt {
+    let distro = if is_valid_distro(&session.distro_name) {
+        session.distro_name.as_str()
+    } else {
+        FALLBACK_DISTRO
+    };
     attempt.device_id.clone_from(&device.device_id);
     attempt.device_name.clone_from(&device.device_name);
     attempt.control_point = ControlPoint::Sensor;
@@ -236,7 +263,7 @@ pub(crate) fn attribute_event(
         .insert(ATTRIBUTE_VM.to_string(), session.vm_id.clone());
     attempt
         .attributes
-        .insert(ATTRIBUTE_DISTRO.to_string(), session.distro_name.clone());
+        .insert(ATTRIBUTE_DISTRO.to_string(), distro.to_string());
     attempt
 }
 
@@ -245,7 +272,11 @@ mod tests {
     use std::io::Write;
     use std::net::TcpListener;
 
-    use grdr_windows_wire::wsl_stream::{WslStreamError, encode_stream_frame};
+    use grdr_windows_wire::wsl_stream::{
+        GuestHealthState, WslGuestStatus, WslStreamError, encode_status_payload,
+        encode_stream_frame,
+    };
+    use zeroize::Zeroizing;
 
     use super::*;
     use crate::wsl_event_queue::fixtures::attempt;
@@ -270,14 +301,14 @@ mod tests {
             vm_id: "vm-a".into(),
             pid_namespace: 1,
             distro_name: "Ubuntu".into(),
-            payload: Vec::new(),
+            payload: Zeroizing::new(Vec::new()),
         };
         let registry = WslGuestRegistry::new(RegistryBudget {
             heartbeat_timeout,
             retention: Duration::from_secs(60),
             max_guests: 8,
         });
-        registry.guest_enrolled(&record, Instant::now());
+        assert!(registry.guest_enrolled(&record, Instant::now()));
         Harness {
             policy: GuestStreamPolicy {
                 max_payload: PAYLOAD_MAX,
@@ -370,6 +401,39 @@ mod tests {
     }
 
     #[test]
+    fn token_bucket_blocks_boundary_double_bursts() {
+        let t0 = Instant::now();
+        let mut rate = FrameRate::new(2, t0);
+        assert!(rate.admit(t0));
+        assert!(rate.admit(t0));
+        assert!(!rate.admit(t0));
+        let half = t0 + Duration::from_millis(500);
+        assert!(rate.admit(half));
+        assert!(!rate.admit(half));
+    }
+
+    #[test]
+    fn status_frame_updates_guest_health() {
+        let h = harness(5_000, 100, 8);
+        let (mut guest, host) = pair();
+        let status = encode_status_payload(&WslGuestStatus {
+            state: GuestHealthState::Unavailable,
+            dropped_events: 5,
+            reason: "ebpf failed".into(),
+        })
+        .expect("status");
+        guest
+            .write_all(&frame(WslStreamKind::Status, SESSION, &status))
+            .expect("send");
+        drop(guest);
+        assert_eq!(h.serve(&host), StreamEnd::GuestClosed);
+        assert_eq!(
+            h.registry.coverage(Instant::now())[0].health,
+            WslGuestHealth::Missing(WslGuestGap::GuestSensorUnavailable("ebpf failed".into()))
+        );
+    }
+
+    #[test]
     fn a_frame_from_another_session_ends_the_connection_before_its_payload_is_read() {
         let h = harness(5_000, 100, 8);
         let (mut guest, host) = pair();
@@ -416,9 +480,8 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3));
         h.registry
             .guest_ended(SESSION, StreamEnd::Silent, Instant::now());
-        let coverage = h.registry.coverage(Instant::now());
         assert_eq!(
-            coverage[0].health,
+            h.registry.coverage(Instant::now())[0].health,
             WslGuestHealth::Missing(WslGuestGap::Ended(StreamEnd::Silent))
         );
     }
@@ -466,10 +529,14 @@ mod tests {
         drop(guest);
         assert_eq!(h.serve(&host), StreamEnd::GuestClosed);
         assert_eq!(h.queue.drain(10).len(), 1);
-        assert_eq!(
+        assert!(matches!(
             h.registry.coverage(Instant::now())[0].health,
-            WslGuestHealth::EventsDropped(2)
-        );
+            WslGuestHealth::Degraded {
+                host_dropped: 2,
+                guest_dropped: 0,
+                ..
+            }
+        ));
     }
 
     #[test]

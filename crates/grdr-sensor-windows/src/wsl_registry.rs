@@ -6,14 +6,15 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use grdr_windows_wire::wsl_stream::WslStreamError;
+use grdr_windows_wire::wsl_stream::{GuestHealthState, WslGuestStatus, WslStreamError};
 
 use crate::win_wsl_host::WslGuestStreamRecord;
 
-/// Which guest a coverage line is about: the distribution name once the guest enrolled, the
-/// WSL session until then.
+/// Coverage line of one WSL guest, uniquely keyed by `(vm_id, session_id)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WslGuestCoverage {
+    pub vm_id: Option<String>,
+    pub session_id: u32,
     pub guest: String,
     pub health: WslGuestHealth,
 }
@@ -21,8 +22,12 @@ pub struct WslGuestCoverage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WslGuestHealth {
     Streaming,
-    /// Streaming, but the host had no room for this many of the guest's events.
-    EventsDropped(u64),
+    /// Streaming, with host/guest drops or a reduced guest sensor.
+    Degraded {
+        host_dropped: u64,
+        guest_dropped: u64,
+        reason: String,
+    },
     Missing(WslGuestGap),
 }
 
@@ -34,6 +39,8 @@ pub enum WslGuestGap {
     AwaitingHeartbeat,
     /// The connection is open and has been silent for longer than the heartbeat timeout.
     HeartbeatLost,
+    /// The guest reported that its own sensors are unavailable.
+    GuestSensorUnavailable(String),
     Ended(StreamEnd),
 }
 
@@ -77,6 +84,8 @@ enum GuestPhase {
         who: GuestIdentity,
         last_frame: Instant,
         dropped: u64,
+        last_drop_at: Option<Instant>,
+        guest_status: Option<WslGuestStatus>,
     },
     Ended {
         who: Option<GuestIdentity>,
@@ -86,7 +95,7 @@ enum GuestPhase {
 }
 
 /// What the host knows about each WSL guest it expects or has accepted, keyed by WSL session.
-/// A guest is covered only while its heartbeat is fresh; every other state reports a gap.
+/// A guest is covered only while its heartbeat is fresh and its sensors are healthy.
 pub struct WslGuestRegistry {
     guests: Mutex<BTreeMap<u32, GuestPhase>>,
     budget: RegistryBudget,
@@ -118,6 +127,13 @@ impl std::fmt::Display for WslGuestGap {
             Self::AwaitingEnrolment => f.write_str("no guest has enrolled yet"),
             Self::AwaitingHeartbeat => f.write_str("the guest enrolled but sent no heartbeat yet"),
             Self::HeartbeatLost => f.write_str("the guest heartbeat is overdue"),
+            Self::GuestSensorUnavailable(reason) => {
+                if reason.is_empty() {
+                    f.write_str("the guest sensor reported unavailable")
+                } else {
+                    write!(f, "the guest sensor reported unavailable: {reason}")
+                }
+            }
             Self::Ended(why) => write!(f, "{why}"),
         }
     }
@@ -153,34 +169,49 @@ impl WslGuestRegistry {
         }
     }
 
-    /// The plug-in was given a token for `session`: a guest is due, and until it streams the
-    /// host reports it missing.
+    /// Registers an expected guest before the plug-in receives its token; never clobbers an
+    /// existing entry for the same session.
     pub fn expect_guest(&self, session: u32, now: Instant) {
         let mut guests = self.lock();
-        if guests.get(&session).is_some_and(GuestPhase::is_streaming) {
+        if guests.contains_key(&session) {
             return;
         }
         Self::make_room(&mut guests, self.budget.max_guests, session);
         guests.insert(session, GuestPhase::Expected { since: now });
     }
 
-    /// The host accepted `record` and told the guest. Older entries of the same distribution
-    /// that are not streaming are superseded by it.
-    pub fn guest_enrolled(&self, record: &WslGuestStreamRecord, now: Instant) {
+    /// Removes an expected placeholder if writing the token to the plug-in failed.
+    pub fn cancel_expected(&self, session: u32) {
+        let mut guests = self.lock();
+        if matches!(guests.get(&session), Some(GuestPhase::Expected { .. })) {
+            guests.remove(&session);
+        }
+    }
+
+    /// Records `record` unless `session_id` is already streaming. Supersedes only non-streaming
+    /// entries from the same VM and distribution.
+    pub fn guest_enrolled(&self, record: &WslGuestStreamRecord, now: Instant) -> bool {
         let who = GuestIdentity {
             distro: record.distro_name.clone(),
             vm_id: record.vm_id.clone(),
         };
         let mut guests = self.lock();
+        if guests
+            .get(&record.session_id)
+            .is_some_and(GuestPhase::is_streaming)
+        {
+            return false;
+        }
         guests.retain(|session, phase| {
             *session == record.session_id
                 || phase.is_streaming()
                 || phase
                     .identity()
-                    .is_none_or(|other| other.distro != who.distro)
+                    .is_none_or(|other| other.vm_id != who.vm_id || other.distro != who.distro)
         });
         Self::make_room(&mut guests, self.budget.max_guests, record.session_id);
         guests.insert(record.session_id, GuestPhase::Enrolled { who, since: now });
+        true
     }
 
     /// A valid frame arrived on the connection of `session`.
@@ -195,6 +226,8 @@ impl WslGuestRegistry {
                     who: who.clone(),
                     last_frame: now,
                     dropped: 0,
+                    last_drop_at: None,
+                    guest_status: None,
                 };
             }
             GuestPhase::Streaming { last_frame, .. } => *last_frame = now,
@@ -202,10 +235,44 @@ impl WslGuestRegistry {
         }
     }
 
+    /// Updates the guest-reported sensor status and refreshes its heartbeat timestamp.
+    pub fn status_received(&self, session: u32, status: WslGuestStatus, now: Instant) {
+        let mut guests = self.lock();
+        let Some(phase) = guests.get_mut(&session) else {
+            return;
+        };
+        match phase {
+            GuestPhase::Enrolled { who, .. } => {
+                *phase = GuestPhase::Streaming {
+                    who: who.clone(),
+                    last_frame: now,
+                    dropped: 0,
+                    last_drop_at: None,
+                    guest_status: Some(status),
+                };
+            }
+            GuestPhase::Streaming {
+                last_frame,
+                guest_status,
+                ..
+            } => {
+                *last_frame = now;
+                *guest_status = Some(status);
+            }
+            GuestPhase::Expected { .. } | GuestPhase::Ended { .. } => {}
+        }
+    }
+
     /// The host had no room for an event of `session`.
-    pub fn event_dropped(&self, session: u32) {
-        if let Some(GuestPhase::Streaming { dropped, .. }) = self.lock().get_mut(&session) {
+    pub fn event_dropped(&self, session: u32, now: Instant) {
+        if let Some(GuestPhase::Streaming {
+            dropped,
+            last_drop_at,
+            ..
+        }) = self.lock().get_mut(&session)
+        {
             *dropped = dropped.saturating_add(1);
+            *last_drop_at = Some(now);
         }
     }
 
@@ -217,16 +284,29 @@ impl WslGuestRegistry {
         guests.insert(session, GuestPhase::Ended { who, at: now, why });
     }
 
-    /// Coverage of every guest the host still tracks; forgets the ones whose gap outlived the
-    /// retention.
+    /// Coverage of every guest the host still tracks; forgets entries past retention and clears
+    /// stale host drop counters after a healthy interval without new drops.
     pub fn coverage(&self, now: Instant) -> Vec<WslGuestCoverage> {
         let mut guests = self.lock();
         let retention = self.budget.retention;
+        let drop_recovery = self.budget.heartbeat_timeout.saturating_mul(2);
         guests.retain(|_, phase| {
             phase
                 .settled_at()
                 .is_none_or(|at| now.saturating_duration_since(at) <= retention)
         });
+        for phase in guests.values_mut() {
+            if let GuestPhase::Streaming {
+                dropped,
+                last_drop_at,
+                ..
+            } = phase
+                && last_drop_at.is_some_and(|at| now.saturating_duration_since(at) > drop_recovery)
+            {
+                *dropped = 0;
+                *last_drop_at = None;
+            }
+        }
         guests
             .iter()
             .map(|(session, phase)| self.coverage_of(*session, phase, now))
@@ -234,43 +314,44 @@ impl WslGuestRegistry {
     }
 
     fn coverage_of(&self, session: u32, phase: &GuestPhase, now: Instant) -> WslGuestCoverage {
-        let named = |who: &GuestIdentity| who.distro.clone();
-        let (guest, health) = match phase {
+        let (vm_id, guest, health) = match phase {
             GuestPhase::Expected { .. } => (
+                None,
                 format!("session-{session}"),
                 WslGuestHealth::Missing(WslGuestGap::AwaitingEnrolment),
             ),
             GuestPhase::Enrolled { who, .. } => (
-                named(who),
+                Some(who.vm_id.clone()),
+                who.distro.clone(),
                 WslGuestHealth::Missing(WslGuestGap::AwaitingHeartbeat),
             ),
             GuestPhase::Streaming {
                 who,
                 last_frame,
                 dropped,
+                guest_status,
+                ..
             } => {
                 let overdue =
                     now.saturating_duration_since(*last_frame) > self.budget.heartbeat_timeout;
-                let health = if overdue {
-                    WslGuestHealth::Missing(WslGuestGap::HeartbeatLost)
-                } else if *dropped > 0 {
-                    WslGuestHealth::EventsDropped(*dropped)
-                } else {
-                    WslGuestHealth::Streaming
-                };
-                (named(who), health)
+                let health = streaming_health(overdue, *dropped, guest_status.as_ref());
+                (Some(who.vm_id.clone()), who.distro.clone(), health)
             }
             GuestPhase::Ended { who, why, .. } => (
+                who.as_ref().map(|w| w.vm_id.clone()),
                 who.as_ref()
-                    .map_or_else(|| format!("session-{session}"), named),
+                    .map_or_else(|| format!("session-{session}"), |w| w.distro.clone()),
                 WslGuestHealth::Missing(WslGuestGap::Ended(*why)),
             ),
         };
-        WslGuestCoverage { guest, health }
+        WslGuestCoverage {
+            vm_id,
+            session_id: session,
+            guest,
+            health,
+        }
     }
 
-    /// Keeps the registry within `max_guests` by forgetting the oldest settled entry other
-    /// than `keep`; guests with a live connection are never forgotten.
     fn make_room(guests: &mut BTreeMap<u32, GuestPhase>, max_guests: usize, keep: u32) {
         while guests.len() >= max_guests && !guests.contains_key(&keep) {
             let oldest = guests
@@ -289,9 +370,46 @@ impl WslGuestRegistry {
     }
 }
 
+fn streaming_health(
+    overdue: bool,
+    host_dropped: u64,
+    guest_status: Option<&WslGuestStatus>,
+) -> WslGuestHealth {
+    if overdue {
+        return WslGuestHealth::Missing(WslGuestGap::HeartbeatLost);
+    }
+    let guest_dropped = guest_status.map_or(0, |s| s.dropped_events);
+    match guest_status.map(|s| s.state) {
+        Some(GuestHealthState::Unavailable) => {
+            let reason = guest_status.map_or_else(String::new, |s| s.reason.clone());
+            WslGuestHealth::Missing(WslGuestGap::GuestSensorUnavailable(reason))
+        }
+        Some(GuestHealthState::Reduced) => {
+            let reason = guest_status.map_or_else(String::new, |s| s.reason.clone());
+            WslGuestHealth::Degraded {
+                host_dropped,
+                guest_dropped,
+                reason,
+            }
+        }
+        Some(GuestHealthState::Full) | None => {
+            if host_dropped > 0 || guest_dropped > 0 {
+                WslGuestHealth::Degraded {
+                    host_dropped,
+                    guest_dropped,
+                    reason: format!("host_dropped={host_dropped},guest_dropped={guest_dropped}"),
+                }
+            } else {
+                WslGuestHealth::Streaming
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zeroize::Zeroizing;
 
     const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -303,14 +421,18 @@ mod tests {
         })
     }
 
-    fn record(session: u32, distro: &str) -> WslGuestStreamRecord {
+    fn record_in(session: u32, vm: &str, distro: &str) -> WslGuestStreamRecord {
         WslGuestStreamRecord {
             session_id: session,
-            vm_id: format!("vm-{session}"),
+            vm_id: vm.to_string(),
             pid_namespace: 1,
             distro_name: distro.to_string(),
-            payload: Vec::new(),
+            payload: Zeroizing::new(Vec::new()),
         }
+    }
+
+    fn record(session: u32, distro: &str) -> WslGuestStreamRecord {
+        record_in(session, &format!("vm-{session}"), distro)
     }
 
     fn only(registry: &WslGuestRegistry, now: Instant) -> WslGuestCoverage {
@@ -324,30 +446,128 @@ mod tests {
         let registry = registry(8);
         let t0 = Instant::now();
         registry.expect_guest(5, t0);
-        let gap = only(&registry, t0);
-        assert_eq!(gap.guest, "session-5");
         assert_eq!(
-            gap.health,
+            only(&registry, t0).health,
             WslGuestHealth::Missing(WslGuestGap::AwaitingEnrolment)
         );
-
-        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
-        let gap = only(&registry, t0);
-        assert_eq!(gap.guest, "Ubuntu");
+        assert!(registry.guest_enrolled(&record(5, "Ubuntu"), t0));
         assert_eq!(
-            gap.health,
+            only(&registry, t0).health,
             WslGuestHealth::Missing(WslGuestGap::AwaitingHeartbeat)
         );
-
         registry.frame_received(5, t0);
         assert_eq!(only(&registry, t0).health, WslGuestHealth::Streaming);
+    }
+
+    #[test]
+    fn expect_guest_never_clobbers_enrolled_or_ended_entries_and_cancel_only_removes_expected() {
+        let registry = registry(8);
+        let t0 = Instant::now();
+        registry.expect_guest(5, t0);
+        registry.cancel_expected(5);
+        assert!(registry.coverage(t0).is_empty());
+
+        registry.expect_guest(5, t0);
+        assert!(registry.guest_enrolled(&record(5, "Ubuntu"), t0));
+        registry.expect_guest(5, t0 + Duration::from_secs(1));
+        registry.cancel_expected(5);
+        assert_eq!(
+            only(&registry, t0).health,
+            WslGuestHealth::Missing(WslGuestGap::AwaitingHeartbeat)
+        );
+        registry.guest_ended(5, StreamEnd::GuestClosed, t0);
+        registry.expect_guest(5, t0 + Duration::from_secs(2));
+        assert_eq!(
+            only(&registry, t0).health,
+            WslGuestHealth::Missing(WslGuestGap::Ended(StreamEnd::GuestClosed))
+        );
+    }
+
+    #[test]
+    fn cross_vm_enrolment_never_supersedes_another_vm_or_overwrites_streaming_session() {
+        let registry = registry(8);
+        let t0 = Instant::now();
+        assert!(registry.guest_enrolled(&record_in(5, "vm-a", "Ubuntu"), t0));
+        registry.guest_ended(5, StreamEnd::Silent, t0);
+        assert!(registry.guest_enrolled(&record_in(6, "vm-b", "Ubuntu"), t0));
+        assert_eq!(registry.coverage(t0).len(), 2);
+
+        assert!(registry.guest_enrolled(&record_in(7, "vm-a", "Ubuntu"), t0));
+        assert_eq!(registry.coverage(t0).len(), 2);
+
+        registry.frame_received(7, t0);
+        assert!(!registry.guest_enrolled(&record_in(7, "vm-b", "Evil"), t0));
+        let coverage = registry.coverage(t0);
+        let active = coverage.iter().find(|c| c.session_id == 7).expect("active");
+        assert_eq!(active.vm_id.as_deref(), Some("vm-a"));
+        assert_eq!(active.guest, "Ubuntu");
+    }
+
+    #[test]
+    fn dropped_events_degrade_and_recover_after_healthy_window() {
+        let registry = registry(8);
+        let t0 = Instant::now();
+        assert!(registry.guest_enrolled(&record(5, "Ubuntu"), t0));
+        registry.frame_received(5, t0);
+        registry.event_dropped(5, t0);
+        registry.event_dropped(5, t0);
+        assert!(matches!(
+            only(&registry, t0).health,
+            WslGuestHealth::Degraded {
+                host_dropped: 2,
+                guest_dropped: 0,
+                ..
+            }
+        ));
+        let t1 = t0 + TIMEOUT + Duration::from_secs(1);
+        registry.frame_received(5, t1);
+        let t2 = t1 + TIMEOUT + Duration::from_secs(1);
+        registry.frame_received(5, t2);
+        assert_eq!(only(&registry, t2).health, WslGuestHealth::Streaming);
+    }
+
+    #[test]
+    fn guest_status_downgrades_coverage_when_sensors_degrade_or_fail() {
+        let registry = registry(8);
+        let t0 = Instant::now();
+        assert!(registry.guest_enrolled(&record(5, "Ubuntu"), t0));
+        registry.status_received(
+            5,
+            WslGuestStatus {
+                state: GuestHealthState::Unavailable,
+                dropped_events: 0,
+                reason: "no sensors".into(),
+            },
+            t0,
+        );
+        assert_eq!(
+            only(&registry, t0).health,
+            WslGuestHealth::Missing(WslGuestGap::GuestSensorUnavailable("no sensors".into()))
+        );
+        registry.status_received(
+            5,
+            WslGuestStatus {
+                state: GuestHealthState::Reduced,
+                dropped_events: 3,
+                reason: "procfs slow".into(),
+            },
+            t0,
+        );
+        assert_eq!(
+            only(&registry, t0).health,
+            WslGuestHealth::Degraded {
+                host_dropped: 0,
+                guest_dropped: 3,
+                reason: "procfs slow".into(),
+            }
+        );
     }
 
     #[test]
     fn a_silent_connection_becomes_a_gap_without_the_guest_saying_so() {
         let registry = registry(8);
         let t0 = Instant::now();
-        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
+        assert!(registry.guest_enrolled(&record(5, "Ubuntu"), t0));
         registry.frame_received(5, t0);
         let late = t0 + TIMEOUT + Duration::from_secs(1);
         assert_eq!(
@@ -362,7 +582,7 @@ mod tests {
     fn an_ended_guest_stays_a_gap_until_the_retention_passes() {
         let registry = registry(8);
         let t0 = Instant::now();
-        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
+        assert!(registry.guest_enrolled(&record(5, "Ubuntu"), t0));
         registry.frame_received(5, t0);
         registry.guest_ended(5, StreamEnd::GuestClosed, t0);
         assert_eq!(
@@ -373,32 +593,10 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_of_the_same_distro_supersedes_the_gap_of_the_old_one() {
-        let registry = registry(8);
-        let t0 = Instant::now();
-        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
-        registry.guest_ended(5, StreamEnd::Silent, t0);
-        registry.guest_enrolled(&record(6, "Ubuntu"), t0);
-        registry.frame_received(6, t0);
-        assert_eq!(only(&registry, t0).health, WslGuestHealth::Streaming);
-    }
-
-    #[test]
-    fn dropped_events_reduce_coverage_but_do_not_hide_the_guest() {
-        let registry = registry(8);
-        let t0 = Instant::now();
-        registry.guest_enrolled(&record(5, "Ubuntu"), t0);
-        registry.frame_received(5, t0);
-        registry.event_dropped(5);
-        registry.event_dropped(5);
-        assert_eq!(only(&registry, t0).health, WslGuestHealth::EventsDropped(2));
-    }
-
-    #[test]
     fn the_registry_is_bounded_and_keeps_live_connections() {
         let registry = registry(2);
         let t0 = Instant::now();
-        registry.guest_enrolled(&record(1, "A"), t0);
+        assert!(registry.guest_enrolled(&record(1, "A"), t0));
         registry.frame_received(1, t0);
         registry.expect_guest(2, t0);
         registry.expect_guest(3, t0 + Duration::from_secs(1));

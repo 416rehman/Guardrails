@@ -14,9 +14,12 @@ use grdr_windows_wire::wsl_frame::{WSL_ACK_ACCEPTED, WSL_ACK_REFUSED};
 use crate::win_wsl_host::WslGuestStreamRecord;
 use crate::wsl_enroll::accept_enrollment;
 use crate::wsl_event_queue::WslEventQueue;
-use crate::wsl_registry::WslGuestRegistry;
+use crate::wsl_registry::{StreamEnd, WslGuestRegistry};
 use crate::wsl_stream::{DeadlineReader, DeviceStamp, GuestStreamPolicy, StreamDeps, serve_stream};
 use crate::wsl_tokens::WslEnrollmentTokenStore;
+
+const FAILURES_BEFORE_BACKOFF: u32 = 3;
+const MAX_BACKOFF_SHIFT: u32 = 4;
 
 /// Outcome of the enrolment of one guest connection, reported to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,8 +44,8 @@ pub struct GuestServices<'a> {
     pub stop: &'a AtomicBool,
 }
 
-/// Open guest connections, in total and per Hyper-V VM, so one VM cannot use every slot. A
-/// slot is held for the whole life of a connection, streaming included.
+/// Open guest connections, in total and per Hyper-V VM, so one VM cannot use every slot.
+/// Pre-auth handshakes and authenticated streams each hold their own separate budget.
 pub struct ConnectionBudget {
     open: Mutex<BTreeMap<String, usize>>,
     max_total: usize,
@@ -52,6 +55,20 @@ pub struct ConnectionBudget {
 pub struct ConnectionPermit<'a> {
     budget: &'a ConnectionBudget,
     vm_id: String,
+}
+
+/// Per-VM cooldown after repeated failed enrolment handshakes.
+pub struct HandshakeBackoff {
+    by_vm: Mutex<BTreeMap<String, FailureState>>,
+    max_tracked: usize,
+    base: Duration,
+    max: Duration,
+}
+
+struct FailureState {
+    failures: u32,
+    cooldown_until: Option<Instant>,
+    last_seen: Instant,
 }
 
 impl ConnectionBudget {
@@ -97,22 +114,109 @@ impl Drop for ConnectionPermit<'_> {
     }
 }
 
-/// Enrols the guest on `connection`, tells it the result, and then serves its stream until the
-/// connection ends. Enrolment is reported through `on_event` as soon as the guest is accepted.
+impl HandshakeBackoff {
+    pub fn new(max_tracked: usize, base: Duration, max: Duration) -> Self {
+        Self {
+            by_vm: Mutex::new(BTreeMap::new()),
+            max_tracked: max_tracked.max(1),
+            base,
+            max: max.max(base),
+        }
+    }
+
+    pub fn allow(&self, vm_id: &str, now: Instant) -> bool {
+        let by_vm = self.by_vm.lock().unwrap_or_else(PoisonError::into_inner);
+        by_vm
+            .get(vm_id)
+            .and_then(|state| state.cooldown_until)
+            .is_none_or(|until| now >= until)
+    }
+
+    pub fn record_failure(&self, vm_id: &str, now: Instant) {
+        let mut by_vm = self.by_vm.lock().unwrap_or_else(PoisonError::into_inner);
+        if !by_vm.contains_key(vm_id) && by_vm.len() >= self.max_tracked {
+            let oldest = by_vm
+                .iter()
+                .min_by_key(|(_, state)| state.last_seen)
+                .map(|(id, _)| id.clone());
+            if let Some(id) = oldest {
+                by_vm.remove(&id);
+            }
+        }
+        let state = by_vm.entry(vm_id.to_string()).or_insert(FailureState {
+            failures: 0,
+            cooldown_until: None,
+            last_seen: now,
+        });
+        state.failures = state.failures.saturating_add(1);
+        state.last_seen = now;
+        if state.failures >= FAILURES_BEFORE_BACKOFF {
+            let shift = state
+                .failures
+                .saturating_sub(FAILURES_BEFORE_BACKOFF)
+                .min(MAX_BACKOFF_SHIFT);
+            let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
+            let delay = self.base.saturating_mul(factor).min(self.max);
+            state.cooldown_until = now.checked_add(delay);
+        }
+    }
+
+    pub fn record_success(&self, vm_id: &str) {
+        self.by_vm
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(vm_id);
+    }
+}
+
+/// Enrols the guest on `connection` under `handshake_permit`, acquires an authenticated stream
+/// slot before acknowledging, and then serves its stream until the connection ends.
 pub fn serve_connection(
     connection: &GuestConnection,
+    handshake_permit: ConnectionPermit<'_>,
+    stream_budget: &ConnectionBudget,
+    backoff: &HandshakeBackoff,
     services: &GuestServices<'_>,
     on_event: &dyn Fn(WslEnrollmentEvent),
 ) {
-    let record = match enrol(connection, services) {
+    let io_timeout = services.policy.frame_deadline;
+    let record = match read_and_redeem(connection, services) {
         Ok(record) => record,
-        Err(refusal) => {
-            on_event(refusal);
+        Err(reason) => {
+            let _ = tell_guest(&connection.stream, WSL_ACK_REFUSED, io_timeout);
+            backoff.record_failure(&connection.vm_id, Instant::now());
+            on_event(WslEnrollmentEvent::Refused(reason));
             return;
         }
     };
-    services.registry.guest_enrolled(&record, Instant::now());
+    let stream_permit = match stream_budget.admit(&connection.vm_id) {
+        Ok(permit) => permit,
+        Err(reason) => {
+            let _ = tell_guest(&connection.stream, WSL_ACK_REFUSED, io_timeout);
+            on_event(WslEnrollmentEvent::Refused(reason.to_string()));
+            return;
+        }
+    };
+    if !services.registry.guest_enrolled(&record, Instant::now()) {
+        let _ = tell_guest(&connection.stream, WSL_ACK_REFUSED, io_timeout);
+        on_event(WslEnrollmentEvent::Refused(
+            "WSL session already has an active stream".to_string(),
+        ));
+        return;
+    }
+    if tell_guest(&connection.stream, WSL_ACK_ACCEPTED, io_timeout).is_err() {
+        services
+            .registry
+            .guest_ended(record.session_id, StreamEnd::GuestClosed, Instant::now());
+        on_event(WslEnrollmentEvent::Refused(
+            "enrolment accepted but the guest could not be told, so it will retry".to_string(),
+        ));
+        return;
+    }
+    backoff.record_success(&connection.vm_id);
+    drop(handshake_permit);
     on_event(WslEnrollmentEvent::Enrolled(record.clone()));
+    let _permit = stream_permit;
     let end = serve_stream(
         &connection.stream,
         &record,
@@ -129,34 +233,19 @@ pub fn serve_connection(
         .guest_ended(record.session_id, end, Instant::now());
 }
 
-fn enrol(
+fn read_and_redeem(
     connection: &GuestConnection,
     services: &GuestServices<'_>,
-) -> Result<WslGuestStreamRecord, WslEnrollmentEvent> {
+) -> Result<WslGuestStreamRecord, String> {
     let io_timeout = services.policy.frame_deadline;
-    let Some(deadline) = Instant::now().checked_add(io_timeout) else {
-        return Err(WslEnrollmentEvent::Refused(
-            "cannot bound the guest frame time".to_string(),
-        ));
-    };
+    let deadline = Instant::now()
+        .checked_add(io_timeout)
+        .ok_or_else(|| "cannot bound the guest frame time".to_string())?;
     let mut reader = DeadlineReader {
         stream: &connection.stream,
         deadline,
     };
-    let outcome = accept_enrollment(&mut reader, services.store, &connection.vm_id);
-    let ack = if outcome.is_ok() {
-        WSL_ACK_ACCEPTED
-    } else {
-        WSL_ACK_REFUSED
-    };
-    let told = tell_guest(&connection.stream, ack, io_timeout);
-    match (outcome, told) {
-        (Ok(record), Ok(())) => Ok(record),
-        (Ok(_), Err(_)) => Err(WslEnrollmentEvent::Refused(
-            "enrolment accepted but the guest could not be told, so it will retry".to_string(),
-        )),
-        (Err(err), _) => Err(WslEnrollmentEvent::Refused(err.to_string())),
-    }
+    accept_enrollment(&mut reader, services.store, &connection.vm_id).map_err(|err| err.to_string())
 }
 
 fn tell_guest(stream: &TcpStream, ack: u8, timeout: Duration) -> std::io::Result<()> {
@@ -260,12 +349,23 @@ mod tests {
     }
 
     fn serve_collecting(connection: &GuestConnection, host: &Host) -> Vec<WslEnrollmentEvent> {
+        let handshake_budget = ConnectionBudget::new(4, 2);
+        let stream_budget = ConnectionBudget::new(4, 2);
+        let backoff = HandshakeBackoff::new(8, Duration::from_millis(50), Duration::from_secs(1));
+        let permit = handshake_budget.admit(&connection.vm_id).expect("permit");
         let seen = Mutex::new(Vec::new());
-        serve_connection(connection, &host.services(), &|event| {
-            seen.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(event);
-        });
+        serve_connection(
+            connection,
+            permit,
+            &stream_budget,
+            &backoff,
+            &host.services(),
+            &|event| {
+                seen.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(event);
+            },
+        );
         seen.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -322,6 +422,21 @@ mod tests {
             [WslEnrollmentEvent::Refused(_)]
         ));
         assert_eq!(read_ack(&mut replay), WSL_ACK_REFUSED);
+    }
+
+    #[test]
+    fn repeated_failed_handshakes_trigger_per_vm_backoff_and_success_clears_it() {
+        let backoff = HandshakeBackoff::new(2, Duration::from_millis(200), Duration::from_secs(1));
+        let t0 = Instant::now();
+        backoff.record_failure("vm-a", t0);
+        backoff.record_failure("vm-a", t0);
+        assert!(backoff.allow("vm-a", t0));
+        backoff.record_failure("vm-a", t0);
+        assert!(!backoff.allow("vm-a", t0));
+        assert!(backoff.allow("vm-b", t0));
+        assert!(backoff.allow("vm-a", t0 + Duration::from_millis(250)));
+        backoff.record_success("vm-a");
+        assert!(backoff.allow("vm-a", t0));
     }
 
     #[test]

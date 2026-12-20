@@ -9,8 +9,8 @@ use std::os::unix::fs::MetadataExt;
 use std::process::ExitCode;
 
 use grdr_windows_wire::wsl_frame::{
-    MAX_WSL_ENROLL_TOKEN_BYTES, WSL_ACK_ACCEPTED, WSL_ACK_REFUSED, WSL_GUEST_ENROLLED, WslFrame,
-    encode_wsl_frame,
+    MAX_WSL_DISTRO_BYTES, MAX_WSL_ENROLL_TOKEN_BYTES, WSL_ACK_ACCEPTED, WSL_ACK_REFUSED,
+    WSL_GUEST_ENROLLED, WslFrame, encode_wsl_frame, is_valid_distro,
 };
 use zeroize::Zeroize;
 
@@ -20,7 +20,6 @@ const TIMEOUT_ARG: &str = "--timeout-ms";
 const SESSION_ARG: &str = "--session-id";
 const PID_NAMESPACE_PATH: &str = "/proc/self/ns/pid";
 const DISTRO_ENV: &str = "WSL_DISTRO_NAME";
-const MAX_DISTRO_BYTES: usize = 64;
 const MILLIS_PER_SECOND: u32 = 1_000;
 const MICROS_PER_MILLI: u32 = 1_000;
 
@@ -165,11 +164,7 @@ fn read_token(mut input: impl Read) -> Result<Vec<u8>, EnrollFault> {
 fn distro_name() -> String {
     std::env::var(DISTRO_ENV)
         .ok()
-        .filter(|name| {
-            !name.is_empty()
-                && name.len() <= MAX_DISTRO_BYTES
-                && name.bytes().all(|b| b.is_ascii_graphic())
-        })
+        .filter(|name| name.len() <= MAX_WSL_DISTRO_BYTES && is_valid_distro(name))
         .unwrap_or_else(|| "wsl2".to_string())
 }
 

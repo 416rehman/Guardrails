@@ -6,11 +6,11 @@
 //! Linux sensor sees. The helper runs in the root namespace of the WSL2 virtual machine, so
 //! procfs shows the processes of every distribution and container in it. A frame carries the
 //! WSL session id and nothing else the host could take on the guest's word: the host attaches
-//! the virtual machine and the distribution from its own record.
+//! the virtual machine and the validated distribution from its own enrolment record.
 
 use std::convert::Infallible;
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::fd::AsRawFd;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -18,16 +18,17 @@ use std::time::{Duration, Instant};
 use grdr_agents::AgentCatalogue;
 use grdr_model::ActionAttempt;
 use grdr_schema::limits::load_embedded_limits;
-use grdr_sensor_host::{SensorHost, SensorHostConfig};
+use grdr_sensor_host::{SensorCoverage, SensorHost, SensorHostConfig, SensorReport};
 use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchRule};
-use grdr_windows_wire::wsl_stream::{WslStreamKind, encode_stream_frame};
+use grdr_windows_wire::wsl_stream::{
+    GuestHealthState, WslGuestStatus, WslStreamKind, encode_status_payload, encode_stream_frame,
+};
 
 use crate::enroll::EnrolledGuest;
 
 const NULL_DEVICE: &str = "/dev/null";
 const FRAME_WINDOW: Duration = Duration::from_secs(1);
-/// The host counts frames in windows of its own, which can straddle two of ours. Holding to
-/// half its budget keeps any host window under it.
+/// The host counts frames in windows of its own; holding to half its budget leaves headroom.
 const BUDGET_SHARE_DIVISOR: u32 = 2;
 const OVERSIZE_FIELD_SHARE: usize = 4;
 
@@ -124,23 +125,31 @@ impl Pacer {
 }
 
 pub(crate) fn run(guest: EnrolledGuest) -> ExitCode {
-    match stream(guest) {
+    let mut detached = false;
+    match stream(guest, &mut detached) {
         Ok(never) => match never {},
         Err(fault) => {
-            eprintln!("GRDR-WINSENS-0008: {}", fault.detail());
+            if !detached {
+                eprintln!("GRDR-WINSENS-0008: {}", fault.detail());
+            }
             ExitCode::from(fault.exit_code())
         }
     }
 }
 
-fn stream(mut guest: EnrolledGuest) -> Result<Infallible, StreamFault> {
-    detach_stdio()?;
+fn stream(mut guest: EnrolledGuest, detached: &mut bool) -> Result<Infallible, StreamFault> {
     let config = StreamConfig::from_embedded()?;
     let mut sensors = start_sensors()?;
+    detach_stdio()?;
+    *detached = true;
     let mut pacer = Pacer::new(config.frames_per_window, Instant::now());
     let mut next_heartbeat = Instant::now();
+    let mut guest_dropped = 0u64;
+    let mut last_status: Option<WslGuestStatus> = None;
     loop {
-        if Instant::now() >= next_heartbeat {
+        let status = summarize_reports(&sensors.reports(), guest_dropped);
+        let status_changed = last_status.as_ref() != Some(&status);
+        if Instant::now() >= next_heartbeat || status_changed {
             send(
                 &mut guest,
                 WslStreamKind::Heartbeat,
@@ -148,6 +157,16 @@ fn stream(mut guest: EnrolledGuest) -> Result<Infallible, StreamFault> {
                 &config,
                 &mut pacer,
             )?;
+            let status_payload = encode_status_payload(&status).map_err(|_| StreamFault::Link)?;
+            send(
+                &mut guest,
+                WslStreamKind::Status,
+                &status_payload,
+                &config,
+                &mut pacer,
+            )?;
+            last_status = Some(status);
+            guest_dropped = 0;
             next_heartbeat = Instant::now()
                 .checked_add(config.heartbeat)
                 .unwrap_or_else(Instant::now);
@@ -162,9 +181,55 @@ fn stream(mut guest: EnrolledGuest) -> Result<Infallible, StreamFault> {
                     &config,
                     &mut pacer,
                 )?;
+            } else {
+                guest_dropped = guest_dropped.saturating_add(1);
             }
         }
         std::thread::sleep(config.poll);
+    }
+}
+
+fn summarize_reports(reports: &[SensorReport], dropped_events: u64) -> WslGuestStatus {
+    if reports.is_empty() {
+        return WslGuestStatus {
+            state: GuestHealthState::Unavailable,
+            dropped_events,
+            reason: "no guest sensor reported coverage".to_owned(),
+        };
+    }
+    if let Some(report) = reports
+        .iter()
+        .find(|r| matches!(r.coverage, SensorCoverage::Unavailable(_)))
+        && let SensorCoverage::Unavailable(reason) = &report.coverage
+    {
+        return WslGuestStatus {
+            state: GuestHealthState::Unavailable,
+            dropped_events,
+            reason: format!("{}:{}", report.source, reason.code.as_str()),
+        };
+    }
+    if let Some(report) = reports
+        .iter()
+        .find(|r| matches!(r.coverage, SensorCoverage::Reduced(_)))
+        && let SensorCoverage::Reduced(reason) = &report.coverage
+    {
+        return WslGuestStatus {
+            state: GuestHealthState::Reduced,
+            dropped_events,
+            reason: format!("{}:{}", report.source, reason.code.as_str()),
+        };
+    }
+    if dropped_events > 0 {
+        return WslGuestStatus {
+            state: GuestHealthState::Reduced,
+            dropped_events,
+            reason: "guest events dropped".to_owned(),
+        };
+    }
+    WslGuestStatus {
+        state: GuestHealthState::Full,
+        dropped_events: 0,
+        reason: String::new(),
     }
 }
 
@@ -246,16 +311,26 @@ fn detach_stdio() -> Result<(), StreamFault> {
         .write(true)
         .open(NULL_DEVICE)
         .map_err(|_| StreamFault::Stdio)?;
+    let null_fd = null.as_raw_fd();
     for target in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
-        #[allow(
-            unsafe_code,
-            reason = "Point a standard descriptor at the null device with dup2."
-        )]
-        // SAFETY: null is an open descriptor and target is one of the three standard descriptors.
-        let rc = unsafe { libc::dup2(null.as_raw_fd(), target) };
-        if rc < 0 {
-            return Err(StreamFault::Stdio);
+        loop {
+            #[allow(
+                unsafe_code,
+                reason = "Point a standard descriptor at the null device with dup2."
+            )]
+            // SAFETY: null is an open descriptor and target is one of the three standard descriptors.
+            let rc = unsafe { libc::dup2(null_fd, target) };
+            if rc >= 0 {
+                break;
+            }
+            if std::io::Error::last_os_error().kind() != ErrorKind::Interrupted {
+                return Err(StreamFault::Stdio);
+            }
         }
+    }
+    if null_fd <= libc::STDERR_FILENO {
+        // Avoid closing stdin/stdout/stderr when `null` aliases one of those descriptors.
+        std::mem::forget(null);
     }
     Ok(())
 }
@@ -263,6 +338,7 @@ fn detach_stdio() -> Result<(), StreamFault> {
 #[cfg(test)]
 mod tests {
     use grdr_model::{ActionClass, ControlPoint, ProvenanceSource, SpanKind};
+    use grdr_sensor_host::{SensorReason, SensorReasonCode};
     use grdr_windows_wire::wsl_stream::{WSL_STREAM_HEADER_BYTES, decode_stream_header};
 
     use super::*;
@@ -293,6 +369,26 @@ mod tests {
             workload: None,
             attributes: Default::default(),
         }
+    }
+
+    #[test]
+    fn summarize_reports_surfaces_unavailable_reduced_and_guest_drops() {
+        assert_eq!(
+            summarize_reports(&[], 0).state,
+            GuestHealthState::Unavailable
+        );
+        let full = vec![SensorReport::new("linux-procfs", SensorCoverage::Full)];
+        assert_eq!(summarize_reports(&full, 0).state, GuestHealthState::Full);
+        assert_eq!(summarize_reports(&full, 2).state, GuestHealthState::Reduced);
+        assert_eq!(summarize_reports(&full, 2).dropped_events, 2);
+
+        let degraded = vec![SensorReport::new(
+            "linux-ebpf",
+            SensorCoverage::Unavailable(SensorReason::new(SensorReasonCode::PollFailed)),
+        )];
+        let status = summarize_reports(&degraded, 0);
+        assert_eq!(status.state, GuestHealthState::Unavailable);
+        assert!(status.reason.contains("linux-ebpf:poll_failed"));
     }
 
     #[test]
