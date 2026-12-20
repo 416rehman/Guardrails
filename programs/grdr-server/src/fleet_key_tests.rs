@@ -627,3 +627,46 @@ fn a_fleet_key_matching_the_server_signing_key_refuses_the_start() {
     assert_eq!(refusal(dir.open()), CODE_KEYS_INTEGRITY);
     assert!(!dir.path().join(DEPLOYMENT_ID_FILE).exists());
 }
+
+#[cfg(feature = "demo-seed")]
+#[test]
+fn demo_seed_places_distinct_online_keys_and_preserves_existing_sets() {
+    use crate::store::{BackendTrust, SeedMode};
+
+    let empty_dir = StateDir::new();
+    let empty_state = AppState::init_with_boot_trust(
+        grdr_ports::ProfileKind::Embedded,
+        StorageBackend::Disk(empty_dir.path().to_path_buf()),
+        SeedMode::Empty,
+        BackendTrust::default(),
+    )
+    .expect("empty state");
+    assert!(empty_state.fleet_signer().is_err());
+    assert!(!empty_dir.path().join(DEPLOYMENT_KEYS_FILE).exists());
+
+    let demo_dir = StateDir::new();
+    let demo_state = AppState::init_with_boot_trust(
+        grdr_ports::ProfileKind::Embedded,
+        StorageBackend::Disk(demo_dir.path().to_path_buf()),
+        SeedMode::Demo,
+        BackendTrust::default(),
+    )
+    .expect("demo state");
+    let fleet = demo_state.fleet_signer().expect("placed demo fleet key");
+    assert_ne!(fleet.key_id(), demo_state.signing_key.key_id());
+    assert!(demo_dir.path().join(DEPLOYMENT_KEYS_FILE).is_file());
+    assert!(demo_dir.path().join(ROOT_KEY_FILE).is_file());
+
+    let broken_dir = StateDir::new();
+    broken_dir.write_set_bytes(b"{\"deployment_id\":1}");
+    let err = match AppState::init_with_boot_trust(
+        grdr_ports::ProfileKind::Embedded,
+        StorageBackend::Disk(broken_dir.path().to_path_buf()),
+        SeedMode::Demo,
+        BackendTrust::default(),
+    ) {
+        Ok(_) => panic!("broken set must not be overwritten"),
+        Err(err) => err,
+    };
+    assert_eq!(err.code, CODE_KEYS_INTEGRITY);
+}

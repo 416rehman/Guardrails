@@ -182,6 +182,100 @@ impl AppState {
     }
 }
 
+#[cfg(feature = "demo-seed")]
+pub(crate) fn ensure_demo_online_keys(
+    dir: &Path,
+    limits: &ServerKeysLimits,
+) -> Result<(), CodedError> {
+    let keys_path = dir.join(DEPLOYMENT_KEYS_FILE);
+    match std::fs::symlink_metadata(&keys_path) {
+        Ok(_) => return Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(KeyError::invalid(
+                format!("Cannot inspect `{}`: {err}", keys_path.display()),
+                "Check directory permissions for the server data directory.",
+            )
+            .error);
+        }
+    }
+    let id = match read_deployment_id(dir, limits.max_deployment_id_bytes)? {
+        Some(existing) => existing,
+        None => grdr_server_config::identity::new_deployment_id()?,
+    };
+    let roles = online_role_names()?;
+    let _ = place_online_keys_in_dir(dir, &id, &roles, limits, false)?;
+    Ok(())
+}
+
+#[cfg(any(test, feature = "demo-seed"))]
+fn online_role_names() -> Result<Vec<String>, CodedError> {
+    grdr_update::DEPLOYMENT_ONLINE_ROLES
+        .iter()
+        .map(|role| {
+            tuf_role_name(*role).map_err(|e| {
+                KeyError::invalid(
+                    e.to_string(),
+                    "Use a build whose update roles name valid online keys.",
+                )
+                .error
+            })
+        })
+        .collect()
+}
+
+#[cfg(any(test, feature = "demo-seed"))]
+fn place_online_keys_in_dir(
+    dir: &Path,
+    deployment_id: &str,
+    roles: &[String],
+    limits: &ServerKeysLimits,
+    overwrite: bool,
+) -> Result<OnlineKeySet, CodedError> {
+    std::fs::create_dir_all(dir).map_err(|e| {
+        KeyError::invalid(
+            format!("Cannot create `{}`: {e}", dir.display()),
+            "Check directory permissions for the server data directory.",
+        )
+        .error
+    })?;
+    let port = grdr_keys::open_key_port(
+        &KeyBackendConfig::default(),
+        &dir.join(ROOT_KEY_FILE),
+        limits,
+    )
+    .map_err(|e| e.error)?;
+    let names: Vec<&str> = roles.iter().map(String::as_str).collect();
+    let set = OnlineKeySet::place(port.as_ref(), deployment_id, &names, jiff::Timestamp::now())
+        .map_err(|e| e.error)?;
+    let bytes = serde_json::to_vec(&set).map_err(|e| {
+        KeyError::invalid(
+            format!("Cannot encode online keys: {e}"),
+            "Check server key configuration and retry.",
+        )
+        .error
+    })?;
+    let path = dir.join(DEPLOYMENT_KEYS_FILE);
+    let write_res = if overwrite {
+        grdr_crypto::write_private_key_bytes(&path, &bytes, grdr_crypto::KeyFileScope::User, true)
+            .map(|()| true)
+    } else {
+        grdr_crypto::write_private_key_bytes_no_clobber(
+            &path,
+            &bytes,
+            grdr_crypto::KeyFileScope::User,
+        )
+    };
+    write_res.map_err(|e| {
+        KeyError::invalid(
+            format!("Cannot write `{}`: {e}", path.display()),
+            "Check directory permissions for the server data directory.",
+        )
+        .error
+    })?;
+    Ok(set)
+}
+
 #[cfg(test)]
 pub(crate) fn ensure_online_keys(dir: &Path) {
     if dir.join(DEPLOYMENT_KEYS_FILE).exists() {
@@ -199,10 +293,7 @@ pub(crate) fn ensure_online_keys(dir: &Path) {
 
 #[cfg(test)]
 pub(crate) fn place_online_keys(dir: &Path, deployment_id: &str) -> OnlineKeySet {
-    let roles: Vec<String> = grdr_update::DEPLOYMENT_ONLINE_ROLES
-        .iter()
-        .map(|role| tuf_role_name(*role).expect("role name"))
-        .collect();
+    let roles = online_role_names().expect("role names");
     place_online_keys_with_roles(dir, deployment_id, &roles)
 }
 
@@ -212,29 +303,11 @@ pub(crate) fn place_online_keys_with_roles(
     deployment_id: &str,
     roles: &[String],
 ) -> OnlineKeySet {
-    std::fs::create_dir_all(dir).expect("create key dir");
     let limits = grdr_schema::limits::load_embedded_limits()
         .expect("limits")
         .server
         .keys;
-    let port = grdr_keys::open_key_port(
-        &KeyBackendConfig::default(),
-        &dir.join(ROOT_KEY_FILE),
-        &limits,
-    )
-    .expect("open root key port");
-    let names: Vec<&str> = roles.iter().map(String::as_str).collect();
-    let set = OnlineKeySet::place(port.as_ref(), deployment_id, &names, jiff::Timestamp::now())
-        .expect("place online keys");
-    let bytes = serde_json::to_vec(&set).expect("serialize online keys");
-    grdr_crypto::write_private_key_bytes(
-        &dir.join(DEPLOYMENT_KEYS_FILE),
-        &bytes,
-        grdr_crypto::KeyFileScope::User,
-        true,
-    )
-    .expect("write online keys");
-    set
+    place_online_keys_in_dir(dir, deployment_id, roles, &limits, true).expect("place online keys")
 }
 
 pub(crate) fn checked_key_set_limit(limit: u128) -> Result<usize, CodedError> {

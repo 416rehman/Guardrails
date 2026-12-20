@@ -380,6 +380,12 @@ impl AppState {
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
+        #[cfg(feature = "demo-seed")]
+        if matches!(seed, SeedMode::Demo)
+            && let Some(dir) = identity_dir
+        {
+            crate::fleet_key::ensure_demo_online_keys(dir, &limits.server.keys)?;
+        }
         let (fleet_key, deployment_id) =
             FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
         let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
