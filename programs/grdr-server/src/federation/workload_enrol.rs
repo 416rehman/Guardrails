@@ -182,6 +182,8 @@ pub async fn enrol_workload_oidc(
             public_key_b64: &req.public_key_b64,
             key_protection: KeyProtectionGrade::File,
             hardware_key_b64: None,
+            hardware_serial_hmac: None,
+            hardware_udid_hmac: None,
             identity_summary: &oidc_claims.iss,
             subject: Some(&oidc_claims.sub),
             audit_kind: AUDIT_ADMITTED,

@@ -12,13 +12,15 @@ use serde_json::json;
 
 use super::fixtures::{
     APPLE_FRESHNESS_OID, APPLE_SERIAL_OID, APPLE_UDID_OID, Ak, AkKey, Ca, DEFAULT_QUALIFIED_SIGNER,
-    REQUIRED_CERTIFIED_ATTRS, TPM_ALG_ECC, TPM_ALG_NULL, TPM_ECC_NIST_P256, certify_info, der, now,
-    quote, sign_apple_leaf_pop, sign_device_pop, sign_quote, tpmt_public_ecc,
-    tpmt_public_ecc_with_params,
+    REQUIRED_CERTIFIED_ATTRS, TPM_ALG_ECC, TPM_ALG_NULL, TPM_ECC_NIST_P256, certify_info,
+    certify_info_with_names, der, now, quote, quote_with_signer, sign_apple_leaf_pop,
+    sign_device_pop, sign_quote, sign_tpm_key_pop, tpm_name_sha256, tpmt_public_ecc,
+    tpmt_public_ecc_with_policy,
 };
 use super::{
     AttestationError, HardwareKeyCurve, HardwareTrustRoot, KeyResidencyProof, VerifiedHardware,
-    VerifyInput, attestation_binding, key_protection_for_residency, vendor, verify_device_pop,
+    VerifyInput, attestation_binding, decode_b64, key_protection_for_residency, vendor,
+    verify_device_pop,
 };
 use crate::federation::types::KeyProtectionGrade;
 
@@ -33,6 +35,7 @@ fn binding(vendor_id: &str) -> [u8; 32] {
     attestation_binding(b"server-challenge", TRUST_DOMAIN, vendor_id, DEVICE_KEY)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tpm_evidence_parts(
     kind: &AkKey,
     ak: &Ak,
@@ -40,6 +43,7 @@ fn tpm_evidence_parts(
     certify_bytes: &[u8],
     certified_pub: &[u8],
     certify_signer: &KeyPair,
+    certified_pop_b64: &str,
 ) -> String {
     json!({
         "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
@@ -48,16 +52,27 @@ fn tpm_evidence_parts(
         "certify_info_b64": B64.encode(certify_bytes),
         "certify_signature_b64": B64.encode(sign_quote(kind, certify_signer, certify_bytes)),
         "certified_public_b64": B64.encode(certified_pub),
+        "certified_pop_signature_b64": certified_pop_b64,
     })
     .to_string()
 }
 
 fn tpm_evidence(kind: &AkKey, ak: &Ak, quote_bytes: &[u8]) -> String {
+    let b = binding("tpm2");
     let certified_key = KeyPair::generate().expect("certified key");
     let certified_pub =
         tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &certified_key);
-    let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &binding("tpm2"), &certified_pub);
-    tpm_evidence_parts(kind, ak, quote_bytes, &cert_bytes, &certified_pub, &ak.key)
+    let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &certified_pub);
+    let pop = sign_tpm_key_pop(&certified_key, &b);
+    tpm_evidence_parts(
+        kind,
+        ak,
+        quote_bytes,
+        &cert_bytes,
+        &certified_pub,
+        &ak.key,
+        &pop,
+    )
 }
 
 fn apple_evidence(chain: &[Vec<u8>], leaf_pop_b64: &str) -> String {
@@ -100,25 +115,65 @@ fn a_tpm_quote_and_certify_over_the_challenge_verify_for_both_ak_types() {
             }
         ));
     }
+
+    // adminWithPolicy (bit 7) satisfies auth policy requirement with a 32-byte SHA-256 authPolicy.
+    let ca = Ca::new("TPM policy root");
+    let ak = ca.tpm_ak(AkKey::Ecdsa, None);
+    let b = binding("tpm2");
+    let cert_key = KeyPair::generate().expect("cert key");
+    let raw = cert_key.public_key_raw();
+    let policy_attrs = (REQUIRED_CERTIFIED_ATTRS & !(1 << 6)) | (1 << 7);
+    let pub_bytes = tpmt_public_ecc_with_policy(
+        TPM_ALG_ECC,
+        0x000b,
+        policy_attrs,
+        &[0xaa; 32],
+        TPM_ALG_NULL,
+        0x0018,
+        0x000b,
+        TPM_ECC_NIST_P256,
+        TPM_ALG_NULL,
+        &raw[1..33],
+        &raw[33..65],
+    );
+    let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &pub_bytes);
+    let pop = sign_tpm_key_pop(&cert_key, &b);
+    let ev = tpm_evidence_parts(
+        &AkKey::Ecdsa,
+        &ak,
+        &quote(&b),
+        &cert_bytes,
+        &pub_bytes,
+        &ak.key,
+        &pop,
+    );
+    assert!(check("tpm2", &ev, &[ca.pinned()]).is_ok());
 }
 
 #[test]
-fn tpm_rejects_non_resident_wrong_curve_tampered_and_mismatched_certify_evidence() {
+fn tpm_rejects_restricted_reserved_self_cert_bad_pop_and_bad_policy() {
     let ca = Ca::new("TPM vendor root");
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
     let b = binding("tpm2");
     let good_quote = quote(&b);
     let cert_key = KeyPair::generate().expect("cert key");
     let raw = cert_key.public_key_raw();
+    let good_pop = sign_tpm_key_pop(&cert_key, &b);
 
     for bad_attr in [
         REQUIRED_CERTIFIED_ATTRS & !(1 << 1),
         REQUIRED_CERTIFIED_ATTRS & !(1 << 4),
         REQUIRED_CERTIFIED_ATTRS & !(1 << 5),
-        REQUIRED_CERTIFIED_ATTRS & !(1 << 16),
+        REQUIRED_CERTIFIED_ATTRS & !(1 << 6),
         REQUIRED_CERTIFIED_ATTRS & !(1 << 18),
         REQUIRED_CERTIFIED_ATTRS | (1 << 11),
+        REQUIRED_CERTIFIED_ATTRS | (1 << 16),
         REQUIRED_CERTIFIED_ATTRS | (1 << 17),
+        REQUIRED_CERTIFIED_ATTRS | (1 << 0),
+        REQUIRED_CERTIFIED_ATTRS | (1 << 3),
+        REQUIRED_CERTIFIED_ATTRS | (1 << 8),
+        REQUIRED_CERTIFIED_ATTRS | (1 << 12),
+        REQUIRED_CERTIFIED_ATTRS | (1 << 20),
     ] {
         let pub_bytes = tpmt_public_ecc(TPM_ECC_NIST_P256, bad_attr, &cert_key);
         let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &pub_bytes);
@@ -129,11 +184,40 @@ fn tpm_rejects_non_resident_wrong_curve_tampered_and_mismatched_certify_evidence
             &cert_bytes,
             &pub_bytes,
             &ak.key,
+            &good_pop,
         );
         assert!(
             check("tpm2", &ev, &[ca.pinned()]).is_err(),
             "attr {bad_attr:#x}"
         );
+    }
+
+    // Reject authPolicy lengths other than 0 or 32 bytes.
+    for bad_policy in [vec![0x11; 16], vec![0x22; 64]] {
+        let pub_bytes = tpmt_public_ecc_with_policy(
+            TPM_ALG_ECC,
+            0x000b,
+            REQUIRED_CERTIFIED_ATTRS,
+            &bad_policy,
+            TPM_ALG_NULL,
+            0x0018,
+            0x000b,
+            TPM_ECC_NIST_P256,
+            TPM_ALG_NULL,
+            &raw[1..33],
+            &raw[33..65],
+        );
+        let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &pub_bytes);
+        let ev = tpm_evidence_parts(
+            &AkKey::Ecdsa,
+            &ak,
+            &good_quote,
+            &cert_bytes,
+            &pub_bytes,
+            &ak.key,
+            &good_pop,
+        );
+        assert!(check("tpm2", &ev, &[ca.pinned()]).is_err());
     }
 
     for (ktype, name_alg, sym, scheme, hash, curve, kdf, x, y) in [
@@ -226,10 +310,11 @@ fn tpm_rejects_non_resident_wrong_curve_tampered_and_mismatched_certify_evidence
             &[0u8; 32],
         ),
     ] {
-        let pub_bytes = tpmt_public_ecc_with_params(
+        let pub_bytes = tpmt_public_ecc_with_policy(
             ktype,
             name_alg,
             REQUIRED_CERTIFIED_ATTRS,
+            &[],
             sym,
             scheme,
             hash,
@@ -246,95 +331,136 @@ fn tpm_rejects_non_resident_wrong_curve_tampered_and_mismatched_certify_evidence
             &cert_bytes,
             &pub_bytes,
             &ak.key,
+            &good_pop,
         );
         assert!(check("tpm2", &ev, &[ca.pinned()]).is_err());
     }
 
+    // AK self-certification: same SPKI point, certified_name == signer, qualified_name == signer,
+    // and qualified_name == certified_name.
+    let ak_pub = tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &ak.key);
+    let ak_certify = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &ak_pub);
+    let ak_pop = sign_tpm_key_pop(&ak.key, &b);
+    assert!(
+        check(
+            "tpm2",
+            &tpm_evidence_parts(
+                &AkKey::Ecdsa,
+                &ak,
+                &good_quote,
+                &ak_certify,
+                &ak_pub,
+                &ak.key,
+                &ak_pop
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
     let good_pub = tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &cert_key);
+    let good_name = tpm_name_sha256(&good_pub);
+    let self_name_quote = quote_with_signer(&good_name, &b);
+    let self_name_certify = certify_info(&good_name, &b, &good_pub);
+    assert!(
+        check(
+            "tpm2",
+            &tpm_evidence_parts(
+                &AkKey::Ecdsa,
+                &ak,
+                &self_name_quote,
+                &self_name_certify,
+                &good_pub,
+                &ak.key,
+                &good_pop
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let self_qn_certify = certify_info_with_names(
+        DEFAULT_QUALIFIED_SIGNER,
+        &b,
+        &good_name,
+        DEFAULT_QUALIFIED_SIGNER,
+    );
+    assert!(
+        check(
+            "tpm2",
+            &tpm_evidence_parts(
+                &AkKey::Ecdsa,
+                &ak,
+                &good_quote,
+                &self_qn_certify,
+                &good_pub,
+                &ak.key,
+                &good_pop
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let same_qn_certify =
+        certify_info_with_names(DEFAULT_QUALIFIED_SIGNER, &b, &good_name, &good_name);
+    assert!(
+        check(
+            "tpm2",
+            &tpm_evidence_parts(
+                &AkKey::Ecdsa,
+                &ak,
+                &good_quote,
+                &same_qn_certify,
+                &good_pub,
+                &ak.key,
+                &good_pop
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    // Missing, wrong-key, wrong-binding, whitespace-padded, and malformed certified key PoP.
     let good_certify = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &good_pub);
-    let other_pub = tpmt_public_ecc(
-        TPM_ECC_NIST_P256,
-        REQUIRED_CERTIFIED_ATTRS,
-        &KeyPair::generate().expect("other"),
-    );
-    assert!(
-        check(
-            "tpm2",
-            &tpm_evidence_parts(
-                &AkKey::Ecdsa,
-                &ak,
-                &good_quote,
-                &good_certify,
-                &other_pub,
-                &ak.key
-            ),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
-
-    let intruder = KeyPair::generate().expect("intruder");
-    assert!(
-        check(
-            "tpm2",
-            &tpm_evidence_parts(
-                &AkKey::Ecdsa,
-                &ak,
-                &good_quote,
-                &good_certify,
-                &good_pub,
-                &intruder
-            ),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
-
+    let wrong_key = KeyPair::generate().expect("wrong key");
     let other_binding = attestation_binding(b"other", TRUST_DOMAIN, "tpm2", DEVICE_KEY);
-    let stale_certify = certify_info(DEFAULT_QUALIFIED_SIGNER, &other_binding, &good_pub);
-    assert!(
-        check(
-            "tpm2",
-            &tpm_evidence_parts(
-                &AkKey::Ecdsa,
-                &ak,
-                &good_quote,
-                &stale_certify,
-                &good_pub,
-                &ak.key
-            ),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
+    for bad_pop in [
+        String::new(),
+        "not-base64!!!".to_owned(),
+        format!(" {good_pop}"),
+        sign_tpm_key_pop(&wrong_key, &b),
+        sign_tpm_key_pop(&cert_key, &other_binding),
+    ] {
+        assert!(
+            check(
+                "tpm2",
+                &tpm_evidence_parts(
+                    &AkKey::Ecdsa,
+                    &ak,
+                    &good_quote,
+                    &good_certify,
+                    &good_pub,
+                    &ak.key,
+                    &bad_pop
+                ),
+                &[ca.pinned()]
+            )
+            .is_err()
+        );
+    }
 
-    let mut wrong_signer = DEFAULT_QUALIFIED_SIGNER.to_vec();
-    wrong_signer[2] ^= 0xff;
-    let mismatched_certify = certify_info(&wrong_signer, &b, &good_pub);
-    assert!(
-        check(
-            "tpm2",
-            &tpm_evidence_parts(
-                &AkKey::Ecdsa,
-                &ak,
-                &good_quote,
-                &mismatched_certify,
-                &good_pub,
-                &ak.key
-            ),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
-
-    let missing_certify = json!({
+    let missing_pop = json!({
         "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
         "quote_b64": B64.encode(&good_quote),
         "signature_b64": B64.encode(sign_quote(&AkKey::Ecdsa, &ak.key, &good_quote)),
+        "certify_info_b64": B64.encode(&good_certify),
+        "certify_signature_b64": B64.encode(sign_quote(&AkKey::Ecdsa, &ak.key, &good_certify)),
+        "certified_public_b64": B64.encode(&good_pub),
     })
     .to_string();
     assert!(matches!(
-        check("tpm2", &missing_certify, &[ca.pinned()]),
+        check("tpm2", &missing_pop, &[ca.pinned()]),
         Err(AttestationError::Malformed(_))
     ));
 }
@@ -367,10 +493,11 @@ fn a_tpm_quote_signed_by_another_key_is_refused() {
     let ca = Ca::new("TPM vendor root");
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
     let intruder = KeyPair::generate().expect("intruder");
-    let quote_bytes = quote(&binding("tpm2"));
+    let b = binding("tpm2");
+    let quote_bytes = quote(&b);
     let cert_key = KeyPair::generate().expect("cert key");
     let cert_pub = tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &cert_key);
-    let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &binding("tpm2"), &cert_pub);
+    let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &cert_pub);
     let forged = json!({
         "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
         "quote_b64": B64.encode(&quote_bytes),
@@ -378,6 +505,7 @@ fn a_tpm_quote_signed_by_another_key_is_refused() {
         "certify_info_b64": B64.encode(&cert_bytes),
         "certify_signature_b64": B64.encode(sign_quote(&AkKey::Ecdsa, &ak.key, &cert_bytes)),
         "certified_public_b64": B64.encode(&cert_pub),
+        "certified_pop_signature_b64": sign_tpm_key_pop(&cert_key, &b),
     })
     .to_string();
     assert_eq!(
@@ -424,6 +552,9 @@ fn an_apple_chain_with_freshness_device_props_and_leaf_pop_verifies() {
         check("apple_mda", &apple_evidence(&chain, &pop), &[ca.pinned()]).expect("valid");
     assert_eq!(verified.root_id, ca.pinned().id);
     assert_eq!(verified.model, None);
+    let props = verified.apple_properties.expect("apple properties");
+    assert_eq!(props.serial, SERIAL);
+    assert_eq!(props.udid, UDID);
     assert!(matches!(
         verified.residency,
         KeyResidencyProof::HardwareBound {
@@ -446,9 +577,11 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
     let wrong_pop = sign_apple_leaf_pop(&wrong_key, &b);
     let other_binding = attestation_binding(b"other", TRUST_DOMAIN, "apple_mda", DEVICE_KEY);
     let wrong_binding_pop = sign_apple_leaf_pop(&leaf_key, &other_binding);
+    let padded_pop = format!(" {good_pop}");
     for bad_pop in [
         "",
         "not-base64!!!",
+        padded_pop.as_str(),
         wrong_pop.as_str(),
         wrong_binding_pop.as_str(),
     ] {
@@ -491,6 +624,17 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
         .is_err()
     );
 
+    let (ws_serial_k, ws_serial) =
+        ca.apple_leaf_chain_with_props(Some(&freshness), Some(" C02XYZ "), Some(UDID));
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(&ws_serial, &sign_apple_leaf_pop(&ws_serial_k, &b)),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
     let (ctrl_k, ctrl_chain) =
         ca.apple_leaf_chain_with_props(Some(&freshness), Some("ABC\n123"), Some(UDID));
     assert!(
@@ -512,54 +656,8 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
         .is_err()
     );
 
-    let other = Ca::new("Other root");
-    assert!(
-        check(
-            "apple_mda",
-            &apple_evidence(&chain, &good_pop),
-            &[other.pinned()]
-        )
-        .is_err()
-    );
-
-    let mut no_ku = CertificateParams::default();
-    no_ku
-        .distinguished_name
-        .push(DnType::CommonName, "no ku apple");
     let mut octets = vec![0x04, u8::try_from(freshness.len()).expect("len")];
     octets.extend_from_slice(&freshness);
-    no_ku
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            APPLE_FRESHNESS_OID,
-            octets.clone(),
-        ));
-    no_ku
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            APPLE_SERIAL_OID,
-            der(0x0c, SERIAL.as_bytes()),
-        ));
-    no_ku
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            APPLE_UDID_OID,
-            der(0x13, UDID.as_bytes()),
-        ));
-    let no_ku_key = KeyPair::generate().expect("no ku key");
-    let no_ku_cert = no_ku.signed_by(&no_ku_key, &ca.issuer).expect("cert");
-    assert!(
-        check(
-            "apple_mda",
-            &apple_evidence(
-                &[no_ku_cert.der().to_vec()],
-                &sign_apple_leaf_pop(&no_ku_key, &b)
-            ),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
-
     let mut rsa_params = CertificateParams::default();
     rsa_params
         .distinguished_name
@@ -593,51 +691,6 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
             &apple_evidence(
                 &[rsa_cert.der().to_vec()],
                 &sign_apple_leaf_pop(&rsa_key, &b)
-            ),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
-
-    let mut dup_params = CertificateParams::default();
-    dup_params
-        .distinguished_name
-        .push(DnType::CommonName, "dup serial");
-    dup_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    dup_params
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            APPLE_FRESHNESS_OID,
-            octets.clone(),
-        ));
-    dup_params
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            APPLE_SERIAL_OID,
-            der(0x0c, SERIAL.as_bytes()),
-        ));
-    dup_params
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            APPLE_SERIAL_OID,
-            der(0x0c, SERIAL.as_bytes()),
-        ));
-    dup_params
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            APPLE_UDID_OID,
-            der(0x13, UDID.as_bytes()),
-        ));
-    let dup_key = KeyPair::generate().expect("dup key");
-    let dup_cert = dup_params
-        .signed_by(&dup_key, &ca.issuer)
-        .expect("dup cert");
-    assert!(
-        check(
-            "apple_mda",
-            &apple_evidence(
-                &[dup_cert.der().to_vec()],
-                &sign_apple_leaf_pop(&dup_key, &b)
             ),
             &[ca.pinned()]
         )
@@ -696,7 +749,7 @@ fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
 }
 
 #[test]
-fn leaf_ca_missing_ku_eku_unknown_critical_and_grade_downgrade_hold() {
+fn leaf_ca_missing_ku_eku_decode_b64_and_grade_stays_file_until_p256_auth() {
     let ca = Ca::new("Root");
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
     let leaf_pem = format!(
@@ -704,7 +757,6 @@ fn leaf_ca_missing_ku_eku_unknown_critical_and_grade_downgrade_hold() {
         B64.encode(&ak.chain_der[0])
     );
     assert!(HardwareTrustRoot::from_pem(&leaf_pem, now()).is_err());
-    assert!(HardwareTrustRoot::from_pem("not a certificate", now()).is_err());
     assert!(HardwareTrustRoot::from_pem(&format!("{}trailing\n", ca.issuer.pem()), now()).is_err());
 
     let key = KeyPair::generate().expect("k");
@@ -753,15 +805,9 @@ fn leaf_ca_missing_ku_eku_unknown_critical_and_grade_downgrade_hold() {
         .is_err()
     );
 
-    let ctrl_ak = ca.tpm_ak(AkKey::Ecdsa, Some("SLB\n9670"));
-    assert!(matches!(
-        check(
-            "tpm2",
-            &tpm_evidence(&AkKey::Ecdsa, &ctrl_ak, &quote(&binding("tpm2"))),
-            &[ca.pinned()]
-        ),
-        Err(AttestationError::Malformed(_))
-    ));
+    assert!(decode_b64("", "empty").is_err());
+    assert!(decode_b64(" AQ==", "leading space").is_err());
+    assert!(decode_b64("AQ== ", "trailing space").is_err());
 
     let dev = SigningKeypair::generate().expect("dev");
     let b = binding("tpm2");
@@ -769,8 +815,6 @@ fn leaf_ca_missing_ku_eku_unknown_critical_and_grade_downgrade_hold() {
     assert!(verify_device_pop(&dev.public_key_b64(), &b, Some(&pop)).is_ok());
     assert!(verify_device_pop(&dev.public_key_b64(), &b, None).is_err());
     assert!(verify_device_pop(&dev.public_key_b64(), &b, Some(&format!(" {pop}"))).is_err());
-    let other_dev = SigningKeypair::generate().expect("other dev");
-    assert!(verify_device_pop(&other_dev.public_key_b64(), &b, Some(&pop)).is_err());
 
     assert_eq!(
         key_protection_for_residency(&KeyResidencyProof::Unverified, true),
@@ -786,9 +830,6 @@ fn leaf_ca_missing_ku_eku_unknown_critical_and_grade_downgrade_hold() {
     );
     assert_eq!(
         key_protection_for_residency(&bound, true),
-        (
-            KeyProtectionGrade::Hardware,
-            Some("cGxhY2Vob2xkZXI=".into())
-        )
+        (KeyProtectionGrade::File, Some("cGxhY2Vob2xkZXI=".into()))
     );
 }

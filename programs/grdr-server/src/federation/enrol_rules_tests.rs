@@ -509,7 +509,7 @@ async fn a_machine_with_a_tpm_quote_over_the_server_challenge_joins_and_appears_
     let (status, body) = enrol_hardware(&h, &dev_id, &key, &challenge, evidence.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["device"]["method"], "attested_hardware");
-    assert_eq!(body["device"]["key_protection"], "hardware");
+    assert_eq!(body["device"]["key_protection"], "file");
     assert!(body["device"]["hardware_key_b64"].as_str().is_some());
 
     let (_, devices) = h
@@ -1160,8 +1160,12 @@ async fn pop_failure_never_consumes_jti_or_challenge_and_apple_mda_enrols_with_h
         StatusCode::OK,
         "bad PoP must not burn challenge: {ok_body}"
     );
-    assert_eq!(ok_body["device"]["key_protection"], "hardware");
+    assert_eq!(ok_body["device"]["key_protection"], "file");
     assert!(ok_body["device"]["hardware_key_b64"].as_str().is_some());
+    assert!(ok_body["device"]["hardware_serial_hmac"].as_str().is_some());
+    assert!(ok_body["device"]["hardware_udid_hmac"].as_str().is_some());
+    assert!(!ok_body.to_string().contains("C02MAC123"));
+    assert!(!ok_body.to_string().contains("00008103-UDID1"));
 
     let legacy_record: super::types::EnrolledDeviceRecord = serde_json::from_value(json!({
         "device_id": "dev-legacy",
@@ -1180,4 +1184,6 @@ async fn pop_failure_never_consumes_jti_or_challenge_and_apple_mda_enrols_with_h
         super::types::KeyProtectionGrade::File
     );
     assert_eq!(legacy_record.hardware_key_b64, None);
+    assert_eq!(legacy_record.hardware_serial_hmac, None);
+    assert_eq!(legacy_record.hardware_udid_hmac, None);
 }

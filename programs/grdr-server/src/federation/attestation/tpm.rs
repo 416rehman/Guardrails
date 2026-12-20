@@ -8,10 +8,10 @@ use x509_parser::certificate::X509Certificate;
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::FromDer as _;
 
-use grdr_wire::x509_ca::parse_x509_sig_parts;
+use grdr_wire::x509_ca::{X509SigParts, parse_x509_sig_parts};
 
 use super::chain::verify_chain;
-use super::tpm_certify::verify_certified_key;
+use super::tpm_certify::{CertifiedKeyInput, verify_certified_key};
 use super::{AttestationError, VerifiedHardware, VerifyInput, decode_b64};
 
 pub(super) const TPM_GENERATED: u32 = 0xff54_4347;
@@ -35,6 +35,7 @@ struct TpmEvidence {
     certify_info_b64: String,
     certify_signature_b64: String,
     certified_public_b64: String,
+    certified_pop_signature_b64: String,
 }
 
 pub(super) struct Reader<'a> {
@@ -88,6 +89,10 @@ pub(super) fn verify(input: &VerifyInput<'_>) -> Result<VerifiedHardware, Attest
         &evidence.certified_public_b64,
         "the certified public area is not base64",
     )?;
+    let certified_pop_sig = decode_b64(
+        &evidence.certified_pop_signature_b64,
+        "the certified TPM key PoP is not base64",
+    )?;
 
     let Some(spec) = super::vendor("tpm2") else {
         return Err(AttestationError::Malformed(
@@ -95,29 +100,35 @@ pub(super) fn verify(input: &VerifyInput<'_>) -> Result<VerifiedHardware, Attest
         ));
     };
     let verified = verify_chain(&chain, input.roots, input.now_secs, input.max_chain, spec)?;
+    let ak_parts = parse_x509_sig_parts(&verified.leaf_der)
+        .map_err(|_| AttestationError::Malformed("the attestation key certificate is invalid"))?;
     let quote_signer = check_quote_binding(&quote, &input.binding)?;
     let quote_signature = parse_signature(&signature)?;
-    if !ak_signed(&verified.leaf_der, &quote, &quote_signature)? {
+    if !ak_signed(&ak_parts, &quote, &quote_signature)? {
         return Err(AttestationError::Untrusted(
             "the quote is not signed by the attestation key",
         ));
     }
     let parsed_certify_sig = parse_signature(&certify_signature)?;
-    if !ak_signed(&verified.leaf_der, &certify_info, &parsed_certify_sig)? {
+    if !ak_signed(&ak_parts, &certify_info, &parsed_certify_sig)? {
         return Err(AttestationError::Untrusted(
             "the certify attestation is not signed by the attestation key",
         ));
     }
-    let residency = verify_certified_key(
-        &certify_info,
-        &certified_public,
-        &input.binding,
+    let residency = verify_certified_key(CertifiedKeyInput {
+        certify_info: &certify_info,
+        certified_public: &certified_public,
+        certified_pop_sig_der: &certified_pop_sig,
+        binding: &input.binding,
         quote_signer,
-    )?;
+        ak_spki_alg: ak_parts.spki_alg_val,
+        ak_spki_key: ak_parts.spki_key_bytes,
+    })?;
     Ok(VerifiedHardware {
         root_id: verified.root_id,
         model: tpm_model(&verified.leaf_der)?,
         residency,
+        apple_properties: None,
     })
 }
 
@@ -183,12 +194,10 @@ fn parse_signature(raw: &[u8]) -> Result<QuoteSignature<'_>, AttestationError> {
 }
 
 fn ak_signed(
-    leaf_der: &[u8],
+    parts: &X509SigParts<'_>,
     payload: &[u8],
     signature: &QuoteSignature<'_>,
 ) -> Result<bool, AttestationError> {
-    let parts = parse_x509_sig_parts(leaf_der)
-        .map_err(|_| AttestationError::Malformed("the attestation key certificate is invalid"))?;
     let (algorithm, bytes) = match signature {
         QuoteSignature::Rsassa(bytes) => (alg_id::RSA_PKCS1_SHA256, bytes.to_vec()),
         QuoteSignature::Rsapss(bytes) => (alg_id::RSA_PSS_SHA256, bytes.to_vec()),

@@ -26,7 +26,7 @@ pub(crate) const TPM_ALG_ECC: u16 = 0x0023;
 pub(crate) const TPM_ALG_NULL: u16 = 0x0010;
 pub(crate) const TPM_ECC_NIST_P256: u16 = 0x0003;
 pub(crate) const REQUIRED_CERTIFIED_ATTRS: u32 =
-    (1 << 1) | (1 << 4) | (1 << 5) | (1 << 16) | (1 << 18);
+    (1 << 1) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 18);
 const SAN_OID: &[u64] = &[2, 5, 29, 17];
 const TPM_MODEL_OID_DER: &[u8] = &[0x67, 0x81, 0x05, 0x02, 0x02];
 pub(crate) const APPLE_SERIAL_OID: &[u64] = &[1, 2, 840, 113_635, 100, 8, 9, 1];
@@ -36,6 +36,11 @@ pub(crate) const DEFAULT_QUALIFIED_SIGNER: &[u8] = &[
     0x00, 0x0b, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
     0xff, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
     0x10, 0x20,
+];
+const PARENT_QUALIFIED_NAME: &[u8] = &[
+    0x00, 0x0b, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+    0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+    0x0a, 0x0b,
 ];
 
 pub(crate) struct Ca {
@@ -153,6 +158,12 @@ pub(crate) fn sign_apple_leaf_pop(leaf_key: &KeyPair, binding: &[u8; 32]) -> Str
     B64.encode(sig)
 }
 
+pub(crate) fn sign_tpm_key_pop(certified_key: &KeyPair, binding: &[u8; 32]) -> String {
+    let msg = super::tpm_certify::tpm_key_pop_message(binding);
+    let sig = certified_key.sign(&msg).expect("tpm key pop");
+    B64.encode(sig)
+}
+
 pub(crate) fn der(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
     match u8::try_from(body.len()) {
@@ -204,10 +215,11 @@ pub(crate) fn tpmt_public_ecc(curve_id: u16, attrs: u32, key: &KeyPair) -> Vec<u
     let raw = key.public_key_raw();
     let x = &raw[1..33];
     let y = &raw[33..65];
-    tpmt_public_ecc_with_params(
+    tpmt_public_ecc_with_policy(
         TPM_ALG_ECC,
         TPM_ALG_SHA256,
         attrs,
+        &[],
         TPM_ALG_NULL,
         TPM_ALG_ECDSA,
         TPM_ALG_SHA256,
@@ -219,10 +231,11 @@ pub(crate) fn tpmt_public_ecc(curve_id: u16, attrs: u32, key: &KeyPair) -> Vec<u
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn tpmt_public_ecc_with_params(
+pub(crate) fn tpmt_public_ecc_with_policy(
     key_type: u16,
     name_alg: u16,
     attrs: u32,
+    auth_policy: &[u8],
     symmetric: u16,
     scheme: u16,
     hash_alg: u16,
@@ -235,7 +248,7 @@ pub(crate) fn tpmt_public_ecc_with_params(
     out.extend_from_slice(&key_type.to_be_bytes());
     out.extend_from_slice(&name_alg.to_be_bytes());
     out.extend_from_slice(&attrs.to_be_bytes());
-    out.extend(sized(&[]));
+    out.extend(sized(auth_policy));
     out.extend_from_slice(&symmetric.to_be_bytes());
     out.extend_from_slice(&scheme.to_be_bytes());
     out.extend_from_slice(&hash_alg.to_be_bytes());
@@ -246,21 +259,45 @@ pub(crate) fn tpmt_public_ecc_with_params(
     out
 }
 
+pub(crate) fn tpm_name_sha256(public_area: &[u8]) -> Vec<u8> {
+    let mut name = TPM_ALG_SHA256.to_be_bytes().to_vec();
+    name.extend_from_slice(&sha256_digest(public_area));
+    name
+}
+
+pub(crate) fn parent_chained_qualified_name(name: &[u8]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(PARENT_QUALIFIED_NAME.len().saturating_add(name.len()));
+    buf.extend_from_slice(PARENT_QUALIFIED_NAME);
+    buf.extend_from_slice(name);
+    let mut qn = TPM_ALG_SHA256.to_be_bytes().to_vec();
+    qn.extend_from_slice(&sha256_digest(&buf));
+    qn
+}
+
 pub(crate) fn certify_info(
     qualified_signer: &[u8],
     extra_data: &[u8],
     certified_public: &[u8],
 ) -> Vec<u8> {
-    let mut name = TPM_ALG_SHA256.to_be_bytes().to_vec();
-    name.extend_from_slice(&sha256_digest(certified_public));
+    let name = tpm_name_sha256(certified_public);
+    let qn = parent_chained_qualified_name(&name);
+    certify_info_with_names(qualified_signer, extra_data, &name, &qn)
+}
+
+pub(crate) fn certify_info_with_names(
+    qualified_signer: &[u8],
+    extra_data: &[u8],
+    certified_name: &[u8],
+    qualified_name: &[u8],
+) -> Vec<u8> {
     let mut out = TPM_GENERATED.to_be_bytes().to_vec();
     out.extend_from_slice(&TPM_ST_ATTEST_CERTIFY.to_be_bytes());
     out.extend(sized(qualified_signer));
     out.extend(sized(extra_data));
     out.extend_from_slice(&[0_u8; 17]);
     out.extend_from_slice(&[0_u8; 8]);
-    out.extend(sized(&name));
-    out.extend(sized(&name));
+    out.extend(sized(certified_name));
+    out.extend(sized(qualified_name));
     out
 }
 
@@ -277,6 +314,7 @@ pub(crate) fn tpm_evidence_json(kind: &AkKey, ak: &Ak, binding: &[u8; 32]) -> St
         "certify_info_b64": B64.encode(&certify_bytes),
         "certify_signature_b64": B64.encode(sign_quote(kind, &ak.key, &certify_bytes)),
         "certified_public_b64": B64.encode(&certified_pub),
+        "certified_pop_signature_b64": sign_tpm_key_pop(&certified_key, binding),
     })
     .to_string()
 }

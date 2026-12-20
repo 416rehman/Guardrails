@@ -35,6 +35,8 @@ pub(super) struct RuleJoinRequest<'a> {
     pub(super) public_key_b64: &'a str,
     pub(super) key_protection: KeyProtectionGrade,
     pub(super) hardware_key_b64: Option<&'a str>,
+    pub(super) hardware_serial_hmac: Option<&'a str>,
+    pub(super) hardware_udid_hmac: Option<&'a str>,
     pub(super) identity_summary: &'a str,
     pub(super) subject: Option<&'a str>,
     pub(super) audit_kind: &'static str,
@@ -231,6 +233,8 @@ pub(super) async fn commit_rule_join(
         key_id: Some(key_id.clone()),
         key_protection: join.key_protection,
         hardware_key_b64: join.hardware_key_b64.map(str::to_owned),
+        hardware_serial_hmac: join.hardware_serial_hmac.map(str::to_owned),
+        hardware_udid_hmac: join.hardware_udid_hmac.map(str::to_owned),
         enrolled_at: now,
     };
     let mut joined_rule = previous_rule.clone();

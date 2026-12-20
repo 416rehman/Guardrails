@@ -29,7 +29,7 @@ pub(super) enum KeyResidencyProof {
         not(test),
         expect(
             dead_code,
-            reason = "fail-closed variant preventing implicit hardware grade assignment"
+            reason = "fail-closed variant preventing implicit hardware key metadata"
         )
     )]
     Unverified,
@@ -40,10 +40,17 @@ pub(super) enum KeyResidencyProof {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AppleDeviceProperties {
+    pub(super) serial: String,
+    pub(super) udid: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct VerifiedHardware {
     pub(super) root_id: String,
     pub(super) model: Option<String>,
     pub(super) residency: KeyResidencyProof,
+    pub(super) apple_properties: Option<AppleDeviceProperties>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,11 +205,6 @@ pub(super) fn verify_device_pop(
     let sig = signature_b64.ok_or(AttestationError::Untrusted(
         "device key proof of possession is required",
     ))?;
-    if sig.is_empty() || sig.trim() != sig {
-        return Err(AttestationError::Malformed(
-            "device key proof of possession is malformed",
-        ));
-    }
     let decoded = decode_b64(sig, "device key proof of possession is not base64")?;
     if decoded.len() != ED25519_SIG_BYTES {
         return Err(AttestationError::Malformed(
@@ -213,6 +215,8 @@ pub(super) fn verify_device_pop(
         .map_err(|_| AttestationError::Untrusted("device key proof of possession did not verify"))
 }
 
+/// Records the attested P-256 hardware key while keeping `key_protection` at `File` until
+/// RFC 9421 device authentication verifies directly against that hardware key.
 pub(super) fn key_protection_for_residency(
     residency: &KeyResidencyProof,
     pop_verified: bool,
@@ -224,13 +228,16 @@ pub(super) fn key_protection_for_residency(
         KeyResidencyProof::HardwareBound {
             curve: HardwareKeyCurve::P256,
             public_key_b64,
-        } => (KeyProtectionGrade::Hardware, Some(public_key_b64.clone())),
+        } => (KeyProtectionGrade::File, Some(public_key_b64.clone())),
         KeyResidencyProof::Unverified => (KeyProtectionGrade::File, None),
     }
 }
 
 pub(super) fn decode_b64(value: &str, what: &'static str) -> Result<Vec<u8>, AttestationError> {
-    B64.decode(value.trim())
+    if value.is_empty() || value.trim() != value {
+        return Err(AttestationError::Malformed(what));
+    }
+    B64.decode(value)
         .map_err(|_| AttestationError::Malformed(what))
 }
 

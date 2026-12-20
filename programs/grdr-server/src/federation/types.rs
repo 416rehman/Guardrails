@@ -204,6 +204,10 @@ pub struct EnrolledDeviceRecord {
     pub key_protection: KeyProtectionGrade,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware_key_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_serial_hmac: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_udid_hmac: Option<String>,
     pub enrolled_at: Timestamp,
 }
 

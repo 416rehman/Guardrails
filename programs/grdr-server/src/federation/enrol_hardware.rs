@@ -33,6 +33,8 @@ use super::types::{EnrolmentOrigin, FedError, FederationRuntime, FederationState
 const AUDIT_ADMITTED: &str = "connect.enrol.hardware.admitted";
 const AUDIT_REFUSED: &str = "connect.enrol.hardware.refused";
 const NO_ROOT: &str = "this organisation has pinned no attestation root for that vendor";
+const APPLE_SERIAL_HMAC_DOMAIN: &str = "grdr.apple_mda.serial.v1";
+const APPLE_UDID_HMAC_DOMAIN: &str = "grdr.apple_mda.udid.v1";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,7 +91,7 @@ pub async fn enrol_attested_hardware(
 
     let max_property_len = st.app.limits.server.federation.max_rule_text_chars;
     let now = Timestamp::now();
-    let (tenant_id, roots, challenge, binding, max_chain) = {
+    let (tenant_id, roots, challenge, binding, max_chain, device_hmac_key) = {
         let rt = st.runtime.read().await;
         // Validate the server-issued challenge before disclosing whether the org pins roots.
         let challenge = open_challenge(
@@ -126,6 +128,7 @@ pub async fn enrol_attested_hardware(
             challenge,
             binding,
             rt.limits.federation.max_attestation_chain,
+            rt.device_hmac_key.clone(),
         )
     };
 
@@ -141,6 +144,23 @@ pub async fn enrol_attested_hardware(
         .map_err(|error| attestation_refused(error.reason()))?;
     let (key_protection, hardware_key_b64) =
         key_protection_for_residency(&verified.residency, true);
+    let (hardware_serial_hmac, hardware_udid_hmac) = match &verified.apple_properties {
+        Some(props) => (
+            Some(scoped_property_hmac(
+                &device_hmac_key,
+                APPLE_SERIAL_HMAC_DOMAIN,
+                &tenant_id,
+                &props.serial,
+            )),
+            Some(scoped_property_hmac(
+                &device_hmac_key,
+                APPLE_UDID_HMAC_DOMAIN,
+                &tenant_id,
+                &props.udid,
+            )),
+        ),
+        None => (None, None),
+    };
     let actor = format!("device:{}", audit_text(&req.device_id));
     let Some(rule) = matched_rule(&st, &tenant_id, vendor.id, &verified).await else {
         return Err(refuse_join(
@@ -188,6 +208,8 @@ pub async fn enrol_attested_hardware(
             public_key_b64: &req.public_key_b64,
             key_protection,
             hardware_key_b64: hardware_key_b64.as_deref(),
+            hardware_serial_hmac: hardware_serial_hmac.as_deref(),
+            hardware_udid_hmac: hardware_udid_hmac.as_deref(),
             identity_summary: &summary,
             subject: None,
             audit_kind: AUDIT_ADMITTED,
@@ -230,4 +252,22 @@ fn root_still_pinned(
             "the attestation root was unpinned while the join was verified",
         ))
     }
+}
+
+fn scoped_property_hmac(key: &[u8; 32], domain: &str, tenant_id: &str, value: &str) -> String {
+    let mut payload = Vec::with_capacity(
+        tenant_id
+            .len()
+            .saturating_add(value.len())
+            .saturating_add(8),
+    );
+    payload.extend_from_slice(
+        &u32::try_from(tenant_id.len())
+            .unwrap_or(u32::MAX)
+            .to_be_bytes(),
+    );
+    payload.extend_from_slice(tenant_id.as_bytes());
+    payload.extend_from_slice(&u32::try_from(value.len()).unwrap_or(u32::MAX).to_be_bytes());
+    payload.extend_from_slice(value.as_bytes());
+    grdr_crypto::encode_lower_hex(&grdr_crypto::domain_hmac_sha256(key, domain, &payload))
 }

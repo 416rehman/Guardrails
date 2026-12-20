@@ -187,6 +187,8 @@ pub async fn admit_deployment_key(
         key_id: cert.as_ref().map(|c| c.key_id.clone()),
         key_protection: KeyProtectionGrade::File,
         hardware_key_b64: None,
+        hardware_serial_hmac: None,
+        hardware_udid_hmac: None,
         enrolled_at: now,
     };
 
