@@ -274,15 +274,16 @@ impl ServerRelational {
 
 impl ServerOperatorKv {
     pub(crate) fn connect_postgres(
+        runtime: &PostgresRelationalStore,
         runtime_dsn: &str,
         operator_dsn: &str,
         policy: BackendTransportPolicy,
         ca_pem: Option<&str>,
     ) -> Result<Self, CodedError> {
         let config = PostgresOperatorStore::config_for(runtime_dsn, operator_dsn, policy, ca_pem)?;
-        Ok(Self::Postgres(std::sync::Arc::new(
-            PostgresOperatorStore::connect(config)?,
-        )))
+        let operator = PostgresOperatorStore::connect(config)?;
+        operator.verify_paired_with(runtime)?;
+        Ok(Self::Postgres(std::sync::Arc::new(operator)))
     }
 
     pub(crate) fn get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {

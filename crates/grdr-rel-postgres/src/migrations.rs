@@ -355,10 +355,20 @@ CREATE POLICY operator_kv_realm_rls ON operator_kv FOR ALL
 const OPERATOR_KV_ROLE_POSTGRES_SQL: &str = r#"
 DO $role$
 DECLARE
-    target regclass := to_regclass(quote_ident(current_schema()) || '.operator_kv');
+    schema_name text := current_schema();
+    target_sql text;
+    target regclass;
     grantee_oid oid;
     grantee_sql text;
 BEGIN
+    IF schema_name IS NULL THEN
+        RAISE EXCEPTION 'no current schema selected when granting operator_kv to grdr_operator';
+    END IF;
+    target_sql := format('%I.%I', schema_name, 'operator_kv');
+    target := to_regclass(target_sql);
+    IF target IS NULL THEN
+        RAISE EXCEPTION 'operator_kv not found in current schema %', schema_name;
+    END IF;
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'grdr_operator') THEN
         CREATE ROLE grdr_operator NOLOGIN;
     END IF;
@@ -373,10 +383,10 @@ BEGIN
     LOOP
         grantee_sql := CASE WHEN grantee_oid = 0 THEN 'PUBLIC'
                             ELSE quote_ident(pg_get_userbyid(grantee_oid)) END;
-        EXECUTE format('REVOKE ALL ON operator_kv FROM %s', grantee_sql);
+        EXECUTE format('REVOKE ALL ON TABLE %s FROM %s', target_sql, grantee_sql);
     END LOOP;
-    EXECUTE format('GRANT USAGE ON SCHEMA %I TO grdr_operator', current_schema());
-    GRANT SELECT, INSERT, UPDATE, DELETE ON operator_kv TO grdr_operator;
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO grdr_operator', schema_name);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO grdr_operator', target_sql);
 END
 $role$;
 "#;

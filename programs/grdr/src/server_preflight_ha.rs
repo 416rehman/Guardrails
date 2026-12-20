@@ -2,9 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
+use grdr_model::CodedError;
 use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, s3_endpoint_verification};
 use grdr_rel_postgres::{
-    POSTGRES_MIGRATIONS, PostgresConfig, PostgresOperatorStore, PostgresTransport,
+    CODE_PG_CONFIG, POSTGRES_MIGRATIONS, PairingIdentity, PostgresConfig, PostgresOperatorStore,
+    PostgresTransport,
 };
 
 use crate::server_preflight::nats_probes;
@@ -95,6 +97,9 @@ impl BackendProbe<'_> {
                 Some(CODE_PG_DSN.into()),
                 Some("Provide GRDR_POSTGRES_DSN."),
             ));
+            if opts.operator_postgres_dsn.is_none() {
+                checks.push(missing_operator_dsn_check());
+            }
             return;
         };
         match PostgresConfig::parse_dsn_for_policy(dsn, policy, opts.boot_ca_pem) {
@@ -111,7 +116,8 @@ impl BackendProbe<'_> {
                     None,
                     None,
                 ));
-                if probe_network && let PostgresTransport::TcpWire { endpoint, .. } = &cfg.transport
+                let runtime_pairing = if probe_network
+                    && let PostgresTransport::TcpWire { endpoint, .. } = &cfg.transport
                 {
                     checks.push(raw_to_check(probe_tcp_reachability(
                         "postgres_tcp_reachability",
@@ -119,10 +125,21 @@ impl BackendProbe<'_> {
                         ErrCodeSlot::PgTcp,
                         thresholds,
                     )));
-                    pg_tls_probes::probe_postgres(&cfg, opts.pg_clock_probe, thresholds, checks);
-                }
-                if let Some(operator_dsn) = opts.operator_postgres_dsn {
-                    self.check_operator_postgres(dsn, operator_dsn, checks);
+                    pg_tls_probes::probe_postgres(
+                        &cfg,
+                        opts.pg_clock_probe,
+                        thresholds,
+                        checks,
+                        opts.operator_postgres_dsn.is_some(),
+                    )
+                } else {
+                    None
+                };
+                match opts.operator_postgres_dsn {
+                    Some(operator_dsn) => {
+                        self.check_operator_postgres(dsn, operator_dsn, runtime_pairing, checks);
+                    }
+                    None => checks.push(missing_operator_dsn_check()),
                 }
             }
             Err(err) => checks.push(mk_check(
@@ -137,11 +154,13 @@ impl BackendProbe<'_> {
     }
 
     /// The operator realm's own role: the DSN must name the runtime database with another
-    /// role and, when probing, that role must hold `operator_kv` and nothing else.
+    /// role and, when probing, that role must hold `operator_kv` and nothing else, paired to
+    /// the same database, schema, and `operator_kv` relation as the runtime session.
     fn check_operator_postgres(
         &self,
         runtime_dsn: &str,
         operator_dsn: &str,
+        runtime_pairing: Option<Result<PairingIdentity, CodedError>>,
         checks: &mut Vec<PreflightCheck>,
     ) {
         let config = match PostgresOperatorStore::config_for(
@@ -174,18 +193,51 @@ impl BackendProbe<'_> {
         if !self.probe_network {
             return;
         }
-        checks.push(match PostgresOperatorStore::connect(config) {
-            Ok(_) => mk_check(
+        let operator = match PostgresOperatorStore::connect(config) {
+            Ok(operator) => {
+                checks.push(mk_check(
+                    "PF-06",
+                    "postgres_operator_role",
+                    CheckOutcome::Pass,
+                    "The operator role holds operator_kv and nothing else.".into(),
+                    None,
+                    None,
+                ));
+                operator
+            }
+            Err(err) => {
+                checks.push(mk_check(
+                    "PF-06",
+                    "postgres_operator_role",
+                    CheckOutcome::Fail,
+                    err.message,
+                    Some(err.code),
+                    Some(err.next_step.as_str()),
+                ));
+                return;
+            }
+        };
+        let pairing = match runtime_pairing {
+            Some(Ok(identity)) => operator.verify_paired_with_identity(&identity),
+            Some(Err(err)) => Err(err),
+            None => Err(CodedError::new(
+                CODE_PG_CONFIG,
+                "Could not read the runtime PostgreSQL session identity to verify pairing with the operator role.",
+                "Fix runtime PostgreSQL TLS and authentication errors reported by preflight, then rerun.",
+            )),
+        };
+        checks.push(match pairing {
+            Ok(()) => mk_check(
                 "PF-06",
-                "postgres_operator_role",
+                "postgres_operator_pairing",
                 CheckOutcome::Pass,
-                "The operator role holds operator_kv and nothing else.".into(),
+                "The operator and runtime sessions share the database, schema, and operator_kv table under distinct roles.".into(),
                 None,
                 None,
             ),
             Err(err) => mk_check(
                 "PF-06",
-                "postgres_operator_role",
+                "postgres_operator_pairing",
                 CheckOutcome::Fail,
                 err.message,
                 Some(err.code),
@@ -369,4 +421,15 @@ impl BackendProbe<'_> {
             ));
         }
     }
+}
+
+fn missing_operator_dsn_check() -> PreflightCheck {
+    mk_check(
+        "PF-06",
+        "postgres_operator_dsn",
+        CheckOutcome::Fail,
+        "Missing --operator-postgres-dsn for HA/Distributed profile.".into(),
+        Some(CODE_PG_DSN.into()),
+        Some("Provide GRDR_OPERATOR_POSTGRES_DSN."),
+    )
 }

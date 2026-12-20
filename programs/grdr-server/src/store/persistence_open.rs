@@ -211,8 +211,13 @@ fn connect_cluster_database(
         ca_pem,
         token_use_timeout_ms,
     )?;
-    let operator_kv =
-        ServerOperatorKv::connect_postgres(postgres_dsn, operator_postgres_dsn, policy, ca_pem)?;
+    let operator_kv = ServerOperatorKv::connect_postgres(
+        &store,
+        postgres_dsn,
+        operator_postgres_dsn,
+        policy,
+        ca_pem,
+    )?;
     let jobs: Arc<dyn JobPort + Send + Sync> = store.clone();
     Ok((ServerRelational::Postgres(store), operator_kv, jobs))
 }

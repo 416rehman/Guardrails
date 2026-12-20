@@ -10,15 +10,15 @@ use grdr_server_config::state_layout::same_dir;
 use zeroize::Zeroizing;
 
 use crate::server_migrate::CODE_MIGRATE_INVALID_TARGET;
-use crate::server_preflight::boot::verify_boot_file_trust;
+use crate::server_preflight::boot::{SecretDsn, verify_boot_file_trust};
 
 /// What the operator passed on the command line for the target cluster.
 pub(crate) struct TargetFlags {
     pub(crate) to: Option<String>,
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) object_store_dir: Option<PathBuf>,
-    pub(crate) postgres_dsn: Option<String>,
-    pub(crate) operator_postgres_dsn: Option<String>,
+    pub(crate) postgres_dsn: Option<SecretDsn>,
+    pub(crate) operator_postgres_dsn: Option<SecretDsn>,
     pub(crate) nats_url: Option<String>,
     pub(crate) outbox_key_file: Option<PathBuf>,
 }
@@ -41,8 +41,8 @@ pub(crate) fn resolve_target(
     config: Option<&Path>,
     flags: TargetFlags,
 ) -> Result<TargetSettings, CodedError> {
-    let dsn = flags.postgres_dsn.map(Zeroizing::new);
-    let operator_dsn = flags.operator_postgres_dsn.map(Zeroizing::new);
+    let dsn = flags.postgres_dsn.map(SecretDsn::into_zeroizing);
+    let operator_dsn = flags.operator_postgres_dsn.map(SecretDsn::into_zeroizing);
     let Some(config) = config else {
         return Ok(TargetSettings {
             profile: flags.to,
@@ -165,7 +165,7 @@ mod tests {
                 to: Some("ha".into()),
                 data_dir: None,
                 object_store_dir: Some(PathBuf::from("objects")),
-                postgres_dsn: Some("postgres://grdr@db/grdr".into()),
+                postgres_dsn: Some(SecretDsn::from("postgres://grdr@db/grdr".to_owned())),
                 operator_postgres_dsn: None,
                 nats_url: None,
                 outbox_key_file: None,

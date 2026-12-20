@@ -11,11 +11,13 @@ use crate::schema_pg::first_cell;
 
 type Rows = Vec<Vec<Option<String>>>;
 
+const PG_OPERATOR_ROLE_NAME: &str = "grdr_operator";
+
 const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
     NOT EXISTS (
         SELECT FROM pg_roles AS reachable
         WHERE pg_has_role(reachable.oid, 'MEMBER')
-          AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolreplication
+          AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication
                OR EXISTS (
                    SELECT FROM pg_database AS db
                    WHERE db.datname = current_database()
@@ -119,7 +121,7 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
             AND op_priv.relkind = 'r'
             AND op_priv.relname = 'operator_kv'
         WHERE pg_has_role(reachable.oid, 'MEMBER')
-          AND (has_table_privilege(reachable.oid, op_priv.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES')
+          AND (has_table_privilege(reachable.oid, op_priv.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES, MAINTAIN')
                OR has_any_column_privilege(reachable.oid, op_priv.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))
     )
     AND NOT EXISTS (
@@ -146,42 +148,98 @@ const PG_RUNTIME_ROLE_SQL: &str = "SELECT (
     )
 )::text";
 
+#[derive(Clone, Copy)]
+enum OperatorRoleSubject {
+    CurrentUser,
+    ProvisionedRole,
+}
+
 // The operator role holds `operator_kv` and nothing else, so a flaw in the operator realm
 // cannot read tenant content.
-const PG_OPERATOR_ROLE_SQL: &str = "SELECT (
+fn operator_role_sql(subject: OperatorRoleSubject) -> String {
+    let role_expr = match subject {
+        OperatorRoleSubject::CurrentUser => "current_user",
+        OperatorRoleSubject::ProvisionedRole => "'grdr_operator'",
+    };
+    format!(
+        "SELECT (
     EXISTS (
-        SELECT FROM pg_class AS op_tbl
-        WHERE op_tbl.relnamespace = to_regnamespace(current_schema())
-          AND op_tbl.relkind = 'r'
-          AND pg_table_is_visible(op_tbl.oid)
-          AND op_tbl.relname = 'operator_kv'
-          AND NOT pg_has_role(op_tbl.relowner, 'MEMBER')
-          AND has_table_privilege(op_tbl.oid, 'SELECT')
-          AND has_table_privilege(op_tbl.oid, 'INSERT')
-          AND has_table_privilege(op_tbl.oid, 'UPDATE')
-          AND has_table_privilege(op_tbl.oid, 'DELETE')
+        SELECT FROM pg_roles AS target_role
+        WHERE target_role.rolname = {role_expr}
+          AND EXISTS (
+              SELECT FROM pg_class AS op_tbl
+              WHERE op_tbl.relnamespace = to_regnamespace(current_schema())
+                AND op_tbl.relkind = 'r'
+                AND pg_table_is_visible(op_tbl.oid)
+                AND op_tbl.relname = 'operator_kv'
+                AND op_tbl.relrowsecurity
+                AND op_tbl.relforcerowsecurity
+                AND NOT pg_has_role(target_role.oid, op_tbl.relowner, 'MEMBER')
+                AND has_schema_privilege(target_role.oid, op_tbl.relnamespace, 'USAGE')
+                AND has_table_privilege(target_role.oid, op_tbl.oid, 'SELECT')
+                AND has_table_privilege(target_role.oid, op_tbl.oid, 'INSERT')
+                AND has_table_privilege(target_role.oid, op_tbl.oid, 'UPDATE')
+                AND has_table_privilege(target_role.oid, op_tbl.oid, 'DELETE')
+          )
+          AND NOT EXISTS (
+              SELECT FROM pg_roles AS reachable
+              WHERE pg_has_role(target_role.oid, reachable.oid, 'MEMBER')
+                AND (reachable.rolsuper
+                     OR reachable.rolbypassrls
+                     OR reachable.rolcreaterole
+                     OR reachable.rolcreatedb
+                     OR reachable.rolreplication
+                     OR EXISTS (
+                         SELECT FROM pg_database AS db
+                         WHERE db.datname = current_database()
+                           AND (reachable.oid = db.datdba
+                                OR has_database_privilege(reachable.oid, db.oid, 'CREATE'))
+                     )
+                     OR EXISTS (
+                         SELECT FROM pg_namespace AS ns
+                         WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+                           AND ns.nspname NOT LIKE 'pg\\_toast%' ESCAPE '\\'
+                           AND ns.nspname NOT LIKE 'pg\\_temp%' ESCAPE '\\'
+                           AND (reachable.oid = ns.nspowner
+                                OR has_schema_privilege(reachable.oid, ns.oid, 'CREATE'))
+                     )
+                     OR EXISTS (
+                         SELECT FROM pg_class AS op_tbl
+                         WHERE op_tbl.relnamespace = to_regnamespace(current_schema())
+                           AND op_tbl.relkind = 'r'
+                           AND op_tbl.relname = 'operator_kv'
+                           AND (has_table_privilege(reachable.oid, op_tbl.oid, 'TRUNCATE, TRIGGER, REFERENCES, MAINTAIN')
+                                OR has_any_column_privilege(reachable.oid, op_tbl.oid, 'REFERENCES'))
+                     )
+                     OR EXISTS (
+                         SELECT FROM pg_class AS owned
+                         JOIN pg_namespace AS ns ON ns.oid = owned.relnamespace
+                         WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+                           AND ns.nspname NOT LIKE 'pg\\_toast%' ESCAPE '\\'
+                           AND ns.nspname NOT LIKE 'pg\\_temp%' ESCAPE '\\'
+                           AND owned.relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
+                           AND owned.relowner = reachable.oid
+                     )
+                     OR EXISTS (
+                         SELECT FROM pg_class AS other
+                         JOIN pg_namespace AS ns ON ns.oid = other.relnamespace
+                         WHERE ns.nspname NOT IN ('pg_catalog', 'information_schema')
+                           AND ns.nspname NOT LIKE 'pg\\_toast%' ESCAPE '\\'
+                           AND ns.nspname NOT LIKE 'pg\\_temp%' ESCAPE '\\'
+                           AND other.relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
+                           AND NOT (other.relname = 'operator_kv'
+                                    AND other.relnamespace = to_regnamespace(current_schema()))
+                           AND (CASE WHEN other.relkind = 'S'
+                                     THEN has_sequence_privilege(reachable.oid, other.oid, 'USAGE, SELECT, UPDATE')
+                                     ELSE has_table_privilege(reachable.oid, other.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES, MAINTAIN')
+                                          OR has_any_column_privilege(reachable.oid, other.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
+                                END)
+                     ))
+          )
     )
-    AND NOT EXISTS (
-        SELECT FROM pg_roles AS reachable
-        WHERE pg_has_role(reachable.oid, 'MEMBER')
-          AND (rolsuper OR rolbypassrls OR rolcreaterole OR rolreplication)
+)::text"
     )
-    AND NOT EXISTS (
-        SELECT FROM pg_class AS other
-        WHERE (other.relnamespace = to_regnamespace(current_schema())
-               OR pg_table_is_visible(other.oid))
-          AND other.relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
-          AND other.relnamespace IS DISTINCT FROM to_regnamespace('pg_catalog')
-          AND other.relnamespace IS DISTINCT FROM to_regnamespace('information_schema')
-          AND NOT (other.relname = 'operator_kv'
-                   AND other.relnamespace = to_regnamespace(current_schema()))
-          AND (CASE WHEN other.relkind = 'S'
-                    THEN has_sequence_privilege(other.oid, 'USAGE, SELECT, UPDATE')
-                    ELSE has_table_privilege(other.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES')
-                         OR has_any_column_privilege(other.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
-               END)
-    )
-)::text";
+}
 
 pub(crate) fn verify_runtime_role(
     mut query: impl FnMut(&str) -> Result<Rows, CodedError>,
@@ -197,15 +255,31 @@ pub(crate) fn verify_runtime_role(
 }
 
 pub(crate) fn verify_operator_role(
+    query: impl FnMut(&str) -> Result<Rows, CodedError>,
+) -> Result<(), CodedError> {
+    verify_operator_subject(OperatorRoleSubject::CurrentUser, query)
+}
+
+pub(crate) fn verify_provisioned_operator_role(
+    query: impl FnMut(&str) -> Result<Rows, CodedError>,
+) -> Result<(), CodedError> {
+    verify_operator_subject(OperatorRoleSubject::ProvisionedRole, query)
+}
+
+fn verify_operator_subject(
+    subject: OperatorRoleSubject,
     mut query: impl FnMut(&str) -> Result<Rows, CodedError>,
 ) -> Result<(), CodedError> {
-    if first_cell(&query(PG_OPERATOR_ROLE_SQL)?) == Some("true") {
+    let sql = operator_role_sql(subject);
+    if first_cell(&query(&sql)?) == Some("true") {
         return Ok(());
     }
     Err(CodedError::new(
         CODE_PG_RLS,
         "The PostgreSQL operator role does not meet the operator realm isolation requirements.",
-        "Connect as the role that `grdr server migrate --schema` grants operator_kv to (grdr_operator). It must hold nothing else and must not be a superuser, own tables, or bypass row security.",
+        format!(
+            "Connect as the role that `grdr server migrate --schema` grants operator_kv to ({PG_OPERATOR_ROLE_NAME}). It must hold only SELECT, INSERT, UPDATE and DELETE on operator_kv with forced row security, and must not be a superuser, own objects, create databases or schemas, bypass row security, or belong to roles with extra privileges."
+        ),
     ))
 }
 
@@ -215,6 +289,11 @@ pub(crate) fn runtime_role_sql_for_test() -> &'static str {
 }
 
 #[cfg(test)]
-pub(crate) fn operator_role_sql_for_test() -> &'static str {
-    PG_OPERATOR_ROLE_SQL
+pub(crate) fn operator_role_sql_for_test() -> String {
+    operator_role_sql(OperatorRoleSubject::CurrentUser)
+}
+
+#[cfg(test)]
+pub(crate) fn provisioned_operator_role_sql_for_test() -> String {
+    operator_role_sql(OperatorRoleSubject::ProvisionedRole)
 }

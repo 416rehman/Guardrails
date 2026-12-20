@@ -44,7 +44,7 @@ pub use dialect::{
     rls_write_statements,
 };
 pub use migrations::POSTGRES_MIGRATIONS;
-pub use operator_store::PostgresOperatorStore;
+pub use operator_store::{PairingIdentity, PostgresOperatorStore};
 pub use outbox::{
     OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
 };

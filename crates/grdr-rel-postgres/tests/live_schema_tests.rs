@@ -505,6 +505,7 @@ fn live_postgres_start_upgrade_and_rollback() {
         .delete_operator_kv("operator.test", "op-k1")
         .unwrap();
 
+    operator.verify_paired_with(&runtime).unwrap();
     owner
         .execute_simple("GRANT SELECT ON operator_kv TO grdr_runtime;", timeout)
         .unwrap();
@@ -517,13 +518,61 @@ fn live_postgres_start_upgrade_and_rollback() {
         .execute_simple("REVOKE SELECT ON operator_kv FROM grdr_runtime;", timeout)
         .unwrap();
     owner
-        .execute_simple("GRANT SELECT ON device TO grdr_operator;", timeout)
+        .execute_simple("GRANT MAINTAIN ON operator_kv TO grdr_runtime;", timeout)
         .unwrap();
-    assert_eq!(operator.check_role().unwrap_err().code, CODE_PG_RLS);
+    assert_eq!(
+        runtime.check_runtime_schema().unwrap_err().code,
+        CODE_PG_RLS
+    );
     owner
-        .execute_simple("REVOKE SELECT ON device FROM grdr_operator;", timeout)
+        .execute_simple("REVOKE MAINTAIN ON operator_kv FROM grdr_runtime;", timeout)
         .unwrap();
+    for (break_sql, repair_sql) in [
+        (
+            "GRANT SELECT ON device TO grdr_operator;",
+            "REVOKE SELECT ON device FROM grdr_operator;",
+        ),
+        (
+            "GRANT grdr_runtime TO grdr_operator WITH INHERIT FALSE;",
+            "REVOKE grdr_runtime FROM grdr_operator;",
+        ),
+        (
+            "GRANT CREATE ON SCHEMA public TO grdr_operator;",
+            "REVOKE CREATE ON SCHEMA public FROM grdr_operator;",
+        ),
+        (
+            "CREATE SCHEMA grdr_other;
+             CREATE TABLE grdr_other.secret (id INT);
+             GRANT SELECT ON grdr_other.secret TO grdr_operator;",
+            "DROP SCHEMA grdr_other CASCADE;",
+        ),
+        (
+            "GRANT TRUNCATE ON operator_kv TO grdr_operator;",
+            "REVOKE TRUNCATE ON operator_kv FROM grdr_operator;",
+        ),
+        (
+            "GRANT MAINTAIN ON operator_kv TO grdr_operator;",
+            "REVOKE MAINTAIN ON operator_kv FROM grdr_operator;",
+        ),
+        (
+            "ALTER ROLE grdr_operator CREATEDB;",
+            "ALTER ROLE grdr_operator NOCREATEDB;",
+        ),
+        (
+            "ALTER TABLE operator_kv NO FORCE ROW LEVEL SECURITY;",
+            "ALTER TABLE operator_kv FORCE ROW LEVEL SECURITY;",
+        ),
+    ] {
+        owner.execute_simple(break_sql, timeout).unwrap();
+        assert_eq!(
+            operator.check_role().unwrap_err().code,
+            CODE_PG_RLS,
+            "expected operator role refusal for: {break_sql}"
+        );
+        owner.execute_simple(repair_sql, timeout).unwrap();
+    }
     operator.check_role().unwrap();
+    operator.verify_paired_with(&runtime).unwrap();
 
     let mut failing = POSTGRES_MIGRATIONS.to_vec();
     failing.push(DialectMigration {
