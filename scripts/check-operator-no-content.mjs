@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 
 import { compileGlob } from "./glob-match.mjs";
-import { maskRust, stripTestItems } from "./rust-scan.mjs";
+import { maskRust, maskRustComments, stripTestItems } from "./rust-scan.mjs";
 
 const SCALARS = new Set([
   "double", "float", "int32", "int64", "uint32", "uint64", "sint32", "sint64",
@@ -23,10 +23,6 @@ const PATH_ATTR = /#\[\s*path\s*=\s*"([^"]+)"\s*\]/g;
 const WORD_CHAR = /\w/;
 
 function stripProtoComments(text) {
-  return text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/\/\/[^\n]*/g, "");
-}
-
-function stripRustCommentsOnly(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/\/\/[^\n]*/g, "");
 }
 
@@ -126,6 +122,21 @@ function matchesAllow(entry, rootFull, edges, fieldWhere) {
   );
 }
 
+function allowPrefixKey(rootAllow, edges) {
+  const matching = [];
+  for (let i = 0; i < rootAllow.length; i += 1) {
+    const via = rootAllow[i].via_path;
+    if (
+      Array.isArray(via) &&
+      edges.length <= via.length &&
+      edges.every((edge, idx) => edge === via[idx])
+    ) {
+      matching.push(i);
+    }
+  }
+  return matching.length > 0 ? matching.join(",") : "plain";
+}
+
 /**
  * ARCH-026: every operator message and every RPC request/response message in an operator service,
  * followed through the messages its fields name. An [[operator_no_content.allow]] entry accepts
@@ -152,14 +163,15 @@ export function validateOperatorDescriptors(protoFiles, cfg) {
   const errors = [];
   const reported = new Set();
   for (const root of roots) {
-    const seen = new Set([root.full]);
+    const rootAllow = allow.filter((entry) => entry.root === root.full);
+    const seen = new Set([`${root.full}|${allowPrefixKey(rootAllow, [])}`]);
     const queue = [{ message: root, path: [root.full], edges: [] }];
     while (queue.length > 0) {
       const { message, path, edges } = queue.shift();
       for (const field of message.fields) {
         const where = `${message.full}.${field.name}`;
         if (forbidden.has(field.dataClass)) {
-          const accepted = allow.find((entry) => matchesAllow(entry, root.full, edges, where));
+          const accepted = rootAllow.find((entry) => matchesAllow(entry, root.full, edges, where));
           if (accepted) {
             accepted.used = true;
           } else if (!reported.has(`${root.full}|${where}`)) {
@@ -170,9 +182,13 @@ export function validateOperatorDescriptors(protoFiles, cfg) {
           }
         }
         const next = resolveMessageFromScope(messages, message.full, field.type);
-        if (next && !seen.has(next.full)) {
-          seen.add(next.full);
-          queue.push({ message: next, path: [...path, next.full], edges: [...edges, where] });
+        if (next) {
+          const nextEdges = [...edges, where];
+          const key = `${next.full}|${allowPrefixKey(rootAllow, nextEdges)}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            queue.push({ message: next, path: [...path, next.full], edges: nextEdges });
+          }
         }
       }
     }
@@ -212,7 +228,7 @@ function expandHandlerFiles(sourceFiles, matchers) {
   }
   while (queue.length > 0) {
     const current = queue.shift();
-    const prodNoComments = stripRustCommentsOnly(stripTestItems(current.content).prod);
+    const prodNoComments = maskRustComments(stripTestItems(current.content).prod);
     const dir = posix.dirname(current.file);
     PATH_ATTR.lastIndex = 0;
     for (const match of prodNoComments.matchAll(PATH_ATTR)) {

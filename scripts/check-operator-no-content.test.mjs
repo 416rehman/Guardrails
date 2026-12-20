@@ -111,6 +111,42 @@ test("an allow entry accepts only its exact root, path and content field and goe
   assert.match(stale[0], /allow entry for grdr\.operator\.v1alpha1\.Reply -> grdr\.api\.v1alpha1\.Row\.text reaches no content field/);
 });
 
+test("an un-allowed sibling AuditEntry field on an allowed root fails", () => {
+  const api = API_PROTO(
+    `message PolicyRule { string cedar = 1 ${CONTENT}; }\nmessage PolicyAuditChange { PolicyRule before = 1; PolicyRule after = 2; }\nmessage AuditEntry { PolicyAuditChange policy_change = 1; }`,
+  );
+  const allow = [
+    {
+      root: "grdr.operator.v1alpha1.Reply",
+      via_path: [
+        "grdr.operator.v1alpha1.Reply.activity",
+        "grdr.api.v1alpha1.AuditEntry.policy_change",
+        "grdr.api.v1alpha1.PolicyAuditChange.before",
+      ],
+      field: "grdr.api.v1alpha1.PolicyRule.cedar",
+      reason: "cleared",
+    },
+    {
+      root: "grdr.operator.v1alpha1.Reply",
+      via_path: [
+        "grdr.operator.v1alpha1.Reply.activity",
+        "grdr.api.v1alpha1.AuditEntry.policy_change",
+        "grdr.api.v1alpha1.PolicyAuditChange.after",
+      ],
+      field: "grdr.api.v1alpha1.PolicyRule.cedar",
+      reason: "cleared",
+    },
+  ];
+  const clean = OPERATOR_PROTO("message Reply { grdr.api.v1alpha1.AuditEntry activity = 1; }");
+  assert.deepEqual(validateOperatorDescriptors([api, clean], { ...CFG, allow }), []);
+  const sibling = OPERATOR_PROTO(
+    "message Reply { grdr.api.v1alpha1.AuditEntry activity = 1; grdr.api.v1alpha1.AuditEntry extra = 2; }",
+  );
+  const errors = validateOperatorDescriptors([api, sibling], { ...CFG, allow });
+  assert.equal(errors.length, 1, errors.join("\n"));
+  assert.match(errors[0], /Reply reaches DATA_CLASS_CONTENT field grdr\.api\.v1alpha1\.PolicyRule\.cedar/);
+});
+
 test("an operator service RPC referencing a non-operator content message fails", () => {
   const api = API_PROTO(`message SecretReply { string body = 1 ${CONTENT}; }\nmessage Empty {}`);
   const svc = OPERATOR_PROTO("service Op { rpc Leak(grdr.api.v1alpha1.Empty) returns (grdr.api.v1alpha1.SecretReply) {} }");

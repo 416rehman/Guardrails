@@ -172,11 +172,31 @@ field = "grdr.common.v1alpha1.PolicyRule.cedar"
 reason = "list_support_grants constructs AuditEntry with policy_change: None"
 
 [[operator_no_content.allow]]
+root = "grdr.operator.v1alpha1.ListSupportGrantsResponse"
+via_path = [
+  "grdr.operator.v1alpha1.ListSupportGrantsResponse.activity",
+  "grdr.common.v1alpha1.AuditEntry.policy_change",
+  "grdr.common.v1alpha1.PolicyAuditChange.after",
+]
+field = "grdr.common.v1alpha1.PolicyRule.cedar"
+reason = "list_support_grants constructs AuditEntry with policy_change: None"
+
+[[operator_no_content.allow]]
 root = "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse"
 via_path = [
   "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse.entries",
   "grdr.common.v1alpha1.AuditEntry.policy_change",
   "grdr.common.v1alpha1.PolicyAuditChange.before",
+]
+field = "grdr.common.v1alpha1.PolicyRule.cedar"
+reason = "list_organisation_audit_events clears policy_change before returning entries"
+
+[[operator_no_content.allow]]
+root = "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse"
+via_path = [
+  "grdr.operator.v1alpha1.ListOrganisationAuditEventsResponse.entries",
+  "grdr.common.v1alpha1.AuditEntry.policy_change",
+  "grdr.common.v1alpha1.PolicyAuditChange.after",
 ]
 field = "grdr.common.v1alpha1.PolicyRule.cedar"
 reason = "list_organisation_audit_events clears policy_change before returning entries"
