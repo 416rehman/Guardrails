@@ -184,7 +184,7 @@ pub async fn execute_tool(
         "list_users" => {
             let users: Vec<_> = state
                 .users_for(&auth.tenant_id)
-                .await
+                .await?
                 .iter()
                 .map(user_to_proto)
                 .collect();
@@ -192,7 +192,13 @@ pub async fn execute_tool(
         }
         "get_user_activity" | "get_user_risk" => {
             let id = str_arg(&args, "id")?;
-            let detail = state.user_detail_for(&auth.tenant_id, &id).await?;
+            let detail = state
+                .user_detail_for(
+                    &auth.tenant_id,
+                    &id,
+                    crate::store::users::UserDetailScope::McpAgent,
+                )
+                .await?;
             let visible_sessions = detail
                 .sessions
                 .iter()

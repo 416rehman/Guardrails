@@ -7,6 +7,15 @@ use crate::IdentityError;
 use crate::vault::{IdentityVault, VAULT_DOMAIN};
 use crate::vault_types::VaultSubjectRecord;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultUnsealAuth<'a> {
+    NamedMode,
+    ApprovedReidentification {
+        request_id: &'a str,
+        requester_id: &'a str,
+    },
+}
+
 impl IdentityVault {
     pub fn seal_subject_token(
         &self,
@@ -31,12 +40,16 @@ impl IdentityVault {
         &self,
         org_pseudonym: &str,
         sealed: &str,
-        named_mode: bool,
-        has_approved_reid: bool,
+        auth: VaultUnsealAuth<'_>,
     ) -> Result<VaultSubjectRecord, IdentityError> {
-        if !named_mode && !has_approved_reid {
+        if let VaultUnsealAuth::ApprovedReidentification {
+            request_id,
+            requester_id,
+        } = auth
+            && (request_id.trim().is_empty() || requester_id.trim().is_empty())
+        {
             return Err(IdentityError::VaultState(
-                "unsealing requires named mode or an approved re-identification grant".into(),
+                "approved re-identification unseal requires request_id and requester_id".into(),
             ));
         }
         self.open_sealed_subject(org_pseudonym, sealed)
@@ -50,7 +63,13 @@ impl IdentityVault {
         let aad = self.vault_aad(org_pseudonym);
         let bytes = open_token(&self.vault_aead_key, VAULT_DOMAIN, &aad, sealed)
             .map_err(|e| IdentityError::VaultState(format!("vault unseal failed: {e}")))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| IdentityError::VaultState(format!("vault deserialize failed: {e}")))
+        let record: VaultSubjectRecord = serde_json::from_slice(&bytes)
+            .map_err(|e| IdentityError::VaultState(format!("vault deserialize failed: {e}")))?;
+        if record.org_pseudonym != org_pseudonym {
+            return Err(IdentityError::VaultState(
+                "vault record org_pseudonym does not match requested pseudonym".into(),
+            ));
+        }
+        Ok(record)
     }
 }

@@ -24,6 +24,7 @@ use crate::store::users::DirectoryUserRecord;
 const KV_NAMESPACE_DETECT_STATE: &str = "detect_state";
 const KV_KEY_DETECT_ORG: &str = "org_state";
 const KV_KEY_IDENTITY_VAULT_SUBJECTS: &str = "identity_vault_subjects";
+const KV_KEY_ORG_VAULT_EPOCHS: &str = "org_vault_epochs";
 
 pub(in crate::store) fn signed_packs_by_org(
     by_org: &BTreeMap<String, Vec<PolicyPack>>,
@@ -123,6 +124,9 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "detections")? {
             data.detections = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, KV_KEY_ORG_VAULT_EPOCHS)? {
+            data.org_vault_epochs = v;
+        }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, KV_KEY_IDENTITY_VAULT_SUBJECTS)?
         {
             data.identity_vault_subjects = v;
@@ -141,31 +145,53 @@ impl EmbeddedStorage {
         for finding in &data.findings {
             self.relational.upsert_finding(&self.org_ctx, finding)?;
         }
-        let vault_org = self.org_ctx.organisation_id().as_str();
-        let vault_keys = crate::store::identity_vault::org_vault_keys(data, vault_org);
-        let mut sealed_subjects = data.identity_vault_subjects.clone();
+        let fallback_org = self.org_ctx.organisation_id().as_str();
+        let mut sealed_subjects: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         for user in &data.user_directory {
-            let (masked, token) = crate::store::identity_vault::seal_directory_user(
-                &vault_keys,
-                vault_org,
-                user,
-                data.identity_vault_subjects
-                    .get(&user.id)
-                    .map(String::as_str),
-            )?;
-            sealed_subjects.insert(user.id.clone(), token);
-            self.relational.upsert_user(
-                &self.org_ctx,
-                &TenantUserRecord {
-                    id: masked.id,
-                    display_name: masked.display_name,
-                    email: masked.email,
-                    department: masked.department,
-                    idp_source: masked.idp_source,
-                    pseudonym_id: masked.pseudonym_id,
-                },
-            )?;
+            let owners =
+                crate::store::identity_vault::user_owning_orgs(data, &user.id, fallback_org);
+            let mut primary_masked = None;
+            for owner_org in &owners {
+                let owner_keys = crate::store::identity_vault::org_vault_keys(data, owner_org)?;
+                let existing = data
+                    .identity_vault_subjects
+                    .get(owner_org)
+                    .and_then(|m| m.get(&user.id))
+                    .map(String::as_str);
+                let (masked, token) = crate::store::identity_vault::seal_directory_user(
+                    &owner_keys,
+                    owner_org,
+                    user,
+                    existing,
+                )?;
+                sealed_subjects
+                    .entry(owner_org.clone())
+                    .or_default()
+                    .insert(user.id.clone(), token);
+                if primary_masked.is_none() {
+                    primary_masked = Some(masked);
+                }
+            }
+            if let Some(masked) = primary_masked {
+                self.relational.upsert_user(
+                    &self.org_ctx,
+                    &TenantUserRecord {
+                        id: masked.id,
+                        display_name: masked.display_name,
+                        email: masked.email,
+                        department: masked.department,
+                        idp_source: masked.idp_source,
+                        pseudonym_id: masked.pseudonym_id,
+                    },
+                )?;
+            }
         }
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            KV_KEY_ORG_VAULT_EPOCHS,
+            &data.org_vault_epochs,
+        )?;
         put_kv_json(
             &self.relational,
             &self.org_ctx,

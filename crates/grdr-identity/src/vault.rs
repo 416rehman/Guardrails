@@ -458,7 +458,27 @@ impl IdentityVault {
     }
 
     pub(crate) fn vault_aad(&self, org_pseudonym: &str) -> Vec<u8> {
-        format!("{}|{}|{org_pseudonym}", self.org_id, self.pseudonym_epoch).into_bytes()
+        let org_bytes = self.org_id.as_bytes();
+        let prn_bytes = org_pseudonym.as_bytes();
+        let cap = org_bytes
+            .len()
+            .saturating_add(prn_bytes.len())
+            .saturating_add(20);
+        let mut aad = Vec::with_capacity(cap);
+        aad.extend_from_slice(
+            &u64::try_from(org_bytes.len())
+                .unwrap_or(u64::MAX)
+                .to_be_bytes(),
+        );
+        aad.extend_from_slice(org_bytes);
+        aad.extend_from_slice(
+            &u64::try_from(prn_bytes.len())
+                .unwrap_or(u64::MAX)
+                .to_be_bytes(),
+        );
+        aad.extend_from_slice(prn_bytes);
+        aad.extend_from_slice(&self.pseudonym_epoch.to_be_bytes());
+        aad
     }
 
     fn quarter_entry_mut(&mut self, quarter: QuarterKey) -> &mut QuarterlyDisclosureEntry {

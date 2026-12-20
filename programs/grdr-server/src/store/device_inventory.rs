@@ -297,7 +297,7 @@ impl AppState {
     pub(crate) async fn devices_in(&self, org_id: &str) -> Result<Vec<Device>, CodedError> {
         let credentials = self.credentials()?;
         let guard = self.inner.read().await;
-        Ok(collect_enrolled_devices(&credentials, &guard, org_id).0)
+        Ok(collect_enrolled_devices(&credentials, &guard, org_id)?.0)
     }
 
     pub(crate) async fn devices_in_filtered(
@@ -390,7 +390,7 @@ impl AppState {
         let guard = self.inner.read().await;
         let identity_mode = guard.effective_privacy_for(org_id).identity_mode;
         check_filter_privacy(identity_mode, filter, allowed_filters, &self.limits.filter)?;
-        Ok(collect_enrolled_devices(&credentials, &guard, org_id))
+        Ok(collect_enrolled_devices(&credentials, &guard, org_id)?)
     }
 
     pub async fn record_update_report(

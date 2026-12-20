@@ -28,7 +28,7 @@ pub async fn list_users(State(state): State<AppState>, request: Request<Body>) -
         state,
         request,
         |state, auth, req: ListUsersRequest| async move {
-            let users = state.users_for(&auth.tenant_id).await;
+            let users = state.users_for(&auth.tenant_id).await?;
             let (paged, rev) = page_collection_ctx(
                 &state,
                 &auth,
@@ -72,7 +72,15 @@ pub async fn get_user(State(state): State<AppState>, request: Request<Body>) -> 
                 CollectionKind::Users,
                 &format!("user={}", req.id),
             );
-            let detail = state.user_detail_for(&auth.tenant_id, &req.id).await?;
+            let detail = state
+                .user_detail_for(
+                    &auth.tenant_id,
+                    &req.id,
+                    crate::store::users::UserDetailScope::Console {
+                        principal_id: &auth.principal_id,
+                    },
+                )
+                .await?;
             Ok((user_detail_to_proto(&detail, Some(rev.clone())), Some(rev)))
         },
     )

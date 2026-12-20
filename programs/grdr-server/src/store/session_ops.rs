@@ -388,6 +388,7 @@ impl AppState {
     pub async fn sessions(&self) -> Vec<SessionSummary> {
         let guard = self.inner.read().await;
         super::activity_reads::summarize_sessions_for(&guard, &guard, crate::auth::DEFAULT_TENANT)
+            .expect("sessions")
     }
 
     pub async fn incidents_for(&self, org_id: &str) -> Vec<Incident> {

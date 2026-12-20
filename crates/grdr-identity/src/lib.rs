@@ -98,6 +98,7 @@ pub use spiffe::{
     SpiffeId, evaluate_attestation_proof,
 };
 pub use vault::IdentityVault;
+pub use vault_seal::VaultUnsealAuth;
 pub use vault_types::{
     ApproverRecord, ApproverRole, ReidentQuorumState, SubjectDisclosureState, VaultPolicy,
     VaultSubjectRecord,

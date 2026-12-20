@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use grdr_crypto::{AeadKey, SECRET_KEY_LEN, Zeroizing, fill_random, hmac_sha256};
 use grdr_identity::pseudonym::{derive_device_pseudonym, re_pseudonymize_for_org};
-use grdr_identity::{IdentityVault, VaultPolicy};
+use grdr_identity::{IdentityVault, VaultPolicy, VaultUnsealAuth};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use serde::{Deserialize, Serialize};
@@ -75,13 +76,51 @@ pub(crate) fn load_identity_vault_key(
     }
 }
 
-pub(crate) fn ephemeral_root_key() -> Arc<Zeroizing<[u8; SECRET_KEY_LEN]>> {
-    static FALLBACK: OnceLock<Arc<Zeroizing<[u8; SECRET_KEY_LEN]>>> = OnceLock::new();
-    Arc::clone(FALLBACK.get_or_init(|| {
-        let mut key = Zeroizing::new([0_u8; SECRET_KEY_LEN]);
-        let _ = fill_random(key.as_mut());
-        Arc::new(key)
-    }))
+pub(crate) fn ephemeral_root_key() -> Result<Arc<Zeroizing<[u8; SECRET_KEY_LEN]>>, CodedError> {
+    static FALLBACK: Mutex<Option<Arc<Zeroizing<[u8; SECRET_KEY_LEN]>>>> = Mutex::new(None);
+    let mut guard = FALLBACK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = guard.as_ref() {
+        return Ok(Arc::clone(existing));
+    }
+    let mut key = Zeroizing::new([0_u8; SECRET_KEY_LEN]);
+    fill_random(key.as_mut()).map_err(|e| {
+        CodedError::new(
+            CODE_STORE_IO,
+            format!("Failed to generate ephemeral identity vault key: {e}"),
+            "Check system CSPRNG availability and server state directory.",
+        )
+    })?;
+    let arc = Arc::new(key);
+    *guard = Some(Arc::clone(&arc));
+    Ok(arc)
+}
+
+pub(crate) fn user_owning_orgs(data: &StoreData, user_id: &str, fallback_org: &str) -> Vec<String> {
+    let mut orgs = BTreeSet::new();
+    for dev in &data.devices {
+        if dev.user_id.as_deref() == Some(user_id)
+            && let Some(org) = data.respond.device_orgs.get(&dev.id)
+        {
+            orgs.insert(org.clone());
+        }
+    }
+    for att in &data.attempts {
+        if att.user_id.as_deref() == Some(user_id)
+            && let Some(org) = data
+                .respond
+                .device_orgs
+                .get(&att.device_id)
+                .or_else(|| data.respond.session_orgs.get(&att.session_id))
+        {
+            orgs.insert(org.clone());
+        }
+    }
+    if orgs.is_empty() {
+        orgs.insert(fallback_org.to_owned());
+    }
+    orgs.into_iter().collect()
 }
 
 pub(crate) fn derive_domain_key(
@@ -92,8 +131,15 @@ pub(crate) fn derive_domain_key(
     hmac_sha256(root, format!("{domain}\0{org_id}").as_bytes())
 }
 
-pub(crate) fn org_vault_keys(data: &StoreData, org_id: &str) -> OrgVaultKeys {
-    let root = data.identity_vault_root.as_ref();
+pub(crate) fn org_vault_keys(data: &StoreData, org_id: &str) -> Result<OrgVaultKeys, CodedError> {
+    let ephemeral;
+    let root = match data.identity_vault_root.as_ref() {
+        Some(r) => r.as_ref(),
+        None => {
+            ephemeral = ephemeral_root_key()?;
+            ephemeral.as_ref()
+        }
+    };
     let device_key = derive_domain_key(root, DEVICE_KEY_DOMAIN, org_id);
     let org_key = data
         .org_vault_keys
@@ -106,12 +152,12 @@ pub(crate) fn org_vault_keys(data: &StoreData, org_id: &str) -> OrgVaultKeys {
         .get(org_id)
         .copied()
         .unwrap_or(DEFAULT_PSEUDONYM_EPOCH);
-    OrgVaultKeys {
+    Ok(OrgVaultKeys {
         device_key,
         org_key,
         aead_key: AeadKey::from_bytes(aead_bytes),
         epoch,
-    }
+    })
 }
 
 pub(crate) fn seal_directory_user(
@@ -120,13 +166,19 @@ pub(crate) fn seal_directory_user(
     rec: &DirectoryUserRecord,
     existing_token: Option<&str>,
 ) -> Result<(DirectoryUserRecord, String), CodedError> {
-    let pseudonym_id = if rec.pseudonym_id.trim().is_empty() {
-        keys.pseudonym_for(&rec.id)
-    } else {
-        rec.pseudonym_id.clone()
-    };
-    let sealed_token = if let Some(existing) = existing_token {
+    let pseudonym_id = keys.pseudonym_for(&rec.id);
+    let already_masked = rec.display_name == pseudonym_id && rec.email == MASKED_EMAIL;
+    let sealed_token = if already_masked && let Some(existing) = existing_token {
         existing.to_owned()
+    } else if rec.email == MASKED_EMAIL && existing_token.is_some() {
+        return Err(CodedError::new(
+            CODE_STORE_IO,
+            format!(
+                "Cannot re-seal already masked directory record `{}` after key or epoch change.",
+                rec.id
+            ),
+            "Re-sync the directory record from the identity provider or rotate using the previous epoch key.",
+        ));
     } else {
         let payload = SealedDirectoryPayload {
             display_name: rec.display_name.clone(),
@@ -165,15 +217,21 @@ pub(crate) fn open_directory_user_identity(
     org_id: &str,
     pseudonym_id: &str,
     sealed_token: Option<&str>,
-    named_mode: bool,
-    has_approved_reid: bool,
+    auth: Option<VaultUnsealAuth<'_>>,
 ) -> Result<Option<(String, String)>, CodedError> {
     let Some(sealed) = sealed_token else {
         return Ok(None);
     };
+    let Some(auth) = auth else {
+        return Err(CodedError::new(
+            CODE_STORE_IO,
+            "Directory identity unseal refused: missing authorization.",
+            "Unsealing requires named mode or an approved re-identification grant.",
+        ));
+    };
     let subject = keys
         .vault_for(org_id)
-        .open_subject_token(pseudonym_id, sealed, named_mode, has_approved_reid)
+        .open_subject_token(pseudonym_id, sealed, auth)
         .map_err(|e| {
             CodedError::new(
                 CODE_STORE_IO,

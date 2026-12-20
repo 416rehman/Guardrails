@@ -1071,8 +1071,12 @@ async fn rest_list_devices_and_artifacts_enforce_pseudonymous_mode_and_etag() {
     );
     let devs = full_pseudo.body["devices"].as_array().unwrap();
     let def_dev = devs.iter().find(|d| d["id"] == "dev-rest-default").unwrap();
-    assert_eq!(def_dev["userDisplay"], "prn_rest_def");
-    assert_eq!(def_dev["userId"], "prn_rest_def");
+    let def_pseudo = def_dev["userDisplay"].as_str().unwrap_or_default();
+    assert!(
+        def_pseudo.starts_with("prn_org_"),
+        "expected keyed org pseudonym, got {def_dev}"
+    );
+    assert_eq!(def_dev["userId"], def_pseudo, "{def_dev}");
     assert!(
         def_dev["artifacts"][0]
             .get("userId")

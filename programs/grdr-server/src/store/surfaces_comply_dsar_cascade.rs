@@ -130,6 +130,19 @@ pub(super) fn apply_store_erasure_cascade(
             && (u.id == target || u.email == target || ps_set.contains(u.pseudonym_id.as_str())))
     });
     scrubbed = scrubbed.saturating_add(before_dir.saturating_sub(data.user_directory.len()));
+    if let Some(org_vault) = data.identity_vault_subjects.get_mut(organisation) {
+        for uid in &uid_set {
+            if org_vault.remove(uid).is_some() {
+                scrubbed = scrubbed.saturating_add(1);
+            }
+        }
+        if !target.is_empty() && org_vault.remove(target).is_some() {
+            scrubbed = scrubbed.saturating_add(1);
+        }
+        if org_vault.is_empty() {
+            data.identity_vault_subjects.remove(organisation);
+        }
+    }
 
     for dev in &mut data.devices {
         if !org_devices.contains(&dev.id) {

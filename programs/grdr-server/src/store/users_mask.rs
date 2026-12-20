@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeMap;
-
+use grdr_identity::VaultPolicy;
 use grdr_model::{
-    ActionAttempt, ArtifactEntry, Device, IdentityMode, OrgPrivacyConfig, RiskTier, SessionSummary,
-    UserProfile,
+    ActionAttempt, ArtifactEntry, CodedError, Device, IdentityMode, OrgPrivacyConfig, RiskTier,
+    SessionSummary, UserProfile,
 };
+use jiff::Timestamp;
 
 use super::StoreData;
 use super::identity_vault::{
@@ -36,56 +36,61 @@ pub(super) fn apply_privacy_mask_with_reid(
     }
 }
 
-pub(crate) fn has_approved_reidentification(
-    data: &StoreData,
+pub(crate) fn find_active_reidentification<'a>(
+    data: &'a StoreData,
     org_id: &str,
-    raw_user_id: &str,
     pseudonym_id: &str,
-) -> bool {
-    data.compliance_for(org_id).is_some_and(|comp| {
-        comp.reid_requests.iter().any(|r| {
-            r.status == ReidLifecycle::Approved
-                && r.organisation == org_id
-                && (r.pseudonym_id == pseudonym_id || r.pseudonym_id == raw_user_id)
-        })
+    caller_principal: &str,
+    now: Timestamp,
+) -> Option<(&'a str, &'a str)> {
+    let caller = caller_principal.trim();
+    if caller.is_empty() || pseudonym_id.trim().is_empty() {
+        return None;
+    }
+    let ttl_secs = VaultPolicy::default().quorum_ttl_secs;
+    data.compliance_for(org_id).and_then(|comp| {
+        comp.reid_requests
+            .iter()
+            .find(|r| {
+                if r.status != ReidLifecycle::Approved
+                    || r.organisation != org_id
+                    || r.pseudonym_id != pseudonym_id
+                    || !r.requester.eq_ignore_ascii_case(caller)
+                {
+                    return false;
+                }
+                let Ok(resolved_at) = r
+                    .resolved_at
+                    .as_deref()
+                    .unwrap_or_default()
+                    .parse::<Timestamp>()
+                else {
+                    return false;
+                };
+                matches!(
+                    now.as_second().checked_sub(resolved_at.as_second()),
+                    Some(age) if (0..=ttl_secs).contains(&age)
+                )
+            })
+            .map(|r| (r.request_id.as_str(), r.requester.as_str()))
     })
 }
 
-pub(crate) fn pseudonym_for_id(data: &StoreData, org_id: &str, raw_user_id: &str) -> String {
-    if !data.org_vault_keys.contains_key(org_id)
-        && let Some(found) = data
-            .user_directory
-            .iter()
-            .find(|u| u.id == raw_user_id && !u.pseudonym_id.trim().is_empty())
-    {
-        return found.pseudonym_id.clone();
-    }
-    org_vault_keys(data, org_id).pseudonym_for(raw_user_id)
-}
-
-fn pseudonym_map<'a>(data: &'a StoreData, org_id: &str) -> BTreeMap<&'a str, &'a str> {
-    if data.org_vault_keys.contains_key(org_id) {
-        return BTreeMap::new();
-    }
-    data.user_directory
-        .iter()
-        .filter(|u| !u.pseudonym_id.trim().is_empty())
-        .map(|u| (u.id.as_str(), u.pseudonym_id.as_str()))
-        .collect()
+pub(crate) fn pseudonym_for_id(
+    data: &StoreData,
+    org_id: &str,
+    raw_user_id: &str,
+) -> Result<String, CodedError> {
+    Ok(org_vault_keys(data, org_id)?.pseudonym_for(raw_user_id))
 }
 
 fn mask_person_pair(
     user_id: &mut Option<String>,
     user_display: &mut Option<String>,
-    pseudo_by_id: &BTreeMap<&str, &str>,
     keys: &OrgVaultKeys,
 ) {
     if let Some(uid) = user_id.as_deref() {
-        let masked = pseudo_by_id
-            .get(uid)
-            .copied()
-            .map(str::to_owned)
-            .unwrap_or_else(|| keys.pseudonym_for(uid));
+        let masked = keys.pseudonym_for(uid);
         *user_id = Some(masked.clone());
         *user_display = Some(masked);
     } else if let Some(display) = user_display.as_deref() {
@@ -93,26 +98,34 @@ fn mask_person_pair(
     }
 }
 
-pub(crate) fn mask_sessions(sessions: &mut [SessionSummary], data: &StoreData, org_id: &str) {
+pub(crate) fn mask_sessions(
+    sessions: &mut [SessionSummary],
+    data: &StoreData,
+    org_id: &str,
+) -> Result<(), CodedError> {
     if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
-        return;
+        return Ok(());
     }
-    let pseudo_by_id = pseudonym_map(data, org_id);
-    let keys = org_vault_keys(data, org_id);
+    let keys = org_vault_keys(data, org_id)?;
     for s in sessions {
-        mask_person_pair(&mut s.user_id, &mut s.user_display, &pseudo_by_id, &keys);
+        mask_person_pair(&mut s.user_id, &mut s.user_display, &keys);
     }
+    Ok(())
 }
 
-pub(crate) fn mask_attempts(attempts: &mut [ActionAttempt], data: &StoreData, org_id: &str) {
+pub(crate) fn mask_attempts(
+    attempts: &mut [ActionAttempt],
+    data: &StoreData,
+    org_id: &str,
+) -> Result<(), CodedError> {
     if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
-        return;
+        return Ok(());
     }
-    let pseudo_by_id = pseudonym_map(data, org_id);
-    let keys = org_vault_keys(data, org_id);
+    let keys = org_vault_keys(data, org_id)?;
     for a in attempts {
-        mask_person_pair(&mut a.user_id, &mut a.user_display, &pseudo_by_id, &keys);
+        mask_person_pair(&mut a.user_id, &mut a.user_display, &keys);
     }
+    Ok(())
 }
 
 fn clear_artifact_user_ids(artifacts: &mut [ArtifactEntry]) {
@@ -121,21 +134,24 @@ fn clear_artifact_user_ids(artifacts: &mut [ArtifactEntry]) {
     }
 }
 
-pub(crate) fn mask_devices(devices: &mut [Device], data: &StoreData, org_id: &str) {
+pub(crate) fn mask_devices(
+    devices: &mut [Device],
+    data: &StoreData,
+    org_id: &str,
+) -> Result<(), CodedError> {
     if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
-        return;
+        return Ok(());
     }
-    let pseudo_by_id = pseudonym_map(data, org_id);
-    let keys = org_vault_keys(data, org_id);
+    let keys = org_vault_keys(data, org_id)?;
     for d in devices {
-        mask_person_pair(&mut d.user_id, &mut d.user_display, &pseudo_by_id, &keys);
+        mask_person_pair(&mut d.user_id, &mut d.user_display, &keys);
         clear_artifact_user_ids(&mut d.artifacts);
     }
+    Ok(())
 }
 
 pub(super) fn fallback_record(
-    data: &StoreData,
-    org_id: &str,
+    keys: &OrgVaultKeys,
     user_id: &str,
     display: Option<&str>,
 ) -> DirectoryUserRecord {
@@ -149,6 +165,6 @@ pub(super) fn fallback_record(
         email: format!("{user_id}@local.invalid"),
         department: "Unassigned".into(),
         idp_source: "local-observed".into(),
-        pseudonym_id: org_vault_keys(data, org_id).pseudonym_for(user_id),
+        pseudonym_id: keys.pseudonym_for(user_id),
     }
 }

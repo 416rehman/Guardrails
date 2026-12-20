@@ -248,7 +248,7 @@ pub(crate) async fn read_activity_with_sessions<T: Send + 'static>(
 ) -> Result<(Vec<grdr_model::SessionSummary>, T), ApiError> {
     let tenant = tenant_ctx(auth)?;
     let permit = admit_read(state, &tenant)?;
-    let org = state.org_activity(&tenant).await;
+    let org = state.org_activity(&tenant).await?;
     let sessions = org.sessions;
     let source = org.source;
     let identity_mode = org.identity_mode;

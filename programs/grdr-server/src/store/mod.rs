@@ -391,7 +391,9 @@ impl AppState {
         let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
             identity_dir,
         )?);
-        data.identity_vault_root = Arc::new(identity_vault::load_identity_vault_key(identity_dir)?);
+        data.identity_vault_root = Some(Arc::new(identity_vault::load_identity_vault_key(
+            identity_dir,
+        )?));
         let role_cache = Arc::new(crate::access::RoleCache::from_limits(
             &limits.server.tenancy,
         ));
