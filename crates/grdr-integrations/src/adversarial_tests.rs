@@ -363,6 +363,7 @@ fn vpa_jwt_checks_importers_and_extender_scrubbing_hold() {
             reason_template: "no".to_owned(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

@@ -7,24 +7,24 @@ use grdr_ports::{
     CODE_MIGRATION_SCHEMA_TOO_NEW, DialectMigration, MigrationPhase, MigrationStep,
     RELATIONAL_SCHEMA_STEPS, RelationalStorePort, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX,
     STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV, STEP_OPERATOR_KV_REALM,
-    STEP_TOKEN_USE_LEDGER, SchemaApply,
+    STEP_OPERATOR_KV_ROLE, STEP_TOKEN_USE_LEDGER, SchemaApply,
 };
 
 use crate::{SQLITE_MIGRATIONS, SqliteRelationalStore};
 
 const NEXT_EXPAND: MigrationStep = MigrationStep {
-    version: 8,
-    name: "0008_expand_device_tag",
+    version: 9,
+    name: "0009_expand_device_tag",
     phase: MigrationPhase::Expand,
     release: "0.2.0",
     requires: 0,
 };
 const NEXT_CONTRACT: MigrationStep = MigrationStep {
-    version: 9,
-    name: "0009_contract_device_tag",
+    version: 10,
+    name: "0010_contract_device_tag",
     phase: MigrationPhase::Contract,
     release: "0.3.0",
-    requires: 8,
+    requires: 9,
 };
 
 const NEXT_RELEASE: &[DialectMigration] = &[
@@ -35,6 +35,7 @@ const NEXT_RELEASE: &[DialectMigration] = &[
     SQLITE_MIGRATIONS[4],
     SQLITE_MIGRATIONS[5],
     SQLITE_MIGRATIONS[6],
+    SQLITE_MIGRATIONS[7],
     DialectMigration {
         step: &NEXT_EXPAND,
         sql: "ALTER TABLE device ADD COLUMN tag TEXT;",
@@ -67,8 +68,9 @@ fn sqlite_catalogue_matches_relational_schema_steps() {
             STEP_OPERATOR_KV.version,
             STEP_TOKEN_USE_LEDGER.version,
             STEP_OPERATOR_KV_REALM.version,
+            STEP_OPERATOR_KV_ROLE.version,
         ],
-        [1, 2, 3, 4, 5, 6, 7]
+        [1, 2, 3, 4, 5, 6, 7, 8]
     );
 }
 
@@ -91,7 +93,7 @@ fn concurrent_opens_record_each_migration_once() {
         .iter()
         .map(|r| r.version)
         .collect();
-    assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8]);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -100,7 +102,7 @@ fn older_release_runs_on_expand_and_refuses_after_contract() {
     let path = temp_db("rollback");
     let (_, report) =
         SqliteRelationalStore::open_with(&path, NEXT_RELEASE, SchemaApply::Additive).unwrap();
-    assert_eq!(report.status.database_version, 8);
+    assert_eq!(report.status.database_version, 9);
     assert_eq!(report.status.pending.len(), 1);
 
     let old = SqliteRelationalStore::open(&path).unwrap();
@@ -112,7 +114,7 @@ fn older_release_runs_on_expand_and_refuses_after_contract() {
     SqliteRelationalStore::open_with(&path, NEXT_RELEASE, SchemaApply::Contract).unwrap();
     let err = SqliteRelationalStore::open(&path).unwrap_err();
     assert_eq!(err.code, CODE_MIGRATION_SCHEMA_TOO_NEW);
-    assert!(err.message.contains("knows up to 7"));
+    assert!(err.message.contains("knows up to 8"));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -129,7 +131,7 @@ fn failed_migration_rolls_back_schema_and_ledger() {
 
     let err = SqliteRelationalStore::open_with(&path, &broken, SchemaApply::Additive).unwrap_err();
     assert_eq!(err.code, crate::schema::CODE_REL_MIGRATION);
-    assert_eq!(original.schema_status().unwrap().database_version, 7);
+    assert_eq!(original.schema_status().unwrap().database_version, 8);
 
     let (_, retry) =
         SqliteRelationalStore::open_with(&path, NEXT_RELEASE, SchemaApply::Additive).unwrap();
@@ -148,7 +150,7 @@ fn inspect_file_leaves_a_missing_database_absent() {
     SqliteRelationalStore::open(&path).unwrap();
     let status = SqliteRelationalStore::inspect_file(&path).unwrap();
     assert!(status.pending.is_empty());
-    assert_eq!(status.database_version, 7);
+    assert_eq!(status.database_version, 8);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -167,10 +169,10 @@ fn legacy_ledger_is_inspected_and_upgraded_in_place() {
 
     let status = SqliteRelationalStore::inspect_file(&path).unwrap();
     assert_eq!(status.database_version, 1);
-    assert_eq!(status.pending.len(), 6);
+    assert_eq!(status.pending.len(), 7);
     let store = SqliteRelationalStore::open(&path).unwrap();
     let applied = store.applied_migrations().unwrap();
-    assert_eq!(applied.len(), 7);
+    assert_eq!(applied.len(), 8);
     assert_eq!(applied[0].applied_at, "2026-01-01");
     let value: String = legacy
         .query_row(
@@ -275,7 +277,7 @@ fn inspect_file_respects_busy_timeout_during_transient_lock() {
     });
 
     let status = SqliteRelationalStore::inspect_file(&path).unwrap();
-    assert_eq!(status.database_version, 7);
+    assert_eq!(status.database_version, 8);
     assert!(status.pending.is_empty());
     locker_handle.join().unwrap();
     let _ = std::fs::remove_dir_all(path.parent().unwrap());

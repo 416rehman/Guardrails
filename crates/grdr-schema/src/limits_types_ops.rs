@@ -6,6 +6,17 @@ use serde::{Deserialize, Serialize};
 use crate::limits_types::LIMITS_SCHEMA_V1ALPHA1;
 use crate::limits_validate::ensure_range;
 
+pub(crate) const DETECT_SECTION: &str = "server.detect";
+pub(crate) const DETECT_KEYS: &[&str] = &[
+    "max_seen_events",
+    "max_sessions",
+    "max_engines_cache",
+    "max_id_bytes",
+    "max_session_id_bytes",
+    "max_label_bytes",
+    "max_labels_per_session",
+];
+
 pub(crate) const OPERATOR_SECTION: &str = "server.operator";
 pub(crate) const OPERATOR_KEYS: &[&str] = &[
     "settings_apply_timeout_s",
@@ -17,6 +28,8 @@ pub(crate) const OPERATOR_KEYS: &[&str] = &[
     "bootstrap_holder_lease_s",
     "max_config_revisions",
     "max_backup_drills",
+    "max_release_manifests",
+    "max_release_manifest_bytes",
     "max_operator_note_chars",
     "max_audit_entries",
     "audit_archive_segment_entries",
@@ -35,6 +48,18 @@ pub(crate) const OPERATOR_KEYS: &[&str] = &[
     "support_request_window_hours",
     "support_record_retention_days",
 ];
+
+/// Bounds for server-side detection state, engine cache, and event identifiers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerDetectLimits {
+    pub max_seen_events: usize,
+    pub max_sessions: usize,
+    pub max_engines_cache: usize,
+    pub max_id_bytes: usize,
+    pub max_session_id_bytes: usize,
+    pub max_label_bytes: usize,
+    pub max_labels_per_session: usize,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerEnrolmentLimits {
@@ -117,6 +142,8 @@ pub struct ServerOperatorLimits {
     pub bootstrap_holder_lease_s: u64,
     pub max_config_revisions: usize,
     pub max_backup_drills: usize,
+    pub max_release_manifests: usize,
+    pub max_release_manifest_bytes: u64,
     pub max_operator_note_chars: usize,
     pub max_audit_entries: usize,
     pub audit_archive_segment_entries: usize,
@@ -204,6 +231,46 @@ pub enum LimitsError {
     UnsupportedSchema { found: String },
     #[error("GRDR-LIMITS-0004: invalid limit bound for `{key}`: {reason}")]
     InvalidBound { key: String, reason: String },
+}
+
+pub(crate) fn validate_detect(d: &ServerDetectLimits) -> Result<(), LimitsError> {
+    for (key, value, min, max) in [
+        (
+            "server.detect.max_seen_events",
+            d.max_seen_events,
+            1,
+            1_000_000,
+        ),
+        ("server.detect.max_sessions", d.max_sessions, 1, 1_000_000),
+        (
+            "server.detect.max_engines_cache",
+            d.max_engines_cache,
+            1,
+            65_536,
+        ),
+        ("server.detect.max_id_bytes", d.max_id_bytes, 16, 1_024),
+        (
+            "server.detect.max_session_id_bytes",
+            d.max_session_id_bytes,
+            16,
+            1_024,
+        ),
+        (
+            "server.detect.max_label_bytes",
+            d.max_label_bytes,
+            16,
+            1_024,
+        ),
+        (
+            "server.detect.max_labels_per_session",
+            d.max_labels_per_session,
+            1,
+            1_024,
+        ),
+    ] {
+        ensure_range(key, u64::try_from(value).unwrap_or(u64::MAX), min, max)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_support_access(o: &ServerOperatorLimits) -> Result<(), LimitsError> {

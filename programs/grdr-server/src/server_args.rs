@@ -23,6 +23,11 @@ pub struct Args {
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     pub postgres_dsn: Option<SecretToken>,
 
+    /// The operator realm's PostgreSQL connection, which logs in as the `grdr_operator` role,
+    /// the only one granted `operator_kv`.
+    #[arg(long, env = "GRDR_OPERATOR_POSTGRES_DSN", hide_env_values = true)]
+    pub operator_postgres_dsn: Option<SecretToken>,
+
     /// Read a separate PostgreSQL migration DSN from stdin at boot.
     #[arg(long, conflicts_with_all = ["apply_outbox_config", "memory", "provision_outbox_secret"])]
     pub postgres_migration_dsn_stdin: bool,
@@ -82,6 +87,7 @@ impl From<Args> for ServerLaunchArgs {
             boot: args.boot,
             federation_limits_file: args.federation_limits_file,
             postgres_dsn: args.postgres_dsn,
+            operator_postgres_dsn: args.operator_postgres_dsn,
             postgres_migration_dsn_stdin: args.postgres_migration_dsn_stdin,
             apply_outbox_config: args.apply_outbox_config,
             provision_outbox_secret: args.provision_outbox_secret,

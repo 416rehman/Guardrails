@@ -219,11 +219,32 @@ pub(crate) async fn handle_http_mcp_post<S: AsyncDecisionSource + 'static>(
         auth_handling: UpstreamAuthHandling::InterceptUnauthorized,
     };
     match relay_post_to_upstream(hook, &relay_cfg, raw_bytes, options).await {
-        Ok(UpstreamPostOutcome::HttpResponse(resp)) => resp,
+        Ok(UpstreamPostOutcome::HttpResponse(resp)) => {
+            if !resp.status().is_success() {
+                service
+                    .lock()
+                    .await
+                    .response_tracker
+                    .discard_pending(req_id_for_401.as_ref());
+            }
+            resp
+        }
         Ok(UpstreamPostOutcome::Unauthorized { response, .. }) => {
+            service
+                .lock()
+                .await
+                .response_tracker
+                .discard_pending(req_id_for_401.as_ref());
             handle_upstream_401(service, &cfg, &response, req_id_for_401).await
         }
-        Err(err) => map_relay_error_response(&err),
+        Err(err) => {
+            service
+                .lock()
+                .await
+                .response_tracker
+                .discard_pending(req_id_for_401.as_ref());
+            map_relay_error_response(&err)
+        }
     }
 }
 

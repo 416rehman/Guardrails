@@ -5,9 +5,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
-use grdr_server_config::BootReferences;
+use grdr_server_config::{BootReferences, DatabaseReferences};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -24,6 +23,7 @@ pub struct ServerLaunchArgs {
     pub boot: BootFlags,
     pub federation_limits_file: Option<PathBuf>,
     pub postgres_dsn: Option<SecretToken>,
+    pub operator_postgres_dsn: Option<SecretToken>,
     pub postgres_migration_dsn_stdin: bool,
     pub apply_outbox_config: bool,
     pub provision_outbox_secret: Option<String>,
@@ -87,11 +87,13 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
     }
     let BootReferences {
         database_dsn,
+        operator_database_dsn,
         bus_credentials,
         tokens,
         ca_pem,
     } = match boot.resolve_references(
         args.postgres_dsn.map(SecretToken::expose_for_boot),
+        args.operator_postgres_dsn.map(SecretToken::expose_for_boot),
         args.api_token.map(SecretToken::expose_for_boot),
         args.operator_token.map(SecretToken::expose_for_boot),
         args.enroll_token.map(SecretToken::expose_for_boot),
@@ -104,7 +106,10 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
         }
     };
 
-    if let Err(err) = boot.validate_storage(database_dsn.is_some()) {
+    if let Err(err) = boot.validate_storage(DatabaseReferences {
+        runtime: database_dsn.is_some(),
+        operator: operator_database_dsn.is_some(),
+    }) {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
         return ExitCode::FAILURE;
     }
@@ -121,6 +126,7 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
         args.memory,
         boot.data_dir.take(),
         database_dsn,
+        operator_database_dsn,
         boot.bus_url.take(),
         boot.object_store.dir.take(),
     ) {
@@ -190,16 +196,7 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
             }
         };
     }
-    info!(
-        deployment_id = %state.fleet_replies.deployment_id(),
-        fleet_key_id = %state.signing_key.key_id(),
-        fleet_key_fingerprint = %grdr_wire::enrolment_file::key_fingerprint(&state.signing_key.public_key_b64()).unwrap_or_default(),
-        pinned_key = %state
-            .signing_key
-            .public_info_for(&KeyPurpose::fleet_delegable())
-            .pinned_spec(),
-        "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
-    );
+    state.announce_fleet_trust();
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }

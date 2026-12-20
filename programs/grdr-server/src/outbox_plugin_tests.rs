@@ -1211,6 +1211,7 @@ fn linux_server_plugin_sandbox_allows_unix_socket_bind_in_ipc_dir() {
         &mut cmd,
         &current_exe,
         &sock_path.display().to_string(),
+        abi.is_none(),
     )
     .expect("install linux sandbox pre_exec");
     let out = cmd.output().expect("spawn sandboxed child");

@@ -30,6 +30,7 @@ mod cors;
 mod demo;
 #[cfg(any(test, feature = "demo-seed"))]
 mod demo_devices;
+mod detect;
 mod device_auth;
 #[cfg(test)]
 mod device_auth_hardening_tests;
@@ -42,6 +43,9 @@ mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
 mod feed;
+mod fleet_key;
+#[cfg(test)]
+mod fleet_key_tests;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
@@ -67,6 +71,8 @@ mod shutdown;
 mod startup;
 mod step_up;
 mod store;
+#[cfg(test)]
+mod surfaces_operator_preflight_tests;
 #[cfg(test)]
 mod surfaces_tests;
 mod tls_identity;

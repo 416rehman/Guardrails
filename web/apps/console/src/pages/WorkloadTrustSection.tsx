@@ -28,8 +28,9 @@ const identityService = "/grdr.api.identity.v1alpha1.IdentityService";
 const privateKeyFields = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
 
 interface WorkloadIssuer {
-  issuer_url: string;
-  source: "imported" | "discovery";
+  kind?: string;
+  issuer_url?: string;
+  source?: "imported" | "discovery";
 }
 
 type Change =
@@ -71,7 +72,13 @@ export function WorkloadTrustSection({ streamVersion }: { streamVersion: number 
   const [pending, setPending] = useState<Change>();
   const issuers = useQuery({
     queryKey: ["console", "workloadTrustAnchors", streamVersion],
-    queryFn: () => connectPost<WorkloadIssuer[]>(identityService + "/ListTrustAnchors"),
+    queryFn: async () => {
+      const anchors = await connectPost<WorkloadIssuer[]>(identityService + "/ListTrustAnchors");
+      return anchors
+        .filter((entry): entry is { kind?: string; issuer_url: string; source: "imported" | "discovery" } =>
+          (!entry.kind || entry.kind === "workload_oidc") && Boolean(entry.issuer_url),
+        );
+    },
   });
   const save = useMutation({
     mutationFn: applyChange,

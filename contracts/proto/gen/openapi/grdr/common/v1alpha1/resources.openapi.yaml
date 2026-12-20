@@ -1200,6 +1200,12 @@ components:
             - "null"
           title: signature
           description: Base64 Ed25519 pack signature.
+        declaredReads:
+          type: array
+          items:
+            type: string
+          title: declared_reads
+          description: Declared Cedar read paths required by rules in this pack.
       title: PolicyPack
       additionalProperties: false
       description: Signed bundle of related policy rules.

@@ -7207,6 +7207,21 @@
       "repeated": false
     },
     {
+      "path": "grdr.api.overview.v1alpha1.SetupStep.action",
+      "package": "grdr.api.overview.v1alpha1",
+      "message": "SetupStep",
+      "field": "action",
+      "number": 5,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": false
+    },
+    {
       "path": "grdr.api.overview.v1alpha1.SetupStep.detail",
       "package": "grdr.api.overview.v1alpha1",
       "message": "SetupStep",
@@ -18425,6 +18440,21 @@
       "type_name": null,
       "scalar_type": "string",
       "repeated": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyPack.declared_reads",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyPack",
+      "field": "declared_reads",
+      "number": 9,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": true
     },
     {
       "path": "grdr.common.v1alpha1.PolicyPack.description",

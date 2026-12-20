@@ -10,7 +10,7 @@ import type { OperatorSnapshot } from "./queries";
 type PreflightPhase =
   | { kind: "idle" }
   | { kind: "busy" }
-  | { kind: "ok"; message: string }
+  | { kind: "ok"; compatible: boolean; message: string }
   | { kind: "error"; message: string };
 
 export function OperatorUpgradesView({
@@ -23,14 +23,12 @@ export function OperatorUpgradesView({
   onMutated: () => Promise<void>;
 }) {
   const opState = snapshot.operatorState;
-  const [targetVersion, setTargetVersion] = useState(
-    () => opState.target_version || snapshot.health.version,
-  );
+  const [targetVersion, setTargetVersion] = useState(() => opState.target_version);
   const [phase, setPhase] = useState<PreflightPhase>({ kind: "idle" });
 
   useEffect(() => {
-    setTargetVersion(opState.target_version || snapshot.health.version);
-  }, [opState.target_version, snapshot.health.version]);
+    setTargetVersion(opState.target_version);
+  }, [opState.target_version]);
 
   async function runPreflight() {
     setPhase({ kind: "busy" });
@@ -38,9 +36,10 @@ export function OperatorUpgradesView({
       const res = await api.runUpgradePreflight({ target_version: targetVersion });
       setPhase({
         kind: "ok",
+        compatible: res.overall_compatible,
         message: res.overall_compatible
-          ? `Preflight for v${res.target_version} passed compatibility gates.`
-          : `Preflight for v${res.target_version} reported warnings requiring operator review.`,
+          ? `Preflight for v${res.target_version} found no blockers.`
+          : `Preflight for v${res.target_version} found blockers. Each failed check names its fix.`,
       });
       await onMutated();
     } catch (err) {
@@ -72,7 +71,7 @@ export function OperatorUpgradesView({
 
   return (
     <VStack gap={4}>
-      {phase.kind === "ok" && <Banner status="info" title={phase.message} collapsible={false} />}
+      {phase.kind === "ok" && <Banner status={phase.compatible ? "success" : "warning"} title={phase.message} collapsible={false} />}
       {phase.kind === "error" && <Banner status="error" title={phase.message} collapsible={false} />}
 
       <OperatorUpgradePreflight
