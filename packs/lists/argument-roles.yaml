@@ -50,11 +50,17 @@ programs:
       - effect: file-read
         operands: all
         recursive: true
-  - names: ["zip", "7z", "7za", "pax", "cpio", "jar", "gzip", "xz", "bzip2", "zstd"]
+      - effect: file-read
+        value_flags: ["-T", "--files-from"]
+  - names: ["zip", "7z", "7za", "pax", "cpio", "jar"]
     roles:
       - effect: file-read
         operands: after_first
         recursive: true
+  - names: ["gzip", "xz", "bzip2", "zstd"]
+    roles:
+      - effect: file-read
+        operands: all
   - names: ["select-string", "sls"]
     roles:
       - effect: file-read
@@ -64,6 +70,10 @@ programs:
     roles:
       - effect: file-read
         operands: after_first
+        requires_none: ["-f|--file"]
+      - effect: file-read
+        operands: all
+        requires: ["-f|--file"]
         value_flags: ["-f", "--file"]
   - names: ["tee", "touch", "truncate"]
     roles:
@@ -79,13 +89,23 @@ programs:
       - effect: file-write
         operands: after_first
         requires: ["-i|--in-place"]
+        requires_none: ["-e|--expression|-f|--file"]
+      - effect: file-write
+        operands: all
+        requires: ["-i|--in-place", "-e|--expression|-f|--file"]
       - effect: file-read
         operands: after_first
+        requires_none: ["-e|--expression|-f|--file"]
+      - effect: file-read
+        operands: all
+        requires: ["-e|--expression|-f|--file"]
         value_flags: ["-f", "--file"]
   - names: ["dd"]
     roles:
       - effect: file-write
         keyed: ["of"]
+      - effect: file-read
+        keyed: ["if"]
   - names: ["rm", "unlink"]
     roles:
       - effect: file-delete
@@ -140,6 +160,13 @@ programs:
         subcommand: grep
         operands: after_first
         recursive: true
+      - effect: file-read
+        subcommand: diff
+        requires: ["--no-index"]
+        operands: all
+      - effect: file-read
+        subcommand: hash-object
+        operands: all
       - effect: data-flow
         subcommand: push
         operands: urls
@@ -185,6 +212,19 @@ programs:
     roles:
       - effect: data-flow
         operands: hosts
+  - names: ["make"]
+    roles:
+      - effect: file-read
+        value_flags: ["-f", "--file"]
+  - names: ["docker", "podman"]
+    roles:
+      - effect: file-read
+        subcommand: cp
+        operands: before_last
+  - names: ["kubectl"]
+    roles:
+      - effect: file-read
+        value_flags: ["--from-file", "--from-env-file", "-f", "--filename"]
   - names: ["scp", "rsync"]
     roles:
       - effect: file-read
@@ -193,6 +233,8 @@ programs:
         operands: before_last
         requires: ["-r|-R|--recursive|-a|--archive"]
         recursive: true
+      - effect: file-read
+        value_flags: ["-i", "--files-from", "--password-file"]
   - names: ["python*", "py", "pypy*"]
     inline_code:
       flags: ["-c"]
@@ -398,34 +440,72 @@ credential_env_vars:
   CLOUDSDK_CONFIG: "~/.config/gcloud"
   VAULT_TOKEN_FILE: "~/.vault-token"
   GOOGLE_APPLICATION_CREDENTIALS: "~/.config/gcloud/application_default_credentials.json"
+# Working-directory tracking rules used by the shell clause analyser.
+cwd_rules:
+  cd_commands: ["cd", "pushd", "set-location", "sl", "chdir"]
+  popd_commands: ["popd"]
+  terminator_commands: ["exit", "return"]
+  cd_value_flags: ["-Path", "-LiteralPath"]
+  cd_ignore_switches: ["/d"]
+  passthrough_wrappers: ["nohup", "time", "setsid", "command", "exec"]
+  chdir_wrappers:
+    - names: ["env"]
+      chdir_flags: ["-C", "--chdir"]
+      value_flags: ["-u", "-a", "--unset", "--argv0"]
+    - names: ["sudo"]
+      chdir_flags: ["-D", "--chdir"]
+      value_flags: ["-u", "-g", "-C", "-R", "-T", "-h", "-p", "-r", "-t", "-U", "--user", "--group", "--host", "--close-from", "--chroot", "--command-timeout", "--prompt", "--role", "--type", "--other-user"]
+    - names: ["git"]
+      chdir_flags: ["-C"]
+      value_flags: ["-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]
+    - names: ["tar"]
+      chdir_flags: ["-C", "--directory"]
+      value_flags: ["-f", "--file", "-T", "--files-from", "-X", "--exclude-from"]
+      bundle_value_flags: ["f", "C", "T", "X"]
+      allow_mid_command: true
+    - names: ["make"]
+      chdir_flags: ["-C", "--directory"]
+      value_flags: ["-f", "--file", "-I", "--include-dir", "-o", "--old-file", "-W", "--what-if", "-j", "--jobs"]
 # Recursive search tool profiles used to judge search reachability against protected paths.
 search_profiles:
   - names: ["grep", "egrep", "fgrep"]
     recursive_by_default: false
     recursive_flags: ["-r", "-R", "--recursive", "--dereference-recursive"]
     pattern_flags: ["-e", "--regexp", "-f", "--file"]
+    file_flags: ["-f", "--file", "--exclude-from"]
     glob_flags: ["--include"]
-    exclude_flags: ["--exclude", "--exclude-dir"]
+    exclude_file_flags: ["--exclude"]
+    exclude_dir_flags: ["--exclude-dir"]
+    dereference_flags: ["-R", "-L", "--dereference", "--dereference-recursive"]
+    ignore_case_flags: ["-i", "--ignore-case"]
     hidden_by_default: true
     hidden_flags: []
     skip_first_operand_if_no_pattern_flag: true
     takes_value: ["-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "-B", "-C", "--include", "--exclude", "--exclude-dir", "--exclude-from"]
   - names: ["rg", "ripgrep"]
     recursive_by_default: true
+    last_match_wins: true
+    files_flags: ["--files"]
     recursive_flags: []
     pattern_flags: ["-e", "--regexp", "-f", "--file"]
+    file_flags: ["-f", "--file", "--ignore-file", "--pre"]
     glob_flags: ["-g", "--glob", "--iglob"]
     exclude_flags: []
+    dereference_flags: ["-L", "--follow"]
+    ignore_case_flags: ["-i", "--ignore-case"]
     hidden_by_default: false
     hidden_flags: ["-.", "--hidden", "-u", "--unrestricted"]
     skip_first_operand_if_no_pattern_flag: true
-    takes_value: ["-e", "--regexp", "-f", "--file", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "--max-depth"]
+    takes_value: ["-e", "--regexp", "-f", "--file", "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count", "-A", "-B", "-C", "--max-depth", "--ignore-file", "--pre"]
   - names: ["ack", "ag"]
     recursive_by_default: true
     recursive_flags: []
     pattern_flags: ["-e", "-f"]
+    file_flags: ["-f", "--ignore-file"]
     glob_flags: ["-G"]
-    exclude_flags: ["--ignore-dir", "--ignore-directory", "--ignore-file"]
+    exclude_dir_flags: ["--ignore-dir", "--ignore-directory"]
+    dereference_flags: ["--follow"]
+    ignore_case_flags: ["-i", "--ignore-case"]
     hidden_by_default: true
     hidden_flags: ["--hidden"]
     skip_first_operand_if_no_pattern_flag: true
@@ -434,18 +514,25 @@ search_profiles:
     recursive_by_default: true
     recursive_flags: ["-r", "-R", "--recursive"]
     pattern_flags: ["-e", "--regexp", "-f", "--file"]
+    file_flags: ["-f", "--file"]
     glob_flags: ["--include", "-g", "--glob"]
-    exclude_flags: ["--exclude", "--exclude-dir"]
+    exclude_file_flags: ["--exclude"]
+    exclude_dir_flags: ["--exclude-dir"]
+    dereference_flags: ["-R", "-L", "--dereference-recursive"]
+    ignore_case_flags: ["-i", "--ignore-case"]
     hidden_by_default: true
     hidden_flags: ["-.", "--hidden"]
     skip_first_operand_if_no_pattern_flag: true
     takes_value: ["-e", "--regexp", "-f", "--file", "-g", "--glob", "--include", "--exclude", "--exclude-dir", "-m", "-A", "-B", "-C"]
   - names: ["fd", "fdfind"]
     recursive_by_default: true
+    last_match_wins: true
     recursive_flags: []
     pattern_flags: []
     glob_flags: ["-g", "--glob", "-e", "--extension"]
     exclude_flags: ["-E", "--exclude"]
+    dereference_flags: ["-L", "--follow"]
+    ignore_case_flags: ["-i", "--ignore-case"]
     hidden_by_default: false
     hidden_flags: ["-H", "--hidden", "-u", "--unrestricted"]
     skip_first_operand_if_no_pattern_flag: false
@@ -458,16 +545,20 @@ search_profiles:
     glob_flags: ["-name", "-iname"]
     exclude_flags: []
     ignore_when_flags: ["-delete"]
+    exec_action_flags: ["-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprintf", "-fprint0"]
+    dereference_flags: ["-L"]
     hidden_by_default: true
     hidden_flags: []
     skip_first_operand_if_no_pattern_flag: false
-    takes_value: ["-name", "-iname", "-path", "-ipath", "-regex", "-type", "-maxdepth", "-mindepth", "-perm", "-user", "-group", "-size", "-mtime"]
+    takes_value: ["-name", "-iname", "-path", "-ipath", "-regex", "-type", "-maxdepth", "-mindepth", "-perm", "-user", "-group", "-size", "-mtime", "-fls", "-fprint", "-fprintf", "-fprint0"]
   - names: ["findstr"]
     recursive_by_default: false
     recursive_flags: ["/s"]
     pattern_flags: ["/c", "/g"]
+    file_flags: ["/g", "/f"]
     glob_flags: []
     exclude_flags: []
+    case_insensitive: true
     hidden_by_default: true
     hidden_flags: []
     skip_first_operand_if_no_pattern_flag: true
@@ -479,6 +570,7 @@ search_profiles:
     glob_flags: ["-Filter", "-Include"]
     exclude_flags: ["-Exclude"]
     root_flags: ["-Path", "-LiteralPath"]
+    case_insensitive: true
     hidden_by_default: false
     hidden_flags: ["-Force", "/a"]
     skip_first_operand_if_no_pattern_flag: false
@@ -488,8 +580,11 @@ search_profiles:
     recursive_by_default: true
     recursive_flags: []
     pattern_flags: ["-e", "-f"]
+    file_flags: ["-f"]
+    root_flags: ["--work-tree", "--git-dir"]
     glob_flags: []
     exclude_flags: []
+    ignore_case_flags: ["-i", "--ignore-case"]
     hidden_by_default: true
     hidden_flags: []
     skip_first_operand_if_no_pattern_flag: true

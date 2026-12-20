@@ -83,6 +83,9 @@ pub struct EngineForwardFrame {
     pub session_claim_mismatch: bool,
     #[prost(string, repeated, tag = "27")]
     pub ancestor_session_ids: Vec<String>,
+    /// `Restricted`: raw hook payload forwarded for untrusted `FileRead` search-scope extraction.
+    #[prost(bytes = "vec", tag = "28")]
+    pub raw_payload: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

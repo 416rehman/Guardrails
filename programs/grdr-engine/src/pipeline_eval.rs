@@ -39,7 +39,14 @@ impl StatelessEngine {
             });
         }
 
-        let attempt = build_attempt(fwd, &self.default_device_id, &self.hostname, now_wall)?;
+        let mut attempt = build_attempt(fwd, &self.default_device_id, &self.hostname, now_wall)?;
+        if attempt.action_class == grdr_model::ActionClass::FileRead {
+            for (key, value) in
+                grdr_agents::hook_codec::extract_search_attributes(&fwd.tool_name, &fwd.raw_payload)
+            {
+                attempt.attributes.entry(key).or_insert(value);
+            }
+        }
         let scope_prefix = (!fwd.caller_principal.trim().is_empty()
             || fwd.os_logon_session_id.is_some())
         .then(|| {
@@ -662,6 +669,60 @@ mod tests {
         assert!(
             d_egress.labels.iter().any(|l| l == "credential_accessed"),
             "4-hop D must inherit credential_accessed from B via ancestor_session_ids: {d_egress:?}"
+        );
+    }
+
+    #[test]
+    fn grep_file_read_extracts_search_attributes_from_raw_payload_in_engine() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut engine = StatelessEngine::new(
+            "dev-unit".into(),
+            64,
+            10,
+            now,
+            InstallProfile::Protected,
+            Mode::Block,
+            None,
+        )
+        .unwrap();
+
+        let mut excluded = forward_frame(
+            "r-grep-excl",
+            "obs-g1",
+            "obs-g1",
+            "",
+            "uid:1000",
+            Some(7),
+            WireActionClass::FileRead,
+            "/work/repo",
+        );
+        excluded.tool_name = "Grep".into();
+        excluded.raw_payload = br#"{"tool_name":"Grep","tool_input":{"path":"/work/repo","pattern":"AKIA","glob":"src/**","include_hidden":true}}"#.to_vec();
+        let res = engine.evaluate_forward(&excluded, now).unwrap();
+        assert_ne!(
+            res.verdict,
+            WireVerdict::Allow as i32,
+            "Grep over /work/repo with src/** hidden glob must escalate in grdr-engine: {res:?}"
+        );
+
+        let mut in_kube = forward_frame(
+            "r-grep-cwd",
+            "obs-g2",
+            "obs-g2",
+            "",
+            "uid:1000",
+            Some(7),
+            WireActionClass::FileRead,
+            "",
+        );
+        in_kube.tool_name = "Grep".into();
+        in_kube.cwd = "/home/alice/.kube".into();
+        in_kube.raw_payload = br#"{"tool_name":"Grep","tool_input":{"pattern":"token"}}"#.to_vec();
+        let kube_res = engine.evaluate_forward(&in_kube, now).unwrap();
+        assert_ne!(
+            kube_res.verdict,
+            WireVerdict::Allow as i32,
+            "Grep with cwd=/home/alice/.kube must escalate in grdr-engine: {kube_res:?}"
         );
     }
 }

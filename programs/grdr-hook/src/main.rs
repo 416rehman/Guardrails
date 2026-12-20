@@ -455,6 +455,8 @@ fn parse_invocation(
     Ok((scanned, raw))
 }
 
+// Payload `cwd` is an untrusted agent hint; process_cwd() is only a fallback when omitted.
+// When both are empty, downstream policy marks relative search-tool FileRead scopes as unresolved.
 fn fill_missing_cwd(scanned: &mut ScannedHookInput) {
     if scanned.cwd.trim().is_empty() {
         scanned.cwd = process_cwd();

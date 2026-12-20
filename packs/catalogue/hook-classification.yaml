@@ -67,6 +67,7 @@ classification:
     - agent
   skill_exact:
     - skill
+  # Passive lifecycle events observed without entering tool-call enforcement.
   non_tool_events:
     - ConfigChange
   net_substrings:
@@ -101,3 +102,9 @@ fields:
   prompt:
     root: [prompt]
     tool_input: [prompt]
+  search_glob:
+    tool_input: [glob, globs, include, includes, filter]
+  search_exclude:
+    tool_input: [exclude, excludes]
+  search_hidden:
+    tool_input: [hidden, include_hidden]

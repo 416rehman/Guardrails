@@ -59,7 +59,8 @@ pub(super) fn merge_sub_tree(
     budget: &mut CanonicaliseBudget,
     span_end: usize,
 ) -> Result<(), Resolution<CommandTree>> {
-    for c in sub.clauses {
+    for mut c in sub.clauses {
+        c.from_wrapper = true;
         if !budget.take_clause() {
             return Err(Resolution::Unresolved(vec![UnresolvedReason {
                 kind: UnresolvedKind::LimitExceeded(LimitKind::Words),
@@ -230,6 +231,8 @@ pub(super) fn push_clause_record(
         argv: clause.argv.clone(),
         assignments: clause.assignments.clone(),
         separator: sep_name.to_owned(),
+        subshell_depth: clause.subshell_depth,
+        from_wrapper: false,
     });
     Ok(())
 }

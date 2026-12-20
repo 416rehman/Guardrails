@@ -39,7 +39,7 @@ mod pack_lists_data;
 pub mod path;
 mod path_rules;
 mod risk;
-mod search_glob;
+pub mod search_glob;
 mod search_profiles;
 pub mod search_scope;
 pub mod types;
@@ -122,7 +122,72 @@ impl TargetAnalysis {
 }
 
 pub fn classify_attempt(attempt: &ActionAttempt) -> TargetAnalysis {
-    classify_target_with_cwd(attempt.action_class, &attempt.target, None)
+    classify_attempt_with_cwd(attempt, attempt.attributes.get("cwd").map(String::as_str))
+}
+
+#[must_use]
+pub fn classify_attempt_with_cwd(attempt: &ActionAttempt, cwd: Option<&str>) -> TargetAnalysis {
+    let mut analysis = classify_target_with_cwd(attempt.action_class, &attempt.target, cwd);
+    if attempt.action_class == ActionClass::FileRead
+        && attempt
+            .attributes
+            .get("search.tool")
+            .is_some_and(|v| v == "true")
+    {
+        let tool_name = attempt
+            .attributes
+            .get("tool.name")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("search");
+        let root = if attempt.target.trim() == "unknown-path" {
+            ""
+        } else {
+            attempt.target.trim()
+        };
+        let globs: Vec<String> = attempt
+            .attributes
+            .get("search.globs")
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let excludes: Vec<String> = attempt
+            .attributes
+            .get("search.excludes")
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let include_hidden = attempt
+            .attributes
+            .get("search.hidden")
+            .is_some_and(|v| v == "true");
+        let (probes, unresolved) = search_scope::analyze_search_tool_scope(
+            tool_name,
+            root,
+            &globs,
+            &excludes,
+            include_hidden,
+            cwd,
+        );
+        if unresolved {
+            analysis.command_status =
+                worse_parse_status(analysis.command_status, CommandParseStatus::Unresolved);
+            add_risk(
+                &mut analysis.risk_tags,
+                &mut analysis.risk_score,
+                "exec.opaque",
+                55,
+            );
+        }
+        if !probes.is_empty() {
+            apply_effect_risk(&probes, &mut analysis.risk_tags, &mut analysis.risk_score);
+            for probe in probes {
+                if !analysis.secondary_actions.contains(&probe) {
+                    analysis.secondary_actions.push(probe);
+                }
+            }
+            analysis.risk_score = analysis.risk_score.min(100);
+        }
+    }
+    analysis
 }
 
 pub fn normalize_attempt_target(

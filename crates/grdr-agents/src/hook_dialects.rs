@@ -59,7 +59,7 @@ const EVENT_CLASSIFICATION_KEYS: [&str; 8] = [
 ];
 
 /// The facts a hook payload carries; `fields` in the classification document names the keys of each.
-pub const FIELD_SLOTS: [&str; 10] = [
+pub const FIELD_SLOTS: [&str; 13] = [
     "tool_input",
     "event",
     "fallback_event",
@@ -70,6 +70,9 @@ pub const FIELD_SLOTS: [&str; 10] = [
     "url",
     "cwd",
     "prompt",
+    "search_glob",
+    "search_exclude",
+    "search_hidden",
 ];
 /// The fact every agent's `hook.payload_session_keys` also name.
 pub const SESSION_SLOT: &str = "session";

@@ -19,7 +19,7 @@ use super::request_ctx::{build_context, populate_uncertainty};
 use super::request_effects::{EffectRequest, attempt_effects, build_effect_requests};
 use super::signals::extract_cedar_signals;
 use crate::analyze::pack_lists::default_signal_pattern_catalog;
-use crate::analyze::{classify_target_with_cwd, normalize_attempt_target};
+use crate::analyze::{classify_attempt_with_cwd, normalize_attempt_target};
 use crate::session::SessionRuleState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -304,8 +304,7 @@ pub fn build_cedar_request_with_options(
     now: Timestamp,
 ) -> Result<CedarRequest, PolicyError> {
     let schema = runtime_schema()?;
-    let analysis =
-        classify_target_with_cwd(attempt.action_class, &attempt.target, opts.cwd.as_deref());
+    let analysis = classify_attempt_with_cwd(attempt, opts.cwd.as_deref());
     let signals = extract_cedar_signals(attempt, &analysis, packs, opts)?;
 
     let (granted_rule_ids, lifted_grant_by_rule_id) = collect_matching_grants(

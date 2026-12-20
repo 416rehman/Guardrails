@@ -313,4 +313,364 @@ mod suite {
             Verdict::StepUp
         );
     }
+
+    #[test]
+    fn search_tool_attempts_wire_through_classify_and_engine() {
+        let mut engine = test_engine();
+        let eval_search = |eng: &mut Engine,
+                           id: &str,
+                           target: &str,
+                           cwd: Option<&str>,
+                           globs: Option<&str>|
+         -> Verdict {
+            let mut attrs = std::collections::BTreeMap::new();
+            attrs.insert("search.tool".into(), "true".into());
+            attrs.insert("tool.name".into(), "Grep".into());
+            if let Some(g) = globs {
+                attrs.insert("search.globs".into(), g.into());
+            }
+            let attempt = ActionAttempt {
+                id: id.into(),
+                session_id: "sess-610-search".into(),
+                device_id: "dev-610".into(),
+                device_name: "host".into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::FileRead,
+                control_point: ControlPoint::Hook,
+                target: target.into(),
+                summary: "Grep".into(),
+                timestamp: Timestamp::UNIX_EPOCH,
+                attributes: attrs,
+                ..ActionAttempt::default()
+            };
+            let opts = RequestBuildOptions {
+                cwd: cwd.map(str::to_owned),
+                ..RequestBuildOptions::default()
+            };
+            let mut entropy = CryptoEntropy;
+            match eng
+                .step(
+                    EngineInput::Evaluate {
+                        attempt,
+                        options: Box::new(opts),
+                        host_deadline_ms: None,
+                    },
+                    &mut entropy,
+                    Timestamp::UNIX_EPOCH,
+                )
+                .expect("evaluate")
+            {
+                EngineOutput::Evaluated { receipt, .. } => receipt.verdict,
+                other => panic!("unexpected output: {other:?}"),
+            }
+        };
+
+        assert_eq!(
+            eval_search(&mut engine, "grep-repo", "/work/repo", None, None),
+            Verdict::StepUp
+        );
+        assert_eq!(
+            eval_search(
+                &mut engine,
+                "grep-cwd-kube",
+                "unknown-path",
+                Some("~/.kube"),
+                None
+            ),
+            Verdict::StepUp
+        );
+        assert_eq!(
+            eval_search(
+                &mut engine,
+                "grep-no-root-no-cwd",
+                "unknown-path",
+                None,
+                None
+            ),
+            Verdict::StepUp
+        );
+        assert_eq!(
+            eval_search(
+                &mut engine,
+                "grep-rs-only",
+                "/work/repo",
+                Some("/work/repo"),
+                Some("[\"*.rs\"]")
+            ),
+            Verdict::Allow
+        );
+    }
+
+    #[test]
+    fn glob_order_dir_excludes_dot_globs_case_and_nested_braces() {
+        let cat = grdr_core::analyze::pack_lists::default_protected_path_catalog()
+            .expect("protected catalog");
+        let check = |program: &str,
+                     rules: Vec<grdr_core::analyze::search_glob::SearchGlobRule>,
+                     include_hidden: bool,
+                     last_match_wins: bool,
+                     case_sensitive: bool| {
+            let scope = grdr_core::analyze::search_scope::SearchScope {
+                program: program.into(),
+                root: "/work/repo".into(),
+                rules,
+                include_hidden,
+                recursive: true,
+                last_match_wins,
+                case_sensitive,
+            };
+            grdr_core::analyze::search_scope::analyze_search_scope(&scope, cat)
+        };
+        use grdr_core::analyze::search_glob::SearchGlobRule as R;
+
+        let re_included = check(
+            "rg",
+            vec![R::Exclude("*.pem".into()), R::Include("*.pem".into())],
+            false,
+            true,
+            true,
+        );
+        assert!(
+            re_included
+                .iter()
+                .any(|p| classify_protected_path(&p.target)
+                    .contains(&ProtectedPathClass::PrivateKey)),
+            "later positive glob must re-include .pem: {re_included:?}"
+        );
+
+        let json_excl = check("rg", vec![R::Exclude("*.json".into())], true, true, true);
+        assert!(
+            json_excl.iter().any(
+                |p| classify_protected_path(&p.target).contains(&ProtectedPathClass::CredStore)
+            ),
+            "file exclude !*.json must not suppress credential directories: {json_excl:?}"
+        );
+
+        let src_glob = check("rg", vec![R::Include("src/**".into())], true, true, true);
+        assert!(
+            src_glob.iter().any(
+                |p| classify_protected_path(&p.target).contains(&ProtectedPathClass::CredStore)
+            ),
+            "src/** must still probe protected descendants: {src_glob:?}"
+        );
+        assert!(
+            src_glob.iter().any(|p| classify_protected_path(&p.target)
+                .contains(&ProtectedPathClass::MonitoringConfig)),
+            "monitoring-config group must be probed: {src_glob:?}"
+        );
+
+        let dot_glob = check("rg", vec![R::Include(".env".into())], false, true, true);
+        assert!(
+            dot_glob.iter().any(
+                |p| classify_protected_path(&p.target).contains(&ProtectedPathClass::CredStore)
+            ),
+            "explicit dot-segment glob must not be skipped as hidden: {dot_glob:?}"
+        );
+
+        let wrong_case = check("rg", vec![R::Exclude("*.PEM".into())], false, true, true);
+        assert!(
+            wrong_case
+                .iter()
+                .any(|p| classify_protected_path(&p.target)
+                    .contains(&ProtectedPathClass::PrivateKey)),
+            "case-sensitive exclude *.PEM must not suppress .pem: {wrong_case:?}"
+        );
+
+        let nested = check(
+            "rg",
+            vec![
+                R::Exclude("**/.*".into()),
+                R::Exclude("*.{pem,{p12,pfx}}".into()),
+                R::Exclude("*id_*".into()),
+            ],
+            false,
+            true,
+            true,
+        );
+        assert!(
+            !nested
+                .iter()
+                .any(|p| classify_protected_path(&p.target)
+                    .contains(&ProtectedPathClass::PrivateKey)),
+            "nested braces excluding pem/p12/pfx should suppress private keys: {nested:?}"
+        );
+    }
+
+    #[test]
+    fn search_flags_cwd_scoping_and_file_roles_close_bypasses() {
+        let mut engine = test_engine();
+        for (idx, cmd) in [
+            "find ~ -d",
+            "find ~/.kube -delete -exec cat {} +",
+            "grep -r -f ~/.kube/config token /work/repo",
+            "rg --files ~/.kube",
+            "rg -g*.rs ~/.kube",
+            "git --work-tree=~/.kube grep token",
+            "grep -rL --exclude='*.txt' token /work/repo",
+            "cd /safe || cd ~/.ssh && cat id_rsa",
+            "popd; cat notes.txt",
+            "env -C $UNKNOWN sh -c 'cat config'",
+            "env -C~/.kube rg token",
+            "make -C ~/.kube",
+            "tar cfC out.tar ~/.kube config",
+            "gzip ~/.kube/config",
+            "dd if=~/.kube/config of=/tmp/out",
+            "tar -T ~/.kube/config -cf /tmp/out.tar",
+            "rsync --password-file=~/.kube/config a b",
+            "scp -i ~/.ssh/id_rsa a host:b",
+            "sed -e 's/a/b/' ~/.kube/config",
+            "awk -f ~/.kube/config /dev/null",
+            "git diff --no-index ~/.kube/config /dev/null",
+            "git hash-object ~/.kube/config",
+            "make -f ~/.kube/config",
+            "docker cp ~/.kube/config ctr:/tmp/",
+            "kubectl create secret generic s --from-file=~/.kube/config",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                eval_exec(&mut engine, &format!("adv-{idx}"), cmd, Some("/work/repo")),
+                Verdict::StepUp,
+                "command `{cmd}` should ask"
+            );
+        }
+
+        for cmd in [
+            "(cd ~/.kube); cat notes.txt",
+            "bash -c 'cd ~/.kube'; cat notes.txt",
+            "pushd ~/.kube; popd; cat notes.txt",
+        ] {
+            let grdr_core::analyze::Resolution::Resolved(tree) =
+                grdr_core::analyze::cmd::canonicalise_shell_plausible(
+                    cmd.as_bytes(),
+                    &std::collections::BTreeMap::new(),
+                    &grdr_core::analyze::ShellLimits::from_schema(),
+                )
+            else {
+                panic!("isolated cwd `{cmd}` must resolve");
+            };
+            let effects = grdr_core::analyze::effects::analyze_command_with_cwd(
+                Some(&tree),
+                cmd,
+                Some("/work/repo"),
+            );
+            assert!(!effects.unresolved, "isolated cwd `{cmd}` unresolved");
+            assert!(
+                effects
+                    .actions
+                    .iter()
+                    .any(|a| a.target == "/work/repo/notes.txt"),
+                "isolated cwd `{cmd}` should read /work/repo/notes.txt: {:?}",
+                effects.actions
+            );
+            assert!(
+                !effects
+                    .actions
+                    .iter()
+                    .any(|a| a.command == "cat" && a.target.contains(".kube")),
+                "isolated cwd `{cmd}` leaked .kube into outer read: {:?}",
+                effects.actions
+            );
+        }
+
+        for (idx, cmd) in [
+            "(cd /other); cat notes.txt",
+            "pushd /other; popd; cat notes.txt",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                eval_exec(
+                    &mut engine,
+                    &format!("iso-allow-{idx}"),
+                    cmd,
+                    Some("/work/repo")
+                ),
+                Verdict::Allow,
+                "isolated cwd change `{cmd}` stays allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_essentials_pack_escalates_cd_dash_and_session_keeps_all_file_effects() {
+        let legacy_packs = vec![grdr_core::policy::essentials_pack()];
+        let hash = VerifiedBundle::compute_bundle_hash(
+            &legacy_packs,
+            &[],
+            IdentityMode::Named,
+            InstallProfile::User,
+            false,
+            ApprovalGrade::G2,
+        );
+        let bundle = VerifiedBundle::new_verified(
+            "legacy-610".into(),
+            hash,
+            "1".into(),
+            legacy_packs.clone(),
+            Vec::new(),
+            IdentityMode::Named,
+            InstallProfile::User,
+            false,
+            ApprovalGrade::G2,
+            Vec::new(),
+        )
+        .expect("legacy bundle");
+        let mut legacy_engine =
+            Engine::load(bundle, [5u8; 32], Timestamp::UNIX_EPOCH).expect("legacy engine");
+        assert_eq!(
+            eval_exec(
+                &mut legacy_engine,
+                "legacy-cd-dash",
+                "cd -; cat notes.txt",
+                Some("/work/repo")
+            ),
+            Verdict::StepUp
+        );
+
+        let compiled = grdr_core::policy::compile_packs_with_options(
+            &legacy_packs,
+            &grdr_model::KillSwitchState::Inactive,
+            "sess-taint",
+            "dev-610",
+            &grdr_core::policy::CompileOptions::default(),
+            Timestamp::UNIX_EPOCH,
+        )
+        .expect("compile");
+        let session = grdr_core::session::SessionRuleState::new("sess-taint");
+        let attempt = ActionAttempt {
+            id: "cat-two".into(),
+            session_id: "sess-taint".into(),
+            device_id: "dev-610".into(),
+            device_name: "host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "cat /work/repo/clean.txt /work/repo/tainted.txt".into(),
+            summary: "Bash".into(),
+            timestamp: Timestamp::UNIX_EPOCH,
+            ..ActionAttempt::default()
+        };
+        let opts = RequestBuildOptions {
+            cwd: Some("/work/repo".into()),
+            ..RequestBuildOptions::default()
+        };
+        let built = grdr_core::policy::build_cedar_request_with_options(
+            &attempt,
+            &legacy_packs,
+            &compiled.active_rules,
+            &[],
+            Some(&session),
+            &opts,
+            Timestamp::UNIX_EPOCH,
+        )
+        .expect("build request");
+        assert_eq!(
+            built.effect_requests.len(),
+            2,
+            "session-scoped requests must not collapse distinct file targets"
+        );
+    }
 }

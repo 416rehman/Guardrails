@@ -349,7 +349,7 @@ pub(crate) async fn handle_terminal_create<C: DecisionClient>(
         ActionClass::Exec,
         &spec.target,
         spec.summary,
-        Some(&cfg.workspace_root),
+        Some(Path::new(&spec.cwd)),
     );
     evaluate_or_jsonrpc(client, cfg, &call, req_id, json!({ "allowed": true })).await
 }

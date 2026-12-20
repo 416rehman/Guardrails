@@ -79,6 +79,8 @@ pub struct OwaspAcsRequest {
     pub action_kind: Option<String>,
     pub target: String,
     #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
     pub metadata: Option<Value>,
 }
 
@@ -109,6 +111,8 @@ pub struct MsAgentHookRequest {
     pub action_kind: Option<String>,
     pub target: String,
     #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
     pub arguments: Option<Value>,
 }
 
@@ -135,6 +139,8 @@ pub struct AcpConductorRequest {
     pub capability: String,
     pub action_kind: Option<String>,
     pub target: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
     #[serde(default)]
     pub context: Option<Value>,
 }
@@ -283,7 +289,10 @@ fn parse_owasp(raw: &Value) -> Result<NormalizedControlCall, AcpError> {
             req.hook_point.as_str(),
             req.metadata.is_some()
         ),
-        cwd: None,
+        cwd: req.cwd.and_then(|c| {
+            let t = c.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        }),
     })
 }
 
@@ -310,7 +319,10 @@ fn parse_ms_hooks(raw: &Value) -> Result<NormalizedControlCall, AcpError> {
             req.tool_name,
             req.arguments.is_some()
         ),
-        cwd: None,
+        cwd: req.cwd.and_then(|c| {
+            let t = c.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        }),
     })
 }
 
@@ -336,7 +348,10 @@ fn parse_conductor(raw: &Value) -> Result<NormalizedControlCall, AcpError> {
             req.capability,
             req.context.is_some()
         ),
-        cwd: None,
+        cwd: req.cwd.and_then(|c| {
+            let t = c.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        }),
     })
 }
 

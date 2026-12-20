@@ -100,6 +100,21 @@ pub(crate) static FIELD_KEYS: &[FieldKeysSpec] = &[
         tool_input: &["prompt"],
     },
     FieldKeysSpec {
+        slot: FieldSlot::SearchExclude,
+        root: &[],
+        tool_input: &["exclude", "excludes"],
+    },
+    FieldKeysSpec {
+        slot: FieldSlot::SearchGlob,
+        root: &[],
+        tool_input: &["glob", "globs", "include", "includes", "filter"],
+    },
+    FieldKeysSpec {
+        slot: FieldSlot::SearchHidden,
+        root: &[],
+        tool_input: &["hidden", "include_hidden"],
+    },
+    FieldKeysSpec {
         slot: FieldSlot::Session,
         root: &["session_id", "sessionId"],
         tool_input: &[],

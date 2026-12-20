@@ -16,15 +16,14 @@ use crate::analyze::arg_roles::{
 };
 use crate::analyze::cmd::CommandTree;
 use crate::analyze::cmd_cwd::{
-    CwdState, is_path_like_arg, resolve_against_cwds, track_command_cwds,
+    CwdState, extract_prefix_chdirs, is_absolute_or_home, is_path_like_arg, track_command_cwds,
 };
 use crate::analyze::cmd_wrappers::{extract_wrapper_invocations, unwrap_prefix_command};
 use crate::analyze::effects_tool::{
-    code_effects, destinations, flag_values, inline_code_of, is_network_class, is_url,
-    keyed_values, redirect_targets,
+    code_effects, flag_values, inline_code_of, is_network_class, is_url, keyed_values,
+    push_resolved_file_effect, redirect_targets, select_operands,
 };
 use crate::analyze::pack_lists::default_protected_path_catalog;
-use crate::analyze::path::canonicalize_path_lex;
 use crate::analyze::search_scope::{
     SearchExtractOutcome, analyze_search_scope, extract_clause_search_scopes,
 };
@@ -164,35 +163,44 @@ fn analyze_command_with_catalog_and_cwd(
     let mut set = EffectSet::default();
     match tree {
         Some(tree) => {
-            for (clause, cwds) in track_command_cwds(&tree.clauses, start_cwd) {
+            for (clause, cwds) in track_command_cwds(catalog, &tree.clauses, start_cwd) {
                 let unwrapped = unwrap_prefix_command(&clause.argv);
                 clause_effects_with_cwd(catalog, unwrapped, &cwds, &mut set);
-                if crate::analyze::cmd_cwd::extract_prefix_chdir(&clause.argv).is_some()
-                    && let CwdState::Known(dirs) = &cwds
-                {
-                    for (_, inner) in extract_wrapper_invocations(&clause.argv) {
-                        for dir in dirs {
-                            let limits = crate::analyze::types::ShellLimits::from_schema();
-                            let sub = crate::analyze::cmd::canonicalise_shell_plausible(
-                                inner.as_bytes(),
-                                &BTreeMap::new(),
-                                &limits,
-                            );
-                            if let crate::analyze::types::Resolution::Resolved(sub_tree) = sub {
-                                for (sub_clause, sub_cwds) in
-                                    track_command_cwds(&sub_tree.clauses, Some(dir.as_str()))
-                                {
-                                    clause_effects_with_cwd(
-                                        catalog,
-                                        unwrap_prefix_command(&sub_clause.argv),
-                                        &sub_cwds,
-                                        &mut set,
+                let has_chdir = !extract_prefix_chdirs(catalog, &clause.argv).is_empty();
+                if has_chdir {
+                    match &cwds {
+                        CwdState::Unknown => set.mark_unresolved(),
+                        CwdState::Known(dirs) => {
+                            for (_, inner) in extract_wrapper_invocations(&clause.argv) {
+                                for dir in dirs {
+                                    let limits = crate::analyze::types::ShellLimits::from_schema();
+                                    let sub = crate::analyze::cmd::canonicalise_shell_plausible(
+                                        inner.as_bytes(),
+                                        &BTreeMap::new(),
+                                        &limits,
                                     );
+                                    if let crate::analyze::types::Resolution::Resolved(sub_tree) =
+                                        sub
+                                    {
+                                        for (sub_clause, sub_cwds) in track_command_cwds(
+                                            catalog,
+                                            &sub_tree.clauses,
+                                            Some(dir.as_str()),
+                                        ) {
+                                            clause_effects_with_cwd(
+                                                catalog,
+                                                unwrap_prefix_command(&sub_clause.argv),
+                                                &sub_cwds,
+                                                &mut set,
+                                            );
+                                        }
+                                    } else {
+                                        set.mark_unresolved();
+                                    }
                                 }
-                            } else {
-                                set.mark_unresolved();
                             }
                         }
+                        CwdState::Unspecified => {}
                     }
                 }
             }
@@ -270,8 +278,21 @@ fn clause_effects_with_cwd(
             handled_search = true;
             set.mark_unresolved();
         }
-        SearchExtractOutcome::Scopes(scopes) => {
+        SearchExtractOutcome::Scopes {
+            scopes,
+            extra_reads,
+        } => {
             handled_search = true;
+            for raw_read in extra_reads {
+                push_resolved_file_effect(
+                    ActionClass::FileRead,
+                    &raw_read,
+                    &name,
+                    false,
+                    cwds,
+                    set,
+                );
+            }
             if let Ok(protected) = default_protected_path_catalog() {
                 for scope in &scopes {
                     for probe in analyze_search_scope(scope, protected) {
@@ -289,12 +310,12 @@ fn clause_effects_with_cwd(
         }
     }
 
-    let mut had_explicit_file = false;
+    let mut covered_all_reads = false;
     for program in catalog.programs_named(&name) {
-        had_explicit_file |= program_effects(catalog, program, &name, &args, cwds, set);
+        covered_all_reads |= program_effects(catalog, program, &name, &args, cwds, set);
     }
 
-    if !handled_search && !had_explicit_file && !catalog.is_non_reading_program(&name) {
+    if !handled_search && !covered_all_reads && !catalog.is_non_reading_program(&name) {
         generic_read_effects(catalog, &name, &args, cwds, set);
     }
 }
@@ -308,10 +329,7 @@ fn generic_read_effects(
 ) {
     let operands = operands_of(catalog, args, &[], &[]);
     for op in operands {
-        if *cwds == CwdState::Unknown
-            && !is_url(op)
-            && !crate::analyze::cmd_cwd::is_absolute_or_home(op)
-        {
+        if *cwds == CwdState::Unknown && !is_url(op) && !is_absolute_or_home(op) {
             set.mark_unresolved();
             continue;
         }
@@ -374,8 +392,10 @@ fn operands_of<'a>(
             && arg.bytes().all(|b| b.is_ascii_alphabetic())
         {
             saw_first = true;
-            if arg.chars().any(|c| bundle_value_flags.contains(&c)) {
-                let _ = iter.next();
+            for ch in arg.chars() {
+                if bundle_value_flags.contains(&ch) {
+                    let _ = iter.next();
+                }
             }
         } else {
             saw_first = true;
@@ -395,6 +415,13 @@ fn role_effects(
     set: &mut EffectSet,
 ) -> bool {
     if !role.requires.iter().all(|group| group.present_in(args)) {
+        return false;
+    }
+    if role
+        .requires_none
+        .iter()
+        .any(|group| group.present_in(args))
+    {
         return false;
     }
     let mut ops = operands;
@@ -436,73 +463,8 @@ fn role_effects(
             });
         }
     }
-    is_file
-}
-
-fn push_resolved_file_effect(
-    class: ActionClass,
-    raw_target: &str,
-    program: &str,
-    recursive: bool,
-    cwds: &CwdState,
-    set: &mut EffectSet,
-) {
-    match resolve_against_cwds(cwds, raw_target) {
-        CwdState::Known(dirs) => {
-            for target in dirs {
-                set.push(Effect {
-                    class,
-                    target,
-                    program: program.to_owned(),
-                    recursive,
-                });
-            }
-        }
-        CwdState::Unknown => set.mark_unresolved(),
-        CwdState::Unspecified => {
-            set.push(Effect {
-                class,
-                target: canonicalize_path_lex(raw_target),
-                program: program.to_owned(),
-                recursive,
-            });
-        }
-    }
-}
-
-fn select_operands(
-    selector: OperandSelector,
-    ops: &[&str],
-    args: &[String],
-    has_flag_target: bool,
-) -> Vec<String> {
-    let owned = |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
-    match selector {
-        OperandSelector::None => Vec::new(),
-        OperandSelector::First => ops
-            .first()
-            .map(|s| vec![(*s).to_owned()])
-            .unwrap_or_default(),
-        OperandSelector::Last => ops
-            .last()
-            .map(|s| vec![(*s).to_owned()])
-            .unwrap_or_default(),
-        OperandSelector::BeforeLast => {
-            if has_flag_target {
-                owned(ops)
-            } else if ops.len() >= 2 {
-                ops.get(..ops.len().saturating_sub(1))
-                    .map(owned)
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        }
-        OperandSelector::All => owned(ops),
-        OperandSelector::AfterFirst => ops.get(1..).map(owned).unwrap_or_default(),
-        OperandSelector::Urls => destinations(ops, args, false),
-        OperandSelector::Hosts => destinations(ops, args, true),
-    }
+    role.effect == ActionClass::FileRead
+        || (is_file && matches!(role.operands, OperandSelector::All | OperandSelector::Last))
 }
 
 #[cfg(test)]

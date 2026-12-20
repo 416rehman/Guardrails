@@ -439,6 +439,11 @@ pub(crate) fn build_engine_forward_frame_with_lineage(
     let effective_cp = effective_control_point_for_session(origin, req, claimed);
     let verified_provenance = verified_provenance_for_request_for_session(origin, req, claimed);
     let attributes = extract_trusted_proxy_attributes_for_session(req, origin, claimed);
+    let raw_payload = if req.action_class == grdr_wire::messages::WireActionClass::FileRead as i32 {
+        req.raw_payload.clone()
+    } else {
+        Vec::new()
+    };
     EngineForwardFrame {
         request_id,
         attempt_id,
@@ -485,6 +490,7 @@ pub(crate) fn build_engine_forward_frame_with_lineage(
         peer_started_at_ticks: principal.process_key.map(|k| k.started_at_ticks),
         peer_boot_id: resolved.map(|r| r.peer_boot_id.clone()).unwrap_or_default(),
         session_claim_mismatch: resolved.is_some_and(|r| r.claim_mismatch),
+        raw_payload,
     }
 }
 

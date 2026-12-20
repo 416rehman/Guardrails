@@ -12,7 +12,8 @@ use regex::{Regex, RegexBuilder};
 
 use crate::analyze::pack_io::pack_list_max_bytes;
 use crate::analyze::search_profiles::{
-    SearchProfile, parse_credential_env_vars, parse_non_reading_programs, parse_search_profiles,
+    CwdRules, SearchProfile, parse_credential_env_vars, parse_cwd_rules,
+    parse_non_reading_programs, parse_search_profiles,
 };
 
 pub(crate) const EMBEDDED_ARGUMENT_ROLES_YAML: &str =
@@ -54,6 +55,7 @@ pub(crate) struct Role {
     pub(crate) subcommand: Option<String>,
     pub(crate) verbs: Vec<String>,
     pub(crate) requires: Vec<FlagGroup>,
+    pub(crate) requires_none: Vec<FlagGroup>,
     pub(crate) operands: OperandSelector,
     pub(crate) value_flags: Vec<FlagSpelling>,
     pub(crate) keyed: Vec<String>,
@@ -100,6 +102,7 @@ pub struct ArgumentRoleCatalog {
     pub(crate) tool_calls: ToolCallRoles,
     non_reading_programs: BTreeSet<String>,
     credential_env_vars: BTreeMap<String, String>,
+    pub(crate) cwd_rules: CwdRules,
     search_profiles: Vec<SearchProfile>,
 }
 
@@ -149,6 +152,28 @@ impl FlagSpelling {
                         .skip(1)
                         .any(|seg| seg.eq_ignore_ascii_case(name))
             }
+        }
+    }
+
+    pub(crate) fn matches_exact(&self, arg: &str) -> bool {
+        match self {
+            Self::Short(letter) => arg
+                .strip_prefix('-')
+                .is_some_and(|rest| rest.len() == 1 && rest.starts_with(*letter)),
+            Self::Long(name) => arg
+                .strip_prefix("--")
+                .is_some_and(|rest| rest.split('=').next() == Some(name.as_str())),
+            Self::Word(name) => arg
+                .strip_prefix('-')
+                .filter(|rest| !rest.starts_with('-'))
+                .is_some_and(|rest| {
+                    rest.split(':')
+                        .next()
+                        .is_some_and(|tok| tok.eq_ignore_ascii_case(name))
+                }),
+            Self::Switch(name) => arg
+                .strip_prefix('/')
+                .is_some_and(|rest| rest.eq_ignore_ascii_case(name)),
         }
     }
 }
@@ -256,6 +281,7 @@ impl ArgumentRoleCatalog {
             tool_calls: parse_tool_calls(&doc)?,
             non_reading_programs: parse_non_reading_programs(&doc)?,
             credential_env_vars: parse_credential_env_vars(&doc)?,
+            cwd_rules: parse_cwd_rules(&doc)?,
             search_profiles,
         })
     }
@@ -446,6 +472,10 @@ fn parse_role(node: &YamlValue) -> Result<Role, String> {
             .map(str::to_owned),
         verbs: strings_of(node, "verbs")?,
         requires: strings_of(node, "requires")?
+            .iter()
+            .map(|raw| FlagGroup::parse(raw))
+            .collect::<Result<_, _>>()?,
+        requires_none: strings_of(node, "requires_none")?
             .iter()
             .map(|raw| FlagGroup::parse(raw))
             .collect::<Result<_, _>>()?,

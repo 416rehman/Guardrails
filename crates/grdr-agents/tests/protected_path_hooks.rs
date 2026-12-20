@@ -198,4 +198,74 @@ mod suite {
         );
         let _ = fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn grep_extracts_structured_search_attributes_and_cwd() {
+        let payload = r#"{"session_id":"s1","tool_name":"Grep","tool_input":{"path":"/work/repo","glob":"*.rs","exclude":"vendor/**","hidden":true,"cwd":"/work"}}"#;
+        let attempt = parse_hook_stdin_with_dialect("claude-code", payload, "devbox")
+            .expect("parse grep payload");
+        assert_eq!(attempt.action_class, ActionClass::FileRead);
+        assert_eq!(
+            attempt.attributes.get("search.tool").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            attempt.attributes.get("tool.name").map(String::as_str),
+            Some("Grep")
+        );
+        assert_eq!(
+            attempt.attributes.get("search.hidden").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            attempt.attributes.get("cwd").map(String::as_str),
+            Some("/work")
+        );
+        let globs = attempt.attributes.get("search.globs").expect("globs");
+        assert!(globs.contains("*.rs"), "{globs}");
+        let excludes = attempt.attributes.get("search.excludes").expect("excludes");
+        assert!(excludes.contains("vendor/**"), "{excludes}");
+
+        let extracted =
+            grdr_agents::hook_codec::extract_search_attributes("Grep", payload.as_bytes());
+        assert_eq!(
+            extracted.get("search.tool").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            extracted.get("search.hidden").map(String::as_str),
+            Some("true")
+        );
+    }
+
+    #[test]
+    fn retired_event_only_hooks_report_outdated_never_effective() {
+        let home = std::env::temp_dir().join(format!("grdr-retired-hook-{}", uuid::Uuid::now_v7()));
+        let claude_dir = home.join(".claude");
+        fs::create_dir_all(&claude_dir).expect("mkdir");
+        fs::write(
+            claude_dir.join("settings.json"),
+            r#"{
+  "hooks": {
+    "RetiredLegacyEvent": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          { "type": "command", "command": "grdr-hook --event RetiredLegacyEvent", "timeout": 1 }
+        ]
+      }
+    ]
+  }
+}"#,
+        )
+        .expect("seed retired event");
+
+        let status =
+            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestFs).expect("status");
+        assert!(status.installed);
+        assert_eq!(status.state, HookInstallState::Outdated);
+        assert!(!status.outdated_events.is_empty());
+
+        let _ = fs::remove_dir_all(&home);
+    }
 }

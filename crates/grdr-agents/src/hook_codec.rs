@@ -15,19 +15,26 @@ use crate::catalogue::{AgentCatalogue, AgentManifest, HookFormat};
 use crate::hook_dialects::{
     AUTO_DETECT_NAME, EMBEDDED_CLASSIFICATION_YAML, HookDialectTable, SESSION_SLOT,
 };
+use crate::hook_search::{bool_for_keys, build_search_attributes, strings_for_keys};
 
-const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
+pub use crate::hook_search::{extract_search_attributes, is_search_tool};
+
+pub(crate) const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
 /// The agent name of a payload no catalogue agent can be told apart by.
 const UNATTRIBUTED_AGENT: &str = "unknown-agent";
 static EMBEDDED_CODEC_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
 
-struct ExtractedHookFields {
+pub(crate) struct ExtractedHookFields {
     event: Option<String>,
-    tool: Option<String>,
+    pub(crate) tool: Option<String>,
     command: Option<String>,
     file_path: Option<String>,
     url: Option<String>,
     prompt: Option<String>,
+    cwd: Option<String>,
+    pub(crate) search_globs: Vec<String>,
+    pub(crate) search_excludes: Vec<String>,
+    pub(crate) search_hidden: bool,
 }
 
 pub fn parse_hook_stdin_with_dialect(
@@ -261,7 +268,10 @@ fn extract_slot(
         .or_else(|| first_string_for_keys(root_obj, field_keys(table, slot, true), false))
 }
 
-fn extract_fields(root_obj: &Map<String, Value>, table: &HookDialectTable) -> ExtractedHookFields {
+pub(crate) fn extract_fields(
+    root_obj: &Map<String, Value>,
+    table: &HookDialectTable,
+) -> ExtractedHookFields {
     let input = extract_tool_input_obj(root_obj, table);
     let input_ref = input.as_deref();
     let event =
@@ -280,6 +290,15 @@ fn extract_fields(root_obj: &Map<String, Value>, table: &HookDialectTable) -> Ex
         })
     });
     let prompt = extract_slot(root_obj, input_ref, table, "prompt");
+    let cwd = extract_slot(root_obj, input_ref, table, "cwd");
+    let search_globs = input_ref
+        .map(|obj| strings_for_keys(obj, field_keys(table, "search_glob", false)))
+        .unwrap_or_default();
+    let search_excludes = input_ref
+        .map(|obj| strings_for_keys(obj, field_keys(table, "search_exclude", false)))
+        .unwrap_or_default();
+    let search_hidden =
+        input_ref.is_some_and(|obj| bool_for_keys(obj, field_keys(table, "search_hidden", false)));
     ExtractedHookFields {
         event,
         tool,
@@ -287,6 +306,10 @@ fn extract_fields(root_obj: &Map<String, Value>, table: &HookDialectTable) -> Ex
         file_path,
         url,
         prompt,
+        cwd,
+        search_globs,
+        search_excludes,
+        search_hidden,
     }
 }
 
@@ -318,6 +341,16 @@ fn normalize_hook_payload(
         .unwrap_or("shell");
     let (action_class, target) = map_harness_action(table, fields, tool_label);
     let summary = format!("{tool_label} -> {target}");
+    let mut attributes = build_search_attributes(
+        table,
+        fields.tool.as_deref().unwrap_or(""),
+        &fields.search_globs,
+        &fields.search_excludes,
+        fields.search_hidden,
+    );
+    if let Some(cwd) = &fields.cwd {
+        attributes.insert("cwd".into(), cwd.clone());
+    }
 
     Ok(ActionAttempt {
         id: format!("att_{}", uuid::Uuid::now_v7().simple()),
@@ -330,11 +363,12 @@ fn normalize_hook_payload(
         target,
         summary,
         timestamp: Timestamp::now(),
+        attributes,
         ..Default::default()
     })
 }
 
-fn class_list<'a>(table: &'a HookDialectTable, key: &str) -> &'a [String] {
+pub(crate) fn class_list<'a>(table: &'a HookDialectTable, key: &str) -> &'a [String] {
     table
         .classification
         .get(key)

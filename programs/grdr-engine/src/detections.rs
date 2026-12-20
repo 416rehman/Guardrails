@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use grdr_agents::AgentCatalogue;
-use grdr_core::analyze::classify_target;
 use grdr_core::analyze::content::{FindingDetectorKind, scan_deterministic_content_with_key};
 use grdr_core::detect::engine::SigmaDetectionEngine;
 use grdr_core::detect::types::{
@@ -377,7 +376,8 @@ fn run_sigma_rules(
     now_wall: Timestamp,
     outcome: &mut DetectionOutcome,
 ) {
-    let analysis = classify_target(attempt.action_class, &attempt.target);
+    let cwd = (!fwd.cwd.trim().is_empty()).then(|| fwd.cwd.trim());
+    let analysis = grdr_core::analyze::classify_attempt_with_cwd(attempt, cwd);
     let mut list_fields: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let target_classes = derive_target_classes(attempt, &analysis.risk_tags);
     if !target_classes.is_empty() {

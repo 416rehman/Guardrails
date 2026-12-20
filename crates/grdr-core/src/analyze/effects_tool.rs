@@ -7,9 +7,11 @@ use grdr_model::{ActionAttempt, ActionClass, SecondaryAction};
 use serde_json::Value;
 
 use crate::analyze::arg_roles::{
-    ArgumentRoleCatalog, CodePattern, FlagSpelling, default_argument_role_catalog,
+    ArgumentRoleCatalog, CodePattern, FlagSpelling, OperandSelector, default_argument_role_catalog,
 };
+use crate::analyze::cmd_cwd::{CwdState, resolve_against_cwds};
 use crate::analyze::effects::{Effect, EffectAnalysis, EffectOverflow, EffectSet, is_flag};
+use crate::analyze::path::canonicalize_path_lex;
 
 /// Effects of a tool-server call: path arguments become targets of the effects the tool name's
 /// verbs imply. `input_schema` is the tool's declared argument schema, when known.
@@ -197,6 +199,41 @@ pub(crate) fn code_effects(
     }
 }
 
+pub(crate) fn select_operands(
+    selector: OperandSelector,
+    ops: &[&str],
+    args: &[String],
+    has_flag_target: bool,
+) -> Vec<String> {
+    let owned = |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_owned()).collect() };
+    match selector {
+        OperandSelector::None => Vec::new(),
+        OperandSelector::First => ops
+            .first()
+            .map(|s| vec![(*s).to_owned()])
+            .unwrap_or_default(),
+        OperandSelector::Last => ops
+            .last()
+            .map(|s| vec![(*s).to_owned()])
+            .unwrap_or_default(),
+        OperandSelector::BeforeLast => {
+            if has_flag_target {
+                owned(ops)
+            } else if ops.len() >= 2 {
+                ops.get(..ops.len().saturating_sub(1))
+                    .map(owned)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        }
+        OperandSelector::All => owned(ops),
+        OperandSelector::AfterFirst => ops.get(1..).map(owned).unwrap_or_default(),
+        OperandSelector::Urls => destinations(ops, args, false),
+        OperandSelector::Hosts => destinations(ops, args, true),
+    }
+}
+
 pub(crate) fn redirect_targets(raw: &str, operators: &[String]) -> Vec<String> {
     let mut ordered: Vec<&str> = operators.iter().map(String::as_str).collect();
     ordered.sort_by_key(|op| std::cmp::Reverse(op.len()));
@@ -232,6 +269,37 @@ fn string_values(value: &Value) -> Vec<&str> {
             .filter(|s| !s.is_empty())
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+pub(crate) fn push_resolved_file_effect(
+    class: ActionClass,
+    raw_target: &str,
+    program: &str,
+    recursive: bool,
+    cwds: &CwdState,
+    set: &mut EffectSet,
+) {
+    match resolve_against_cwds(cwds, raw_target) {
+        CwdState::Known(dirs) => {
+            for target in dirs {
+                set.push(Effect {
+                    class,
+                    target,
+                    program: program.to_owned(),
+                    recursive,
+                });
+            }
+        }
+        CwdState::Unknown => set.mark_unresolved(),
+        CwdState::Unspecified => {
+            set.push(Effect {
+                class,
+                target: canonicalize_path_lex(raw_target),
+                program: program.to_owned(),
+                recursive,
+            });
+        }
     }
 }
 

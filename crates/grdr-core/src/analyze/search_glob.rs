@@ -1,29 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Bounded brace expansion, glob matching, and protected-pattern reachability checks.
+//! Bounded brace expansion, ordered glob evaluation, and protected-pattern reachability checks.
 
 use crate::analyze::pack_lists_data::PathRulePatterns;
 
 const MAX_BRACE_BRANCHES: usize = 32;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchGlobRule {
+    Include(String),
+    Exclude(String),
+    ExcludeDir(String),
+}
+
+pub(super) struct GlobEvalContext<'a> {
+    pub(super) include_hidden: bool,
+    pub(super) last_match_wins: bool,
+    pub(super) case_sensitive: bool,
+    pub(super) extension_suffixes: &'a [String],
+    pub(super) rules: &'a [SearchGlobRule],
+}
+
+#[derive(Clone)]
+enum ExpandedRule {
+    Include(String),
+    Exclude(String),
+    ExcludeDir(String),
+}
+
 pub(super) fn first_reachable_probe(
     root: &str,
-    rules: &PathRulePatterns,
-    include_hidden: bool,
-    positive_globs: &[String],
-    excludes: &[String],
+    patterns: &PathRulePatterns,
+    ctx: &GlobEvalContext<'_>,
 ) -> Option<String> {
     let root_trim = root.trim_end_matches('/');
     let root_lower = root_trim.to_ascii_lowercase();
-    let candidates = rules
+    let expanded = expand_rules(ctx.rules);
+    let candidates = patterns
         .exact
         .iter()
-        .chain(&rules.prefixes)
-        .chain(&rules.contains)
-        .chain(&rules.segments)
-        .chain(&rules.env_exact_segments)
-        .chain(&rules.env_segment_prefixes);
+        .chain(&patterns.prefixes)
+        .chain(&patterns.contains)
+        .chain(&patterns.segments)
+        .chain(&patterns.env_exact_segments)
+        .chain(&patterns.env_segment_prefixes);
     for pat in candidates {
         if pat.is_empty() {
             continue;
@@ -37,119 +58,306 @@ pub(super) fn first_reachable_probe(
                 continue;
             }
         }
-        if pattern_excluded(pat, include_hidden, positive_globs, excludes) {
+        if pattern_excluded(pat, ctx, expanded.as_deref()) {
             continue;
         }
-        return Some(representative_path(root_trim, pat));
+        return Some(representative_path(root_trim, pat, ctx.extension_suffixes));
     }
     None
 }
 
-pub(super) fn expand_braces(pattern: &str) -> Vec<String> {
-    let Some(open) = pattern.find('{') else {
-        return vec![pattern.to_owned()];
-    };
-    let Some(rel_close) = pattern.get(open..).and_then(|s| s.find('}')) else {
-        return vec![pattern.to_owned()];
-    };
-    let close = open.saturating_add(rel_close);
-    let prefix = pattern.get(..open).unwrap_or("");
-    let inner = pattern.get(open.saturating_add(1)..close).unwrap_or("");
-    let suffix = pattern.get(close.saturating_add(1)..).unwrap_or("");
+fn expand_rules(rules: &[SearchGlobRule]) -> Option<Vec<ExpandedRule>> {
     let mut out = Vec::new();
-    for part in inner.split(',') {
-        if out.len() >= MAX_BRACE_BRANCHES {
-            break;
+    for rule in rules {
+        let (kind, raw) = match rule {
+            SearchGlobRule::Include(p) => (0u8, p.as_str()),
+            SearchGlobRule::Exclude(p) => (1u8, p.as_str()),
+            SearchGlobRule::ExcludeDir(p) => (2u8, p.as_str()),
+        };
+        let branches = expand_braces_nested(raw)?;
+        for b in branches {
+            out.push(match kind {
+                0 => ExpandedRule::Include(b),
+                1 => ExpandedRule::Exclude(b),
+                _ => ExpandedRule::ExcludeDir(b),
+            });
         }
-        out.push(format!("{prefix}{part}{suffix}"));
     }
-    out
+    Some(out)
+}
+
+fn expand_braces_nested(pattern: &str) -> Option<Vec<String>> {
+    let mut queue = vec![pattern.to_owned()];
+    let mut done = Vec::new();
+    while let Some(cur) = queue.pop() {
+        let Some((open, close)) = find_innermost_or_top_brace(&cur)? else {
+            done.push(cur);
+            if done.len() > MAX_BRACE_BRANCHES {
+                return None;
+            }
+            continue;
+        };
+        let prefix = cur.get(..open)?;
+        let inner = cur.get(open.saturating_add(1)..close)?;
+        let suffix = cur.get(close.saturating_add(1)..)?;
+        for part in inner.split(',') {
+            if queue.len().saturating_add(done.len()) >= MAX_BRACE_BRANCHES {
+                return None;
+            }
+            queue.push(format!("{prefix}{part}{suffix}"));
+        }
+    }
+    Some(done)
+}
+
+fn find_innermost_or_top_brace(s: &str) -> Option<Option<(usize, usize)>> {
+    let mut depth = 0usize;
+    let mut start: Option<usize> = None;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '{' => {
+                if depth == 0 {
+                    start = Some(idx);
+                }
+                depth = depth.saturating_add(1);
+            }
+            '}' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some(open) = start
+                {
+                    if s.get(open.saturating_add(1)..idx)
+                        .is_some_and(|inner| inner.contains('{'))
+                    {
+                        let inner_open = s
+                            .get(open.saturating_add(1)..idx)
+                            .and_then(|sub| sub.rfind('{'))
+                            .map(|rel| open.saturating_add(1).saturating_add(rel))?;
+                        let inner_close = s
+                            .get(inner_open.saturating_add(1)..)
+                            .and_then(|sub| sub.find('}'))
+                            .map(|rel| inner_open.saturating_add(1).saturating_add(rel))?;
+                        return Some(Some((inner_open, inner_close)));
+                    }
+                    return Some(Some((open, idx)));
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    Some(None)
 }
 
 fn pattern_excluded(
     pat: &str,
-    include_hidden: bool,
-    positive_globs: &[String],
-    excludes: &[String],
+    ctx: &GlobEvalContext<'_>,
+    expanded: Option<&[ExpandedRule]>,
 ) -> bool {
-    let is_ext_suffix = matches!(pat, ".pem" | ".p12" | ".pfx");
+    let is_ext_suffix = ctx.extension_suffixes.iter().any(|ext| ext == pat);
+    let is_dir = pat.ends_with('/');
     let requires_hidden = !is_ext_suffix
         && pat
             .trim_start_matches('/')
             .split('/')
             .any(|seg| seg.starts_with('.'));
-    if requires_hidden && !include_hidden {
+
+    let Some(rules) = expanded else {
+        return requires_hidden && !ctx.include_hidden;
+    };
+
+    let positive_mentions_dot = rules.iter().any(|r| {
+        matches!(r, ExpandedRule::Include(g) if g.replace('\\', "/").split('/').any(|s| s.starts_with('.') && s != "." && s != ".."))
+    });
+    if requires_hidden && !ctx.include_hidden && !positive_mentions_dot {
         return true;
     }
-    let samples = sample_names_for_pattern(pat, is_ext_suffix);
-    if excludes
-        .iter()
-        .any(|ex| exclude_covers_pattern(ex, pat, requires_hidden, &samples))
-    {
-        return true;
+
+    if rules.is_empty() {
+        return false;
     }
-    if !positive_globs.is_empty() {
-        return !positive_globs
-            .iter()
-            .any(|g| samples.iter().any(|sample| glob_matches_sample(g, sample)));
+
+    if ctx.last_match_wins {
+        let mut saw_positive = false;
+        let mut last_decision: Option<bool> = None;
+        for rule in rules {
+            match rule {
+                ExpandedRule::Include(g) => {
+                    saw_positive = true;
+                    if rule_may_include_pattern(g, pat, is_ext_suffix, ctx.case_sensitive) {
+                        last_decision = Some(false);
+                    }
+                }
+                ExpandedRule::Exclude(g) => {
+                    if rule_provably_excludes_pattern(
+                        g,
+                        pat,
+                        is_dir,
+                        is_ext_suffix,
+                        requires_hidden,
+                        false,
+                        ctx.case_sensitive,
+                    ) {
+                        last_decision = Some(true);
+                    }
+                }
+                ExpandedRule::ExcludeDir(g) => {
+                    if rule_provably_excludes_pattern(
+                        g,
+                        pat,
+                        is_dir,
+                        is_ext_suffix,
+                        requires_hidden,
+                        true,
+                        ctx.case_sensitive,
+                    ) {
+                        last_decision = Some(true);
+                    }
+                }
+            }
+        }
+        return match last_decision {
+            Some(excluded) => excluded,
+            None => saw_positive,
+        };
     }
-    false
+
+    let mut has_include = false;
+    let mut any_include_matches = false;
+    for rule in rules {
+        match rule {
+            ExpandedRule::Include(g) => {
+                has_include = true;
+                if rule_may_include_pattern(g, pat, is_ext_suffix, ctx.case_sensitive) {
+                    any_include_matches = true;
+                }
+            }
+            ExpandedRule::Exclude(g) => {
+                if rule_provably_excludes_pattern(
+                    g,
+                    pat,
+                    is_dir,
+                    is_ext_suffix,
+                    requires_hidden,
+                    false,
+                    ctx.case_sensitive,
+                ) {
+                    return true;
+                }
+            }
+            ExpandedRule::ExcludeDir(g) => {
+                if rule_provably_excludes_pattern(
+                    g,
+                    pat,
+                    is_dir,
+                    is_ext_suffix,
+                    requires_hidden,
+                    true,
+                    ctx.case_sensitive,
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+    has_include && !any_include_matches
 }
 
-fn exclude_covers_pattern(ex: &str, pat: &str, requires_hidden: bool, samples: &[String]) -> bool {
-    let norm = ex.trim().trim_end_matches('/').to_ascii_lowercase();
+fn rule_may_include_pattern(
+    glob: &str,
+    pat: &str,
+    is_ext_suffix: bool,
+    case_sensitive: bool,
+) -> bool {
+    let norm_glob = normalize_case(glob.trim(), case_sensitive);
+    if norm_glob.is_empty() {
+        return false;
+    }
+    if norm_glob.contains('/') && !pat.starts_with('/') {
+        return true;
+    }
+    let clean_pat = normalize_case(pat.trim_matches('/'), case_sensitive);
+    if is_ext_suffix {
+        let probe = format!("key{clean_pat}");
+        return glob_matches_with_case(&norm_glob, &probe, case_sensitive)
+            || glob_matches_with_case(&norm_glob, &format!("sub/{probe}"), case_sensitive);
+    }
+    glob_matches_with_case(&norm_glob, &clean_pat, case_sensitive)
+        || glob_matches_with_case(&norm_glob, &format!("sub/{clean_pat}"), case_sensitive)
+}
+
+fn rule_provably_excludes_pattern(
+    ex: &str,
+    pat: &str,
+    is_dir: bool,
+    is_ext_suffix: bool,
+    requires_hidden: bool,
+    is_dir_exclude: bool,
+    case_sensitive: bool,
+) -> bool {
+    let norm = normalize_case(ex.trim().trim_end_matches('/'), case_sensitive);
     if norm.is_empty() {
         return false;
     }
     if requires_hidden && matches!(norm.as_str(), ".*" | "**/.*" | "**/.*/**") {
         return true;
     }
-    let pat_dir = pat.trim_matches('/').to_ascii_lowercase();
-    if norm == pat_dir || norm == format!("**/{pat_dir}") || norm == format!("**/{pat_dir}/**") {
+    let pat_clean = normalize_case(pat.trim_matches('/'), case_sensitive);
+    if is_dir {
+        if norm == pat_clean
+            || norm == format!("**/{pat_clean}")
+            || norm == format!("**/{pat_clean}/**")
+            || norm == format!("{pat_clean}/**")
+        {
+            return true;
+        }
+        return false;
+    }
+    if is_dir_exclude {
+        return pat_clean
+            .split('/')
+            .any(|seg| !seg.is_empty() && glob_match_iter(norm.as_bytes(), seg.as_bytes()));
+    }
+    if is_ext_suffix {
+        let target = format!("key{pat_clean}");
+        return glob_matches_with_case(&norm, &target, case_sensitive);
+    }
+    if norm == pat_clean || norm == format!("**/{pat_clean}") {
         return true;
     }
-    samples
-        .iter()
-        .all(|sample| glob_matches_sample(&norm, sample))
+    if !pat_clean.contains('/') {
+        return glob_matches_with_case(&norm, &pat_clean, case_sensitive);
+    }
+    false
 }
 
-fn sample_names_for_pattern(pat: &str, is_ext_suffix: bool) -> Vec<String> {
-    let clean = pat.trim_matches('/');
-    if is_ext_suffix {
-        return vec![format!("key{clean}"), format!("sub/key{clean}")];
+fn normalize_case(raw: &str, case_sensitive: bool) -> String {
+    if case_sensitive {
+        raw.replace('\\', "/")
+    } else {
+        raw.replace('\\', "/").to_ascii_lowercase()
     }
-    if pat.ends_with('/') {
-        let base = if clean == ".ssh" {
-            "id_rsa"
-        } else if clean == ".kube" {
-            "config"
-        } else if clean == ".aws" {
-            "credentials"
-        } else {
-            "config.json"
-        };
-        return vec![format!("{clean}/{base}"), format!("sub/{clean}/{base}")];
-    }
-    if clean == ".env." {
-        return vec![".env.production".into(), ".env.local".into()];
-    }
-    vec![clean.to_owned(), format!("sub/{clean}")]
 }
 
-fn representative_path(root_trim: &str, pat: &str) -> String {
+fn representative_path(root_trim: &str, pat: &str, extension_suffixes: &[String]) -> String {
     if pat.starts_with('/') {
         return if pat.ends_with('/') {
-            format!("{pat}config")
+            format!("{pat}entry")
         } else {
             pat.to_owned()
         };
     }
-    let tail = if pat == ".env." {
-        ".env.production".to_owned()
-    } else if matches!(pat, ".pem" | ".p12" | ".pfx") {
-        format!("key{pat}")
+    let tail = if pat.ends_with('.') && pat.starts_with('.') {
+        format!("{pat}local")
+    } else if extension_suffixes.iter().any(|ext| ext == pat) {
+        format!("file{pat}")
     } else if pat.ends_with('/') {
-        format!("{pat}config")
+        format!("{pat}entry")
     } else {
         pat.to_owned()
     };
@@ -160,9 +368,9 @@ fn representative_path(root_trim: &str, pat: &str) -> String {
     }
 }
 
-fn glob_matches_sample(pattern: &str, sample: &str) -> bool {
-    let pat = pattern.to_ascii_lowercase();
-    let txt = sample.to_ascii_lowercase();
+fn glob_matches_with_case(pattern: &str, sample: &str, case_sensitive: bool) -> bool {
+    let pat = normalize_case(pattern, case_sensitive);
+    let txt = normalize_case(sample, case_sensitive);
     let file_only = txt.rsplit('/').next().unwrap_or(&txt);
     if pat.contains('/') {
         glob_match_iter(pat.as_bytes(), txt.as_bytes())

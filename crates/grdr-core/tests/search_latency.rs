@@ -7,8 +7,8 @@ mod suite {
 
     use grdr_core::policy::{
         CompileOptions, CryptoEntropy, Engine, EngineInput, EngineOutput, RequestBuildOptions,
-        VerifiedBundle, build_cedar_request_with_options, compile_packs_with_options,
-        control_point_caps_without_hold, essentials_pack,
+        VerifiedBundle, build_cedar_request_with_options, canonical_essentials_pack,
+        compile_packs_with_options, control_point_caps_without_hold,
     };
     use grdr_model::{
         ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, ControlPoint, IdentityMode,
@@ -18,7 +18,7 @@ mod suite {
     use jiff::Timestamp;
 
     fn sample_bundle() -> VerifiedBundle {
-        let packs = vec![essentials_pack()];
+        let packs = vec![canonical_essentials_pack().expect("canonical essentials")];
         let hash = VerifiedBundle::compute_bundle_hash(
             &packs,
             &[],
@@ -63,7 +63,7 @@ mod suite {
         let limits = load_embedded_limits().expect("embedded limits");
         let budget = Duration::from_millis(u64::from(limits.endpoint.latency_ms.hook_linux_p99));
         let now = Timestamp::UNIX_EPOCH;
-        let packs = vec![essentials_pack()];
+        let packs = vec![canonical_essentials_pack().expect("canonical essentials")];
 
         let mut engine = Engine::load(sample_bundle(), [7u8; 32], now).expect("engine load");
         let mut entropy = CryptoEntropy;

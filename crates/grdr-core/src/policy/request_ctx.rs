@@ -15,7 +15,7 @@ use super::request::{
     ActorKind, AssuranceHints, ContextField, CredUseMode, RequestBuildOptions, SessionFreezeState,
 };
 use super::signals::CedarSignals;
-use crate::analyze::classify_target_with_cwd;
+use crate::analyze::classify_attempt_with_cwd;
 use crate::session::SessionRuleState;
 use crate::session::file_labels::is_enforcing_label;
 
@@ -53,7 +53,9 @@ pub(crate) fn populate_uncertainty(
     if matches!(
         attempt.action_class,
         ActionClass::FileRead | ActionClass::FileWrite | ActionClass::FileDelete
-    ) && target_empty
+    ) && (target_empty
+        || (attempt.action_class == ActionClass::FileRead
+            && command_status != CommandParseStatus::Resolved))
     {
         absent.insert(ContextField::PathWorkspace);
         absent.insert(ContextField::RecursiveFlag);
@@ -119,11 +121,7 @@ pub(crate) fn build_context(
         );
     let (mut session_labels, state_epoch) = match (agent_context, session_state) {
         (true, Some(state)) => {
-            let analysis = classify_target_with_cwd(
-                attempt.action_class,
-                &attempt.target,
-                opts.cwd.as_deref(),
-            );
+            let analysis = classify_attempt_with_cwd(attempt, opts.cwd.as_deref());
             let mut labels = state.enforcing_cedar_labels_for_attempt(
                 attempt,
                 &analysis,

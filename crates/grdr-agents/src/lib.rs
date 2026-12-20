@@ -26,6 +26,7 @@ mod endpoints_pack;
 mod fs_safe;
 pub mod hook_codec;
 pub mod hook_dialects;
+mod hook_search;
 pub mod importers;
 pub mod install;
 mod install_audit;

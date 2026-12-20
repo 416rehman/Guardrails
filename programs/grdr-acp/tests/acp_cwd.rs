@@ -73,4 +73,81 @@ mod suite {
 
         let _ = std::fs::remove_dir_all(&ws);
     }
+
+    #[tokio::test]
+    async fn acp_terminal_create_preserves_params_cwd_and_dialect_adapters_forward_cwd() {
+        let ws = std::env::temp_dir().join(format!("grdr-acp-subcwd-{}", uuid::Uuid::now_v7()));
+        let sub = ws.join("sub");
+        std::fs::create_dir_all(&sub).expect("mkdir sub");
+        let client = Arc::new(RecordingClient::default());
+        let cfg = AcpConductorConfig {
+            workspace_root: ws.clone(),
+            ..AcpConductorConfig::default()
+        };
+        let replay = tokio::sync::Mutex::new(grdr_acp::acs_hmac::AcsReplayGuard::new(64, 60));
+        let terminal = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "terminal/create",
+            "params": { "command": "rg", "args": ["token"], "cwd": "sub" }
+        })
+        .to_string();
+        let _ = handle_conductor_line(&*client, &cfg, &replay, &terminal).await;
+        let recorded = client.attempts.lock().expect("lock").clone();
+        assert_eq!(recorded.len(), 1);
+        let got_cwd = recorded[0].attributes.get("cwd").expect("cwd attribute");
+        assert!(
+            got_cwd.replace('\\', "/").ends_with("/sub"),
+            "expected confined sub cwd, got {got_cwd}"
+        );
+
+        for (dialect, payload) in [
+            (
+                grdr_acp::adapters::AcpProtocolDialect::OwaspAcs,
+                json!({
+                    "spec_version": "0.1.4",
+                    "request_id": "r1",
+                    "session_id": "s1",
+                    "agent_name": "a1",
+                    "hook_point": "pre_tool",
+                    "action_kind": "file.read",
+                    "target": "notes.txt",
+                    "cwd": "/work/sub"
+                }),
+            ),
+            (
+                grdr_acp::adapters::AcpProtocolDialect::MicrosoftAgentHooks,
+                json!({
+                    "protocol": "0.1.0-beta.3",
+                    "hook_id": "h1",
+                    "session_id": "s1",
+                    "agent_name": "a1",
+                    "event": "pre_tool",
+                    "tool_name": "Read",
+                    "action_kind": "file.read",
+                    "target": "notes.txt",
+                    "cwd": "/work/sub"
+                }),
+            ),
+            (
+                grdr_acp::adapters::AcpProtocolDialect::AcpConductor,
+                json!({
+                    "acp_version": "1.30.0",
+                    "call_id": "c1",
+                    "session_id": "s1",
+                    "conductor_id": "a1",
+                    "capability": "fs.read",
+                    "action_kind": "file.read",
+                    "target": "notes.txt",
+                    "cwd": "/work/sub"
+                }),
+            ),
+        ] {
+            let parsed = grdr_acp::adapters::parse_dialect_payload(dialect, &payload)
+                .expect("parse dialect payload");
+            assert_eq!(parsed.cwd.as_deref(), Some("/work/sub"));
+        }
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
 }

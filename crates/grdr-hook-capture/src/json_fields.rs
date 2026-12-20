@@ -59,6 +59,9 @@ struct InputValues {
     url: Vec<String>,
     cwd: Vec<String>,
     prompt: Vec<String>,
+    search_glob: Vec<String>,
+    search_exclude: Vec<String>,
+    search_hidden: Vec<String>,
 }
 
 impl FieldSlot {
@@ -74,7 +77,17 @@ impl FieldSlot {
             Self::Url => "url",
             Self::Cwd => "working directory",
             Self::Prompt => "prompt",
+            Self::SearchGlob => "search glob",
+            Self::SearchExclude => "search exclude",
+            Self::SearchHidden => "search hidden",
         }
+    }
+
+    pub(crate) const fn is_repeatable(self) -> bool {
+        matches!(
+            self,
+            Self::SearchGlob | Self::SearchExclude | Self::SearchHidden
+        )
     }
 }
 
@@ -95,7 +108,7 @@ impl ObjectKeys {
         }
         let slot = field_slot(scope, key);
         if let Some(slot) = slot {
-            if self.slots.contains(&slot) {
+            if !slot.is_repeatable() && self.slots.contains(&slot) {
                 if scope != ExtractScope::ToolInput {
                     return Err(HookCodecError::AmbiguousPayload {
                         detail: format!("two keys give the {}", slot.label()),
@@ -138,6 +151,7 @@ impl ExtractedFields {
             FieldSlot::Url => &mut self.root.url,
             FieldSlot::Cwd => &mut self.root.cwd,
             FieldSlot::Prompt => &mut self.root.prompt,
+            FieldSlot::SearchGlob | FieldSlot::SearchExclude | FieldSlot::SearchHidden => return,
         };
         if !val.trim().is_empty() {
             *target = val;
@@ -184,7 +198,10 @@ impl RootValues {
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
             | FieldSlot::Tool
-            | FieldSlot::Session => "",
+            | FieldSlot::Session
+            | FieldSlot::SearchGlob
+            | FieldSlot::SearchExclude
+            | FieldSlot::SearchHidden => "",
         }
     }
 }
@@ -197,6 +214,9 @@ impl InputValues {
             FieldSlot::Url => Some(&self.url),
             FieldSlot::Cwd => Some(&self.cwd),
             FieldSlot::Prompt => Some(&self.prompt),
+            FieldSlot::SearchGlob => Some(&self.search_glob),
+            FieldSlot::SearchExclude => Some(&self.search_exclude),
+            FieldSlot::SearchHidden => Some(&self.search_hidden),
             FieldSlot::ToolInput
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
@@ -212,6 +232,9 @@ impl InputValues {
             FieldSlot::Url => Some(&mut self.url),
             FieldSlot::Cwd => Some(&mut self.cwd),
             FieldSlot::Prompt => Some(&mut self.prompt),
+            FieldSlot::SearchGlob => Some(&mut self.search_glob),
+            FieldSlot::SearchExclude => Some(&mut self.search_exclude),
+            FieldSlot::SearchHidden => Some(&mut self.search_hidden),
             FieldSlot::ToolInput
             | FieldSlot::Event
             | FieldSlot::FallbackEvent

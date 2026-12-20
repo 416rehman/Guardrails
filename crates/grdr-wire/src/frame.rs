@@ -39,6 +39,8 @@ pub enum IpcFrameError {
     Io { detail: String },
 }
 
+// Keep EngineForward unboxed to match prost Oneof ergonomics across wire callers.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, PartialEq, Eq, prost::Oneof)]
 pub enum WirePayload {
     #[prost(message, tag = "10")]

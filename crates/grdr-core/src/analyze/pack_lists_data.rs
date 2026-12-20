@@ -56,6 +56,7 @@ pub struct ProtectedPathCatalog {
     pub(crate) browser_store: PathRulePatterns,
     pub(crate) autorun: PathRulePatterns,
     pub(crate) session_tmp: PathRulePatterns,
+    pub(crate) extension_suffixes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -258,6 +259,8 @@ impl ProtectedPathCatalog {
             ..PathRulePatterns::default()
         };
 
+        let extension_suffixes = extract_list(&base, "extension_suffixes");
+
         Ok(Self {
             agent_control,
             grdr_control,
@@ -268,6 +271,7 @@ impl ProtectedPathCatalog {
             browser_store,
             autorun,
             session_tmp,
+            extension_suffixes,
         })
     }
 

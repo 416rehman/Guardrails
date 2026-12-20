@@ -49,6 +49,9 @@ pub enum FieldSlot {
     Url,
     Cwd,
     Prompt,
+    SearchGlob,
+    SearchExclude,
+    SearchHidden,
 }
 
 /// The keys that name one fact at the payload root and inside the tool's input object.

@@ -494,6 +494,7 @@ pub(super) fn finalize_posix_clause(
         assignments,
         redirects: Vec::new(),
         separator: sep,
+        subshell_depth: 0,
     })
 }
 

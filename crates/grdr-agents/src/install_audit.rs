@@ -5,7 +5,8 @@
 
 use serde_json::Value;
 
-use crate::catalogue::{AgentFlagMode, AgentManifest, HookEntryStyle};
+use crate::catalogue::{AgentManifest, HookEntryStyle};
+use crate::install_entries::format_hook_command;
 use crate::parse::{json_value_contains_hook_command, runs_hook_command};
 
 const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
@@ -33,16 +34,22 @@ pub(crate) fn entry_matcher_matches(item: &Value, expected_matcher: Option<&str>
     item.get("matcher").and_then(Value::as_str) == Some(expected)
 }
 
-fn command_has_expected_binding(val: &Value, manifest: &AgentManifest, event_key: &str) -> bool {
+fn command_has_expected_binding(
+    val: &Value,
+    hook_command: &str,
+    manifest: &AgentManifest,
+    event_key: &str,
+) -> bool {
     let Some(text) = val.as_str() else {
         return false;
     };
-    let trimmed = text.trim();
-    let suffix = match manifest.hook.agent_flag {
-        AgentFlagMode::Append => format!("--agent {} --event {event_key}", manifest.id),
-        AgentFlagMode::Omit => format!("--event {event_key}"),
+    let expected = format_hook_command(manifest, hook_command, event_key);
+    let expected_tokens: Vec<&str> = expected.split_whitespace().collect();
+    let actual_tokens: Vec<&str> = text.split_whitespace().collect();
+    let Some(flag_tokens) = expected_tokens.get(1..) else {
+        return false;
     };
-    trimmed.ends_with(&suffix)
+    actual_tokens.len() >= expected_tokens.len() && actual_tokens.ends_with(flag_tokens)
 }
 
 fn our_commands_have_binding(
@@ -54,7 +61,7 @@ fn our_commands_have_binding(
     match item {
         Value::Object(map) => map.iter().all(|(key, val)| {
             if COMMAND_KEYS.contains(&key.as_str()) && runs_hook_command(val, hook_command) {
-                command_has_expected_binding(val, manifest, event_key)
+                command_has_expected_binding(val, hook_command, manifest, event_key)
             } else {
                 our_commands_have_binding(val, hook_command, manifest, event_key)
             }
@@ -103,9 +110,6 @@ pub(crate) fn audit_installed_entries(
         if matcher_stale || binding_stale {
             audit.outdated_events.push(event_key.clone());
         }
-    }
-    if !audit.installed {
-        audit.outdated_events.clear();
     }
     audit
 }

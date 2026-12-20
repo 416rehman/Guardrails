@@ -12,7 +12,7 @@ use super::entities::{build_entities, entity_uid, req_err};
 use super::request::RequestBuildOptions;
 use super::request_ctx::build_context;
 use super::signals::extract_cedar_signals;
-use crate::analyze::{TargetAnalysis, classify_target};
+use crate::analyze::{TargetAnalysis, classify_target_with_cwd};
 use crate::session::SessionRuleState;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,23 +81,27 @@ pub(crate) fn build_effect_requests(
     schema: &Schema,
 ) -> Result<Vec<EffectRequest>, PolicyError> {
     let mut out = Vec::new();
+    let can_collapse = session_state.is_none() && opts.extra_session_labels.is_empty();
     let mut seen_classes: BTreeSet<EffectClassKey> = BTreeSet::new();
     for effect in effects
         .iter()
         .filter(|e| is_file_class(e.action_class) && !e.target.trim().is_empty())
     {
         let derived = derived_attempt(attempt, effect);
-        let analysis = classify_target(derived.action_class, &derived.target);
+        let analysis =
+            classify_target_with_cwd(derived.action_class, &derived.target, opts.cwd.as_deref());
         let signals = extract_cedar_signals(&derived, &analysis, packs, opts)?;
-        let class_key = EffectClassKey {
-            action_class: derived.action_class.as_str(),
-            in_workspace: signals.in_workspace,
-            recursive: signals.recursive,
-            resource_classes: signals.resource_classes.iter().cloned().collect(),
-            facts: signals.facts.iter().cloned().collect(),
-        };
-        if !seen_classes.insert(class_key) {
-            continue;
+        if can_collapse {
+            let class_key = EffectClassKey {
+                action_class: derived.action_class.as_str(),
+                in_workspace: signals.in_workspace,
+                recursive: signals.recursive,
+                resource_classes: signals.resource_classes.iter().cloned().collect(),
+                facts: signals.facts.iter().cloned().collect(),
+            };
+            if !seen_classes.insert(class_key) {
+                continue;
+            }
         }
         let graph = build_entities(&derived, &signals, opts)?;
         let action_uid = entity_uid("Grdr::Action", derived.action_class.as_str())?;
