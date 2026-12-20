@@ -126,6 +126,18 @@ pub(crate) fn parse_manifest(text: &str) -> Result<Manifest, String> {
                 .to_owned(),
         );
     }
+    for label in parsed
+        .macos
+        .launch_daemons
+        .iter()
+        .chain(&parsed.macos.package_ids)
+    {
+        if !grdr_schema::brand::is_valid_rdns(label) {
+            return Err(format!(
+                "GRDR-UNINSTALL-0005: invalid macOS reverse-DNS identifier `{label}`"
+            ));
+        }
+    }
     Ok(parsed)
 }
 

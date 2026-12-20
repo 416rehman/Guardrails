@@ -22,6 +22,14 @@ import xml.etree.ElementTree as ET
 import atexit
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 _RENDERED_ROOT: pathlib.Path | None = None
+_BRAND_CACHE: dict | None = None
+
+
+def _brand() -> dict:
+    global _BRAND_CACHE
+    if _BRAND_CACHE is None:
+        _BRAND_CACHE = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
+    return _BRAND_CACHE
 
 
 def rendered_root() -> pathlib.Path:
@@ -261,8 +269,9 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("SocketMode=0660", local_sock)
         self.assertIn("SocketGroup=grdr", local_sock)
 
+        os_id = _brand()["os_identity"]
         launchd_daemon = plistlib.loads(
-            (rendered_root() / "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist").read_bytes()
+            (rendered_root() / f"deploy/packaging/launchd/{os_id['macos_daemon_label']}.plist").read_bytes()
         )
         self.assertEqual(
             launchd_daemon["ProgramArguments"],
@@ -295,7 +304,7 @@ class DeployManifestTests(unittest.TestCase):
 
         launch_definitions = (
             "deploy/packaging/systemd/grdr-daemon.service",
-            "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist",
+            f"deploy/packaging/launchd/{brand['os_identity']['macos_daemon_label']}.plist",
             "deploy/packaging/windows/grdr-services.json",
             "deploy/packaging/wix/Package.wxs",
             "deploy/helm/grdr-node-sensor/templates/daemonset.yaml",
@@ -367,7 +376,7 @@ class DeployManifestTests(unittest.TestCase):
             self.assertIn(f"/var/lib/{namespace} root root", (rendered_root() / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8"))
 
         launchd_daemon = plistlib.loads(
-            (rendered_root() / "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist").read_bytes()
+            (rendered_root() / f"deploy/packaging/launchd/{brand['os_identity']['macos_daemon_label']}.plist").read_bytes()
         )
         self.assertEqual(launchd_daemon["WorkingDirectory"], f"/Library/Application Support/{namespace}")
 
@@ -386,8 +395,9 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(pkg_boot["server"]["operator"]["web_dir"], "/usr/share/grdr/operator-web")
         self.assertLessEqual(flatten(pkg_boot), boot_keys())
 
+        os_id = _brand()["os_identity"]
         launchd_srv = plistlib.loads(
-            (rendered_root() / "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist").read_bytes()
+            (rendered_root() / f"deploy/packaging/launchd/{os_id['macos_server_label']}.plist").read_bytes()
         )
         args = launchd_srv["ProgramArguments"]
         self.assertIn("--operator-bind", args)
@@ -790,8 +800,12 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             self.assertEqual(probe.returncode, 0)
 
     def test_macos_mobileconfig_hardens_sysext_and_tcc_and_gates_vpn(self) -> None:
+        os_id = _brand()["os_identity"]
+        bundle_id = os_id["macos_bundle_id"]
+        esext_id = os_id["macos_esext_bundle_id"]
+        netext_id = os_id["macos_netext_bundle_id"]
         raw_bytes = (
-            rendered_root() / "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig"
+            rendered_root() / f"deploy/packaging/macos-pkg/mobileconfig/{bundle_id}.mobileconfig"
         ).read_bytes()
         raw_text = raw_bytes.decode("utf-8")
         self.assertNotIn("TEAMID0000", raw_text)
@@ -801,7 +815,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         payloads = profile["PayloadContent"]
         payload_types = {p["PayloadType"] for p in payloads}
         for req in (
-            "com.guardrailshq.grdr",
+            bundle_id,
             "com.apple.servicemanagement",
             "com.apple.system-extension-policy",
             "com.apple.webcontent-filter",
@@ -816,12 +830,12 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         allowed_exts = sysext["AllowedSystemExtensions"]["__APPLE_TEAM_ID__"]
         self.assertEqual(
             allowed_exts,
-            ["com.guardrailshq.grdr.esext", "com.guardrailshq.grdr.netext"],
+            [esext_id, netext_id],
         )
 
         wcf = next(p for p in payloads if p["PayloadType"] == "com.apple.webcontent-filter")
         self.assertEqual(wcf["FilterGrade"], "inspector")
-        self.assertEqual(wcf["FilterDataProviderBundleIdentifier"], "com.guardrailshq.grdr.netext")
+        self.assertEqual(wcf["FilterDataProviderBundleIdentifier"], netext_id)
 
         tcc = next(p for p in payloads if p["PayloadType"] == "com.apple.TCC.configuration-profile-policy")
         for entries in tcc["Services"].values():
@@ -832,7 +846,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         net_tpl = plistlib.loads(
             (
                 rendered_root()
-                / "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.network-proxy.mobileconfig.template"
+                / f"deploy/packaging/macos-pkg/mobileconfig/{bundle_id}.network-proxy.mobileconfig.template"
             ).read_bytes()
         )
         vpn = next(p for p in net_tpl["PayloadContent"] if p["PayloadType"] == "com.apple.vpn.managed")
@@ -888,7 +902,8 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertIn("-p grdr-uplink", cf_sensor)
         self.assertIn("-p grdr-updater", cf_sensor)
         self.assertIn("-p grdr-run", cf_sensor)
-        self.assertIn("--chown=0:0 /rootfs/run/guardrails /run/guardrails", cf_sensor)
+        self.assertIn(f"ARG RUNTIME_DIR={_brand()['os_identity']['linux_runtime_dir']}", cf_sensor)
+        self.assertIn('COPY --from=rust-builder --chown=0:0 "/rootfs/run/${RUNTIME_DIR}" "/run/${RUNTIME_DIR}"', cf_sensor)
         self.assertIn('CMD ["--profile", "user"', cf_sensor)
 
         compose_ha = (ROOT / "deploy/compose/ha.yml").read_text("utf-8")
@@ -1634,7 +1649,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             )
 
     def test_macos_entitlements_use_systemextension_and_team_prefix_app_group(self) -> None:
-        expected_group = "$(TeamIdentifierPrefix)com.guardrailshq.grdr"
+        expected_group = f"$(TeamIdentifierPrefix){_brand()['os_identity']['macos_bundle_id']}"
         expected_ne = [
             "content-filter-provider-systemextension",
             "dns-proxy-systemextension",

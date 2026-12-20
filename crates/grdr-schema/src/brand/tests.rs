@@ -76,6 +76,7 @@ fn a_rebranded_manifest_changes_every_name_and_keeps_the_namespace() {
             "../../../../deploy/packaging/uninstall.toml.in"
         ))
         .expect("render rebranded uninstall template");
+    let _: toml::Value = toml::from_str(&rebuilt_uninstall).expect("valid rendered uninstall.toml");
     assert!(rebuilt_uninstall.contains("HKLM\\SOFTWARE\\AcmeSentinel"));
     for line in rebuilt_uninstall.lines() {
         if !line.contains("SPDX-FileCopyrightText:") {
@@ -256,4 +257,155 @@ fn literals_hold_names_and_the_domain_but_not_wire_or_machine_values() {
             .windows(2)
             .all(|pair| pair[0].value.len() >= pair[1].value.len())
     );
+}
+
+#[test]
+fn validate_rejects_unsafe_os_identity_contact_url_and_control_chars() {
+    let brand = embedded().expect("embedded manifest");
+    for bad_dir in [
+        "../etc",
+        ".hidden",
+        "-dash",
+        "trail.",
+        "CON",
+        "nul.txt",
+        "COM1",
+        "lpt9.dat",
+        &"a".repeat(65),
+    ] {
+        let raw = with_line(
+            EMBEDDED_RAW,
+            &format!(
+                "linux_runtime_dir = \"{}\"",
+                brand.os_identity.linux_runtime_dir
+            ),
+            &format!("linux_runtime_dir = \"{bad_dir}\""),
+        );
+        assert!(
+            matches!(
+                BrandManifest::parse(&raw),
+                Err(BrandError::UnsafePathSegment { .. })
+            ),
+            "linux_runtime_dir={bad_dir}"
+        );
+    }
+    let bad_win_dir = with_line(
+        EMBEDDED_RAW,
+        &format!(
+            "windows_data_dir = \"{}\"",
+            brand.os_identity.windows_data_dir
+        ),
+        "windows_data_dir = \"AUX\"",
+    );
+    assert!(matches!(
+        BrandManifest::parse(&bad_win_dir),
+        Err(BrandError::UnsafePathSegment { .. })
+    ));
+    let bad_prog_dir = with_line(
+        EMBEDDED_RAW,
+        &format!(
+            "windows_program_dir = \"{}\"",
+            brand.os_identity.windows_program_dir
+        ),
+        "windows_program_dir = \"Acme/Evil\"",
+    );
+    assert!(matches!(
+        BrandManifest::parse(&bad_prog_dir),
+        Err(BrandError::UnsafePathSegment { .. })
+    ));
+    let bad_bundle = with_line(
+        EMBEDDED_RAW,
+        &format!(
+            "app_bundle_name = \"{}\"",
+            brand.os_identity.app_bundle_name
+        ),
+        "app_bundle_name = \"Acme..app\"",
+    );
+    assert!(matches!(
+        BrandManifest::parse(&bad_bundle),
+        Err(BrandError::UnsafePathSegment { .. })
+    ));
+    for bad_rdns in [
+        "single",
+        "com..acme",
+        "com.acme.",
+        "-com.acme",
+        "com.acme/x",
+    ] {
+        let raw = with_line(
+            EMBEDDED_RAW,
+            &format!(
+                "macos_daemon_label = \"{}\"",
+                brand.os_identity.macos_daemon_label
+            ),
+            &format!("macos_daemon_label = \"{bad_rdns}\""),
+        );
+        assert!(
+            matches!(
+                BrandManifest::parse(&raw),
+                Err(BrandError::InvalidField { .. })
+            ),
+            "macos_daemon_label={bad_rdns}"
+        );
+    }
+    for bad_addr in [
+        "bad email@guardrailshq.com",
+        "a\"b@guardrailshq.com",
+        "a@b@guardrailshq.com",
+    ] {
+        let bad_email = with_line(
+            EMBEDDED_RAW,
+            &format!(
+                "security = {{ value = \"{}\"",
+                brand.addresses.security.value
+            ),
+            &format!("security = {{ value = {}", toml_quoted(bad_addr)),
+        );
+        assert!(
+            matches!(
+                BrandManifest::parse(&bad_email),
+                Err(BrandError::InvalidField { .. })
+            ),
+            "security={bad_addr}"
+        );
+    }
+    let bad_email_no_at = with_line(
+        EMBEDDED_RAW,
+        &format!(
+            "security = {{ value = \"{}\", on_domain = true }}",
+            brand.addresses.security.value
+        ),
+        "security = { value = \"not-an-email\", on_domain = false }",
+    );
+    assert!(matches!(
+        BrandManifest::parse(&bad_email_no_at),
+        Err(BrandError::InvalidField { .. })
+    ));
+    let bad_url = with_line(
+        EMBEDDED_RAW,
+        &format!("homepage = \"{}\"", brand.links.homepage),
+        "homepage = \"http://insecure.example\"",
+    );
+    assert!(matches!(
+        BrandManifest::parse(&bad_url),
+        Err(BrandError::InvalidField { .. })
+    ));
+    let bad_ctrl = with_line(
+        EMBEDDED_RAW,
+        &format!("product_name = \"{}\"", brand.identity.product_name),
+        "product_name = \"Acme\\nEvil\"",
+    );
+    assert!(matches!(
+        BrandManifest::parse(&bad_ctrl),
+        Err(BrandError::InvalidField { .. })
+    ));
+    assert!(is_valid_semver("1.2.3"));
+    assert!(is_valid_semver("1.2.3-rc.1+build.4"));
+    for bad_ver in ["", "1.2", "01.2.3", "1.2.3;rm", "v1.2.3", "1.2.3-"] {
+        assert!(!is_valid_semver(bad_ver), "semver={bad_ver}");
+    }
+}
+
+fn toml_quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }

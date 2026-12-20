@@ -3,8 +3,8 @@
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 set -eu
 
-PLIST="/Library/LaunchDaemons/@brand:os_identity.macos_daemon_label@.plist"
+PLIST="/Library/LaunchDaemons/@brand:os_identity.macos_daemon_label|rdns@.plist"
 if [ -f "${PLIST}" ]; then
-  /bin/launchctl bootout system/@brand:os_identity.macos_daemon_label@ >/dev/null 2>&1 || true
+  /bin/launchctl bootout system/@brand:os_identity.macos_daemon_label|rdns@ >/dev/null 2>&1 || true
 fi
 exit 0

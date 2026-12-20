@@ -9,9 +9,9 @@
       <key>PayloadDisplayName</key>
       <string>@brand:identity.product_name|xml@ Managed Preferences</string>
       <key>PayloadIdentifier</key>
-      <string>@brand:os_identity.macos_bundle_id@.preferences</string>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.preferences</string>
       <key>PayloadType</key>
-      <string>@brand:os_identity.macos_bundle_id@</string>
+      <string>@brand:os_identity.macos_bundle_id|rdns@</string>
       <key>PayloadUUID</key>
       <string>11E4F9D2-72B4-4E53-9A41-68B8A201E901</string>
       <key>PayloadVersion</key>
@@ -23,7 +23,7 @@
       <key>PayloadDisplayName</key>
       <string>@brand:identity.product_name|xml@ Background Service Management</string>
       <key>PayloadIdentifier</key>
-      <string>@brand:os_identity.macos_bundle_id@.btm</string>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.btm</string>
       <key>PayloadType</key>
       <string>com.apple.servicemanagement</string>
       <key>PayloadUUID</key>
@@ -36,7 +36,7 @@
           <key>RuleType</key>
           <string>LabelPrefix</string>
           <key>RuleValue</key>
-          <string>@brand:os_identity.macos_bundle_id@</string>
+          <string>@brand:os_identity.macos_bundle_id|rdns@</string>
         </dict>
       </array>
     </dict>
@@ -44,7 +44,7 @@
       <key>PayloadDisplayName</key>
       <string>@brand:identity.product_name|xml@ System Extensions</string>
       <key>PayloadIdentifier</key>
-      <string>@brand:os_identity.macos_bundle_id@.sysext</string>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.sysext</string>
       <key>PayloadType</key>
       <string>com.apple.system-extension-policy</string>
       <key>PayloadUUID</key>
@@ -65,8 +65,8 @@
       <dict>
         <key>__APPLE_TEAM_ID__</key>
         <array>
-          <string>@brand:os_identity.macos_esext_bundle_id@</string>
-          <string>@brand:os_identity.macos_netext_bundle_id@</string>
+          <string>@brand:os_identity.macos_esext_bundle_id|rdns@</string>
+          <string>@brand:os_identity.macos_netext_bundle_id|rdns@</string>
         </array>
       </dict>
     </dict>
@@ -74,7 +74,7 @@
       <key>PayloadDisplayName</key>
       <string>@brand:identity.product_name|xml@ Content Filter</string>
       <key>PayloadIdentifier</key>
-      <string>@brand:os_identity.macos_bundle_id@.content-filter</string>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.content-filter</string>
       <key>PayloadType</key>
       <string>com.apple.webcontent-filter</string>
       <key>PayloadUUID</key>
@@ -86,9 +86,9 @@
       <key>FilterType</key>
       <string>Plugin</string>
       <key>PluginBundleID</key>
-      <string>@brand:os_identity.macos_bundle_id@.desktop</string>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.desktop</string>
       <key>FilterDataProviderBundleIdentifier</key>
-      <string>@brand:os_identity.macos_netext_bundle_id@</string>
+      <string>@brand:os_identity.macos_netext_bundle_id|rdns@</string>
       <key>FilterSockets</key>
       <true/>
       <key>FilterPackets</key>
@@ -100,7 +100,7 @@
       <key>PayloadDisplayName</key>
       <string>@brand:identity.product_name|xml@ Privacy Preferences (TCC)</string>
       <key>PayloadIdentifier</key>
-      <string>@brand:os_identity.macos_bundle_id@.tcc</string>
+      <string>@brand:os_identity.macos_bundle_id|rdns@.tcc</string>
       <key>PayloadType</key>
       <string>com.apple.TCC.configuration-profile-policy</string>
       <key>PayloadUUID</key>
@@ -117,7 +117,7 @@
             <key>Identifier</key>
             <string>/Library/Application Support/grdr/bin/grdr-daemon</string>
             <key>CodeRequirement</key>
-            <string>anchor apple generic and identifier "@brand:os_identity.macos_daemon_label@" and certificate leaf[subject.OU] = "__APPLE_TEAM_ID__"</string>
+            <string>anchor apple generic and identifier "@brand:os_identity.macos_daemon_label|rdns@" and certificate leaf[subject.OU] = "__APPLE_TEAM_ID__"</string>
             <key>Allowed</key>
             <true/>
           </dict>
@@ -125,9 +125,9 @@
             <key>IdentifierType</key>
             <string>bundleID</string>
             <key>Identifier</key>
-            <string>@brand:os_identity.macos_esext_bundle_id@</string>
+            <string>@brand:os_identity.macos_esext_bundle_id|rdns@</string>
             <key>CodeRequirement</key>
-            <string>anchor apple generic and identifier "@brand:os_identity.macos_esext_bundle_id@" and certificate leaf[subject.OU] = "__APPLE_TEAM_ID__"</string>
+            <string>anchor apple generic and identifier "@brand:os_identity.macos_esext_bundle_id|rdns@" and certificate leaf[subject.OU] = "__APPLE_TEAM_ID__"</string>
             <key>Allowed</key>
             <true/>
           </dict>
@@ -140,7 +140,7 @@
             <key>Identifier</key>
             <string>/Library/Application Support/grdr/bin/grdr-daemon</string>
             <key>CodeRequirement</key>
-            <string>anchor apple generic and identifier "@brand:os_identity.macos_daemon_label@" and certificate leaf[subject.OU] = "__APPLE_TEAM_ID__"</string>
+            <string>anchor apple generic and identifier "@brand:os_identity.macos_daemon_label|rdns@" and certificate leaf[subject.OU] = "__APPLE_TEAM_ID__"</string>
             <key>Allowed</key>
             <true/>
           </dict>
@@ -151,7 +151,7 @@
   <key>PayloadDisplayName</key>
   <string>@brand:identity.product_name|xml@ Endpoint Configuration</string>
   <key>PayloadIdentifier</key>
-  <string>@brand:os_identity.macos_bundle_id@.profile</string>
+  <string>@brand:os_identity.macos_bundle_id|rdns@.profile</string>
   <key>PayloadScope</key>
   <string>System</string>
   <key>PayloadType</key>

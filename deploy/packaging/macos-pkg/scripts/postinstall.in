@@ -38,19 +38,19 @@ UNINSTALL="/Library/Application Support/grdr/uninstall.sh"
 refuse_if_symlink "${UNINSTALL}"
 cat > "${UNINSTALL}" <<'SH'
 #!/bin/sh
-# Removes @brand:identity.product_name@: run `sudo "/Library/Application Support/grdr/uninstall.sh"`.
+# Removes @brand:identity.product_name|sh_comment@: run `sudo "/Library/Application Support/grdr/uninstall.sh"`.
 # Add --keep-data to keep this device's identity for a reinstall.
 exec "/Library/Application Support/grdr/bin/grdr" uninstall "$@"
 SH
 chmod 0755 "${UNINSTALL}"
 chown root:wheel "${UNINSTALL}"
 
-PLIST="/Library/LaunchDaemons/@brand:os_identity.macos_daemon_label@.plist"
+PLIST="/Library/LaunchDaemons/@brand:os_identity.macos_daemon_label|rdns@.plist"
 refuse_if_symlink "${PLIST}"
 if [ -f "${PLIST}" ]; then
   chmod 0644 "${PLIST}"
   chown root:wheel "${PLIST}"
-  /bin/launchctl bootout system/@brand:os_identity.macos_daemon_label@ >/dev/null 2>&1 || true
+  /bin/launchctl bootout system/@brand:os_identity.macos_daemon_label|rdns@ >/dev/null 2>&1 || true
   /bin/launchctl bootstrap system "${PLIST}"
 fi
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=@brand:identity.product_name@ Self-Hosted Server
+Description=@brand:identity.product_name|systemd@ Self-Hosted Server
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/grdr-server/server.toml

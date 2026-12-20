@@ -4,7 +4,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>@brand:os_identity.macos_daemon_label@</string>
+  <string>@brand:os_identity.macos_daemon_label|rdns@</string>
   <key>ProgramArguments</key>
   <array>
     <string>/Library/Application Support/grdr/bin/grdr-daemon</string>

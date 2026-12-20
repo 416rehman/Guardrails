@@ -1,18 +1,18 @@
 apiVersion: v2
 name: grdr-node-sensor
-description: @brand:identity.product_name@ Kubernetes Linux node sensor DaemonSet and unprivileged agent sidecar templates
+description: "@brand:identity.product_name|yaml@ Kubernetes Linux node sensor DaemonSet and unprivileged agent sidecar templates"
 type: application
 version: @version@
 appVersion: "@version@"
 kubeVersion: ">=1.31.0-0"
 keywords:
-  - @brand:identity.short_name|slug@
+  - "@brand:identity.short_name|slug|yaml@"
   - sensor
   - ebpf
   - kubernetes
-home: @brand:links.homepage@
+home: "@brand:links.homepage|yaml@"
 sources:
-  - @brand:links.homepage@
+  - "@brand:links.homepage|yaml@"
 annotations:
   grdr.internal/supported-k8s: "1.35 - 1.37"
   grdr.internal/separate-namespace-recommended: "grdr-sensor"

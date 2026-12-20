@@ -7,6 +7,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
+import { BRAND_LITERALS_FILE } from "./brand-literals.mjs";
+import { parseSimpleToml } from "./toml-parse.mjs";
 import {
   checkContainersAndCompose,
   checkImageBuildContext,
@@ -40,6 +42,21 @@ const REQUIRED_TOMLS = [
   ...Object.values(PLAN_PATHS),
 ];
 
+const BRAND = parseSimpleToml(readFileSync(join(ROOT, "contracts/interface/brand/brand.toml"), "utf8"));
+const BRAND_PATHS = {
+  domain: BRAND.identity.domain,
+  productName: BRAND.identity.product_name,
+  vendor: BRAND.display?.vendor ?? BRAND.identity.publisher,
+  linuxRuntimeDir: BRAND.os_identity.linux_runtime_dir,
+  macosBundleId: BRAND.os_identity.macos_bundle_id,
+  macosDaemonPlist: `deploy/packaging/launchd/${BRAND.os_identity.macos_daemon_label}.plist`,
+  macosAgentPlist: `deploy/packaging/launchd/${BRAND.os_identity.macos_agent_label}.plist`,
+  macosServerPlist: `deploy/packaging/launchd/${BRAND.os_identity.macos_server_label}.plist`,
+  macosMobileconfig: `deploy/packaging/macos-pkg/mobileconfig/${BRAND.os_identity.macos_bundle_id}.mobileconfig`,
+  admxPath: `deploy/packaging/windows/${BRAND.identity.short_name.toLowerCase()}.admx`,
+  admlPath: `deploy/packaging/windows/en-US/${BRAND.identity.short_name.toLowerCase()}.adml`,
+};
+
 const REQUIRED_FILES = [
   ...REQUIRED_TOMLS,
   ".dockerignore",
@@ -64,12 +81,12 @@ const REQUIRED_FILES = [
   "deploy/packaging/systemd/grdr-server.service",
   "deploy/packaging/systemd/user/grdr-daemon.service",
   "deploy/packaging/homebrew/grdr.rb.in",
-  "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist",
-  "deploy/packaging/launchd/com.guardrailshq.grdr.agent.plist",
-  "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist",
+  BRAND_PATHS.macosDaemonPlist,
+  BRAND_PATHS.macosAgentPlist,
+  BRAND_PATHS.macosServerPlist,
   "deploy/packaging/windows/grdr-services.json",
-  "deploy/packaging/windows/guardrails.admx",
-  "deploy/packaging/windows/en-US/guardrails.adml",
+  BRAND_PATHS.admxPath,
+  BRAND_PATHS.admlPath,
   "deploy/packaging/deb/nfpm.yaml",
   "deploy/packaging/deb/scripts/postinstall.sh",
   "deploy/packaging/deb/scripts/preremove.sh",
@@ -80,7 +97,7 @@ const REQUIRED_FILES = [
   "deploy/packaging/rpm/scripts/preremove.sh",
   "deploy/packaging/macos-pkg/distribution.xml",
   "deploy/packaging/macos-pkg/entitlements/grdr.entitlements.plist",
-  "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig",
+  BRAND_PATHS.macosMobileconfig,
   "deploy/packaging/macos-pkg/scripts/preinstall",
   "deploy/packaging/macos-pkg/scripts/postinstall",
   "deploy/packaging/wix/Package.wxs",
@@ -234,7 +251,10 @@ function checkHygiene(errors, targetFiles, renderedDir) {
 }
 
 function checkPackagingTemplatesClean(errors) {
-  const brandTerms = ["Guardrails", "guardrailshq", "Loonaro"];
+  const literalsDoc = JSON.parse(readFileSync(join(ROOT, BRAND_LITERALS_FILE), "utf8"));
+  const brandTerms = (Array.isArray(literalsDoc.literals) ? literalsDoc.literals : [])
+    .map((entry) => String(entry.value ?? ""))
+    .filter(Boolean);
   for (const base of ["deploy/packaging", "deploy/helm"]) {
     for (const full of walkFiles(join(ROOT, base))) {
       const rel = relative(ROOT, full).replace(/\\/g, "/");
@@ -307,12 +327,13 @@ for chart in ["grdr-server", "grdr-node-sensor"]:
 for plist in (rendered / "deploy/packaging").rglob("*.plist"):
     with plist.open("rb") as fh:
         plistlib.load(fh)
+expected_group = f"$(TeamIdentifierPrefix){brand['os_identity']['macos_bundle_id']}"
 for ent in sorted(Path("platform/macos").rglob("*.entitlements")):
     with ent.open("rb") as fh:
         plist_data = plistlib.load(fh)
     groups = plist_data.get("com.apple.security.application-groups")
-    assert groups == ["$(TeamIdentifierPrefix)com.guardrailshq.grdr"], (
-        f"{ent}: must declare $(TeamIdentifierPrefix)com.guardrailshq.grdr app group, got {groups!r}"
+    assert groups == [expected_group], (
+        f"{ent}: must declare {expected_group} app group, got {groups!r}"
     )
 for ne_ent in [
     Path("platform/macos/ContainerApp/GuardrailsADR.entitlements"),
@@ -337,7 +358,8 @@ for opt_id in ["Proxy", "Tray", "Desktop"]:
 for mc in (rendered / "deploy/packaging").rglob("*.mobileconfig"):
     with mc.open("rb") as fh:
         plistlib.load(fh)
-for xml_path in ["deploy/packaging/windows/guardrails.admx", "deploy/packaging/windows/en-US/guardrails.adml", "deploy/packaging/macos-pkg/distribution.xml", "deploy/packaging/wix/Package.wxs", "deploy/packaging/wix/Package.wixproj"]:
+short_lower = brand["identity"]["short_name"].lower()
+for xml_path in [f"deploy/packaging/windows/{short_lower}.admx", f"deploy/packaging/windows/en-US/{short_lower}.adml", "deploy/packaging/macos-pkg/distribution.xml", "deploy/packaging/wix/Package.wxs", "deploy/packaging/wix/Package.wixproj"]:
     ET.parse(rendered / xml_path)
 json.loads((rendered / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
 `;
@@ -448,7 +470,7 @@ function main() {
     checkHelmCharts(helmCtx, errors);
     checkReplicaSafety(helmCtx, errors);
     checkTerraformModules(errors);
-    checkPackagingUnits(readAny, errors);
+    checkPackagingUnits(readAny, errors, BRAND_PATHS);
 
     if (errors.length > 0) {
       for (const e of errors) process.stderr.write(`ERROR: ${e}\n`);

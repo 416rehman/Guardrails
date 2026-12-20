@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=@brand:identity.product_name@
+Name=@brand:identity.product_name|systemd@
 TryExec=/usr/bin/grdr-tray
 Exec=/usr/bin/grdr-tray --run-mode desktop-status
 Terminal=false

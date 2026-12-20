@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
   <title>@brand:identity.product_name|xml@</title>
-  <organization>@brand:os_identity.macos_bundle_id|parent@</organization>
+  <organization>@brand:os_identity.macos_bundle_id|parent|rdns@</organization>
   <options customize="allow" require-scripts="false" rootVolumeOnly="true" hostArchitectures="arm64,x86_64" />
   <domains enable_localSystem="true" />
   <os-version min="15.0" />
@@ -10,11 +10,11 @@
     <line choice="choice_desktop" />
   </choices-outline>
   <choice id="choice_core" title="@brand:identity.product_name|xml@ Endpoint Sensor and Daemon" description="Installs CLI, hook shim, policy engine, and LaunchDaemon service." selected="true" enabled="false">
-    <pkg-ref id="@brand:os_identity.macos_bundle_id@.core" />
+    <pkg-ref id="@brand:os_identity.macos_bundle_id|rdns@.core" />
   </choice>
   <choice id="choice_desktop" title="@brand:identity.product_name|xml@ Menu Bar and Desktop Console" description="Installs @brand:os_identity.app_bundle_name|xml@ into /Applications." selected="true">
-    <pkg-ref id="@brand:os_identity.macos_bundle_id@.desktop" />
+    <pkg-ref id="@brand:os_identity.macos_bundle_id|rdns@.desktop" />
   </choice>
-  <pkg-ref id="@brand:os_identity.macos_bundle_id@.core" version="@version@" auth="Root">#grdr-core.pkg</pkg-ref>
-  <pkg-ref id="@brand:os_identity.macos_bundle_id@.desktop" version="@version@" auth="Root">#grdr-desktop.pkg</pkg-ref>
+  <pkg-ref id="@brand:os_identity.macos_bundle_id|rdns@.core" version="@version@" auth="Root">#grdr-core.pkg</pkg-ref>
+  <pkg-ref id="@brand:os_identity.macos_bundle_id|rdns@.desktop" version="@version@" auth="Root">#grdr-desktop.pkg</pkg-ref>
 </installer-gui-script>

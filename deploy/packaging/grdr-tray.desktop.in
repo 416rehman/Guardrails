@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=@brand:identity.product_name@ Tray
+Name=@brand:identity.product_name|systemd@ Tray
 TryExec=/usr/bin/grdr-tray
 Exec=/usr/bin/grdr-tray --run-mode watch
 NoDisplay=true

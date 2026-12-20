@@ -1,4 +1,4 @@
-@brand:identity.product_name@ Server ({{ .Values.profile }} profile) deployed in namespace {{ .Release.Namespace }}.
+@brand:identity.product_name|helm_lit@ Server ({{ .Values.profile }} profile) deployed in namespace {{ .Release.Namespace }}.
 
 1. API / Fleet / Console Service:
    {{ include "grdr-server.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}

@@ -10,7 +10,6 @@ import { fileURLToPath } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..", "..");
 const DEFAULT_BRAND = join(ROOT, "contracts", "interface", "brand", "brand.toml");
-const DEFAULT_SERVICES = join(ROOT, "deploy", "packaging", "windows", "grdr-services.json");
 
 const WIX_NS = "http://wixtoolset.org/schemas/v4/wxs";
 const UTIL_NS = "http://wixtoolset.org/schemas/v4/wxs/util";
@@ -367,7 +366,7 @@ function nextCliArg(argv, index, flag) {
 
 function parseCliArgs(argv) {
   let brand = DEFAULT_BRAND;
-  let services = DEFAULT_SERVICES;
+  let services = null;
   let outDir = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -380,6 +379,9 @@ function parseCliArgs(argv) {
     } else {
       throw new Error(`unknown argument: ${arg}`);
     }
+  }
+  if (!services) {
+    throw new Error("--services is required (pass the grdr-services.json rendered by grdr-interface-gen --render-packaging)");
   }
   if (!outDir) {
     throw new Error("--out-dir is required");

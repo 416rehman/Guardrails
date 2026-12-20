@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Verifies OS packaging units: systemd, nfpm (deb/rpm), WiX MSI, macOS launchd/mobileconfig.
 
-export function checkPackagingUnits(readRel, errors) {
+export function checkPackagingUnits(readRel, errors, brand) {
   for (const svc of [
     "deploy/packaging/systemd/grdr-daemon.service",
     "deploy/packaging/systemd/grdr-server.service",
@@ -35,7 +35,7 @@ export function checkPackagingUnits(readRel, errors) {
   for (const nfpm of ["deploy/packaging/deb/nfpm.yaml", "deploy/packaging/rpm/nfpm.yaml"]) {
     const txt = readRel(nfpm);
     if (!txt.includes("bubblewrap") || !txt.includes("socat") || !txt.includes("owner: root")) {
-      errors.push(`${nfpm}: missing bubblewrap/socat weak deps or root ownership on /run/guardrails and /var/lib/grdr`);
+      errors.push(`${nfpm}: missing bubblewrap/socat weak deps or root ownership on /run/${brand.linuxRuntimeDir} and /var/lib/grdr`);
     }
   }
   for (const nfpmSrv of ["deploy/packaging/deb/nfpm-server.yaml", "deploy/packaging/rpm/nfpm-server.yaml"]) {
@@ -47,9 +47,9 @@ export function checkPackagingUnits(readRel, errors) {
       errors.push(`${nfpmSrv}: must include the server setup CLI`);
     }
   }
-  const mc = readRel("deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig");
+  const mc = readRel(brand.macosMobileconfig);
   if (mc.includes("TEAMID0000") || mc.includes("example.invalid")) {
-    errors.push("com.guardrailshq.grdr.mobileconfig: must not contain TEAMID0000 or example.invalid placeholders");
+    errors.push(`${brand.macosMobileconfig}: must not contain TEAMID0000 or example.invalid placeholders`);
   }
   const wxs = readRel("deploy/packaging/wix/Package.wxs");
   if (!wxs.includes('Hidden="yes"') || wxs.includes("MsiHiddenProperties") || !wxs.includes("Administrators")) {
@@ -66,8 +66,8 @@ export function checkPackagingUnits(readRel, errors) {
   }
   if (/\b(?:Account|Name|User|ServiceSid)="(?:LocalSystem|NT SERVICE\\|grdr-daemon|grdr-engine|grdr-uplink|grdr-proxy|restricted|unrestricted)/.test(wxs)
     || /worker-service-aces\.wxi/.test(wxs)
-    || wxs.includes('Name="Guardrails ADR"')
-    || wxs.includes('Manufacturer="Loonaro"')) {
+    || wxs.includes(`Name="${brand.productName}"`)
+    || wxs.includes(`Manufacturer="${brand.vendor}"`)) {
     errors.push("deploy/packaging/wix/Package.wxs: must derive service names, accounts, SID types, brand metadata, and per-service ACEs from generated .wxi");
   }
   if (!/<Feature[^>]*Id="Core"[^>]*Level="1"[^>]*AllowAbsent="no"/.test(wxs)) {
@@ -120,8 +120,8 @@ export function checkPackagingUnits(readRel, errors) {
       }
     }
   }
-  const launchdDaemon = readRel("deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist");
+  const launchdDaemon = readRel(brand.macosDaemonPlist);
   if (launchdDaemon.includes("--config")) {
-    errors.push("deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist: remove unsupported --config flag");
+    errors.push(`${brand.macosDaemonPlist}: remove unsupported --config flag`);
   }
 }

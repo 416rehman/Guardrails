@@ -8,7 +8,7 @@ schema = "grdr.uninstall.v1alpha1"
 [linux]
 # Stopped and disabled, in this order.
 units = ["grdr-daemon.service", "grdr-decide.socket", "grdr-local.socket"]
-state_dirs = ["/etc/grdr", "/var/lib/grdr", "/var/lib/grdr-engine", "/run/@brand:os_identity.linux_runtime_dir@"]
+state_dirs = ["/etc/grdr", "/var/lib/grdr", "/var/lib/grdr-engine", "/run/@brand:os_identity.linux_runtime_dir|toml@"]
 users = ["grdr", "grdr-engine", "grdr-uplink"]
 groups = ["grdr", "grdr-engine", "grdr-uplink"]
 home_roots = ["/home"]
@@ -21,15 +21,15 @@ query = ["rpm", "-q", "grdr"]
 remove = ["rpm", "-e", "grdr"]
 
 [macos]
-launch_daemons = ["@brand:os_identity.macos_daemon_label@"]
-plists = ["/Library/LaunchDaemons/@brand:os_identity.macos_daemon_label@.plist"]
+launch_daemons = ["@brand:os_identity.macos_daemon_label|rdns@"]
+plists = ["/Library/LaunchDaemons/@brand:os_identity.macos_daemon_label|rdns@.plist"]
 # Always removed: the programs. The rest is data, kept with --keep-data.
 binary_dirs = ["/Library/Application Support/grdr/bin"]
 state_dirs = ["/Library/Application Support/grdr", "/Library/Logs/grdr"]
 users = ["_grdr-server"]
 groups = ["_grdr-server"]
 home_roots = ["/Users"]
-package_ids = ["@brand:os_identity.macos_bundle_id@.core", "@brand:os_identity.macos_bundle_id@.desktop"]
+package_ids = ["@brand:os_identity.macos_bundle_id|rdns@.core", "@brand:os_identity.macos_bundle_id|rdns@.desktop"]
 
 [windows]
 services = ["grdr-daemon"]
@@ -37,5 +37,5 @@ service_stop_timeout_ms = 30000
 service_stop_poll_ms = 250
 home_roots = ['C:\Users']
 # The installer writes its product code here; `msiexec /x` removes the package.
-product_code_key = 'HKLM\SOFTWARE\@brand:identity.product_name|compact@'
+product_code_key = 'HKLM\SOFTWARE\@brand:identity.product_name|compact|toml_lit@'
 product_code_value = "ProductCode"

@@ -1,6 +1,6 @@
 # Generated from the .in template by grdr-interface-gen --render-packaging; edit the template.
 [Unit]
-Description=@brand:identity.product_name@ Local Hook Decision Socket
+Description=@brand:identity.product_name|systemd@ Local Hook Decision Socket
 PartOf=grdr-daemon.service
 
 [Socket]

@@ -16,8 +16,9 @@ mod tests;
 pub use error::BrandError;
 pub use literals::BrandLiteral;
 pub use load::{
-    BRAND_SCHEMA, MANIFEST_PATH, embedded, is_safe_path_segment, is_valid_brand_domain,
-    is_valid_brand_namespace, schema_base_uri, windows_service_names,
+    BRAND_SCHEMA, MANIFEST_PATH, embedded, is_safe_display_dir_name, is_safe_path_segment,
+    is_safe_path_segment_len, is_valid_brand_domain, is_valid_brand_namespace, is_valid_rdns,
+    is_valid_semver, schema_base_uri, windows_service_names,
 };
 pub use manifest::{
     BrandAddresses, BrandAssets, BrandDataDirs, BrandDisplay, BrandHosts, BrandIdentity,

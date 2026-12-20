@@ -62,17 +62,24 @@ pub fn detect_active_profile(explicit: Option<Profile>) -> Profile {
     }
     #[cfg(target_os = "macos")]
     {
+        let Ok(brand) = grdr_schema::brand::embedded() else {
+            return Profile::Protected;
+        };
+        let state_dir = Path::new("/var/lib").join(&brand.os_identity.linux_runtime_dir);
         if trusted_protected_dir_exists(Path::new("/Library/Application Support/grdr"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
+            || trusted_protected_dir_exists(&state_dir)
         {
             return Profile::Protected;
         }
     }
     #[cfg(target_os = "linux")]
     {
-        if trusted_protected_dir_exists(Path::new("/run/guardrails"))
-            || trusted_protected_dir_exists(Path::new("/var/lib/guardrails"))
-        {
+        let Ok(brand) = grdr_schema::brand::embedded() else {
+            return Profile::Protected;
+        };
+        let run_dir = Path::new("/run").join(&brand.os_identity.linux_runtime_dir);
+        let state_dir = Path::new("/var/lib").join(&brand.os_identity.linux_runtime_dir);
+        if trusted_protected_dir_exists(&run_dir) || trusted_protected_dir_exists(&state_dir) {
             return Profile::Protected;
         }
     }

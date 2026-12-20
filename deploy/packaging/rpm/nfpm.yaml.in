@@ -6,11 +6,10 @@ platform: "linux"
 version: "${GRDR_VERSION}"
 release: "1"
 section: "Security"
-maintainer: "${GRDR_MAINTAINER:-@brand:identity.product_name@ Packagers <@brand:addresses.support.value@>}"
-description: |
-  @brand:identity.product_name@ endpoint sensor, hook shim, policy engine, and CLI.
-vendor: "${GRDR_VENDOR:-@brand:identity.publisher@}"
-homepage: "${GRDR_HOMEPAGE:-@brand:links.homepage@}"
+maintainer: "${GRDR_MAINTAINER:-@brand:identity.product_name|nfpm@ Packagers <@brand:addresses.support.value|nfpm@>}"
+description: "@brand:identity.product_name|nfpm@ endpoint sensor, hook shim, policy engine, and CLI."
+vendor: "${GRDR_VENDOR:-@brand:identity.publisher|nfpm@}"
+homepage: "${GRDR_HOMEPAGE:-@brand:links.homepage|nfpm@}"
 license: "Apache-2.0"
 
 rpm:

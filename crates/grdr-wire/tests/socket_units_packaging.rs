@@ -290,21 +290,203 @@ fn user_service_unit_renders_both_layouts_and_rejects_missing_tokens() -> Result
 #[test]
 fn filename_token_rejects_path_traversal() -> Result<(), Box<dyn Error>> {
     let embedded = grdr_schema::brand::embedded()?;
-    let raw = repo_file(grdr_schema::brand::MANIFEST_PATH)?.replace(
+    let bad_rdns = repo_file(grdr_schema::brand::MANIFEST_PATH)?.replace(
         &format!(
             "macos_daemon_label = \"{}\"",
             embedded.os_identity.macos_daemon_label
         ),
         "macos_daemon_label = \"../escape\"",
     );
-    let bad = BrandManifest::parse(&raw)?;
+    assert!(BrandManifest::parse(&bad_rdns).is_err());
+
+    let bad_name = repo_file(grdr_schema::brand::MANIFEST_PATH)?.replace(
+        &format!("product_name = \"{}\"", embedded.identity.product_name),
+        "product_name = \"../escape\"",
+    );
+    let parsed = BrandManifest::parse(&bad_name)?;
     let err = render_template_file(
-        &bad,
+        &parsed,
         "0.1.0",
-        "deploy/packaging/launchd/{os_identity.macos_daemon_label}.plist.in",
+        "deploy/packaging/launchd/{identity.product_name}.plist.in",
         "<plist/>",
     )
     .expect_err("traversal filename must fail");
     assert!(err.to_string().contains("GRDR-WIRE-0044"), "{err}");
     Ok(())
+}
+
+#[test]
+fn hostile_brand_is_neutralized_across_template_formats() -> Result<(), Box<dyn Error>> {
+    let embedded = grdr_schema::brand::embedded()?;
+    let hostile_name = "Acme & <B> \"C\" 'D' \\ $x `id` %s {{ .Values.secret }}";
+    let raw = repo_file(grdr_schema::brand::MANIFEST_PATH)?.replace(
+        &format!("product_name = \"{}\"", embedded.identity.product_name),
+        &format!("product_name = {}", toml_basic_string(hostile_name)),
+    );
+    let hostile = BrandManifest::parse(&raw)?;
+
+    let json = render_template_file(
+        &hostile,
+        "1.2.3",
+        "deploy/packaging/windows/grdr-services.json.in",
+        &repo_file("deploy/packaging/windows/grdr-services.json.in")?,
+    )?;
+    let parsed_json: serde_json::Value = serde_json::from_str(&json.content)?;
+    assert_eq!(
+        parsed_json["services"][0]["display_name"].as_str(),
+        Some(format!("{hostile_name} Daemon").as_str())
+    );
+
+    let toml_out = render_template_file(
+        &hostile,
+        "1.2.3",
+        "deploy/packaging/uninstall.toml.in",
+        &repo_file("deploy/packaging/uninstall.toml.in")?,
+    )?;
+    let key_line = toml_out
+        .content
+        .lines()
+        .find(|line| line.starts_with("product_code_key = "))
+        .ok_or("missing product_code_key line")?;
+    assert_eq!(
+        key_line.matches('\'').count(),
+        2,
+        "unexpected single quote in {key_line}"
+    );
+    assert!(
+        key_line.starts_with("product_code_key = 'HKLM\\SOFTWARE\\") && key_line.ends_with('\''),
+        "{key_line}"
+    );
+
+    let dist = render_template_file(
+        &hostile,
+        "1.2.3",
+        "deploy/packaging/macos-pkg/distribution.xml.in",
+        &repo_file("deploy/packaging/macos-pkg/distribution.xml.in")?,
+    )?;
+    assert!(
+        dist.content
+            .contains("&amp; &lt;B&gt; &quot;C&quot; &apos;D&apos;")
+    );
+    assert!(!dist.content.contains("<B>"));
+
+    let notes = render_template_file(
+        &hostile,
+        "1.2.3",
+        "deploy/helm/grdr-server/templates/NOTES.txt.in",
+        &repo_file("deploy/helm/grdr-server/templates/NOTES.txt.in")?,
+    )?;
+    assert!(
+        notes
+            .content
+            .contains("{{ \"{{\" }} .Values.secret {{ \"}}\" }}")
+    );
+
+    let unit = render_template_file(
+        &hostile,
+        "1.2.3",
+        "deploy/packaging/systemd/grdr-daemon.service.in",
+        &repo_file("deploy/packaging/systemd/grdr-daemon.service.in")?,
+    )?;
+    assert!(unit.content.contains("%%s"));
+
+    let sysusers = render_template_file(
+        &hostile,
+        "1.2.3",
+        "deploy/packaging/systemd/sysusers.d/grdr.conf.in",
+        &repo_file("deploy/packaging/systemd/sysusers.d/grdr.conf.in")?,
+    )?;
+    assert!(sysusers.content.contains("\\\"C\\\""));
+
+    let nfpm = render_template_file(
+        &hostile,
+        "1.2.3",
+        "deploy/packaging/deb/nfpm.yaml.in",
+        &repo_file("deploy/packaging/deb/nfpm.yaml.in")?,
+    )?;
+    assert!(nfpm.content.contains("$$x"));
+    assert!(nfpm.content.contains("\\\"C\\\""));
+
+    let post_err = render_template_file(
+        &hostile,
+        "1.2.3",
+        "deploy/packaging/macos-pkg/scripts/postinstall.in",
+        &repo_file("deploy/packaging/macos-pkg/scripts/postinstall.in")?,
+    )
+    .expect_err("sh_comment must reject shell metacharacters");
+    assert!(
+        post_err.to_string().contains("GRDR-WIRE-0044"),
+        "{post_err}"
+    );
+    Ok(())
+}
+
+#[test]
+fn single_pass_prevents_token_rescan_and_rejects_bad_semver() -> Result<(), Box<dyn Error>> {
+    let embedded = grdr_schema::brand::embedded()?;
+    let raw = repo_file(grdr_schema::brand::MANIFEST_PATH)?.replace(
+        &format!("product_name = \"{}\"", embedded.identity.product_name),
+        "product_name = \"@version@ @socket:decide@\"",
+    );
+    let brand = BrandManifest::parse(&raw)?;
+    let rendered = render_template_file(
+        &brand,
+        "1.2.3",
+        "deploy/packaging/grdr.desktop.in",
+        "Name=@brand:identity.product_name|systemd@\nVersion=@version@\n",
+    )?;
+    assert_eq!(
+        rendered.content,
+        "Name=@version@ @socket:decide@\nVersion=1.2.3\n"
+    );
+
+    let err = render_template_file(
+        embedded,
+        "1.2.3;id",
+        "deploy/packaging/a.txt.in",
+        "@version@",
+    )
+    .expect_err("invalid semver must fail");
+    assert!(err.to_string().contains("GRDR-WIRE-0044"), "{err}");
+    Ok(())
+}
+
+#[test]
+fn render_tree_rejects_duplicate_paths_and_symlinks() -> Result<(), Box<dyn Error>> {
+    let brand = grdr_schema::brand::embedded()?;
+    let tmp = std::env::temp_dir().join(format!("grdr-pkg-sec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("src");
+    let pkg = src.join("deploy/packaging");
+    std::fs::create_dir_all(&pkg)?;
+    std::fs::write(pkg.join("{identity.short_name}.txt.in"), "a")?;
+    std::fs::write(pkg.join("{identity.short_name~lower}.txt.in"), "b")?;
+    let out = tmp.join("out");
+    let dup_err = grdr_wire::packaging_render::render_packaging_tree(&src, brand, "1.0.0", &out)
+        .expect_err("case-insensitive duplicate rendered path must fail");
+    assert!(dup_err.to_string().contains("GRDR-WIRE-0044"), "{dup_err}");
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    #[cfg(unix)]
+    {
+        let sym_tmp = std::env::temp_dir().join(format!("grdr-pkg-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sym_tmp);
+        let sym_src = sym_tmp.join("src");
+        let sym_pkg = sym_src.join("deploy/packaging");
+        std::fs::create_dir_all(&sym_pkg)?;
+        let secret = sym_tmp.join("secret.txt");
+        std::fs::write(&secret, "top-secret")?;
+        std::os::unix::fs::symlink(&secret, sym_pkg.join("leak.txt"))?;
+        let sym_out = sym_tmp.join("out");
+        let err =
+            grdr_wire::packaging_render::render_packaging_tree(&sym_src, brand, "1.0.0", &sym_out)
+                .expect_err("symlink source must fail");
+        assert!(err.to_string().contains("GRDR-WIRE-0043"), "{err}");
+        let _ = std::fs::remove_dir_all(&sym_tmp);
+    }
+    Ok(())
+}
+
+fn toml_basic_string(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }

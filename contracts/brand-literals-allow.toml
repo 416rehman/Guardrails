@@ -272,13 +272,6 @@ values = ["Guardrails"]
 count = 1
 
 [[allow]]
-path = "programs/grdr-approve/src/ipc_transport.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails"]
-count = 3
-
-[[allow]]
 path = "programs/grdr-approve/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
@@ -438,13 +431,6 @@ owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
 values = ["Guardrails"]
 count = 1
-
-[[allow]]
-path = "programs/grdr/src/cli_term.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails"]
-count = 3
 
 [[allow]]
 path = "programs/grdr/src/comply.rs"

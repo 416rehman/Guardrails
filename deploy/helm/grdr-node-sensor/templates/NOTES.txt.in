@@ -1,4 +1,4 @@
-@brand:identity.product_name@ Node Sensor ({{ .Values.mode }} mode) deployed in namespace {{ .Release.Namespace }}.
+@brand:identity.product_name|helm_lit@ Node Sensor ({{ .Values.mode }} mode) deployed in namespace {{ .Release.Namespace }}.
 
 Dedicated namespace recommendation: deploy grdr-node-sensor in its own namespace (for example grdr-sensor), separate from grdr-server.
 {{- if and .Values.daemonset.enabled (or (eq .Values.mode "daemonset") (eq .Values.mode "hybrid")) }}

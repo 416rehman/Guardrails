@@ -76,20 +76,27 @@ pub fn render_user_service_template_with(
         .replace(TOKEN_DAEMON_BIN, daemon_bin))
 }
 
+/// Path to the daemon binary for `brand` and `layout`.
+pub fn user_daemon_bin(brand: &BrandManifest, layout: UserServiceLayout) -> String {
+    let ns = &brand.identity.namespace;
+    match layout {
+        UserServiceLayout::SystemPackage => format!("/usr/bin/{ns}-daemon"),
+        UserServiceLayout::UserInstall => format!("%h/.local/share/{ns}/bin/{ns}-daemon"),
+    }
+}
+
 /// Render the systemd user service unit template for `brand` and `layout`.
 pub fn render_user_service_template(
     template: &str,
     brand: &BrandManifest,
     layout: UserServiceLayout,
 ) -> Result<String, SocketTemplateError> {
-    let ns = &brand.identity.namespace;
-    let daemon_bin = match layout {
-        UserServiceLayout::SystemPackage => format!("/usr/bin/{ns}-daemon"),
-        UserServiceLayout::UserInstall => {
-            format!("%h/.local/share/{ns}/bin/{ns}-daemon")
-        }
-    };
-    render_user_service_template_with(template, &brand.identity.product_name, &daemon_bin)
+    let daemon_bin = user_daemon_bin(brand, layout);
+    render_user_service_template_with(
+        template,
+        &brand.identity.product_name.replace('%', "%%"),
+        &daemon_bin,
+    )
 }
 
 /// Replace every `@socket:<service>@` token with the Protected socket path of `service` on
