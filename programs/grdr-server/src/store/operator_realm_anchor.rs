@@ -9,13 +9,12 @@
 //! appended and verified, so `ha` and `distributed` replicas need persistent per-replica state
 //! storage and an external Keys back end in production (keeping `root.key` outside this directory).
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use grdr_crypto::{
     KeyFileScope, SigningKeypair, public_key_id_b64, read_verified_key_bytes, verify_bytes,
-    write_private_key_bytes,
+    write_private_key_bytes_existing_dir,
 };
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
@@ -27,8 +26,6 @@ use super::ledger_ops::tampered;
 
 const ANCHOR_DOMAIN: &str = "grdr.operator.audit-anchor.v2";
 const MAX_ANCHOR_BYTES: usize = 16 * 1024;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 /// Verified contents of the external audit anchor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,7 +208,6 @@ fn replace_file(path: &Path, mark: &AnchorMark) -> Result<(), CodedError> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    verify_existing_parent_dir(parent, path)?;
     let encoded = serde_json::to_vec(mark).map_err(|err| {
         CodedError::new(
             CODE_STORE_IO,
@@ -219,33 +215,9 @@ fn replace_file(path: &Path, mark: &AnchorMark) -> Result<(), CodedError> {
             "Report this to the maintainers.",
         )
     })?;
-    write_private_key_bytes(path, &encoded, KeyFileScope::User, true)
+    write_private_key_bytes_existing_dir(path, &encoded, KeyFileScope::User, true)
         .map_err(|err| anchor_io("written", path, &err.to_string()))?;
     sync_parent_dir(parent).map_err(|err| anchor_io("synced", path, &err.to_string()))
-}
-
-fn verify_existing_parent_dir(parent: &Path, anchor_path: &Path) -> Result<(), CodedError> {
-    let meta = fs::symlink_metadata(parent)
-        .map_err(|err| anchor_io("written", anchor_path, &err.to_string()))?;
-    if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.is_dir() {
-        return Err(anchor_io(
-            "written",
-            anchor_path,
-            "state directory is not a regular directory",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn is_reparse_point(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-    (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-}
-
-#[cfg(not(windows))]
-fn is_reparse_point(_meta: &fs::Metadata) -> bool {
-    false
 }
 
 fn anchor_io(action: &str, path: &Path, err: &str) -> CodedError {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fs;
 use std::path::PathBuf;
 
 use grdr_model::error::CODE_STORE_IO;
@@ -153,4 +154,40 @@ fn a_state_directory_that_cannot_be_written_fails_the_raise() {
         !missing.exists(),
         "raising the anchor must never create a missing state directory"
     );
+}
+
+#[test]
+fn an_anchor_copied_as_a_private_key_file_reads_back() {
+    let src_dir = state_dir("copy-src");
+    let dst_dir = state_dir("copy-dst");
+    let key = key(7);
+    let pk = key.public_key_b64();
+    let source = AuditAnchor::in_state_dir(Some(&src_dir));
+    source.raise(&key, 4, H2).unwrap();
+
+    let copied = grdr_crypto::read_verified_key_bytes(
+        &src_dir.join(OPERATOR_AUDIT_ANCHOR_FILE),
+        MAX_ANCHOR_BYTES,
+        KeyFileScope::User,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        grdr_crypto::write_private_key_bytes_no_clobber(
+            &dst_dir.join(OPERATOR_AUDIT_ANCHOR_FILE),
+            &copied,
+            KeyFileScope::User,
+        )
+        .unwrap()
+    );
+    let migrated = AuditAnchor::in_state_dir(Some(&dst_dir));
+    assert_eq!(
+        migrated.read_verified(&pk).unwrap(),
+        Some(VerifiedAnchor {
+            entry_count: 4,
+            head_digest: H2.to_owned(),
+        })
+    );
+    let _ = fs::remove_dir_all(src_dir);
+    let _ = fs::remove_dir_all(dst_dir);
 }

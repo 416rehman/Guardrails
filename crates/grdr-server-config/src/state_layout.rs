@@ -125,7 +125,7 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     ),
     entry(
         OPERATOR_AUDIT_ANCHOR_FILE,
-        EntryKind::File,
+        EntryKind::KeyFile,
         state(ClusterHome::StateDir),
     ),
     entry(
