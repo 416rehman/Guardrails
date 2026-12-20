@@ -12,7 +12,7 @@ use super::AppState;
 use super::device_credentials::storage_error;
 use super::kv::{Expect, KvError};
 use super::lane_stream::{
-    Disposition, ExplicitGap, GapQuotaExceeded, LaneStream, SeqRange, StreamOutcome,
+    AppliedStream, Disposition, ExplicitGap, GapQuotaExceeded, LaneStream, SeqRange, StreamOutcome,
 };
 
 pub(crate) const CODE_INGEST_STREAM_QUOTA: &str = "GRDR-INGEST-0001";
@@ -74,10 +74,18 @@ impl DeviceStreams {
     }
 
     /// How complete the device's telemetry is across every reported lane of its newest epoch.
-    /// Lanes that have not reported in that epoch do not hold back `complete_through`.
+    /// Open gaps in older epochs withhold `complete_through` so it cannot skip past missing data.
+    /// Lanes that have not reported in the newest epoch do not hold back `complete_through`.
     pub(super) fn telemetry(&self) -> DeviceTelemetry {
         let newest = self.streams.iter().map(|s| s.epoch).max();
         let complete_through = newest.and_then(|epoch| {
+            let older_has_open_gap = self
+                .streams
+                .iter()
+                .any(|s| s.epoch < epoch && s.has_open_gap());
+            if older_has_open_gap {
+                return None;
+            }
             self.streams
                 .iter()
                 .filter(|s| s.epoch == epoch)
@@ -144,7 +152,7 @@ impl StagedStreams {
         gaps: &[ExplicitGap],
         now: Timestamp,
         limits: &ServerIngestLimits,
-    ) -> Result<StreamOutcome, CodedError> {
+    ) -> Result<AppliedStream, CodedError> {
         let stream = self.next.stream_mut(epoch, lane, now, limits)?;
         stream
             .apply(window, gaps, now, limits.max_gaps_per_stream)
@@ -203,5 +211,77 @@ impl StagedStreams {
             let coded = stream_kv_error(err);
             tracing::error!(code = %coded.code, device_id = %self.device_id, version, "failed to roll back lane streams");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits() -> ServerIngestLimits {
+        grdr_schema::limits::load_embedded_limits()
+            .unwrap()
+            .server
+            .ingest
+    }
+
+    #[test]
+    fn older_epoch_open_gap_holds_back_complete_through() {
+        let now = Timestamp::from_second(100).unwrap();
+        let cfg = limits();
+        let mut streams = StagedStreams {
+            device_id: "dev-1".into(),
+            prior_version: None,
+            committed_version: None,
+            prior: DeviceStreams::default(),
+            next: DeviceStreams::default(),
+        };
+        streams
+            .apply(
+                1,
+                TelemetryLane::Spine,
+                SeqRange::new(1, 1).unwrap(),
+                &[],
+                now,
+                &cfg,
+            )
+            .unwrap();
+        streams
+            .apply(
+                1,
+                TelemetryLane::Spine,
+                SeqRange::new(3, 3).unwrap(),
+                &[],
+                now,
+                &cfg,
+            )
+            .unwrap();
+        streams
+            .apply(
+                2,
+                TelemetryLane::Spine,
+                SeqRange::new(1, 5).unwrap(),
+                &[],
+                now,
+                &cfg,
+            )
+            .unwrap();
+        let held = streams.telemetry();
+        assert_eq!(held.complete_through, None);
+        assert_eq!(held.open_gap_count(), 1);
+
+        streams
+            .apply(
+                1,
+                TelemetryLane::Spine,
+                SeqRange::new(2, 2).unwrap(),
+                &[],
+                now,
+                &cfg,
+            )
+            .unwrap();
+        let released = streams.telemetry();
+        assert_eq!(released.complete_through, Some(5));
+        assert_eq!(released.open_gap_count(), 0);
     }
 }

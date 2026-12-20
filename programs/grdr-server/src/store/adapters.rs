@@ -398,4 +398,19 @@ impl ServerBus {
             Self::Nats(n) => n.commit(consumer_group, stream, partition, offset, checkpoint, fence),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn fetch(
+        &self,
+        ctx: &TenantCtx,
+        stream: &str,
+        partition: u32,
+        after_offset: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<grdr_ports::BusMessage>, CodedError> {
+        match self {
+            Self::Log(l) => l.fetch(ctx, stream, partition, after_offset, limit),
+            Self::Nats(n) => n.fetch(ctx, stream, partition, after_offset, limit),
+        }
+    }
 }

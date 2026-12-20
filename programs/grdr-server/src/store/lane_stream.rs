@@ -58,6 +58,12 @@ pub(crate) struct StreamOutcome {
     pub(crate) expected_seq: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppliedStream {
+    pub(crate) outcome: StreamOutcome,
+    pub(crate) applied_gaps: Vec<ExplicitGap>,
+}
+
 /// The stream would hold more gaps than `max_gaps_per_stream` allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GapQuotaExceeded;
@@ -207,16 +213,23 @@ impl LaneStream {
         gaps: &[ExplicitGap],
         now: Timestamp,
         max_gaps: usize,
-    ) -> Result<StreamOutcome, GapQuotaExceeded> {
+    ) -> Result<AppliedStream, GapQuotaExceeded> {
         if self.received.contains(window) {
-            return Ok(self.outcome(Disposition::Duplicate));
+            return Ok(AppliedStream {
+                outcome: self.outcome(Disposition::Duplicate),
+                applied_gaps: Vec::new(),
+            });
         }
         let mut next = self.clone();
         let disposition = next.apply_new_window(window, gaps, now, max_gaps)?;
         next.check_gap_quota(max_gaps)?;
+        let applied_gaps = newly_applied_gaps(&self.explained, &next.explained);
         next.updated_at = now;
         *self = next;
-        Ok(self.outcome(disposition))
+        Ok(AppliedStream {
+            outcome: self.outcome(disposition),
+            applied_gaps,
+        })
     }
 
     /// The stream's watermarks, reported as an acknowledgement of nothing new.
@@ -243,16 +256,19 @@ impl LaneStream {
         now: Timestamp,
         max_gaps: usize,
     ) -> Result<Disposition, GapQuotaExceeded> {
-        let mut opened_gap = false;
-        for gap in gaps {
-            opened_gap |= self.open_hole_before(gap.range, now, max_gaps)?;
+        let prior_highest = self.covered().highest();
+        let mut sorted: Vec<&ExplicitGap> = gaps.iter().collect();
+        sorted.sort_by_key(|gap| (gap.range.start, gap.range.end));
+        for gap in sorted {
+            self.open_hole_before(gap.range, now, max_gaps)?;
             self.explain(gap, now, max_gaps)?;
         }
-        opened_gap |= self.open_hole_before(window, now, max_gaps)?;
+        self.open_hole_before(window, now, max_gaps)?;
         self.remove_open(window);
         self.received.insert(window);
         self.drop_explained_inside_received();
         self.check_gap_quota(max_gaps)?;
+        let opened_gap = self.open.iter().any(|gap| gap.range.end > prior_highest);
         Ok(if opened_gap {
             Disposition::GapDetected
         } else {
@@ -266,21 +282,20 @@ impl LaneStream {
         incoming: SeqRange,
         now: Timestamp,
         max_gaps: usize,
-    ) -> Result<bool, GapQuotaExceeded> {
+    ) -> Result<(), GapQuotaExceeded> {
         let highest = self.covered().highest();
         let (Some(start), Some(end)) = (highest.checked_add(1), incoming.start.checked_sub(1))
         else {
-            return Ok(false);
+            return Ok(());
         };
         let Some(hole) = SeqRange::new(start, end) else {
-            return Ok(false);
+            return Ok(());
         };
         self.open.push(OpenGap {
             range: hole,
             detected_at: now,
         });
-        self.check_gap_quota(max_gaps)?;
-        Ok(true)
+        self.check_gap_quota(max_gaps)
     }
 
     fn explain(
@@ -366,6 +381,37 @@ impl LaneStream {
                 detected_at,
             })
     }
+}
+
+fn newly_applied_gaps(prior: &[ExplainedRange], next: &[ExplainedRange]) -> Vec<ExplicitGap> {
+    let mut applied = Vec::new();
+    for entry in next {
+        let mut parts = vec![entry.range];
+        for old in prior {
+            if old.reason != entry.reason {
+                continue;
+            }
+            let mut remaining = Vec::with_capacity(parts.len().saturating_add(1));
+            for part in parts {
+                for piece in part.minus(old.range).into_iter().flatten() {
+                    remaining.push(piece);
+                }
+            }
+            parts = remaining;
+            if parts.is_empty() {
+                break;
+            }
+        }
+        for range in parts {
+            applied.push(ExplicitGap {
+                org_id: String::new(),
+                range,
+                reason: entry.reason.clone(),
+                detected_at: entry.detected_at,
+            });
+        }
+    }
+    applied
 }
 
 fn merge_adjacent_explained(sorted: Vec<ExplainedRange>) -> Vec<ExplainedRange> {

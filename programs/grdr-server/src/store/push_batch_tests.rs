@@ -524,3 +524,68 @@ async fn foreign_org_gap_is_refused_and_gap_only_batch_persists_on_disk() {
     drop(disk_state);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn disk_archive_records_only_uncovered_applied_gap_subranges() {
+    let dir = std::env::temp_dir().join(format!("grdr-gap-uncovered-{}", uuid::Uuid::now_v7()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let disk_state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let app = routes::build_router(disk_state.clone(), None);
+    let ep = TestEndpoint::named(&disk_state, "disk-gap-sub");
+    ep.enrol(&app, &disk_state, "disk-gap-sub-host").await;
+
+    push(&disk_state, &ep, 1, &["a1", "a2"]).await;
+    disk_state
+        .push_batch(
+            &proof(&disk_state, &ep),
+            SequencedBatch {
+                device_id: ep.id.clone(),
+                epoch: TEST_EPOCH,
+                lane: TEST_LANE,
+                content: PushContent::Window(WindowRecords {
+                    range: SeqRange::new(5, 6).unwrap(),
+                    gaps: vec![ExplicitGap {
+                        org_id: String::new(),
+                        range: SeqRange::new(1, 5).unwrap(),
+                        reason: GapReason::SpoolFull,
+                        detected_at: Timestamp::now(),
+                    }],
+                    attempts: records(&ep.id, &["a5"]).attempts,
+                    receipts: Vec::new(),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    disk_state
+        .push_batch(
+            &proof(&disk_state, &ep),
+            SequencedBatch {
+                device_id: ep.id.clone(),
+                epoch: TEST_EPOCH,
+                lane: TEST_LANE,
+                content: PushContent::Window(WindowRecords {
+                    range: SeqRange::new(7, 7).unwrap(),
+                    gaps: vec![ExplicitGap {
+                        org_id: String::new(),
+                        range: SeqRange::new(1, 2).unwrap(),
+                        reason: GapReason::ClockJump,
+                        detected_at: Timestamp::now(),
+                    }],
+                    attempts: Vec::new(),
+                    receipts: Vec::new(),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+    let archived = disk_state.storage.as_ref().unwrap().archived_gap_records();
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0]["start_seq"], 3);
+    assert_eq!(archived[0]["end_seq"], 4);
+
+    drop(app);
+    drop(disk_state);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -198,6 +198,7 @@ impl AppState {
         let org_id: String;
         let committed: usize;
         let stream_outcome: StreamOutcome;
+        let applied_gaps: Vec<ExplicitGap>;
         {
             let mut guard = self.inner.write().await;
             let (_, device_keys) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
@@ -217,7 +218,7 @@ impl AppState {
                 ));
             }
             let mut streams = self.load_lane_streams(device_id)?;
-            stream_outcome = streams.apply(
+            let applied = streams.apply(
                 epoch,
                 lane,
                 window.range,
@@ -225,6 +226,8 @@ impl AppState {
                 now,
                 &self.limits.server.ingest,
             )?;
+            stream_outcome = applied.outcome;
+            applied_gaps = applied.applied_gaps;
             if stream_outcome.disposition == Disposition::Duplicate {
                 return Ok(outcome(stream_outcome, accepted));
             }
@@ -286,13 +289,13 @@ impl AppState {
                 if committed > 0 {
                     storage.append_and_commit_batch(&batch)?;
                 }
-                if !window.gaps.is_empty() {
+                if !applied_gaps.is_empty() {
                     storage.append_and_commit_gap_records(
                         device_id,
                         &org_id,
                         epoch,
                         lane,
-                        &window.gaps,
+                        &applied_gaps,
                     )?;
                 }
             }

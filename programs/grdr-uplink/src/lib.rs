@@ -34,6 +34,7 @@ pub mod watermark;
 pub mod worker;
 mod worker_checkin;
 mod worker_connect;
+mod worker_flush;
 mod worker_http;
 mod worker_ipc;
 mod worker_pool;

@@ -39,6 +39,29 @@ impl EmbeddedStorage {
         self.append_events(device_id, Vec::new(), &archive)
     }
 
+    #[cfg(test)]
+    pub(crate) fn archived_gap_records(&self) -> Vec<Value> {
+        use grdr_ports::TenantCtx;
+
+        let ctx = TenantCtx::Single(self.org_ctx.clone());
+        let messages = self
+            .bus
+            .fetch(&ctx, EVENTS_STREAM, 0, None, 1000)
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for msg in messages {
+            let Ok(rows) = serde_json::from_slice::<Vec<Value>>(&msg.payload) else {
+                continue;
+            };
+            for row in rows {
+                if row.get("kind").and_then(Value::as_str) == Some("gap_record") {
+                    out.push(row);
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn append_and_commit_batch(
         &self,
         batch: &BatchEventsInput,
