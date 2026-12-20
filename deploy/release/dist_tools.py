@@ -47,6 +47,8 @@ def _validate_https_url(field: str, value: str) -> str:
         raise ValueError(f"dist.toml {field} must be a valid https:// URL: {value!r}") from err
     if parsed.scheme != "https" or not raw_host or parsed.username is not None or parsed.password is not None:
         raise ValueError(f"dist.toml {field} must be an https:// URL without userinfo: {value!r}")
+    if parsed.query or parsed.fragment or "?" in value or "#" in value:
+        raise ValueError(f"dist.toml {field} must not contain query or fragment: {value!r}")
     try:
         port = parsed.port
     except ValueError as err:
@@ -56,12 +58,21 @@ def _validate_https_url(field: str, value: str) -> str:
     if "%" in raw_host:
         raise ValueError(f"dist.toml {field} must not contain percent-encoded host: {value!r}")
     if ":" in raw_host or "[" in raw_host:
+        if not authority.startswith("[") or authority.count("[") != 1 or authority.count("]") != 1:
+            raise ValueError(f"dist.toml {field} has invalid IP host: {value!r}")
+        after_bracket = authority.split("]", 1)[1]
+        if after_bracket and not re.fullmatch(r":[0-9]+", after_bracket):
+            raise ValueError(f"dist.toml {field} has invalid IP host: {value!r}")
         try:
             addr = ipaddress.ip_address(raw_host)
         except ValueError as err:
             raise ValueError(f"dist.toml {field} has invalid IP host: {value!r}") from err
-        host = f"[{addr.compressed}]" if addr.version == 6 else str(addr)
+        if addr.version != 6:
+            raise ValueError(f"dist.toml {field} has invalid IP host: {value!r}")
+        host = f"[{addr.compressed}]"
     else:
+        if "[" in authority or "]" in authority:
+            raise ValueError(f"dist.toml {field} has invalid IP host: {value!r}")
         norm = raw_host.rstrip(".").lower()
         labels = norm.split(".")
         if not norm or len(norm) > 253 or any(not HOSTNAME_LABEL_RE.match(lbl) for lbl in labels):
@@ -73,10 +84,7 @@ def _validate_https_url(field: str, value: str) -> str:
         norm_path = ""
     elif not norm_path.startswith("/"):
         norm_path = f"/{norm_path}"
-    key = f"https://{host}:{eff_port}{norm_path.rstrip('/')}"
-    if parsed.query:
-        key += f"?{parsed.query}"
-    return key
+    return f"https://{host}:{eff_port}{norm_path.rstrip('/')}"
 
 
 def _check_safe_path(field: str, path: str, *, allow_absolute: bool) -> None:

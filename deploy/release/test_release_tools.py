@@ -1414,11 +1414,98 @@ class ReleaseToolsTests(unittest.TestCase):
                     ),
                     "percent-encoded host",
                 ),
+                (
+                    "query-string",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x?token=1"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "bare-query",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x?"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "fragment",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x#top"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "bare-fragment",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x#"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "bracketed-ipv4",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[127.0.0.1]/x"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "bracketed-hostname",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[docs.example]/x"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "bracketed-ipv6-trailing",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[::1]junk:443/x"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "unbracketed-ipv6",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://::1/x"',
+                        1,
+                    ),
+                    "https:// URL without userinfo",
+                ),
             ]:
                 bad_dist = Path(tmp) / f"{label}.toml"
                 bad_dist.write_text(mutated, "utf-8")
                 with self.assertRaisesRegex(ValueError, pattern):
                     rt.render_default_install_config(bad_dist)
+
+            ipv6_dist = Path(tmp) / "ipv6.toml"
+            ipv6_dist.write_text(
+                base_dist.replace(
+                    'docs_origin = "https://416rehman.github.io/Guardrails"',
+                    'docs_origin = "https://[2001:db8::1]:8443/docs"',
+                    1,
+                ),
+                "utf-8",
+            )
+            ipv6_rendered = rt.render_default_install_config(ipv6_dist)
+            self.assertEqual(
+                tomllib.loads(ipv6_rendered)["endpoints"]["docs_origin"],
+                "https://[2001:db8::1]:8443/docs",
+            )
 
             unicode_dist = Path(tmp) / "unicode.toml"
             unicode_dist.write_text(
