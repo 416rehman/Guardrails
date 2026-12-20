@@ -10,6 +10,7 @@ pub const CODE_COMPAT_INVALID_RANGE: &str = "GRDR-COMPAT-0002";
 pub const CODE_COMPAT_UNSUPPORTED_VERSION: &str = "GRDR-COMPAT-0003";
 pub const CODE_COMPAT_FORBIDDEN_JUMP: &str = "GRDR-COMPAT-0004";
 pub const CODE_COMPAT_INVALID_CONTRACT: &str = "GRDR-COMPAT-0005";
+pub const CODE_COMPAT_UNKNOWN_RELEASE: &str = "GRDR-COMPAT-0006";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompatError {
@@ -18,6 +19,7 @@ pub enum CompatError {
     UnsupportedVersion(String),
     ForbiddenUpgradeJump(String),
     InvalidSupportContract(String),
+    UnknownRelease(String),
 }
 
 impl CompatError {
@@ -29,6 +31,7 @@ impl CompatError {
             Self::UnsupportedVersion(_) => CODE_COMPAT_UNSUPPORTED_VERSION,
             Self::ForbiddenUpgradeJump(_) => CODE_COMPAT_FORBIDDEN_JUMP,
             Self::InvalidSupportContract(_) => CODE_COMPAT_INVALID_CONTRACT,
+            Self::UnknownRelease(_) => CODE_COMPAT_UNKNOWN_RELEASE,
         }
     }
 }
@@ -64,6 +67,12 @@ impl fmt::Display for CompatError {
                 write!(
                     f,
                     "{CODE_COMPAT_INVALID_CONTRACT}: invalid support contract: {detail}"
+                )
+            }
+            Self::UnknownRelease(version) => {
+                write!(
+                    f,
+                    "{CODE_COMPAT_UNKNOWN_RELEASE}: release {version} is not in the release catalogue"
                 )
             }
         }

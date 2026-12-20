@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (774 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (775 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -171,6 +171,7 @@ Generated automatically from `contracts/codes/registry.toml` (774 registered cod
 | `GRDR-COMPAT-0003` | `grdr-compat` | `crates/grdr-compat/src/codes.rs` |
 | `GRDR-COMPAT-0004` | `grdr-compat` | `crates/grdr-compat/src/codes.rs` |
 | `GRDR-COMPAT-0005` | `grdr-compat` | `crates/grdr-compat/src/codes.rs` |
+| `GRDR-COMPAT-0006` | `grdr-compat` | `crates/grdr-compat/src/codes.rs` |
 | `GRDR-COMPLY-0001` | `grdr-comply` | `crates/grdr-comply/src/lib.rs` |
 | `GRDR-COMPLY-0002` | `grdr-comply` | `crates/grdr-comply/src/lib.rs` |
 | `GRDR-COMPLY-0003` | `grdr-comply` | `crates/grdr-comply/src/lib.rs` |
