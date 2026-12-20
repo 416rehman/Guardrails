@@ -41,19 +41,20 @@ impl AppState {
 
         let (receipt, org_id) = {
             let mut guard = self.inner.write().await;
-            let org_id = guard
+            let mut staged = guard.clone();
+            let org_id = staged
                 .org_for_record(&attempt.session_id, &attempt.device_id)
                 .to_owned();
-            let mut sess_state = session::replay_session_states(&guard.attempts, &guard.receipts)
+            let mut sess_state = session::replay_session_states(&staged.attempts, &staged.receipts)
                 .remove(&attempt.session_id)
                 .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
             let mut receipt = {
-                let packs = guard.packs_for(&org_id).to_vec();
-                let kill_switch = guard.kill_switch_for(&org_id).clone();
+                let packs = staged.packs_for(&org_id).to_vec();
+                let kill_switch = staged.kill_switch_for(&org_id).clone();
                 policy::evaluate_with_session(
                     &attempt,
                     &packs,
-                    &mut guard.grants,
+                    &mut staged.grants,
                     &kill_switch,
                     &mut sess_state,
                     now,
@@ -66,11 +67,32 @@ impl AppState {
                     "Check the server signing key and retry.",
                 )
             })?;
+            record_attempt_and_receipt(&mut staged, attempt.clone(), receipt.clone(), now);
+            let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
+            let detect_report = self.detect.evaluate(
+                &mut staged,
+                &org_id,
+                local,
+                crate::detect::observe_decision(&attempt, &receipt),
+                self.detect_clock(now),
+            )?;
             if let Some(storage) = &self.storage {
                 storage.record_decision_audit(&self.signing_key, &receipt)?;
+                storage.quarantine_detect_states(&detect_report.quarantined)?;
             }
-            record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
-            self.persist_store(&guard)?;
+            self.persist_store_snapshot(&staged)?;
+            if let Some(storage) = &self.storage
+                && let Some(next_state) = staged.detections.detect.get(&org_id)
+                && guard.detections.detect.get(&org_id) != Some(next_state)
+                && let Err(err) = storage.persist_detect_state(&org_id, next_state)
+            {
+                if let Err(rollback_err) = self.persist_store_snapshot(&guard) {
+                    tracing::error!(code = %rollback_err.code, "failed to restore snapshot after detect state write error");
+                }
+                return Err(err);
+            }
+            *guard = staged;
+            self.observe_live_feed(&guard);
             (receipt, org_id)
         };
 

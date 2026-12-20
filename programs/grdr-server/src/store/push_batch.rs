@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ActionAttempt, BatchEventsInput, CodedError, DecisionReceipt, Grant, TelemetryLane,
 };
@@ -203,6 +204,18 @@ impl AppState {
             let device_id = endpoint.proof.device_id.as_str();
             org_id = self.bound_device_org(&guard, device_id)?;
             check_ownership(&guard, &batch, &window.gaps, device_id, &org_id)?;
+            let max_id_bytes = self.limits.server.detect.max_id_bytes;
+            if batch.attempts.iter().any(|attempt| {
+                !grdr_model::proto_conv::is_valid_event_id(&attempt.id, max_id_bytes)
+            }) || batch.receipts.iter().any(|receipt| {
+                !grdr_model::proto_conv::is_valid_event_id(&receipt.attempt_id, max_id_bytes)
+            }) {
+                return Err(CodedError::new(
+                    CODE_INVALID_INPUT,
+                    "Attempt ID is empty, too long, or contains disallowed characters.",
+                    "Provide a valid attempt ID within server.detect.max_id_bytes.",
+                ));
+            }
             let mut streams = self.load_lane_streams(device_id)?;
             stream_outcome = streams.apply(
                 epoch,
@@ -248,7 +261,16 @@ impl AppState {
                 &mut batch,
                 &device_keys,
             );
-            self.apply_batch_records(&mut staged, &batch, grants, device_id, now);
+            let device_name = self.apply_batch_records(&mut staged, &batch, grants, device_id, now);
+            let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
+            let observed = crate::detect::observe_batch(&batch, &staged.attempts, &device_name)?;
+            let detect_report = self.detect.evaluate(
+                &mut staged,
+                &org_id,
+                local,
+                observed,
+                self.detect_clock(now),
+            )?;
 
             if let Some(device) = staged.devices.iter_mut().find(|d| d.id == device_id) {
                 device.telemetry = streams.telemetry();
@@ -260,6 +282,7 @@ impl AppState {
             // Persist evidence and archive gaps before advancing lane_streams so a failure or
             // crash can never make a retry appear as a Duplicate and drop records.
             if let Some(storage) = &self.storage {
+                storage.quarantine_detect_states(&detect_report.quarantined)?;
                 if committed > 0 {
                     storage.append_and_commit_batch(&batch)?;
                 }
@@ -274,6 +297,14 @@ impl AppState {
                 }
             }
             self.persist_store_snapshot(&staged)?;
+            if let Some(storage) = &self.storage
+                && let Some(next_state) = staged.detections.detect.get(&org_id)
+                && guard.detections.detect.get(&org_id) != Some(next_state)
+                && let Err(err) = storage.persist_detect_state(&org_id, next_state)
+            {
+                self.rollback_ingest_store(&guard, &staged, &staged_dedup, &streams);
+                return Err(err);
+            }
             if let Err(err) = staged_dedup.commit(self) {
                 self.rollback_ingest_store(&guard, &staged, &staged_dedup, &streams);
                 return Err(err);
@@ -323,7 +354,7 @@ impl AppState {
         mut updated_grants: HashMap<usize, Grant>,
         device_id: &str,
         now: Timestamp,
-    ) {
+    ) -> String {
         let device_name = staged
             .devices
             .iter()
@@ -341,5 +372,6 @@ impl AppState {
             record_receipt_side_effects(staged, &org, &device_name, receipt, now);
             staged.receipts.push(receipt.clone());
         }
+        device_name
     }
 }

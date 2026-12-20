@@ -332,3 +332,40 @@ fn proto_to_artifact_and_mcp_cap_their_source_agent_lists() {
     let res = run_source_agent_caps();
     assert!(res.is_ok(), "{res:?}");
 }
+
+#[test]
+fn proto_to_attempt_and_receipt_reject_bad_event_ids() {
+    use grdr_model::proto_conv::proto_to_receipt;
+
+    let max = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .detect
+        .max_id_bytes;
+    let oversized = "a".repeat(max.saturating_add(1));
+    for bad in [oversized.as_str(), "bad id", "bad\nid", "bad\u{202E}id"] {
+        assert!(
+            proto_to_attempt(pb::ActionAttempt {
+                id: bad.to_owned(),
+                ..Default::default()
+            })
+            .is_err(),
+            "attempt id `{bad}` must be rejected"
+        );
+        assert!(
+            proto_to_receipt(pb::DecisionReceipt {
+                attempt_id: bad.to_owned(),
+                ..Default::default()
+            })
+            .is_err(),
+            "receipt attempt_id `{bad}` must be rejected"
+        );
+    }
+    assert!(
+        proto_to_attempt(pb::ActionAttempt {
+            id: "att_01-ok.v2:9".to_owned(),
+            ..Default::default()
+        })
+        .is_ok()
+    );
+}

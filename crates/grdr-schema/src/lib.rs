@@ -10,6 +10,7 @@ pub mod capture;
 #[cfg(feature = "cedar")]
 pub mod cedar;
 pub mod codes;
+pub mod cold_store;
 pub mod defaults;
 mod defaults_parse;
 mod defaults_telemetry;
@@ -41,6 +42,7 @@ mod limits_rpc;
 mod limits_sections;
 mod limits_sections_server;
 mod limits_server;
+mod limits_session;
 mod limits_session_join;
 mod limits_tls;
 mod limits_types;
