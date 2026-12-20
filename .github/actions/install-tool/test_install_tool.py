@@ -1001,15 +1001,44 @@ class CheckReleaseTest(Offline):
         def missing(command, timeout):
             raise FileNotFoundError(command[0])
         cases = {
-            "gh missing": missing,
-            "gh exiting 1": lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b""),
-            "output that is not JSON": lambda command, timeout: subprocess.CompletedProcess(command, 0, b"assets", b""),
-            "JSON without assets": lambda command, timeout: subprocess.CompletedProcess(command, 0, b'{"tagName": "v1"}', b""),
+            "gh missing": (missing, "FileNotFoundError"),
+            "gh exiting 1": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"secret-token-value"),
+                "exited 1",
+            ),
+            "gh rate limited": (
+                lambda command, timeout: subprocess.CompletedProcess(
+                    command, 1, b"", b"API rate limit exceeded for installation secret-token-value"
+                ),
+                "rate limit exceeded",
+            ),
+            "gh http 404": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"release not found"),
+                "HTTP 404",
+            ),
+            "gh http 503": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 503: Service Unavailable"),
+                "HTTP 503",
+            ),
+            "output that is not JSON": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 0, b"assets", b""),
+                "invalid JSON",
+            ),
+            "JSON without assets": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 0, b'{"tagName": "v1"}', b""),
+                "no asset list",
+            ),
+            "malformed asset entry": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 0, b'{"assets": [{}]}', b""),
+                "invalid asset entry",
+            ),
         }
-        for name, run in cases.items():
+        for name, (run, expected_reason) in cases.items():
             with self.subTest(case=name), self.assertRaises(install_tool.Refusal) as refused:
                 self.check("buf", run)
             self.assertEqual(refused.exception.code, "GRDR-SUPPLY-0006")
+            self.assertIn(expected_reason, refused.exception.reason)
+            self.assertNotIn("secret-token-value", refused.exception.reason)
 
 
 class ReleaseCheckScopeTest(Folder):
