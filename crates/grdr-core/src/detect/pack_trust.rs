@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use grdr_crypto::{validate_public_key_b64, verify_ed25519_raw};
+use grdr_crypto::{sha256_hex, validate_public_key_b64, verify_ed25519_raw};
 
 use crate::detect::types::DetectError;
 
@@ -191,6 +191,26 @@ pub(crate) fn verify_pack_ed25519_strict(
     verify_ed25519_raw(&pub_arr, &msg, &sig_arr).map_err(|_| {
         DetectError::ResponseBreaker("Ed25519 pack signature verification failed".into())
     })
+}
+
+/// Checks the bytes and length of a member of a verified pack manifest.
+pub fn verify_pack_file(
+    path: &str,
+    bytes: &[u8],
+    expected_sha: &str,
+    expected_len: u64,
+) -> Result<(), DetectError> {
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != expected_len {
+        return Err(DetectError::ResponseBreaker(format!(
+            "signed file length mismatch for `{path}`"
+        )));
+    }
+    if sha256_hex(bytes) != expected_sha {
+        return Err(DetectError::ResponseBreaker(format!(
+            "signed file SHA-256 mismatch for `{path}`"
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn is_lower_hex_sha256(val: &str) -> bool {

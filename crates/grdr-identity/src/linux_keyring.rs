@@ -60,7 +60,10 @@ pub(crate) fn add_user_key(description: &str, payload: &[u8]) -> Result<i32, Ide
     }
     let key_id = i32::try_from(serial)
         .map_err(|_| IdentityError::SecretStore("key serial out of range".to_string()))?;
-    grant_owner_perms(key_id)?;
+    if let Err(err) = grant_owner_perms(key_id) {
+        let _ = revoke_user_key(key_id);
+        return Err(err);
+    }
     Ok(key_id)
 }
 
@@ -81,6 +84,9 @@ fn grant_owner_perms(serial: i32) -> Result<(), IdentityError> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if session_links_user_keyring()? {
+        if set_key_perms(serial).is_ok() {
+            return Ok(());
+        }
         return Err(IdentityError::SecretStore(format!(
             "Linux keyctl KEYCTL_SETPERM failed ({first_err})"
         )));
@@ -110,7 +116,7 @@ fn grant_owner_perms(serial: i32) -> Result<(), IdentityError> {
         reason = "Remove the temporary KEY_SPEC_USER_KEYRING link from the session keyring."
     )]
     // SAFETY: KEYCTL_UNLINK takes only keyring constants and no pointers.
-    let _ = unsafe {
+    let unlink_rc = unsafe {
         libc::syscall(
             libc::SYS_keyctl,
             KEYCTL_UNLINK,
@@ -118,9 +124,25 @@ fn grant_owner_perms(serial: i32) -> Result<(), IdentityError> {
             KEY_SPEC_SESSION_KEYRING,
         )
     };
-    retry.map_err(|err| {
-        IdentityError::SecretStore(format!("Linux keyctl KEYCTL_SETPERM failed ({err})"))
-    })
+    let unlink_err = if unlink_rc < 0 {
+        let err = std::io::Error::last_os_error();
+        let raw = err.raw_os_error();
+        (raw != Some(libc::ENOKEY) && raw != Some(libc::ENOENT)).then_some(err)
+    } else {
+        None
+    };
+    match (retry, unlink_err) {
+        (Ok(()), None) => Ok(()),
+        (Err(err), None) => Err(IdentityError::SecretStore(format!(
+            "Linux keyctl KEYCTL_SETPERM failed ({err})"
+        ))),
+        (Ok(()), Some(err)) => Err(IdentityError::SecretStore(format!(
+            "Linux keyctl KEYCTL_UNLINK failed ({err})"
+        ))),
+        (Err(setperm_err), Some(unlink_err)) => Err(IdentityError::SecretStore(format!(
+            "Linux keyctl KEYCTL_SETPERM failed ({setperm_err}); KEYCTL_UNLINK failed ({unlink_err})"
+        ))),
+    }
 }
 
 fn set_key_perms(serial: i32) -> Result<(), std::io::Error> {

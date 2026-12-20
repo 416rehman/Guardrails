@@ -16,8 +16,8 @@ use crate::analyze::pack_io::{
 };
 use crate::detect::json_strict::reject_duplicate_json_keys;
 use crate::detect::pack_lint_toml::{SIGNABLE_PACK_KINDS, parse_pack_toml_with_kinds};
-pub use crate::detect::pack_trust::parse_trust_roots_toml;
 use crate::detect::pack_trust::{is_lower_hex_sha256, verify_pack_ed25519_strict};
+pub use crate::detect::pack_trust::{parse_trust_roots_toml, verify_pack_file};
 use crate::detect::types::{DetectError, VerifiedDetectionContent};
 use grdr_model::Mode;
 
@@ -287,26 +287,6 @@ fn verify_pack_manifest(
         verified_file_sha256s,
         verified_rule_sha256s,
     })
-}
-
-/// Checks the bytes and length of a member of a verified pack manifest.
-pub fn verify_pack_file(
-    path: &str,
-    bytes: &[u8],
-    expected_sha: &str,
-    expected_len: u64,
-) -> Result<(), DetectError> {
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != expected_len {
-        return Err(DetectError::ResponseBreaker(format!(
-            "signed file length mismatch for `{path}`"
-        )));
-    }
-    if sha256_hex(bytes) != expected_sha {
-        return Err(DetectError::ResponseBreaker(format!(
-            "signed file SHA-256 mismatch for `{path}`"
-        )));
-    }
-    Ok(())
 }
 
 /// Loads and cryptographically verifies a signed detection pack directory on disk against `trust-roots.toml`.
