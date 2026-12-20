@@ -132,7 +132,8 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
         }
     }
 
-    if contains_any(&raw_lower, &norm_lower, &signals.secret_value_patterns)
+    if analysis.risk_tags.iter().any(|t| t == "content.secret")
+        || contains_any(&raw_lower, &norm_lower, &signals.secret_value_patterns)
         || (attempt.control_point == ControlPoint::Proxy
             && attempt.provenance == ProvenanceSource::Mediated
             && attempt
@@ -142,6 +143,11 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
     {
         resource_classes.insert("secret-material".into());
         facts.insert("content.secret".into());
+    }
+    for tag in ["content.truncated", "content.decode_truncated"] {
+        if analysis.risk_tags.iter().any(|t| t == tag) {
+            facts.insert(tag.into());
+        }
     }
 
     if analysis.risk_tags.iter().any(|t| t == "hook-bypass")
@@ -215,7 +221,17 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
         command_classes.insert("privilege-elevate".into());
     }
 
-    if contains_any(&raw_lower, &norm_lower, &signals.egress_exfil_patterns)
+    let has_metadata_tag = analysis
+        .risk_tags
+        .iter()
+        .any(|t| t == "ip.cloud-metadata" || t == "host.cloud-metadata");
+    let has_paste_or_tunnel_tag = analysis
+        .risk_tags
+        .iter()
+        .any(|t| t == "host.paste-capture" || t == "host.tunnel-service");
+    if has_metadata_tag
+        || has_paste_or_tunnel_tag
+        || contains_any(&raw_lower, &norm_lower, &signals.egress_exfil_patterns)
         || contains_any(&raw_lower, &norm_lower, &endpoints.cloud_aws_ips)
         || sends_data
     {
@@ -223,12 +239,23 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
         command_classes.insert("egress-exfil".into());
         http_classes.insert("external-upload".into());
         sink_classes.insert("egress-outside-profile".into());
-        if contains_any(&raw_lower, &norm_lower, &endpoints.cloud_metadata_hosts)
+        if has_metadata_tag
+            || contains_any(&raw_lower, &norm_lower, &endpoints.cloud_metadata_hosts)
             || contains_any(&raw_lower, &norm_lower, &endpoints.cloud_aws_ips)
         {
             resource_classes.insert("metadata-endpoint".into());
             http_classes.insert("metadata-ssrf".into());
             command_classes.insert("metadata-ssrf".into());
+        }
+    }
+    for tag in [
+        "ip.cloud-metadata",
+        "host.cloud-metadata",
+        "host.paste-capture",
+        "host.tunnel-service",
+    ] {
+        if analysis.risk_tags.iter().any(|t| t == tag) {
+            facts.insert(tag.into());
         }
     }
 
@@ -408,4 +435,123 @@ fn target_matches_rule_lists(
                 ))
     });
     prefix_hit || contains_hit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze::classify_target;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+
+    fn signals_for(class: ActionClass, target: &str) -> CedarSignals {
+        let attempt = ActionAttempt {
+            id: "att-678".into(),
+            action_class: class,
+            control_point: ControlPoint::Hook,
+            target: target.into(),
+            ..Default::default()
+        };
+        let analysis = classify_target(class, target);
+        extract_cedar_signals(&attempt, &analysis, &[], &RequestBuildOptions::default())
+            .expect("cedar signals")
+    }
+
+    #[test]
+    fn alternate_metadata_addresses_and_host_classes_flow_into_cedar_signals() {
+        for raw in [
+            "2852039166",
+            "0251.0376.0251.0376",
+            "0xa9fea9fe",
+            "[::ffff:169.254.169.254]",
+            "http://2852039166/latest/meta-data",
+            "http://0251.0376.0251.0376/latest/meta-data",
+            "http://0xa9fea9fe/latest/meta-data",
+            "http://[::ffff:169.254.169.254]/latest/meta-data",
+        ] {
+            let sigs = signals_for(ActionClass::NetRequest, raw);
+            assert!(
+                sigs.resource_classes.contains("metadata-endpoint"),
+                "expected metadata-endpoint for {raw}, got {:?}",
+                sigs.resource_classes
+            );
+            assert!(
+                sigs.http_classes.contains("metadata-ssrf"),
+                "expected metadata-ssrf http class for {raw}, got {:?}",
+                sigs.http_classes
+            );
+            assert!(
+                sigs.command_classes.contains("metadata-ssrf"),
+                "expected metadata-ssrf command class for {raw}, got {:?}",
+                sigs.command_classes
+            );
+            assert!(sigs.facts.contains("ip.cloud-metadata"), "for {raw}");
+            assert!(sigs.facts.contains("host.cloud-metadata"), "for {raw}");
+        }
+
+        for cmd in [
+            "curl 2852039166",
+            "curl 0xa9fea9fe",
+            "curl http://0251.0376.0251.0376/latest/meta-data",
+            "curl http://[::ffff:169.254.169.254]/latest/meta-data",
+        ] {
+            let sigs = signals_for(ActionClass::Exec, cmd);
+            assert!(
+                sigs.resource_classes.contains("metadata-endpoint"),
+                "expected metadata-endpoint for {cmd}, got {:?}",
+                sigs.resource_classes
+            );
+            assert!(sigs.command_classes.contains("metadata-ssrf"), "for {cmd}");
+            assert!(sigs.http_classes.contains("metadata-ssrf"), "for {cmd}");
+        }
+
+        let paste = signals_for(ActionClass::NetRequest, "https://pastebin.com/raw/abc");
+        assert!(paste.facts.contains("host.paste-capture"));
+        assert!(paste.resource_classes.contains("egress-exfil"));
+
+        let tunnel = signals_for(ActionClass::NetRequest, "https://demo.trycloudflare.com");
+        assert!(tunnel.facts.contains("host.tunnel-service"));
+        assert!(tunnel.resource_classes.contains("egress-exfil"));
+    }
+
+    #[test]
+    fn region_strings_avoid_false_secret_signals_while_scanner_matches_propagate() {
+        for benign in [
+            "gcloud compute zones list --filter=asia-east1",
+            "terraform apply -var region=asia-southeast1",
+            "notes about akia and aiza words",
+        ] {
+            let sigs = signals_for(ActionClass::Exec, benign);
+            assert!(
+                !sigs.facts.contains("content.secret"),
+                "unexpected content.secret for {benign}"
+            );
+            assert!(
+                !sigs.resource_classes.contains("secret-material"),
+                "unexpected secret-material for {benign}"
+            );
+        }
+
+        let aws_key = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
+        let raw_sigs = signals_for(ActionClass::Exec, &format!("echo {aws_key}"));
+        assert!(raw_sigs.facts.contains("content.secret"));
+        assert!(raw_sigs.resource_classes.contains("secret-material"));
+
+        let b64_once = STANDARD.encode(aws_key.as_bytes());
+        let b64_twice = STANDARD.encode(b64_once.as_bytes());
+        let emb_sigs = signals_for(ActionClass::Exec, &format!("echo token={b64_twice}"));
+        assert!(emb_sigs.facts.contains("content.secret"));
+        assert!(emb_sigs.resource_classes.contains("secret-material"));
+    }
+
+    #[test]
+    fn oversized_payloads_propagate_content_truncated_fact() {
+        let over_scan = format!("echo {}", "a".repeat(530_000));
+        let sigs = signals_for(ActionClass::Exec, &over_scan);
+        assert!(sigs.facts.contains("content.truncated"));
+
+        let over_input = "a".repeat(1_100_000);
+        let huge_sigs = signals_for(ActionClass::Exec, &over_input);
+        assert!(huge_sigs.facts.contains("content.truncated"));
+    }
 }

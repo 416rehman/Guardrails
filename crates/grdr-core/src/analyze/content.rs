@@ -8,7 +8,9 @@ use std::cmp::Reverse;
 use serde::{Deserialize, Serialize};
 
 use crate::analyze::content_rules::{scan_layer_bytes, scan_layer_bytes_with_catalog};
-use crate::analyze::decode::{DecodeStatus, decode_payload_layers_checked};
+use crate::analyze::decode::{
+    DecodeStatus, decode_embedded_tokens_checked, decode_payload_layers_checked,
+};
 use crate::analyze::pack_lists::ContentRecogniserCatalog;
 use crate::analyze::types::{AnalyzeFact, AnalyzeLimits, FactOriginTag, Span};
 
@@ -193,10 +195,22 @@ fn redact_sensitive_text_internal(raw: &str, hmac_key: Option<&[u8]>) -> String 
         if end_off == start_off {
             break;
         }
-        if let Some(chunk) = raw.as_bytes().get(start_off..end_off)
-            && scan_layer_bytes(chunk, start_off, 0, hmac_key, &mut matches, &mut facts).is_err()
-        {
-            return "[REDACTED:content.catalog_unavailable:redacted]".into();
+        if let Some(chunk) = raw.as_bytes().get(start_off..end_off) {
+            if scan_layer_bytes(chunk, start_off, 0, hmac_key, &mut matches, &mut facts).is_err() {
+                return "[REDACTED:content.catalog_unavailable:redacted]".into();
+            }
+            if scan_decoded_redaction_spans(
+                chunk,
+                start_off,
+                chunk_size,
+                hmac_key,
+                &mut matches,
+                &mut facts,
+            )
+            .is_err()
+            {
+                return "[REDACTED:content.catalog_unavailable:redacted]".into();
+            }
         }
         if end_off >= raw.len() {
             break;
@@ -255,6 +269,91 @@ pub fn token_entropy_milli_bits(token: &str) -> u32 {
         }
     }
     round_milli_bits_to_u32(entropy * 1000.0)
+}
+
+fn scan_decoded_redaction_spans(
+    chunk: &[u8],
+    offset_base: usize,
+    max_scan: usize,
+    hmac_key: Option<&[u8]>,
+    matches: &mut Vec<ContentFindingMatch>,
+    facts: &mut Vec<AnalyzeFact>,
+) -> Result<(), &'static str> {
+    let embedded = decode_embedded_tokens_checked(chunk);
+    if !embedded.is_empty() {
+        for item in embedded {
+            record_decoded_span_redaction(
+                offset_base.saturating_add(item.start),
+                offset_base.saturating_add(item.end),
+                &item.variants,
+                item.status,
+                max_scan,
+                hmac_key,
+                matches,
+                facts,
+            )?;
+        }
+        return Ok(());
+    }
+    let (layers, variants, status) = decode_payload_layers_checked(chunk);
+    if layers == 0 && status.is_none() {
+        return Ok(());
+    }
+    let lead_ws = chunk.iter().take_while(|b| b.is_ascii_whitespace()).count();
+    let trail_ws = chunk
+        .iter()
+        .rev()
+        .take_while(|b| b.is_ascii_whitespace())
+        .count();
+    let span_start = offset_base.saturating_add(lead_ws);
+    let span_end = offset_base.saturating_add(chunk.len().saturating_sub(trail_ws));
+    record_decoded_span_redaction(
+        span_start, span_end, &variants, status, max_scan, hmac_key, matches, facts,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_decoded_span_redaction(
+    span_start: usize,
+    span_end: usize,
+    variants: &[Vec<u8>],
+    status: Option<DecodeStatus>,
+    max_scan: usize,
+    hmac_key: Option<&[u8]>,
+    matches: &mut Vec<ContentFindingMatch>,
+    facts: &mut Vec<AnalyzeFact>,
+) -> Result<(), &'static str> {
+    if span_start >= span_end {
+        return Ok(());
+    }
+    let mut layer_matches = Vec::new();
+    for (idx, variant) in variants.iter().enumerate() {
+        let layer_num = u8::try_from(idx.saturating_add(1)).unwrap_or(u8::MAX);
+        let bounded = variant.get(..variant.len().min(max_scan)).unwrap_or(&[]);
+        scan_layer_bytes(bounded, 0, layer_num, hmac_key, &mut layer_matches, facts)?;
+    }
+    if let Some(first) = layer_matches.first() {
+        matches.push(ContentFindingMatch {
+            detector_kind: first.detector_kind,
+            label: first.label.clone(),
+            span: Span::from_usize(span_start, span_end),
+            sha256_hex: first.sha256_hex.clone(),
+            origin: FactOriginTag::Deterministic,
+            decoded_layer: first.decoded_layer,
+        });
+        return Ok(());
+    }
+    if status == Some(DecodeStatus::LimitExceeded) {
+        matches.push(ContentFindingMatch {
+            detector_kind: FindingDetectorKind::Secret,
+            label: "content.decode_truncated".into(),
+            span: Span::from_usize(span_start, span_end),
+            sha256_hex: String::new(),
+            origin: FactOriginTag::Deterministic,
+            decoded_layer: 0,
+        });
+    }
+    Ok(())
 }
 
 fn merge_redaction_spans(

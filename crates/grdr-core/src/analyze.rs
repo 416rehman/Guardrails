@@ -16,12 +16,14 @@ mod cmd_ps_helpers;
 pub mod cmd_win;
 mod cmd_win_vars;
 mod cmd_wrappers;
+mod cmd_wrappers_catalog;
 pub(crate) mod cmd_wrappers_cmd;
 mod cmd_wrappers_extract;
 pub mod content;
 mod content_rules;
 pub mod decode;
 mod decode_pipe;
+mod decode_pipe_filters;
 pub mod effects;
 pub use grdr_model::deflate;
 pub(crate) mod exec_tokenize;
@@ -37,6 +39,7 @@ mod pack_lists_data;
 pub mod path;
 mod path_rules;
 mod risk;
+mod risk_destructive;
 pub mod types;
 
 use std::borrow::Cow;
@@ -59,6 +62,9 @@ use crate::analyze::risk::{
 };
 
 pub use crate::analyze::arg_roles::{ArgumentRoleCatalog, default_argument_role_catalog};
+pub use crate::analyze::cmd_wrappers_catalog::{
+    CommandWrapperCatalog, default_command_wrapper_catalog,
+};
 pub use crate::analyze::types::{Resolution, ShellLimits};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -252,10 +258,15 @@ pub fn normalize_command(raw: &str) -> NormalizedCommand {
 pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysis {
     let input_max = usize::try_from(ShellLimits::from_schema().input_max).unwrap_or(usize::MAX);
     if target.len() > input_max {
+        let mut risk_tags = vec!["exec.opaque".into()];
+        if target.len() > crate::analyze::types::AnalyzeLimits::from_schema().content_max_scan_bytes
+        {
+            risk_tags.push("content.truncated".into());
+        }
         return TargetAnalysis {
             normalized_target: String::new(),
             command_status: CommandParseStatus::Unresolved,
-            risk_tags: vec!["exec.opaque".into()],
+            risk_tags,
             risk_score: 65,
             secondary_actions: Vec::new(),
         };

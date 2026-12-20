@@ -4,6 +4,7 @@
 //! Pipeline, `FromBase64String`, and PowerShell `-EncodedCommand` extraction helpers.
 
 use crate::analyze::cmd_wrappers::unwrap_prefix_command;
+use crate::analyze::decode_pipe_filters::trace_upstream_pipe_payload;
 use crate::analyze::types::ShellDialect;
 
 const PS_VALUE_FLAG_PREFIXES: &[(&str, usize)] = &[
@@ -253,9 +254,7 @@ pub(crate) fn detect_base64_decode_payloads(
         }
         if allow_herestring && let Some(arg) = extract_herestring_arg(clause) {
             found.push(arg);
-        } else if let Some(prev) = idx.checked_sub(1).and_then(|p| clauses.get(p))
-            && let Some(arg) = extract_upstream_data_arg(prev)
-        {
+        } else if let Some(arg) = trace_upstream_pipe_payload(clauses, idx) {
             found.push(arg);
         }
     }
@@ -273,9 +272,7 @@ pub(crate) fn detect_hex_decode_payloads(
         }
         if allow_herestring && let Some(arg) = extract_herestring_arg(clause) {
             found.push(arg);
-        } else if let Some(prev) = idx.checked_sub(1).and_then(|p| clauses.get(p))
-            && let Some(arg) = extract_upstream_data_arg(prev)
-        {
+        } else if let Some(arg) = trace_upstream_pipe_payload(clauses, idx) {
             found.push(arg);
         }
     }
@@ -339,7 +336,7 @@ fn extract_herestring_arg(clause: &[String]) -> Option<String> {
     None
 }
 
-fn extract_upstream_data_arg(clause: &[String]) -> Option<String> {
+pub(super) fn extract_upstream_data_arg(clause: &[String]) -> Option<String> {
     let clause = unwrap_clause_slice(clause);
     let bin = clause
         .first()?

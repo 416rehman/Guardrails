@@ -17,6 +17,7 @@ use crate::analyze::cmd_wrappers::{
     extract_wrapper_invocations, plausible_dialects, unwrap_prefix_command,
     unwrap_prefix_command_checked,
 };
+use crate::analyze::cmd_wrappers_catalog::classify_unresolved_wrapper;
 use crate::analyze::decode::{
     DecodeOutcome, DecodeStatus, decode_pipe_only_clauses, extract_and_decode_for_dialect,
 };
@@ -274,6 +275,12 @@ fn canonicalise_inner(
         }
 
         if let Err(unr) = unwrap_prefix_command_checked(&clause.argv, remaining_depth) {
+            deferred_err = Some(merge_opt_err(
+                deferred_err,
+                Resolution::Unresolved(vec![unr]),
+            ));
+        }
+        if let Some(unr) = classify_unresolved_wrapper(&clause.argv) {
             deferred_err = Some(merge_opt_err(
                 deferred_err,
                 Resolution::Unresolved(vec![unr]),

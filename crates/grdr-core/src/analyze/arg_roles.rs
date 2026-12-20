@@ -19,7 +19,7 @@ const ARGUMENT_ROLES_FORMAT: &str = "grdr.argument-roles.v1";
 const MAX_PROGRAMS: usize = 1_024;
 const MAX_ROLES_PER_PROGRAM: usize = 64;
 const MAX_CODE_PATTERNS: usize = 256;
-const CODE_REGEX_SIZE_LIMIT: usize = 256 * 1024;
+pub(crate) const CODE_REGEX_SIZE_LIMIT: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FlagSpelling {
