@@ -39,11 +39,31 @@ const OPERATIONS: readonly LensOperation[] = [
   "schema",
 ];
 
+function dispatchLensOperation(engine: LensEngine, request: LensWorkerRequest): unknown {
+  switch (request.operation) {
+    case "checkFilter":
+      return engine.checkFilter(...(request.args as Parameters<LensEngine["checkFilter"]>));
+    case "decode":
+      return engine.decode(...(request.args as Parameters<LensEngine["decode"]>));
+    case "encode":
+      return engine.encode(...(request.args as Parameters<LensEngine["encode"]>));
+    case "patch":
+      return engine.patch(...(request.args as Parameters<LensEngine["patch"]>));
+    case "presets":
+      return engine.presets();
+    case "schema":
+      return engine.schema();
+    default: {
+      const unsupported: never = request.operation;
+      throw new Error(`Unsupported Lens operation: ${String(unsupported)}`);
+    }
+  }
+}
+
 /** Answers a request with the engine's result; used inside the worker. */
 export function serveLensRequest(engine: LensEngine, request: LensWorkerRequest): LensWorkerReply {
   try {
-    const method = engine[request.operation] as (...args: readonly unknown[]) => unknown;
-    return { id: request.id, result: method(...request.args) };
+    return { id: request.id, result: dispatchLensOperation(engine, request) };
   } catch (error) {
     return { id: request.id, crash: error instanceof Error ? error.message : String(error) };
   }

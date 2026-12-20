@@ -21,6 +21,7 @@ export {
   type UpdateRolePayload,
 } from "./client-roles";
 export type * from "./client-support";
+export type { AgentKindCount, InventorySummary } from "./client-inventory";
 export * from "./lens/client";
 export * from "./lens/engine";
 export * from "./lens/navigation";

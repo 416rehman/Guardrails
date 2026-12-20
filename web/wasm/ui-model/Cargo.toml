@@ -11,7 +11,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-grdr-ui-model = { path = "../../../crates/grdr-ui-model" }
+grdr-ui-model = { path = "../../../crates/grdr-ui-model", default-features = false }
 
 [lints.rust]
 unsafe_code = "deny"

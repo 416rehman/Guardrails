@@ -14,10 +14,12 @@ import {
   classifyCommandKind,
   isTurnInQueue,
   normalizeSubprocessStatus,
+  prepareBatchesForSlot,
   releaseSlot,
   resolveBuildRoot,
   resolveKachePath,
   resolveRustSlotCount,
+  resolveSlotOrder,
   withNoKacheCargoArgs,
 } from "./build-pool.mjs";
 import { buildRustVerifyBatches } from "./verify-plan.mjs";
@@ -155,5 +157,35 @@ test("FIFO waiter queue gates younger tickets, reclaims stale dead-PID tickets, 
     releaseSlot(slot.lockPath);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveSlotOrder prefers matching worktree slot and prepareBatchesForSlot skips workspace clean on reuse", () => {
+  const root = mkdtempSync(join(tmpdir(), "grdr-affinity-"));
+  try {
+    const wtA = join(root, "wt-a");
+    const wtB = join(root, "wt-b");
+    const slot0 = join(root, "pool-0");
+    const slot1 = join(root, "pool-1");
+    mkdirSync(slot0, { recursive: true });
+    mkdirSync(slot1, { recursive: true });
+    writeFileSync(join(slot1, ".last-worktree"), `${process.platform === "win32" ? resolve(wtB).toLowerCase() : resolve(wtB)}\n`, "utf8");
+
+    assert.deepEqual(resolveSlotOrder(root, "slot", 2, wtB), [1, 0]);
+    assert.deepEqual(resolveSlotOrder(root, "slot", 2, wtA), [0, 1]);
+
+    const batches = [
+      ["cargo", "clean", "--locked", "--workspace"],
+      ["cargo", "clippy", "--locked", "-p", "grdr-core"],
+    ];
+    const reused = prepareBatchesForSlot(batches, slot1, wtB);
+    assert.equal(reused.sameWorktree, true);
+    assert.deepEqual(reused.batches, [["cargo", "clippy", "--locked", "-p", "grdr-core"]]);
+
+    const switched = prepareBatchesForSlot(batches, slot1, wtA);
+    assert.equal(switched.sameWorktree, false);
+    assert.deepEqual(switched.batches, batches);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

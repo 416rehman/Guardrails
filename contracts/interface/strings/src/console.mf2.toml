@@ -138,19 +138,19 @@ max = 48
 risk = "safety"
 msg = "Confirm {$scopeLabel}"
 
-["kit.view_state.empty"]
+["kit.view-state.empty"]
 desc = "Default empty state heading"
 max = 48
 risk = "normal"
 msg = "Nothing recorded yet"
 
-["kit.view_state.error"]
+["kit.view-state.error"]
 desc = "Default error state heading"
 max = 48
 risk = "normal"
 msg = "Connection failed"
 
-["kit.view_state.read_only"]
+["kit.view-state.read_only"]
 desc = "Default read-only banner heading"
 max = 48
 risk = "normal"
@@ -628,3 +628,205 @@ desc = "Notification title for the periodic compliance digest"
 max = 32
 risk = "normal"
 msg = "Compliance digest"
+
+["console.support.state_pending"]
+desc = "Console support grant state: waiting for this organisation to answer"
+max = 24
+risk = "normal"
+msg = "Waiting for you"
+
+["console.support.state_lapsed"]
+desc = "Console support grant state: nobody answered before the request expired"
+max = 24
+risk = "normal"
+msg = "Not answered"
+
+["console.support.when_ended_by"]
+desc = "Console support grant timing: when finished access ended and who ended it"
+max = 40
+risk = "normal"
+msg = "Ended {$when} by {$actor}"
+
+["console.support.approved_by"]
+desc = "Console support grant line: who approved the request"
+max = 40
+risk = "normal"
+msg = "Approved by {$approver}"
+
+["console.support.banner_support"]
+desc = "Console banner on every page while support access is open; shows who can see account information and until when"
+max = 160
+risk = "safety"
+msg = "Support access is on: {$requester} can see this organisation's account information until {$until}."
+
+["console.support.banner_emergency"]
+desc = "Console banner on every page while emergency access is open; shows who can see account information and until when"
+max = 160
+risk = "safety"
+msg = "Emergency access is on: {$requester} can see this organisation's account information until {$until}."
+
+["console.support.banner_scope"]
+desc = "Console banner detail: what operator staff can and cannot see"
+max = 112
+risk = "safety"
+msg = "Operator staff see counts and the audit log, never session content."
+
+["console.support.banner_pending"]
+desc = "Console banner when operator support has asked for access; count is the number of open requests"
+max = 112
+risk = "safety"
+msg = "Operator support asked for access to this organisation ({$count})."
+
+["console.support.review"]
+desc = "Console banner button that opens the support access section"
+max = 16
+risk = "normal"
+msg = "Review"
+
+["console.support.approve"]
+desc = "Console support request button approving access for a number of hours"
+max = 48
+risk = "safety"
+msg = '''
+.input {$hours :number}
+.match $hours
+one {{Approve for {$hours} hour}}
+* {{Approve for {$hours} hours}}
+'''
+
+["console.support.approve_aria"]
+desc = "Accessible name of the approve button in one support request row, naming the request"
+max = 120
+risk = "safety"
+msg = '''
+.input {$hours :number}
+.match $hours
+one {{Approve for {$hours} hour, request from {$requester}, ticket {$ticket}}}
+* {{Approve for {$hours} hours, request from {$requester}, ticket {$ticket}}}
+'''
+
+["console.support.decline"]
+desc = "Console support request button declining access"
+max = 16
+risk = "safety"
+msg = "Decline"
+
+["console.support.decline_aria"]
+desc = "Accessible name of the decline button in one support request row, naming the request"
+max = 88
+risk = "safety"
+msg = "Decline request from {$requester}, ticket {$ticket}"
+
+["console.support.end_now"]
+desc = "Console support grant button ending active access immediately"
+max = 24
+risk = "safety"
+msg = "End access now"
+
+["console.support.end_now_aria"]
+desc = "Accessible name of the end access button in one support grant row, naming the grant"
+max = 80
+risk = "safety"
+msg = "End access now for {$requester}, ticket {$ticket}"
+
+["console.support.heading"]
+desc = "Console settings section heading for support access"
+max = 24
+risk = "normal"
+msg = "Support access"
+
+["console.support.intro"]
+desc = "Console support access section intro: who asks, that access ends on its own and that reads are logged"
+max = 272
+risk = "safety"
+msg = "The people who run this server ask here before they look at this organisation's account information. Access ends on its own, and your audit log records what they read."
+
+["console.support.loading"]
+desc = "Console support access section while the grants are loading"
+max = 40
+risk = "normal"
+msg = "Loading support access..."
+
+["console.support.load_error"]
+desc = "Console support access section when the grants could not be loaded"
+max = 56
+risk = "normal"
+msg = "Support access could not be loaded."
+
+["console.support.empty_title"]
+desc = "Console support access empty state heading"
+max = 32
+risk = "normal"
+msg = "No support requests"
+
+["console.support.empty_description"]
+desc = "Console support access empty state text"
+max = 152
+risk = "normal"
+msg = "When operator support asks for access, the request appears here for you to approve or decline."
+
+["console.support.break_glass_label"]
+desc = "Console switch label allowing emergency access"
+max = 40
+risk = "safety"
+msg = "Allow emergency access"
+
+["console.support.break_glass_description"]
+desc = "Console switch description of what emergency access allows"
+max = 248
+risk = "safety"
+msg = "When no one here can answer, two operator staff together can open short, time-limited access to account information. You are told at once and can end it."
+
+["console.settings.source_organisation"]
+desc = "Console settings badge: the value was set by this organisation"
+max = 32
+risk = "normal"
+msg = "Source: organisation"
+
+["console.settings.source_install"]
+desc = "Console settings badge: the value came from the install"
+max = 24
+risk = "normal"
+msg = "Source: install"
+
+["console.settings.source_distribution"]
+desc = "Console settings badge: the value came from the distribution defaults"
+max = 32
+risk = "normal"
+msg = "Source: distribution"
+
+["console.settings.source_other"]
+desc = "Console settings badge for a value source this version has no word for; source is the identifier the server sent"
+max = 32
+risk = "normal"
+msg = "Source: {$source}"
+
+["console.first-run.install_profile"]
+desc = "Console first run heading and accessible name of the protection install profile choice"
+max = 48
+risk = "normal"
+msg = "Protection install profile"
+
+["console.first-run.install_profile_protected"]
+desc = "Console first run install profile option: protected boundary"
+max = 32
+risk = "normal"
+msg = "Protected boundary"
+
+["console.first-run.install_profile_user"]
+desc = "Console first run install profile option: user mode that only requests"
+max = 40
+risk = "normal"
+msg = "User mode (requests only)"
+
+["kit.view-state.loading"]
+desc = "Default label of a view that is waiting for its data"
+max = 16
+risk = "normal"
+msg = "Loading"
+
+["kit.view-state.retry"]
+desc = "Default label of the button that asks a failed view to load again"
+max = 16
+risk = "normal"
+msg = "Retry"

@@ -321,9 +321,9 @@ message DeviceCheckinResponse {
 // Discovered agent view paired with owning device metadata for flat fleet queries.
 message AgentInventoryItem {
   // Owning device identifier.
-  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true];
   // Owning device hostname.
-  string device_name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  string device_name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.sealable) = true];
   // Discovered agent details.
   grdr.common.v1alpha1.DiscoveredAgent agent = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
@@ -356,9 +356,9 @@ message ListAgentsResponse {
 // Discovered MCP server paired with owning device metadata.
 message McpInventoryItem {
   // Owning device identifier.
-  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  string device_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL, (grdr.common.v1alpha1.filterable) = true];
   // Owning device hostname.
-  string device_name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
+  string device_name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.filterable) = true, (grdr.common.v1alpha1.sealable) = true];
   // Discovered MCP server details.
   grdr.common.v1alpha1.McpServerEntry server = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
@@ -409,6 +409,54 @@ message ListArtifactsResponse {
   grdr.common.v1alpha1.PageInfo page_info = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Revision and ETag metadata.
   grdr.common.v1alpha1.RevisionMeta revision = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for GetInventorySummary.
+message GetInventorySummaryRequest {
+  reserved 900 to 999;
+}
+
+// How many discovered agents belong to one agent harness kind.
+message AgentKindCount {
+  // Agent harness family kind, in the spelling first seen.
+  string kind = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Agents of this kind across all devices.
+  uint64 count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Fleet-wide inventory totals for the caller's organisation, counted over every machine and
+// independent of any list filter or page.
+message GetInventorySummaryResponse {
+  // Enrolled devices.
+  uint64 device_count = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Devices that checked in recently.
+  uint64 online_device_count = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Discovered agents across all devices.
+  uint64 agent_count = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Agents with no hook installed and no containment boundary.
+  uint64 agent_discovery_only_count = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Agents with a hook installed and no containment boundary.
+  uint64 agent_hook_count = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Agents running inside a containment boundary (AL3 or AL4).
+  uint64 agent_sandboxed_count = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Discovered MCP servers across all devices.
+  uint64 mcp_server_count = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // MCP servers pinned to an approved digest or manifest.
+  uint64 mcp_pinned_count = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // MCP servers reached over the stdio transport.
+  uint64 mcp_stdio_count = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Discovered skills, rules, plugins, commands and subagents.
+  uint64 artifact_count = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Artifacts carrying at least one risk flag.
+  uint64 artifact_flagged_count = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Artifacts pinned by policy or digest.
+  uint64 artifact_pinned_count = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Agent harness kinds with their agent counts, most common first.
+  repeated AgentKindCount agent_kinds = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
@@ -696,6 +744,15 @@ service InventoryService {
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
     option (grdr.common.v1alpha1.mcp_exposed) = true;
+  }
+
+  // Returns fleet-wide device, agent, MCP server and artifact totals, with the agent protection breakdown.
+  rpc GetInventorySummary(GetInventorySummaryRequest) returns (GetInventorySummaryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "inventory.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
   }
 
   // Returns endpoint onboarding installers, deployment keys, OTLP fanout, and integrations.

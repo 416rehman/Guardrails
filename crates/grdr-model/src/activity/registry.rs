@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use grdr_proto::api::activity::{ActivityField, FieldValueType, GetActivitySchemaResponse};
+use grdr_proto::api::activity::FieldValueType;
+#[cfg(feature = "runtime")]
+use grdr_proto::api::activity::{ActivityField, GetActivitySchemaResponse};
 use grdr_proto::common::{
     FacetVisibility, Grouping, RollupGrain, SchemaDataClass, find_common_enum_table,
 };
@@ -19,6 +21,7 @@ use grdr_proto::descriptor::{
 use grdr_proto::enum_table::EnumValueTable;
 
 use super::error::ActivityError;
+#[cfg(feature = "runtime")]
 use crate::IdentityMode;
 use crate::aip_filter::{FilterFieldSpec, FilterFieldType};
 
@@ -89,6 +92,7 @@ pub fn registry() -> Result<&'static Registry, ActivityError> {
 
 /// The registry as the schema read returns it, with the caller's retention. Where the
 /// organisation shows people as pseudonyms, person fields are left out (D-56).
+#[cfg(feature = "runtime")]
 pub fn activity_schema(
     retention_secs: u64,
     identity_mode: IdentityMode,
@@ -106,6 +110,7 @@ pub fn activity_schema(
     })
 }
 
+#[cfg(feature = "runtime")]
 fn field_to_proto(f: &RegistryField) -> ActivityField {
     ActivityField {
         name: f.name.clone(),

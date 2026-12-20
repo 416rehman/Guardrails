@@ -11,20 +11,24 @@ surface = "public"
 renders = "none"
 
 [dependencies]
-grdr-core = { workspace = true }
-grdr-messages = { workspace = true }
-grdr-model = { workspace = true }
+grdr-core = { workspace = true, optional = true }
+grdr-messages = { workspace = true, optional = true }
+grdr-model = { workspace = true, default-features = false }
 grdr-schema = { workspace = true }
 grdr-strings = { workspace = true }
-grdr-wire = { workspace = true }
+grdr-wire = { workspace = true, optional = true }
 jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 
 [features]
+default = ["app"]
+# The full desktop, tray and CLI view model. The WebAssembly Lens worker uses only the Lens
+# and filter modules, so it leaves this off.
+app = ["dep:grdr-core", "dep:grdr-messages", "dep:grdr-wire", "grdr-model/runtime"]
 # Fixture data for tests and the desktop screenshot scenes; never part of a release build.
-demo = []
+demo = ["app"]
 
 [dev-dependencies]
 # Keep the Rust crate name as the distinct key for Release Please.

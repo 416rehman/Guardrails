@@ -105,7 +105,9 @@ fn type_issue(field: &str, rules: &LensRules) -> FilterIssue {
     match rules.specs.iter().find(|s| s.name == field).map(|s| s.ty) {
         Some(FilterFieldType::Bool) => FilterIssue::ExpectsBool { field },
         Some(FilterFieldType::Timestamp) => FilterIssue::ExpectsTime { field },
-        Some(FilterFieldType::Enum(_)) => FilterIssue::ExpectsChoice { field },
+        Some(FilterFieldType::Enum(_) | FilterFieldType::EnumSet(_)) => {
+            FilterIssue::ExpectsChoice { field }
+        }
         _ => FilterIssue::ExpectsNumber { field },
     }
 }
@@ -247,20 +249,30 @@ fn render_value(field: &str, value: &FilterValue, specs: &[FilterFieldSpec]) -> 
         FilterValue::Bool(b) => b.to_string(),
         FilterValue::U64(n) => n.to_string(),
         FilterValue::Timestamp(t) => quote(&t.to_string()),
-        FilterValue::Enum(number) => {
-            let table = specs
+        FilterValue::Enum(number) => render_enum(field, *number, specs),
+        FilterValue::EnumSet(numbers) => {
+            let items: Vec<String> = numbers
                 .iter()
-                .find(|s| s.name == field)
-                .and_then(|s| match s.ty {
-                    FilterFieldType::Enum(table) => Some(table),
-                    _ => None,
-                });
-            let wire = table
-                .and_then(|t| t.entries.iter().find(|e| e.number == *number))
-                .map_or_else(|| number.to_string(), |e| e.wire_name.to_owned());
-            quote(&wire)
+                .map(|number| render_enum(field, *number, specs))
+                .collect();
+            format!("[{}]", items.join(", "))
         }
+        FilterValue::Present => "*".to_owned(),
     }
+}
+
+fn render_enum(field: &str, number: i32, specs: &[FilterFieldSpec]) -> String {
+    let table = specs
+        .iter()
+        .find(|s| s.name == field)
+        .and_then(|s| match s.ty {
+            FilterFieldType::Enum(table) | FilterFieldType::EnumSet(table) => Some(table),
+            _ => None,
+        });
+    let wire = table
+        .and_then(|t| t.entries.iter().find(|e| e.number == number))
+        .map_or_else(|| number.to_string(), |e| e.wire_name.to_owned());
+    quote(&wire)
 }
 
 fn quote(raw: &str) -> String {

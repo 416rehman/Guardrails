@@ -2549,6 +2549,7 @@ dependencies = [
  "grdr-ports",
  "grdr-ports-testkit",
  "grdr-schema",
+ "grdr-session-join",
  "grdr-strings",
  "jiff 1.1.0",
  "serde",
@@ -2706,6 +2707,7 @@ dependencies = [
  "grdr-schema",
  "grdr-sensor-host",
  "grdr-sensor-linux",
+ "grdr-session-join",
  "grdr-store-local",
  "grdr-update",
  "grdr-wire",
@@ -3594,6 +3596,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "grdr-session-join"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-discover",
+ "grdr-model",
+ "grdr-schema",
+ "serde",
+]
+
+[[package]]
 name = "grdr-store-local"
 version = "0.1.0"
 dependencies = [
@@ -3616,7 +3629,6 @@ dependencies = [
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
- "grdr-model",
  "serde",
  "thiserror 2.0.21",
 ]

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "splunk_hec"
+transport = "http_post"
+codec = "splunk_hec"
+streams = ["finding", "decision", "approval", "audit"]
+acknowledgement = "splunk_indexer"
+settings = ["index", "use_ack"]
+required_settings = ["index"]
+
+[auth]
+schemes = ["bearer"]
+authorization_word = "Splunk"

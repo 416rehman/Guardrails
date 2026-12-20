@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[cfg(feature = "app")]
 mod approval_args;
 #[cfg(feature = "demo")]
 mod demo;
@@ -14,15 +15,24 @@ mod lens_rules;
 mod lens_schema;
 mod lens_url;
 mod message;
+#[cfg(feature = "app")]
 mod present;
+#[cfg(feature = "app")]
 mod reduce;
+#[cfg(feature = "app")]
 mod route_id;
+#[cfg(feature = "app")]
 mod screen_route;
+#[cfg(feature = "app")]
 pub mod sync;
+#[cfg(feature = "app")]
 mod sync_defaults;
+#[cfg(feature = "app")]
 mod sync_project;
+#[cfg(feature = "app")]
 mod types;
 
+#[cfg(feature = "app")]
 pub use approval_args::{FREEZE_TARGET, RESUME_TARGET, kill_switch_approval_args};
 pub use lens::{ActivityLocation, Focus, Lens, Scope};
 pub use lens_api::handle as handle_lens_request;
@@ -38,26 +48,35 @@ pub use message::{
     MessageRef, detect_locale, fill, format_clock, format_duration, format_list, locale_from_tag,
     say, set_active_locale, set_os_locale_tag,
 };
+#[cfg(feature = "app")]
 pub use present::{
     DegradedText, action_class_id, action_label, action_label_key, approval_expiry_label,
     approval_grade_label, assurance_label, decision_code, degraded_text, derive_preset,
     failure_text, grant_expiry_label, grant_scope_label, mode_label, offline_detail,
     rule_effective_note, rule_target_label, rule_title_in, with_code,
 };
+#[cfg(feature = "app")]
 pub use reduce::{WATCH_ONLY_PRESET_ID, reduce, rollback_failed_effect};
+#[cfg(feature = "app")]
 pub use route_id::{Renderer as RouteRenderer, RouteId};
+#[cfg(feature = "app")]
 pub use sync::{
     LiveAgentInput, LiveConditionInput, LiveGrantInput, LiveSyncInput, build_offline_vm,
     hydrate_from_live,
 };
+#[cfg(feature = "app")]
 pub use sync_defaults::resolve_agent_icon_key;
+#[cfg(feature = "app")]
 pub use sync_project::{
     LiveReceiptInput, NotificationCandidate, coalesce_notifications, local_day, pack_display_name,
 };
+#[cfg(feature = "app")]
 pub use types::*;
 
+#[cfg(feature = "app")]
 use grdr_strings::{Locale, MessageKey, lookup};
 
+#[cfg(feature = "app")]
 impl ViewState {
     /// The short status word for this state, in the person's language.
     #[must_use]
@@ -103,6 +122,7 @@ impl ViewState {
     }
 }
 
+#[cfg(feature = "app")]
 impl OsKind {
     #[must_use]
     pub fn from_os_str(raw: &str) -> Self {
@@ -137,35 +157,29 @@ impl OsKind {
     }
 }
 
+#[cfg(feature = "app")]
 impl ModeLevel {
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Watch => "Watch",
-            Self::Ask => "Ask",
-            Self::Block => "Block",
-        }
-    }
-
     #[must_use]
     pub fn is_widening(self, target: Self) -> bool {
         (target as u8) < (self as u8)
     }
 }
 
+#[cfg(feature = "app")]
 impl ApprovalChoice {
+    /// The language token that says what was chosen, for a line reporting a finished decision.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn outcome_key(self) -> MessageKey {
         match self {
-            Self::Deny => "Deny",
-            Self::AllowOnce => "Allow once",
-            Self::AllowSession => "Allow for this session",
-            Self::AllowOneHour => "Allow for one hour",
+            Self::Deny => MessageKey::ApproveOutcomeDeny,
+            Self::AllowOnce => MessageKey::ApproveOutcomeAllowOnce,
+            Self::AllowSession => MessageKey::ApproveOutcomeAllowSession,
+            Self::AllowOneHour => MessageKey::ApproveOutcomeAllowHour,
         }
     }
 }
 
+#[cfg(feature = "app")]
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -180,6 +194,7 @@ impl Default for Preferences {
     }
 }
 
+#[cfg(feature = "app")]
 impl<T: Clone> PagingStore<T> {
     #[must_use]
     pub fn new(mut items: Vec<T>) -> Self {
@@ -213,6 +228,7 @@ impl<T: Clone> PagingStore<T> {
     }
 }
 
+#[cfg(feature = "app")]
 impl DeviceSurfaceState {
     #[must_use]
     pub fn label(self, locale: Locale) -> String {
@@ -229,6 +245,7 @@ impl DeviceSurfaceState {
     }
 }
 
+#[cfg(feature = "app")]
 impl AppVm {
     /// Creates an initial connecting view model without synthetic demo metrics.
     #[must_use]
