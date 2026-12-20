@@ -242,6 +242,7 @@ async fn importers_live_pollers_and_compile_targets_work() {
             reason_template: "blocked".to_owned(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

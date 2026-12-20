@@ -83,11 +83,13 @@ pub struct EngineForwardFrame {
     pub session_claim_mismatch: bool,
     #[prost(string, repeated, tag = "27")]
     pub ancestor_session_ids: Vec<String>,
+    #[prost(bool, tag = "28")]
+    pub dry_run: bool,
     /// `Restricted`: bounded ordered search-tool glob/exclude rules (`"+"` include, `"-"` exclude).
-    #[prost(string, repeated, tag = "28")]
+    #[prost(string, repeated, tag = "29")]
     pub search_rules: Vec<String>,
     /// `LogSafe`: whether a search hidden flag (or rule overflow) was set.
-    #[prost(bool, tag = "29")]
+    #[prost(bool, tag = "30")]
     pub search_hidden: bool,
 }
 
@@ -135,6 +137,8 @@ pub struct EngineResultFrame {
     pub required_grade: Option<String>,
     #[prost(string, optional, tag = "14")]
     pub approval_context: Option<String>,
+    #[prost(bool, tag = "15")]
+    pub approval_denied: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

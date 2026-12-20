@@ -112,7 +112,12 @@ impl StatelessEngine {
             os_name: std::env::consts::OS.to_owned(),
             attribution_grade: ApprovalGrade::G2,
             min_attribution_grade: ApprovalGrade::G1,
-            eligible_grant_ids: Some(fwd.eligible_grant_ids.iter().cloned().collect()),
+            eligible_grant_ids: if fwd.dry_run {
+                None
+            } else {
+                Some(fwd.eligible_grant_ids.iter().cloned().collect())
+            },
+            dry_run: fwd.dry_run,
             claimed_session_id: claimed_session,
             root_session_id: Some(root_base.to_owned()),
             parent_session_id: parent_session,
@@ -171,6 +176,34 @@ impl StatelessEngine {
         };
         let mut unsigned_receipt = *receipt;
         let mut min_grade = required_grade.unwrap_or(ApprovalGrade::G1);
+        let approval_denied = unsigned_receipt.verdict == Verdict::Deny
+            && unsigned_receipt
+                .rule_id
+                .as_deref()
+                .is_some_and(|id| self.policy.is_mcp_approval_rule(id));
+
+        if fwd.dry_run {
+            let show_grade = unsigned_receipt.verdict == Verdict::StepUp
+                || (unsigned_receipt.verdict == Verdict::Deny && required_grade.is_some());
+            return Ok(EngineResultFrame {
+                request_id: fwd.request_id.clone(),
+                attempt_id: unsigned_receipt.attempt_id,
+                verdict: map_verdict_to_wire(unsigned_receipt.verdict) as i32,
+                rule_id: unsigned_receipt.rule_id.unwrap_or_default(),
+                reason: unsigned_receipt.reason,
+                labels: Vec::new(),
+                obligations: Vec::new(),
+                authored_records: Vec::new(),
+                session_step: 0,
+                consumed_grant_ids: Vec::new(),
+                epoch: self.epoch,
+                retry_token: None,
+                required_grade: show_grade
+                    .then(|| grdr_wire::approval_frames::grade_name(min_grade).to_owned()),
+                approval_context: None,
+                approval_denied,
+            });
+        }
 
         let det = self
             .detector
@@ -255,6 +288,7 @@ impl StatelessEngine {
                 .then(|| self.policy.local_approval_context(&state_key)),
             required_grade: show_grade
                 .then(|| grdr_wire::approval_frames::grade_name(min_grade).to_owned()),
+            approval_denied,
         })
     }
 }

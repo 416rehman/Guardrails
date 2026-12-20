@@ -208,11 +208,14 @@ pub struct DecideRequestFrame {
     /// `LogSafe`: optional Windows security id attributed by the supervised proxy.
     #[prost(optional, string, tag = "16")]
     pub session_owner_windows_sid: Option<String>,
+    /// `LogSafe`: read-only listing approval probe; honored only for verified broker callers.
+    #[prost(bool, tag = "17")]
+    pub dry_run: bool,
     /// `Restricted`: bounded ordered search-tool glob/exclude rules (`"+"` include, `"-"` exclude).
-    #[prost(string, repeated, tag = "17")]
+    #[prost(string, repeated, tag = "18")]
     pub search_rules: Vec<String>,
     /// `LogSafe`: whether a search hidden flag (or rule overflow) was set.
-    #[prost(bool, tag = "18")]
+    #[prost(bool, tag = "19")]
     pub search_hidden: bool,
 }
 
@@ -262,6 +265,8 @@ pub struct DecideVerdictFrame {
     pub claimed_session_id: Option<String>,
     #[prost(string, optional, tag = "15")]
     pub root_session_id: Option<String>,
+    #[prost(bool, tag = "16")]
+    pub approval_denied: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

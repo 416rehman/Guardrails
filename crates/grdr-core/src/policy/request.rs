@@ -17,6 +17,7 @@ use super::compiler::{CompiledRuleMeta, runtime_schema};
 use super::entities::{build_entities, entity_uid, req_err};
 use super::request_ctx::{build_context, populate_uncertainty};
 use super::request_effects::{EffectRequest, attempt_effects, build_effect_requests};
+pub use super::request_mcp::McpRequestHints;
 use super::signals::extract_cedar_signals;
 use crate::analyze::pack_lists::default_signal_pattern_catalog;
 use crate::analyze::{classify_attempt_with_cwd, normalize_attempt_target};
@@ -33,7 +34,9 @@ pub enum ContextField {
     CloudMeta,
     LlmTenant,
     McpServerPin,
+    McpServerApproval,
     McpToolPin,
+    McpWriteCapable,
     McpArgs,
     ChildAgentMeta,
     ConfigClasses,
@@ -66,14 +69,6 @@ pub struct SkillRequestMeta {
     pub requests_broad_tools: bool,
     pub bidi_obfuscation: bool,
     pub classes: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct McpRequestHints {
-    pub server_pinned: Option<bool>,
-    pub tool_pinned: Option<bool>,
-    pub args_extracted: bool,
-    pub read_only_hint: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -137,6 +132,8 @@ pub struct RequestBuildOptions {
     pub extra_session_labels: BTreeSet<String>,
     /// Starting working directory for resolving relative paths and shell `cd` commands.
     pub cwd: Option<String>,
+    /// When true, evaluate without mutating session state, grants, lineage, or verdict cache.
+    pub dry_run: bool,
 }
 
 #[derive(Debug)]
@@ -231,6 +228,7 @@ impl Default for RequestBuildOptions {
             content_sha256: None,
             extra_session_labels: BTreeSet::new(),
             cwd: None,
+            dry_run: false,
         }
     }
 }

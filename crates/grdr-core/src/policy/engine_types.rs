@@ -321,7 +321,13 @@ pub(crate) fn verdict_cache_key(
     push_opt(&mut buf, attempt.skill_used.as_deref());
     push_len(&mut buf, attempt.action_class.as_str());
     push_len(&mut buf, &format!("{:?}", attempt.control_point));
+    push_len(&mut buf, &format!("{:?}", attempt.provenance));
     push_len(&mut buf, &attempt.target);
+    push_len(&mut buf, &attempt.attributes.len().to_string());
+    for (k, v) in &attempt.attributes {
+        push_len(&mut buf, k);
+        push_len(&mut buf, v);
+    }
     push_len(&mut buf, &attempt.secondary_actions.len().to_string());
     for effect in &attempt.secondary_actions {
         push_len(&mut buf, effect.action_class.as_str());
