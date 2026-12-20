@@ -11,6 +11,7 @@ const MAX_BRACE_BRANCHES: usize = 32;
 pub enum SearchGlobRule {
     Include(String),
     Exclude(String),
+    ExcludeFile(String),
     ExcludeDir(String),
 }
 
@@ -22,10 +23,18 @@ pub(super) struct GlobEvalContext<'a> {
     pub(super) rules: &'a [SearchGlobRule],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExcludeKind {
+    Unified,
+    FileOnly,
+    DirOnly,
+}
+
 #[derive(Clone)]
 enum ExpandedRule {
     Include(String),
     Exclude(String),
+    ExcludeFile(String),
     ExcludeDir(String),
 }
 
@@ -72,13 +81,15 @@ fn expand_rules(rules: &[SearchGlobRule]) -> Option<Vec<ExpandedRule>> {
         let (kind, raw) = match rule {
             SearchGlobRule::Include(p) => (0u8, p.as_str()),
             SearchGlobRule::Exclude(p) => (1u8, p.as_str()),
-            SearchGlobRule::ExcludeDir(p) => (2u8, p.as_str()),
+            SearchGlobRule::ExcludeFile(p) => (2u8, p.as_str()),
+            SearchGlobRule::ExcludeDir(p) => (3u8, p.as_str()),
         };
         let branches = expand_braces_nested(raw)?;
         for b in branches {
             out.push(match kind {
                 0 => ExpandedRule::Include(b),
                 1 => ExpandedRule::Exclude(b),
+                2 => ExpandedRule::ExcludeFile(b),
                 _ => ExpandedRule::ExcludeDir(b),
             });
         }
@@ -168,7 +179,7 @@ fn pattern_excluded(
             .any(|seg| seg.starts_with('.'));
 
     let Some(rules) = expanded else {
-        return requires_hidden && !ctx.include_hidden;
+        return false;
     };
 
     let positive_mentions_dot = rules.iter().any(|r| {
@@ -200,7 +211,20 @@ fn pattern_excluded(
                         is_dir,
                         is_ext_suffix,
                         requires_hidden,
-                        false,
+                        ExcludeKind::Unified,
+                        ctx.case_sensitive,
+                    ) {
+                        last_decision = Some(true);
+                    }
+                }
+                ExpandedRule::ExcludeFile(g) => {
+                    if rule_provably_excludes_pattern(
+                        g,
+                        pat,
+                        is_dir,
+                        is_ext_suffix,
+                        requires_hidden,
+                        ExcludeKind::FileOnly,
                         ctx.case_sensitive,
                     ) {
                         last_decision = Some(true);
@@ -213,7 +237,7 @@ fn pattern_excluded(
                         is_dir,
                         is_ext_suffix,
                         requires_hidden,
-                        true,
+                        ExcludeKind::DirOnly,
                         ctx.case_sensitive,
                     ) {
                         last_decision = Some(true);
@@ -244,7 +268,20 @@ fn pattern_excluded(
                     is_dir,
                     is_ext_suffix,
                     requires_hidden,
-                    false,
+                    ExcludeKind::Unified,
+                    ctx.case_sensitive,
+                ) {
+                    return true;
+                }
+            }
+            ExpandedRule::ExcludeFile(g) => {
+                if rule_provably_excludes_pattern(
+                    g,
+                    pat,
+                    is_dir,
+                    is_ext_suffix,
+                    requires_hidden,
+                    ExcludeKind::FileOnly,
                     ctx.case_sensitive,
                 ) {
                     return true;
@@ -257,7 +294,7 @@ fn pattern_excluded(
                     is_dir,
                     is_ext_suffix,
                     requires_hidden,
-                    true,
+                    ExcludeKind::DirOnly,
                     ctx.case_sensitive,
                 ) {
                     return true;
@@ -282,10 +319,20 @@ fn rule_may_include_pattern(
         return true;
     }
     let clean_pat = normalize_case(pat.trim_matches('/'), case_sensitive);
+    let glob_base = norm_glob.rsplit('/').next().unwrap_or(&norm_glob);
     if is_ext_suffix {
         let probe = format!("key{clean_pat}");
-        return glob_matches_with_case(&norm_glob, &probe, case_sensitive)
+        return glob_base.ends_with(&clean_pat)
+            || glob_matches_with_case(&norm_glob, &probe, case_sensitive)
             || glob_matches_with_case(&norm_glob, &format!("sub/{probe}"), case_sensitive);
+    }
+    if !is_ext_suffix && clean_pat.starts_with('.') && clean_pat.ends_with('.') {
+        let local = format!("{clean_pat}local");
+        let prod = format!("{clean_pat}prod");
+        return glob_base.starts_with(&clean_pat)
+            || glob_matches_with_case(&norm_glob, &local, case_sensitive)
+            || glob_matches_with_case(&norm_glob, &prod, case_sensitive)
+            || glob_matches_with_case(&norm_glob, &format!("sub/{local}"), case_sensitive);
     }
     glob_matches_with_case(&norm_glob, &clean_pat, case_sensitive)
         || glob_matches_with_case(&norm_glob, &format!("sub/{clean_pat}"), case_sensitive)
@@ -297,35 +344,37 @@ fn rule_provably_excludes_pattern(
     is_dir: bool,
     is_ext_suffix: bool,
     requires_hidden: bool,
-    is_dir_exclude: bool,
+    exclude_kind: ExcludeKind,
     case_sensitive: bool,
 ) -> bool {
     let norm = normalize_case(ex.trim().trim_end_matches('/'), case_sensitive);
     if norm.is_empty() {
         return false;
     }
-    if requires_hidden && matches!(norm.as_str(), ".*" | "**/.*" | "**/.*/**") {
+    if requires_hidden
+        && exclude_kind != ExcludeKind::FileOnly
+        && matches!(norm.as_str(), ".*" | "**/.*" | "**/.*/**")
+    {
         return true;
     }
     let pat_clean = normalize_case(pat.trim_matches('/'), case_sensitive);
     if is_dir {
-        if norm == pat_clean
+        if exclude_kind == ExcludeKind::FileOnly {
+            return false;
+        }
+        return norm == pat_clean
             || norm == format!("**/{pat_clean}")
             || norm == format!("**/{pat_clean}/**")
-            || norm == format!("{pat_clean}/**")
-        {
-            return true;
-        }
-        return false;
+            || norm == format!("{pat_clean}/**");
     }
-    if is_dir_exclude {
+    if exclude_kind == ExcludeKind::DirOnly {
         return pat_clean
             .split('/')
             .any(|seg| !seg.is_empty() && glob_match_iter(norm.as_bytes(), seg.as_bytes()));
     }
     if is_ext_suffix {
-        let target = format!("key{pat_clean}");
-        return glob_matches_with_case(&norm, &target, case_sensitive);
+        let base = norm.strip_prefix("**/").unwrap_or(&norm);
+        return base == "*" || base == format!("*{pat_clean}");
     }
     if norm == pat_clean || norm == format!("**/{pat_clean}") {
         return true;

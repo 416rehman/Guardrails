@@ -15,7 +15,7 @@ use crate::catalogue::{AgentCatalogue, AgentManifest, HookFormat};
 use crate::hook_dialects::{
     AUTO_DETECT_NAME, EMBEDDED_CLASSIFICATION_YAML, HookDialectTable, SESSION_SLOT,
 };
-use crate::hook_search::{bool_for_keys, build_search_attributes, strings_for_keys};
+use crate::hook_search::extract_search_attributes_with_table;
 
 pub use crate::hook_search::{extract_search_attributes, is_search_tool};
 
@@ -32,9 +32,6 @@ pub(crate) struct ExtractedHookFields {
     url: Option<String>,
     prompt: Option<String>,
     cwd: Option<String>,
-    pub(crate) search_globs: Vec<String>,
-    pub(crate) search_excludes: Vec<String>,
-    pub(crate) search_hidden: bool,
 }
 
 pub fn parse_hook_stdin_with_dialect(
@@ -91,6 +88,7 @@ fn parse_hook_stdin_with_parts(
     normalize_hook_payload(
         &extracted,
         root_obj,
+        clean_raw.as_bytes(),
         matched_manifest,
         &agent_label,
         device_name,
@@ -202,7 +200,11 @@ fn declares_hint(
         .is_some_and(|format| list(format).iter().any(|hint| hint == value))
 }
 
-fn field_keys<'a>(table: &'a HookDialectTable, slot: &str, root_scope: bool) -> &'a [String] {
+pub(crate) fn field_keys<'a>(
+    table: &'a HookDialectTable,
+    slot: &str,
+    root_scope: bool,
+) -> &'a [String] {
     table
         .fields
         .get(slot)
@@ -291,14 +293,6 @@ pub(crate) fn extract_fields(
     });
     let prompt = extract_slot(root_obj, input_ref, table, "prompt");
     let cwd = extract_slot(root_obj, input_ref, table, "cwd");
-    let search_globs = input_ref
-        .map(|obj| strings_for_keys(obj, field_keys(table, "search_glob", false)))
-        .unwrap_or_default();
-    let search_excludes = input_ref
-        .map(|obj| strings_for_keys(obj, field_keys(table, "search_exclude", false)))
-        .unwrap_or_default();
-    let search_hidden =
-        input_ref.is_some_and(|obj| bool_for_keys(obj, field_keys(table, "search_hidden", false)));
     ExtractedHookFields {
         event,
         tool,
@@ -307,15 +301,13 @@ pub(crate) fn extract_fields(
         url,
         prompt,
         cwd,
-        search_globs,
-        search_excludes,
-        search_hidden,
     }
 }
 
 fn normalize_hook_payload(
     fields: &ExtractedHookFields,
     root_obj: &Map<String, Value>,
+    raw_bytes: &[u8],
     matched_manifest: Option<&AgentManifest>,
     agent_name: &str,
     device_name: &str,
@@ -341,12 +333,10 @@ fn normalize_hook_payload(
         .unwrap_or("shell");
     let (action_class, target) = map_harness_action(table, fields, tool_label);
     let summary = format!("{tool_label} -> {target}");
-    let mut attributes = build_search_attributes(
+    let mut attributes = extract_search_attributes_with_table(
         table,
         fields.tool.as_deref().unwrap_or(""),
-        &fields.search_globs,
-        &fields.search_excludes,
-        fields.search_hidden,
+        raw_bytes,
     );
     if let Some(cwd) = &fields.cwd {
         attributes.insert("cwd".into(), cwd.clone());

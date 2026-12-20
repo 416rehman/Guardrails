@@ -34,6 +34,8 @@ pub struct ScannedHookInput {
     pub cwd: String,
     pub payload_sha256: String,
     pub raw_payload: String,
+    pub search_rules: Vec<String>,
+    pub search_hidden: bool,
     pub action_class: FastActionClass,
     pub control_point: u32,
 }
@@ -74,6 +76,8 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             payload_sha256,
             raw_payload,
             action_class,
+            search_rules,
+            search_hidden,
             ..
         } => Ok(ScannedHookInput {
             dialect,
@@ -85,6 +89,8 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             cwd,
             payload_sha256,
             raw_payload,
+            search_rules,
+            search_hidden,
             action_class: to_fast_action_class(action_class),
             control_point: phase_to_point(phase),
         }),
@@ -108,6 +114,8 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             cwd,
             payload_sha256,
             raw_payload,
+            Vec::new(),
+            false,
             FastActionClass::LlmRequest,
         ),
         HookObservation::Other {
@@ -120,6 +128,8 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             payload_sha256,
             raw_payload,
             action_class,
+            search_rules,
+            search_hidden,
             ..
         } => decided_input(
             decided_target,
@@ -131,6 +141,8 @@ fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, H
             cwd,
             payload_sha256,
             raw_payload,
+            search_rules,
+            search_hidden,
             to_fast_action_class(action_class),
         ),
         HookObservation::SessionStarted { .. } | HookObservation::SessionEnded { .. } => {
@@ -151,6 +163,8 @@ fn decided_input(
     cwd: String,
     payload_sha256: String,
     raw_payload: String,
+    search_rules: Vec<String>,
+    search_hidden: bool,
     action_class: FastActionClass,
 ) -> Result<ScannedHookInput, HookCodecError> {
     let control_point = classify_control_point(&event_name);
@@ -164,6 +178,8 @@ fn decided_input(
         cwd,
         payload_sha256,
         raw_payload,
+        search_rules,
+        search_hidden,
         action_class,
         control_point,
     })
@@ -464,6 +480,8 @@ mod tests {
             payload_sha256: String::new(),
             raw_payload: String::new(),
             action_class: ActionClass::Exec,
+            search_rules: Vec::new(),
+            search_hidden: false,
         };
         assert_eq!(adapt_observation(obs), Err(HookCodecError::MissingTarget));
     }

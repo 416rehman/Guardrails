@@ -419,6 +419,8 @@ fn parse_invocation(
                 cwd: process_cwd(),
                 payload_sha256: sha256_hex(&raw_bytes),
                 raw_payload: String::new(),
+                search_rules: Vec::new(),
+                search_hidden: false,
                 action_class: classify_action(action, &event_name, ""),
                 control_point: PRE_ACTION_POINT,
             },

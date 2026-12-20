@@ -793,3 +793,35 @@ fn search_edit_web_task_skill_and_unknown_tools_classify_consistently() {
         );
     }
 }
+
+#[test]
+fn search_fields_captured_before_raw_truncation_in_order_and_duplicate_hidden_rejected() {
+    let claude = AgentSelection::from_cli("claude");
+    let big_pattern = "a".repeat(5000);
+    let large = format!(
+        r#"{{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Grep","tool_input":{{"path":"/work/repo","pattern":"{big_pattern}","exclude":"*.pem","glob":"server.pem","hidden":true,"include_hidden":false}}}}"#
+    );
+    let obs = capture_hook(large.as_bytes(), claude).expect("large grep payload");
+    assert!(
+        obs.raw_payload().len() <= 4096,
+        "raw_payload remains bounded to 4 KiB"
+    );
+    assert!(
+        obs.search_hidden(),
+        "include_hidden past 4 KiB and ORed with false must stay true"
+    );
+    assert_eq!(
+        obs.search_rules(),
+        &["-*.pem".to_owned(), "+server.pem".to_owned()],
+        "exclude before glob must preserve JSON order"
+    );
+
+    let dup = br#"{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Grep","tool_input":{"path":"/work/repo","include_hidden":true,"include_hidden":false}}"#;
+    assert!(
+        matches!(
+            capture_hook(dup, claude),
+            Err(HookCodecError::AmbiguousPayload { .. })
+        ),
+        "duplicate identical JSON key must fail closed in capture_hook"
+    );
+}

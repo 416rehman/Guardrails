@@ -550,6 +550,8 @@ mod tests {
             cwd: "/srv/vault".to_owned(),
             payload_sha256: String::new(),
             raw_payload: String::new(),
+            search_rules: Vec::new(),
+            search_hidden: false,
             action_class: FastActionClass::Exec,
             control_point: PRE_ACTION_POINT,
         };
@@ -602,6 +604,8 @@ mod tests {
             cwd: "/work".to_owned(),
             payload_sha256: String::new(),
             raw_payload: String::new(),
+            search_rules: Vec::new(),
+            search_hidden: false,
             action_class: FastActionClass::Exec,
             control_point: PRE_ACTION_POINT,
         };

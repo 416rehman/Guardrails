@@ -83,9 +83,12 @@ pub struct EngineForwardFrame {
     pub session_claim_mismatch: bool,
     #[prost(string, repeated, tag = "27")]
     pub ancestor_session_ids: Vec<String>,
-    /// `Restricted`: raw hook payload forwarded for untrusted `FileRead` search-scope extraction.
-    #[prost(bytes = "vec", tag = "28")]
-    pub raw_payload: Vec<u8>,
+    /// `Restricted`: bounded ordered search-tool glob/exclude rules (`"+"` include, `"-"` exclude).
+    #[prost(string, repeated, tag = "28")]
+    pub search_rules: Vec<String>,
+    /// `LogSafe`: whether a search hidden flag (or rule overflow) was set.
+    #[prost(bool, tag = "29")]
+    pub search_hidden: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

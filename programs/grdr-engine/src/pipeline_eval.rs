@@ -40,11 +40,34 @@ impl StatelessEngine {
         }
 
         let mut attempt = build_attempt(fwd, &self.default_device_id, &self.hostname, now_wall)?;
-        if attempt.action_class == grdr_model::ActionClass::FileRead {
-            for (key, value) in
-                grdr_agents::hook_codec::extract_search_attributes(&fwd.tool_name, &fwd.raw_payload)
+        if attempt.action_class == grdr_model::ActionClass::FileRead
+            && (grdr_agents::hook_codec::is_search_tool(&fwd.tool_name)
+                || !fwd.search_rules.is_empty()
+                || fwd.search_hidden)
+        {
+            if !fwd.tool_name.trim().is_empty() {
+                attempt
+                    .attributes
+                    .entry("tool.name".into())
+                    .or_insert_with(|| fwd.tool_name.clone());
+            }
+            attempt
+                .attributes
+                .entry("search.tool".into())
+                .or_insert_with(|| "true".into());
+            if !fwd.search_rules.is_empty()
+                && let Ok(json) = serde_json::to_string(&fwd.search_rules)
             {
-                attempt.attributes.entry(key).or_insert(value);
+                attempt
+                    .attributes
+                    .entry("search.rules".into())
+                    .or_insert(json);
+            }
+            if fwd.search_hidden {
+                attempt
+                    .attributes
+                    .entry("search.hidden".into())
+                    .or_insert_with(|| "true".into());
             }
         }
         let scope_prefix = (!fwd.caller_principal.trim().is_empty()
@@ -697,12 +720,13 @@ mod tests {
             "/work/repo",
         );
         excluded.tool_name = "Grep".into();
-        excluded.raw_payload = br#"{"tool_name":"Grep","tool_input":{"path":"/work/repo","pattern":"AKIA","glob":"src/**","include_hidden":true}}"#.to_vec();
+        excluded.search_rules = vec!["-*.pem".into(), "+server.pem".into(), "+src/**".into()];
+        excluded.search_hidden = true;
         let res = engine.evaluate_forward(&excluded, now).unwrap();
         assert_ne!(
             res.verdict,
             WireVerdict::Allow as i32,
-            "Grep over /work/repo with src/** hidden glob must escalate in grdr-engine: {res:?}"
+            "Grep over /work/repo with ordered search_rules and search_hidden must escalate in grdr-engine: {res:?}"
         );
 
         let mut in_kube = forward_frame(
@@ -717,12 +741,30 @@ mod tests {
         );
         in_kube.tool_name = "Grep".into();
         in_kube.cwd = "/home/alice/.kube".into();
-        in_kube.raw_payload = br#"{"tool_name":"Grep","tool_input":{"pattern":"token"}}"#.to_vec();
         let kube_res = engine.evaluate_forward(&in_kube, now).unwrap();
         assert_ne!(
             kube_res.verdict,
             WireVerdict::Allow as i32,
             "Grep with cwd=/home/alice/.kube must escalate in grdr-engine: {kube_res:?}"
+        );
+
+        let mut ordered_pem = forward_frame(
+            "r-grep-pem-order",
+            "obs-g3",
+            "obs-g3",
+            "",
+            "uid:1000",
+            Some(7),
+            WireActionClass::FileRead,
+            "/work/repo",
+        );
+        ordered_pem.tool_name = "Grep".into();
+        ordered_pem.search_rules = vec!["-*.pem".into(), "+server.pem".into()];
+        let pem_res = engine.evaluate_forward(&ordered_pem, now).unwrap();
+        assert_ne!(
+            pem_res.verdict,
+            WireVerdict::Allow as i32,
+            "Grep with exclude *.pem before include server.pem must escalate in grdr-engine: {pem_res:?}"
         );
     }
 }

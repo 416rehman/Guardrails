@@ -221,10 +221,9 @@ mod suite {
             attempt.attributes.get("cwd").map(String::as_str),
             Some("/work")
         );
-        let globs = attempt.attributes.get("search.globs").expect("globs");
-        assert!(globs.contains("*.rs"), "{globs}");
-        let excludes = attempt.attributes.get("search.excludes").expect("excludes");
-        assert!(excludes.contains("vendor/**"), "{excludes}");
+        let rules = attempt.attributes.get("search.rules").expect("rules");
+        assert!(rules.contains("+*.rs"), "{rules}");
+        assert!(rules.contains("-vendor/**"), "{rules}");
 
         let extracted =
             grdr_agents::hook_codec::extract_search_attributes("Grep", payload.as_bytes());
@@ -235,6 +234,29 @@ mod suite {
         assert_eq!(
             extracted.get("search.hidden").map(String::as_str),
             Some("true")
+        );
+
+        let dup_hidden = br#"{"tool_name":"Grep","tool_input":{"path":"/work/repo","include_hidden":true,"include_hidden":false}}"#;
+        let dup_attrs = grdr_agents::hook_codec::extract_search_attributes("Grep", dup_hidden);
+        assert_eq!(
+            dup_attrs.get("search.hidden").map(String::as_str),
+            Some("true"),
+            "duplicate include_hidden must OR so true wins"
+        );
+
+        let big_pattern = "x".repeat(5000);
+        let ordered_large = format!(
+            r#"{{"tool_name":"Grep","tool_input":{{"path":"/work/repo","pattern":"{big_pattern}","exclude":"*.pem","glob":"server.pem","include_hidden":true}}}}"#
+        );
+        let ordered_attrs =
+            grdr_agents::hook_codec::extract_search_attributes("Grep", ordered_large.as_bytes());
+        assert_eq!(
+            ordered_attrs.get("search.hidden").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            ordered_attrs.get("search.rules").map(String::as_str),
+            Some(r#"["-*.pem","+server.pem"]"#)
         );
     }
 

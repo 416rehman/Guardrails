@@ -476,7 +476,7 @@ search_profiles:
     glob_flags: ["--include"]
     exclude_file_flags: ["--exclude"]
     exclude_dir_flags: ["--exclude-dir"]
-    dereference_flags: ["-R", "-L", "--dereference", "--dereference-recursive"]
+    dereference_flags: ["-R", "--dereference", "--dereference-recursive"]
     ignore_case_flags: ["-i", "--ignore-case"]
     hidden_by_default: true
     hidden_flags: []

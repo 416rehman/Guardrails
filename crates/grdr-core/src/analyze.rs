@@ -145,28 +145,44 @@ pub fn classify_attempt_with_cwd(attempt: &ActionAttempt, cwd: Option<&str>) -> 
         } else {
             attempt.target.trim()
         };
-        let globs: Vec<String> = attempt
+        let raw_rules: Vec<String> = attempt
             .attributes
-            .get("search.globs")
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default();
-        let excludes: Vec<String> = attempt
-            .attributes
-            .get("search.excludes")
+            .get("search.rules")
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
         let include_hidden = attempt
             .attributes
             .get("search.hidden")
             .is_some_and(|v| v == "true");
-        let (probes, unresolved) = search_scope::analyze_search_tool_scope(
-            tool_name,
-            root,
-            &globs,
-            &excludes,
-            include_hidden,
-            cwd,
-        );
+        let (probes, unresolved) = if !raw_rules.is_empty() {
+            let decoded = search_scope::decode_ordered_search_rules(&raw_rules);
+            search_scope::analyze_search_tool_scope_with_rules(
+                tool_name,
+                root,
+                &decoded,
+                include_hidden,
+                cwd,
+            )
+        } else {
+            let globs: Vec<String> = attempt
+                .attributes
+                .get("search.globs")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            let excludes: Vec<String> = attempt
+                .attributes
+                .get("search.excludes")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            search_scope::analyze_search_tool_scope(
+                tool_name,
+                root,
+                &globs,
+                &excludes,
+                include_hidden,
+                cwd,
+            )
+        };
         if unresolved {
             analysis.command_status =
                 worse_parse_status(analysis.command_status, CommandParseStatus::Unresolved);

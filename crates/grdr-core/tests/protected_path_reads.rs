@@ -673,4 +673,245 @@ mod suite {
             "session-scoped requests must not collapse distinct file targets"
         );
     }
+
+    #[test]
+    fn round3_residual_glob_order_overflow_cwd_and_grep_l_regressions() {
+        use grdr_core::analyze::search_glob::SearchGlobRule;
+        use grdr_core::analyze::search_scope::{SearchScope, analyze_search_scope};
+
+        let protected =
+            grdr_core::analyze::pack_lists::default_protected_path_catalog().expect("catalog");
+        let rules = grdr_core::analyze::search_scope::decode_ordered_search_rules(&[
+            "-*.pem".to_owned(),
+            "+server.pem".to_owned(),
+        ]);
+        let (ordered_probes, ordered_unres) =
+            grdr_core::analyze::search_scope::analyze_search_tool_scope_with_rules(
+                "Grep",
+                "/work/repo",
+                &rules,
+                false,
+                None,
+            );
+        assert!(!ordered_unres);
+        assert!(
+            !ordered_probes.is_empty(),
+            "exclude *.pem before include server.pem must still probe: {ordered_probes:?}"
+        );
+
+        let mut attempt = ActionAttempt {
+            id: "grep-ordered-pem".into(),
+            session_id: "sess-r3".into(),
+            device_id: "dev-610".into(),
+            device_name: "host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/work/repo".into(),
+            summary: "Grep".into(),
+            timestamp: Timestamp::UNIX_EPOCH,
+            ..ActionAttempt::default()
+        };
+        attempt
+            .attributes
+            .insert("search.tool".into(), "true".into());
+        attempt.attributes.insert("tool.name".into(), "Grep".into());
+        attempt
+            .attributes
+            .insert("search.rules".into(), r#"["-*.pem","+server.pem"]"#.into());
+        let cls = grdr_core::analyze::classify_attempt_with_cwd(&attempt, None);
+        assert!(
+            !cls.secondary_actions.is_empty(),
+            "classify_attempt_with_cwd must honor ordered search.rules"
+        );
+
+        let branches: Vec<String> = std::iter::once(".env".to_owned())
+            .chain((1..=33).map(|n| format!("a{n}")))
+            .collect();
+        let overflow_glob = format!("{{{}}}", branches.join(","));
+        let overflow_scope = SearchScope {
+            program: "rg".into(),
+            root: "/work/repo".into(),
+            rules: vec![SearchGlobRule::Include(overflow_glob)],
+            include_hidden: false,
+            recursive: true,
+            last_match_wins: true,
+            case_sensitive: true,
+        };
+        assert!(
+            !analyze_search_scope(&overflow_scope, protected).is_empty(),
+            "brace overflow past 32 branches must fail open conservatively"
+        );
+
+        let exclude_dot_scope = SearchScope {
+            program: "grep".into(),
+            root: "/work/repo".into(),
+            rules: vec![SearchGlobRule::ExcludeFile(".*".into())],
+            include_hidden: true,
+            recursive: true,
+            last_match_wins: false,
+            case_sensitive: true,
+        };
+        assert!(
+            !analyze_search_scope(&exclude_dot_scope, protected).is_empty(),
+            "grep --exclude='.*' must not suppress hidden parent directories"
+        );
+
+        let exclude_single_pem = SearchScope {
+            program: "rg".into(),
+            root: "/work/repo".into(),
+            rules: vec![
+                SearchGlobRule::Exclude("id_rsa".into()),
+                SearchGlobRule::Exclude("id_ed25519".into()),
+                SearchGlobRule::Exclude("id_ecdsa".into()),
+                SearchGlobRule::Exclude("key.pem".into()),
+            ],
+            include_hidden: false,
+            recursive: true,
+            last_match_wins: true,
+            case_sensitive: true,
+        };
+        let single_pem_probes = analyze_search_scope(&exclude_single_pem, protected);
+        assert!(
+            single_pem_probes.iter().any(|p| p.target.ends_with(".pem")),
+            "rg -g '!key.pem' must not suppress arbitrary *.pem files: {single_pem_probes:?}"
+        );
+
+        let exclude_all_pem = SearchScope {
+            program: "rg".into(),
+            root: "/work/repo".into(),
+            rules: vec![
+                SearchGlobRule::Exclude("id_rsa".into()),
+                SearchGlobRule::Exclude("id_ed25519".into()),
+                SearchGlobRule::Exclude("id_ecdsa".into()),
+                SearchGlobRule::Exclude("*.pem".into()),
+                SearchGlobRule::Exclude("*.p12".into()),
+                SearchGlobRule::Exclude("*.pfx".into()),
+            ],
+            include_hidden: false,
+            recursive: true,
+            last_match_wins: true,
+            case_sensitive: true,
+        };
+        assert!(
+            !analyze_search_scope(&exclude_all_pem, protected)
+                .iter()
+                .any(|p| p.target.ends_with(".pem")),
+            "rg -g '!*.pem' must suppress *.pem when not re-included"
+        );
+
+        let reincluded_server_pem = SearchScope {
+            program: "rg".into(),
+            root: "/work/repo".into(),
+            rules: vec![
+                SearchGlobRule::Exclude("*.pem".into()),
+                SearchGlobRule::Include("server.pem".into()),
+            ],
+            include_hidden: false,
+            recursive: true,
+            last_match_wins: true,
+            case_sensitive: true,
+        };
+        assert!(
+            analyze_search_scope(&reincluded_server_pem, protected)
+                .iter()
+                .any(|p| p.target.ends_with(".pem")),
+            "rg -g '!*.pem' -g 'server.pem' must probe .pem"
+        );
+
+        let prefix_env_scope = SearchScope {
+            program: "rg".into(),
+            root: "/work/repo".into(),
+            rules: vec![
+                SearchGlobRule::Exclude(".env.*".into()),
+                SearchGlobRule::Include(".env.prod".into()),
+            ],
+            include_hidden: false,
+            recursive: true,
+            last_match_wins: true,
+            case_sensitive: true,
+        };
+        assert!(
+            !analyze_search_scope(&prefix_env_scope, protected).is_empty(),
+            "rg -g '!.env.*' -g '.env.prod' must still probe .env. prefix class"
+        );
+
+        let limits = grdr_core::analyze::ShellLimits::from_schema();
+        for (cmd, expected_target) in [
+            (
+                "false || pushd /safe; popd; cat config",
+                "/home/alice/.kube/config",
+            ),
+            (
+                "true && pushd /safe; popd; cat config",
+                "/home/alice/.kube/config",
+            ),
+            (
+                "tar cf - config -C /safe notes.txt",
+                "/home/alice/.kube/config",
+            ),
+            ("/usr/bin/cd /safe; cat notes.txt", "/safe/notes.txt"),
+            ("pushd.exe /safe; cat notes.txt", "/safe/notes.txt"),
+        ] {
+            let grdr_core::analyze::Resolution::Resolved(tree) =
+                grdr_core::analyze::cmd::canonicalise_shell_plausible(
+                    cmd.as_bytes(),
+                    &std::collections::BTreeMap::new(),
+                    &limits,
+                )
+            else {
+                panic!("command `{cmd}` must resolve");
+            };
+            let effects = grdr_core::analyze::effects::analyze_command_with_cwd(
+                Some(&tree),
+                cmd,
+                Some("/home/alice/.kube"),
+            );
+            assert!(
+                effects.actions.iter().any(|a| a.target == expected_target),
+                "command `{cmd}` should see `{expected_target}`, got {:?}",
+                effects.actions
+            );
+        }
+
+        let grep_l = "grep -r -L --exclude='*.log' AKIA /work/repo";
+        let grdr_core::analyze::Resolution::Resolved(grep_l_tree) =
+            grdr_core::analyze::cmd::canonicalise_shell_plausible(
+                grep_l.as_bytes(),
+                &std::collections::BTreeMap::new(),
+                &limits,
+            )
+        else {
+            panic!("grep -L must resolve");
+        };
+        let grep_l_effects = grdr_core::analyze::effects::analyze_command_with_cwd(
+            Some(&grep_l_tree),
+            grep_l,
+            Some("/work/repo"),
+        );
+        assert!(
+            !grep_l_effects.unresolved,
+            "GNU grep -L (--files-without-match) must not be treated as symlink dereference"
+        );
+
+        let grep_cap_r = "grep -R --exclude='*.log' AKIA /work/repo";
+        let grdr_core::analyze::Resolution::Resolved(grep_r_tree) =
+            grdr_core::analyze::cmd::canonicalise_shell_plausible(
+                grep_cap_r.as_bytes(),
+                &std::collections::BTreeMap::new(),
+                &limits,
+            )
+        else {
+            panic!("grep -R must resolve");
+        };
+        let grep_r_effects = grdr_core::analyze::effects::analyze_command_with_cwd(
+            Some(&grep_r_tree),
+            grep_cap_r,
+            Some("/work/repo"),
+        );
+        assert!(
+            grep_r_effects.unresolved,
+            "grep -R with --exclude must remain unresolved"
+        );
+    }
 }

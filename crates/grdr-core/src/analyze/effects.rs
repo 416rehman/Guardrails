@@ -166,7 +166,8 @@ fn analyze_command_with_catalog_and_cwd(
             for (clause, cwds) in track_command_cwds(catalog, &tree.clauses, start_cwd) {
                 let unwrapped = unwrap_prefix_command(&clause.argv);
                 clause_effects_with_cwd(catalog, unwrapped, &cwds, &mut set);
-                let has_chdir = !extract_prefix_chdirs(catalog, &clause.argv).is_empty();
+                let (prefix_chdirs, _) = extract_prefix_chdirs(catalog, &clause.argv);
+                let has_chdir = !prefix_chdirs.is_empty();
                 if has_chdir {
                     match &cwds {
                         CwdState::Unknown => set.mark_unresolved(),

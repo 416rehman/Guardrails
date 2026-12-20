@@ -51,6 +51,9 @@ struct RootValues {
     prompt: String,
 }
 
+pub(crate) const MAX_SEARCH_RULES: usize = 64;
+pub(crate) const MAX_SEARCH_RULE_BYTES: usize = 1024;
+
 /// Every non-blank value the tool's input gives for each fact, in payload order.
 #[derive(Default)]
 struct InputValues {
@@ -59,9 +62,9 @@ struct InputValues {
     url: Vec<String>,
     cwd: Vec<String>,
     prompt: Vec<String>,
-    search_glob: Vec<String>,
-    search_exclude: Vec<String>,
-    search_hidden: Vec<String>,
+    search_rules: Vec<String>,
+    search_hidden: bool,
+    search_overflow: bool,
 }
 
 impl FieldSlot {
@@ -128,6 +131,24 @@ impl ExtractedFields {
             return;
         };
         if scope == ExtractScope::ToolInput {
+            match slot {
+                FieldSlot::SearchGlob | FieldSlot::SearchExclude => {
+                    if !val.trim().is_empty() {
+                        let prefix = if slot == FieldSlot::SearchExclude {
+                            '-'
+                        } else {
+                            '+'
+                        };
+                        self.input.push_search_rule(prefix, &val);
+                    }
+                    return;
+                }
+                FieldSlot::SearchHidden => {
+                    self.record_search_hidden(val.eq_ignore_ascii_case("true"));
+                    return;
+                }
+                _ => {}
+            }
             if let Some(values) = self.input.values_mut(slot)
                 && !val.trim().is_empty()
             {
@@ -184,6 +205,22 @@ impl ExtractedFields {
             _ => self.root.value(slot).to_owned(),
         }
     }
+
+    pub(crate) fn record_search_hidden(&mut self, value: bool) {
+        self.input.search_hidden |= value;
+    }
+
+    pub(crate) fn search_rules(&self) -> Vec<String> {
+        if self.input.search_overflow {
+            Vec::new()
+        } else {
+            self.input.search_rules.clone()
+        }
+    }
+
+    pub(crate) const fn search_hidden(&self) -> bool {
+        self.input.search_hidden || self.input.search_overflow
+    }
 }
 
 impl RootValues {
@@ -207,6 +244,21 @@ impl RootValues {
 }
 
 impl InputValues {
+    fn push_search_rule(&mut self, prefix: char, pattern: &str) {
+        if self.search_overflow
+            || self.search_rules.len() >= MAX_SEARCH_RULES
+            || pattern.len() > MAX_SEARCH_RULE_BYTES
+        {
+            self.search_overflow = true;
+            self.search_rules.clear();
+            return;
+        }
+        let mut entry = String::with_capacity(pattern.len().saturating_add(1));
+        entry.push(prefix);
+        entry.push_str(pattern);
+        self.search_rules.push(entry);
+    }
+
     fn values(&self, slot: FieldSlot) -> Option<&Vec<String>> {
         match slot {
             FieldSlot::Command => Some(&self.command),
@@ -214,10 +266,10 @@ impl InputValues {
             FieldSlot::Url => Some(&self.url),
             FieldSlot::Cwd => Some(&self.cwd),
             FieldSlot::Prompt => Some(&self.prompt),
-            FieldSlot::SearchGlob => Some(&self.search_glob),
-            FieldSlot::SearchExclude => Some(&self.search_exclude),
-            FieldSlot::SearchHidden => Some(&self.search_hidden),
-            FieldSlot::ToolInput
+            FieldSlot::SearchGlob
+            | FieldSlot::SearchExclude
+            | FieldSlot::SearchHidden
+            | FieldSlot::ToolInput
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
             | FieldSlot::Tool
@@ -232,10 +284,10 @@ impl InputValues {
             FieldSlot::Url => Some(&mut self.url),
             FieldSlot::Cwd => Some(&mut self.cwd),
             FieldSlot::Prompt => Some(&mut self.prompt),
-            FieldSlot::SearchGlob => Some(&mut self.search_glob),
-            FieldSlot::SearchExclude => Some(&mut self.search_exclude),
-            FieldSlot::SearchHidden => Some(&mut self.search_hidden),
-            FieldSlot::ToolInput
+            FieldSlot::SearchGlob
+            | FieldSlot::SearchExclude
+            | FieldSlot::SearchHidden
+            | FieldSlot::ToolInput
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
             | FieldSlot::Tool

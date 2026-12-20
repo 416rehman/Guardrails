@@ -102,37 +102,38 @@ pub(crate) fn track_command_cwds<'a>(
         }
 
         let base_cwd = state.current.clone();
-        let chdirs = extract_prefix_chdirs(catalog, &clause.argv);
+        let (chdirs, allow_mid_command) = extract_prefix_chdirs(catalog, &clause.argv);
         let effective = if chdirs.is_empty() {
             base_cwd
         } else {
-            let mut acc: Option<CwdState> = None;
+            let mut acc = allow_mid_command.then(|| base_cwd.clone());
             let mut last = base_cwd.clone();
             for dir in &chdirs {
                 let next = resolve_against_cwds(&base_cwd, dir);
                 last = next.clone();
                 acc = Some(acc.map_or(next.clone(), |prev| prev.union(next)));
             }
-            if chdirs.len() > 1 {
+            if chdirs.len() > 1 || allow_mid_command {
                 acc.unwrap_or(last)
             } else {
                 last
             }
         };
         out.push((clause, effective));
-        advance_state(&catalog.cwd_rules, state, clause, &initial);
+        advance_state(catalog, state, clause, &initial);
     }
     out
 }
 
 fn advance_state(
-    rules: &CwdRules,
+    catalog: &ArgumentRoleCatalog,
     state: &mut TrackState,
     clause: &CanonicalClause,
     initial: &CwdState,
 ) {
+    let rules = &catalog.cwd_rules;
     let sep = clause.separator.as_str();
-    let head = head_cmd(&clause.argv);
+    let head = clause.argv.first().map(|s| normalize_bin(catalog, s));
     let is_cd = head
         .as_deref()
         .is_some_and(|h| rules.cd_commands.contains(h));
@@ -146,25 +147,15 @@ fn advance_state(
 
     if let Some((prev, target)) = state.pending_or.take() {
         if is_cd || is_popd {
-            let next = if is_popd {
-                popd_target_state(state)
-            } else {
-                cd_target_state(rules, &prev, &clause.argv)
-            };
+            let next = step_dir(rules, state, &prev, &clause.argv, is_pushd, is_popd);
             match sep {
                 "and" => {
                     state.pending_and = Some((prev.union(target), next.clone()));
                     state.current = next;
                 }
-                "or" => {
-                    state.pending_or = Some((prev.union(target), next));
-                }
-                "end" => {
-                    state.current = initial.clone();
-                }
-                _ => {
-                    state.current = target.union(next);
-                }
+                "or" => state.pending_or = Some((prev.union(target), next)),
+                "end" => state.current = initial.clone(),
+                _ => state.current = target.union(next),
             }
             return;
         }
@@ -178,11 +169,7 @@ fn advance_state(
 
     if let Some((prev, target)) = state.pending_and.take() {
         if is_cd || is_popd {
-            let next = if is_popd {
-                popd_target_state(state)
-            } else {
-                cd_target_state(rules, &target, &clause.argv)
-            };
+            let next = step_dir(rules, state, &target, &clause.argv, is_pushd, is_popd);
             state.current = match sep {
                 "and" => {
                     state.pending_and = Some((prev, next.clone()));
@@ -212,26 +199,13 @@ fn advance_state(
         return;
     }
 
-    if is_cd {
-        if is_pushd && state.dir_stack.len() < MAX_DIR_STACK {
-            state.dir_stack.push(state.current.clone());
-        }
-        let target = cd_target_state(rules, &state.current, &clause.argv);
+    if is_cd || is_popd {
+        let base = state.current.clone();
+        let target = step_dir(rules, state, &base, &clause.argv, is_pushd, is_popd);
         match sep {
-            "or" => state.pending_or = Some((state.current.clone(), target)),
+            "or" => state.pending_or = Some((base, target)),
             "and" => {
-                state.pending_and = Some((state.current.clone(), target.clone()));
-                state.current = target;
-            }
-            "end" => state.current = initial.clone(),
-            _ => state.current = target,
-        }
-    } else if is_popd {
-        let target = popd_target_state(state);
-        match sep {
-            "or" => state.pending_or = Some((state.current.clone(), target)),
-            "and" => {
-                state.pending_and = Some((state.current.clone(), target.clone()));
+                state.pending_and = Some((base, target.clone()));
                 state.current = target;
             }
             "end" => state.current = initial.clone(),
@@ -242,15 +216,33 @@ fn advance_state(
     }
 }
 
-fn popd_target_state(state: &mut TrackState) -> CwdState {
-    state.dir_stack.pop().unwrap_or(CwdState::Unknown)
+fn step_dir(
+    rules: &CwdRules,
+    state: &mut TrackState,
+    base: &CwdState,
+    argv: &[String],
+    is_pushd: bool,
+    is_popd: bool,
+) -> CwdState {
+    if is_popd {
+        return state.dir_stack.pop().unwrap_or(CwdState::Unknown);
+    }
+    if is_pushd && state.dir_stack.len() < MAX_DIR_STACK {
+        state.dir_stack.push(base.clone());
+    }
+    cd_target_state(rules, base, argv)
 }
 
-/// Extracts directory overrides declared in `cwd_rules.chdir_wrappers`.
-pub(crate) fn extract_prefix_chdirs(catalog: &ArgumentRoleCatalog, argv: &[String]) -> Vec<String> {
+/// Extracts directory overrides declared in `cwd_rules.chdir_wrappers`, and reports whether
+/// a matched wrapper allows mid-command directory switches (keeping the base cwd in union).
+pub(crate) fn extract_prefix_chdirs(
+    catalog: &ArgumentRoleCatalog,
+    argv: &[String],
+) -> (Vec<String>, bool) {
     let rules = &catalog.cwd_rules;
     let mut cur = argv;
     let mut chosen = Vec::new();
+    let mut allow_mid = false;
     for _ in 0..MAX_WRAPPER_HOPS {
         let Some((first, rest)) = cur.split_first() else {
             break;
@@ -267,12 +259,16 @@ pub(crate) fn extract_prefix_chdirs(catalog: &ArgumentRoleCatalog, argv: &[Strin
         if !dirs.is_empty() {
             chosen.extend(dirs);
         }
-        if wrapper.allow_mid_command || next.is_empty() {
+        if wrapper.allow_mid_command {
+            allow_mid = true;
+            break;
+        }
+        if next.is_empty() {
             break;
         }
         cur = next;
     }
-    chosen
+    (chosen, allow_mid)
 }
 
 fn scan_wrapper_chdirs<'a>(
@@ -381,10 +377,6 @@ fn normalize_bin(catalog: &ArgumentRoleCatalog, raw: &str) -> String {
         .iter()
         .find_map(|suffix| base.strip_suffix(suffix.as_str()))
         .map_or(base.clone(), str::to_owned)
-}
-
-fn head_cmd(argv: &[String]) -> Option<String> {
-    argv.first().map(|s| s.to_ascii_lowercase())
 }
 
 pub(crate) fn resolve_against_cwds(cwds: &CwdState, word: &str) -> CwdState {

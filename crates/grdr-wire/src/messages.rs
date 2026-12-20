@@ -160,6 +160,11 @@ pub struct CreditGrantFrame {
     pub delta: u32,
 }
 
+/// Maximum ordered search rules carried on a decision or engine-forward frame.
+pub const MAX_SEARCH_RULES: usize = 64;
+/// Maximum byte length of a single encoded search rule entry.
+pub const MAX_SEARCH_RULE_BYTES: usize = 1024;
+
 #[derive(Clone, PartialEq, Eq, prost::Message)]
 pub struct DecideRequestFrame {
     #[prost(string, tag = "1")]
@@ -202,6 +207,12 @@ pub struct DecideRequestFrame {
     /// `LogSafe`: optional Windows security id attributed by the supervised proxy.
     #[prost(optional, string, tag = "16")]
     pub session_owner_windows_sid: Option<String>,
+    /// `Restricted`: bounded ordered search-tool glob/exclude rules (`"+"` include, `"-"` exclude).
+    #[prost(string, repeated, tag = "17")]
+    pub search_rules: Vec<String>,
+    /// `LogSafe`: whether a search hidden flag (or rule overflow) was set.
+    #[prost(bool, tag = "18")]
+    pub search_hidden: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

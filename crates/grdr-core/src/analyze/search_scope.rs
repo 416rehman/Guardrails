@@ -42,6 +42,28 @@ fn os_default_case_sensitive() -> bool {
     !cfg!(any(windows, target_os = "macos"))
 }
 
+/// Decodes ordered wire search rules (`"+"` include, `"-"` exclude) into `SearchGlobRule`.
+#[must_use]
+pub fn decode_ordered_search_rules(raw: &[String]) -> Vec<SearchGlobRule> {
+    raw.iter()
+        .filter_map(|entry| {
+            if let Some(neg) = entry.strip_prefix('-') {
+                (!neg.is_empty()).then(|| SearchGlobRule::Exclude(neg.to_owned()))
+            } else if let Some(pos) = entry.strip_prefix('+') {
+                if let Some(neg) = pos.strip_prefix('!') {
+                    (!neg.is_empty()).then(|| SearchGlobRule::Exclude(neg.to_owned()))
+                } else {
+                    (!pos.is_empty()).then(|| SearchGlobRule::Include(pos.to_owned()))
+                }
+            } else if let Some(neg) = entry.strip_prefix('!') {
+                (!neg.is_empty()).then(|| SearchGlobRule::Exclude(neg.to_owned()))
+            } else {
+                (!entry.is_empty()).then(|| SearchGlobRule::Include(entry.clone()))
+            }
+        })
+        .collect()
+}
+
 /// Evaluates an agent search tool call (`Grep`, `Glob`, `LS`) against the protected-path catalogue.
 #[must_use]
 pub fn analyze_search_tool_scope(
@@ -52,9 +74,6 @@ pub fn analyze_search_tool_scope(
     include_hidden: bool,
     cwd: Option<&str>,
 ) -> (Vec<SecondaryAction>, bool) {
-    let Ok(protected) = default_protected_path_catalog() else {
-        return (Vec::new(), true);
-    };
     let mut rules = Vec::new();
     for raw in globs {
         if let Some(neg) = raw.strip_prefix('!') {
@@ -66,6 +85,21 @@ pub fn analyze_search_tool_scope(
     for ex in excludes {
         rules.push(SearchGlobRule::Exclude(ex.clone()));
     }
+    analyze_search_tool_scope_with_rules(tool_name, root, &rules, include_hidden, cwd)
+}
+
+/// Evaluates an agent search tool call using rules in exact JSON appearance order.
+#[must_use]
+pub fn analyze_search_tool_scope_with_rules(
+    tool_name: &str,
+    root: &str,
+    rules: &[SearchGlobRule],
+    include_hidden: bool,
+    cwd: Option<&str>,
+) -> (Vec<SecondaryAction>, bool) {
+    let Ok(protected) = default_protected_path_catalog() else {
+        return (Vec::new(), true);
+    };
     let cwds = CwdState::from_start(cwd);
     let trimmed_root = root.trim();
     let resolved = if trimmed_root.is_empty() {
@@ -83,7 +117,7 @@ pub fn analyze_search_tool_scope(
                 let scope = SearchScope {
                     program: tool_name.to_owned(),
                     root: strip_trailing_wildcard(trimmed_root),
-                    rules,
+                    rules: rules.to_vec(),
                     include_hidden,
                     recursive: true,
                     last_match_wins: true,
@@ -98,7 +132,7 @@ pub fn analyze_search_tool_scope(
                 let scope = SearchScope {
                     program: tool_name.to_owned(),
                     root: strip_trailing_wildcard(&r),
-                    rules: rules.clone(),
+                    rules: rules.to_vec(),
                     include_hidden,
                     recursive: true,
                     last_match_wins: true,
@@ -406,8 +440,9 @@ fn classify_flag_value(
         .exclude_file_flags
         .iter()
         .any(|f| f.matches_exact(flag))
-        || profile.exclude_flags.iter().any(|f| f.matches_exact(flag))
     {
+        rules.push(SearchGlobRule::ExcludeFile(val.to_owned()));
+    } else if profile.exclude_flags.iter().any(|f| f.matches_exact(flag)) {
         rules.push(SearchGlobRule::Exclude(val.to_owned()));
     } else if profile.root_flags.iter().any(|f| f.matches_exact(flag)) {
         roots.push(val.to_owned());
