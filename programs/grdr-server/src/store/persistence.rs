@@ -9,7 +9,8 @@ use grdr_crypto::AeadKey;
 use grdr_lake::LakeStore;
 use grdr_model::CodedError;
 use grdr_ports::{
-    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
+    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LegalHold, LegalHoldRequest,
+    OrgId, SingleCtx, TenantCtx,
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
@@ -402,6 +403,20 @@ impl EmbeddedStorage {
         self.claim_store_writer()?;
         self.lake
             .erase_session(&self.org_ctx, root_session_id, reason, now_ms)
+    }
+
+    pub(crate) fn place_lake_hold(&self, hold: &LegalHoldRequest) -> Result<LegalHold, CodedError> {
+        self.claim_store_writer()?;
+        self.lake.place_hold(&self.org_ctx, hold)
+    }
+
+    pub(crate) fn release_lake_hold(
+        &self,
+        hold_id: &str,
+        now_ms: i64,
+    ) -> Result<LegalHold, CodedError> {
+        self.claim_store_writer()?;
+        self.lake.release_hold(&self.org_ctx, hold_id, now_ms)
     }
 
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {

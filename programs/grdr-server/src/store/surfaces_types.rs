@@ -146,7 +146,7 @@ pub struct PendingCaptureChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingProfileDowngrade {
     pub target_profile: PrivacyCeilingProfile,
-    pub first_approver: String,
+    pub approvers: Vec<String>,
     #[serde(default)]
     pub presets: Vec<RetentionPreset>,
     pub override_legal_basis: Option<String>,

@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeSet;
-
 use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_comply::{
     CoApproverQuorumPolicy, HoldNotice, HoldScope, HoldsLedger, PlaceHoldInput, format_utc_quarter,
-    validate_works_council_quorum,
+    required_quorum_count, validate_works_council_quorum,
 };
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_STEP_UP};
 use grdr_model::{AuditEntry, CodedError};
@@ -17,14 +15,18 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
 
+use super::AppState;
 use super::surfaces_comply_helpers::comply_to_coded;
 use super::surfaces_comply_seed::ensure_compliance_seeded_for;
 use super::surfaces_exports::{OutboxMode, tenant_evidence_for_org};
 use super::surfaces_types::{DisclosureRecord, PendingLegalHoldRecord, QuorumApprovalEvidence};
-use super::{AppState, StoreData};
 
+#[path = "surfaces_holds_ops.rs"]
+mod holds_ops;
 #[path = "surfaces_reid.rs"]
 mod reid;
+
+use self::holds_ops::{lake_hold_request_for, resolve_hold_targets};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
@@ -207,7 +209,8 @@ impl AppState {
                 .to_owned(),
             approved_at: now.to_string(),
         });
-        if approvers.len() < 2 {
+        let required = required_quorum_count(ceiling.privacy_profile(comp.privacy_profile));
+        if approvers.len() < required {
             if let Some(comp_mut) = guard.compliance_mut(&auth.tenant_id)
                 && let Some(slot) = comp_mut.pending_holds.get_mut(idx)
             {
@@ -221,7 +224,7 @@ impl AppState {
                 "compliance.hold.approval_recorded",
                 auth.principal_id.clone(),
                 auth.with_confirm_note(format!(
-                    "Approval {}/2 recorded for legal hold {} (proof={})",
+                    "Approval {}/{required} recorded for legal hold {} (proof={})",
                     approvers.len(),
                     pending.hold_id,
                     evidence
@@ -296,6 +299,10 @@ impl AppState {
                 notice: HoldNotice::Immediate,
             })
             .map_err(comply_to_coded)?;
+
+        if self.storage.is_some() {
+            self.place_lake_hold(&lake_hold_request_for(&hold))?;
+        }
 
         if let Some(comp_mut) = guard.compliance_mut(&auth.tenant_id) {
             comp_mut.pending_holds.remove(idx);
@@ -425,6 +432,10 @@ impl AppState {
             .map_err(comply_to_coded)?
             .clone();
 
+        if self.storage.is_some() {
+            self.release_lake_hold(&released.hold_id, now.as_millisecond())?;
+        }
+
         // Execute post-hold DSAR cascade atomically before persisting hold release.
         let reprocessed = self
             .reprocess_held_erasures_with_holds(&mut guard, &ledger, auth, now)
@@ -483,48 +494,4 @@ impl AppState {
         };
         Ok((entry, reprocessed))
     }
-}
-
-fn resolve_hold_targets(data: &StoreData, target_ref: &str) -> (Vec<String>, Vec<String>) {
-    let target = target_ref.trim();
-    let mut known_sessions = BTreeSet::new();
-    for att in &data.attempts {
-        known_sessions.insert(att.session_id.as_str());
-    }
-    for rcp in &data.receipts {
-        known_sessions.insert(rcp.session_id.as_str());
-    }
-    for apr in &data.approvals {
-        known_sessions.insert(apr.session_id.as_str());
-    }
-    for gr in &data.grants {
-        known_sessions.insert(gr.session_id.as_str());
-    }
-    for f in &data.findings {
-        known_sessions.insert(f.session_id.as_str());
-    }
-
-    let mut pseudonyms = BTreeSet::new();
-    let mut session_ids = BTreeSet::new();
-    if known_sessions.contains(target) || target.starts_with("sess") || target.starts_with("ses_") {
-        session_ids.insert(target.to_owned());
-    }
-    for u in &data.user_directory {
-        if (u.id == target || u.email == target || u.pseudonym_id == target)
-            && !u.pseudonym_id.is_empty()
-        {
-            pseudonyms.insert(u.pseudonym_id.clone());
-        }
-    }
-    if target.starts_with("prn_") {
-        pseudonyms.insert(target.to_owned());
-    }
-    if pseudonyms.is_empty() && session_ids.is_empty() && !target.is_empty() {
-        pseudonyms.insert(target.to_owned());
-        session_ids.insert(target.to_owned());
-    }
-    (
-        pseudonyms.into_iter().collect(),
-        session_ids.into_iter().collect(),
-    )
 }

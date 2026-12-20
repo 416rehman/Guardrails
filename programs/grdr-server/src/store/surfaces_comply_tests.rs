@@ -401,6 +401,25 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             .unwrap();
         if let Some(comp) = g.compliance_mut("org-default") {
             comp.legal_holds.push(hold.clone());
+            if state.storage.is_some() {
+                state
+                    .place_lake_hold(&grdr_ports::LegalHoldRequest {
+                        hold_id: hold.hold_id.clone(),
+                        scope: grdr_ports::LegalHoldScope {
+                            tables: Vec::new(),
+                            day_start: None,
+                            day_end: None,
+                            device_ids: Vec::new(),
+                            root_session_ids: hold.scope.session_ids.clone(),
+                        },
+                        reason: hold.reason.clone(),
+                        incident_ref: Some(hold.matter_ref.clone()),
+                        created_by: hold.created_by.clone(),
+                        created_at_ms: hold.created_at.as_millisecond(),
+                        expires_at_ms: Some(hold.review_by.as_millisecond()),
+                    })
+                    .unwrap();
+            }
             comp.reid_requests.push(ReidentificationRecord {
                 request_id: "reid-iso-other".into(),
                 organisation: "org-other".into(),
@@ -693,6 +712,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         )
         .await
         .unwrap();
+    let outsider2 = test_auth("org-default", "outsider2@acme.example");
     let dpo_signed = state
         .approve_legal_hold(
             ApproveLegalHoldRequest {
@@ -704,6 +724,17 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         .await
         .unwrap();
     assert_eq!(dpo_signed.lifecycle, "pending_quorum");
+    let second_signed = state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: pending_hold.hold_id.clone(),
+                note: None,
+            },
+            &non_group,
+        )
+        .await
+        .unwrap();
+    assert_eq!(second_signed.lifecycle, "pending_quorum");
     assert!(
         state
             .approve_legal_hold(
@@ -711,7 +742,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                     hold_id: pending_hold.hold_id.clone(),
                     note: None,
                 },
-                &non_group,
+                &outsider2,
             )
             .await
             .is_err()
@@ -739,6 +770,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         )
         .await
         .unwrap();
+    assert_eq!(reid_req.required_approvals, 3);
     assert!(
         state
             .approve_reidentification(
@@ -751,8 +783,18 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
             .await
             .is_ok()
     );
-    // Completing quorum requires at least one co_approver_group member.
-    let outsider2 = test_auth("org-default", "outsider2@acme.example");
+    let reid_two = state
+        .approve_reidentification(
+            ApproveReidentificationRequest {
+                request_id: reid_req.request_id.clone(),
+                note: None,
+            },
+            &dpo_c,
+        )
+        .await
+        .unwrap();
+    assert!(reid_two.resolved_identity.is_none());
+    // Completing 3-approver quorum requires at least one co_approver_group member.
     assert!(
         state
             .approve_reidentification(
@@ -777,7 +819,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         .unwrap();
     assert!(approved_reid.resolved_identity.is_some());
 
-    // WorksCouncil -> Standard downgrade stages on 1st call, binds parameters strictly, and completes on matching co-approver 2nd call.
+    // WorksCouncil -> Standard downgrade stages 1/3 and 2/3, binds parameters, and completes on 3rd co-approver call.
     state
         .update_compliance_policy(
             UpdateCompliancePolicyRequest {
@@ -787,6 +829,18 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 capture_level: None,
             },
             &dpo_a,
+        )
+        .await
+        .unwrap();
+    state
+        .update_compliance_policy(
+            UpdateCompliancePolicyRequest {
+                privacy_profile: "standard".into(),
+                presets: vec!["default".into()],
+                override_legal_basis: Some("DPO approved".into()),
+                capture_level: None,
+            },
+            &dpo_c,
         )
         .await
         .unwrap();
@@ -1125,6 +1179,18 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 capture_level: None,
             },
             &dpo_a,
+        )
+        .await
+        .unwrap();
+    state
+        .update_compliance_policy(
+            UpdateCompliancePolicyRequest {
+                privacy_profile: "standard".into(),
+                presets: vec!["default".into()],
+                override_legal_basis: Some("Quorum basis".into()),
+                capture_level: None,
+            },
+            &counsel_c,
         )
         .await
         .unwrap();
@@ -2103,4 +2169,211 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
         alpha_comp.subject_requests[0].subject_ref,
         "shared@acme.example"
     );
+}
+
+#[tokio::test]
+async fn overdue_hold_blocks_trim_raises_finding_renews_releases_and_enforces_floor_and_dsar_isolation()
+ {
+    let dir = test_scratch_dir("grdr-comply-687");
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let org_a = "org-default";
+    let org_b = "org-beta-687";
+    let a1 = test_auth(org_a, "dpo-a1@acme.example");
+    let a2 = test_auth(org_a, "dpo-a2@acme.example");
+    let a3 = test_auth(org_a, "dpo-a3@acme.example");
+    let b1 = test_auth(org_b, "dpo-b1@beta.example");
+    let now = Timestamp::now();
+    let past_review = Timestamp::from_second(now.as_second().saturating_sub(3600)).unwrap();
+    let future_review =
+        Timestamp::from_second(now.as_second().saturating_add(86_400 * 30)).unwrap();
+
+    let proposed = state
+        .create_legal_hold(
+            CreateLegalHoldRequest {
+                matter_ref: "M-HOLD-687".into(),
+                reason: "Litigation preservation".into(),
+                pseudonym_or_session: "sess-held-687".into(),
+            },
+            &a1,
+        )
+        .await
+        .unwrap();
+    state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: proposed.hold_id.clone(),
+                note: None,
+            },
+            &a2,
+        )
+        .await
+        .unwrap();
+    let active = state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: proposed.hold_id,
+                note: None,
+            },
+            &a3,
+        )
+        .await
+        .unwrap();
+    assert_eq!(active.lifecycle, "active");
+
+    {
+        let mut g = state.inner.write().await;
+        if let Some(comp) = g.compliance_mut(org_a)
+            && let Some(hold) = comp
+                .legal_holds
+                .iter_mut()
+                .find(|h| h.hold_id == active.hold_id)
+        {
+            hold.review_by = past_review;
+        }
+        g.respond
+            .session_orgs
+            .insert("sess-held-687".into(), org_a.into());
+        g.attempts.push(ActionAttempt {
+            id: "att-held-687".into(),
+            session_id: "sess-held-687".into(),
+            device_id: "dev-held".into(),
+            device_name: "held-host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "echo keep".into(),
+            summary: "Held attempt".into(),
+            timestamp: past_review,
+            ..Default::default()
+        });
+        for i in 0..crate::store::MAX_RETAINED_EVENTS {
+            g.attempts.push(ActionAttempt {
+                id: format!("att-flood-{i}"),
+                session_id: format!("sess-flood-{i}"),
+                device_id: "dev-flood".into(),
+                device_name: "flood-host".into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::Exec,
+                control_point: ControlPoint::Hook,
+                target: "echo flood".into(),
+                summary: "Flood".into(),
+                timestamp: now,
+                ..Default::default()
+            });
+        }
+        crate::store::decision_state::trim_retained(&mut g);
+        assert!(g.attempts.iter().any(|a| a.id == "att-held-687"));
+    }
+
+    let overdue_count = state.flag_overdue_legal_holds(org_a, now).await.unwrap();
+    assert_eq!(overdue_count, 1);
+    {
+        let g = state.inner.read().await;
+        assert!(g.findings.iter().any(|f| f.rule_id.as_deref()
+            == Some("compliance.hold.review_overdue")
+            && f.target == active.hold_id));
+        let hold = g
+            .compliance_for(org_a)
+            .unwrap()
+            .legal_holds
+            .iter()
+            .find(|h| h.hold_id == active.hold_id)
+            .unwrap();
+        assert_eq!(hold.lifecycle, grdr_comply::HoldLifecycle::ReviewOverdue);
+    }
+
+    // Org B cannot renew or release org A's hold, and org B DSAR is not blocked by org A's hold.
+    assert!(
+        state
+            .renew_legal_hold(
+                &active.hold_id,
+                &[b1.principal_id.clone(), a2.principal_id.clone()],
+                future_review,
+                None,
+                &b1,
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .release_legal_hold(
+                &active.hold_id,
+                &[b1.principal_id.clone(), a2.principal_id.clone()],
+                "cross-org attempt",
+                &b1,
+            )
+            .await
+            .is_err()
+    );
+    let org_b_dsar = state
+        .execute_server_subject_request(SubjectRequestKind::Erasure, "sess-held-687", &b1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        org_b_dsar.record.lifecycle,
+        ComplySubjectLifecycle::Fulfilled { .. }
+    ));
+
+    // Renewing returns the hold to Active; releasing permits trimming.
+    let renewed = state
+        .renew_legal_hold(
+            &active.hold_id,
+            &[a2.principal_id.clone(), a3.principal_id.clone()],
+            future_review,
+            None,
+            &a2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(renewed.lifecycle, "active");
+
+    let (released, _) = state
+        .release_legal_hold(
+            &active.hold_id,
+            &[a2.principal_id.clone(), a3.principal_id.clone()],
+            "matter closed",
+            &a2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(released.lifecycle, "released");
+    {
+        let mut g = state.inner.write().await;
+        g.attempts.push(ActionAttempt {
+            id: "att-post-release".into(),
+            session_id: "sess-post-release".into(),
+            device_id: "dev-flood".into(),
+            device_name: "flood-host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "echo after".into(),
+            summary: "Post release".into(),
+            timestamp: now,
+            ..Default::default()
+        });
+        crate::store::decision_state::trim_retained(&mut g);
+        assert!(!g.attempts.iter().any(|a| a.id == "att-held-687"));
+    }
+
+    // 5-principal disclosure floor: 4 principals suppress counts, 5 publish them.
+    let sample_entries = vec![grdr_proto::api::surfaces::DisclosureLedgerEntry {
+        id: "d1".into(),
+        kind: "legal_hold".into(),
+        actor: "a".into(),
+        target_ref: "t".into(),
+        legal_basis: "b".into(),
+        timestamp: now.to_string(),
+        quarter: format_utc_quarter(now),
+        summary: "s".into(),
+    }];
+    let suppressed =
+        crate::store::surfaces_comply_helpers::compute_disclosure_metrics(&sample_entries, 4, now);
+    assert_eq!(suppressed.total_holds, 0);
+    let published =
+        crate::store::surfaces_comply_helpers::compute_disclosure_metrics(&sample_entries, 5, now);
+    assert_eq!(published.total_holds, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
