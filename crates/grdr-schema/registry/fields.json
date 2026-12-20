@@ -7207,6 +7207,21 @@
       "repeated": false
     },
     {
+      "path": "grdr.api.overview.v1alpha1.SetupStep.action",
+      "package": "grdr.api.overview.v1alpha1",
+      "message": "SetupStep",
+      "field": "action",
+      "number": 5,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": false
+    },
+    {
       "path": "grdr.api.overview.v1alpha1.SetupStep.detail",
       "package": "grdr.api.overview.v1alpha1",
       "message": "SetupStep",

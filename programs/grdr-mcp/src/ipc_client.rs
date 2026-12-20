@@ -15,20 +15,21 @@ use grdr_wire::frame::{
 use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
     ChannelProfileKind, DaemonHealthSummary, DecideRequestFrame, DecideVerdictFrame,
-    EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame, WireActionClass,
-    WireControlPoint, WireVerdict,
+    EndpointServiceKind, HelloFrame, LocalCommandKind, LocalRequestFrame, McpObservationFrame,
+    WireActionClass, WireControlPoint, WireVerdict,
 };
 use grdr_wire::peer_auth::{AuthenticatedChannel, ClientIdentityPolicy, Profile, open};
 use jiff::Timestamp;
 
 use crate::McpBrokerError;
-use crate::decision::{AsyncDecisionSource, DecideFuture, build_mcp_receipt};
+use crate::decision::{AsyncDecisionSource, DecideFuture, NotifyFuture, build_mcp_receipt};
 use crate::floor_fallback::evaluate_signed_floor;
 use crate::ipc_transport::{
     RoundError, TimeoutConfigurableStream, boot_mono_ms, client_identity_policy, default_state_dir,
     extract_server_claims, probe_product_services, remaining_dur, resolve_service_address,
     verify_unix_server_path_post, verify_unix_server_path_pre,
 };
+use crate::response_scan::McpResponseObservation;
 
 const DEFAULT_ACK_TIMEOUT_MS: u64 = 500;
 const MAX_VERDICT_BUDGET_MS: u64 = 2_000;
@@ -148,6 +149,77 @@ impl AsyncDecisionSource for IpcDaemonDecisionSource {
             .await
             .map_err(|e| McpBrokerError::Transport(format!("blocking IPC task failed: {e}")))?
         })
+    }
+
+    fn record_response_facts<'a>(&'a self, obs: &'a McpResponseObservation) -> NotifyFuture<'a> {
+        if obs.facts.is_empty() && obs.labels.is_empty() {
+            return Box::pin(async {});
+        }
+        let src = self.clone();
+        let frame_obs = McpObservationFrame {
+            request_id: format!("mcp-obs-{}", uuid::Uuid::now_v7().simple()),
+            session_id: obs.session_id.clone(),
+            server_name: obs.server_name.clone(),
+            method: obs.method.clone(),
+            source_label: obs.source_name.clone(),
+            fact_keys: obs.facts.iter().map(|f| f.key.clone()).collect(),
+            labels: obs.labels.iter().cloned().collect(),
+        };
+        Box::pin(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                send_mcp_observation(
+                    &frame_obs,
+                    src.profile,
+                    src.endpoint_override.as_deref(),
+                    src.timeout_ms,
+                )
+            })
+            .await;
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!(error = %err, "failed sending MCP response observation to daemon");
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "MCP observation IPC task failed");
+                }
+            }
+        })
+    }
+}
+
+fn send_mcp_observation(
+    obs: &McpObservationFrame,
+    profile: Profile,
+    endpoint_override: Option<&str>,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    obs.validate().map_err(str::to_owned)?;
+    let max_frame_bytes = embedded_max_frame_bytes().unwrap_or(1_048_576);
+    let addr = resolve_service_address(EndpointServiceKind::Decide, profile, endpoint_override)?;
+    let policy = client_identity_policy(profile)?;
+    let (ack_deadline, verdict_deadline) =
+        compute_deadlines(timeout_ms).map_err(RoundError::into_string)?;
+    let mut chan = connect_and_open(
+        EndpointServiceKind::Decide,
+        &addr,
+        profile,
+        &policy,
+        ack_deadline,
+        max_frame_bytes,
+    )
+    .map_err(RoundError::into_string)?;
+    let req_id = obs.request_id.clone();
+    let frame = WireFrame::with_payload(1, 1, WirePayload::McpObservation(obs.clone()));
+    chan.send_frame(frame)
+        .map_err(|err| format!("send McpObservation failed: {err}"))?;
+    let reply = recv_non_credit_frame(&mut chan, verdict_deadline, "observation deadline elapsed")?;
+    match reply.payload {
+        Some(WirePayload::LocalResponse(resp)) if resp.ok && resp.request_id == req_id => Ok(()),
+        Some(WirePayload::LocalResponse(resp)) => {
+            Err(format!("{}: {}", resp.error_code, resp.message))
+        }
+        _ => Err("unexpected McpObservation response frame".to_owned()),
     }
 }
 

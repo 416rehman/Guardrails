@@ -388,6 +388,7 @@ export interface SetupStep {
   label: string;
   done: boolean;
   detail: string;
+  action: string;
 }
 
 export type ServerHealth = "ok" | "healthy" | "degraded" | "unavailable";
