@@ -13,11 +13,14 @@
   <Target Name="GenerateWindowsServicesInclude" BeforeTargets="CoreCompile">
     <PropertyGroup>
       <GeneratedWxiDir>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'generated'))).TrimEnd('\'))</GeneratedWxiDir>
-      <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);GeneratedWxiDir=$(GeneratedWxiDir);TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json</DefineConstants>
+      <WslGuestStageDirTrimmed Condition="'$(WslGuestStageDir)' != ''">$([System.String]::Copy('$(WslGuestStageDir)').TrimEnd('\'))</WslGuestStageDirTrimmed>
+      <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);WslGuestStageDir=$(WslGuestStageDirTrimmed);GeneratedWxiDir=$(GeneratedWxiDir);TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json</DefineConstants>
     </PropertyGroup>
     <MakeDir Directories="$(GeneratedWxiDir)" />
-    <Exec Command="node &quot;$(MSBuildThisFileDirectory)generate-services-wxi.mjs&quot; --out-dir &quot;$(GeneratedWxiDir)&quot;" />
+    <Exec Command="node &quot;$(MSBuildThisFileDirectory)generate-services-wxi.mjs&quot; --platform &quot;$(InstallerPlatform)&quot; --out-dir &quot;$(GeneratedWxiDir)&quot;" />
     <Error Condition="!Exists('$(GeneratedWxiDir)\grdr-services.wxi')" Text="Service include generation did not produce grdr-services.wxi." />
+    <Error Condition="'$(WslGuestStageDirTrimmed)' == '' OR !Exists('$(WslGuestStageDirTrimmed)')" Text="WslGuestStageDir must name the folder that build-wsl-guest.mjs wrote the WSL2 guest helper to." />
+    <Exec Command="node &quot;$(MSBuildThisFileDirectory)build-wsl-guest.mjs&quot; --verify-stage &quot;$(WslGuestStageDirTrimmed)&quot; --platform &quot;$(InstallerPlatform)&quot;" />
     <Error Condition="!Exists('$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json')" Text="The release TUF root deploy\release\tuf\1.root.json is missing." />
   </Target>
 </Project>
