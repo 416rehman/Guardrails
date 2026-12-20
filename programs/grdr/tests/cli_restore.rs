@@ -360,3 +360,219 @@ fn restore_path_glob_tracks_partial_state_and_rejects_bad_patterns_and_agents() 
     assert_eq!(lifecycle["state"], "partially_restored");
     Ok(())
 }
+
+fn make_dir_link(link: &Path, target: &Path) -> TestResult {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let status = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                link.to_str().ok_or("non-utf8 link")?,
+                target.to_str().ok_or("non-utf8 target")?,
+            ])
+            .output()?;
+        assert!(
+            status.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn restore_refuses_oversized_header_and_unsafe_links_and_hides_malformed_payloads() -> TestResult {
+    let oversized = Sandbox::seeded()?;
+    let ostore = oversized.store()?;
+    let osnap = ostore.create("sess-big", &oversized.workspace(), 100)?;
+    let header_path = oversized
+        .store_dir()
+        .join(&osnap.snapshot_id)
+        .join("header.json");
+    fs::write(&header_path, " ".repeat(70_000))?;
+    let ostate = oversized.state_dir();
+    let ostate_arg = ostate.to_str().ok_or("non-utf8 state dir")?;
+    let oout = oversized.run_grdr(
+        &[
+            "restore",
+            "--session",
+            "sess-big",
+            "--state-dir",
+            ostate_arg,
+        ],
+        "person",
+    )?;
+    assert_eq!(oout.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&oout.stderr).contains("65536"),
+        "{}",
+        String::from_utf8_lossy(&oout.stderr)
+    );
+
+    let linked = Sandbox::seeded()?;
+    let real_snap = linked.root.join("outside-snap");
+    fs::create_dir_all(&real_snap)?;
+    fs::create_dir_all(linked.store_dir())?;
+    let link_snap = linked
+        .store_dir()
+        .join("wb_0123456789abcdef0123456789abcdef");
+    make_dir_link(&link_snap, &real_snap)?;
+    let lstate = linked.state_dir();
+    let lstate_arg = lstate.to_str().ok_or("non-utf8 state dir")?;
+    let lout = linked.run_grdr(
+        &[
+            "restore",
+            "--session",
+            "sess-link",
+            "--state-dir",
+            lstate_arg,
+        ],
+        "person",
+    )?;
+    assert_eq!(
+        lout.status.code(),
+        Some(4),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&lout.stdout),
+        String::from_utf8_lossy(&lout.stderr)
+    );
+
+    let linked_store = Sandbox::seeded()?;
+    let real_store = linked_store.root.join("real-store");
+    fs::create_dir_all(&real_store)?;
+    make_dir_link(&linked_store.store_dir(), &real_store)?;
+    let ls_state = linked_store.state_dir();
+    let ls_arg = ls_state.to_str().ok_or("non-utf8 state dir")?;
+    let ls_out = linked_store.run_grdr(
+        &["restore", "--session", "sess-link", "--state-dir", ls_arg],
+        "person",
+    )?;
+    assert_eq!(ls_out.status.code(), Some(4));
+
+    let bad_lc = Sandbox::seeded()?;
+    let bstore = bad_lc.store()?;
+    let bsnap = bstore.create("sess-ansi", &bad_lc.workspace(), 100)?;
+    fs::write(
+        bad_lc
+            .store_dir()
+            .join(&bsnap.snapshot_id)
+            .join("lifecycle.json"),
+        "{\"state\":\"\x1b[31mINJECTED\x1b[0m\"}",
+    )?;
+    let bstate = bad_lc.state_dir();
+    let bstate_arg = bstate.to_str().ok_or("non-utf8 state dir")?;
+    let bout = bad_lc.run_grdr(
+        &[
+            "restore",
+            "--session",
+            "sess-ansi",
+            "--state-dir",
+            bstate_arg,
+            "--json",
+        ],
+        "person",
+    )?;
+    let bstdout = String::from_utf8_lossy(&bout.stdout);
+    let bstderr = String::from_utf8_lossy(&bout.stderr);
+    assert_eq!(bout.status.code(), Some(1));
+    assert!(!bstdout.contains("INJECTED"), "{bstdout}");
+    assert!(!bstdout.contains('\x1b'), "{bstdout}");
+    assert!(!bstderr.contains("INJECTED"), "{bstderr}");
+    assert!(!bstderr.contains('\x1b'), "{bstderr}");
+    Ok(())
+}
+
+#[test]
+fn restore_scoped_glob_ignores_unchanged_manifest_entries_and_reports_freeze_and_long_session()
+-> TestResult {
+    let sandbox = Sandbox::seeded()?;
+    let store = sandbox.store()?;
+    let long_session = "sess-".to_owned() + &"a".repeat(80);
+    store.create(&long_session, &sandbox.workspace(), 100)?;
+    store.capture(&long_session, &["a.txt".to_owned()])?;
+    sandbox.write("a.txt", "agent edit a")?;
+
+    let state = sandbox.state_dir();
+    let state_arg = state.to_str().ok_or("non-utf8 state dir")?;
+
+    let bad_session = sandbox.run_grdr(
+        &["restore", "--session", "   ", "--state-dir", state_arg],
+        "person",
+    )?;
+    assert_eq!(bad_session.status.code(), Some(2));
+
+    let miss_after_freeze = sandbox.run_grdr(
+        &[
+            "restore",
+            "--session",
+            &long_session,
+            "--path",
+            "nope/**",
+            "--state-dir",
+            state_arg,
+        ],
+        "person",
+    )?;
+    assert_eq!(miss_after_freeze.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&miss_after_freeze.stderr).contains("was frozen"),
+        "{}",
+        String::from_utf8_lossy(&miss_after_freeze.stderr)
+    );
+
+    let unchanged_only = sandbox.run_grdr(
+        &[
+            "restore",
+            "--session",
+            &long_session,
+            "--path",
+            "c.txt",
+            "--state-dir",
+            state_arg,
+            "--plain",
+        ],
+        "person",
+    )?;
+    let ustdout = String::from_utf8_lossy(&unchanged_only.stdout);
+    assert_eq!(unchanged_only.status.code(), Some(0), "{ustdout}");
+    assert_eq!(sandbox.read("a.txt")?, "agent edit a");
+    assert!(
+        ustdout.contains(&long_session),
+        "session id truncated: {ustdout}"
+    );
+    assert!(ustdout.contains("none written"), "{ustdout}");
+
+    #[cfg(unix)]
+    {
+        let c_path = sandbox.workspace().join("c.txt");
+        fs::remove_file(&c_path)?;
+        std::os::unix::fs::symlink(sandbox.workspace().join("a.txt"), &c_path)?;
+    }
+    let scoped = sandbox.run_grdr(
+        &[
+            "restore",
+            "--session",
+            &long_session,
+            "--path",
+            "*.txt",
+            "--state-dir",
+            state_arg,
+            "--json",
+        ],
+        "person",
+    )?;
+    let sstdout = String::from_utf8_lossy(&scoped.stdout);
+    assert_eq!(scoped.status.code(), Some(0), "{sstdout}");
+    assert_eq!(sandbox.read("a.txt")?, "alpha");
+    let env: Value = serde_json::from_str(&sstdout)?;
+    assert_eq!(env["data"]["snapshotState"], "restored");
+    assert_eq!(env["data"]["restored"].as_array().map(Vec::len), Some(1));
+    Ok(())
+}

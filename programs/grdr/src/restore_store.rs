@@ -7,13 +7,16 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use grdr_store_local::fs_hardening::redact_path_label;
 use grdr_store_local::workspace_baseline::BaselineError;
 use grdr_strings::sanitize_untrusted_text;
 use serde::Deserialize;
 
 use crate::check::active_default_profile;
 use crate::cli_term::ExitStatusCode;
-use crate::fs_safe::{read_bounded_utf8, reject_symlinks_on_existing_prefixes};
+use crate::fs_safe::{
+    FsSafeError, is_symlink_or_reparse, read_bounded_utf8, reject_symlinks_on_existing_prefixes,
+};
 
 pub(super) const DEFAULT_EXCLUDED: &[&str] = &[".git"];
 pub(super) const RESTORES_DIR: &str = "restores";
@@ -21,6 +24,7 @@ const WORKSPACE_BASELINE_DIR: &str = "workspace-baseline";
 const HEADER_FILE: &str = "header.json";
 const MANIFEST_FILE: &str = "manifest.json";
 const LIFECYCLE_FILE: &str = "lifecycle.json";
+const HEADER_MAX_BYTES: u64 = 65_536;
 const SNAPSHOT_ID_PREFIX: &str = "wb_";
 const SNAPSHOT_ID_HEX_LEN: usize = 32;
 const MAX_SESSION_ID_BYTES: usize = 128;
@@ -95,17 +99,17 @@ impl DiskLifecycle {
 }
 
 pub(super) fn validate_session_id(session_id: &str) -> Result<(), RestoreError> {
-    if session_id.is_empty()
+    if session_id.trim().is_empty()
         || session_id.len() > MAX_SESSION_ID_BYTES
         || session_id
             .chars()
-            .any(|c| c == '\0' || c.is_control() || c == '/' || c == '\\')
+            .any(|c| c == '\0' || c.is_control() || is_invisible_format(c) || c == '/' || c == '\\')
     {
         return Err(cli_err(
             "GRDR-CLI-0001",
             "INVALID_SESSION_ID",
             "INVALID_ARGUMENT",
-            "Session ID must be 1 to 128 characters with no slashes or control characters."
+            "Session ID must be 1 to 128 visible characters with no slashes or control characters."
                 .to_owned(),
             "Pass the session ID shown by `grdr sessions list`.",
             ExitStatusCode::Usage,
@@ -134,12 +138,13 @@ pub(super) fn resolve_store_dir(
                 .state_dir,
         };
     let store_dir = state_dir.join(WORKSPACE_BASELINE_DIR);
-    reject_symlinks_on_existing_prefixes(&store_dir).map_err(|err| {
+    reject_symlinks_on_existing_prefixes(&store_dir).map_err(|_| {
         cli_err(
             "GRDR-CLI-0001",
             "UNSAFE_STORE_PATH",
             "PERMISSION_DENIED",
-            format!("Snapshot store path was refused: {err}"),
+            "Snapshot store path was refused because it contains a symlink or reparse point."
+                .to_owned(),
             "Check that the state directory contains no symlinks or reparse points.",
             ExitStatusCode::Refused,
         )
@@ -152,6 +157,7 @@ pub(super) fn find_session_snapshot(
     session_id: &str,
     manifest_max_bytes: u64,
 ) -> Result<SnapshotCandidate, RestoreError> {
+    let header_max_bytes = HEADER_MAX_BYTES.min(manifest_max_bytes);
     let not_found = || {
         cli_err(
             "GRDR-CLI-0001",
@@ -173,20 +179,18 @@ pub(super) fn find_session_snapshot(
                 "GRDR-CLI-0001",
                 "STORE_UNREADABLE",
                 "IO_ERROR",
-                format!("Could not inspect snapshot store: {err}"),
+                format!(
+                    "Could not inspect snapshot store ({}).",
+                    sanitize_untrusted_text(&err.kind().to_string())
+                ),
                 "Check permissions on the state directory.",
                 ExitStatusCode::NegativeAnswer,
             ));
         }
     };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(cli_err(
-            "GRDR-CLI-0001",
-            "UNSAFE_STORE_PATH",
-            "PERMISSION_DENIED",
-            "Snapshot store path is not a regular directory.".to_owned(),
-            "Verify `workspace-baseline` inside the state directory is a normal folder.",
-            ExitStatusCode::Refused,
+    if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+        return Err(unsafe_store_path(
+            "Snapshot store path is not a regular directory.",
         ));
     }
 
@@ -195,7 +199,10 @@ pub(super) fn find_session_snapshot(
             "GRDR-CLI-0001",
             "STORE_UNREADABLE",
             "IO_ERROR",
-            format!("Could not list snapshot store: {err}"),
+            format!(
+                "Could not list snapshot store ({}).",
+                sanitize_untrusted_text(&err.kind().to_string())
+            ),
             "Check permissions on the state directory.",
             ExitStatusCode::NegativeAnswer,
         )
@@ -209,7 +216,10 @@ pub(super) fn find_session_snapshot(
                 "GRDR-CLI-0001",
                 "STORE_UNREADABLE",
                 "IO_ERROR",
-                format!("Could not read snapshot entry: {err}"),
+                format!(
+                    "Could not read snapshot entry ({}).",
+                    sanitize_untrusted_text(&err.kind().to_string())
+                ),
                 "Check the snapshot store directory is intact.",
                 ExitStatusCode::NegativeAnswer,
             )
@@ -232,15 +242,30 @@ pub(super) fn find_session_snapshot(
             ));
         }
         let dir = store_dir.join(&name);
-        let Ok(dir_meta) = fs::symlink_metadata(&dir) else {
-            continue;
+        let dir_meta = match fs::symlink_metadata(&dir) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(cli_err(
+                    "GRDR-CLI-0001",
+                    "STORE_UNREADABLE",
+                    "IO_ERROR",
+                    format!(
+                        "Could not inspect snapshot '{}' ({}).",
+                        sanitize_untrusted_text(&redact_path_label(&dir)),
+                        sanitize_untrusted_text(&err.kind().to_string())
+                    ),
+                    "Check the snapshot store directory is intact.",
+                    ExitStatusCode::NegativeAnswer,
+                ));
+            }
         };
-        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
-            continue;
+        if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
+            return Err(unsafe_store_path(
+                "Snapshot directory entry is a symlink, reparse point, or non-directory.",
+            ));
         }
-        let Ok(header) = read_json::<DiskHeader>(&dir.join(HEADER_FILE), manifest_max_bytes) else {
-            continue;
-        };
+        let header = read_json::<DiskHeader>(&dir.join(HEADER_FILE), header_max_bytes)?;
         if header.snapshot_id != name || header.session_id != session_id {
             continue;
         }
@@ -284,7 +309,7 @@ pub(super) fn baseline_err_to_restore(err: BaselineError) -> RestoreError {
         code: err.code(),
         reason: "BASELINE_RESTORE_FAILED",
         class: "FAILED_PRECONDITION",
-        message: err.to_string(),
+        message: sanitize_untrusted_text(&err.to_string()),
         fix: "Check the snapshot store and workspace paths, then try again.",
         status: ExitStatusCode::NegativeAnswer,
     }
@@ -302,10 +327,33 @@ pub(super) fn cli_err(
         code,
         reason,
         class,
-        message,
+        message: sanitize_untrusted_text(&message),
         fix,
         status,
     }
+}
+
+fn unsafe_store_path(message: &str) -> RestoreError {
+    cli_err(
+        "GRDR-CLI-0001",
+        "UNSAFE_STORE_PATH",
+        "PERMISSION_DENIED",
+        message.to_owned(),
+        "Verify `workspace-baseline` inside the state directory contains only regular folders and files.",
+        ExitStatusCode::Refused,
+    )
+}
+
+fn is_invisible_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
 }
 
 fn is_preferred_snapshot(
@@ -338,22 +386,34 @@ fn is_valid_snapshot_id(name: &str) -> bool {
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path, max_bytes: u64) -> Result<T, RestoreError> {
-    let raw = read_bounded_utf8(path, max_bytes).map_err(|err| {
-        cli_err(
+    let label = sanitize_untrusted_text(&redact_path_label(path));
+    let raw = read_bounded_utf8(path, max_bytes).map_err(|err| match err {
+        FsSafeError::SymlinkForbidden(_) => unsafe_store_path(
+            "Snapshot record path was refused because it is a symlink or unsafe entry.",
+        ),
+        FsSafeError::PolicyViolation { .. } => cli_err(
+            "GRDR-CLI-0001",
+            "SNAPSHOT_RECORD_INVALID",
+            "DATA_LOSS",
+            format!("Snapshot record '{label}' exceeded the {max_bytes} byte limit."),
+            "Check the snapshot store directory is intact.",
+            ExitStatusCode::NegativeAnswer,
+        ),
+        FsSafeError::Io { .. } | FsSafeError::Crypto { .. } => cli_err(
             "GRDR-CLI-0001",
             "SNAPSHOT_RECORD_UNREADABLE",
             "IO_ERROR",
-            format!("Could not read snapshot record: {err}"),
+            format!("Could not read snapshot record '{label}'."),
             "Check the snapshot store directory is intact.",
             ExitStatusCode::NegativeAnswer,
-        )
+        ),
     })?;
-    serde_json::from_str(&raw).map_err(|err| {
+    serde_json::from_str(&raw).map_err(|_| {
         cli_err(
             "GRDR-CLI-0001",
             "SNAPSHOT_RECORD_INVALID",
             "DATA_LOSS",
-            format!("Snapshot record could not be parsed: {err}"),
+            format!("Snapshot record '{label}' could not be parsed."),
             "Check the snapshot store directory is intact.",
             ExitStatusCode::NegativeAnswer,
         )
@@ -367,7 +427,16 @@ mod tests {
     #[test]
     fn validates_session_and_snapshot_identifiers() {
         assert!(validate_session_id("sess-123").is_ok());
-        for bad in ["", "a/b", "a\\b", "a\0b", "a\nb"] {
+        for bad in [
+            "",
+            "   ",
+            "a/b",
+            "a\\b",
+            "a\0b",
+            "a\nb",
+            "a\u{202E}b",
+            "\u{200B}",
+        ] {
             assert!(validate_session_id(bad).is_err(), "should reject `{bad:?}`");
         }
         assert!(is_valid_snapshot_id("wb_0123456789abcdef0123456789abcdef"));

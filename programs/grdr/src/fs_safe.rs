@@ -12,9 +12,10 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use grdr_crypto::{CryptoError, SigningKeypair};
+pub use os::is_symlink_or_reparse;
 use os::{
     apply_nofollow_flags, apply_private_append_flags, apply_private_rw_flags, is_os_root_alias,
-    is_symlink_or_reparse, set_private_file_handle_mode, verify_same_file_identity,
+    set_private_file_handle_mode, verify_same_file_identity,
 };
 #[cfg(not(unix))]
 use os::{

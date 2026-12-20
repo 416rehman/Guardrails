@@ -54,8 +54,10 @@ pub struct RestoreArgs {
 struct RestoreOutput {
     session_id: String,
     snapshot_id: String,
-    receipt_id: String,
-    receipt_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_path: Option<String>,
     froze_snapshot: bool,
     snapshot_state: String,
     complete: bool,
@@ -65,6 +67,18 @@ struct RestoreOutput {
     not_restorable: Vec<NotRestorable>,
     skipped_paths: Vec<String>,
     verified_digest_sha256: String,
+}
+
+enum TargetSelection {
+    All,
+    Selected {
+        targets: Vec<String>,
+        skipped_paths: Vec<String>,
+    },
+    MatchedUnchanged {
+        matched_count: u32,
+        skipped_paths: Vec<String>,
+    },
 }
 
 pub fn handle_restore(args: RestoreArgs) -> ExitCode {
@@ -136,24 +150,61 @@ fn execute_restore(args: &RestoreArgs) -> Result<RestoreOutput, RestoreError> {
         .map(|changes| changes.keys().cloned().collect())
         .unwrap_or_default();
 
-    let (targets, skipped_paths) = select_targets(&globs, &changed_keys, &manifest)?;
+    let (targets, skipped_paths) = match select_targets(
+        &globs,
+        &changed_keys,
+        &manifest,
+        &snapshot.snapshot_id,
+        froze_snapshot,
+    )? {
+        TargetSelection::All => (Vec::new(), Vec::new()),
+        TargetSelection::Selected {
+            targets,
+            skipped_paths,
+        } => (targets, skipped_paths),
+        TargetSelection::MatchedUnchanged {
+            matched_count,
+            skipped_paths,
+        } => {
+            return Ok(RestoreOutput {
+                session_id: args.session.clone(),
+                snapshot_id: snapshot.snapshot_id,
+                receipt_id: None,
+                receipt_path: None,
+                froze_snapshot,
+                snapshot_state: lifecycle.name().to_owned(),
+                complete: true,
+                restored: Vec::new(),
+                unchanged: matched_count,
+                changed_after_freeze: Vec::new(),
+                not_restorable: Vec::new(),
+                skipped_paths,
+                verified_digest_sha256: String::new(),
+            });
+        }
+    };
+
     let receipt = store
         .restore(&snapshot.snapshot_id, &targets)
         .map_err(baseline_err_to_restore)?;
-    let post_lifecycle = read_lifecycle(&snapshot.dir, limits.manifest_max_bytes)?;
     let receipt_path = store_dir
         .join(&snapshot.snapshot_id)
         .join(RESTORES_DIR)
         .join(format!("{}.json", receipt.receipt_id));
     let complete = receipt.is_complete();
+    let snapshot_state = if complete && skipped_paths.is_empty() {
+        "restored"
+    } else {
+        "partially_restored"
+    };
 
     Ok(RestoreOutput {
         session_id: args.session.clone(),
         snapshot_id: receipt.snapshot_id,
-        receipt_id: receipt.receipt_id,
-        receipt_path: receipt_path.display().to_string(),
+        receipt_id: Some(receipt.receipt_id),
+        receipt_path: Some(receipt_path.display().to_string()),
         froze_snapshot,
-        snapshot_state: post_lifecycle.name().to_owned(),
+        snapshot_state: snapshot_state.to_owned(),
         complete,
         restored: receipt.restored,
         unchanged: receipt.unchanged,
@@ -186,43 +237,62 @@ fn select_targets(
     globs: &[PathGlob],
     changed_keys: &[String],
     manifest: &DiskManifest,
-) -> Result<(Vec<String>, Vec<String>), RestoreError> {
+    snapshot_id: &str,
+    froze_snapshot: bool,
+) -> Result<TargetSelection, RestoreError> {
     if globs.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(TargetSelection::All);
     }
-    let candidates: BTreeSet<&str> = changed_keys
+    let selected_changed: BTreeSet<String> = changed_keys
         .iter()
-        .chain(manifest.files.keys())
-        .map(String::as_str)
         .filter(|path| !has_excluded_component(path))
-        .collect();
-    let mut selected = BTreeSet::new();
-    for path in candidates {
-        if globs.iter().any(|glob| glob.matches(path)) {
-            selected.insert(path.to_owned());
-        }
-    }
-    if selected.is_empty() {
-        return Err(cli_err(
-            "GRDR-CLI-0001",
-            "NO_MATCHING_PATHS",
-            "NOT_FOUND",
-            "No files in the snapshot matched the requested --path pattern.".to_owned(),
-            "Check the pattern against files recorded in the workspace snapshot.",
-            ExitStatusCode::NegativeAnswer,
-        ));
-    }
-    let skipped = changed_keys
-        .iter()
-        .filter(|path| !selected.contains(path.as_str()))
+        .filter(|path| globs.iter().any(|glob| glob.matches(path)))
         .cloned()
         .collect();
-    Ok((selected.into_iter().collect(), skipped))
+    let skipped_paths: Vec<String> = changed_keys
+        .iter()
+        .filter(|path| !selected_changed.contains(path.as_str()))
+        .cloned()
+        .collect();
+    if !selected_changed.is_empty() {
+        return Ok(TargetSelection::Selected {
+            targets: selected_changed.into_iter().collect(),
+            skipped_paths,
+        });
+    }
+    let matched_unchanged = manifest
+        .files
+        .keys()
+        .filter(|path| !has_excluded_component(path))
+        .filter(|path| globs.iter().any(|glob| glob.matches(path)))
+        .count();
+    if matched_unchanged > 0 {
+        return Ok(TargetSelection::MatchedUnchanged {
+            matched_count: u32::try_from(matched_unchanged).unwrap_or(u32::MAX),
+            skipped_paths,
+        });
+    }
+    let message = if froze_snapshot {
+        format!(
+            "Snapshot '{}' was frozen, and no files in the snapshot matched the requested --path pattern.",
+            sanitize_untrusted_text(snapshot_id)
+        )
+    } else {
+        "No files in the snapshot matched the requested --path pattern.".to_owned()
+    };
+    Err(cli_err(
+        "GRDR-CLI-0001",
+        "NO_MATCHING_PATHS",
+        "NOT_FOUND",
+        message,
+        "Check the pattern against files recorded in the workspace snapshot.",
+        ExitStatusCode::NegativeAnswer,
+    ))
 }
 
 fn print_human_report(output: &RestoreOutput, plain: bool) {
     let term = TermKit::new(plain);
-    println!("{}", term.kv("Session", &output.session_id));
+    println!("Session: {}", sanitize_untrusted_text(&output.session_id));
     let snapshot_label = if output.froze_snapshot {
         format!("{} (frozen now)", output.snapshot_id)
     } else {
@@ -278,5 +348,9 @@ fn print_human_report(output: &RestoreOutput, plain: bool) {
             println!("  - {} (outside --path)", sanitize_untrusted_text(path));
         }
     }
-    println!("Receipt: {}", sanitize_untrusted_text(&output.receipt_path));
+    if let Some(receipt_path) = &output.receipt_path {
+        println!("Receipt: {}", sanitize_untrusted_text(receipt_path));
+    } else {
+        println!("Receipt: (none written; matched files already match the snapshot)");
+    }
 }
