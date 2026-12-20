@@ -1126,6 +1126,7 @@ dependencies = [
  "grdr-conformance",
  "grdr-core",
  "grdr-fastpath",
+ "grdr-hook-capture",
  "grdr-llm-proto",
  "grdr-mcp-proto",
  "grdr-model",
@@ -1149,6 +1150,16 @@ dependencies = [
  "grdr-strings",
  "serde",
  "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "grdr-hook-capture"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-schema",
  "thiserror",
 ]
 

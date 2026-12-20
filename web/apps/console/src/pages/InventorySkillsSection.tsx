@@ -4,9 +4,9 @@ import { useMemo, useState } from "react";
 import {
   api,
   ARTIFACT_KIND_VALUES,
+  ARTIFACT_RISK_FLAG_VALUES,
   ARTIFACT_SCOPE_VALUES,
   enumProtoValue,
-  type Device,
 } from "@grdr/api";
 import {
   presentArtifactKind,
@@ -29,17 +29,38 @@ import {
 } from "@grdr/ui";
 import { CursorPagerBar, formatRangeLabel } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
+import {
+  detailText,
+  totalText,
+  useInventorySummary,
+} from "../components/useInventorySummary";
 import type { ConsoleSearchParams } from "../searchSchema";
+import {
+  SIGNAL_ALL,
+  SIGNAL_CLEAN,
+  SIGNAL_FLAGGED,
+  signalClause,
+} from "./inventorySignals";
+
+function signalOptions() {
+  return [
+    { value: SIGNAL_ALL, label: "Signals: All" },
+    { value: SIGNAL_FLAGGED, label: "Flagged only" },
+    { value: SIGNAL_CLEAN, label: "Clean only" },
+    ...ARTIFACT_RISK_FLAG_VALUES.entries.map((entry) => ({
+      value: entry.wireName,
+      label: presentArtifactRiskFlag(entry.wireName),
+    })),
+  ];
+}
 
 export function SkillsAndRulesView({
-  devices,
   globalQuery,
   urlSearch,
   onUpdateSearch,
   onSelectDevice,
   onOpenEntity,
 }: {
-  devices: Device[];
   globalQuery: string;
   urlSearch?: ConsoleSearchParams;
   onUpdateSearch?: (patch: Partial<ConsoleSearchParams>) => void;
@@ -49,7 +70,7 @@ export function SkillsAndRulesView({
   const [fallbackQuery, setFallbackQuery] = useState("");
   const [fallbackKind, setFallbackKind] = useState("all");
   const [fallbackScope, setFallbackScope] = useState("all");
-  const [fallbackSignal, setFallbackSignal] = useState("all");
+  const [fallbackSignal, setFallbackSignal] = useState(SIGNAL_ALL);
 
   const localQuery = urlSearch?.q ?? fallbackQuery;
   const kindFilter = urlSearch?.kind ?? fallbackKind;
@@ -83,25 +104,13 @@ export function SkillsAndRulesView({
   const setSignalFilter = (signal: string) => {
     setFallbackSignal(signal);
     onUpdateSearch?.({
-      signal: signal === "all" ? undefined : signal,
+      signal: signal === SIGNAL_ALL ? undefined : signal,
       pageToken: undefined,
       page: undefined,
     });
   };
 
-  const allArtifacts = useMemo(
-    () =>
-      devices.flatMap((device) =>
-        (device.artifacts ?? []).map((artifact) => ({
-          deviceId: device.id,
-          deviceHostname: device.hostname,
-          deviceOs: device.os,
-          artifact,
-        })),
-      ),
-    [devices],
-  );
-  const deviceOsById = useMemo(() => new Map(devices.map((d) => [d.id, d.os])), [devices]);
+  const summary = useInventorySummary();
 
   const combinedQuery = `${globalQuery} ${localQuery}`.trim().toLowerCase();
   const aipFilter = useMemo(() => {
@@ -117,8 +126,10 @@ export function SkillsAndRulesView({
     if (scopeFilter !== "all") {
       clauses.push(`scope = ${aipQuote(enumProtoValue(ARTIFACT_SCOPE_VALUES, scopeFilter))}`);
     }
+    const signal = signalClause(signalFilter);
+    if (signal) clauses.push(signal);
     return clauses.join(" AND ");
-  }, [combinedQuery, kindFilter, scopeFilter]);
+  }, [combinedQuery, kindFilter, scopeFilter, signalFilter]);
 
   const artifactPage = useServerPage(
     api.listArtifactsPage,
@@ -147,47 +158,38 @@ export function SkillsAndRulesView({
       : { resource: "artifactsPage" },
   );
   const startIdx = artifactPage.pageIndex * artifactPage.pageSize;
-  const pagedArtifacts = artifactPage.items
-    .filter((artifact) => {
-      if (signalFilter === "flagged") return artifact.risk_flags.length > 0;
-      if (signalFilter === "clean") return artifact.risk_flags.length === 0;
-      return true;
-    })
-    .map((artifact) => ({
-      deviceId: artifact.device_id,
-      deviceHostname: artifact.device_name,
-      deviceOs: deviceOsById.get(artifact.device_id) ?? "linux",
-      artifact,
-    }));
+  const pagedArtifacts = artifactPage.items;
   const totalArtifactsCount = artifactPage.pageInfo.total_size_estimate || pagedArtifacts.length;
-  const flaggedCount = allArtifacts.filter((a) => a.artifact.risk_flags.length > 0).length;
-  const pinnedCount = allArtifacts.filter((a) => a.artifact.pinned).length;
   const hasFilters =
     Boolean(localQuery.trim()) ||
     kindFilter !== "all" ||
     scopeFilter !== "all" ||
-    signalFilter !== "all";
+    signalFilter !== SIGNAL_ALL;
 
   return (
     <VStack gap={4}>
       <div className="fleet-strip-3" aria-label="Skills and rules summary">
         <div className="fleet-card">
           <Text size="sm" color="secondary">Discovered artifacts</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{allArtifacts.length}</strong>
+          <strong style={{ fontSize: 22 }} className="tabular">{totalText(summary, (t) => t.artifact_count)}</strong>
           <Text size="sm" color="secondary">Skills, standing rules, commands, and plugins</Text>
         </div>
         <div className="fleet-card">
           <Text size="sm" color="secondary">Risk signals</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{flaggedCount}</strong>
+          <strong style={{ fontSize: 22 }} className="tabular">
+            {totalText(summary, (t) => t.artifact_flagged_count)}
+          </strong>
           <Text size="sm" color="secondary" className="tabular">
-            {`${allArtifacts.length - flaggedCount} clean artifacts`}
+            {detailText(summary, (t) => `${t.artifact_count - t.artifact_flagged_count} clean artifacts`)}
           </Text>
         </div>
         <div className="fleet-card">
           <Text size="sm" color="secondary">Digest pinned</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{pinnedCount}</strong>
+          <strong style={{ fontSize: 22 }} className="tabular">
+            {totalText(summary, (t) => t.artifact_pinned_count)}
+          </strong>
           <Text size="sm" color="secondary" className="tabular">
-            {`${allArtifacts.length - pinnedCount} unpinned`}
+            {detailText(summary, (t) => `${t.artifact_count - t.artifact_pinned_count} unpinned`)}
           </Text>
         </div>
       </div>
@@ -242,11 +244,7 @@ export function SkillsAndRulesView({
             size="sm"
             variant="secondary"
             value={signalFilter}
-            options={[
-              { value: "all", label: "Signals: All" },
-              { value: "flagged", label: "Flagged only" },
-              { value: "clean", label: "Clean only" },
-            ]}
+            options={signalOptions()}
             onChange={(val) => setSignalFilter(val)}
           />
           {hasFilters && (
@@ -258,7 +256,7 @@ export function SkillsAndRulesView({
                 setFallbackQuery("");
                 setFallbackKind("all");
                 setFallbackScope("all");
-                setFallbackSignal("all");
+                setFallbackSignal(SIGNAL_ALL);
                 onUpdateSearch?.({
                   q: undefined,
                   kind: undefined,
@@ -304,7 +302,7 @@ export function SkillsAndRulesView({
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedArtifacts.map(({ deviceId, deviceHostname, deviceOs, artifact }) => (
+                  {pagedArtifacts.map((artifact) => (
                     <tr key={artifact.id}>
                       <td data-label="Artifact">
                         <VStack gap={1}>
@@ -319,11 +317,10 @@ export function SkillsAndRulesView({
                           <EntityLink kind="agent" label={artifact.source_agent} compact onSelect={onOpenEntity} />
                           <EntityLink
                             kind="device"
-                            id={deviceId}
-                            label={deviceHostname}
-                            os={deviceOs}
+                            id={artifact.device_id}
+                            label={artifact.device_name}
                             compact
-                            onSelect={() => onSelectDevice(deviceId)}
+                            onSelect={() => onSelectDevice(artifact.device_id)}
                           />
                         </HStack>
                       </td>

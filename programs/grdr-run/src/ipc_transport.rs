@@ -71,6 +71,33 @@ pub(crate) fn resolve_decide_address(
     profile: Profile,
     socket_override: Option<&str>,
 ) -> Result<LocalEndpointAddress, String> {
+    resolve_service_address(
+        EndpointServiceKind::Decide,
+        "GRDR_DECIDE_ENDPOINT",
+        profile,
+        socket_override,
+    )
+}
+
+/// The address of the proxy's control endpoint, which the proxy serves as its `Local` service.
+pub(crate) fn resolve_proxy_control_address(
+    profile: Profile,
+    endpoint_override: Option<&str>,
+) -> Result<LocalEndpointAddress, String> {
+    resolve_service_address(
+        EndpointServiceKind::Local,
+        "GRDR_LOCAL_ENDPOINT",
+        profile,
+        endpoint_override,
+    )
+}
+
+fn resolve_service_address(
+    service: EndpointServiceKind,
+    override_env: &str,
+    profile: Profile,
+    explicit_override: Option<&str>,
+) -> Result<LocalEndpointAddress, String> {
     let mut overrides = EndpointOverrides {
         home_dir: std::env::var_os("HOME").map(PathBuf::from),
         xdg_runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
@@ -83,11 +110,11 @@ pub(crate) fn resolve_decide_address(
     };
 
     if profile != Profile::Protected {
-        let raw_override = socket_override
+        let raw_override = explicit_override
             .filter(|v| !v.trim().is_empty())
             .map(str::to_string)
             .or_else(|| {
-                std::env::var("GRDR_DECIDE_ENDPOINT")
+                std::env::var(override_env)
                     .ok()
                     .filter(|v| !v.trim().is_empty())
             });
@@ -100,13 +127,8 @@ pub(crate) fn resolve_decide_address(
         }
     }
 
-    let resolved = resolve_endpoint(
-        EndpointServiceKind::Decide,
-        profile,
-        &overrides,
-        current_platform(),
-    )
-    .map_err(|err| format!("endpoint-resolve: {err}"))?;
+    let resolved = resolve_endpoint(service, profile, &overrides, current_platform())
+        .map_err(|err| format!("endpoint-resolve: {err}"))?;
     to_local_address(&resolved)
 }
 

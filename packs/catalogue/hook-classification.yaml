@@ -9,6 +9,13 @@ classification:
     - PromptSubmit
     - UserPromptSubmit
     - BeforeAgent
+  session_start_events:
+    - SessionStart
+    - sessionStart
+    - TaskStart
+  session_end_events:
+    - SessionEnd
+    - sessionEnd
   post_event_prefixes:
     - Post
     - post
