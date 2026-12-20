@@ -15,6 +15,7 @@ mod catalogue_generated;
 pub mod connect;
 pub mod content_recognisers;
 pub mod decode;
+mod decode_embedded;
 pub mod decode_layers;
 pub mod decode_limits;
 pub mod deflate;
