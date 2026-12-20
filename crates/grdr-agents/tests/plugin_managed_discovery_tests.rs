@@ -28,7 +28,13 @@ impl Sandbox {
     fn new(label: &str) -> TestResult<Self> {
         let root = std::env::temp_dir().join(format!("grdr-328-{label}-{}", uuid::Uuid::now_v7()));
         fs::create_dir_all(&root)?;
-        Ok(Self(root))
+        let canon = fs::canonicalize(&root)?;
+        let clean = canon
+            .to_str()
+            .and_then(|s| s.strip_prefix(r"\\?\"))
+            .filter(|s| matches!(s.as_bytes(), [d, b':', b'\\', ..] if d.is_ascii_alphabetic()))
+            .map_or(canon.clone(), PathBuf::from);
+        Ok(Self(clean))
     }
 
     fn write(&self, rel: &str, body: impl AsRef<[u8]>) -> TestResult<PathBuf> {
@@ -59,7 +65,15 @@ fn ensure(cond: bool, msg: impl Into<String>) -> TestResult {
 
 fn clean_str(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('\\', "/");
-    raw.strip_prefix("//?/").unwrap_or(&raw).to_owned()
+    let stripped = raw.strip_prefix("//?/").unwrap_or(&raw);
+    let mut owned = stripped.to_owned();
+    if cfg!(windows)
+        && matches!(owned.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic())
+        && let Some(drive) = owned.get_mut(..1)
+    {
+        drive.make_ascii_lowercase();
+    }
+    owned
 }
 
 fn find_by_name<'a>(
