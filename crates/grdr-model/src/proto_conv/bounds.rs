@@ -93,12 +93,22 @@ pub fn proto_to_spki_pins(pins: Vec<String>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// `(max_records, max_acks, max_id_bytes)` from `[model.max_repeated_items]`.
-pub fn containment_limits() -> Result<(usize, usize, usize), String> {
+/// Containment bounds from `[model.max_repeated_items]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainmentLimits {
+    pub max_records: usize,
+    pub max_request_acks: usize,
+    pub max_record_acks: usize,
+    pub max_id_bytes: usize,
+}
+
+/// Loads containment bounds from `[model.max_repeated_items]`.
+pub fn containment_limits() -> Result<ContainmentLimits, String> {
     let limits = model_repeated_item_limits()?;
-    Ok((
-        usize::try_from(limits.containment_records).unwrap_or(usize::MAX),
-        usize::try_from(limits.containment_acks).unwrap_or(usize::MAX),
-        usize::try_from(limits.containment_id_bytes).unwrap_or(usize::MAX),
-    ))
+    Ok(ContainmentLimits {
+        max_records: usize::try_from(limits.containment_records).unwrap_or(usize::MAX),
+        max_request_acks: usize::try_from(limits.containment_acks).unwrap_or(usize::MAX),
+        max_record_acks: usize::try_from(limits.containment_record_acks).unwrap_or(usize::MAX),
+        max_id_bytes: usize::try_from(limits.containment_id_bytes).unwrap_or(usize::MAX),
+    })
 }

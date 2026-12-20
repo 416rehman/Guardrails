@@ -286,6 +286,12 @@ impl AppState {
                 let rec_org = staged
                     .org_for_record(&receipt.session_id, device_id)
                     .to_owned();
+                staged.record_session_device(
+                    &rec_org,
+                    &receipt.session_id,
+                    device_id,
+                    receipt.root_session_id.as_deref(),
+                );
                 record_receipt_side_effects(&mut staged, &rec_org, &device_name, receipt, now);
                 if staged.findings.len() > findings_before {
                     findings_created = findings_created.saturating_add(1);

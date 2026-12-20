@@ -512,7 +512,7 @@ fn load_containment_limits() -> Result<(usize, usize, usize), PolicyError> {
     let m = &super::caps::cached_limits()?.model.max_repeated_items;
     Ok((
         usize::try_from(m.containment_records).unwrap_or(usize::MAX),
-        usize::try_from(m.containment_acks).unwrap_or(usize::MAX),
+        usize::try_from(m.containment_record_acks).unwrap_or(usize::MAX),
         usize::try_from(m.containment_id_bytes).unwrap_or(usize::MAX),
     ))
 }

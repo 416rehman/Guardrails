@@ -13,7 +13,7 @@ pub mod workload;
 
 pub use crate::MAX_OTHER_LABEL_CHARS;
 pub use api_ops::*;
-pub use bounds::{capped_collect, containment_limits, proto_to_spki_pins};
+pub use bounds::{ContainmentLimits, capped_collect, containment_limits, proto_to_spki_pins};
 pub use containment::*;
 pub use enums::*;
 pub use pack::*;

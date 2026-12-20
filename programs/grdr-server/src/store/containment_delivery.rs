@@ -11,6 +11,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use uuid::Uuid;
 
+use grdr_model::error::{CODE_CONFLICT, CODE_STORE_IO};
 use grdr_model::{
     AuditEntry, CodedError, ContainmentAck, ContainmentDeviceAck, ContainmentRecord,
     ContainmentState, Finding, FindingClass, FindingLifecycle, FindingSeverity, KillScope,
@@ -50,17 +51,23 @@ pub(super) fn apply_acks(
     device_id: &str,
     acks: &[ContainmentAck],
     now: Timestamp,
-) -> Vec<ContainmentRecord> {
+) -> Result<Vec<ContainmentRecord>, CodedError> {
     if acks.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let max_acks = grdr_model::proto_conv::containment_limits()
-        .map(|limits| limits.1)
-        .unwrap_or(usize::MAX);
+    let max_record_acks = grdr_model::proto_conv::containment_limits()
+        .map_err(|err| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Could not load containment limits: {err}"),
+                "Fix contracts/limits.toml before processing containment confirmations.",
+            )
+        })?
+        .max_record_acks;
     let sessions = device_sessions(guard, org_id, device_id, now);
     let session_ids: Vec<&str> = sessions.iter().map(String::as_str).collect();
     let Some(records) = guard.containments_by_org.get_mut(org_id) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let open_index: BTreeMap<String, usize> = records
         .iter()
@@ -82,9 +89,18 @@ pub(super) fn apply_acks(
         };
         if !record.applies_to_device(device_id, &session_ids, now)
             || record.is_acknowledged_by(device_id)
-            || record.device_acks.len() >= max_acks
         {
             continue;
+        }
+        if record.device_acks.len() >= max_record_acks {
+            return Err(CodedError::new(
+                CODE_CONFLICT,
+                format!(
+                    "Containment record `{}` reached its {max_record_acks} acknowledgement limit.",
+                    record.id
+                ),
+                "Raise model.max_repeated_items.containment_record_acks or release the record.",
+            ));
         }
         let enforced_at = ack.enforced_at.min(now);
         record.device_acks.push(ContainmentDeviceAck {
@@ -96,7 +112,7 @@ pub(super) fn apply_acks(
         }
         changed.push(record.clone());
     }
-    changed
+    Ok(changed)
 }
 
 /// The sessions of `org_id` recorded on `device_id`, looked up only while the organisation holds
@@ -223,7 +239,12 @@ impl AppState {
         let mut expired: Vec<(String, ContainmentRecord)> = Vec::new();
         let mut raised: Vec<(String, Finding)> = Vec::new();
         let mut pruned = false;
-        let orgs: Vec<String> = guard.containments_by_org.keys().cloned().collect();
+        let orgs: BTreeSet<String> = guard
+            .containments_by_org
+            .keys()
+            .chain(guard.session_devices_by_org.keys())
+            .cloned()
+            .collect();
         for org_id in orgs {
             let overdue =
                 expire_and_collect_overdue(&mut guard, &org_id, now, max_wait_s, &mut expired);
@@ -290,10 +311,18 @@ impl AppState {
         acks: &[ContainmentAck],
         now: Timestamp,
     ) -> Result<Vec<ContainmentRecord>, CodedError> {
-        let confirmed = apply_acks(guard, org_id, device_id, acks, now);
+        let prev_records = guard.containments_by_org.get(org_id).cloned();
+        let confirmed = match apply_acks(guard, org_id, device_id, acks, now) {
+            Ok(confirmed) => confirmed,
+            Err(err) => {
+                restore_org_containments(guard, org_id, prev_records);
+                return Err(err);
+            }
+        };
         if confirmed.is_empty() {
             return Ok(confirmed);
         }
+        let prev_audit_len = guard.audit.len();
         for record in &confirmed {
             guard.audit.insert(
                 0,
@@ -315,10 +344,30 @@ impl AppState {
                 },
             );
         }
-        self.persist_store(guard)?;
+        if let Err(err) = self.persist_store(guard) {
+            let added = guard.audit.len().saturating_sub(prev_audit_len);
+            guard.audit.drain(..added);
+            restore_org_containments(guard, org_id, prev_records);
+            return Err(err);
+        }
         self.bump_revision(CollectionKind::Containments);
         self.bump_revision(CollectionKind::AuditEvents);
         Ok(confirmed)
+    }
+}
+
+fn restore_org_containments(
+    guard: &mut StoreData,
+    org_id: &str,
+    previous: Option<Vec<ContainmentRecord>>,
+) {
+    match previous {
+        Some(records) => {
+            guard.containments_by_org.insert(org_id.to_owned(), records);
+        }
+        None => {
+            guard.containments_by_org.remove(org_id);
+        }
     }
 }
 

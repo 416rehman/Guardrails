@@ -23,6 +23,7 @@ pub(crate) const MODEL_KEYS: &[&str] = &[
     "attempt_workload_field_bytes",
     "containment_records",
     "containment_acks",
+    "containment_record_acks",
     "containment_id_bytes",
 ];
 
@@ -48,8 +49,10 @@ pub struct ModelRepeatedItemLimits {
     pub attempt_workload_field_bytes: u64,
     /// Maximum containment records carried in an engine snapshot or load frame.
     pub containment_records: u64,
-    /// Maximum containment acknowledgements carried in a check-in request or record.
+    /// Maximum containment acknowledgements carried in a single check-in request.
     pub containment_acks: u64,
+    /// Maximum device acknowledgements retained on a single containment record.
+    pub containment_record_acks: u64,
     /// Maximum byte length of a containment record id, target id, or ack device id.
     pub containment_id_bytes: u64,
 }
@@ -70,6 +73,7 @@ pub(crate) fn parse_model(sections: &SectionMap<'_>) -> Result<ModelLimits, Limi
             attempt_workload_field_bytes: req_u64(sections, s, "attempt_workload_field_bytes")?,
             containment_records: req_u64(sections, s, "containment_records")?,
             containment_acks: req_u64(sections, s, "containment_acks")?,
+            containment_record_acks: req_u64(sections, s, "containment_record_acks")?,
             containment_id_bytes: req_u64(sections, s, "containment_id_bytes")?,
         },
     })
@@ -118,6 +122,10 @@ pub(crate) fn validate_model(model: &ModelLimits) -> Result<(), LimitsError> {
             m.containment_acks,
         ),
         (
+            "model.max_repeated_items.containment_record_acks",
+            m.containment_record_acks,
+        ),
+        (
             "model.max_repeated_items.containment_id_bytes",
             m.containment_id_bytes,
         ),
@@ -153,6 +161,7 @@ mod tests {
             |l: &mut LimitsConfig| l.model.max_repeated_items.attempt_workload_field_bytes = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.containment_records = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.containment_acks = 0,
+            |l: &mut LimitsConfig| l.model.max_repeated_items.containment_record_acks = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.containment_id_bytes = 0,
         ] {
             let mut bad = good.clone();

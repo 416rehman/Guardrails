@@ -375,12 +375,13 @@ pub(crate) fn decode_containments(
     blobs: &[Vec<u8>],
     max_blob_bytes: usize,
 ) -> Result<Vec<ContainmentRecord>, EngineError> {
-    let (max_records, max_acks, max_id_bytes) =
+    let limits =
         grdr_model::proto_conv::containment_limits().map_err(EngineError::InvalidBundle)?;
-    if blobs.len() > max_records {
+    if blobs.len() > limits.max_records {
         return Err(EngineError::InvalidBundle(format!(
-            "containment blob count {} exceeds limit {max_records}",
-            blobs.len()
+            "containment blob count {} exceeds limit {}",
+            blobs.len(),
+            limits.max_records
         )));
     }
     let mut seen_ids = std::collections::BTreeSet::new();
@@ -395,7 +396,7 @@ pub(crate) fn decode_containments(
         let record: ContainmentRecord = serde_json::from_slice(raw)
             .map_err(|err| EngineError::InvalidBundle(format!("decode containment: {err}")))?;
         record
-            .validate_invariants(max_acks, max_id_bytes)
+            .validate_invariants(limits.max_record_acks, limits.max_id_bytes)
             .map_err(EngineError::InvalidBundle)?;
         if !seen_ids.insert(record.id.clone()) {
             return Err(EngineError::InvalidBundle(format!(

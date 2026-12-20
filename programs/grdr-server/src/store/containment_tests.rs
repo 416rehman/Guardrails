@@ -586,3 +586,109 @@ async fn release_containment_checks_scope_under_lock() {
     assert_eq!(err.http_status(), axum::http::StatusCode::FORBIDDEN);
     assert!(fleet.record(&org_freeze.id).await.state.is_open());
 }
+
+#[tokio::test]
+async fn ingest_batch_session_containment_survives_attempts_ring_eviction() {
+    let fleet = Fleet::new();
+    let (a, b) = (fleet.device("dev-a").await, fleet.device("dev-b").await);
+    let now = Timestamp::now();
+    let mut target_attempt = attempt(&a.id, "sess-batch-child");
+    target_attempt.id = "att-batch-child".into();
+    let mut target_receipt = grdr_core::policy::evaluate(&target_attempt, &[], &[], &[], now);
+    target_receipt.root_session_id = Some("sess-batch-root".into());
+    a.key
+        .sign_receipt(&mut target_receipt)
+        .expect("sign receipt");
+    let proof_a = a.endpoint_request(&fleet.state, grdr_wire::device_request::INGEST_PATH, b"{}");
+    fleet
+        .state
+        .ingest_batch(
+            &proof_a,
+            grdr_model::BatchEventsInput {
+                device_id: a.id.clone(),
+                attempts: vec![target_attempt],
+                receipts: vec![target_receipt],
+            },
+        )
+        .await
+        .expect("ingest target batch");
+
+    let filler: Vec<ActionAttempt> = (0..super::MAX_RETAINED_EVENTS.saturating_add(10))
+        .map(|i| {
+            let mut item = attempt(&b.id, &format!("sess-fill-{i}"));
+            item.id = format!("att-fill-{i}");
+            item
+        })
+        .collect();
+    let proof_b = b.endpoint_request(&fleet.state, grdr_wire::device_request::INGEST_PATH, b"{}");
+    fleet
+        .state
+        .ingest_batch(
+            &proof_b,
+            grdr_model::BatchEventsInput {
+                device_id: b.id.clone(),
+                attempts: filler,
+                receipts: Vec::new(),
+            },
+        )
+        .await
+        .expect("ingest filler batch");
+    assert!(
+        !fleet
+            .state
+            .inner
+            .read()
+            .await
+            .attempts
+            .iter()
+            .any(|entry| entry.session_id == "sess-batch-child")
+    );
+
+    let child_freeze = fleet.freeze_session("sess-batch-child").await;
+    let root_freeze = fleet.freeze_session("sess-batch-root").await;
+    let reply_a = fleet.check_in(&a, Vec::new()).await;
+    assert_eq!(
+        ids(&reply_a),
+        [root_freeze.id.as_str(), child_freeze.id.as_str()]
+    );
+    assert!(fleet.check_in(&b, Vec::new()).await.containments.is_empty());
+
+    fleet
+        .check_in(
+            &a,
+            vec![ContainmentAck {
+                record_id: child_freeze.id.clone(),
+                enforced_at: now,
+            }],
+        )
+        .await;
+    assert!(matches!(
+        fleet.record(&child_freeze.id).await.state,
+        ContainmentState::InForce { .. }
+    ));
+}
+
+#[tokio::test]
+async fn sweep_prunes_session_devices_for_orgs_without_containments() {
+    let fleet = Fleet::new();
+    {
+        let mut guard = fleet.state.inner.write().await;
+        guard.record_session_device("org-idle", "sess-stale", "dev-stale", None);
+        assert!(guard.session_devices_by_org.contains_key("org-idle"));
+        assert!(!guard.containments_by_org.contains_key("org-idle"));
+    }
+    fleet
+        .state
+        .sweep_containments(Timestamp::now())
+        .await
+        .unwrap();
+    assert!(
+        !fleet
+            .state
+            .inner
+            .read()
+            .await
+            .session_devices_by_org
+            .contains_key("org-idle")
+    );
+}

@@ -320,6 +320,40 @@ pub(crate) fn apply_demo_seed(data: &mut crate::store::StoreData, now: Timestamp
         data.devices = seed.devices;
         data.attempts = seed.attempts;
         data.receipts = seed.receipts;
+        let attempts_to_index: Vec<_> = data
+            .attempts
+            .iter()
+            .map(|a| {
+                (
+                    data.org_for_record(&a.session_id, &a.device_id).to_owned(),
+                    a.session_id.clone(),
+                    a.device_id.clone(),
+                )
+            })
+            .collect();
+        for (org_id, session_id, device_id) in attempts_to_index {
+            data.record_session_device(&org_id, &session_id, &device_id, None);
+        }
+        let receipts_to_index: Vec<_> = data
+            .receipts
+            .iter()
+            .map(|r| {
+                (
+                    data.org_for_record(&r.session_id, &r.device_id).to_owned(),
+                    r.session_id.clone(),
+                    r.device_id.clone(),
+                    r.root_session_id.clone(),
+                )
+            })
+            .collect();
+        for (org_id, session_id, device_id, root_session_id) in receipts_to_index {
+            data.record_session_device(
+                &org_id,
+                &session_id,
+                &device_id,
+                root_session_id.as_deref(),
+            );
+        }
         data.approvals = seed.approvals;
         data.grants = seed.grants;
         data.findings = seed.findings;

@@ -117,7 +117,7 @@ pub fn proto_to_containment(record: pb::ContainmentRecord) -> Result<Containment
         }
     };
     let limits = model_repeated_item_limits()?;
-    let max_acks = limits.containment_acks;
+    let max_acks = limits.containment_record_acks;
     let max_acks_usize = usize::try_from(max_acks).unwrap_or(usize::MAX);
     let max_id_bytes = usize::try_from(limits.containment_id_bytes).unwrap_or(usize::MAX);
     let device_acks = capped_collect(
