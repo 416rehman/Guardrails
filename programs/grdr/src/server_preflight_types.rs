@@ -129,6 +129,8 @@ pub struct PreflightOptions<'a> {
     pub data_dir: Option<&'a Path>,
     pub backup_dir: Option<&'a Path>,
     pub postgres_dsn: Option<&'a str>,
+    /// The operator realm's DSN; checked when set.
+    pub operator_postgres_dsn: Option<&'a str>,
     pub boot_ca_pem: Option<&'a str>,
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
@@ -156,6 +158,7 @@ impl<'a> PreflightOptions<'a> {
             data_dir: None,
             backup_dir: None,
             postgres_dsn: None,
+            operator_postgres_dsn: None,
             boot_ca_pem: None,
             nats_url: None,
             nats_credentials: None,

@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (769 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (774 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -307,6 +307,9 @@ Generated automatically from `contracts/codes/registry.toml` (769 registered cod
 | `GRDR-ENROL-0008` | `grdr-daemon` | `programs/grdr-daemon/src/enrol_join.rs` |
 | `GRDR-ENROL-0009` | `grdr-daemon` | `programs/grdr-daemon/src/enrol_join.rs` |
 | `GRDR-ENROL-0010` | `grdr-server` | `programs/grdr-server/src/store/device_admission.rs` |
+| `GRDR-ENROL-0011` | `grdr-server` | `programs/grdr-server/src/federation/enrol_gate.rs` |
+| `GRDR-ENROL-0012` | `grdr-server` | `programs/grdr-server/src/federation/enrol_gate.rs` |
+| `GRDR-ENROL-0013` | `grdr-server` | `programs/grdr-server/src/federation/enrol_gate.rs` |
 | `GRDR-EXP-0001` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0002` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
@@ -647,6 +650,8 @@ Generated automatically from `contracts/codes/registry.toml` (769 registered cod
 | `GRDR-SCHEMA-0006` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0007` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0008` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
+| `GRDR-SCHEMA-0009` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
+| `GRDR-SCHEMA-0010` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0100` | `grdr-schema` | `crates/grdr-schema/src/special_actions.rs` |
 | `GRDR-SCHEMA-0101` | `grdr-schema` | `crates/grdr-schema/src/scim.rs` |
 | `GRDR-SENSOR-0001` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |

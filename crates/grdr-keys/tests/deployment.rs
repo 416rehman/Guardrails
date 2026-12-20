@@ -389,3 +389,103 @@ fn check_roles_and_open_refuse_duplicate_requested_roles() {
     let err = two.open(&port, &["fleet", "fleet"]).unwrap_err();
     assert_eq!(err.failure, KeyFailure::Invalid);
 }
+
+#[test]
+fn one_role_opens_without_the_others() {
+    let port = local_port();
+    let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
+    let fleet = set.open_role(&port, "fleet").unwrap();
+    let record = set.keys.iter().find(|k| k.role == "fleet").unwrap();
+    assert_eq!(fleet.key_id(), record.key_id);
+    assert_eq!(fleet.public_key_b64(), record.public_key_b64);
+
+    let mut lone = set.clone();
+    lone.keys.retain(|k| k.role == "fleet");
+    assert_eq!(
+        lone.open_role(&port, "fleet").unwrap().key_id(),
+        record.key_id
+    );
+}
+
+#[test]
+fn a_role_the_set_lacks_or_repeats_does_not_open() {
+    let port = local_port();
+    let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
+    assert_eq!(
+        set.open_role(&port, "rogue").err().unwrap().failure,
+        KeyFailure::Integrity
+    );
+
+    let mut repeated = set.clone();
+    let fleet = repeated
+        .keys
+        .iter()
+        .find(|k| k.role == "fleet")
+        .unwrap()
+        .clone();
+    repeated.keys.push(fleet);
+    assert_eq!(
+        repeated.open_role(&port, "fleet").err().unwrap().failure,
+        KeyFailure::Integrity
+    );
+}
+
+#[test]
+fn a_tampered_or_foreign_role_key_does_not_open_alone() {
+    let port = local_port();
+    let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
+
+    let other = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
+    let mut mixed = set.clone();
+    mixed
+        .keys
+        .iter_mut()
+        .find(|k| k.role == "fleet")
+        .unwrap()
+        .sealed_seed = other
+        .keys
+        .iter()
+        .find(|k| k.role == "fleet")
+        .unwrap()
+        .sealed_seed
+        .clone();
+    assert_eq!(
+        mixed.open_role(&port, "fleet").err().unwrap().failure,
+        KeyFailure::Integrity
+    );
+
+    assert_eq!(
+        set.open_role(&local_port(), "fleet").err().unwrap().failure,
+        KeyFailure::Invalid
+    );
+}
+
+#[test]
+fn a_placed_file_reads_back_and_a_missing_or_malformed_one_is_told_apart() {
+    let port = local_port();
+    let set = OnlineKeySet::place(&port, "dep-1", &ROLES, now()).unwrap();
+    let path = temp_dir().join("deployment-keys.json");
+    assert!(OnlineKeySet::read(&path, 65_536).unwrap().is_none());
+
+    let bytes = serde_json::to_vec(&set).unwrap();
+    grdr_crypto::write_private_key_bytes(&path, &bytes, grdr_crypto::KeyFileScope::User, false)
+        .unwrap();
+    assert_eq!(OnlineKeySet::read(&path, 65_536).unwrap(), Some(set));
+    assert!(
+        OnlineKeySet::read(&path, 16).is_err(),
+        "over the size limit"
+    );
+
+    let garbled = temp_dir().join("deployment-keys.json");
+    grdr_crypto::write_private_key_bytes(
+        &garbled,
+        b"{\"deployment_id\":1}",
+        grdr_crypto::KeyFileScope::User,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        OnlineKeySet::read(&garbled, 65_536).unwrap_err().failure,
+        KeyFailure::Integrity
+    );
+}

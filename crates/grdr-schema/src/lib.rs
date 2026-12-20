@@ -57,6 +57,7 @@ mod limits_workspace_baseline;
 pub mod privacy;
 pub mod registry;
 pub mod scim;
+pub mod setup;
 pub mod special_actions;
 pub mod tokens;
 pub mod windows_services;

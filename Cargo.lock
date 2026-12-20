@@ -3570,6 +3570,7 @@ dependencies = [
  "grdr-schema",
  "grdr-server-config",
  "grdr-strings",
+ "grdr-update",
  "grdr-uplink",
  "grdr-wire",
  "jiff 1.1.0",

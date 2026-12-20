@@ -19,16 +19,30 @@ pub(crate) fn detect_schema_widening(base: &Value, curr: &Value) -> Option<Strin
     detect_widening_rec(base, curr, 0)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JsonStringTraversal {
+    Complete,
+    DepthExceeded,
+    Truncated,
+}
+
 /// Collects all string values nested inside a JSON value with bounded iterative traversal.
-/// Returns `true` if traversal hit the depth or node cap.
-pub(crate) fn collect_json_strings<'a>(val: &'a Value, out: &mut Vec<&'a str>) -> bool {
+pub(crate) fn collect_json_strings<'a>(
+    val: &'a Value,
+    out: &mut Vec<&'a str>,
+) -> JsonStringTraversal {
     let max_depth = MAX_SCHEMA_DEPTH.saturating_mul(4);
     let max_nodes = MAX_SCHEMA_DEPTH.saturating_mul(1024);
     let mut stack: Vec<(&'a Value, usize)> = vec![(val, 0)];
     let mut visited: usize = 0;
+    let mut depth_exceeded = false;
     let mut truncated = false;
     while let Some((node, depth)) = stack.pop() {
-        if depth >= max_depth || visited >= max_nodes {
+        if depth >= max_depth {
+            depth_exceeded = true;
+            continue;
+        }
+        if visited >= max_nodes {
             truncated = true;
             continue;
         }
@@ -57,7 +71,13 @@ pub(crate) fn collect_json_strings<'a>(val: &'a Value, out: &mut Vec<&'a str>) -
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
     }
-    truncated
+    if depth_exceeded {
+        JsonStringTraversal::DepthExceeded
+    } else if truncated {
+        JsonStringTraversal::Truncated
+    } else {
+        JsonStringTraversal::Complete
+    }
 }
 
 /// Produces deterministic RFC 8785-style sorted JSON text for semantic schema comparisons.

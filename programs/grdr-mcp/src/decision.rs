@@ -29,14 +29,20 @@ use crate::McpBrokerError;
 use crate::egress_controls::McpRuntimeControls;
 pub use crate::ipc_client::IpcDaemonDecisionSource;
 use crate::pinning::{PinApprovalState, PinRegistry};
+use crate::response_scan::McpResponseObservation;
 
 pub const DEFAULT_DECIDE_TIMEOUT_MS: u64 = 1_500;
 
 pub type DecideFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DecisionReceipt, McpBrokerError>> + Send + 'a>>;
+pub type NotifyFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
 pub trait AsyncDecisionSource: Send + Sync {
     fn evaluate_attempt<'a>(&'a self, attempt: &'a ActionAttempt) -> DecideFuture<'a>;
+
+    fn record_response_facts<'a>(&'a self, _obs: &'a McpResponseObservation) -> NotifyFuture<'a> {
+        Box::pin(async {})
+    }
 }
 
 #[derive(Debug, Clone)]

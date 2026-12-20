@@ -26,6 +26,14 @@ pub(crate) const FEDERATION_KEYS: &[&str] = &[
     "token_uses_per_org_per_min",
     "token_uses_per_principal_per_min",
     "token_use_timeout_ms",
+    "max_enrolment_rules",
+    "max_rule_matchers",
+    "max_rule_joins_kept",
+    "max_rule_text_chars",
+    "enrol_challenge_ttl_secs",
+    "max_hardware_roots",
+    "max_attestation_chain",
+    "max_attestation_bytes",
 ];
 
 /// Token service bounds and defaults.
@@ -46,6 +54,14 @@ pub struct ServerFederationLimits {
     pub token_uses_per_org_per_min: u32,
     pub token_uses_per_principal_per_min: u32,
     pub token_use_timeout_ms: u32,
+    pub max_enrolment_rules: usize,
+    pub max_rule_matchers: usize,
+    pub max_rule_joins_kept: usize,
+    pub max_rule_text_chars: usize,
+    pub enrol_challenge_ttl_secs: u32,
+    pub max_hardware_roots: usize,
+    pub max_attestation_chain: usize,
+    pub max_attestation_bytes: usize,
 }
 
 pub(crate) fn parse_federation(
@@ -77,6 +93,14 @@ pub(crate) fn parse_federation(
         token_uses_per_org_per_min: req_u32(sections, s, "token_uses_per_org_per_min")?,
         token_uses_per_principal_per_min: req_u32(sections, s, "token_uses_per_principal_per_min")?,
         token_use_timeout_ms: req_u32(sections, s, "token_use_timeout_ms")?,
+        max_enrolment_rules: req_usize(sections, s, "max_enrolment_rules")?,
+        max_rule_matchers: req_usize(sections, s, "max_rule_matchers")?,
+        max_rule_joins_kept: req_usize(sections, s, "max_rule_joins_kept")?,
+        max_rule_text_chars: req_usize(sections, s, "max_rule_text_chars")?,
+        enrol_challenge_ttl_secs: req_u32(sections, s, "enrol_challenge_ttl_secs")?,
+        max_hardware_roots: req_usize(sections, s, "max_hardware_roots")?,
+        max_attestation_chain: req_usize(sections, s, "max_attestation_chain")?,
+        max_attestation_bytes: req_usize(sections, s, "max_attestation_bytes")?,
     })
 }
 
@@ -99,6 +123,14 @@ pub(crate) fn validate_federation(federation: &ServerFederationLimits) -> Result
         || federation.token_uses_per_principal_per_min == 0
         || federation.token_uses_per_principal_per_min > federation.token_uses_per_org_per_min
         || federation.token_use_timeout_ms == 0
+        || federation.max_enrolment_rules == 0
+        || federation.max_rule_matchers == 0
+        || federation.max_rule_joins_kept == 0
+        || federation.max_rule_text_chars == 0
+        || federation.enrol_challenge_ttl_secs == 0
+        || federation.max_hardware_roots == 0
+        || federation.max_attestation_chain == 0
+        || federation.max_attestation_bytes == 0
     {
         return Err(bound_err(FEDERATION_SECTION, "invalid federation limits"));
     }
