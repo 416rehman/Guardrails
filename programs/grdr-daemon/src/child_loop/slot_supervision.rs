@@ -214,13 +214,23 @@ fn supervise_auxiliary_slot(
     drop(slot);
     let spawn_res = SupervisedChild::spawn(&spec, now);
     crate::runtime_loops::record_updater_spawn_outcome(updater_state, &spawn_res);
-    if let Ok(child) = spawn_res {
-        if let Ok(mut slot) = slot_mutex.lock() {
-            slot.child = Some(child);
-            slot.retry_not_before_s = 0;
+    match spawn_res {
+        Ok(child) => {
+            if let Ok(mut slot) = slot_mutex.lock() {
+                slot.child = Some(child);
+                slot.retry_not_before_s = 0;
+            }
         }
-    } else if let Ok(mut slot) = slot_mutex.lock() {
-        slot.retry_not_before_s = now_s.saturating_add(2);
+        Err(err) => {
+            let delay = if updater_state.is_some() {
+                crate::runtime_loops::updater_retry_delay_secs(&err)
+            } else {
+                2
+            };
+            if let Ok(mut slot) = slot_mutex.lock() {
+                slot.retry_not_before_s = now_s.saturating_add(delay);
+            }
+        }
     }
 }
 

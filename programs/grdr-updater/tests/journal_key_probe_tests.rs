@@ -99,7 +99,7 @@ fn probe_failures_split_into_unusable_hosts_and_stores_that_did_not_answer() {
     ));
     assert!(matches!(
         JournalKeyStoreProbe::from_store_error(&broken()),
-        JournalKeyStoreProbe::Unusable { .. }
+        JournalKeyStoreProbe::Failed { .. }
     ));
     let JournalKeyStoreProbe::NotAnswering { reason, .. } = busy() else {
         panic!("a busy TPM must be retried");
@@ -338,7 +338,7 @@ fn uninstall_reports_a_store_key_only_when_one_can_remain() {
 }
 
 #[test]
-fn uninstall_is_complete_when_the_install_kept_its_key_in_the_file() {
+fn uninstall_reports_store_not_checked_even_when_a_key_file_exists() {
     let root = make_dir("uninstall-file-custody").unwrap();
     let location = resolve_journal_key_location(InstallProfile::User, &root);
     drop(load_file_signer(&location, JournalKeyCreation::FirstStart).unwrap());
@@ -350,7 +350,19 @@ fn uninstall_is_complete_when_the_install_kept_its_key_in_the_file() {
     });
 
     let removal = remove_journal_key(InstallProfile::User, &root, &probe).unwrap();
-    assert_eq!(removal, JournalKeyRemoval::Complete);
+    assert!(matches!(removal, JournalKeyRemoval::StoreNotChecked { .. }));
     assert!(!location.path.exists());
+
+    let failed_root = make_dir("uninstall-failed-probe").unwrap();
+    let failed_location = resolve_journal_key_location(InstallProfile::User, &failed_root);
+    drop(load_file_signer(&failed_location, JournalKeyCreation::FirstStart).unwrap());
+    let failed = JournalKeyStoreProbe::from_store_error(&broken());
+    let failed_removal = remove_journal_key(InstallProfile::User, &failed_root, &failed).unwrap();
+    assert!(matches!(
+        failed_removal,
+        JournalKeyRemoval::StoreNotChecked { .. }
+    ));
+    assert!(!failed_location.path.exists());
     let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&failed_root);
 }

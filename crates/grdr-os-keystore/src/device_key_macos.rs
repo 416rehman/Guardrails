@@ -15,7 +15,7 @@ use crate::device_keystore::{
 const ERR_SEC_UNIMPLEMENTED: i32 = -4;
 #[cfg(any(target_os = "macos", test))]
 const ERR_SEC_NOT_AVAILABLE: i32 = -25291;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 const ERR_SEC_AUTH_FAILED: i32 = -25293;
 #[cfg(target_os = "macos")]
 const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
@@ -87,14 +87,12 @@ pub(crate) fn classify_sec_code(code: i32, op: &str) -> DeviceKeyError {
             precondition: PRECONDITION_KEYCHAIN_ENTITLEMENT.into(),
             detail: format!("{op} unavailable without the keychain entitlement (OSStatus {code})"),
         },
-        ERR_SEC_NOT_AVAILABLE | ERR_SEC_UNIMPLEMENTED | ERR_SEC_AUTH_FAILED => {
-            DeviceKeyError::PreconditionUnmet {
-                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
-                precondition: "secure_enclave_keychain_access".into(),
-                detail: format!("{op} unavailable without the enclave (OSStatus {code})"),
-            }
-        }
-        // A locked keychain (interaction not allowed) is retried: the enclave is still there.
+        ERR_SEC_NOT_AVAILABLE | ERR_SEC_UNIMPLEMENTED => DeviceKeyError::PreconditionUnmet {
+            backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+            precondition: "secure_enclave_keychain_access".into(),
+            detail: format!("{op} unavailable without the enclave (OSStatus {code})"),
+        },
+        // Locked keychain or transient auth failure (-25293) is retried: the enclave is still there.
         _ => DeviceKeyError::Unavailable {
             backend: DeviceKeyBackendKind::MacOsSecureEnclave,
             detail: format!("{op} failed (OSStatus {code})"),
@@ -144,12 +142,19 @@ mod darwin {
         access_group: Option<String>,
     }
 
+    const MAX_DELETE_PASSES: usize = 16;
+
     struct ProbeKeyGuard(Option<SecKey>);
 
     impl Drop for ProbeKeyGuard {
         fn drop(&mut self) {
-            if let Some(key) = self.0.take() {
-                let _ = key.delete();
+            if let Some(key) = self.0.take()
+                && let Err(err) = key.delete()
+            {
+                eprintln!(
+                    "grdr-os-keystore: failed to delete Secure Enclave probe key (OSStatus {})",
+                    err.code()
+                );
             }
         }
     }
@@ -254,9 +259,21 @@ mod darwin {
 
         fn delete_key(&self, label: &str, scope: KeyFileScope) -> Result<(), DeviceKeyError> {
             let key_tag = keychain_label(label, scope)?;
-            if let Some(key) = find_private_key(&key_tag, self.access_group()?)? {
-                key.delete()
-                    .map_err(|err| classify_sec_code(err.code(), "SecItemDelete"))?;
+            let group = self.access_group()?;
+            for _ in 0..MAX_DELETE_PASSES {
+                let Some(key) = find_private_key(&key_tag, group)? else {
+                    return Ok(());
+                };
+                match key.delete() {
+                    Ok(()) => {}
+                    Err(err) if err.code() == ERR_SEC_ITEM_NOT_FOUND => {}
+                    Err(err) => return Err(classify_sec_code(err.code(), "SecItemDelete")),
+                }
+            }
+            if find_private_key(&key_tag, group)?.is_some() {
+                return Err(DeviceKeyError::StoreFailed {
+                    detail: "Secure Enclave key item remained after repeated deletions".into(),
+                });
             }
             Ok(())
         }
@@ -443,7 +460,7 @@ mod tests {
         ));
         assert!(matches!(
             classify_sec_code(ERR_SEC_AUTH_FAILED, "SecKeyCreateRandomKey"),
-            DeviceKeyError::PreconditionUnmet { .. }
+            DeviceKeyError::Unavailable { .. }
         ));
         assert!(matches!(
             classify_sec_code(ERR_SEC_INTERACTION_NOT_ALLOWED, "SecKeyCreateRandomKey"),
@@ -521,7 +538,6 @@ mod tests {
             ERR_SEC_MISSING_ENTITLEMENT,
             ERR_SEC_NOT_AVAILABLE,
             ERR_SEC_UNIMPLEMENTED,
-            ERR_SEC_AUTH_FAILED,
         ] {
             assert!(matches!(
                 classify_cf_sec_code(isize::try_from(code).unwrap(), "SecKeyCreateSignature"),
@@ -531,6 +547,16 @@ mod tests {
                 }
             ));
         }
+        assert!(matches!(
+            classify_cf_sec_code(
+                isize::try_from(ERR_SEC_AUTH_FAILED).unwrap(),
+                "SecKeyCreateSignature"
+            ),
+            DeviceKeyError::Unavailable {
+                backend: DeviceKeyBackendKind::MacOsSecureEnclave,
+                ..
+            }
+        ));
     }
 
     #[test]

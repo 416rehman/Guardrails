@@ -26,6 +26,7 @@ use grdr_updater::journal_key::{
     remove_journal_key,
 };
 use grdr_updater::slots::{SlotActivationManager, UpdateAuthority};
+use grdr_updater::state_lock::StateLock;
 use grdr_updater::worker::{
     UpdaterWorkerConfig, UpdaterWorkerRuntimeOptions, run_stdio_daemon_worker_with_runtime,
 };
@@ -186,6 +187,7 @@ fn run_cli(cli: Cli) -> Result<CliExit, String> {
                 _ => return Err(format!("invalid slot '{slot}' (expected slot_a or slot_b)")),
             };
             ensure_safe_dir(&state_root).map_err(|e| e.to_string())?;
+            let _state_lock = StateLock::acquire(&state_root).map_err(|e| e.to_string())?;
             let canonical_root = std::fs::canonicalize(&state_root)
                 .map_err(|e| format!("failed to canonicalize state root: {e}"))?;
             let confined_bin =
@@ -253,6 +255,7 @@ fn run_cli(cli: Cli) -> Result<CliExit, String> {
             handover_dir,
         } => {
             ensure_safe_dir(&state_root).map_err(|e| e.to_string())?;
+            let _state_lock = StateLock::acquire(&state_root).map_err(|e| e.to_string())?;
             let signer = load_journal_signer(
                 install_profile,
                 &state_root,

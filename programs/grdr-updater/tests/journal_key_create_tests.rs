@@ -160,23 +160,18 @@ fn a_store_that_refuses_access_once_journals_exist_keeps_its_custody() {
 }
 
 #[test]
-fn a_faulty_store_at_probe_time_is_unusable_not_retried() {
+fn a_faulty_store_at_probe_time_fails_closed_without_file_fallback() {
     let faulty = || JournalKeyStoreProbe::from_store_error(&broken());
     let root = make_dir("faulty-probe").unwrap();
-    let worker = open(&root, faulty()).unwrap();
-    assert_eq!(
-        worker.journal_key_custody(),
-        KeyCustodyTier::SoftwareFallback
-    );
-    drop(worker);
-    drop(open(&root, faulty()).unwrap());
+    assert_code(open(&root, faulty()), "GRDR-UPDATER-0014");
+    assert!(!key_file(&root).exists());
+    assert!(!root.join(SLOT_JOURNAL).exists());
     let _ = std::fs::remove_dir_all(&root);
 
     let sealed = make_dir("faulty-probe-sealed").unwrap();
     let store = Arc::new(MemoryStore::default());
     drop(open(&sealed, ready(&store)).unwrap());
-    let message = assert_code(open(&sealed, faulty()), "GRDR-UPDATER-0014");
-    assert!(message.contains("unusable here"), "{message}");
+    assert_code(open(&sealed, faulty()), "GRDR-UPDATER-0014");
     assert!(!key_file(&sealed).exists());
     let _ = std::fs::remove_dir_all(&sealed);
 }
@@ -287,6 +282,19 @@ fn other_spelling_of(base: &Path, real: &Path) -> std::io::Result<PathBuf> {
     let link = base.join("link");
     std::os::unix::fs::symlink(real, &link)?;
     Ok(link)
+}
+
+#[cfg(windows)]
+#[test]
+fn missing_state_root_folds_case_consistently_for_store_label() {
+    let base = make_dir("case-fold").unwrap();
+    let lower = base.join("missing-leaf").join("state");
+    let upper = base.join("MISSING-LEAF").join("STATE");
+    assert_eq!(
+        resolve_journal_key_location(InstallProfile::User, &lower).store_label,
+        resolve_journal_key_location(InstallProfile::User, &upper).store_label
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[cfg(windows)]

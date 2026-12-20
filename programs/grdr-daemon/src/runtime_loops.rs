@@ -40,6 +40,8 @@ const DISCOVERY_CADENCE_SECS: u64 = 15;
 const CHECKIN_BASE_CADENCE_SECS: u64 = 30;
 const FLUSH_BASE_CADENCE_SECS: u64 = 15;
 const UPDATER_CHECK_CADENCE_SECS: u64 = 60;
+const UPDATER_TRANSIENT_RETRY_BACKOFF_SECS: i64 = 2;
+const UPDATER_FATAL_RETRY_BACKOFF_SECS: i64 = 300;
 const UPDATER_ERROR_PREFIX: &str = "GRDR-UPDATER-";
 const UPDATER_GENERIC_START_ERROR: &str = "GRDR-DAEM-0005";
 const MAX_FLUSH_BATCH_RECORDS: usize = 32;
@@ -463,8 +465,19 @@ pub(crate) fn clear_updater_start_error(state: &DaemonState) {
     }
 }
 
+pub(crate) fn updater_retry_delay_secs(err: &SupervisorError) -> i64 {
+    let code = extract_updater_error_code(&err.to_string());
+    if matches!(
+        code.as_str(),
+        "GRDR-UPDATER-0014" | "GRDR-UPDATER-0015" | "GRDR-UPDATER-0016"
+    ) {
+        UPDATER_FATAL_RETRY_BACKOFF_SECS
+    } else {
+        UPDATER_TRANSIENT_RETRY_BACKOFF_SECS
+    }
+}
+
 pub(crate) fn spawn_updater_into_slot(state: &DaemonState, spec: RestartSpec, now: Timestamp) {
-    let retry_s = now.as_second().saturating_add(2);
     match SupervisedChild::spawn(&spec, now) {
         Ok(child) => {
             clear_updater_start_error(state);
@@ -476,6 +489,7 @@ pub(crate) fn spawn_updater_into_slot(state: &DaemonState, spec: RestartSpec, no
             }
         }
         Err(err) => {
+            let retry_s = now.as_second().saturating_add(updater_retry_delay_secs(&err));
             tracing::warn!(error = %err, "grdr-updater start refused; retaining spec for backoff");
             record_updater_start_error(state, &err.to_string());
             if let Ok(mut slot) = state.updater_child.lock() {
@@ -521,4 +535,34 @@ fn extract_updater_error_code(raw_error: &str) -> String {
         }
     }
     UPDATER_GENERIC_START_ERROR.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fatal_updater_custody_codes_back_off_longer_than_transient_errors() {
+        for fatal in ["GRDR-UPDATER-0014", "GRDR-UPDATER-0015", "GRDR-UPDATER-0016"] {
+            let err = SupervisorError::ChildError(format!(
+                "handshake with grdr-updater failed: {fatal}: custody failed"
+            ));
+            assert_eq!(
+                updater_retry_delay_secs(&err),
+                UPDATER_FATAL_RETRY_BACKOFF_SECS,
+                "{fatal}"
+            );
+        }
+        for transient in [
+            "handshake with grdr-updater failed: GRDR-UPDATER-0021: TPM busy",
+            "spawn failed: binary missing",
+        ] {
+            let err = SupervisorError::ChildError(transient.to_owned());
+            assert_eq!(
+                updater_retry_delay_secs(&err),
+                UPDATER_TRANSIENT_RETRY_BACKOFF_SECS,
+                "{transient}"
+            );
+        }
+    }
 }

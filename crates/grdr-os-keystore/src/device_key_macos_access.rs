@@ -42,7 +42,8 @@ pub(crate) fn own_keychain_access_group() -> Option<String> {
     let value = copy_own_entitlement(&entitlement)?;
     let groups = value.downcast_into::<CFArray>()?;
     let first: *const c_void = groups.get_all_values().first().copied()?;
-    cf_string_value(first)
+    let group = cf_string_value(first)?;
+    (!group.trim().is_empty()).then_some(group)
 }
 
 /// The precondition error for a program signed without its own access group.

@@ -352,13 +352,14 @@ impl SlotActivationManager {
         now_mono_ms: u64,
     ) -> Result<Option<SlotSnapshot>, UpdaterError> {
         let window_ms = stabilization_window_ms();
+        let mut next = self.journal.clone();
         let PendingCommitWindow::Pending {
             boot_id: ref mut stored_boot,
             issued_wall_s,
             until_wall_s,
             ref mut accumulated_healthy_ms,
             ref mut last_sample_mono_ms,
-        } = self.journal.pending_commit
+        } = next.pending_commit
         else {
             return Ok(None);
         };
@@ -372,9 +373,9 @@ impl SlotActivationManager {
             *last_sample_mono_ms = now_mono_ms;
         }
 
-        self.journal.consecutive_crashes = self.journal.consecutive_crashes.saturating_add(1);
-        if self.journal.consecutive_crashes < MAX_CONSECUTIVE_BOOT_CRASHES {
-            self.persist()?;
+        next.consecutive_crashes = next.consecutive_crashes.saturating_add(1);
+        if next.consecutive_crashes < MAX_CONSECUTIVE_BOOT_CRASHES {
+            self.commit_transition(next, PointerUpdate::Keep)?;
             return Ok(None);
         }
 
@@ -394,7 +395,8 @@ impl SlotActivationManager {
             });
         }
         let window_ms = stabilization_window_ms();
-        match &mut self.journal.pending_commit {
+        let mut next = self.journal.clone();
+        let (healthy_ms, deadline) = match &mut next.pending_commit {
             PendingCommitWindow::Idle => {
                 return Err(UpdaterError::SlotTransitionInvalid {
                     detail: "no pending unconfirmed slot activation to commit".into(),
@@ -415,30 +417,29 @@ impl SlotActivationManager {
                 };
                 *last_sample_mono_ms = now_mono_ms;
                 *accumulated_healthy_ms = accumulated_healthy_ms.saturating_add(delta);
-                let healthy_ms = *accumulated_healthy_ms;
-                let deadline = *until_wall_s;
-                self.persist()?;
-
-                if now_wall_unix_s < deadline {
-                    return Err(UpdaterError::SlotTransitionInvalid {
-                        detail: format!(
-                            "stabilization window active until {deadline} (now {now_wall_unix_s})"
-                        ),
-                    });
-                }
-                if healthy_ms < window_ms {
-                    return Err(UpdaterError::SlotTransitionInvalid {
-                        detail: format!(
-                            "cumulative stabilization uptime active ({healthy_ms}ms < {window_ms}ms)"
-                        ),
-                    });
-                }
+                (*accumulated_healthy_ms, *until_wall_s)
             }
+        };
+        if now_wall_unix_s < deadline {
+            self.commit_transition(next, PointerUpdate::Keep)?;
+            return Err(UpdaterError::SlotTransitionInvalid {
+                detail: format!(
+                    "stabilization window active until {deadline} (now {now_wall_unix_s})"
+                ),
+            });
         }
-        self.journal.pending_commit = PendingCommitWindow::Idle;
-        self.journal.consecutive_crashes = 0;
-        self.journal.last_result = Some(format!("committed:{}", self.journal.active.version));
-        self.persist()
+        if healthy_ms < window_ms {
+            self.commit_transition(next, PointerUpdate::Keep)?;
+            return Err(UpdaterError::SlotTransitionInvalid {
+                detail: format!(
+                    "cumulative stabilization uptime active ({healthy_ms}ms < {window_ms}ms)"
+                ),
+            });
+        }
+        next.pending_commit = PendingCommitWindow::Idle;
+        next.consecutive_crashes = 0;
+        next.last_result = Some(format!("committed:{}", next.active.version));
+        self.commit_transition(next, PointerUpdate::Keep)
     }
 
     /// Manually roll back to the previous known-good slot (if permitted by security floor).
@@ -454,6 +455,7 @@ impl SlotActivationManager {
 
     /// Pin updates to a specific version (`Some`) or clear the pin (`None`).
     pub fn set_pin(&mut self, version: Option<String>) -> Result<(), UpdaterError> {
+        let mut next = self.journal.clone();
         if let Some(ref v) = version {
             let trimmed = v.trim();
             if trimmed.is_empty() || trimmed.len() > 96 {
@@ -461,19 +463,20 @@ impl SlotActivationManager {
                     detail: format!("invalid pinned version `{v}`"),
                 });
             }
-            self.journal.pinned_version = Some(trimmed.to_owned());
+            next.pinned_version = Some(trimmed.to_owned());
         } else {
-            self.journal.pinned_version = None;
+            next.pinned_version = None;
         }
-        self.persist()
+        self.commit_transition(next, PointerUpdate::Keep)
     }
 
     /// Pause automatic updates (`Some(reason)`) or resume them (`None`).
     pub fn set_pause(&mut self, reason: Option<String>) -> Result<(), UpdaterError> {
-        self.journal.paused_reason = reason
+        let mut next = self.journal.clone();
+        next.paused_reason = reason
             .map(|r| r.trim().to_owned())
             .filter(|r| !r.is_empty());
-        self.persist()
+        self.commit_transition(next, PointerUpdate::Keep)
     }
 
     /// Record last check timestamp and outcome in the signed journal.
@@ -482,9 +485,10 @@ impl SlotActivationManager {
         checked_at_s: i64,
         result: &str,
     ) -> Result<(), UpdaterError> {
-        self.journal.last_check_unix_s = Some(checked_at_s);
-        self.journal.last_result = Some(result.to_owned());
-        self.persist()
+        let mut next = self.journal.clone();
+        next.last_check_unix_s = Some(checked_at_s);
+        next.last_result = Some(result.to_owned());
+        self.commit_transition(next, PointerUpdate::Keep)
     }
 }
 
@@ -838,5 +842,206 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&self_dir);
+    }
+
+    struct ToggleFailStore {
+        kp: SigningKeypair,
+        fail_sign: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl grdr_os_keystore::device_keystore::DeviceKeyStore for ToggleFailStore {
+        fn backend_kind(&self) -> grdr_os_keystore::device_keystore::DeviceKeyBackendKind {
+            grdr_os_keystore::device_keystore::DeviceKeyBackendKind::WindowsCngTpm
+        }
+
+        fn custody_tier(&self) -> grdr_os_keystore::device_keystore::KeyCustodyTier {
+            grdr_os_keystore::device_keystore::KeyCustodyTier::HardwareTpm
+        }
+
+        fn export_policy(&self) -> grdr_os_keystore::device_keystore::KeyExportPolicy {
+            grdr_os_keystore::device_keystore::KeyExportPolicy::NonExportableHardware
+        }
+
+        fn probe_availability(
+            &self,
+        ) -> Result<(), grdr_os_keystore::device_keystore::DeviceKeyError> {
+            Ok(())
+        }
+
+        fn load_or_create_key(
+            &self,
+            _label: &str,
+            _scope: grdr_crypto::KeyFileScope,
+        ) -> Result<
+            grdr_os_keystore::device_keystore::DeviceKeyDescriptor,
+            grdr_os_keystore::device_keystore::DeviceKeyError,
+        > {
+            self.load_existing_key(_label, _scope)?
+                .ok_or_else(|| grdr_os_keystore::device_keystore::DeviceKeyError::StoreFailed {
+                    detail: "missing".into(),
+                })
+        }
+
+        fn load_existing_key(
+            &self,
+            _label: &str,
+            _scope: grdr_crypto::KeyFileScope,
+        ) -> Result<
+            Option<grdr_os_keystore::device_keystore::DeviceKeyDescriptor>,
+            grdr_os_keystore::device_keystore::DeviceKeyError,
+        > {
+            use base64::Engine as _;
+            let pk = self.kp.public_key_bytes();
+            Ok(Some(
+                grdr_os_keystore::device_keystore::DeviceKeyDescriptor {
+                    key_id: grdr_os_keystore::device_keystore::compute_device_key_id(&pk),
+                    custody_tier: self.custody_tier(),
+                    backend: self.backend_kind(),
+                    algorithm: grdr_os_keystore::device_keystore::DeviceKeyAlgorithm::Ed25519,
+                    key_protection: "hardware".into(),
+                    public_key_b64: base64::engine::general_purpose::STANDARD.encode(pk),
+                },
+            ))
+        }
+
+        fn sign(
+            &self,
+            _label: &str,
+            _scope: grdr_crypto::KeyFileScope,
+            domain: &str,
+            message: &[u8],
+        ) -> Result<Vec<u8>, grdr_os_keystore::device_keystore::DeviceKeyError> {
+            if self.fail_sign.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(
+                    grdr_os_keystore::device_keystore::DeviceKeyError::Unavailable {
+                        backend: self.backend_kind(),
+                        detail: "TPM busy".into(),
+                    },
+                );
+            }
+            let payload =
+                grdr_os_keystore::device_keystore::domain_separated_device_message(domain, message);
+            Ok(self.kp.sign_ed25519_raw(&payload).to_vec())
+        }
+
+        fn verify(
+            &self,
+            public_key: &[u8],
+            algorithm: grdr_os_keystore::device_keystore::DeviceKeyAlgorithm,
+            domain: &str,
+            message: &[u8],
+            signature: &[u8],
+        ) -> Result<bool, grdr_os_keystore::device_keystore::DeviceKeyError> {
+            grdr_os_keystore::device_keystore::verify_device_signature(
+                public_key, algorithm, domain, message, signature,
+            )
+        }
+    }
+
+    #[test]
+    fn failing_signer_leaves_pack_files_journal_file_and_memory_unchanged() {
+        use grdr_os_keystore::device_keystore::DeviceKeyStore as _;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = private_test_base_dir()
+            .join(format!("grdr-fail-sign-{}", uuid::Uuid::now_v7().simple()));
+        let fail_sign = Arc::new(AtomicBool::new(false));
+        let store = Arc::new(ToggleFailStore {
+            kp: SigningKeypair::from_seed([11u8; 32]),
+            fail_sign: Arc::clone(&fail_sign),
+        });
+        let desc = store
+            .load_existing_key("test-label", grdr_crypto::KeyFileScope::User)
+            .unwrap()
+            .unwrap();
+        let signer = JournalSigner::in_store(
+            store,
+            "test-label".into(),
+            grdr_crypto::KeyFileScope::User,
+            desc,
+        )
+        .unwrap();
+        let mut mgr = SlotActivationManager::init_new(
+            dir.clone(),
+            UpdateAuthority::SelfManaged,
+            signer,
+            "1.0.0",
+            1,
+            b"bin-v1",
+        )
+        .unwrap();
+        let bin_v2 = verify_test_pack(
+            TufRootKind::Project,
+            PackKind::Binary,
+            "binary",
+            "1.1.0",
+            2,
+            b"bin-v2",
+        );
+        mgr.activate_verified_binary(&bin_v2, Some(1), 1_760_000_000, "boot-a", 1_000)
+            .unwrap();
+        let det_v1 = verify_test_pack(
+            TufRootKind::Project,
+            PackKind::Detection,
+            "detection",
+            "1.0.0",
+            1,
+            br#"{"v":1}"#,
+        );
+        mgr.activate_verified_pack(&det_v1).unwrap();
+        let det_v2 = verify_test_pack(
+            TufRootKind::Project,
+            PackKind::Detection,
+            "detection",
+            "1.1.0",
+            2,
+            br#"{"v":2}"#,
+        );
+
+        let pack_file = dir.join("pack_detection.json");
+        let lkg_file = dir.join("pack_detection.lkg.json");
+        let journal_file = dir.join(SLOT_JOURNAL_FILE);
+        let pack_before = std::fs::read(&pack_file).unwrap();
+        let journal_before_bytes = std::fs::read(&journal_file).unwrap();
+        let journal_before = mgr.journal().clone();
+
+        fail_sign.store(true, Ordering::SeqCst);
+        assert_eq!(
+            mgr.activate_verified_pack(&det_v2).err().map(|e| e.code()),
+            Some("GRDR-UPDATER-0021")
+        );
+        assert_eq!(
+            mgr.record_startup_crash("c1", 1_760_000_010, "boot-a", 2_000)
+                .err()
+                .map(|e| e.code()),
+            Some("GRDR-UPDATER-0021")
+        );
+        assert_eq!(
+            mgr.confirm_stable_commit(1_760_002_000, "boot-a", 2_000_000)
+                .err()
+                .map(|e| e.code()),
+            Some("GRDR-UPDATER-0021")
+        );
+        assert_eq!(
+            mgr.set_pin(Some("1.1.0".into())).err().map(|e| e.code()),
+            Some("GRDR-UPDATER-0021")
+        );
+        assert_eq!(
+            mgr.set_pause(Some("maint".into())).err().map(|e| e.code()),
+            Some("GRDR-UPDATER-0021")
+        );
+        assert_eq!(
+            mgr.record_check_outcome(1_760_000_100, "ok")
+                .err()
+                .map(|e| e.code()),
+            Some("GRDR-UPDATER-0021")
+        );
+
+        assert_eq!(std::fs::read(&pack_file).unwrap(), pack_before);
+        assert!(!lkg_file.exists(), "LKG pack must not be written on sign failure");
+        assert_eq!(std::fs::read(&journal_file).unwrap(), journal_before_bytes);
+        assert_eq!(mgr.journal(), &journal_before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
