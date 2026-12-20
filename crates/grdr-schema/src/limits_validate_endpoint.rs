@@ -415,6 +415,7 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
     crate::limits_validate_seccheck::validate_seccheck_memory(&ep.linux_sensor)?;
     validate_windows_sensor(&ep.windows_sensor)?;
     crate::limits_local_identity::validate_local_identity(&ep.local_identity)?;
+    crate::limits_session_join::validate_session_join(&ep.session_join)?;
     crate::limits_hook::validate_hook(&ep.hook)?;
     ensure_le(
         "endpoint.hook.offline_lock_timeout_ms",

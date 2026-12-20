@@ -3,7 +3,7 @@
 
 //! Dynamic P14 agent artifact route compilation and scan orchestration (`docs/design/05`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -14,6 +14,7 @@ use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
 use crate::artifacts_scan::{ArtifactRouteSpec, RouteScanMode, scan_route_set};
 use crate::catalogue::AgentCatalogue;
+use crate::resolved_set::ResolvedSet;
 
 static EMBEDDED_ARTIFACT_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
 
@@ -61,24 +62,17 @@ fn push_template_route(
         dir_mode
     };
     let key = (scope_rank, rel.to_owned(), kind_rank);
-    match specs.get_mut(&key) {
-        Some(existing) if existing.source_agent != agent_name => {
-            existing.source_agent = "Shared".into();
-        }
-        None => {
-            specs.insert(
-                key,
-                ArtifactRouteSpec {
-                    relative_path: rel.to_owned(),
-                    kind,
-                    scope,
-                    source_agent: agent_name.to_owned(),
-                    mode,
-                },
-            );
-        }
-        _ => {}
-    }
+    specs
+        .entry(key)
+        .or_insert_with(|| ArtifactRouteSpec {
+            relative_path: rel.to_owned(),
+            kind,
+            scope,
+            source_agents: BTreeSet::new(),
+            mode,
+        })
+        .source_agents
+        .insert(agent_name.to_owned());
 }
 
 fn build_routes_from_catalogue(
@@ -185,7 +179,7 @@ pub fn scan_artifacts_for_roots_with_catalogue(
     warnings: &mut Vec<String>,
 ) -> Vec<ArtifactEntry> {
     let (home_routes, ws_routes) = build_routes_from_catalogue(catalogue);
-    let mut entries = Vec::new();
+    let mut found = ResolvedSet::default();
     if let Some(root) = home {
         scan_route_set(
             root,
@@ -195,7 +189,7 @@ pub fn scan_artifacts_for_roots_with_catalogue(
             fs,
             scanned_paths,
             warnings,
-            &mut entries,
+            &mut found,
         );
     }
     if let Some(ws) = workspace {
@@ -207,11 +201,12 @@ pub fn scan_artifacts_for_roots_with_catalogue(
             fs,
             scanned_paths,
             warnings,
-            &mut entries,
+            &mut found,
         );
     }
-    entries.sort_by(|a, b| a.id.cmp(&b.id));
-    entries.dedup_by(|a, b| a.id == b.id);
+    let mut entries = found.into_entries();
+    entries
+        .sort_by(|a, b| (a.kind, a.scope, &a.name, &a.id).cmp(&(b.kind, b.scope, &b.name, &b.id)));
     entries
 }
 

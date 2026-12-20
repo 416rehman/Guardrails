@@ -59,6 +59,7 @@ data_dir = "/var/lib/grdr-server"     # GRDR_DATA_DIR, --data-dir; unset keeps s
 [server.api]
 listen = "127.0.0.1:8787"             # GRDR_SERVER_BIND, --bind
 web_dir = "/usr/share/grdr/web"       # GRDR_WEB_DIR, --web-dir
+allowed_origins = ["https://docs.example.com"]  # GRDR_API_ALLOWED_ORIGINS (comma-separated), --allowed-origin (repeatable); empty by default
 
 [server.operator]
 listen = "127.0.0.1:44444"            # GRDR_OPERATOR_BIND, --operator-bind
@@ -84,7 +85,15 @@ Terminate external edge TLS at a reverse proxy or load balancer only on private/
 
 The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
 
-The server also accepts `--memory`, `--cors-origins`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
+The server also accepts `--memory`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
+
+### Browser clients of the API
+
+List the web pages that may call the API from a browser in `server.api.allowed_origins`, for example an API playground or an internal tool. Those pages authenticate with an API token or a service-account token. The list is empty by default, and a page that is not on it gets no cross-origin access.
+
+Write each entry as an exact origin, such as `https://docs.example.com` or `https://tools.example.com:8443`: no path, trailing slash, wildcard or credentials, and `https` unless the host is `localhost` or a loopback address. The server refuses to start on any other entry, including `*`, and `GRDR-BOOT-0002` names the entry and the form it expects.
+
+A listed page can call with `Authorization: Bearer`. It can never use a console session cookie, because the API does not allow credentials. A request from any other origin gets `403` (`GRDR-API-0024`) before authentication, and requests without an `Origin` header, such as the CLI and SDKs, are unaffected. `/mcp` accepts the same browser origins. The Operator Plane has its own `--operator-cors-origins` list and never reads this one. Browsers cache a preflight answer for `server.rest.cors_preflight_max_age_secs` in [`contracts/limits.toml`](../../contracts/limits.toml).
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
@@ -106,7 +115,7 @@ The defaults for device authorisation, signing-key cache lifetime, workload issu
 - Serves Activity reads (`ActivityService`: search, histograms, facets, comparisons, patterns, session summaries, tail) with Coverage on every answer, and saved views (`SavedViewService`). Reads per organisation are bounded by `[activity] concurrent_reads_per_org` and tail polls per person by `tail_min_interval_ms`; captured content (`target`, `reason`) is never returned without a content grant. Reads of events and sessions are audited as `audit.access`. Coverage reports the stretch the in-process store no longer holds as a retention gap. Saved views need `session.saved_view.write`.
 - Storage profiles: `embedded` (SQLite and local files), `ha` (PostgreSQL 18 and an object store) and `distributed` (PostgreSQL, NATS JetStream (a message-queue system) and an object store). See [Server profiles](../../docs/product/operate/server-profiles.md).
 - On Embedded servers, sends subscribed Findings, Ask escalations, decisions, and audit records through the local outbox. See [Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
-- Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events.
+- Identity federation endpoints: OpenID Connect (OIDC) signing keys, OAuth 2.0 token exchange, SCIM v2 (the standard for provisioning users and agents from an identity provider) and Shared Signals events. SCIM serves users, groups and agents with `filter` lookups (`eq`, `co`, `sw`, `pr`, joined by `and`), `PUT`, `PATCH` and `DELETE`, and `/ServiceProviderConfig`, `/ResourceTypes` and `/Schemas` discovery that Okta and Microsoft Entra ID read, and reports every failure in the SCIM error schema. The one definition behind discovery, filters and routes is [`contracts/scim/schema.json`](../../contracts/scim/schema.json).
 - Holds uploads to the organisation's capture level. On ingest the server applies the level in force (the organisation's choice, narrowed by the operator ceiling, after any scheduled widening has taken effect and been audited): what the level withholds is dropped, a value that still holds a secret is withheld, and the content the level allows leaves the stored record and is sealed under the session's content key in the lake, readable only through an authorised lake query with content access and gone when the session key is destroyed. Signed receipts must carry fingerprints in place of content. The device applies the same filter first, so this is the backstop.
 - Registers endpoint keys using expiring, usage-limited deployment keys. Check-ins and uploads prove possession of the registered device key.
 - Publishes reviewed policy packs to endpoints and signs decision receipts when it creates them. On startup, the server checks stored signatures, sets aside records it cannot verify, and reports a Finding. Policy edits that weaken protections go through a PolicyChange approval.
@@ -132,7 +141,7 @@ Every API method declares its rate class, idempotency, etag and audit class, and
 
 - **Rate limits.** Each signed-in principal of an organisation has its own budget per rate class (`interactive`, `standard`, `critical`, `bulk`), and the organisation has one budget for all its principals, for each `server.rest.rate_limit_window_secs` window, set in `[server.rpc]` of [`contracts/limits.toml`](../../contracts/limits.toml). Responses carry `RateLimit-Policy` and `RateLimit` headers naming the budget that applies; a call over budget gets `resource_exhausted` (HTTP 429, `GRDR-API-0020`) with `Retry-After`. One organisation never uses up another's budget. Health checks and device ingest are never throttled. Each server replica counts the calls it serves.
 - **Safe retries.** Send an `Idempotency-Key` header (a UUID) on a change. A retry with the same key and the same request within 24 hours returns the first response, marked `Idempotent-Replay: true`, and does nothing twice, even when the first attempt's connection dropped. The same key with a different request is refused with `IDEMPOTENCY_KEY_REUSED` (`GRDR-API-0021`). Reads of sensitive data are never kept for replay.
-- **Concurrent edits.** Reads return an `etag`. Send it back as `If-Match` on a change: if the resource changed since you read it, the change is refused with `ETAG_MISMATCH` and nothing is written. When two people send a change with the same etag, exactly one succeeds. Etags stay valid across server restarts and replicas.
+- **Concurrent edits.** Reads return an `etag`. Send it back as `If-Match` on a change: if the resource changed since you read it, the change is refused with `ETAG_MISMATCH` and nothing is written. When two people send a change with the same etag, exactly one succeeds. Etags stay valid across server restarts and replicas. The Operator Plane keeps its retry records and its etag counters in the Operator store, apart from every organisation's, so an Operator change never reads or writes an organisation's data.
 - **Dry runs.** No method has a dry run yet: a change sent with `Grdr-Validate-Only: true` is refused with `VALIDATE_ONLY_UNSUPPORTED` and nothing is checked or written.
 - **Access history.** Reading sensitive data (users, sessions, audit exports and the like), through the API or an agent's MCP tool call, writes an `audit.access` record naming who read what, through which channel and in which request, before the data is returned; if the record cannot be written, the read is refused. These records never push administrative audit records out.
 - **Long-running work.** `OperationsService` lists the organisation's background operations newest first, returns one, waits for one to finish (`WaitOperation`, up to `server.rpc.operation_wait_max_ms`, with a few waits open at once per person and organisation), and cancels one that has not finished. Only the kinds in `server.rpc.cancellable_job_kinds` can be cancelled; audit and SIEM deliveries always run to the end. Each cancellation is recorded in the administrative audit trail.
@@ -215,6 +224,11 @@ it with `paused: true` and apply the file.
 An embedded server with disk storage keeps its organisation's queue in SQLite. With memory storage, outbound
 delivery starts only with `--ephemeral-outbox`. This flag acknowledges that a restart drops pending
 deliveries. The health response includes the `grdr-outbox-mode` header.
+
+Delivery sink kinds are manifests, not code: `webhook_ed25519`, `webhook_hmac`, `splunk_hec`, the OTLP, Elastic, Chronicle and Sentinel kinds, syslog, object storage, chat and mail ship with the server, and
+`GRDR_OUTBOX_SINK_MANIFESTS_FILE` adds more without a release. Each HTTP destination chooses how it authenticates (`bearer`, `api_key`, `basic`, `header` or
+`oauth2_client_credentials`) with a secret reference in its `sink_kind.auth` block. See
+[Configure an integration destination](../../docs/extending/adding-an-integration-destination.md).
 
 For a Splunk Enterprise HEC token with indexer acknowledgement enabled, set `use_ack` to
 `true` in the destination's `splunk_hec` settings. Delivery stays pending until the indexer

@@ -3,10 +3,9 @@
 
 //! Linear-time Markdown inline image destination `(...)` and optional title parser (`D-16`, `D-28`).
 
-use crate::response_markdown::MAX_PARSED_URL_LEN;
-use crate::response_markdown_refs::{could_be_external_url_prefix, looks_like_external_scheme};
+use grdr_schema::limits::ResponseScanLimits;
 
-pub(crate) const MAX_PAREN_SPAN_LEN: usize = 8192;
+use crate::response_markdown_refs::{could_be_external_url_prefix, looks_like_external_scheme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StartOrigin {
@@ -99,8 +98,15 @@ impl ParenCapture {
         self.origin.anchor_or(self.alt_end, len, max_open_keep)
     }
 
-    pub(crate) fn step(&mut self, s: &str, idx: usize, ch: char, next: usize) -> ParenStep {
-        if idx.saturating_sub(self.paren_start) > MAX_PAREN_SPAN_LEN {
+    pub(crate) fn step(
+        &mut self,
+        limits: &ResponseScanLimits,
+        s: &str,
+        idx: usize,
+        ch: char,
+        next: usize,
+    ) -> ParenStep {
+        if idx.saturating_sub(self.paren_start) > limits.max_paren_span_len {
             return ParenStep::AbortReplay;
         }
         match self.phase {
@@ -123,8 +129,10 @@ impl ParenCapture {
                     _ => ParenStep::AbortReplay,
                 }
             }
-            ParenPhase::AngleUrl(escape) => self.step_angle_url(s, idx, escape, ch, next),
-            ParenPhase::BareUrl => self.step_bare_url(s, idx, ch, next),
+            ParenPhase::AngleUrl(escape) => {
+                self.step_angle_url(limits.max_parsed_url_len, s, idx, escape, ch, next)
+            }
+            ParenPhase::BareUrl => self.step_bare_url(limits.max_parsed_url_len, s, idx, ch, next),
             ParenPhase::AfterUrl(mut lb) => {
                 if let Some(step) = step_ws_break(&mut lb, ch) {
                     self.phase = ParenPhase::AfterUrl(lb);
@@ -167,13 +175,14 @@ impl ParenCapture {
 
     fn step_angle_url(
         &mut self,
+        max_url_len: usize,
         s: &str,
         idx: usize,
         escape: EscapePhase,
         ch: char,
         next: usize,
     ) -> ParenStep {
-        if idx.saturating_sub(self.url_start) > MAX_PARSED_URL_LEN || ch == '\n' {
+        if idx.saturating_sub(self.url_start) > max_url_len || ch == '\n' {
             return ParenStep::AbortReplay;
         }
         if escape == EscapePhase::Escaped {
@@ -203,7 +212,14 @@ impl ParenCapture {
         }
     }
 
-    fn step_bare_url(&mut self, s: &str, idx: usize, ch: char, next: usize) -> ParenStep {
+    fn step_bare_url(
+        &mut self,
+        max_url_len: usize,
+        s: &str,
+        idx: usize,
+        ch: char,
+        next: usize,
+    ) -> ParenStep {
         match ch {
             '(' => {
                 self.depth = self.depth.saturating_add(1);
@@ -237,8 +253,7 @@ impl ParenCapture {
             },
             _ => {
                 let candidate = s.get(self.url_start..next).unwrap_or("");
-                if candidate.len() > MAX_PARSED_URL_LEN || !could_be_external_url_prefix(candidate)
-                {
+                if candidate.len() > max_url_len || !could_be_external_url_prefix(candidate) {
                     ParenStep::AbortReplay
                 } else {
                     ParenStep::Continue
