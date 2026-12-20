@@ -294,6 +294,32 @@ mod tests {
     }
 
     #[test]
+    fn wsl_stream_bounds_load_and_reject_values_the_protocol_cannot_hold() {
+        let loaded = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let ws = &loaded.endpoint.windows_sensor;
+        assert_eq!(ws.wsl_stream_max_payload_bytes, 16_384);
+        assert!(ws.wsl_stream_heartbeat_ms < ws.wsl_stream_heartbeat_timeout_ms);
+
+        let over_the_length_field = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_max_payload_bytes = 16384",
+            "wsl_stream_max_payload_bytes = 65536",
+        );
+        let late_heartbeat = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_heartbeat_ms = 5000",
+            "wsl_stream_heartbeat_ms = 15000",
+        );
+        for (text, key) in [
+            (over_the_length_field, "wsl_stream_max_payload_bytes"),
+            (late_heartbeat, "wsl_stream_heartbeat_ms"),
+        ] {
+            assert!(matches!(
+                parse_limits_toml(&text),
+                Err(LimitsError::InvalidBound { key: found, .. }) if found.contains(key)
+            ));
+        }
+    }
+
+    #[test]
     fn watchdog_margin_reserves_time_for_providers() {
         let mut cfg = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
         let half_shim_budget = cfg.endpoint.latency_ms.shim_hang_max.div_ceil(2);

@@ -43,6 +43,13 @@ pub(crate) const WINDOWS_SENSOR_KEYS: &[&str] = &[
     "wsl_guest_max_connections",
     "wsl_guest_max_connections_per_vm",
     "wsl_pipe_poll_ms",
+    "wsl_stream_max_payload_bytes",
+    "wsl_stream_max_frames_per_s",
+    "wsl_stream_heartbeat_ms",
+    "wsl_guest_poll_ms",
+    "wsl_stream_heartbeat_timeout_ms",
+    "wsl_stream_queue_events",
+    "wsl_guest_gap_retention_s",
     "eventlog_xml_queue_max",
     "ai_payload_max_chars",
     "odr_output_max_bytes",
@@ -102,6 +109,13 @@ pub(crate) fn parse_windows_sensor(
             "wsl_guest_max_connections_per_vm",
         )?,
         wsl_pipe_poll_ms: req_u32(sections, ws, "wsl_pipe_poll_ms")?,
+        wsl_stream_max_payload_bytes: req_usize(sections, ws, "wsl_stream_max_payload_bytes")?,
+        wsl_stream_max_frames_per_s: req_u32(sections, ws, "wsl_stream_max_frames_per_s")?,
+        wsl_stream_heartbeat_ms: req_u32(sections, ws, "wsl_stream_heartbeat_ms")?,
+        wsl_guest_poll_ms: req_u32(sections, ws, "wsl_guest_poll_ms")?,
+        wsl_stream_heartbeat_timeout_ms: req_u32(sections, ws, "wsl_stream_heartbeat_timeout_ms")?,
+        wsl_stream_queue_events: req_usize(sections, ws, "wsl_stream_queue_events")?,
+        wsl_guest_gap_retention_s: req_u64(sections, ws, "wsl_guest_gap_retention_s")?,
         eventlog_xml_queue_max: req_usize(sections, ws, "eventlog_xml_queue_max")?,
         ai_payload_max_chars: req_usize(sections, ws, "ai_payload_max_chars")?,
         odr_output_max_bytes: req_usize(sections, ws, "odr_output_max_bytes")?,
@@ -258,6 +272,34 @@ pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Resul
             u64::from(ws.wsl_pipe_poll_ms),
         ),
         (
+            "endpoint.windows_sensor.wsl_stream_max_payload_bytes",
+            ws.wsl_stream_max_payload_bytes as u64,
+        ),
+        (
+            "endpoint.windows_sensor.wsl_stream_max_frames_per_s",
+            u64::from(ws.wsl_stream_max_frames_per_s),
+        ),
+        (
+            "endpoint.windows_sensor.wsl_stream_heartbeat_ms",
+            u64::from(ws.wsl_stream_heartbeat_ms),
+        ),
+        (
+            "endpoint.windows_sensor.wsl_guest_poll_ms",
+            u64::from(ws.wsl_guest_poll_ms),
+        ),
+        (
+            "endpoint.windows_sensor.wsl_stream_heartbeat_timeout_ms",
+            u64::from(ws.wsl_stream_heartbeat_timeout_ms),
+        ),
+        (
+            "endpoint.windows_sensor.wsl_stream_queue_events",
+            ws.wsl_stream_queue_events as u64,
+        ),
+        (
+            "endpoint.windows_sensor.wsl_guest_gap_retention_s",
+            ws.wsl_guest_gap_retention_s,
+        ),
+        (
             "endpoint.windows_sensor.eventlog_xml_queue_max",
             ws.eventlog_xml_queue_max as u64,
         ),
@@ -318,6 +360,16 @@ pub(crate) fn validate_windows_sensor(ws: &EndpointWindowsSensorLimits) -> Resul
         "endpoint.windows_sensor.wsl_guest_max_connections_per_vm",
         ws.wsl_guest_max_connections_per_vm as u64,
         ws.wsl_guest_max_connections as u64,
+    )?;
+    ensure_le(
+        "endpoint.windows_sensor.wsl_stream_max_payload_bytes (the 16-bit frame length field)",
+        ws.wsl_stream_max_payload_bytes as u64,
+        u64::from(u16::MAX),
+    )?;
+    ensure_le(
+        "endpoint.windows_sensor.wsl_stream_heartbeat_ms (the host must see a heartbeat before it times out)",
+        u64::from(ws.wsl_stream_heartbeat_ms).saturating_add(1),
+        u64::from(ws.wsl_stream_heartbeat_timeout_ms),
     )?;
     Ok(())
 }

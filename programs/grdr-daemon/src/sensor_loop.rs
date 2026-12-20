@@ -150,22 +150,34 @@ impl FindingsSink for DaemonFindingsSink {
 
 #[cfg(target_os = "windows")]
 fn windows_sensor_config(state: &DaemonState) -> grdr_sensor_host::WindowsSensorConfig {
-    use grdr_sensor_host::{WindowsEtwConfig, WindowsSensorConfig};
+    use grdr_sensor_host::{WindowsEtwConfig, WindowsSensorConfig, WindowsWslConfig};
 
-    let (data_dir, dir_trust, keys) = match state.inner.lock() {
+    let (data_dir, dir_trust, keys, profile) = match state.inner.lock() {
         Ok(data) => (
             data.data_dir.clone(),
             data.dir_trust,
             data.operator_pinned_keys.clone(),
+            data.install_profile,
         ),
         Err(_) => {
             return WindowsSensorConfig {
                 etw: WindowsEtwConfig::Invalid("cannot read Windows event-source settings".into()),
+                wsl: WindowsWslConfig::Off,
             };
         }
     };
     WindowsSensorConfig {
         etw: windows_etw_config_from(&data_dir, &keys, dir_trust),
+        wsl: wsl_config_for(profile),
+    }
+}
+
+/// The WSL plug-in registers machine-wide, so only the Protected profile has guests to serve.
+#[cfg(target_os = "windows")]
+const fn wsl_config_for(profile: grdr_model::InstallProfile) -> grdr_sensor_host::WindowsWslConfig {
+    match profile {
+        grdr_model::InstallProfile::Protected => grdr_sensor_host::WindowsWslConfig::Serve,
+        grdr_model::InstallProfile::User => grdr_sensor_host::WindowsWslConfig::Off,
     }
 }
 
@@ -480,5 +492,18 @@ mod tests {
             default.providers().len().saturating_add(1)
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn only_the_protected_profile_hosts_the_wsl_guests_of_its_machine() {
+        use grdr_model::InstallProfile;
+        use grdr_sensor_host::WindowsWslConfig;
+
+        assert_eq!(
+            wsl_config_for(InstallProfile::Protected),
+            WindowsWslConfig::Serve
+        );
+        assert_eq!(wsl_config_for(InstallProfile::User), WindowsWslConfig::Off);
     }
 }

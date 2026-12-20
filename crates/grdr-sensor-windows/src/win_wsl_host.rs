@@ -165,10 +165,11 @@ impl WslEnrollPipeServer {
         &self.dacl_spec
     }
 
+    /// Serves one plug-in request and returns the WSL session it handed a token to, if any.
     pub fn dispense_one(
         &self,
         store: &crate::wsl_tokens::WslEnrollmentTokenStore,
-    ) -> Result<bool, WindowsSensorError> {
+    ) -> Result<Option<u32>, WindowsSensorError> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError, HANDLE};
         use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, WriteFile};
@@ -226,7 +227,9 @@ impl WslEnrollPipeServer {
             Duration::from_millis(u64::from(limits.wsl_guest_io_timeout_ms)),
             Duration::from_millis(u64::from(limits.wsl_pipe_poll_ms)),
         );
-        let dispensed = if let Some(tok) = session.and_then(|id| store.dispense_token(id)) {
+        let dispensed = if let Some((id, tok)) =
+            session.and_then(|id| store.dispense_token(id).map(|tok| (id, tok)))
+        {
             let bytes = tok.as_bytes();
             let mut written: u32 = 0;
             #[allow(
@@ -243,9 +246,9 @@ impl WslEnrollPipeServer {
                     std::ptr::null_mut(),
                 )
             };
-            ok != 0 && written == u32::try_from(bytes.len()).unwrap_or(0)
+            (ok != 0 && written == u32::try_from(bytes.len()).unwrap_or(0)).then_some(id)
         } else {
-            false
+            None
         };
         #[allow(
             unsafe_code,
@@ -514,7 +517,7 @@ mod tests {
             let read = pipe.read(&mut buf).expect("read token");
             buf[..read].to_vec()
         });
-        assert!(server.dispense_one(&store).expect("dispense"));
+        assert_eq!(server.dispense_one(&store).expect("dispense"), Some(9));
         assert_eq!(client.join().expect("client"), b"tok-pipe");
         assert_eq!(
             store.redeem(b"tok-pipe", 8),
@@ -544,7 +547,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(4));
             drop(pipe);
         });
-        assert!(!server.dispense_one(&store).expect("dispense"));
+        assert_eq!(server.dispense_one(&store).expect("dispense"), None);
         assert_eq!(store.pending_count(), 1, "the token was not handed out");
         client.join().expect("client");
     }

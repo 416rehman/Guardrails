@@ -67,17 +67,22 @@ impl EnrollFault {
     }
 }
 
-pub(crate) fn run(args: impl Iterator<Item = String>) -> ExitCode {
-    match enroll(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(fault) => {
-            eprintln!("GRDR-WINSENS-0008: {}", fault.detail());
-            ExitCode::from(fault.exit_code())
-        }
-    }
+/// A guest the host accepted: the open connection it keeps streaming on, and its WSL session.
+pub(crate) struct EnrolledGuest {
+    pub stream: File,
+    pub session_id: u32,
 }
 
-fn enroll(args: impl Iterator<Item = String>) -> Result<(), EnrollFault> {
+/// Enrols with the host and tells the plug-in it took. A fault is reported on stderr and
+/// becomes the exit code.
+pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<EnrolledGuest, ExitCode> {
+    enroll(args).map_err(|fault| {
+        eprintln!("GRDR-WINSENS-0008: {}", fault.detail());
+        ExitCode::from(fault.exit_code())
+    })
+}
+
+fn enroll(args: impl Iterator<Item = String>) -> Result<EnrolledGuest, EnrollFault> {
     let args = parse_args(args)?;
     let mut token = read_token(std::io::stdin().lock())?;
     let distro = distro_name();
@@ -91,15 +96,19 @@ fn enroll(args: impl Iterator<Item = String>) -> Result<(), EnrollFault> {
     let mut frame = encoded.map_err(|_| EnrollFault::Token)?;
     let sent = connect_host(args).and_then(|mut stream| {
         stream.write_all(&frame).map_err(|_| EnrollFault::Send)?;
-        await_ack(&mut stream)
+        await_ack(&mut stream).map(|()| stream)
     });
     frame.zeroize();
-    sent?;
+    let stream = sent?;
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(&[WSL_GUEST_ENROLLED])
         .and_then(|()| stdout.flush())
-        .map_err(|_| EnrollFault::Send)
+        .map_err(|_| EnrollFault::Send)?;
+    Ok(EnrolledGuest {
+        stream,
+        session_id: args.session_id,
+    })
 }
 
 fn await_ack(stream: &mut impl Read) -> Result<(), EnrollFault> {
