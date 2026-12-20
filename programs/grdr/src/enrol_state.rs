@@ -49,11 +49,62 @@ fn pick_state_dir_path(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliE
     pick_state_dir_for_profile(crate::cli_term::detect_wire_profile(), override_dir)
 }
 
+pub fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
+    let dir = pick_state_dir_path(override_dir)?;
+    crate::fs_safe::ensure_private_target_dir(&dir).map_err(|e| map_fs_safe_err(&dir, e))?;
+    Ok(dir)
+}
+
 pub fn resolve_state_dir_readonly(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
     let dir = pick_state_dir_path(override_dir)?;
     crate::fs_safe::reject_symlinks_on_existing_prefixes(&dir)
         .map_err(|e| map_fs_safe_err(&dir, e))?;
     Ok(dir)
+}
+
+fn count_local_audit_entries(dir: &Path) -> usize {
+    let path = dir.join("audit.log.jsonl");
+    let Some(cap) = limits().ok().map(|l| l.enrolment_audit_scan_max_bytes) else {
+        return 0;
+    };
+    let Ok(raw) = read_bounded_utf8(&path, cap) else {
+        return 0;
+    };
+    raw.lines().filter(|l| !l.trim().is_empty()).count()
+}
+
+pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliError> {
+    let path = dir.join(ENROLMENT_RECORD_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(io_err(
+                    &path,
+                    "state file must be a regular non-symlink file",
+                ));
+            }
+            let raw = read_bounded_utf8(&path, limits()?.enrolment_record_max_bytes)
+                .map_err(|e| io_err(&path, &e))?;
+            SignedEnrolmentRecord::extract_record(raw.as_bytes()).map_err(EnrolCliError::Invalid)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let defaults = grdr_wire::defaults::load_effective_defaults_for_state_dir(Some(dir))
+                .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
+            let _ = grdr_wire::defaults::parse_install_profile(&defaults.config.install.profile)
+                .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
+            let capture_level = grdr_wire::defaults::parse_endpoint_capture_level(
+                &defaults.config.capture.endpoint_level,
+            )
+            .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
+            Ok(DeviceLifecycleState::Standalone {
+                capture_level,
+                local_org_id: defaults.config.install.local_org_id,
+                history_preserved_entries: count_local_audit_entries(dir),
+                updated_at: jiff::Timestamp::now(),
+            })
+        }
+        Err(e) => Err(io_err(&path, &e)),
+    }
 }
 
 pub fn load_enrolment_root_pins(state_dir: &Path) -> Result<EnrolmentRootPins, EnrolCliError> {
@@ -161,55 +212,6 @@ pub fn write_enrolled_record_for_tests(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jiff::Timestamp;
-
-    fn count_local_audit_entries(dir: &Path) -> usize {
-        let path = dir.join("audit.log.jsonl");
-        let Some(cap) = limits().ok().map(|l| l.enrolment_audit_scan_max_bytes) else {
-            return 0;
-        };
-        let Ok(raw) = read_bounded_utf8(&path, cap) else {
-            return 0;
-        };
-        raw.lines().filter(|l| !l.trim().is_empty()).count()
-    }
-
-    fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliError> {
-        let path = dir.join(ENROLMENT_RECORD_FILE);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_file() {
-                    return Err(io_err(
-                        &path,
-                        "state file must be a regular non-symlink file",
-                    ));
-                }
-                let raw = read_bounded_utf8(&path, limits()?.enrolment_record_max_bytes)
-                    .map_err(|e| io_err(&path, &e))?;
-                SignedEnrolmentRecord::extract_record(raw.as_bytes())
-                    .map_err(EnrolCliError::Invalid)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let defaults =
-                    grdr_wire::defaults::load_effective_defaults_for_state_dir(Some(dir))
-                        .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
-                let _ =
-                    grdr_wire::defaults::parse_install_profile(&defaults.config.install.profile)
-                        .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
-                let capture_level = grdr_wire::defaults::parse_endpoint_capture_level(
-                    &defaults.config.capture.endpoint_level,
-                )
-                .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
-                Ok(DeviceLifecycleState::Standalone {
-                    capture_level,
-                    local_org_id: defaults.config.install.local_org_id,
-                    history_preserved_entries: count_local_audit_entries(dir),
-                    updated_at: Timestamp::now(),
-                })
-            }
-            Err(e) => Err(io_err(&path, &e)),
-        }
-    }
 
     #[test]
     fn install_override_changes_fresh_cli_standalone_state() {

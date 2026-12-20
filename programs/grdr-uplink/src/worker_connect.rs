@@ -597,6 +597,7 @@ mod tests {
             )],
             tls_pins: Vec::new(),
             enrolment: None,
+            org_intel_packs: Vec::new(),
         };
         let checkin_bytes =
             serde_json::to_vec(&checkin_reply_to_proto(&checkin_resp)).expect("checkin json");
@@ -934,6 +935,7 @@ mod tests {
                 server_time: now_ts,
                 trusted_keys: Vec::new(),
                 tls_pins: Vec::new(),
+                org_intel_packs: Vec::new(),
                 enrolment: Some(DeviceEnrolment {
                     org_id: "org-alpha".to_owned(),
                     admission,
@@ -1271,6 +1273,7 @@ mod tests {
                     server_time: now_ts,
                     trusted_keys: Vec::new(),
                     tls_pins: Vec::new(),
+                    org_intel_packs: Vec::new(),
                     enrolment: Some(DeviceEnrolment {
                         org_id: "org-alpha".to_owned(),
                         admission: DeviceAdmission::Admitted,

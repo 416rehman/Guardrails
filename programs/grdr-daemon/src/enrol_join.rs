@@ -22,9 +22,9 @@ use crate::dir_guard::DirTrust;
 use crate::enrol_files::{
     current_record, remove_enrolment_key, rollback_join, write_enrolment_key, write_record,
 };
-use crate::enrol_settle::{
-    apply_server_terms, fail_join, has_non_local_policy_for_standalone,
-    shed_org_policy_for_standalone, shed_org_policy_locally,
+use crate::enrol_settle::{apply_server_terms, fail_join};
+use crate::enrol_shed::{
+    has_non_local_policy_for_standalone, shed_org_policy_for_standalone, shed_org_policy_locally,
 };
 use crate::enrolment_record::CODE_ENROLMENT;
 use crate::local_dispatch::{local_err, local_err_for_message, local_ok};

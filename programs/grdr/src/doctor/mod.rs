@@ -527,7 +527,6 @@ mod tests {
             detail: "not asked".into(),
         };
         let standalone = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_id: "org_local_standalone".into(),
             history_preserved_entries: 0,
