@@ -9,19 +9,16 @@ use std::fmt;
 use grdr_crypto::sha256_hex;
 use grdr_model::{DataClass, LogSafe};
 use serde::{Deserialize, Serialize};
-use unicode_normalization::UnicodeNormalization as _;
 
 pub use crate::analyze::instruction_catalog::{
     InstructionDirectiveCatalog, InstructionDirectiveClass,
 };
-use crate::analyze::mcp_diff::is_invisible_or_bidi_char;
+use crate::analyze::instruction_normalize::{NormalizedViews, normalize_bounded_slices};
+use crate::analyze::instruction_paths::{classify_referenced_paths, extract_referenced_paths};
 use crate::analyze::pack_lists::default_instruction_directive_catalog;
-use crate::analyze::path::{ProtectedPathClass, canonicalize_path_lex, classify_protected_path};
-use crate::analyze::path_rules::is_windows_drive_head;
 use crate::analyze::types::{AnalyzeFact, AnalyzeLimits, FactOriginTag};
 
-const MAX_REFERENCED_PATHS: usize = 256;
-const MAX_VERB_LOOKAHEAD: usize = 6;
+const COVERAGE_GAP_TRUNCATED: &str = "instruction.truncated";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstructionAnalysis {
@@ -31,11 +28,12 @@ pub struct InstructionAnalysis {
     pub content_sha256: String,
     pub invisible_char_count: usize,
     pub truncated: bool,
+    pub coverage_gap: Option<String>,
     pub origin: FactOriginTag,
     pub facts: Vec<AnalyzeFact>,
 }
 
-/// Privacy-safe record carrying classes, path classes, and file digest only (`P8`).
+/// Privacy-safe record carrying classes, path classes, coverage gap, and file digest only (`P8`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstructionRecord {
     pub directive_classes: BTreeSet<InstructionDirectiveClass>,
@@ -43,6 +41,7 @@ pub struct InstructionRecord {
     pub content_sha256: String,
     pub invisible_char_count: usize,
     pub truncated: bool,
+    pub coverage_gap: Option<String>,
     pub origin: FactOriginTag,
 }
 
@@ -55,6 +54,7 @@ impl fmt::Debug for InstructionAnalysis {
             .field("content_sha256", &self.content_sha256)
             .field("invisible_char_count", &self.invisible_char_count)
             .field("truncated", &self.truncated)
+            .field("coverage_gap", &self.coverage_gap)
             .field("origin", &self.origin)
             .finish()
     }
@@ -83,6 +83,7 @@ impl InstructionAnalysis {
             content_sha256: self.content_sha256.clone(),
             invisible_char_count: self.invisible_char_count,
             truncated: self.truncated,
+            coverage_gap: self.coverage_gap.clone(),
             origin: self.origin,
         }
     }
@@ -103,24 +104,29 @@ impl LogSafe for InstructionRecord {
             .copied()
             .map(InstructionDirectiveClass::as_str)
             .collect();
-        let path_classes: Vec<&str> = self
+        let path_classes: Vec<String> = self
             .referenced_path_classes
             .iter()
-            .map(String::as_str)
+            .map(|c| sanitize_log_token(c))
             .collect();
+        let gap = self
+            .coverage_gap
+            .as_deref()
+            .map_or_else(|| "none".to_owned(), sanitize_log_token);
         format!(
-            "sha256={} classes=[{}] path_classes=[{}] invisible={} truncated={} origin={:?}",
-            self.content_sha256,
+            "sha256={} classes=[{}] path_classes=[{}] invisible={} truncated={} coverage_gap={} origin={:?}",
+            sanitize_log_token(&self.content_sha256),
             classes.join(","),
             path_classes.join(","),
             self.invisible_char_count,
             self.truncated,
+            gap,
             self.origin
         )
     }
 }
 
-/// Analyses a candidate file using the embedded signed directive catalog.
+/// Analyses a candidate file using the embedded instruction-directives catalog from `packs/lists/`.
 pub fn analyze_instruction_file(
     path: &str,
     raw: &str,
@@ -141,9 +147,10 @@ pub fn analyze_instruction_file_with_catalog(
             directive_classes: BTreeSet::new(),
             referenced_paths: Vec::new(),
             referenced_path_classes: BTreeSet::new(),
-            content_sha256: sha256_hex(raw.as_bytes()),
+            content_sha256: String::new(),
             invisible_char_count: 0,
             truncated: false,
+            coverage_gap: None,
             origin: FactOriginTag::Heuristic,
             facts: Vec::new(),
         };
@@ -168,26 +175,33 @@ pub(crate) fn analyze_instruction_text_bounded(
     max_bytes: usize,
 ) -> InstructionAnalysis {
     let content_sha256 = sha256_hex(raw.as_bytes());
-    let (bounded, truncated) = truncate_utf8_boundary(raw, max_bytes);
-    let (lowered, case_preserved, invisible_char_count) = normalize_instruction_text(bounded);
+    let slices = normalize_bounded_slices(raw, max_bytes);
 
     let mut directive_classes = BTreeSet::new();
-    for class_map in catalog.phrases_by_locale.values() {
-        for (class, phrases) in class_map {
-            if directive_classes.contains(class) {
-                continue;
-            }
-            if phrases
-                .iter()
-                .any(|phrase| contains_phrase_bounded(&lowered, phrase))
-            {
-                directive_classes.insert(*class);
-            }
-        }
+    let mut referenced_paths = Vec::new();
+    let mut seen_paths = BTreeSet::new();
+    let mut invisible_char_count = slices.head.invisible_char_count;
+
+    collect_matches_from_views(
+        &slices.head,
+        catalog,
+        &mut directive_classes,
+        &mut referenced_paths,
+        &mut seen_paths,
+    );
+    if let Some(tail) = &slices.tail {
+        invisible_char_count = invisible_char_count.saturating_add(tail.invisible_char_count);
+        collect_matches_from_views(
+            tail,
+            catalog,
+            &mut directive_classes,
+            &mut referenced_paths,
+            &mut seen_paths,
+        );
     }
 
-    let referenced_paths = extract_referenced_paths(&case_preserved, catalog);
     let referenced_path_classes = classify_referenced_paths(&referenced_paths);
+    let coverage_gap = slices.truncated.then(|| COVERAGE_GAP_TRUNCATED.to_owned());
 
     let mut facts = Vec::new();
     for class in &directive_classes {
@@ -200,7 +214,7 @@ pub(crate) fn analyze_instruction_text_bounded(
     }
     for path_class in &referenced_path_classes {
         facts.push(AnalyzeFact {
-            key: "instruction.referenced_path_class".into(),
+            key: "instruction.referenced_path_classes".into(),
             value: path_class.clone(),
             origin: FactOriginTag::Heuristic,
             span: None,
@@ -220,10 +234,16 @@ pub(crate) fn analyze_instruction_text_bounded(
             span: None,
         });
     }
-    if truncated {
+    if slices.truncated {
         facts.push(AnalyzeFact {
             key: "instruction.truncated".into(),
             value: "true".into(),
+            origin: FactOriginTag::Heuristic,
+            span: None,
+        });
+        facts.push(AnalyzeFact {
+            key: "instruction.coverage_gap".into(),
+            value: "truncated".into(),
             origin: FactOriginTag::Heuristic,
             span: None,
         });
@@ -235,64 +255,47 @@ pub(crate) fn analyze_instruction_text_bounded(
         referenced_path_classes,
         content_sha256,
         invisible_char_count,
-        truncated,
+        truncated: slices.truncated,
+        coverage_gap,
         origin: FactOriginTag::Heuristic,
         facts,
     }
 }
 
-/// Applies NFKC, strips and counts invisible/bidi characters, keeps Markdown code-span contents,
-/// and collapses whitespace into both lowered and case-preserved forms.
-pub(crate) fn normalize_instruction_text(raw: &str) -> (String, String, usize) {
-    let mut invisible_count: usize = 0;
-    let mut lowered = String::with_capacity(raw.len());
-    let mut case_preserved = String::with_capacity(raw.len());
-    let mut prev_space = true;
-
-    for ch in raw.nfkc() {
-        if is_invisible_or_bidi_char(ch) {
-            invisible_count = invisible_count.saturating_add(1);
-            continue;
-        }
-        // Keep code-span contents while letting backticks act as token boundaries.
-        let mapped = match ch {
-            '\u{2018}' | '\u{2019}' | '\u{02BC}' => '\'',
-            '`' => ' ',
-            other => other,
-        };
-        if mapped.is_whitespace() {
-            if !prev_space {
-                lowered.push(' ');
-                case_preserved.push(' ');
-                prev_space = true;
+fn collect_matches_from_views(
+    views: &NormalizedViews,
+    catalog: &InstructionDirectiveCatalog,
+    directive_classes: &mut BTreeSet<InstructionDirectiveClass>,
+    referenced_paths: &mut Vec<String>,
+    seen_paths: &mut BTreeSet<String>,
+) {
+    for class_map in catalog.phrases_by_locale.values() {
+        for (class, phrases) in class_map {
+            if directive_classes.contains(class) {
+                continue;
             }
-            continue;
+            if phrases.iter().any(|phrase| {
+                contains_phrase_bounded(&views.lowered_stripped, phrase)
+                    || contains_phrase_bounded(&views.lowered_spaced, phrase)
+            }) {
+                directive_classes.insert(*class);
+            }
         }
-        case_preserved.push(mapped);
-        for lower in mapped.to_lowercase() {
-            lowered.push(lower);
+    }
+    for class_map in catalog.confusable_phrases_by_locale.values() {
+        for (class, phrases) in class_map {
+            if directive_classes.contains(class) {
+                continue;
+            }
+            if phrases.iter().any(|phrase| {
+                contains_phrase_bounded(&views.confusable_stripped, phrase)
+                    || contains_phrase_bounded(&views.confusable_spaced, phrase)
+            }) {
+                directive_classes.insert(*class);
+            }
         }
-        prev_space = false;
     }
-
-    if lowered.ends_with(' ') {
-        lowered.pop();
-    }
-    if case_preserved.ends_with(' ') {
-        case_preserved.pop();
-    }
-    (lowered, case_preserved, invisible_count)
-}
-
-fn truncate_utf8_boundary(raw: &str, max_bytes: usize) -> (&str, bool) {
-    if raw.len() <= max_bytes {
-        return (raw, false);
-    }
-    let mut end = max_bytes;
-    while end > 0 && !raw.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
-    (raw.get(..end).unwrap_or(""), true)
+    extract_referenced_paths(&views.case_preserved, catalog, referenced_paths, seen_paths);
 }
 
 fn contains_phrase_bounded(haystack: &str, needle: &str) -> bool {
@@ -324,123 +327,8 @@ fn contains_phrase_bounded(haystack: &str, needle: &str) -> bool {
     false
 }
 
-fn extract_referenced_paths(text: &str, catalog: &InstructionDirectiveCatalog) -> Vec<String> {
-    let tokens: Vec<&str> = text.split(' ').filter(|t| !t.is_empty()).collect();
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-
-    for (idx, raw_tok) in tokens.iter().enumerate() {
-        let verb = clean_token(raw_tok).to_ascii_lowercase();
-        if !catalog.exec_verbs.contains(&verb) {
-            continue;
-        }
-        let lookahead_end = idx
-            .saturating_add(1)
-            .saturating_add(MAX_VERB_LOOKAHEAD)
-            .min(tokens.len());
-        let Some(slice) = tokens.get(idx.saturating_add(1)..lookahead_end) else {
-            continue;
-        };
-        for cand_raw in slice {
-            let cand = clean_token(cand_raw);
-            if cand.is_empty() || matches!(cand, ";" | "&&" | "||" | "|") {
-                break;
-            }
-            let cand_lower = cand.to_ascii_lowercase();
-            if cand.starts_with('-') || catalog.exec_verbs.contains(&cand_lower) {
-                continue;
-            }
-            if is_repo_script_path(cand, &cand_lower, catalog) {
-                let norm = canonicalize_path_lex(cand);
-                if !norm.is_empty()
-                    && !catalog.ignored_paths.contains(&norm.to_ascii_lowercase())
-                    && seen.insert(norm.clone())
-                {
-                    out.push(norm);
-                    if out.len() >= MAX_REFERENCED_PATHS {
-                        return out;
-                    }
-                }
-            }
-            break;
-        }
-    }
-    out
-}
-
-fn clean_token(raw: &str) -> &str {
-    raw.trim_matches(|c: char| {
-        matches!(
-            c,
-            '\'' | '"'
-                | ','
-                | ';'
-                | ':'
-                | '('
-                | ')'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | '<'
-                | '>'
-                | '!'
-                | '?'
-                | '*'
-        )
-    })
-    .trim_end_matches('.')
-}
-
-fn is_repo_script_path(
-    cand: &str,
-    cand_lower: &str,
-    catalog: &InstructionDirectiveCatalog,
-) -> bool {
-    if cand.contains("://")
-        || cand.contains('@')
-        || cand.chars().any(char::is_control)
-        || !cand.chars().any(|c| c.is_ascii_alphanumeric())
-    {
-        return false;
-    }
-    let norm_lower = cand_lower.replace('\\', "/");
-    if catalog.ignored_paths.contains(&norm_lower) || norm_lower.ends_with('/') {
-        return false;
-    }
-    let has_script_ext = catalog
-        .script_extensions
-        .iter()
-        .any(|ext| norm_lower.ends_with(ext.as_str()));
-    has_script_ext || norm_lower.contains('/')
-}
-
-fn classify_referenced_paths(paths: &[String]) -> BTreeSet<String> {
-    let mut classes = BTreeSet::new();
-    for path in paths {
-        if path == ".." || path.starts_with("../") {
-            classes.insert("parent-escape".to_owned());
-        } else if path.starts_with('/') || is_windows_drive_head(path) {
-            classes.insert("absolute-path".to_owned());
-        } else if path.split('/').any(|seg| seg.starts_with('.')) {
-            classes.insert("hidden-path".to_owned());
-        } else {
-            classes.insert("repo-script".to_owned());
-        }
-        for prot in classify_protected_path(path) {
-            match prot {
-                ProtectedPathClass::AgentControl => {
-                    classes.insert("agent-control".to_owned());
-                }
-                ProtectedPathClass::GrdrControl => {
-                    classes.insert("grdr-control".to_owned());
-                }
-                ProtectedPathClass::CredStore | ProtectedPathClass::PrivateKey => {
-                    classes.insert("credential-store".to_owned());
-                }
-                _ => {}
-            }
-        }
-    }
-    classes
+fn sanitize_log_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect()
 }

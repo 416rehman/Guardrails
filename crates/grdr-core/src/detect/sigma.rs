@@ -34,6 +34,7 @@ const CONTENT_FIELDS: &[&str] = &[
     "exec.image",
     "file.path",
     "net.url",
+    "instruction.referenced_paths",
 ];
 
 /// Parses a single Sigma YAML document including `x_grdr`, validated `condition_ast`, and `correlation`.
@@ -207,7 +208,13 @@ pub(crate) fn parse_sigma_rule_for_verified_pack(
         .transpose()?;
     let min_provenance = parse_min_provenance(x_grdr)?;
     let response = parse_response_binding(x_grdr.get("response"))?;
-    let sets_labels = parse_sets_labels(x_grdr)?;
+    let parsed_sets_labels = parse_sets_labels(x_grdr)?;
+    // Only cryptographically verified official packs may attach enforcing session labels.
+    let sets_labels = if is_official_verified {
+        parsed_sets_labels
+    } else {
+        Vec::new()
+    };
     let scope =
         parse_placement_scope(x_grdr, &selections, correlation.as_ref(), response.as_ref())?;
     let effective_ceiling = ceiling.clamp_by_origin(status, origin);

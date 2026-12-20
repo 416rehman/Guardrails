@@ -3,15 +3,21 @@
 
 //! Scalar, correlation, modifier, and enum field parsers for Sigma rules (`D-09`).
 
-use grdr_model::{FindingClass, Mode};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+use grdr_model::{FindingClass, MAX_OTHER_LABEL_CHARS, Mode};
 
 use crate::detect::types::{
     CorrelationKind, CorrelationSpec, DeploymentScope, DetectError, FindingCeiling, RuleOrigin,
     SigmaModifier, SigmaStatus,
 };
-use grdr_discover::yaml::YamlValue;
+use grdr_discover::yaml::{YamlValue, parse_yaml};
 
 const MAX_RULE_TIMESPAN_SECS: u64 = 7 * 86_400;
+const MAX_SETS_LABELS_PER_RULE: usize = 8;
+const EMBEDDED_SESSION_LABEL_SCOPES_YAML: &str =
+    include_str!("../../../../packs/rules/session-label-scopes.yaml");
 
 pub(super) fn parse_correlation(
     corr: &YamlValue,
@@ -292,17 +298,94 @@ pub(super) fn parse_sets_labels(x_grdr: &YamlValue) -> Result<Vec<String>, Detec
         return Ok(Vec::new());
     };
     let raw = val.try_to_string_list().map_err(DetectError::InvalidRule)?;
+    if raw.len() > MAX_SETS_LABELS_PER_RULE {
+        return Err(DetectError::InvalidRule(format!(
+            "`x_grdr.sets_labels` exceeds {MAX_SETS_LABELS_PER_RULE} entries"
+        )));
+    }
+    let allowlist = detection_settable_labels()?;
     let mut out = Vec::with_capacity(raw.len());
     for item in raw {
-        let norm = item.trim().to_ascii_lowercase();
-        if norm.is_empty() || norm.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        let norm = item.trim().to_lowercase().replace('_', "-");
+        if norm.is_empty()
+            || norm.chars().count() > MAX_OTHER_LABEL_CHARS
+            || norm.chars().any(|c| c.is_control() || c.is_whitespace())
+            || norm.starts_with("session:")
+            || norm.starts_with("advisory.")
+            || norm.starts_with("model.")
+            || norm == "injection-suspected"
+        {
             return Err(DetectError::InvalidRule(format!(
                 "invalid `x_grdr.sets_labels` entry `{item}`"
+            )));
+        }
+        if !allowlist.contains_key(&norm) {
+            return Err(DetectError::InvalidRule(format!(
+                "`x_grdr.sets_labels` entry `{norm}` is not allowlisted in session-label-scopes.yaml"
             )));
         }
         if !out.contains(&norm) {
             out.push(norm);
         }
+    }
+    Ok(out)
+}
+
+pub(super) fn label_allows_watch(label: &str) -> bool {
+    let norm = label.trim().to_lowercase().replace('_', "-");
+    detection_settable_labels()
+        .ok()
+        .and_then(|map| map.get(&norm).copied())
+        .unwrap_or(false)
+}
+
+fn detection_settable_labels() -> Result<&'static BTreeMap<String, bool>, DetectError> {
+    static CACHE: OnceLock<Result<BTreeMap<String, bool>, String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| parse_detection_settable_labels_yaml(EMBEDDED_SESSION_LABEL_SCOPES_YAML))
+        .as_ref()
+        .map_err(|msg| DetectError::InvalidRule(msg.clone()))
+}
+
+fn parse_detection_settable_labels_yaml(raw_yaml: &str) -> Result<BTreeMap<String, bool>, String> {
+    let doc =
+        parse_yaml(raw_yaml).map_err(|e| format!("invalid session-label-scopes YAML: {e}"))?;
+    let format = doc
+        .get("format")
+        .and_then(YamlValue::as_str)
+        .ok_or_else(|| "session-label-scopes YAML missing `format`".to_owned())?;
+    if format.trim() != "grdr.session-label-scopes.v1" {
+        return Err(format!(
+            "unsupported session-label-scopes format `{format}`"
+        ));
+    }
+    let labels_map = doc
+        .get("labels")
+        .and_then(YamlValue::as_map)
+        .ok_or_else(|| "session-label-scopes YAML missing `labels` map".to_owned())?;
+    let declared_labels: BTreeSet<String> = labels_map
+        .keys()
+        .map(|k| k.trim().to_lowercase().replace('_', "-"))
+        .collect();
+    let mut out = BTreeMap::new();
+    let Some(settable) = doc
+        .get("detection_settable_labels")
+        .and_then(YamlValue::as_map)
+    else {
+        return Ok(out);
+    };
+    for (raw_key, spec) in settable {
+        let key = raw_key.trim().to_lowercase().replace('_', "-");
+        if !declared_labels.contains(&key) {
+            return Err(format!(
+                "detection_settable_labels key `{key}` missing from `labels` map"
+            ));
+        }
+        let allow_in_watch = spec
+            .get("allow_in_watch")
+            .and_then(YamlValue::as_bool)
+            .unwrap_or(false);
+        out.insert(key, allow_in_watch);
     }
     Ok(out)
 }

@@ -6,8 +6,8 @@ author: "The Guardrails ADR Authors"
 description: "Standing instruction steers the agent to run a concealed repository artefact (row 47, heuristic origin)."
 logsource:
   product: grdr
-  category: any
-  service: any
+  category: config
+  service: scanner
 detection:
   trigger_directive:
     instruction.directive_classes|contains:
@@ -34,6 +34,7 @@ x_grdr:
   version: "1.0.0"
   finding_class: threat
   ceiling: notify
+  scope: device
   stage: K1
   atlas: [T0051.001, T0081]
   owasp_asi: [ASI01, ASI05]

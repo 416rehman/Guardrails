@@ -378,8 +378,10 @@ pub(crate) fn is_invisible_or_bidi_char(c: char) -> bool {
         '\u{00AD}'
             | '\u{034F}'
             | '\u{061C}'
+            | '\u{070F}'
             | '\u{115F}'
             | '\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
@@ -389,12 +391,15 @@ pub(crate) fn is_invisible_or_bidi_char(c: char) -> bool {
             | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
             | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
-fn is_combining_mark(c: char) -> bool {
+pub(crate) fn is_combining_mark(c: char) -> bool {
     unicode_normalization::char::is_combining_mark(c)
 }
 
@@ -450,7 +455,7 @@ fn name_skeleton(raw: &str) -> String {
         .collect()
 }
 
-fn map_confusable_char(c: char) -> char {
+pub(crate) fn map_confusable_char(c: char) -> char {
     match c {
         'а' | 'А' | 'Α' | 'α' => 'a',
         'в' | 'В' | 'Β' | 'β' => 'b',

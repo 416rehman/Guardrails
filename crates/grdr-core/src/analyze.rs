@@ -27,6 +27,8 @@ pub use grdr_model::deflate;
 pub(crate) mod exec_tokenize;
 pub mod instruction;
 mod instruction_catalog;
+mod instruction_normalize;
+mod instruction_paths;
 mod limits_schema;
 pub mod mcp_diff;
 mod mcp_schema;

@@ -30,9 +30,11 @@ use crate::detect::modes::{
 use crate::detect::pack_sig::load_signed_detection_pack_from_dir;
 use crate::detect::response::{ResponseBreakerState, ResponseExecutor, ResponsePlanRequest};
 use crate::detect::sigma::parse_sigma_rule_for_pack;
+use crate::detect::sigma_fields::label_allows_watch;
 use crate::detect::types::{
     DetectError, DetectOutput, DetectState, DetectionEngine, EventView, HostProfile, LoadReport,
-    MAX_ENGINE_LINEAGES, SigmaRule, SigmaStatus, SkippedRule, VerifiedDetectionContent,
+    MAX_ENGINE_LINEAGES, RuleOrigin, SessionLabelAssignment, SigmaRule, SigmaStatus, SkippedRule,
+    VerifiedDetectionContent,
 };
 
 const JUDGE_PROBE_WINDOW_SECS: i64 = 600;
@@ -361,12 +363,27 @@ impl SigmaDetectionEngine {
         let finding = build_rule_finding(rule, ev, dedup_key, effective_mode);
         let finding_id = finding.id.clone();
         out.findings.push(finding);
-        for label in &rule.sets_labels {
-            out.session_labels
-                .push(crate::detect::types::SessionLabelAssignment {
-                    session_id: ev.session_id.to_owned(),
-                    label: label.clone(),
-                });
+        if rule.status != SigmaStatus::Deprecated && rule.origin == RuleOrigin::Official {
+            let target_session_id = if ev.root_session_id.is_empty() {
+                ev.session_id
+            } else {
+                ev.root_session_id
+            };
+            for label in &rule.sets_labels {
+                if effective_mode == Mode::Watch && !label_allows_watch(label) {
+                    continue;
+                }
+                let already_emitted = out
+                    .session_labels
+                    .iter()
+                    .any(|a| a.session_id == target_session_id && a.label == *label);
+                if !already_emitted {
+                    out.session_labels.push(SessionLabelAssignment {
+                        session_id: target_session_id.to_owned(),
+                        label: label.clone(),
+                    });
+                }
+            }
         }
 
         let mut response_simulated = true;

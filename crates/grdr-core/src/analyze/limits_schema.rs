@@ -9,7 +9,9 @@ use std::sync::OnceLock;
 use grdr_model::decode_limits::{
     decode_limits_from_sections, lookup_bound_usize, parse_toml_kv_sections,
 };
-use grdr_schema::limits::{EMBEDDED_LIMITS_TOML, load_embedded_limits};
+use grdr_schema::limits::{
+    EMBEDDED_LIMITS_TOML, MAX_INSTRUCTION_SCAN_BYTES_CAP, load_embedded_limits,
+};
 
 use crate::analyze::types::{
     AnalyzeLimits, DEFAULT_SHELL_INPUT_MAX_BYTES, DEFAULT_SHELL_NESTING_DEPTH_MAX,
@@ -19,7 +21,6 @@ use crate::analyze::types::{
 const DEFAULT_NET_LONG_QUERY_CHARS: usize = 512;
 const DEFAULT_NET_HIGH_ENTROPY_MILLI_BITS: u32 = 3_900;
 const DEFAULT_INSTRUCTION_MAX_SCAN_BYTES: usize = 262_144;
-const MAX_INSTRUCTION_SCAN_CAP_BYTES: usize = 16 * 1024 * 1024;
 
 static CACHED_SHELL_LIMITS: OnceLock<ShellLimits> = OnceLock::new();
 static CACHED_ANALYZE_LIMITS: OnceLock<AnalyzeLimits> = OnceLock::new();
@@ -121,7 +122,7 @@ pub(crate) fn analyze_limits_from_toml(src: &str) -> AnalyzeLimits {
     let embedded_instruction_max = load_embedded_limits()
         .ok()
         .map(|cfg| cfg.packs.instruction_max_scan_bytes)
-        .filter(|&v| v > 0 && v <= MAX_INSTRUCTION_SCAN_CAP_BYTES)
+        .filter(|&v| v > 0 && v <= MAX_INSTRUCTION_SCAN_BYTES_CAP)
         .unwrap_or(DEFAULT_INSTRUCTION_MAX_SCAN_BYTES);
     let instruction_max_scan_bytes = lookup_bound_usize(
         &sections,
@@ -129,7 +130,7 @@ pub(crate) fn analyze_limits_from_toml(src: &str) -> AnalyzeLimits {
         &["instruction_max_scan_bytes", "instruction-max-scan-bytes"],
         embedded_instruction_max,
     )
-    .filter(|&v| v > 0 && v <= MAX_INSTRUCTION_SCAN_CAP_BYTES)
+    .filter(|&v| v > 0 && v <= MAX_INSTRUCTION_SCAN_BYTES_CAP)
     .unwrap_or(embedded_instruction_max);
 
     AnalyzeLimits {

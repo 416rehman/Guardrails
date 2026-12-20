@@ -24,7 +24,7 @@ pub use crate::limits_session_join::EndpointSessionJoinLimits;
 use crate::limits_session_join::parse_session_join;
 pub use crate::limits_types::*;
 use crate::limits_updater::parse_updater;
-pub use crate::limits_validate::validate_limits;
+pub use crate::limits_validate::{MAX_INSTRUCTION_SCAN_BYTES_CAP, validate_limits};
 
 pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
 static CACHED_LIMITS: OnceLock<Result<LimitsConfig, LimitsError>> = OnceLock::new();

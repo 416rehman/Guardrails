@@ -36,6 +36,8 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     Ok(())
 }
 
+pub const MAX_INSTRUCTION_SCAN_BYTES_CAP: usize = 16_777_216;
+
 fn validate_packs(p: &PackLimits) -> Result<(), LimitsError> {
     for (k, v) in [
         ("packs.essentials_max_kb", p.essentials_max_kb),
@@ -49,7 +51,9 @@ fn validate_packs(p: &PackLimits) -> Result<(), LimitsError> {
     ] {
         ensure_positive_u64(k, u64::from(v))?;
     }
-    if p.instruction_max_scan_bytes == 0 || p.instruction_max_scan_bytes > 16_777_216 {
+    if p.instruction_max_scan_bytes == 0
+        || p.instruction_max_scan_bytes > MAX_INSTRUCTION_SCAN_BYTES_CAP
+    {
         return Err(bound_err(
             "packs.instruction_max_scan_bytes",
             "must be in 1..=16777216",
