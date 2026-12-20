@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use grdr_model::{BatchEventsInput, CodedError, TelemetryLane};
+use grdr_model::{BatchEventsInput, CodedError, TelemetryLane, error::CODE_INVALID_INPUT};
 
 use super::AppState;
 use super::lane_stream::SeqRange;
@@ -35,7 +35,7 @@ pub(crate) async fn push_next(
         Some(span) => {
             let first = next_seq(state, &endpoint.proof.device_id);
             let range = SeqRange::new(first, first.saturating_add(span).saturating_sub(1))
-                .ok_or_else(|| CodedError::new("GRDR-MODEL-0001", "bad test window", ""))?;
+                .ok_or_else(|| CodedError::new(CODE_INVALID_INPUT, "bad test window", ""))?;
             PushContent::Window(WindowRecords {
                 range,
                 gaps: Vec::new(),

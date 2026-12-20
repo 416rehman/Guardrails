@@ -386,6 +386,18 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
     ),
     rpc!(
         INVENTORY_SVC,
+        "GetInventorySummary",
+        "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
+        IdempotencyLevel::NoSideEffects,
+        "inventory.read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        Some(CollectionKind::Devices)
+    ),
+    rpc!(
+        INVENTORY_SVC,
         "GetConnectConfig",
         "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
         IdempotencyLevel::NoSideEffects,

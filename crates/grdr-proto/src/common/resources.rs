@@ -102,6 +102,9 @@ pub struct McpServerEntry {
     pub config_path: String,
     #[prost(bool, tag = "6")]
     pub pinned: bool,
+    #[prost(string, repeated, tag = "7")]
+    #[serde(alias = "source_agents")]
+    pub source_agents: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
@@ -188,6 +191,9 @@ pub struct ArtifactEntry {
     #[prost(string, optional, tag = "17")]
     #[serde(alias = "kind_other")]
     pub kind_other: Option<String>,
+    #[prost(string, repeated, tag = "18")]
+    #[serde(alias = "source_agents")]
+    pub source_agents: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

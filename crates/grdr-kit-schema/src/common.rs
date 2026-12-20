@@ -245,8 +245,12 @@ pub enum GapReason {
     RecorderExpired = 2,
     /// Host collector dropped events at source.
     CollectorLoss = 3,
-    /// Wall or monotonic clock discontinuity interrupted ordering.
+    /// Non-monotonic host clock discontinuity forced epoch rollover.
     ClockJump = 4,
+    /// Local telemetry spool reached its cap and dropped records.
+    SpoolFull = 5,
+    /// Endpoint reinstall or local state reset started a fresh sequence stream.
+    Reinstall = 6,
     /// Other gap reason.
     Other = 99,
 }
@@ -261,6 +265,8 @@ wire_enum_codec!(
         GapReason::RecorderExpired => "recorder_expired" | "GAP_REASON_RECORDER_EXPIRED",
         GapReason::CollectorLoss => "collector_loss" | "GAP_REASON_COLLECTOR_LOSS",
         GapReason::ClockJump => "clock_jump" | "GAP_REASON_CLOCK_JUMP",
+        GapReason::SpoolFull => "spool-full" | "GAP_REASON_SPOOL_FULL",
+        GapReason::Reinstall => "reinstall" | "GAP_REASON_REINSTALL",
         GapReason::Other => "other" | "GAP_REASON_OTHER",
     ]
 );

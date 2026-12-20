@@ -7,15 +7,9 @@ pub mod baseline;
 mod baseline_guard;
 pub mod enforcing_labels;
 pub mod file_labels;
-pub mod graph;
-pub mod hops;
 mod inheritance;
-pub mod join;
-pub mod k_join;
-pub mod lifecycle;
 mod outcome;
-pub mod outward;
-pub mod reconcile;
+pub mod overlay;
 pub mod replay;
 pub mod rules;
 mod rules_parse;
@@ -26,40 +20,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdict};
 
-pub use graph::{
-    ChildSessionSpawnPlan, ChildSpawnRequest, EdgeKind, GraphNodeKind, LineageBreakKind,
-    LineageEdge, LineageGraph, try_format_outward_identity,
-};
-pub use hops::{
-    ActorDetermination, ActorOriginCandidate, ActorResolutionInput, AttributionHopsPack,
-    BasisEvidenceItem, BasisValue, HopMediationState, HopObservation, HopResolution, HopRuleSpec,
-    HumanDisqualifier, SensorScopeVisibility, compute_attribution_score, determine_actor_kind,
-    evaluate_hop, provenance_floor_met, resolve_basis_grade,
-};
-pub use join::{
-    AttributionRecord, CorrelationKeyKind, EvidenceGrade, HostSharingMode, JoinCandidate,
-    JoinConsumptionState, JoinContext, JoinResult, K4MatchStrength, ProcessRoleHint,
-    ProvenanceKind, SessionActorKind, grade_for_evidence, resolve_correlation_join,
-    satisfies_unless_floor, supersede_attribution,
-};
-pub use k_join::{
-    EffectJoinOutcome, EffectOriginRole, ExpectationConsumption, ExpectationMultiplicity,
-    HostExclusivity, K4MatchKind, ObservedEffect, ProcessKey, ToolExpectation, UnboundEffectClass,
-    resolve_effect_join,
-};
-pub use lifecycle::{
-    ClaimClosureState, GrantInheritancePolicy, SessionCloseTrigger, SessionConstraints,
-    SessionLifecyclePhase, SessionRecord, SessionRegistry, StartBasis, stricter_mode,
-};
-pub use outward::{
-    GitNotesPushAssessment, GitOutwardReceipt, OutwardGrade, OutwardLaunchTags,
-    assess_git_notes_push, build_git_outward_receipt, format_session_pseudonym_sp,
-    outward_launch_tags,
-};
-pub use reconcile::{
-    DivergenceKind, HookObservation, HousekeepingCalibration, ReconciliationFinding,
-    ReconciliationInput, ReconciliationV2Input, SensorObservation, SessionTelemetryAnomaly,
-    reconcile_session_evidence, reconcile_session_evidence_v2,
+pub use overlay::{
+    GrantInheritancePolicy, SessionEnforcementConstraints, SessionEnforcementOverlay,
+    SessionEnforcementRecord, stricter_mode,
 };
 pub use replay::{attach_session_labels, replay_session_states, replay_session_states_checked};
 

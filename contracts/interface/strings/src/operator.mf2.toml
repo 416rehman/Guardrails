@@ -299,3 +299,390 @@ desc = "Route purpose (operator area op.support): the question the page answers"
 max = 96
 risk = "normal"
 msg = "Who has temporary access to customer metadata?"
+
+["operator.support.kind_support"]
+desc = "Operator support request kind option: the organisation approves"
+max = 72
+risk = "normal"
+msg = "Support access (the organisation approves)"
+
+["operator.support.kind_emergency"]
+desc = "Operator support request kind option: a second operator approves"
+max = 72
+risk = "safety"
+msg = "Emergency access (a second operator approves)"
+
+["operator.support.state_pending"]
+desc = "Operator support grant state: waiting for the organisation or a second operator"
+max = 32
+risk = "normal"
+msg = "Waiting for approval"
+
+["operator.support.state_lapsed"]
+desc = "Operator support grant state: nobody answered before the request expired"
+max = 16
+risk = "normal"
+msg = "No answer"
+
+["operator.support.duration"]
+desc = "Operator support duration option in hours"
+max = 24
+risk = "normal"
+msg = '''
+.input {$hours :number}
+.match $hours
+one {{{$hours} hour}}
+* {{{$hours} hours}}
+'''
+
+["operator.support.duration_default"]
+desc = "Operator support duration option in hours that is the server default"
+max = 40
+risk = "normal"
+msg = '''
+.input {$hours :number}
+.match $hours
+one {{{$hours} hour (default)}}
+* {{{$hours} hours (default)}}
+'''
+
+["operator.support.view_organisation"]
+desc = "Operator support grant button opening the organisation read drawer"
+max = 32
+risk = "normal"
+msg = "View organisation"
+
+["operator.support.view_organisation_aria"]
+desc = "Accessible name of the view organisation button in one support grant row, naming the grant"
+max = 72
+risk = "normal"
+msg = "View organisation {$org}, ticket {$ticket}"
+
+["operator.support.open_emergency"]
+desc = "Operator support grant button a second operator uses to open emergency access"
+max = 40
+risk = "safety"
+msg = "Approve emergency access"
+
+["operator.support.open_emergency_aria"]
+desc = "Accessible name of the approve emergency access button in one grant row, naming the grant"
+max = 96
+risk = "safety"
+msg = "Approve emergency access for {$requester}, ticket {$ticket}"
+
+["operator.support.withdraw"]
+desc = "Operator support grant button withdrawing a pending request"
+max = 16
+risk = "normal"
+msg = "Withdraw"
+
+["operator.support.withdraw_aria"]
+desc = "Accessible name of the withdraw button in one grant row, naming the grant"
+max = 88
+risk = "normal"
+msg = "Withdraw request for {$requester}, ticket {$ticket}"
+
+["operator.support.end_access"]
+desc = "Operator support grant button ending active access"
+max = 16
+risk = "normal"
+msg = "End access"
+
+["operator.support.end_access_aria"]
+desc = "Accessible name of the end access button in one grant row, naming the grant"
+max = 72
+risk = "normal"
+msg = "End access for {$requester}, ticket {$ticket}"
+
+["operator.support.end_emergency"]
+desc = "Operator support grant button ending emergency access opened by someone else"
+max = 32
+risk = "safety"
+msg = "End emergency access"
+
+["operator.support.end_emergency_aria"]
+desc = "Accessible name of the end emergency access button in one grant row, naming the grant"
+max = 88
+risk = "safety"
+msg = "End emergency access for {$requester}, ticket {$ticket}"
+
+["operator.support.request_heading"]
+desc = "Operator support request form heading"
+max = 40
+risk = "normal"
+msg = "Ask for support access"
+
+["operator.support.request_intro"]
+desc = "Operator support request form intro: what access shows and what the organisation sees"
+max = 320
+risk = "safety"
+msg = "Support access shows an organisation's counts and audit log for a limited time, never its session content. The organisation sees your name, ticket and reason, and its audit log records what you read."
+
+["operator.support.org_label"]
+desc = "Operator support request form field label: the organisation to look at"
+max = 24
+risk = "normal"
+msg = "Organisation"
+
+["operator.support.org_placeholder"]
+desc = "Operator support request form example organisation id"
+max = 24
+risk = "normal"
+msg = "org-default"
+
+["operator.support.kind_label"]
+desc = "Operator support request form field label: support or emergency access"
+max = 16
+risk = "normal"
+msg = "Kind"
+
+["operator.support.duration_label"]
+desc = "Operator support request form field label: how long access lasts"
+max = 16
+risk = "normal"
+msg = "Duration"
+
+["operator.support.ticket_label"]
+desc = "Operator support request form field label: the support ticket"
+max = 16
+risk = "normal"
+msg = "Ticket"
+
+["operator.support.ticket_placeholder"]
+desc = "Operator support request form example ticket reference"
+max = 16
+risk = "normal"
+msg = "SUP-1042"
+
+["operator.support.emergency_note"]
+desc = "Operator support request form note about emergency access; hours is its fixed length"
+max = 208
+risk = "safety"
+msg = '''
+.input {$hours :number}
+.match $hours
+one {{Emergency access lasts {$hours} hour. A second operator opens it with their passkey, and the organisation is notified at once.}}
+* {{Emergency access lasts {$hours} hours. A second operator opens it with their passkey, and the organisation is notified at once.}}
+'''
+
+["operator.support.reason_label"]
+desc = "Operator support request form field label: the reason the organisation will read"
+max = 56
+risk = "normal"
+msg = "Reason the organisation will read"
+
+["operator.support.reason_placeholder"]
+desc = "Operator support request form example reason"
+max = 88
+risk = "normal"
+msg = "Device check-ins have failed since the last upgrade."
+
+["operator.support.send"]
+desc = "Operator support request form submit button"
+max = 24
+risk = "normal"
+msg = "Send request"
+
+["operator.support.grants_heading"]
+desc = "Operator support section heading for the list of grants"
+max = 24
+risk = "normal"
+msg = "Support grants"
+
+["operator.support.grants_loading"]
+desc = "Operator support grants list while loading"
+max = 40
+risk = "normal"
+msg = "Loading support grants..."
+
+["operator.support.grants_error"]
+desc = "Operator support grants list when it could not be loaded"
+max = 56
+risk = "normal"
+msg = "Support grants could not be loaded."
+
+["operator.support.grants_empty_title"]
+desc = "Operator support grants empty state heading"
+max = 32
+risk = "normal"
+msg = "No support grants"
+
+["operator.support.grants_empty_description"]
+desc = "Operator support grants empty state text"
+max = 128
+risk = "normal"
+msg = "Requests you and other operators send appear here with their approval state."
+
+["operator.support.col_organisation"]
+desc = "Operator support grants table column heading: the organisation"
+max = 24
+risk = "normal"
+msg = "Organisation"
+
+["operator.support.activity_heading"]
+desc = "Operator support section heading for the activity list"
+max = 32
+risk = "normal"
+msg = "Support activity"
+
+["operator.support.activity_loading"]
+desc = "Operator support activity list while loading"
+max = 48
+risk = "normal"
+msg = "Loading support activity..."
+
+["operator.support.activity_error"]
+desc = "Operator support activity list when it could not be loaded"
+max = 64
+risk = "normal"
+msg = "Support activity could not be loaded."
+
+["operator.support.activity_empty_title"]
+desc = "Operator support activity empty state heading"
+max = 32
+risk = "normal"
+msg = "No support activity"
+
+["operator.support.activity_empty_description"]
+desc = "Operator support activity empty state text"
+max = 192
+risk = "safety"
+msg = "Requests, approvals and the first read of each kind under a grant are recorded here and in the organisation's audit log."
+
+["operator.support.deployment_required_title"]
+desc = "Operator empty state heading when the session cannot read the deployment"
+max = 56
+risk = "normal"
+msg = "Deployment read access required"
+
+["operator.support.deployment_required_description"]
+desc = "Operator empty state text when the session can manage support access only"
+max = 184
+risk = "normal"
+msg = "Your operator session can manage support access only. Open Support access to review or approve break-glass grants."
+
+["operator.support.deployment_required_action"]
+desc = "Operator empty state button opening the support access page"
+max = 32
+risk = "normal"
+msg = "Open Support access"
+
+["operator.support.read_title"]
+desc = "Operator organisation read drawer title; org is the organisation id"
+max = 32
+risk = "normal"
+msg = "Organisation {$org}"
+
+["operator.support.read_title_fallback"]
+desc = "Operator organisation read drawer title when no grant is open"
+max = 24
+risk = "normal"
+msg = "Organisation"
+
+["operator.support.read_description"]
+desc = "Operator organisation read drawer description: the ticket and expiry of the grant, and that the organisation sees reads"
+max = 168
+risk = "safety"
+msg = "Read under ticket {$ticket} until {$until}. The organisation sees each kind of read in its audit log."
+
+["operator.support.read_overview"]
+desc = "Operator organisation read drawer heading for the counts"
+max = 16
+risk = "normal"
+msg = "Overview"
+
+["operator.support.read_audit"]
+desc = "Operator organisation read drawer heading for the audit log"
+max = 16
+risk = "normal"
+msg = "Audit log"
+
+["operator.support.count_devices"]
+desc = "Operator organisation overview count label"
+max = 16
+risk = "normal"
+msg = "Devices"
+
+["operator.support.count_devices_online"]
+desc = "Operator organisation overview count label"
+max = 24
+risk = "normal"
+msg = "Devices online"
+
+["operator.support.count_agents"]
+desc = "Operator organisation overview count label"
+max = 16
+risk = "normal"
+msg = "Agents"
+
+["operator.support.count_mcp_servers"]
+desc = "Operator organisation overview count label"
+max = 24
+risk = "normal"
+msg = "MCP servers"
+
+["operator.support.count_active_sessions"]
+desc = "Operator organisation overview count label"
+max = 24
+risk = "normal"
+msg = "Active sessions"
+
+["operator.support.count_waiting_approvals"]
+desc = "Operator organisation overview count label"
+max = 32
+risk = "normal"
+msg = "Waiting approvals"
+
+["operator.support.count_open_findings"]
+desc = "Operator organisation overview count label"
+max = 24
+risk = "normal"
+msg = "Open findings"
+
+["operator.support.count_open_incidents"]
+desc = "Operator organisation overview count label"
+max = 24
+risk = "normal"
+msg = "Open incidents"
+
+["operator.support.overview_loading"]
+desc = "Operator organisation overview while loading"
+max = 64
+risk = "normal"
+msg = "Loading the organisation overview..."
+
+["operator.support.overview_error"]
+desc = "Operator organisation overview when it could not be read"
+max = 72
+risk = "normal"
+msg = "The organisation overview could not be read."
+
+["operator.support.audit_loading"]
+desc = "Operator organisation audit log while loading"
+max = 64
+risk = "normal"
+msg = "Loading the organisation audit log..."
+
+["operator.support.audit_error"]
+desc = "Operator organisation audit log when it could not be read"
+max = 72
+risk = "normal"
+msg = "The organisation audit log could not be read."
+
+["operator.support.audit_empty_title"]
+desc = "Operator organisation audit log empty state heading"
+max = 32
+risk = "normal"
+msg = "No audit entries"
+
+["operator.support.audit_empty_description"]
+desc = "Operator organisation audit log empty state text"
+max = 72
+risk = "normal"
+msg = "This organisation has no audit entries yet."
+
+["operator.support.audit_older"]
+desc = "Operator organisation audit log button loading the next page"
+max = 32
+risk = "normal"
+msg = "Load older entries"
