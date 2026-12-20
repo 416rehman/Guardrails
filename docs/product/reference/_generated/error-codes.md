@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (746 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (751 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -86,6 +86,7 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-API-0021` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0022` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0023` | `grdr-server` | `programs/grdr-server/src/http_routes.rs` |
+| `GRDR-API-0024` | `grdr-server` | `programs/grdr-server/src/cors.rs` |
 | `GRDR-API-0099` | `grdr-server` | `programs/grdr-server/src/connect_error.rs` |
 | `GRDR-API-0401` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-API-0404` | `grdr-model` | `crates/grdr-model/src/error.rs` |
@@ -127,6 +128,7 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-BLOB-0004` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BLOB-0005` | `grdr-ports` | `crates/grdr-ports/src/blob.rs` |
 | `GRDR-BOOT-0001` | `grdr-server` | `programs/grdr-server/src/main.rs` |
+| `GRDR-BOOT-0002` | `grdr-server-config` | `crates/grdr-server-config/src/allowed_origin.rs` |
 | `GRDR-BOOT-0003` | `grdr` | `programs/grdr/src/server_init.rs` |
 | `GRDR-BRAND-0001` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
 | `GRDR-BRAND-0002` | `grdr-schema` | `crates/grdr-schema/src/brand/error.rs` |
@@ -445,6 +447,8 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-LAKE-0004` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0005` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0006` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
+| `GRDR-LAKE-0007` | `grdr` | `programs/grdr/src/server_lake.rs` |
+| `GRDR-LAKE-0008` | `grdr` | `programs/grdr/src/server_lake.rs` |
 | `GRDR-LIMITS-0001` | `grdr-schema` | `crates/grdr-schema/src/limits_types.rs` |
 | `GRDR-LIMITS-0002` | `grdr-schema` | `crates/grdr-schema/src/limits_types.rs` |
 | `GRDR-LIMITS-0003` | `grdr-schema` | `crates/grdr-schema/src/limits_types.rs` |
@@ -627,16 +631,17 @@ Generated automatically from `contracts/codes/registry.toml` (746 registered cod
 | `GRDR-SCHEMA-0007` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0008` | `grdr-schema` | `crates/grdr-schema/src/codes.rs` |
 | `GRDR-SCHEMA-0100` | `grdr-schema` | `crates/grdr-schema/src/special_actions.rs` |
+| `GRDR-SCHEMA-0101` | `grdr-schema` | `crates/grdr-schema/src/scim.rs` |
 | `GRDR-SENSOR-0001` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0002` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0003` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0004` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0005` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
 | `GRDR-SENSOR-0006` | `grdr-sensor-linux` | `crates/grdr-sensor-linux/src/lib.rs` |
-| `GRDR-SESS-0001` | `grdr-core` | `crates/grdr-core/src/session/lifecycle.rs` |
-| `GRDR-SESS-0002` | `grdr-core` | `crates/grdr-core/src/session/lifecycle.rs` |
-| `GRDR-SESS-0003` | `grdr-core` | `crates/grdr-core/src/session/graph.rs` |
-| `GRDR-SESS-0004` | `grdr-core` | `crates/grdr-core/src/session/reconcile.rs` |
+| `GRDR-SESS-0001` | `grdr-session-join` | `crates/grdr-session-join/src/lifecycle.rs` |
+| `GRDR-SESS-0002` | `grdr-session-join` | `crates/grdr-session-join/src/lifecycle.rs` |
+| `GRDR-SESS-0003` | `grdr-session-join` | `crates/grdr-session-join/src/graph.rs` |
+| `GRDR-SESS-0004` | `grdr-session-join` | `crates/grdr-session-join/src/reconcile.rs` |
 | `GRDR-STORE-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |

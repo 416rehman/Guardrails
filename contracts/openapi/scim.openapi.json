@@ -11,114 +11,391 @@
     }
   ],
   "paths": {
-    "/scim/v2/Users": {
+    "/scim/v2/ServiceProviderConfig": {
       "get": {
-        "operationId": "listScimUsers",
-        "summary": "List SCIM users",
-        "parameters": [
-          {
-            "name": "cursor",
-            "in": "query",
-            "required": false,
-            "schema": { "type": "string" }
-          },
-          {
-            "name": "count",
-            "in": "query",
-            "required": false,
-            "schema": { "type": "integer", "minimum": 1 }
-          },
-          {
-            "name": "startIndex",
-            "in": "query",
-            "required": false,
-            "schema": { "type": "integer", "minimum": 1 }
-          }
-        ],
+        "operationId": "getServiceProviderConfig",
+        "summary": "Server capabilities",
+        "parameters": [],
         "responses": {
           "200": {
-            "description": "Paginated SCIM User ListResponse",
+            "description": "Server capabilities",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ScimUserListResponse" }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid pagination query",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimServiceProviderConfig"
+                }
               }
             }
           },
           "401": {
             "description": "Missing or invalid bearer token",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "403": {
-            "description": "Insufficient scope (requires identity:read)",
+            "description": "The caller lacks the identity permission this route needs",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/scim/v2/ResourceTypes": {
+      "get": {
+        "operationId": "listResourceTypes",
+        "summary": "Supported resource types",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Supported resource types",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimResourceTypeListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/scim/v2/ResourceTypes/{id}": {
+      "get": {
+        "operationId": "getResourceType",
+        "summary": "One resource type",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One resource type",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimResourceType"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/scim/v2/Schemas": {
+      "get": {
+        "operationId": "listSchemas",
+        "summary": "Supported schemas",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Supported schemas",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimSchemaListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/scim/v2/Schemas/{id}": {
+      "get": {
+        "operationId": "getSchema",
+        "summary": "One schema",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One schema",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimSchema"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/scim/v2/Users": {
+      "get": {
+        "operationId": "listUsers",
+        "summary": "List or look up users with a filter",
+        "parameters": [
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "description": "SCIM filter: attr eq/co/sw \"value\" or attr pr, joined by and.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "count",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "startIndex",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated User ListResponse",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUserListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter or pagination query (scimType invalidFilter or invalidValue)",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
         }
       },
       "post": {
-        "operationId": "createScimUser",
-        "summary": "Create SCIM user",
+        "operationId": "createUser",
+        "summary": "Create a user",
         "requestBody": {
           "required": true,
           "content": {
-            "application/json": {
-              "schema": { "$ref": "#/components/schemas/ScimUserCreateInput" }
+            "application/scim+json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScimUserWriteInput"
+              }
             }
           }
         },
         "responses": {
-          "200": {
-            "description": "Created SCIM user",
+          "201": {
+            "description": "Created User",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ScimUserWire" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUser"
+                }
               }
             }
           },
           "400": {
-            "description": "Invalid SCIM user payload",
+            "description": "Invalid user payload",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "401": {
             "description": "Missing or invalid bearer token",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "403": {
-            "description": "Insufficient scope (requires identity:write)",
+            "description": "The caller lacks the identity permission this route needs",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "409": {
-            "description": "Duplicate SCIM userName",
+            "description": "Duplicate userName (scimType uniqueness)",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
@@ -126,139 +403,278 @@
       }
     },
     "/scim/v2/Users/{id}": {
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": { "type": "string" }
-        }
-      ],
       "get": {
-        "operationId": "getScimUser",
-        "summary": "Get SCIM user by id",
+        "operationId": "getUser",
+        "summary": "Read a user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "SCIM user",
+            "description": "User",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ScimUserWire" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUser"
+                }
               }
             }
           },
           "401": {
             "description": "Missing or invalid bearer token",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "403": {
-            "description": "Insufficient scope (requires identity:read)",
+            "description": "The caller lacks the identity permission this route needs",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "404": {
-            "description": "SCIM user not found",
+            "description": "User not found",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "replaceUser",
+        "summary": "Replace a user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/scim+json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScimUserWriteInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replaced User",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUser"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid user payload",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "User not found",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate name (scimType uniqueness)",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
         }
       },
       "patch": {
-        "operationId": "patchScimUser",
-        "summary": "Update or deprovision SCIM user",
+        "operationId": "patchUser",
+        "summary": "Add, replace or remove user attributes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
-            "application/json": {
-              "schema": { "$ref": "#/components/schemas/ScimPatchRequest" }
+            "application/scim+json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScimPatchRequest"
+              }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "User activation or cascade deprovisioning result",
+            "description": "Patched User",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ScimDeprovisionResult" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUser"
+                }
               }
             }
           },
           "400": {
-            "description": "Invalid SCIM PatchOp payload",
+            "description": "Invalid PATCH (scimType invalidPath, invalidValue or mutability)",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "401": {
             "description": "Missing or invalid bearer token",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "403": {
-            "description": "Insufficient scope (requires identity:write)",
+            "description": "The caller lacks the identity permission this route needs",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "404": {
-            "description": "SCIM user not found",
+            "description": "User not found",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate name (scimType uniqueness)",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
         }
       },
       "delete": {
-        "operationId": "deleteScimUser",
-        "summary": "Delete SCIM user and cascade sponsor deprovisioning",
-        "responses": {
-          "200": {
-            "description": "Cascade deprovisioning result",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ScimDeprovisionResult" }
-              }
+        "operationId": "deleteUser",
+        "summary": "Delete a user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
             }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "User deleted"
           },
           "401": {
             "description": "Missing or invalid bearer token",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "403": {
-            "description": "Insufficient scope (requires identity:write)",
+            "description": "The caller lacks the identity permission this route needs",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "404": {
-            "description": "SCIM user not found",
+            "description": "User not found",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
@@ -267,104 +683,435 @@
     },
     "/scim/v2/Groups": {
       "get": {
-        "operationId": "listScimGroups",
-        "summary": "List SCIM groups",
+        "operationId": "listGroups",
+        "summary": "List or look up groups with a filter",
         "parameters": [
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "description": "SCIM filter: attr eq/co/sw \"value\" or attr pr, joined by and.",
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "cursor",
             "in": "query",
             "required": false,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "count",
             "in": "query",
             "required": false,
-            "schema": { "type": "integer", "minimum": 1 }
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           },
           {
             "name": "startIndex",
             "in": "query",
             "required": false,
-            "schema": { "type": "integer", "minimum": 1 }
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Paginated SCIM Group ListResponse",
+            "description": "Paginated Group ListResponse",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ScimGroupListResponse" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroupListResponse"
+                }
               }
             }
           },
           "400": {
-            "description": "Invalid pagination query",
+            "description": "Invalid filter or pagination query (scimType invalidFilter or invalidValue)",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "401": {
             "description": "Missing or invalid bearer token",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "403": {
-            "description": "Insufficient scope (requires identity:read)",
+            "description": "The caller lacks the identity permission this route needs",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
         }
       },
       "post": {
-        "operationId": "createScimGroup",
-        "summary": "Create SCIM group",
+        "operationId": "createGroup",
+        "summary": "Create a group",
         "requestBody": {
           "required": true,
           "content": {
-            "application/json": {
-              "schema": { "$ref": "#/components/schemas/ScimGroupCreateInput" }
+            "application/scim+json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScimGroupWriteInput"
+              }
             }
           }
         },
         "responses": {
-          "200": {
-            "description": "Created SCIM group record",
+          "201": {
+            "description": "Created Group",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ScimGroupRecord" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroup"
+                }
               }
             }
           },
           "400": {
-            "description": "Invalid SCIM group payload",
+            "description": "Invalid group payload",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "401": {
             "description": "Missing or invalid bearer token",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "403": {
-            "description": "Insufficient scope (requires identity:write)",
+            "description": "The caller lacks the identity permission this route needs",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate displayName (scimType uniqueness)",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/scim/v2/Groups/{id}": {
+      "get": {
+        "operationId": "getGroup",
+        "summary": "Read a group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Group",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroup"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Group not found",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "replaceGroup",
+        "summary": "Replace a group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/scim+json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScimGroupWriteInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Replaced Group",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid group payload",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Group not found",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate name (scimType uniqueness)",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchGroup",
+        "summary": "Add, replace or remove group attributes",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/scim+json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScimPatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Patched Group",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid PATCH (scimType invalidPath, invalidValue or mutability)",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Group not found",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Duplicate name (scimType uniqueness)",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteGroup",
+        "summary": "Delete a group",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Group deleted"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the identity permission this route needs",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Group not found",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
@@ -373,58 +1120,83 @@
     },
     "/scim/v2/Agents": {
       "get": {
-        "operationId": "listScimAgents",
-        "summary": "List agent instances with SCIM Agent Identity extension",
+        "operationId": "listAgents",
+        "summary": "List agent instances with the Agent extension",
         "parameters": [
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "description": "SCIM filter: attr eq/co/sw \"value\" or attr pr, joined by and.",
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "cursor",
             "in": "query",
             "required": false,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "count",
             "in": "query",
             "required": false,
-            "schema": { "type": "integer", "minimum": 1 }
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
           },
           {
             "name": "startIndex",
             "in": "query",
             "required": false,
-            "schema": { "type": "integer", "minimum": 1 }
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Paginated SCIM Agent ListResponse",
+            "description": "Paginated Agent ListResponse",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/ScimAgentListResponse" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimAgentListResponse"
+                }
               }
             }
           },
           "400": {
-            "description": "Invalid pagination query",
+            "description": "Invalid filter or pagination query",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "401": {
             "description": "Missing or invalid bearer token",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           },
           "403": {
-            "description": "Insufficient scope (requires identity:read)",
+            "description": "The caller lacks the identity permission this route needs",
             "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/Error" }
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
@@ -441,105 +1213,314 @@
       }
     },
     "schemas": {
-      "ScimEmailInput": {
+      "Error": {
         "type": "object",
-        "required": ["value"],
+        "required": [
+          "schemas",
+          "status",
+          "detail"
+        ],
         "properties": {
-          "value": { "type": "string" }
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "type": "string"
+          },
+          "scimType": {
+            "type": "string",
+            "enum": [
+              "invalidFilter",
+              "invalidSyntax",
+              "invalidPath",
+              "invalidValue",
+              "mutability",
+              "uniqueness"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
         }
       },
-      "ScimUserCreateInput": {
+      "ScimEmail": {
         "type": "object",
-        "required": ["userName"],
+        "required": [
+          "value"
+        ],
         "properties": {
-          "externalId": { "type": ["string", "null"] },
-          "userName": { "type": "string" },
-          "displayName": { "type": ["string", "null"] },
+          "value": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ScimName": {
+        "type": "object",
+        "properties": {
+          "formatted": {
+            "type": "string"
+          },
+          "familyName": {
+            "type": "string"
+          },
+          "givenName": {
+            "type": "string"
+          }
+        }
+      },
+      "ScimGroupMember": {
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "$ref": {
+            "type": "string"
+          },
+          "display": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "User",
+              "Group"
+            ]
+          }
+        }
+      },
+      "ScimMeta": {
+        "type": "object",
+        "required": [
+          "resourceType",
+          "location"
+        ],
+        "properties": {
+          "resourceType": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string"
+          },
+          "lastModified": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          }
+        }
+      },
+      "ScimUserWriteInput": {
+        "type": "object",
+        "required": [
+          "userName"
+        ],
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "externalId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/ScimName"
+          },
           "emails": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/ScimEmailInput" }
+            "items": {
+              "$ref": "#/components/schemas/ScimEmail"
+            }
           },
-          "active": { "type": ["boolean", "null"] }
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ScimUser": {
+        "type": "object",
+        "required": [
+          "schemas",
+          "id",
+          "userName",
+          "active",
+          "meta"
+        ],
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "externalId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "name": {
+            "$ref": "#/components/schemas/ScimName"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "emails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScimEmail"
+            }
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ScimMeta"
+          }
+        }
+      },
+      "ScimGroupWriteInput": {
+        "type": "object",
+        "required": [
+          "displayName"
+        ],
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "externalId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScimGroupMember"
+            }
+          }
+        }
+      },
+      "ScimGroup": {
+        "type": "object",
+        "required": [
+          "schemas",
+          "id",
+          "displayName",
+          "members",
+          "meta"
+        ],
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "externalId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScimGroupMember"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ScimMeta"
+          }
         }
       },
       "ScimPatchOperation": {
         "type": "object",
-        "required": ["op", "value"],
+        "required": [
+          "op"
+        ],
         "properties": {
-          "op": { "type": "string" },
-          "path": { "type": ["string", "null"] },
+          "op": {
+            "type": "string",
+            "description": "add, replace or remove, in any case"
+          },
+          "path": {
+            "type": "string"
+          },
           "value": {}
         }
       },
       "ScimPatchRequest": {
         "type": "object",
+        "required": [
+          "Operations"
+        ],
         "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "Operations": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/ScimPatchOperation" }
-          },
-          "active": { "type": ["boolean", "null"] }
-        }
-      },
-      "ScimUserWire": {
-        "type": "object",
-        "required": ["schemas", "id", "userName", "displayName", "email", "active"],
-        "properties": {
-          "schemas": { "type": "array", "items": { "type": "string" } },
-          "id": { "type": "string" },
-          "externalId": { "type": ["string", "null"] },
-          "userName": { "type": "string" },
-          "displayName": { "type": "string" },
-          "email": { "type": "string" },
-          "active": { "type": "boolean" }
-        }
-      },
-      "ScimDeprovisionResult": {
-        "type": "object",
-        "required": ["user_id", "active", "orphaned_instances", "revoked_jtis"],
-        "properties": {
-          "user_id": { "type": "string" },
-          "active": { "type": "boolean" },
-          "orphaned_instances": { "type": "array", "items": { "type": "string" } },
-          "revoked_jtis": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "ScimGroupCreateInput": {
-        "type": "object",
-        "required": ["displayName"],
-        "properties": {
-          "displayName": { "type": "string" },
-          "members": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "ScimGroupWire": {
-        "type": "object",
-        "required": ["schemas", "id", "displayName", "members"],
-        "properties": {
-          "schemas": { "type": "array", "items": { "type": "string" } },
-          "id": { "type": "string" },
-          "displayName": { "type": "string" },
-          "members": { "type": "array", "items": { "type": "string" } }
-        }
-      },
-      "ScimGroupRecord": {
-        "type": "object",
-        "required": ["id", "display_name", "members"],
-        "properties": {
-          "id": { "type": "string" },
-          "display_name": { "type": "string" },
-          "members": { "type": "array", "items": { "type": "string" } }
+            "items": {
+              "$ref": "#/components/schemas/ScimPatchOperation"
+            },
+            "minItems": 1
+          }
         }
       },
       "AgentLifecycle": {
         "type": "string",
-        "enum": ["discovered", "active", "suspended", "orphaned", "retired"]
+        "enum": [
+          "discovered",
+          "active",
+          "suspended",
+          "orphaned",
+          "retired"
+        ]
       },
       "ScimAgentExtension": {
         "type": "object",
         "required": [
           "agi_id",
-          "aid_id",
           "spiffe_id",
           "sponsor_id",
           "sponsor_active",
@@ -548,14 +1529,39 @@
           "trust_domain"
         ],
         "properties": {
-          "agi_id": { "type": "string" },
-          "aid_id": { "type": ["string", "null"] },
-          "spiffe_id": { "type": "string" },
-          "sponsor_id": { "type": "string" },
-          "sponsor_active": { "type": "boolean" },
-          "lifecycle": { "$ref": "#/components/schemas/AgentLifecycle" },
-          "assurance_level": { "type": "string" },
-          "trust_domain": { "type": "string" }
+          "agi_id": {
+            "type": "string"
+          },
+          "aid_id": {
+            "type": "string"
+          },
+          "spiffe_id": {
+            "type": "string"
+          },
+          "sponsor_id": {
+            "type": "string"
+          },
+          "sponsor_active": {
+            "type": "boolean"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "lifecycle": {
+            "$ref": "#/components/schemas/AgentLifecycle"
+          },
+          "assurance_level": {
+            "type": "string",
+            "enum": [
+              "AL0",
+              "AL1",
+              "AL2",
+              "AL3"
+            ]
+          },
+          "trust_domain": {
+            "type": "string"
+          }
         }
       },
       "ScimAgentResource": {
@@ -563,17 +1569,32 @@
         "required": [
           "schemas",
           "id",
-          "externalId",
           "userName",
           "active",
           "urn:ietf:params:scim:schemas:extension:agent:2.0:Agent"
         ],
         "properties": {
-          "schemas": { "type": "array", "items": { "type": "string" } },
-          "id": { "type": "string" },
-          "externalId": { "type": ["string", "null"] },
-          "userName": { "type": "string" },
-          "active": { "type": "boolean" },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "externalId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ScimMeta"
+          },
           "urn:ietf:params:scim:schemas:extension:agent:2.0:Agent": {
             "$ref": "#/components/schemas/ScimAgentExtension"
           }
@@ -581,70 +1602,342 @@
       },
       "ScimUserListResponse": {
         "type": "object",
-        "required": ["schemas", "totalResults", "itemsPerPage", "startIndex", "Resources"],
+        "required": [
+          "schemas",
+          "totalResults",
+          "itemsPerPage",
+          "startIndex",
+          "Resources"
+        ],
         "properties": {
-          "schemas": { "type": "array", "items": { "type": "string" } },
-          "totalResults": { "type": "integer", "minimum": 0 },
-          "itemsPerPage": { "type": "integer", "minimum": 0 },
-          "startIndex": { "type": "integer", "minimum": 1 },
-          "nextCursor": { "type": ["string", "null"] },
-          "previousCursor": { "type": ["string", "null"] },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "totalResults": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemsPerPage": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startIndex": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "previousCursor": {
+            "type": "string"
+          },
           "Resources": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/ScimUserWire" }
+            "items": {
+              "$ref": "#/components/schemas/ScimUser"
+            }
           }
         }
       },
       "ScimGroupListResponse": {
         "type": "object",
-        "required": ["schemas", "totalResults", "itemsPerPage", "startIndex", "Resources"],
+        "required": [
+          "schemas",
+          "totalResults",
+          "itemsPerPage",
+          "startIndex",
+          "Resources"
+        ],
         "properties": {
-          "schemas": { "type": "array", "items": { "type": "string" } },
-          "totalResults": { "type": "integer", "minimum": 0 },
-          "itemsPerPage": { "type": "integer", "minimum": 0 },
-          "startIndex": { "type": "integer", "minimum": 1 },
-          "nextCursor": { "type": ["string", "null"] },
-          "previousCursor": { "type": ["string", "null"] },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "totalResults": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemsPerPage": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startIndex": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "previousCursor": {
+            "type": "string"
+          },
           "Resources": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/ScimGroupWire" }
+            "items": {
+              "$ref": "#/components/schemas/ScimGroup"
+            }
           }
         }
       },
       "ScimAgentListResponse": {
         "type": "object",
-        "required": ["schemas", "totalResults", "itemsPerPage", "startIndex", "Resources"],
+        "required": [
+          "schemas",
+          "totalResults",
+          "itemsPerPage",
+          "startIndex",
+          "Resources"
+        ],
         "properties": {
-          "schemas": { "type": "array", "items": { "type": "string" } },
-          "totalResults": { "type": "integer", "minimum": 0 },
-          "itemsPerPage": { "type": "integer", "minimum": 0 },
-          "startIndex": { "type": "integer", "minimum": 1 },
-          "nextCursor": { "type": ["string", "null"] },
-          "previousCursor": { "type": ["string", "null"] },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "totalResults": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemsPerPage": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startIndex": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "previousCursor": {
+            "type": "string"
+          },
           "Resources": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/ScimAgentResource" }
+            "items": {
+              "$ref": "#/components/schemas/ScimAgentResource"
+            }
           }
         }
       },
-      "ErrorDetail": {
+      "ScimServiceProviderConfig": {
         "type": "object",
-        "required": ["type", "value", "debug"],
+        "description": "Generated from contracts/scim/schema.json",
+        "required": [
+          "schemas",
+          "patch",
+          "bulk",
+          "filter",
+          "changePassword",
+          "sort",
+          "etag",
+          "authenticationSchemes"
+        ],
         "properties": {
-          "type": { "type": "string" },
-          "value": { "type": "string" },
-          "debug": {}
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "documentationUri": {
+            "type": "string"
+          },
+          "patch": {
+            "type": "object"
+          },
+          "bulk": {
+            "type": "object"
+          },
+          "filter": {
+            "type": "object"
+          },
+          "changePassword": {
+            "type": "object"
+          },
+          "sort": {
+            "type": "object"
+          },
+          "etag": {
+            "type": "object"
+          },
+          "authenticationSchemes": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ScimMeta"
+          }
         }
       },
-      "Error": {
+      "ScimResourceType": {
         "type": "object",
-        "required": ["code", "message", "details"],
+        "description": "Generated from contracts/scim/schema.json",
+        "required": [
+          "schemas",
+          "id",
+          "name",
+          "endpoint",
+          "schema"
+        ],
         "properties": {
-          "code": { "type": "string" },
-          "message": { "type": "string" },
-          "details": {
+          "schemas": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/ErrorDetail" }
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          },
+          "schemaExtensions": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ScimMeta"
+          }
+        }
+      },
+      "ScimSchema": {
+        "type": "object",
+        "description": "Generated from contracts/scim/schema.json",
+        "required": [
+          "schemas",
+          "id",
+          "name",
+          "attributes"
+        ],
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "attributes": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ScimMeta"
+          }
+        }
+      },
+      "ScimResourceTypeListResponse": {
+        "type": "object",
+        "required": [
+          "schemas",
+          "totalResults",
+          "itemsPerPage",
+          "startIndex",
+          "Resources"
+        ],
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "totalResults": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemsPerPage": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startIndex": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "previousCursor": {
+            "type": "string"
+          },
+          "Resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScimResourceType"
+            }
+          }
+        }
+      },
+      "ScimSchemaListResponse": {
+        "type": "object",
+        "required": [
+          "schemas",
+          "totalResults",
+          "itemsPerPage",
+          "startIndex",
+          "Resources"
+        ],
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "totalResults": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "itemsPerPage": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startIndex": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "previousCursor": {
+            "type": "string"
+          },
+          "Resources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScimSchema"
+            }
           }
         }
       }
