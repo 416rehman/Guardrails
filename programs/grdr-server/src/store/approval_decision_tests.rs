@@ -477,5 +477,229 @@ forbid (principal, action == Grdr::Action::"file.read", resource) when { resourc
     let g = state.inner.read().await;
     assert_eq!(g.grants.len(), 1);
     assert_eq!(g.grants[0].grade, ApprovalGrade::G2);
-    assert!(!g.approval_quorum.contains_key("apr-quorum"));
+    assert!(!g.approval_quorum_by_org.contains_key(DEFAULT_TENANT));
+}
+
+#[tokio::test]
+async fn persist_failure_rolls_back_expiry_and_decision() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    state
+        .inner
+        .write()
+        .await
+        .packs
+        .push(pack_with_rule("rule.persist", ApprovalGrade::G1, None));
+    seed_approval(
+        &state,
+        "apr-persist",
+        "rule.persist",
+        ApprovalGrade::G1,
+        InstallProfile::Protected,
+        Some("requester@acme.test"),
+    )
+    .await;
+    state
+        .fail_persist
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let err = state
+        .decide_approval_inner(
+            DEFAULT_TENANT,
+            "apr-persist",
+            decide_input(true),
+            "approver@acme.test",
+            Some(proof(ApprovalGrade::G1, false)),
+            None,
+            |g| state.signing_key.sign_grant(g),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, CODE_STORE_IO);
+    {
+        let g = state.inner.read().await;
+        assert!(g.grants.is_empty());
+        assert!(matches!(
+            g.approvals[0].state,
+            ApprovalState::Pending { .. }
+        ));
+    }
+
+    {
+        let mut g = state.inner.write().await;
+        let past = Timestamp::from_second(Timestamp::now().as_second().saturating_sub(10)).unwrap();
+        g.approvals[0].state = ApprovalState::Pending { expires_at: past };
+        g.approval_quorum_by_org
+            .entry(DEFAULT_TENANT.into())
+            .or_default()
+            .insert(
+                "apr-persist".into(),
+                vec![super::state_types::ApprovalQuorumVote {
+                    principal_id: "alice@acme.test".into(),
+                    proven_grade: ApprovalGrade::G2,
+                    backup_eligible: false,
+                }],
+            );
+    }
+    let exp_err = state
+        .decide_approval_inner(
+            DEFAULT_TENANT,
+            "apr-persist",
+            decide_input(true),
+            "bob@acme.test",
+            Some(proof(ApprovalGrade::G2, false)),
+            None,
+            |g| state.signing_key.sign_grant(g),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(exp_err.code, CODE_STORE_IO);
+    let g = state.inner.read().await;
+    assert!(matches!(
+        g.approvals[0].state,
+        ApprovalState::Pending { .. }
+    ));
+    assert!(
+        g.approval_quorum_by_org
+            .get(DEFAULT_TENANT)
+            .is_some_and(|m| m.contains_key("apr-persist"))
+    );
+}
+
+#[tokio::test]
+async fn quorum_persists_across_restart_isolates_orgs_and_revalidates_prior_votes() {
+    let dir = std::env::temp_dir().join(format!(
+        "grdr-server-quorum-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let quorum_cedar = r#"@id("rule.quorum.disk")
+@title("Quorum G1")
+@min_grade("G1")
+@approver("quorum")
+@max_mode("Ask")
+forbid (principal, action == Grdr::Action::"file.read", resource) when { resource has path };"#;
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    state.inner.write().await.packs.push(pack_with_rule(
+        "rule.quorum.disk",
+        ApprovalGrade::G1,
+        Some(quorum_cedar),
+    ));
+    seed_approval(
+        &state,
+        "apr-disk",
+        "rule.quorum.disk",
+        ApprovalGrade::G1,
+        InstallProfile::Protected,
+        Some("requester@acme.test"),
+    )
+    .await;
+    state
+        .decide_approval_inner(
+            DEFAULT_TENANT,
+            "apr-disk",
+            decide_input(true),
+            "alice@acme.test",
+            Some(proof(ApprovalGrade::G1, false)),
+            None,
+            |g| state.signing_key.sign_grant(g),
+        )
+        .await
+        .unwrap();
+    drop(state);
+
+    let reloaded = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    {
+        let mut g = reloaded.inner.write().await;
+        g.packs.retain(|p| p.id != "pack-581");
+        g.packs.push(pack_with_rule(
+            "rule.quorum.disk",
+            ApprovalGrade::G2,
+            Some(quorum_cedar.replace("G1", "G2").as_str()),
+        ));
+    }
+    assert!(
+        reloaded
+            .inner
+            .read()
+            .await
+            .approval_quorum_by_org
+            .get(DEFAULT_TENANT)
+            .is_some_and(|m| m.contains_key("apr-disk"))
+    );
+    assert!(
+        !reloaded
+            .inner
+            .read()
+            .await
+            .approval_quorum_by_org
+            .contains_key("org-other")
+    );
+    let escalated = reloaded
+        .decide_approval_inner(
+            DEFAULT_TENANT,
+            "apr-disk",
+            decide_input(true),
+            "bob@acme.test",
+            Some(proof(ApprovalGrade::G2, false)),
+            None,
+            |g| reloaded.signing_key.sign_grant(g),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(escalated.code, CODE_POLICY_STEP_UP);
+    assert!(escalated.message.contains("G2"), "{}", escalated.message);
+    assert!(reloaded.inner.read().await.grants.is_empty());
+
+    let legacy: super::state_types::ApprovalQuorumVote =
+        serde_json::from_str(r#"{"principal_id":"alice","proven_grade":"G2"}"#).unwrap();
+    assert!(legacy.backup_eligible);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn shared_mode_refuses_self_approval_and_uncompiled_rule_fails_closed_to_g3() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let bad_pack = pack_with_rule("rule.bad", ApprovalGrade::G0, Some("not valid cedar {"));
+    let policy =
+        super::approval_policy::rule_approval_policy(&[bad_pack], "rule.bad", Timestamp::now());
+    assert!(!policy.found);
+    assert_eq!(policy.min_grade, ApprovalGrade::G3);
+
+    let self_cedar = r#"@id("rule.self.shared")
+@title("Self G0")
+@min_grade("G0")
+@approver("self")
+@max_mode("Ask")
+forbid (principal, action == Grdr::Action::"file.read", resource) when { resource has path };"#;
+    state.inner.write().await.packs.push(pack_with_rule(
+        "rule.self.shared",
+        ApprovalGrade::G0,
+        Some(self_cedar),
+    ));
+    seed_approval(
+        &state,
+        "apr-shared-self",
+        "rule.self.shared",
+        ApprovalGrade::G0,
+        InstallProfile::User,
+        Some("alice@acme.test"),
+    )
+    .await;
+    let guard = state.inner.read().await;
+    let self_policy = super::approval_policy::rule_approval_policy(
+        guard.packs_for(DEFAULT_TENANT),
+        "rule.self.shared",
+        Timestamp::now(),
+    );
+    let err = super::approval_policy::check_self_approval(
+        &guard,
+        &guard.approvals[0],
+        " alice@acme.test ",
+        Some(" alice@acme.test "),
+        ApprovalGrade::G0,
+        &self_policy,
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, CODE_POLICY_DENIED);
 }

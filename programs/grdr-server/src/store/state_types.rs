@@ -32,11 +32,18 @@ static BASELINE_RULE_IDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     ids
 });
 
+fn default_backup_eligible() -> bool {
+    true
+}
+
 /// One verified approver vote recorded while a multi-approver request awaits quorum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalQuorumVote {
     pub principal_id: String,
     pub proven_grade: grdr_model::ApprovalGrade,
+    // Fail closed if a stored vote predates backup-eligibility tracking.
+    #[serde(default = "default_backup_eligible")]
+    pub backup_eligible: bool,
 }
 
 /// Who created or last updated a policy rule, for Review Queue promotion separation (D-55).
@@ -110,7 +117,7 @@ pub struct StoreData {
     pub receipts: Vec<DecisionReceipt>,
     pub approvals: Vec<ApprovalRequest>,
     #[serde(default)]
-    pub approval_quorum: BTreeMap<String, Vec<ApprovalQuorumVote>>,
+    pub approval_quorum_by_org: BTreeMap<String, BTreeMap<String, Vec<ApprovalQuorumVote>>>,
     pub grants: Vec<Grant>,
     pub findings: Vec<Finding>,
     #[serde(default)]
@@ -381,7 +388,7 @@ impl Default for StoreData {
             attempts: Vec::new(),
             receipts: Vec::new(),
             approvals: Vec::new(),
-            approval_quorum: BTreeMap::new(),
+            approval_quorum_by_org: BTreeMap::new(),
             grants: Vec::new(),
             findings: Vec::new(),
             update_reports: Vec::new(),

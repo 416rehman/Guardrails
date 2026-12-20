@@ -333,8 +333,11 @@ impl Bff {
         }
         let session = self.authenticate(request, token, true)?;
         let is_preview = crate::confirm::is_preview_request(request.headers());
-        let passkey_header = single_header(request.headers(), "x-grdr-passkey-proof")
-            .map(|id| format!("passkey:{id}"));
+        let passkey_header = single_header(request.headers(), "x-grdr-passkey-proof").map(|id| {
+            let digest = grdr_crypto::sha256_hex(id.as_bytes());
+            let short = digest.get(..12).unwrap_or(digest.as_str());
+            format!("passkey:{short}")
+        });
         let proof = if is_preview {
             None
         } else {
@@ -348,10 +351,12 @@ impl Bff {
         }
         let base_confirm = parse_confirm_assertion(request.headers(), ConfirmAssertion::None);
         let confirmation = if let Some(spent) = proof {
+            // Current BFF registrations use AttestationConveyancePreference::None without
+            // cross-device binding codes, so cap unattested assertions below G3.
             let proven_grade = if spent.backup_eligible {
                 grdr_model::ApprovalGrade::G1
             } else {
-                grdr_model::ApprovalGrade::G3
+                grdr_model::ApprovalGrade::G2
             };
             base_confirm.with_step_up_proof(crate::auth::ApprovalProofMeta {
                 proof_ref: passkey_header.unwrap_or_else(|| "passkey".to_owned()),

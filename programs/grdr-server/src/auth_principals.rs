@@ -421,11 +421,14 @@ pub(crate) async fn with_step_up_proof(
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .unwrap_or("challenge");
+        let digest = sha256_hex(chal.as_bytes());
+        let short = digest.get(..12).unwrap_or(digest.as_str());
         let existing = std::mem::replace(&mut ctx.confirmation, ConfirmAssertion::None);
+        // Unattested CLI Ed25519 keys are copyable files, so cap at G1 and mark backup-eligible.
         ctx.confirmation = existing.with_step_up_proof(ApprovalProofMeta {
-            proof_ref: format!("ed25519:{chal}"),
-            proven_grade: grdr_model::ApprovalGrade::G2,
-            backup_eligible: false,
+            proof_ref: format!("ed25519:{short}"),
+            proven_grade: grdr_model::ApprovalGrade::G1,
+            backup_eligible: true,
         });
     }
     Ok((

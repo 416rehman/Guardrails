@@ -7,6 +7,7 @@ mod adapters;
 mod approval_decision;
 #[cfg(test)]
 mod approval_decision_tests;
+mod approval_policy;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod browser_demo;

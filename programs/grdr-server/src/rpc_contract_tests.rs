@@ -914,7 +914,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
                 title: "Alpha SSH Guard".into(),
                 description: "Guard SSH reads".into(),
                 mode: Mode::Ask,
-                min_grade: ApprovalGrade::G2,
+                min_grade: ApprovalGrade::G1,
                 enabled: true,
                 locked: false,
                 matcher: grdr_model::RuleMatch {
@@ -945,7 +945,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             target: "/Users/alpha/.ssh/id_rsa".into(),
             rule_id: "rule-alpha-neg".into(),
             rule_title: "Alpha SSH Guard".into(),
-            required_grade: ApprovalGrade::G2,
+            required_grade: ApprovalGrade::G1,
             reason: "secret path read".into(),
             requested_at: now,
             state: ApprovalState::Pending { expires_at: future },

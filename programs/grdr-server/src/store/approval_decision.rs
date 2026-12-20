@@ -1,210 +1,296 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Approval decision invariants: verified step-up proof grade, backup-eligibility rejection,
-//! requester self-approval prohibition, quorum validation, and fail-closed grant signing (#581).
+//! Approval decision handlers using rollback-safe staged persistence (#581).
 
-use grdr_comply::{CoApproverQuorumPolicy, PrivacyCeilingProfile, validate_works_council_quorum};
-use grdr_core::policy::{CompileOptions, compile_packs_with_options};
-use grdr_model::error::{CODE_POLICY_DENIED, CODE_POLICY_STEP_UP, CODE_STORE_IO};
+use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
+use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ApprovalGrade, ApprovalRequest, CodedError, Grant, InstallProfile, KillSwitchState, PolicyPack,
+    ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput,
+    Grant, GrantScope, SigningKeypairExt as _,
 };
 use jiff::Timestamp;
+use uuid::Uuid;
 
-use crate::auth::ApprovalProofMeta;
+use crate::auth::{ApprovalProofMeta, AuthContext};
 
-use super::StoreData;
-use super::state_types::ApprovalQuorumVote;
-use super::surfaces_comply_helpers::comply_to_coded;
+use super::AppState;
+use super::approval_policy::{
+    check_self_approval, evaluate_quorum_vote, remove_quorum_entry, rule_approval_policy,
+    set_quorum_entry, sign_grant_with, validate_approval_proof,
+};
+use super::surfaces_exports::{OutboxMode, org_owns_record};
 
-const SELF_APPROVER: &str = "self";
-const QUORUM_APPROVER: &str = "quorum";
-const EVAL_SESSION: &str = "approval-policy-check";
-
-pub(super) struct RuleApprovalPolicy {
-    pub(super) min_grade: ApprovalGrade,
-    pub(super) approver: String,
-    pub(super) found: bool,
-}
-
-impl RuleApprovalPolicy {
-    pub(super) fn requires_quorum(&self) -> bool {
-        self.approver.trim().eq_ignore_ascii_case(QUORUM_APPROVER)
-    }
-
-    pub(super) fn allows_self_label(&self) -> bool {
-        self.approver.trim().eq_ignore_ascii_case(SELF_APPROVER)
-    }
-}
-
-/// Resolves a rule's minimum grade and approver kind from the organisation's packs.
-/// Unknown rules or packs that fail to compile fail closed to `G3` and `admin`.
-pub(super) fn rule_approval_policy(
-    packs: &[PolicyPack],
-    rule_id: &str,
-    now: Timestamp,
-) -> RuleApprovalPolicy {
-    if let Ok(compiled) = compile_packs_with_options(
-        packs,
-        &KillSwitchState::Inactive,
-        EVAL_SESSION,
-        EVAL_SESSION,
-        &CompileOptions::default(),
-        now,
-    ) && let Some(meta) = compiled.active_rules.iter().find(|r| r.rule_id == rule_id)
-    {
-        return RuleApprovalPolicy {
-            min_grade: meta.min_grade,
-            approver: meta.approver.clone(),
-            found: true,
+impl AppState {
+    pub(crate) async fn decide_approval_from_chat(
+        &self,
+        org_id: &str,
+        approval_id: &str,
+        principal: &str,
+        note: &str,
+    ) -> Result<ApprovalRequest, CodedError> {
+        let proof = ApprovalProofMeta {
+            proof_ref: format!("chat:{principal}"),
+            proven_grade: ApprovalGrade::G0,
+            backup_eligible: true,
         };
-    }
-    if let Some(rule) = packs
-        .iter()
-        .flat_map(|p| p.rules.iter())
-        .find(|r| r.id == rule_id)
-    {
-        return RuleApprovalPolicy {
-            min_grade: rule.min_grade,
-            approver: "admin".to_owned(),
-            found: true,
-        };
-    }
-    RuleApprovalPolicy {
-        min_grade: ApprovalGrade::G3,
-        approver: "admin".to_owned(),
-        found: false,
-    }
-}
-
-/// Checks that the caller presented a verified step-up proof meeting `required_grade`,
-/// refusing backup-eligible credentials at G2 and above. Returns the proven grade to record.
-pub(super) fn validate_approval_proof(
-    required_grade: ApprovalGrade,
-    proof: Option<&ApprovalProofMeta>,
-) -> Result<ApprovalGrade, CodedError> {
-    let Some(proof) = proof else {
-        return Err(CodedError::new(
-            CODE_POLICY_STEP_UP,
-            format!("Approval requires {required_grade:?} step-up proof, but none was provided."),
-            format!(
-                "Prove presence at {required_grade:?} with a passkey or registered step-up key and retry."
-            ),
-        ));
-    };
-    if proof.backup_eligible && required_grade >= ApprovalGrade::G2 {
-        return Err(CodedError::new(
-            CODE_POLICY_STEP_UP,
-            format!(
-                "Approval requires {required_grade:?} with a non-backup-eligible credential; this credential is backup-eligible."
-            ),
-            "Register and authenticate with a device-bound passkey or hardware security key.",
-        ));
-    }
-    if proof.proven_grade < required_grade {
-        return Err(CodedError::new(
-            CODE_POLICY_STEP_UP,
-            format!(
-                "Approval requires {required_grade:?} step-up proof; provided {:?}.",
-                proof.proven_grade
-            ),
-            format!("Approve with a credential that proves at least {required_grade:?}."),
-        ));
-    }
-    Ok(proof.proven_grade)
-}
-
-/// Refuses self-approval unless the device runs the `User` profile and the rule is a `G0` rule
-/// explicitly allowing `self` approval.
-pub(super) fn check_self_approval(
-    guard: &StoreData,
-    req: &ApprovalRequest,
-    actor: &str,
-    requester_person: Option<&str>,
-    effective_required_grade: ApprovalGrade,
-    policy: &RuleApprovalPolicy,
-) -> Result<(), CodedError> {
-    let is_self = actor.eq_ignore_ascii_case(&req.session_id)
-        || requester_person.is_some_and(|person| person.eq_ignore_ascii_case(actor));
-    if !is_self {
-        return Ok(());
-    }
-    let is_user_profile = guard
-        .devices
-        .iter()
-        .find(|d| d.id == req.device_id)
-        .is_some_and(|d| d.install_profile == InstallProfile::User);
-    if is_user_profile
-        && policy.found
-        && effective_required_grade == ApprovalGrade::G0
-        && policy.allows_self_label()
-    {
-        return Ok(());
-    }
-    Err(CodedError::new(
-        CODE_POLICY_DENIED,
-        "The requester cannot approve their own request.",
-        "Have a different authorized approver decide this request.",
-    ))
-}
-
-/// Validates a quorum vote using `grdr_comply::validate_works_council_quorum`.
-/// Returns `Ok(None)` while waiting for the second distinct approver, or `Ok(Some(grade))`
-/// with the lowest proven grade across all quorum votes once quorum is met.
-pub(super) fn evaluate_quorum_vote(
-    guard: &StoreData,
-    org_id: &str,
-    approval_id: &str,
-    actor: &str,
-    proven_grade: ApprovalGrade,
-) -> Result<(Vec<ApprovalQuorumVote>, Option<ApprovalGrade>), CodedError> {
-    let mut votes = guard
-        .approval_quorum
-        .get(approval_id)
-        .cloned()
-        .unwrap_or_default();
-    votes.push(ApprovalQuorumVote {
-        principal_id: actor.to_owned(),
-        proven_grade,
-    });
-    if votes.len() < 2 {
-        return Ok((votes, None));
-    }
-    let approvers: Vec<String> = votes.iter().map(|v| v.principal_id.clone()).collect();
-    let policy = quorum_policy(guard, org_id);
-    validate_works_council_quorum(approval_id, &approvers, &policy).map_err(comply_to_coded)?;
-    let min_grade = votes
-        .iter()
-        .map(|v| v.proven_grade)
-        .min()
-        .unwrap_or(proven_grade);
-    Ok((votes, Some(min_grade)))
-}
-
-fn quorum_policy(guard: &StoreData, org_id: &str) -> CoApproverQuorumPolicy {
-    let ceiling = guard.operator_ceiling();
-    match guard.compliance_for(org_id) {
-        Some(comp) => CoApproverQuorumPolicy {
-            profile: ceiling.privacy_profile(comp.privacy_profile),
-            co_approver_group: comp.co_approver_group.iter().cloned().collect(),
-        },
-        None => CoApproverQuorumPolicy {
-            profile: ceiling.privacy_profile(PrivacyCeilingProfile::Standard),
-            co_approver_group: Default::default(),
-        },
-    }
-}
-
-pub(super) fn sign_grant_with(
-    grant: &mut Grant,
-    sign_fn: impl FnOnce(&mut Grant) -> Result<(), grdr_crypto::CryptoError>,
-) -> Result<(), CodedError> {
-    sign_fn(grant).map_err(|_| {
-        CodedError::new(
-            CODE_STORE_IO,
-            "Could not sign the approval grant.",
-            "Check the server signing key and retry.",
+        self.decide_approval_inner(
+            org_id,
+            approval_id,
+            DecideApprovalInput {
+                approve: true,
+                scope: Some(GrantScope::Once),
+                note: Some(note.to_owned()),
+                actor: None,
+            },
+            principal,
+            Some(proof),
+            None,
+            |grant| self.signing_key.sign_grant(grant),
         )
-    })
+        .await
+    }
+
+    pub(crate) async fn decide_approval_as(
+        &self,
+        approval_id: &str,
+        input: DecideApprovalInput,
+        auth: &AuthContext,
+    ) -> Result<ApprovalRequest, CodedError> {
+        let proof = auth.confirmation.approval_proof();
+        self.decide_approval_inner(
+            &auth.tenant_id,
+            approval_id,
+            input,
+            &auth.principal_id,
+            proof,
+            Some(auth),
+            |grant| self.signing_key.sign_grant(grant),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn decide_approval_inner(
+        &self,
+        org_id: &str,
+        approval_id: &str,
+        input: DecideApprovalInput,
+        actor: &str,
+        proof: Option<ApprovalProofMeta>,
+        auth: Option<&AuthContext>,
+        sign_fn: impl FnOnce(&mut Grant) -> Result<(), grdr_crypto::CryptoError>,
+    ) -> Result<ApprovalRequest, CodedError> {
+        let actor = actor.trim();
+        if actor.is_empty() {
+            return Err(CodedError::new(
+                CODE_POLICY_DENIED,
+                "An authenticated approver principal is required.",
+                "Sign in and retry.",
+            ));
+        }
+        let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
+        let note = input.note.unwrap_or_default();
+        let scope = input.scope.unwrap_or(GrantScope::Session);
+
+        let updated =
+            {
+                let mut guard = self.inner.write().await;
+                let idx = guard
+                    .approvals
+                    .iter()
+                    .position(|a| {
+                        a.id == approval_id
+                            && org_owns_record(&guard, org_id, &a.session_id, &a.device_id, local)
+                    })
+                    .ok_or_else(|| {
+                        CodedError::new(
+                            CODE_NOT_FOUND,
+                            format!("Approval request `{approval_id}` not found."),
+                            "Refresh Respond to see current requests.",
+                        )
+                    })?;
+
+                let req =
+                    guard.approvals.get(idx).cloned().ok_or_else(|| {
+                        CodedError::new(CODE_NOT_FOUND, "Missing approval", "Retry.")
+                    })?;
+
+                match req.state {
+                    ApprovalState::Pending { expires_at } if expires_at <= now => {
+                        let mut staged = guard.clone();
+                        if let Some(slot) = staged.approvals.get_mut(idx) {
+                            slot.state = ApprovalState::Expired { expired_at: now };
+                        }
+                        remove_quorum_entry(&mut staged, org_id, &req.id);
+                        self.persist_store(&staged)?;
+                        *guard = staged;
+                        return Err(CodedError::new(
+                            CODE_CONFLICT,
+                            "This approval request has expired.",
+                            "Trigger a new action attempt to request fresh approval.",
+                        ));
+                    }
+                    ApprovalState::Pending { .. } => {}
+                    _ => {
+                        return Err(CodedError::new(
+                            CODE_CONFLICT,
+                            "This approval request has already been decided or expired.",
+                            "Refresh the queue.",
+                        ));
+                    }
+                }
+
+                let mut staged = guard.clone();
+                let (new_state, audit_kind, base_summary, pending_quorum, final_grant) =
+                    if input.approve {
+                        let rule_policy =
+                            rule_approval_policy(staged.packs_for(org_id), &req.rule_id, now);
+                        let required_grade = req.required_grade.max(rule_policy.min_grade);
+                        let device_owner = staged
+                            .device_owners
+                            .get(&req.device_id)
+                            .filter(|owner| owner.bound_at <= req.requested_at)
+                            .map(|owner| owner.user_id.clone());
+                        let requester_person = self
+                            .session_sponsor(org_id, &req.session_id)
+                            .or(device_owner);
+                        check_self_approval(
+                            &staged,
+                            &req,
+                            actor,
+                            requester_person.as_deref(),
+                            required_grade,
+                            &rule_policy,
+                            local,
+                        )?;
+                        let meta = validate_approval_proof(required_grade, proof.as_ref())?;
+                        let (quorum_votes, final_grade) = if rule_policy.requires_quorum() {
+                            let (votes, resolved) = evaluate_quorum_vote(
+                                &staged,
+                                org_id,
+                                &req.id,
+                                actor,
+                                required_grade,
+                                meta,
+                            )?;
+                            (Some(votes), resolved)
+                        } else {
+                            (None, Some(meta.proven_grade))
+                        };
+                        if let Some(grant_grade) = final_grade {
+                            let grant_id = format!("grn_{}", Uuid::now_v7().simple());
+                            let (expires_at, remaining_uses) = match scope {
+                                GrantScope::Once => (Some(add_seconds(now, 300)), Some(1)),
+                                GrantScope::Session => (Some(add_seconds(now, 14_400)), None),
+                                GrantScope::OneHour => (Some(add_seconds(now, 3_600)), None),
+                            };
+                            let mut grant = Grant {
+                                grant_id: grant_id.clone(),
+                                rule_id: req.rule_id.clone(),
+                                session_id: req.session_id.clone(),
+                                device_id: req.device_id.clone(),
+                                action_class: req.action_class,
+                                target_pattern: req.target.clone(),
+                                scope,
+                                grade: grant_grade,
+                                granted_at: now,
+                                expires_at,
+                                remaining_uses,
+                                note: note.clone(),
+                                key_id: None,
+                                signature: None,
+                            };
+                            sign_grant_with(&mut grant, sign_fn)?;
+                            (
+                                Some(ApprovalState::Approved {
+                                    grant_id,
+                                    scope,
+                                    decided_at: now,
+                                    note: note.clone(),
+                                }),
+                                "approval.granted",
+                                format!("Approved `{}` for {}", req.target, req.agent_name),
+                                None,
+                                Some(grant),
+                            )
+                        } else {
+                            (
+                                None,
+                                "approval.quorum_recorded",
+                                format!(
+                                    "Recorded quorum approval 1/2 for `{}` ({})",
+                                    req.target, req.agent_name
+                                ),
+                                quorum_votes,
+                                None,
+                            )
+                        }
+                    } else {
+                        (
+                            Some(ApprovalState::Denied {
+                                decided_at: now,
+                                note: note.clone(),
+                            }),
+                            "approval.denied",
+                            format!("Denied `{}` for {}", req.target, req.agent_name),
+                            None,
+                            None,
+                        )
+                    };
+
+                if let Some(grant) = final_grant {
+                    staged.grants.insert(0, grant);
+                    remove_quorum_entry(&mut staged, org_id, &req.id);
+                } else if let Some(votes) = pending_quorum {
+                    set_quorum_entry(&mut staged, org_id, &req.id, votes);
+                } else {
+                    remove_quorum_entry(&mut staged, org_id, &req.id);
+                }
+                if let Some(state) = new_state
+                    && let Some(slot) = staged.approvals.get_mut(idx)
+                {
+                    slot.state = state;
+                }
+                let decided =
+                    staged.approvals.get(idx).cloned().ok_or_else(|| {
+                        CodedError::new(CODE_NOT_FOUND, "Approval missing", "Retry.")
+                    })?;
+
+                let summary = match auth {
+                    Some(ctx) => ctx.with_confirm_note(base_summary),
+                    None => base_summary,
+                };
+                staged.audit.insert(
+                    0,
+                    AuditEntry {
+                        policy_change: None,
+                        id: format!("aud_{}", Uuid::now_v7().simple()),
+                        timestamp: now,
+                        kind: audit_kind.into(),
+                        actor: actor.to_owned(),
+                        summary,
+                        target: decided.id.clone(),
+                        org_id: Some(org_id.to_owned()),
+                    },
+                );
+
+                self.persist_store(&staged)?;
+                *guard = staged;
+                if let Some(ctx) = auth {
+                    ctx.mark_confirm_audit_recorded();
+                }
+                decided
+            };
+
+        self.emit_live(
+            org_id,
+            crate::access::perm::FINDING_READ,
+            "approval.decided",
+            format!("Approval {} decided for {}", updated.id, updated.agent_name),
+            None,
+        );
+        Ok(updated)
+    }
 }
