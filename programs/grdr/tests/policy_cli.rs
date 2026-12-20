@@ -419,6 +419,7 @@ impl TestLocalDaemon {
 
         #[cfg(unix)]
         let (endpoint, handle) = {
+            use grdr_ipc_os::transport::{FixedTimestampSource, IpcDeadline};
             use grdr_os_clock::{Clock, SystemClock};
             let sock_path = dir.join("local.sock");
             let mut acceptor = grdr_ipc_os::unix_domain::UnixDomainAcceptor::bind_with_mode(
@@ -445,7 +446,12 @@ impl TestLocalDaemon {
             let handle = thread::spawn(move || {
                 let clock = SystemClock::new();
                 while !stop_c.load(Ordering::Acquire) {
-                    let Ok(link) = acceptor.accept(Duration::from_millis(100)) else {
+                    let Ok(now) = clock.now_wall() else {
+                        continue;
+                    };
+                    let ts = FixedTimestampSource::new(now);
+                    let Ok(link) = acceptor.accept(IpcDeadline::from_millis_capped(100, 100), &ts)
+                    else {
                         continue;
                     };
                     let stamp = grdr_peer_os::unix_peer::UnixConnectStamp {
