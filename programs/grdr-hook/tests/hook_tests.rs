@@ -28,10 +28,9 @@ use grdr_wire::peer_auth::accept;
 use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 use grdr_wire::peer_auth::{OsPeerClaims, Profile, ServerIdentityPolicy};
 
-use grdr_hook::dialect::{HookDialect, format_dialect_decision};
+use grdr_hook::dialect::{HookDialect, format_dialect_decision, scan_hook_json};
 use grdr_hook::floor_fallback::evaluate_signed_floor_fallback;
 use grdr_hook::ipc_client::evaluate_against_daemon_or_floor;
-use grdr_hook::json_scan::scan_hook_json;
 use grdr_hook::offline_spool::{
     active_handover_remaining_ms_for_profile, enqueue_offline_metadata,
     hook_offline_spool_cap_bytes,
@@ -1363,11 +1362,11 @@ fn serde_json_handover_literal(created_ms: u64, expires_ms: u64) -> String {
 fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_command_hook() {
     use grdr_hook::brand::HookBrandConfig;
     use grdr_hook::dialect::{DecisionRenderExtras, format_dialect_decision_ext};
-    use grdr_hook::dialect_pack::{DialectRegistry, ResponseEnvelope};
     use grdr_hook::offline_spool::system_state_dir;
     use grdr_hook::provider_exec::{
         parse_provider_index_entry, read_native_messaging_frame, write_native_messaging_frame,
     };
+    use grdr_hook_capture::dialect_pack::{DialectRegistry, ResponseEnvelope};
     use std::io::Read;
 
     let brand = HookBrandConfig::embedded().expect("embedded brand");
