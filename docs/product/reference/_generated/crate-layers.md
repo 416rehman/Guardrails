@@ -36,6 +36,7 @@ Generated automatically from `contracts/architecture.toml` (73 registered crates
 | `1` | `grdr-review` |
 | `1` | `grdr-session-join` |
 | `2` | `grdr-egress` |
+| `2` | `grdr-hook-capture` |
 | `2` | `grdr-mcp-relay` |
 | `2` | `grdr-messages` |
 | `2` | `grdr-ports` |

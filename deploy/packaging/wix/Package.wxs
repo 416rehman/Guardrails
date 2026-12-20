@@ -23,7 +23,10 @@
       Condition="Installed OR (VersionNT &gt;= 603 AND NOT (TerminalServer AND NOT RemoteAdminTS) AND NOT (WINDOWS_EDITION = &quot;ServerRdsh&quot;))"
       Message="$(var.ProductName) Windows sensor requires Windows 10/Server 2016+ single-session workstation or RemoteAdmin host; multi-session Terminal Server/RDSH/AVD (ServerRdsh) is unsupported." />
 
-    <Property Id="GRDR_INSTALL_FILE" Hidden="yes" />
+    <!-- GRDR_INSTALL_FILE=<path> names the install settings file (install.toml). After the
+         services start, `grdr install apply` reads it, keeps its settings and enrols the machine
+         it names; the file's credential sources are deleted once the join is accepted. -->
+    <Property Id="GRDR_INSTALL_FILE" Secure="yes" Hidden="yes" />
     <Property Id="GRDR_UPDATE_AUTHORITY" Value="self" Hidden="yes" />
     <!-- Removal: GRDR_KEEP_DATA=1 keeps this device's state and identity for a reinstall;
          GRDR_UNINSTALL_AUTHORISATION=<file> is the console-signed authorisation an enrolled
@@ -271,8 +274,10 @@
     <SetProperty Id="GrdrKeepDataArg" Value="--keep-data" Before="GrdrUninstall" Sequence="execute" Condition="GRDR_KEEP_DATA" />
     <SetProperty Id="GrdrAuthorisationArg" Value="--authorisation &quot;[GRDR_UNINSTALL_AUTHORISATION]&quot;" Before="GrdrUninstall" Sequence="execute" Condition="GRDR_UNINSTALL_AUTHORISATION" />
     <CustomAction Id="GrdrUninstall" FileRef="GrdrCliExe" ExeCommand="uninstall --package-removal [GrdrKeepDataArg] [GrdrAuthorisationArg]" Execute="deferred" Impersonate="no" Return="check" />
-
+    <SetProperty Id="GrdrInstallFileArg" Value="--install-file &quot;[GRDR_INSTALL_FILE]&quot;" Before="GrdrInstallApply" Sequence="execute" Condition="GRDR_INSTALL_FILE" />
+    <CustomAction Id="GrdrInstallApply" FileRef="GrdrCliExe" ExeCommand="install apply [GrdrInstallFileArg]" Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
+      <Custom Action="GrdrInstallApply" After="StartServices" Condition="GRDR_INSTALL_FILE AND NOT REMOVE" />
       <Custom Action="GrdrUninstall" After="StopServices" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>
 

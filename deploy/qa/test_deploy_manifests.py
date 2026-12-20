@@ -1605,12 +1605,70 @@ amsi_display_name = "Acme AMSI Provider"
 
                 # install.toml start = false keeps services stopped.
                 log_file.write_text("", encoding="utf-8")
+                applier = write_exe("grdr-apply", "#!/usr/bin/env bash\necho \"grdr $*\" >> \"$MOCK_LOG\"\n")
+                failing = write_exe("grdr-apply-fails", "#!/usr/bin/env bash\nexit 1\n")
                 install_cfg.write_text("[install]\nstart = false\n", encoding="utf-8")
-                res = subprocess.run([bash, post_script], env=fresh_env, capture_output=True, text=True, check=False)
+                res = subprocess.run(
+                    [bash, post_script],
+                    env=dict(fresh_env, GRDR_BIN=str(applier)),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
                 self.assertEqual(res.returncode, 0, res.stderr)
                 nostart_calls = log_file.read_text("utf-8")
                 self.assertNotIn("systemctl start", nostart_calls)
                 self.assertNotIn("systemctl restart", nostart_calls)
+                self.assertNotIn("install apply", nostart_calls, "a stopped service cannot enrol")
+
+                # An install settings file is applied once the service is up; a failed apply
+                # leaves the package installed.
+                install_cfg.write_text('schema = "grdr.install.v1alpha1"\n', encoding="utf-8")
+                log_file.write_text("", encoding="utf-8")
+                res = subprocess.run(
+                    [bash, post_script],
+                    env=dict(fresh_env, GRDR_BIN=str(applier)),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(f"grdr install apply --install-file {install_cfg}", log_file.read_text("utf-8"))
+                res = subprocess.run(
+                    [bash, post_script],
+                    env=dict(fresh_env, GRDR_BIN=str(failing)),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("stays standalone", res.stderr)
+
+    def test_wix_applies_the_install_file_property_after_the_services_start(self) -> None:
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        wxs_root = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs").getroot()
+        prop = wxs_root.find(".//w:Property[@Id='GRDR_INSTALL_FILE']", ns)
+        self.assertIsNotNone(prop)
+        self.assertEqual(prop.attrib.get("Hidden"), "yes", "the path stays out of the MSI log")
+        action = wxs_root.find(".//w:CustomAction[@Id='GrdrInstallApply']", ns)
+        self.assertIsNotNone(action)
+        self.assertEqual(action.attrib["FileRef"], "GrdrCliExe")
+        self.assertEqual(action.attrib["Execute"], "deferred")
+        self.assertEqual(action.attrib["Return"], "ignore", "a bad file must not roll the install back")
+        self.assertTrue(action.attrib["ExeCommand"].startswith("install apply "))
+        arg = wxs_root.find(".//w:SetProperty[@Id='GrdrInstallFileArg']", ns)
+        self.assertIsNotNone(arg)
+        self.assertIn("[GRDR_INSTALL_FILE]", arg.attrib["Value"])
+        self.assertEqual(arg.attrib["Before"], "GrdrInstallApply")
+        step = wxs_root.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrInstallApply']", ns)
+        self.assertIsNotNone(step)
+        self.assertEqual(step.attrib["After"], "StartServices")
+        self.assertIn("GRDR_INSTALL_FILE", step.attrib["Condition"])
+
+    def test_macos_postinstall_applies_the_fixed_path_install_file(self) -> None:
+        post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
+        self.assertIn('install apply --install-file "${INSTALL_FILE}"', post)
+        self.assertIn("/Library/Application Support/grdr/install.toml", post)
 
     def test_wix_optional_features_are_opt_in_via_addlocal(self) -> None:
         wxs_root = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs").getroot()
