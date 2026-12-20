@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ReactNode } from "react";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TOPIC_QUERY_KEYS } from "@grdr/i18n";
 import {
@@ -20,12 +20,38 @@ import {
   useQuery,
 } from "../apps/console/src/queries";
 import { useLiveStream } from "../apps/console/src/components/useLiveStream";
+import { operatorQueryKeys, useOperatorSnapshotQueries } from "../apps/operator/src/queries";
+import { useOperatorStream } from "../apps/operator/src/useOperatorStream";
 
 const fetchLiveEventsUrl = vi.hoisted(() => vi.fn<() => Promise<string>>());
-vi.mock("@grdr/api", async (original) => ({
-  ...(await original<typeof import("@grdr/api")>()),
-  fetchLiveEventsUrl,
-}));
+const fetchOperatorLiveEventsUrl = vi.hoisted(() => vi.fn<() => Promise<string>>());
+const fetchBffSession = vi.hoisted(() =>
+  vi.fn<(signal?: AbortSignal) => Promise<{ status: "unavailable" }>>(),
+);
+const fetchBffAuthMethods = vi.hoisted(() => vi.fn(async () => null));
+const listPasskeys = vi.hoisted(() => vi.fn(async () => []));
+const getApiToken = vi.hoisted(() => vi.fn(() => ""));
+const getDeploymentHealth = vi.hoisted(() => vi.fn(async () => ({ version: "1.0.0" })));
+const listDeploymentKeys = vi.hoisted(() => vi.fn(async () => []));
+const getOperatorState = vi.hoisted(() => vi.fn(async () => ({ target_version: "1.0.0" })));
+vi.mock("@grdr/api", async (original) => {
+  const actual = await original<typeof import("@grdr/api")>();
+  return {
+    ...actual,
+    fetchLiveEventsUrl,
+    fetchOperatorLiveEventsUrl,
+    fetchBffSession,
+    fetchBffAuthMethods,
+    listPasskeys,
+    getApiToken,
+    api: {
+      ...actual.api,
+      getDeploymentHealth,
+      listDeploymentKeys,
+      getOperatorState,
+    },
+  };
+});
 
 class FakeSource implements LiveStreamSource {
   static all: FakeSource[] = [];
@@ -261,5 +287,61 @@ describe("live topics and the queries they refresh", () => {
         expect(source).not.toContain(`"${topic}"`);
       }
     }
+  });
+});
+
+describe("operator live updates", () => {
+  it("refreshes deployment data without re-probing or aborting /bff/session", async () => {
+    vi.useRealTimers();
+    fetchBffSession.mockClear();
+    fetchBffSession.mockResolvedValue({ status: "unavailable" });
+    fetchOperatorLiveEventsUrl.mockReset();
+    fetchOperatorLiveEventsUrl.mockResolvedValue("/op-live?ticket=t1");
+    getDeploymentHealth.mockClear();
+    listDeploymentKeys.mockClear();
+    getOperatorState.mockClear();
+    getApiToken.mockReturnValue("");
+    vi.stubGlobal("EventSource", FakeSource);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const spy = vi.spyOn(client, "invalidateQueries");
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => {
+        const snapshot = useOperatorSnapshotQueries();
+        const streamStatus = useOperatorStream(snapshot.phase.kind === "ready");
+        return { snapshot, streamStatus };
+      },
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.snapshot.phase.kind).toBe("ready");
+      expect(FakeSource.all).toHaveLength(1);
+    });
+    expect(fetchBffSession).toHaveBeenCalledTimes(1);
+    expect(getOperatorState).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      FakeSource.all[0].open();
+      FakeSource.all[0].send("operator.state.updated", "1-1");
+      await result.current.snapshot.invalidateDeployment();
+    });
+
+    await waitFor(() => {
+      expect(getOperatorState.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(fetchBffSession).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith({ queryKey: operatorQueryKeys.deploymentPrefix() });
+    expect(spy).not.toHaveBeenCalledWith({ queryKey: operatorQueryKeys.all });
+
+    await act(async () => {
+      await result.current.snapshot.invalidateAll();
+    });
+    await waitFor(() => {
+      expect(fetchBffSession).toHaveBeenCalledTimes(2);
+    });
   });
 });

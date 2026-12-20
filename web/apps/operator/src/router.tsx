@@ -63,6 +63,7 @@ interface OperatorContextValue {
   snapshot: OperatorSessionSnapshot;
   navigateRoute: (route: OperatorRouteId) => void;
   invalidateAll: () => Promise<void>;
+  invalidateDeployment: () => Promise<void>;
 }
 
 const OperatorContext = createContext<OperatorContextValue | null>(null);
@@ -88,7 +89,7 @@ function OperatorShell() {
   const [sidebarDisplay, setSidebarDisplay] = useState<SidebarDisplay>("expanded");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const { phase, invalidateAll } = useOperatorSnapshotQueries();
+  const { phase, invalidateAll, invalidateDeployment } = useOperatorSnapshotQueries();
   const streamStatus = useOperatorStream(phase.kind === "ready");
 
   useEffect(() => {
@@ -302,7 +303,9 @@ function OperatorShell() {
                   description={phase.kind === "error" ? phase.message : undefined}
                 >
                   {snapshot ? (
-                    <OperatorContext.Provider value={{ snapshot, navigateRoute, invalidateAll }}>
+                    <OperatorContext.Provider
+                      value={{ snapshot, navigateRoute, invalidateAll, invalidateDeployment }}
+                    >
                       <VStack gap={4}>
                         <Outlet />
                       </VStack>
@@ -369,10 +372,16 @@ function SupportRoute() {
 }
 
 function SettingsRoute() {
-  const { navigateRoute, invalidateAll } = useOperatorSnapshot();
+  const { navigateRoute, invalidateDeployment } = useOperatorSnapshot();
   return (
     <DeploymentRoute>
-      {(snapshot) => <OperatorSettingsView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />}
+      {(snapshot) => (
+        <OperatorSettingsView
+          snapshot={snapshot}
+          onNavigate={navigateRoute}
+          onMutated={invalidateDeployment}
+        />
+      )}
     </DeploymentRoute>
   );
 }
@@ -382,22 +391,30 @@ function AuditRoute() {
 }
 
 function UpgradesRoute() {
-  const { navigateRoute, invalidateAll } = useOperatorSnapshot();
+  const { navigateRoute, invalidateDeployment } = useOperatorSnapshot();
   return (
     <DeploymentRoute>
-      {(snapshot) => <OperatorUpgradesView snapshot={snapshot} onNavigate={navigateRoute} onMutated={invalidateAll} />}
+      {(snapshot) => (
+        <OperatorUpgradesView
+          snapshot={snapshot}
+          onNavigate={navigateRoute}
+          onMutated={invalidateDeployment}
+        />
+      )}
     </DeploymentRoute>
   );
 }
 
 function BackupsRoute() {
-  const { snapshot, invalidateAll } = useOperatorSnapshot();
+  const { snapshot, invalidateDeployment } = useOperatorSnapshot();
   if (snapshot.signIn === "browser") {
     return <Navigate to={OPERATOR_ROUTES[OPERATOR_HOME].path} replace />;
   }
   return (
     <DeploymentRoute>
-      {(fullSnapshot) => <OperatorBackupsView snapshot={fullSnapshot} onMutated={invalidateAll} />}
+      {(fullSnapshot) => (
+        <OperatorBackupsView snapshot={fullSnapshot} onMutated={invalidateDeployment} />
+      )}
     </DeploymentRoute>
   );
 }

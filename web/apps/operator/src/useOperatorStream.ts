@@ -14,7 +14,10 @@ const KNOWN_TOPICS: ReadonlySet<string> = new Set(Object.keys(TOPIC_QUERY_KEYS))
 export function useOperatorStream(signedIn: boolean): LiveStreamStatus {
   const queryClient = useQueryClient();
   const refresh = useCallback(
-    () => void queryClient.invalidateQueries({ queryKey: operatorQueryKeys.all }),
+    () =>
+      void queryClient.invalidateQueries({
+        queryKey: operatorQueryKeys.deploymentPrefix(),
+      }),
     [queryClient],
   );
   return useLiveStream(
