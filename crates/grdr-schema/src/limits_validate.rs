@@ -373,6 +373,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             4_096,
         ),
         (
+            "server.operator.max_release_manifests",
+            u64::try_from(s.operator.max_release_manifests).unwrap_or(u64::MAX),
+            1,
+            4_096,
+        ),
+        (
+            "server.operator.max_release_manifest_bytes",
+            s.operator.max_release_manifest_bytes,
+            1_024,
+            16_777_216,
+        ),
+        (
             "server.operator.max_operator_note_chars",
             u64::try_from(s.operator.max_operator_note_chars).unwrap_or(u64::MAX),
             32,

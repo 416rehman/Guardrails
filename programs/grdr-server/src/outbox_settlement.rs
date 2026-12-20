@@ -120,10 +120,7 @@ impl OutboxWorker {
                 summary,
             );
         }
-        let hinted_ms = retry_after_secs.unwrap_or(0).saturating_mul(1_000);
-        let policy = tuning()?;
-        let delay_ms =
-            policy.clamp_delay_ms(hinted_ms.max(policy.backoff_ms(job.attempts, jitter_unit())));
+        let delay_ms = tuning()?.retry_delay_ms(job.attempts, retry_after_secs, jitter_unit());
         let next_ms = now.as_millisecond().saturating_add(delay_ms);
         let mut retry = env.clone();
         retry.ack = None;

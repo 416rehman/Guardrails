@@ -67,6 +67,7 @@ mod surfaces_holds;
 mod surfaces_operator;
 mod surfaces_operator_helpers;
 mod surfaces_operator_ops;
+mod surfaces_operator_releases;
 mod surfaces_provider;
 #[cfg_attr(
     not(test),
