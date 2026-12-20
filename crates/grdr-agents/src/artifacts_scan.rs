@@ -128,10 +128,13 @@ pub(crate) fn scan_route_set(
                 scan_single_file(spec, &target, device_name, now, limits, fs, warnings, out);
             }
             RouteScanMode::SkillDirs => {
+                let skill_home = (spec.scope == ArtifactScope::User)
+                    .then_some(home_root)
+                    .flatten();
                 scan_skill_dirs(
                     spec,
                     &target,
-                    home_root,
+                    skill_home,
                     device_name,
                     now,
                     limits,

@@ -19,7 +19,7 @@ pub(crate) trait AgentSourced {
 }
 
 pub(crate) struct ResolvedSet<E> {
-    entries: Vec<E>,
+    entries: Vec<(PathBuf, String, E)>,
     slots: BTreeMap<(PathBuf, String), usize>,
 }
 
@@ -86,14 +86,14 @@ impl<E: AgentSourced> ResolvedSet<E> {
     /// Adds `entry`, or merges its agents and metadata into the entry already held for the same
     /// real path and `variant`. Returns the slot.
     pub(crate) fn absorb(&mut self, resolved: PathBuf, variant: &str, entry: E) -> usize {
-        let key = (resolved, variant.to_owned());
+        let key = (resolved.clone(), variant.to_owned());
         let Some(&slot) = self.slots.get(&key) else {
             let slot = self.entries.len();
-            self.entries.push(entry);
+            self.entries.push((resolved, variant.to_owned(), entry));
             self.slots.insert(key, slot);
             return slot;
         };
-        if let Some(held) = self.entries.get_mut(slot) {
+        if let Some((_, _, held)) = self.entries.get_mut(slot) {
             let mut agents = held.source_agents().to_vec();
             agents.extend_from_slice(entry.source_agents());
             held.set_source_agents(agents);
@@ -103,6 +103,13 @@ impl<E: AgentSourced> ResolvedSet<E> {
     }
 
     pub(crate) fn into_entries(self) -> Vec<E> {
+        self.entries
+            .into_iter()
+            .map(|(_, _, entry)| entry)
+            .collect()
+    }
+
+    pub(crate) fn into_keyed_entries(self) -> Vec<(PathBuf, String, E)> {
         self.entries
     }
 }

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::mpsc::{SyncSender, sync_channel};
 
 use grdr_model::ArtifactEntry;
 use grdr_peer_os::OsLocalFs;
@@ -25,6 +26,35 @@ use crate::workspace_hash::{build_entry, collect_ws_skill_files};
 use crate::workspace_routes::{WorkspaceRouteSet, WsRoute, WsScanMode, load_workspace_route_set};
 
 static WORKSPACE_ROUTE_SET: OnceLock<WorkspaceRouteSet> = OnceLock::new();
+static WORKSPACE_WORKER: OnceLock<Option<SyncSender<WsScanJob>>> = OnceLock::new();
+
+struct WsScanJob {
+    state: DaemonState,
+    raw_path: PathBuf,
+    tentative_key: (PathBuf, String),
+    digest: String,
+    device_name: String,
+    now: Timestamp,
+    limits: WsScanLimits,
+}
+
+struct InFlightGuard<'a> {
+    state: &'a DaemonState,
+    keys: Vec<(PathBuf, String)>,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.keys.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.state.inner.lock() {
+            for key in self.keys.drain(..) {
+                guard.workspace_artifacts.abandon(&key);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WsScanLimits {
@@ -157,28 +187,35 @@ pub(crate) fn enqueue_session_workspace(state: &DaemonState, cwd: &str, now: Tim
         }
         guard.hostname.clone()
     };
-    let state_bg = state.clone();
-    let digest = route_set.digest_hex.clone();
-    let spawn = std::thread::Builder::new()
+    let job = WsScanJob {
+        state: state.clone(),
+        raw_path,
+        tentative_key: tentative_key.clone(),
+        digest: route_set.digest_hex.clone(),
+        device_name,
+        now,
+        limits,
+    };
+    let tx = WORKSPACE_WORKER.get_or_init(|| spawn_worker(limits.max_cache_entries.max(1)));
+    let queued = tx
+        .as_ref()
+        .is_some_and(|sender| sender.try_send(job).is_ok());
+    if !queued && let Ok(mut guard) = state.inner.lock() {
+        guard.workspace_artifacts.abandon(&tentative_key);
+    }
+}
+
+fn spawn_worker(queue_cap: usize) -> Option<SyncSender<WsScanJob>> {
+    let (tx, rx) = sync_channel::<WsScanJob>(queue_cap);
+    std::thread::Builder::new()
         .name("grdr-ws-scan".into())
         .spawn(move || {
-            run_workspace_scan(
-                &state_bg,
-                raw_path,
-                tentative_key,
-                digest,
-                device_name,
-                now,
-                limits,
-            );
-        });
-    if spawn.is_err()
-        && let Ok(mut guard) = state.inner.lock()
-    {
-        guard
-            .workspace_artifacts
-            .abandon(&(PathBuf::from(cwd.trim()), route_set.digest_hex.clone()));
-    }
+            for job in rx {
+                run_workspace_scan(job);
+            }
+        })
+        .ok()
+        .map(|_| tx)
 }
 
 /// Pure pre-OS gate rejecting UNC/device/network paths, relative paths, and root-adjacent dirs.
@@ -194,57 +231,47 @@ pub(crate) fn accept_workspace_cwd(cwd: &str) -> Option<PathBuf> {
     Some(raw_path.to_path_buf())
 }
 
-fn run_workspace_scan(
-    state: &DaemonState,
-    raw_path: PathBuf,
-    tentative_key: (PathBuf, String),
-    digest: String,
-    device_name: String,
-    now: Timestamp,
-    limits: WsScanLimits,
-) {
-    let Ok(canonical_ws) = OsLocalFs.canonicalize_dir(&raw_path) else {
-        abandon_key(state, &tentative_key);
+fn run_workspace_scan(job: WsScanJob) {
+    let mut inflight = InFlightGuard {
+        state: &job.state,
+        keys: vec![job.tentative_key],
+    };
+    let Ok(canonical_ws) = OsLocalFs.canonicalize_dir(&job.raw_path) else {
         return;
     };
     if !is_local_non_network_path(&canonical_ws)
         || is_root_adjacent_dir(&canonical_ws)
         || !OsLocalFs.is_regular_dir_nofollow(&canonical_ws)
     {
-        abandon_key(state, &tentative_key);
         return;
     }
     let route_set = WORKSPACE_ROUTE_SET.get_or_init(load_workspace_route_set);
-    let canon_key = (canonical_ws.clone(), digest);
-    let already_cached = state
-        .inner
-        .lock()
-        .is_ok_and(|mut g| g.workspace_artifacts.touch(&canon_key));
-    if already_cached {
-        abandon_key(state, &tentative_key);
-        return;
+    let canon_key = (canonical_ws.clone(), job.digest);
+    if inflight.keys.first() != Some(&canon_key) {
+        let claimed = job.state.inner.lock().is_ok_and(|mut guard| {
+            guard
+                .workspace_artifacts
+                .try_begin(&canon_key, job.limits.max_cache_entries)
+        });
+        if !claimed {
+            return;
+        }
+        inflight.keys.push(canon_key.clone());
     }
     let found = scan_workspace_routes(
         &canonical_ws,
         &route_set.routes,
-        &device_name,
-        now,
-        limits,
+        &job.device_name,
+        job.now,
+        job.limits,
         &OsLocalFs,
     );
-    if let Ok(mut guard) = state.inner.lock() {
+    if let Ok(mut guard) = job.state.inner.lock() {
         let data = &mut *guard;
-        data.workspace_artifacts.abandon(&tentative_key);
         data.workspace_artifacts
-            .finish(canon_key, found, limits.max_cache_entries);
+            .finish(canon_key, found, job.limits.max_cache_entries);
         data.workspace_artifacts
             .merge_into(&mut data.discovery.artifacts);
-    }
-}
-
-fn abandon_key(state: &DaemonState, key: &(PathBuf, String)) {
-    if let Ok(mut guard) = state.inner.lock() {
-        guard.workspace_artifacts.abandon(key);
     }
 }
 

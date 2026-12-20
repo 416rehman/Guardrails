@@ -718,3 +718,86 @@ fn symlinked_skill_port_double_records_target_refuses_loop_and_blocks_escape_des
         format!("expected symlink loop warning, got {warnings:?}"),
     )
 }
+
+#[test]
+fn redacted_plugin_children_stay_distinct_and_workspace_symlink_cannot_descend_into_home()
+-> TestResult {
+    let box_dir = Sandbox::new("r2-b1-h2")?;
+    let managed = box_dir.mkdir("managed-claude")?;
+    box_dir.write(
+        "managed-claude/plugins/org-tools/.claude-plugin/plugin.json",
+        r#"{"name":"org-tools","version":"1.0.0"}"#,
+    )?;
+    box_dir.write(
+        "managed-claude/plugins/org-tools/skills/alpha/SKILL.md",
+        "Alpha.\n",
+    )?;
+    box_dir.write(
+        "managed-claude/plugins/org-tools/skills/beta/SKILL.md",
+        "Beta.\n",
+    )?;
+    let home = box_dir.mkdir("home")?;
+    let home_container = box_dir.mkdir("home/shared-container")?;
+    box_dir.write(
+        "home/shared-container/nested-home/SKILL.md",
+        "No descent.\n",
+    )?;
+    let ws = box_dir.mkdir("repo")?;
+    let ws_link = box_dir.mkdir("repo/.claude/skills/link-to-home")?;
+    let mut links = BTreeMap::new();
+    links.insert(clean_str(&ws_link), fs::canonicalize(&home_container)?);
+    let fs_mock = FaultFs {
+        links,
+        ..FaultFs::default()
+    };
+
+    let mut managed_dirs = BTreeMap::new();
+    managed_dirs.insert("claude-code".to_owned(), managed);
+    let catalogue = AgentCatalogue::embedded()?;
+    let limits = ArtifactScanLimits::from_embedded_limits()?;
+    let roots = ArtifactScanRoots {
+        home: Some(&home),
+        workspace: Some(&ws),
+        managed_dirs_by_agent: managed_dirs,
+        discover_os_managed_dirs: false,
+    };
+    let entries = scan_artifacts_with_options(
+        &catalogue,
+        "dev-host",
+        &roots,
+        limits,
+        Timestamp::now(),
+        &fs_mock,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+
+    let alpha = find_by_name(&entries, ArtifactKind::Skill, "alpha")
+        .ok_or("missing alpha plugin child skill")?;
+    let beta = find_by_name(&entries, ArtifactKind::Skill, "beta")
+        .ok_or("missing beta plugin child skill")?;
+    ensure(alpha.id != beta.id, "alpha and beta must stay distinct")?;
+    ensure(
+        !alpha.path.to_ascii_lowercase().contains("/users/")
+            && !alpha.path.to_ascii_lowercase().contains("/home/")
+            && !beta.path.to_ascii_lowercase().contains("/users/")
+            && !beta.path.to_ascii_lowercase().contains("/home/"),
+        format!(
+            "expected scrubbed paths, got {:?} and {:?}",
+            alpha.path, beta.path
+        ),
+    )?;
+    if cfg!(windows) {
+        ensure(
+            alpha.path == "<redacted-path>" && beta.path == "<redacted-path>",
+            format!(
+                "expected <redacted-path> on Windows, got {:?} and {:?}",
+                alpha.path, beta.path
+            ),
+        )?;
+    }
+    ensure(
+        find_by_name(&entries, ArtifactKind::Skill, "nested-home").is_none(),
+        "workspace symlink targeting a dir under home must not descend recursively",
+    )
+}

@@ -24,7 +24,7 @@ use crate::artifacts_scan::{
     scan_single_file, scan_skill_dirs, scrubbed_warning_path,
 };
 use crate::catalogue::PluginLayoutSpec;
-use crate::resolved_set::{ResolvedSet, resolved_path_via};
+use crate::resolved_set::ResolvedSet;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_plugin_route(
@@ -362,10 +362,9 @@ fn scan_plugin_children(
             out.absorb(target.clone(), kind_tag(entry.kind), entry);
         }
     }
-    for mut entry in children_set.into_entries() {
-        let resolved = resolved_path_via(fs, Path::new(&entry.path));
+    for (resolved, variant, mut entry) in children_set.into_keyed_entries() {
         attach_parent(&mut entry, parent_id, plugin);
-        out.absorb(resolved, kind_tag(entry.kind), entry);
+        out.absorb(resolved, &variant, entry);
     }
 }
 

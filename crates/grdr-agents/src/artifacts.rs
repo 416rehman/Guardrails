@@ -375,7 +375,7 @@ pub fn scan_artifacts_with_options(
     if let Some(ws) = roots.workspace {
         scan_route_set(
             ws,
-            roots.home,
+            None,
             &compiled.workspace,
             device_name,
             now,
@@ -389,7 +389,7 @@ pub fn scan_artifacts_with_options(
     for (managed_root, routes) in &compiled.managed_by_agent {
         scan_route_set(
             managed_root,
-            roots.home,
+            None,
             routes,
             device_name,
             now,
