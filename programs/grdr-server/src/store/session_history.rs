@@ -53,17 +53,33 @@ impl AppState {
         for row in rows {
             if let Some(raw) = row.columns.get(&receipt_col)
                 && let Ok(receipt) = serde_json::from_str::<DecisionReceipt>(raw)
-                && receipt.session_id == session_id
+                && (receipt.session_id == session_id
+                    || receipt.root_session_id.as_deref() == Some(session_id))
             {
                 history.receipts.push(receipt);
             } else if let Some(raw) = row.columns.get(&attempt_col)
                 && let Ok(attempt) = serde_json::from_str::<ActionAttempt>(raw)
-                && attempt.session_id == session_id
+                && (attempt.session_id == session_id
+                    || row.root_session_id.as_deref() == Some(session_id))
             {
                 history.attempts.push(attempt);
             }
         }
         history
+    }
+}
+
+#[cfg(test)]
+impl SessionHistory {
+    pub(super) fn receipt_ids(&self) -> Vec<&str> {
+        self.receipts
+            .iter()
+            .map(|r| r.receipt_id.as_str())
+            .collect()
+    }
+
+    pub(super) fn attempt_ids(&self) -> Vec<&str> {
+        self.attempts.iter().map(|a| a.id.as_str()).collect()
     }
 }
 

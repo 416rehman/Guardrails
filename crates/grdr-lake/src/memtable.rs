@@ -64,17 +64,26 @@ impl Memtable {
         {
             return Ok(AppendDisposition::AlreadyBuffered);
         }
-        if self.total_bytes >= budget_bytes {
+        let size = batch_bytes(&batch);
+        if size > budget_bytes {
             return Err(CodedError::new(
                 CODE_LAKE_MEMTABLE_FULL,
                 format!(
-                    "Lake memtable holds {} bytes, at its budget of {budget_bytes} bytes.",
+                    "Single lake batch of {size} bytes exceeds memtable budget of {budget_bytes} bytes."
+                ),
+                "Increase server.lake.memtable_budget_bytes or reduce batch size.",
+            ));
+        }
+        if self.total_bytes.saturating_add(size) > budget_bytes {
+            return Err(CodedError::new(
+                CODE_LAKE_MEMTABLE_FULL,
+                format!(
+                    "Lake memtable holds {} bytes; adding {size} bytes would exceed its budget of {budget_bytes} bytes.",
                     self.total_bytes
                 ),
                 "Flush the lake before appending more batches.",
             ));
         }
-        let size = batch_bytes(&batch);
         self.total_bytes = self.total_bytes.saturating_add(size);
         let org_bytes = self.bytes.entry(org.to_string()).or_insert(0);
         *org_bytes = org_bytes.saturating_add(size);
@@ -268,8 +277,9 @@ mod tests {
     #[test]
     fn a_full_memtable_refuses_appends_until_flushed() {
         let mut mem = Memtable::default();
-        mem.push("org", batch(0, 10), 1).unwrap();
-        let Err(err) = mem.push("org", batch(1, 10), 1) else {
+        let one = super::batch_bytes(&batch(0, 10));
+        mem.push("org", batch(0, 10), one).unwrap();
+        let Err(err) = mem.push("org", batch(1, 10), one) else {
             panic!("append over budget accepted");
         };
         assert_eq!(err.code, CODE_LAKE_MEMTABLE_FULL);
@@ -281,7 +291,28 @@ mod tests {
             .collect();
         mem.drop_flushed("org", &flushed);
         assert_eq!(mem.total_bytes(), 0);
-        mem.push("org", batch(1, 10), 1).unwrap();
+        mem.push("org", batch(1, 10), one).unwrap();
+    }
+
+    #[test]
+    fn append_rejects_when_batch_alone_or_sum_exceeds_budget() {
+        let mut mem = Memtable::default();
+        let first = batch(0, 10);
+        let first_bytes = super::batch_bytes(&first);
+        let Err(single_err) = mem.push("org", first.clone(), first_bytes.saturating_sub(1)) else {
+            panic!("single batch over budget accepted");
+        };
+        assert_eq!(single_err.code, CODE_LAKE_MEMTABLE_FULL);
+        assert!(single_err.message.contains("Single lake batch"));
+        assert_eq!(mem.total_bytes(), 0);
+
+        let tight_budget = first_bytes.saturating_add(10);
+        mem.push("org", first, tight_budget).unwrap();
+        let Err(sum_err) = mem.push("org", batch(1, 10), tight_budget) else {
+            panic!("sum over budget accepted");
+        };
+        assert_eq!(sum_err.code, CODE_LAKE_MEMTABLE_FULL);
+        assert_eq!(mem.total_bytes(), first_bytes);
     }
 
     #[test]

@@ -101,6 +101,9 @@ fn build_record(item: &PayloadItem<'_>, slot: &RecordSlot<'_>) -> LakeRecord {
     let event_id = text(kind.id_key())
         .unwrap_or_else(|| format!("evt-bus-{}-{}", slot.bus_offset, slot.index));
     let session_id = text("session_id").unwrap_or_else(|| format!("sess-{}", slot.device_id));
+    let root_session_id = text("root_session_id")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| session_id.clone());
     let target = text("target");
 
     let mut fields = BTreeMap::new();
@@ -137,7 +140,7 @@ fn build_record(item: &PayloadItem<'_>, slot: &RecordSlot<'_>) -> LakeRecord {
             .saturating_add(1),
         retention_class: RetentionClass::Decision,
         category: kind.category().into(),
-        root_session_id: session_id.clone(),
+        root_session_id,
         session_id,
         tool_call_id: (kind == RecordKind::Attempt)
             .then(|| text("span_id"))
@@ -245,6 +248,26 @@ mod tests {
         assert_eq!(lake.records.len(), 1);
         assert_eq!(lake.records[0].event_id, "evt-bus-3-0");
         assert_eq!(lake.records[0].session_id, "sess-device-9");
+        assert_eq!(lake.records[0].root_session_id, "sess-device-9");
         assert!(lake.records[0].content_fields.is_empty());
+    }
+
+    #[test]
+    fn delegated_child_keeps_its_root_session_id() {
+        let payload = serde_json::json!({
+            "device_id": "device-1",
+            "receipts": [
+                {"receipt_id": "r-child", "session_id": "child-1", "root_session_id": "root-1", "verdict": "allow"},
+                {"receipt_id": "r-blank", "session_id": "child-2", "root_session_id": "", "verdict": "allow"}
+            ],
+            "attempts": [{"id": "a-child", "session_id": "child-1", "root_session_id": "root-1"}]
+        });
+        let lake = lake_batch_from_payload(9, "device-1", payload.to_string().as_bytes(), 12);
+        assert_eq!(lake.records[0].session_id, "child-1");
+        assert_eq!(lake.records[0].root_session_id, "root-1");
+        assert_eq!(lake.records[1].session_id, "child-2");
+        assert_eq!(lake.records[1].root_session_id, "child-2");
+        assert_eq!(lake.records[2].session_id, "child-1");
+        assert_eq!(lake.records[2].root_session_id, "root-1");
     }
 }

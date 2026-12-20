@@ -315,7 +315,7 @@ impl ApiError {
             )
         };
         let mut metadata = BTreeMap::new();
-        if code == ConnectCode::ResourceExhausted
+        if err.code == CODE_INGEST_BACKPRESSURE
             && let Some(seconds) = ingest_retry_after_s()
         {
             metadata.insert(RETRY_AFTER_SECS_KEY.into(), seconds.to_string());
@@ -475,4 +475,32 @@ pub fn encode_connect_error(encoding: WireEncoding, request_id: &str, err: &ApiE
     }
     apply_common_headers(resp.headers_mut(), request_id, None);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_coded_attaches_retry_after_only_for_ingest_backpressure() {
+        let backpressure =
+            ApiError::from_coded(CodedError::new(CODE_INGEST_BACKPRESSURE, "busy", "retry"));
+        assert!(backpressure.0.metadata.contains_key(RETRY_AFTER_SECS_KEY));
+
+        let other = ApiError::from_coded(CodedError::new(CODE_CONFLICT, "conflict", "refresh"));
+        assert!(!other.0.metadata.contains_key(RETRY_AFTER_SECS_KEY));
+
+        let exhausted_without_meta = ApiError::new(ApiErrorInner {
+            code: ConnectCode::ResourceExhausted,
+            grdr_code: CODE_CONFLICT.into(),
+            reason: "QUOTA_EXCEEDED".into(),
+            class: ErrorClass::RateLimit,
+            message: "quota".into(),
+            fix: "wait".into(),
+            metadata: BTreeMap::new(),
+        });
+        let resp = encode_connect_error(WireEncoding::Json, "req-quota", &exhausted_without_meta);
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(resp.headers().get(header::RETRY_AFTER).is_none());
+    }
 }

@@ -30,6 +30,9 @@ impl EmbeddedStorage {
     pub(crate) fn run_store_cycle(&self, now_ms: i64) {
         let outcome = self.store_cycle(now_ms).unwrap_or_else(|err| {
             tracing::error!(code = %err.code, message = %err.message, "lake store cycle failed");
+            if let Err(lag_err) = self.refresh_pending() {
+                tracing::warn!(code = %lag_err.code, "bus lag refresh failed after cycle error");
+            }
             StoreCycleOutcome::Failed {
                 at_ms: now_ms,
                 code: err.code,
@@ -46,7 +49,7 @@ impl EmbeddedStorage {
         let Some(fence) = self.writer_fence()? else {
             return Ok(StoreCycleOutcome::Standby { at_ms: now_ms });
         };
-        self.consume_events(&mut cursor, fence, now_ms)?;
+        self.consume_events(&mut cursor, fence, now_ms, false)?;
         let stats = self.lake.memtable_stats(&self.org_ctx)?;
         if self
             .schedule
@@ -82,12 +85,14 @@ impl EmbeddedStorage {
     }
 
     /// Buffers bus messages after the furthest durable or buffered offset until the bus is
-    /// drained or the memtable reaches the flush trigger; a full memtable flushes early.
+    /// drained or the memtable reaches the flush trigger. When `drain_all` is true, hitting the
+    /// trigger flushes and keeps draining until the bus tail is empty.
     fn consume_events(
         &self,
         cursor: &mut StoreCursor,
         fence: FencingToken,
         now_ms: i64,
+        drain_all: bool,
     ) -> Result<(), CodedError> {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
         let mut flushed_for_room = false;
@@ -138,6 +143,10 @@ impl EmbeddedStorage {
             }
             let stats = self.lake.memtable_stats(&self.org_ctx)?;
             if stats.bytes >= self.schedule.flush_trigger_bytes {
+                if drain_all {
+                    self.flush_and_commit(fence, now_ms)?;
+                    continue;
+                }
                 return Ok(());
             }
         }
@@ -199,13 +208,13 @@ impl EmbeddedStorage {
         &self,
         now_ms: i64,
     ) -> Result<Option<LakeCompactionResult>, CodedError> {
+        let Some(fence) = self.writer_fence()? else {
+            return Ok(None);
+        };
         let org = self.org_ctx.organisation_id().as_str().to_string();
         self.lock_activity()?
             .compaction_attempt_ms
             .insert(org.clone(), now_ms);
-        let Some(fence) = self.writer_fence()? else {
-            return Ok(None);
-        };
         let result = self.lake.compact_and_retain(&self.org_ctx, fence, now_ms)?;
         self.lock_activity()?.last_compaction_ms.insert(org, now_ms);
         tracing::info!(
@@ -223,7 +232,7 @@ impl EmbeddedStorage {
     pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
         let mut cursor = self.lock_cursor()?;
         let fence = self.claim_store_writer()?;
-        self.consume_events(&mut cursor, fence, now_ms)?;
+        self.consume_events(&mut cursor, fence, now_ms, false)?;
         let flushed = self.flush_and_commit(fence, now_ms)?;
         self.refresh_pending()?;
         Ok(flushed)
@@ -242,11 +251,14 @@ impl EmbeddedStorage {
     ) -> Result<ErasureReceipt, CodedError> {
         let mut cursor = self.lock_cursor()?;
         let fence = self.claim_store_writer()?;
-        // Events the bus holds but the lake has not read yet would otherwise land after the
-        // erasure, so the lake reads them first and the erasure covers them.
-        self.consume_events(&mut cursor, fence, now_ms)?;
-        self.lake
-            .erase_session(&self.org_ctx, root_session_id, reason, now_ms)
+        // Drain the full bus tail (flushing on trigger) so events past the trigger window
+        // cannot land after erasure completes.
+        self.consume_events(&mut cursor, fence, now_ms, true)?;
+        let receipt = self
+            .lake
+            .erase_session(&self.org_ctx, root_session_id, reason, now_ms)?;
+        self.refresh_pending()?;
+        Ok(receipt)
     }
 
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {

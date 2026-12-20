@@ -174,6 +174,14 @@ impl EmbeddedStorage {
         )?;
 
         let bus = Arc::new(bus);
+        let initial_pending = bus
+            .lag(
+                &TenantCtx::Single(org_ctx.clone()),
+                STORE_CONSUMER_GROUP,
+                EVENTS_STREAM,
+                STORE_PARTITION,
+            )?
+            .pending_messages;
         let lease = WriterLease::start(jobs.clone(), bus.clone(), lease)?;
         Ok(Self {
             org_ctx,
@@ -187,7 +195,7 @@ impl EmbeddedStorage {
             schedule: LakeSchedule::from_embedded_limits()?,
             store_cursor: Mutex::default(),
             store_activity: Mutex::new(StoreActivity::new()),
-            pending_messages: AtomicU64::new(0),
+            pending_messages: AtomicU64::new(initial_pending),
             #[cfg(test)]
             bus_appends_fail: std::sync::atomic::AtomicBool::new(false),
             _dir_lock: dir_lock,
