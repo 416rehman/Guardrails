@@ -15,7 +15,7 @@ on:
       - "contracts/server-boot.toml"
       - "crates/grdr-server-config/**"
       - "programs/grdr-server/**"
-      - "security/supply-chain/build-tools.toml"
+      - "security/supply-chain/**"
       - ".github/actions/pins/**"
       - ".github/workflows/helm-install.yml"
   push:
@@ -27,7 +27,7 @@ on:
       - "contracts/server-boot.toml"
       - "crates/grdr-server-config/**"
       - "programs/grdr-server/**"
-      - "security/supply-chain/build-tools.toml"
+      - "security/supply-chain/**"
       - ".github/actions/pins/**"
       - ".github/workflows/helm-install.yml"
   workflow_dispatch:
@@ -79,4 +79,4 @@ jobs:
         env:
           KIND_NODE_IMAGE: ${{ steps.node.outputs.image }}
           REGISTRY_IMAGE: ${{ steps.registry.outputs.image }}
-        run: deploy/qa/helm-install.sh
+        run: bash deploy/qa/helm-install.sh
