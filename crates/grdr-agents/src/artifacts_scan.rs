@@ -3,6 +3,7 @@
 
 //! Symlink-safe filesystem walker and bounded Merkle tree hashing for agent artifacts.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use grdr_crypto::{Sha256Hasher, encode_lower_hex};
@@ -11,7 +12,9 @@ use jiff::Timestamp;
 use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, slugify_id};
 use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 
+use crate::artifact_identity::{artifact_id, kind_tag};
 use crate::parse::display_path;
+use crate::resolved_set::{AgentSourced, ResolvedSet, resolved_path};
 
 const MAX_ARTIFACT_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ARTIFACT_FILES: usize = 2000;
@@ -38,7 +41,7 @@ pub(crate) struct ArtifactRouteSpec {
     pub(crate) relative_path: String,
     pub(crate) kind: ArtifactKind,
     pub(crate) scope: ArtifactScope,
-    pub(crate) source_agent: String,
+    pub(crate) source_agents: BTreeSet<String>,
     pub(crate) mode: RouteScanMode,
 }
 
@@ -51,7 +54,7 @@ pub(crate) fn scan_route_set(
     fs: &dyn LocalFsPort,
     scanned_paths: &mut Vec<String>,
     warnings: &mut Vec<String>,
-    out: &mut Vec<ArtifactEntry>,
+    out: &mut ResolvedSet<ArtifactEntry>,
 ) {
     for spec in routes {
         if validate_safe_rel_path(&spec.relative_path, false, false, false).is_err() {
@@ -81,7 +84,7 @@ pub(crate) fn scan_route_set(
                         fs,
                         warnings,
                     ) {
-                        out.push(entry);
+                        out.absorb(resolved_path(&target), kind_tag(spec.kind), entry);
                     }
                 }
             }
@@ -103,7 +106,7 @@ fn scan_dir_children(
     now: Timestamp,
     fs: &dyn LocalFsPort,
     warnings: &mut Vec<String>,
-    out: &mut Vec<ArtifactEntry>,
+    out: &mut ResolvedSet<ArtifactEntry>,
 ) {
     if !fs.is_regular_dir_nofollow(target) {
         return;
@@ -140,7 +143,7 @@ fn scan_dir_children(
             fs,
             warnings,
         ) {
-            out.push(entry);
+            out.absorb(resolved_path(&child_path), kind_tag(spec.kind), entry);
         }
     }
 }
@@ -153,7 +156,7 @@ fn scan_markdown_children(
     now: Timestamp,
     fs: &dyn LocalFsPort,
     warnings: &mut Vec<String>,
-    out: &mut Vec<ArtifactEntry>,
+    out: &mut ResolvedSet<ArtifactEntry>,
 ) {
     if !fs.is_regular_dir_nofollow(target) {
         return;
@@ -192,7 +195,7 @@ fn scan_markdown_children(
             fs,
             warnings,
         ) {
-            out.push(entry);
+            out.absorb(resolved_path(&child_path), kind_tag(spec.kind), entry);
         }
     }
 }
@@ -321,33 +324,23 @@ fn build_artifact_entry(
         risk_flags.push(ArtifactRiskFlag::BidiObfuscation);
     }
 
-    let scope_tag = match spec.scope {
-        ArtifactScope::User => "usr",
-        ArtifactScope::Workspace => "ws",
-        ArtifactScope::Managed => "mng",
+    let item = match spec.mode {
+        RouteScanMode::SingleFile => String::new(),
+        _ => root_path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
     };
-    let kind_tag = match spec.kind {
-        ArtifactKind::Skill => "skl",
-        ArtifactKind::Rule => "rul",
-        ArtifactKind::Plugin => "plg",
-        ArtifactKind::Command => "cmd",
-        ArtifactKind::Subagent => "sub",
-        ArtifactKind::Other => "oth",
-    };
-    let id = format!(
-        "art_{}_{}_{}",
-        kind_tag,
-        scope_tag,
-        slugify_id(name, 36, "artifact")
-    );
+    let id = artifact_id(spec.kind, spec.scope, &spec.relative_path, &item);
 
-    Some(ArtifactEntry {
+    let mut entry = ArtifactEntry {
         id,
         name: name.to_string(),
         kind: spec.kind,
         kind_other: None,
         scope: spec.scope,
-        source_agent: spec.source_agent.to_string(),
+        source_agent: String::new(),
+        source_agents: Vec::new(),
         path: display_path(root_path),
         content_digest: digest_hex,
         file_count,
@@ -359,7 +352,9 @@ fn build_artifact_entry(
         device_name: device_name.to_string(),
         user_id: None,
         detected_at: now,
-    })
+    };
+    entry.set_source_agents(spec.source_agents.iter().cloned().collect());
+    Some(entry)
 }
 
 fn contains_bidi_control(text: &str) -> bool {
