@@ -115,6 +115,15 @@ impl InstallerCatalog {
                 "Set server.release_manifest to the release-manifest.json published with the release.",
             )
         })?;
+        if !is_safe_token(&manifest.bundle_version) {
+            return Err(invalid(
+                format!(
+                    "The release manifest declares version `{}` that cannot be used safely.",
+                    manifest.bundle_version.escape_debug()
+                ),
+                "Publish the release manifest unchanged with an ASCII version token.",
+            ));
+        }
         if manifest.avoid {
             tracing::warn!(
                 version = %manifest.bundle_version,
@@ -191,13 +200,11 @@ impl Package {
                 (line, program_word, " && ")
             }
             Shell::Powershell => {
-                let expandable =
-                    |word: &str| format!("\"{}\"", word.replace('`', "``").replace('"', "`\""));
-                let program_word = expandable(program);
+                let program_word = powershell_expandable(program);
                 let line = format!(
                     "& {program_word} 'join' {} '--enrol-file' {}",
                     quote_value(origin),
-                    expandable(ENROL_FILE_NAME),
+                    powershell_expandable(ENROL_FILE_NAME),
                 );
                 (line, program_word, "; ")
             }
@@ -233,29 +240,65 @@ fn templates() -> Result<Vec<Template>, CodedError> {
         })
 }
 
+fn powershell_expandable(word: &str) -> String {
+    format!(
+        "\"{}\"",
+        word.replace('`', "``")
+            .replace('"', "`\"")
+            .replace('$', "`$")
+    )
+}
+
+fn is_safe_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+}
+
+fn is_plain_https_url(uri: &str) -> bool {
+    let Some(rest) = uri.strip_prefix(URL_SCHEME) else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let safe_chars = uri
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !matches!(c, '\'' | '"' | '$' | ';' | '`' | '\\'));
+    if !safe_chars {
+        return false;
+    }
+    url::Url::parse(uri).ok().is_some_and(|parsed| {
+        parsed.scheme() == "https"
+            && parsed.host_str().is_some_and(|host| !host.is_empty())
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+    })
+}
+
 /// Rejects a package the page could not put in a command line safely.
 fn check_artefact(artefact: &Artefact) -> Result<(), CodedError> {
-    let plain_name = !artefact.name.is_empty()
-        && artefact
-            .name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'));
-    let plain_url =
-        artefact.uri.starts_with(URL_SCHEME) && artefact.uri.chars().all(|c| c.is_ascii_graphic());
+    let plain_name = is_safe_token(&artefact.name)
+        && !matches!(artefact.name.as_str(), "." | "..")
+        && !artefact.name.starts_with('-');
+    let plain_arch = is_safe_token(&artefact.arch);
+    let plain_url = is_plain_https_url(&artefact.uri);
     let sha256_ok = artefact.sha256.len() == SHA256_HEX_LEN
         && artefact
             .sha256
             .chars()
             .all(|c| matches!(c, '0'..='9' | 'a'..='f'));
-    if plain_name && plain_url && sha256_ok {
+    if plain_name && plain_arch && plain_url && sha256_ok {
         return Ok(());
     }
     Err(invalid(
         format!(
-            "The release manifest lists `{}` with a file name, https address or SHA-256 that cannot be used in an install command.",
+            "The release manifest lists `{}` with a file name, architecture, https address or SHA-256 that cannot be used in an install command.",
             artefact.name.escape_debug()
         ),
-        "Publish the release manifest unchanged: a plain file name, an https address and a lower-case SHA-256.",
+        "Publish the release manifest unchanged: a plain file name, an ASCII architecture, an https address and a lower-case SHA-256.",
     ))
 }
 

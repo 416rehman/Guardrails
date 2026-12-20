@@ -9,7 +9,7 @@ platform = "macos"
 label = "macOS installer package ({{arch}})"
 shell = "posix"
 cli = "macos"
-install = "curl -fsSL -o {{file}} {{url}} && printf '%s  %s\\n' {{sha256}} {{file}} | shasum -a 256 -c - && sudo installer -pkg {{file}} -target /"
+install = "( _f={{file}}; trap 'rm -f -- \"$_f\"' EXIT; curl -fsSL -o \"$_f\" {{url}} && printf '%s  %s\\n' {{sha256}} \"$_f\" | shasum -a 256 -c - && sudo installer -pkg \"$_f\" -target / )"
 doctor = "{{cli}} doctor"
 notes = "Needs administrator rights. Place the signed enrolment file as enrol.toml in the folder you run the command from."
 
@@ -19,7 +19,7 @@ platform = "windows"
 label = "Windows installer ({{arch}})"
 shell = "powershell"
 cli = "windows"
-install = '''$f = Join-Path $env:TEMP {{file}}; Invoke-WebRequest -UseBasicParsing -Uri {{url}} -OutFile $f; if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne '{{sha256}}') { throw 'The download does not match the published SHA-256.' }; $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList '/i', $f, '/qn', '/norestart' -Wait -PassThru; if (@(0, 3010) -notcontains $p.ExitCode) { throw "msiexec exited with $($p.ExitCode)" }'''
+install = '''$f = Join-Path $env:TEMP {{file}}; try { Invoke-WebRequest -UseBasicParsing -Uri {{url}} -OutFile $f; if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne '{{sha256}}') { throw 'The download does not match the published SHA-256.' }; $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList '/i', $f, '/qn', '/norestart' -Wait -PassThru; if (@(0, 3010) -notcontains $p.ExitCode) { throw "msiexec exited with $($p.ExitCode)" } } finally { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }'''
 doctor = "& {{cli}} doctor"
 notes = "Run from an elevated PowerShell. Place the signed enrolment file as enrol.toml in the folder you run the command from."
 
@@ -30,7 +30,7 @@ label = "Debian and Ubuntu package ({{arch}})"
 shell = "posix"
 cli = "linux"
 exclude_names = ["-server"]
-install = "curl -fsSL -o {{file}} {{url}} && printf '%s  %s\\n' {{sha256}} {{file}} | sha256sum -c - && sudo apt-get install -y ./{{file}}"
+install = "( _f={{file}}; trap 'rm -f -- \"$_f\"' EXIT; curl -fsSL -o \"$_f\" {{url}} && printf '%s  %s\\n' {{sha256}} \"$_f\" | sha256sum -c - && sudo apt-get install -y \"./$_f\" )"
 doctor = "{{cli}} doctor"
 notes = "Place the signed enrolment file as enrol.toml in the folder you run the command from."
 
@@ -41,6 +41,6 @@ label = "Fedora and RHEL package ({{arch}})"
 shell = "posix"
 cli = "linux"
 exclude_names = ["-server"]
-install = "curl -fsSL -o {{file}} {{url}} && printf '%s  %s\\n' {{sha256}} {{file}} | sha256sum -c - && sudo dnf install -y ./{{file}}"
+install = "( _f={{file}}; trap 'rm -f -- \"$_f\"' EXIT; curl -fsSL -o \"$_f\" {{url}} && printf '%s  %s\\n' {{sha256}} \"$_f\" | sha256sum -c - && sudo dnf install -y \"./$_f\" )"
 doctor = "{{cli}} doctor"
 notes = "Place the signed enrolment file as enrol.toml in the folder you run the command from."

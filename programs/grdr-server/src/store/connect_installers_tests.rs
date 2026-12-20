@@ -147,10 +147,53 @@ fn a_package_that_cannot_be_quoted_safely_fails_the_whole_manifest() {
             DIGEST_A,
         ),
         artefact(
+            ".",
+            "macos-pkg",
+            "multi",
+            "https://dl.example.test/a",
+            DIGEST_A,
+        ),
+        artefact(
+            "..",
+            "macos-pkg",
+            "multi",
+            "https://dl.example.test/a",
+            DIGEST_A,
+        ),
+        artefact(
+            "-rf.pkg",
+            "macos-pkg",
+            "multi",
+            "https://dl.example.test/a",
+            DIGEST_A,
+        ),
+        artefact(
             "grdr.pkg",
             "macos-pkg",
             "multi",
             "http://dl.example.test/a",
+            DIGEST_A,
+        ),
+        artefact("grdr.pkg", "macos-pkg", "multi", "https:///a", DIGEST_A),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "multi",
+            r"https://dl.example.test\@evil.test/a",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "multi",
+            "https://user:pass@dl.example.test/a",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "multi",
+            "https://@dl.example.test/a",
             DIGEST_A,
         ),
         artefact(
@@ -158,6 +201,62 @@ fn a_package_that_cannot_be_quoted_safely_fails_the_whole_manifest() {
             "macos-pkg",
             "multi",
             "https://dl.example.test/a b",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "multi",
+            "https://dl.example.test/a\nb",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "multi",
+            "https://dl.example.test/a'b",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "multi",
+            "https://dl.example.test/a\"b",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "multi",
+            "https://dl.example.test/$x",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "multi",
+            "https://dl.example.test/a;id",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "multi",
+            "https://dl.example.test/`id`",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "x86_64;id",
+            "https://dl.example.test/a",
+            DIGEST_A,
+        ),
+        artefact(
+            "grdr.pkg",
+            "macos-pkg",
+            "x86_64\u{202e}",
+            "https://dl.example.test/a",
             DIGEST_A,
         ),
         artefact(
@@ -181,28 +280,45 @@ fn a_package_that_cannot_be_quoted_safely_fails_the_whole_manifest() {
 }
 
 #[test]
-fn a_quote_in_the_address_is_escaped_for_the_shell() {
-    let quoted = artefact(
-        "grdr.pkg",
-        "macos-pkg",
-        "multi",
-        "https://dl.example.test/a'b",
-        DIGEST_A,
-    );
-    let rows = rows(vec![quoted]);
-    assert!(rows[0].command.contains(r"a'\''b"), "{}", rows[0].command);
-    let msi = artefact(
-        "grdr.msi",
-        "windows-msi",
-        "x86_64",
-        "https://dl.example.test/a'b",
-        DIGEST_A,
-    );
-    assert!(rows_for(msi).command.contains("a''b"));
+fn invalid_bundle_version_fails_the_whole_manifest() {
+    for bad_version in ["", "1.2.3;id", "1.2.3\n", "1.2.3\u{202e}"] {
+        let doc = json!({"bundle_version": bad_version, "avoid": false, "artefacts": release()})
+            .to_string();
+        let err = InstallerCatalog::from_json(&doc).expect_err("rejected");
+        assert_eq!(err.code, CODE_CONNECT_INVALID);
+    }
 }
 
-fn rows_for(one: Value) -> InstallerSpec {
-    rows(vec![one]).remove(0)
+#[test]
+fn powershell_expandable_escapes_dollar_backtick_and_double_quote() {
+    assert_eq!(
+        powershell_expandable(r#"C:\Apps\$env:PATH\`q""#),
+        r#""C:\Apps\`$env:PATH\``q`"""#
+    );
+}
+
+#[test]
+fn install_commands_clean_up_downloaded_packages_on_exit() {
+    let rows = rows(release());
+    for row in &rows {
+        if row.platform == "windows" {
+            assert!(row.command.contains("try {"), "{}", row.command);
+            assert!(
+                row.command.contains(
+                    "} finally { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }"
+                ),
+                "{}",
+                row.command
+            );
+        } else {
+            assert!(row.command.starts_with("( _f='"), "{}", row.command);
+            assert!(
+                row.command.contains(r#"trap 'rm -f -- "$_f"' EXIT;"#),
+                "{}",
+                row.command
+            );
+        }
+    }
 }
 
 #[test]
