@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::enrol::EnrolCliError;
-use crate::fs_safe::{ensure_safe_dir_all, reject_symlinks_on_existing_prefixes};
+use crate::fs_safe::reject_symlinks_on_existing_prefixes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostPackagePlatform {
@@ -98,15 +98,41 @@ impl HostPackagePlatform {
 
 impl TempStagingGuard {
     pub(crate) fn create(label: &str) -> Result<Self, EnrolCliError> {
+        let mut rnd = [0_u8; 16];
+        grdr_crypto::fill_random(&mut rnd)
+            .map_err(|e| verify_err(format!("generate random staging suffix: {e}")))?;
+        let suffix = uuid::Builder::from_random_bytes(rnd).into_uuid().simple();
         let base = private_staging_base_dir();
-        let dir = base.join(format!(
-            "grdr-protect-{label}-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
+        let dir = base.join(format!("grdr-protect-{label}-{suffix}"));
         reject_symlinks_on_existing_prefixes(&dir).map_err(verify_err)?;
-        ensure_safe_dir_all(&dir, true)
+        create_new_private_dir(&dir)
             .map_err(|e| verify_err(format!("create private staging dir: {e}")))?;
         Ok(Self { dir })
+    }
+}
+
+fn create_new_private_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new()
+            .recursive(false)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(windows)]
+    {
+        fs::create_dir(dir).map_err(|e| e.to_string())?;
+        if let Err(err) = grdr_peer_os::fs_open::restrict_windows_private_dir(dir) {
+            let _ = fs::remove_dir(dir);
+            return Err(err.to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        fs::create_dir(dir).map_err(|e| e.to_string())
     }
 }
 
@@ -226,4 +252,24 @@ pub(crate) fn expected_extensions_label(candidates: &[HostPackagePlatform]) -> S
         .map(|p| format!("`*{}`", p.extension()))
         .collect::<Vec<_>>()
         .join(" or ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_new_private_dir_refuses_existing_directory() {
+        let dir = crate::fs_safe::private_test_base_dir().join(format!(
+            "grdr-stage-exists-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        create_new_private_dir(&dir).expect("first create must succeed");
+        assert!(
+            create_new_private_dir(&dir).is_err(),
+            "existing directory must be refused instead of reused"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

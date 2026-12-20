@@ -217,7 +217,53 @@ pub(crate) fn extract_install_mode_from_record_path(
             record.install_profile
         ));
     }
+    check_status_payload_matches_record(payload, &record)?;
     Ok(record)
+}
+
+fn check_status_payload_matches_record(
+    payload: &[u8],
+    record: &InstallModeRecord,
+) -> Result<(), String> {
+    let doc: serde_json::Value = serde_json::from_slice(payload)
+        .map_err(|e| format!("parse service status response: {e}"))?;
+    if let Some(status_version) = doc
+        .get("daemon_version")
+        .and_then(|v| (!v.is_null()).then_some(v))
+    {
+        let Some(raw) = status_version
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err("service status reported an invalid `daemon_version` field".to_owned());
+        };
+        if raw.trim_start_matches('v') != record.daemon_version.trim_start_matches('v') {
+            return Err(format!(
+                "service status version `{raw}` does not match install mode record version `{}`",
+                record.daemon_version
+            ));
+        }
+    }
+    if let Some(status_device) = doc
+        .get("device_id")
+        .and_then(|v| (!v.is_null()).then_some(v))
+    {
+        let Some(raw) = status_device
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err("service status reported an invalid `device_id` field".to_owned());
+        };
+        if raw != record.device_id {
+            return Err(format!(
+                "service status device_id `{raw}` does not match install mode record device_id `{}`",
+                record.device_id
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -235,7 +281,7 @@ mod tests {
         crate::fs_safe::ensure_safe_dir_all(&dir, false).expect("create test dir");
         let rec_path = dir.join("mode-record.json");
         let payload =
-            br#"{"install_profile":"protected","device_id":"dev-x","daemon_version":"0.9.9"}"#;
+            br#"{"install_profile":"protected","device_id":"dev-disk-1","daemon_version":"1.2.3"}"#;
 
         let missing = extract_install_mode_from_record_path(&rec_path, payload, false);
         assert!(
@@ -282,6 +328,25 @@ mod tests {
         assert_eq!(valid.install_profile, InstallProfile::Protected);
         assert_eq!(valid.device_id, "dev-disk-1");
         assert_eq!(valid.daemon_version, "1.2.3");
+
+        let mismatched_device =
+            br#"{"install_profile":"protected","device_id":"dev-other","daemon_version":"1.2.3"}"#;
+        assert!(
+            extract_install_mode_from_record_path(&rec_path, mismatched_device, false).is_err()
+        );
+        let mismatched_version =
+            br#"{"install_profile":"protected","device_id":"dev-disk-1","daemon_version":"0.9.9"}"#;
+        assert!(
+            extract_install_mode_from_record_path(&rec_path, mismatched_version, false).is_err()
+        );
+        let invalid_version =
+            br#"{"install_profile":"protected","device_id":"dev-disk-1","daemon_version":123}"#;
+        assert!(extract_install_mode_from_record_path(&rec_path, invalid_version, false).is_err());
+        let omitted_optional_fields = br#"{"install_profile":"protected"}"#;
+        assert!(
+            extract_install_mode_from_record_path(&rec_path, omitted_optional_fields, false)
+                .is_ok()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

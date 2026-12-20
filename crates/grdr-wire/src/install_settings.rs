@@ -866,10 +866,22 @@ mod tests {
         );
         assert_eq!(stripped_env.pgp_keyring_path, Some(default_keyring.clone()));
 
-        // Trusted data_dir layer configures explicit pgp_keyring_path under Protected mode.
+        // Custom data_dir and data_dir/state are treated as UserLayer under Protected mode.
+        let custom_layers = install_config_layers(
+            InstallProfile::Protected,
+            current_platform(),
+            &data_dir,
+            Some(&state_dir),
+        );
+        assert!(
+            custom_layers
+                .iter()
+                .all(|(_, trust)| *trust == InstallConfigLayerTrust::UserLayer),
+            "custom Protected data_dir layers must all be UserLayer: {custom_layers:?}"
+        );
         fs::write(data_dir.join(INSTALL_TOML_FILENAME), install_toml).expect("write install.toml");
 
-        let resolved = resolve_update_environment_with_dist_keyring(
+        let custom_data_env = resolve_update_environment_with_dist_keyring(
             InstallProfile::Protected,
             &data_dir,
             Some(&state_dir),
@@ -877,7 +889,11 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(resolved.pgp_keyring_path, Some(explicit_keyring.clone()));
+        assert_eq!(
+            custom_data_env.pgp_keyring_path,
+            Some(default_keyring.clone()),
+            "custom data_dir must not override pgp_keyring_path in Protected mode"
+        );
 
         // Oversized keyring file (> airgap.max_root_metadata_bytes) is rejected cleanly.
         let max_bytes = usize::try_from(

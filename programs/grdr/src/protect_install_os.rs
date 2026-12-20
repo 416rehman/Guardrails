@@ -16,11 +16,17 @@ use crate::protect_source::{HostPackagePlatform, VerifiedProtectPackage};
 /// only then starts the installer, so a package swapped after verification never runs elevated.
 /// Arguments: scratch base, package path, expected SHA-256, extension, then the installer command
 /// in which `@PKG@` stands for the verified copy.
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 const VERIFIED_INSTALL_SCRIPT: &str = r#"set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 umask 022
 base=$1; src=$2; want=$3; ext=$4
 shift 4
+if [ -L "$src" ] || [ ! -f "$src" ]; then
+  echo "package source must be a regular non-symlink file" >&2
+  exit 65
+fi
 dir=$(mktemp -d "$base/grdr-protect.XXXXXX")
 trap 'rm -rf "$dir"' EXIT HUP INT TERM
 chmod 755 "$dir"
@@ -569,6 +575,23 @@ mod tests {
             Err(EnrolCliError::ProtectVerificationFailed(_))
         ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verified_install_script_pins_path_and_rejects_symlinks_before_copy() {
+        let path_pos = VERIFIED_INSTALL_SCRIPT
+            .find("PATH=/usr/sbin:/usr/bin:/sbin:/bin")
+            .expect("script must pin PATH");
+        let guard_pos = VERIFIED_INSTALL_SCRIPT
+            .find(r#"if [ -L "$src" ] || [ ! -f "$src" ]; then"#)
+            .expect("script must reject symlink or non-regular source");
+        let cp_pos = VERIFIED_INSTALL_SCRIPT
+            .find(r#"cp -- "$src" "$pkg""#)
+            .expect("script copies source");
+        assert!(path_pos < guard_pos);
+        assert!(guard_pos < cp_pos);
+        assert!(VERIFIED_INSTALL_SCRIPT.contains("/usr/bin/sha256sum"));
+        assert!(VERIFIED_INSTALL_SCRIPT.contains("/usr/bin/shasum"));
     }
 
     #[cfg(unix)]

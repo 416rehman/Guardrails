@@ -57,15 +57,16 @@ pub fn install_config_layers(
                 InstallConfigLayerTrust::OsProtected,
             );
         }
-        push_unique_layer(
-            &mut out,
-            data_dir.join(INSTALL_TOML_FILENAME),
-            InstallConfigLayerTrust::OsProtected,
-        );
+        let data_trust = if custom_dir {
+            InstallConfigLayerTrust::UserLayer
+        } else {
+            InstallConfigLayerTrust::OsProtected
+        };
+        push_unique_layer(&mut out, data_dir.join(INSTALL_TOML_FILENAME), data_trust);
         push_unique_layer(
             &mut out,
             data_dir.join("state").join(INSTALL_TOML_FILENAME),
-            InstallConfigLayerTrust::OsProtected,
+            data_trust,
         );
         if custom_dir && let Some(dir) = state_dir {
             push_unique_layer(

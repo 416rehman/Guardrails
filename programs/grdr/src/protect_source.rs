@@ -32,7 +32,8 @@ use crate::fs_safe::{
 };
 use crate::protect_tuf::{
     load_protect_install_config, resolve_effective_tuf_pin_and_state_dir,
-    resolve_from_configured_update_source, verify_package_in_tuf_mirror,
+    resolve_from_configured_update_source, validate_binary_target_descriptor,
+    verify_package_in_tuf_mirror,
 };
 
 const DEPLOY_SIGSTORE_TRUSTED_ROOT: &str =
@@ -85,7 +86,7 @@ fn verify_explicit_package(
     opts: &ProtectOptions,
 ) -> Result<VerifiedProtectPackage, EnrolCliError> {
     check_regular_non_symlink(package, "--package")?;
-    let _ = self::stage::matching_platform_for_file(package)?;
+    let platform = self::stage::matching_platform_for_file(package)?;
     let file_name = package
         .file_name()
         .ok_or_else(|| verify_err("installer path missing filename"))?;
@@ -172,14 +173,17 @@ fn verify_explicit_package(
             now,
         )
         .map_err(map_airgap_err)?;
+        let (target_rel, desc) =
+            validate_binary_target_descriptor(&chain.targets.signed, &package_sha256, platform)?;
         let mut pkg = stage_verified_package(
             &staged_package,
             package_sha256,
             "package file",
             package.display().to_string(),
-            "tuf target digest".to_owned(),
+            format!("TUF verified target `{target_rel}`"),
             Some(staging),
         )?;
+        pkg.expected_version = Some(desc.version);
         pkg.pending_commit = chain
             .pending_watermarks
             .map(PendingProtectCommit::TufWatermarks);
@@ -370,7 +374,7 @@ mod tests {
         ensure_safe_dir_all(&dir, false).unwrap();
 
         let ext = HostPackagePlatform::current_candidates()[0].extension();
-        let pkg_name = format!("grdr-agent{ext}");
+        let pkg_name = format!("grdr-agent-{}{ext}", std::env::consts::ARCH);
         let verified_bytes = b"verified-installer-payload".to_vec();
         let pkg_sha = canonical_sha256(&verified_bytes);
         let pkg_path = dir.join(&pkg_name);
@@ -383,15 +387,15 @@ mod tests {
             .unwrap();
         let targets = sign_metadata(
             TargetsMetadata {
-                role: TufRole::Targets,
+                role: TufRole::Binaries,
                 version: 1,
                 expires: exp,
                 targets: BTreeMap::from([(
                     format!("packages/{pkg_name}"),
                     TargetDescriptor {
-                        role: TufRole::Targets,
-                        pack_kind: PackKind::SchemaPolicy,
-                        signer_class: SignerClass::ProjectContent,
+                        role: TufRole::Binaries,
+                        pack_kind: PackKind::Binary,
+                        signer_class: SignerClass::ProjectBinaries,
                         version: env!("CARGO_PKG_VERSION").to_owned(),
                         generation: 1,
                         sha256: pkg_sha.clone(),
@@ -408,7 +412,7 @@ mod tests {
                 version: 1,
                 expires: exp,
                 meta: BTreeMap::from([(
-                    TufRole::Targets,
+                    TufRole::Binaries,
                     SnapshotTargetRef {
                         version: 1,
                         sha256: canonical_sha256(&targets_raw),
@@ -462,6 +466,10 @@ mod tests {
             "installer_path must be privately staged, not original caller path"
         );
         assert_eq!(verified.package_sha256, pkg_sha);
+        assert_eq!(
+            verified.expected_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
         fs::write(&pkg_path, b"mutated-after-verification").unwrap();
         assert_eq!(
             fs::read(&verified.installer_path).unwrap(),
@@ -480,6 +488,111 @@ mod tests {
             "post-verification mutation must not alter flat-directory staged installer bytes"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_package_refuses_non_binary_tuf_targets_role() {
+        use std::collections::BTreeMap;
+
+        use grdr_crypto::SigningKeypair;
+        use grdr_update::{
+            PackKind, SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor,
+            TargetsMetadata, TimestampMetadata, TufRole, TufRootKind, sign_metadata,
+        };
+
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-tuf-role-{}", uuid::Uuid::now_v7().simple()));
+        let _ = fs::remove_dir_all(&dir);
+        ensure_safe_dir_all(&dir, false).unwrap();
+
+        let ext = HostPackagePlatform::current_candidates()[0].extension();
+        let pkg_name = format!("grdr-agent-{}{ext}", std::env::consts::ARCH);
+        let bytes = b"signed-as-content-not-binary".to_vec();
+        let pkg_sha = canonical_sha256(&bytes);
+        let pkg_path = dir.join(&pkg_name);
+        fs::write(&pkg_path, &bytes).unwrap();
+
+        let key = SigningKeypair::generate().unwrap();
+        let exp =
+            Timestamp::from_second(Timestamp::now().as_second().saturating_add(86_400)).unwrap();
+        let root = crate::airgap::airgap_s31_extended::mk_s31_root(TufRootKind::Project, &key, exp)
+            .unwrap();
+        let targets = sign_metadata(
+            TargetsMetadata {
+                role: TufRole::Targets,
+                version: 1,
+                expires: exp,
+                targets: BTreeMap::from([(
+                    format!("packages/{pkg_name}"),
+                    TargetDescriptor {
+                        role: TufRole::Targets,
+                        pack_kind: PackKind::SchemaPolicy,
+                        signer_class: SignerClass::ProjectContent,
+                        version: env!("CARGO_PKG_VERSION").to_owned(),
+                        generation: 1,
+                        sha256: pkg_sha,
+                        length: u64::try_from(bytes.len()).unwrap(),
+                    },
+                )]),
+            },
+            &[&key],
+        )
+        .unwrap();
+        let targets_raw = serde_json::to_vec(&targets.signed).unwrap();
+        let snap = sign_metadata(
+            SnapshotMetadata {
+                version: 1,
+                expires: exp,
+                meta: BTreeMap::from([(
+                    TufRole::Targets,
+                    SnapshotTargetRef {
+                        version: 1,
+                        sha256: canonical_sha256(&targets_raw),
+                        length: u64::try_from(targets_raw.len()).unwrap(),
+                    },
+                )]),
+                published_unix_s: None,
+            },
+            &[&key],
+        )
+        .unwrap();
+        let snap_raw = serde_json::to_vec(&snap.signed).unwrap();
+        let ts = sign_metadata(
+            TimestampMetadata {
+                version: 1,
+                expires: exp,
+                snapshot: SnapshotTargetRef {
+                    version: 1,
+                    sha256: canonical_sha256(&snap_raw),
+                    length: u64::try_from(snap_raw.len()).unwrap(),
+                },
+            },
+            &[&key],
+        )
+        .unwrap();
+        let root_path = dir.join("root.json");
+        let ts_path = dir.join("timestamp.json");
+        let snap_path = dir.join("snapshot.json");
+        let targets_path = dir.join("targets.json");
+        fs::write(&root_path, serde_json::to_vec(&root).unwrap()).unwrap();
+        fs::write(&ts_path, serde_json::to_vec(&ts).unwrap()).unwrap();
+        fs::write(&snap_path, serde_json::to_vec(&snap).unwrap()).unwrap();
+        fs::write(&targets_path, serde_json::to_vec(&targets).unwrap()).unwrap();
+
+        let fp = crate::airgap::airgap_bundle_tuf::root_fingerprint(&root.signed).unwrap();
+        let opts = ProtectOptions {
+            root: Some(root_path),
+            expected_fingerprint: Some(fp),
+            tuf_timestamp: Some(ts_path),
+            tuf_snapshot: Some(snap_path),
+            tuf_targets: Some(targets_path),
+            state_dir: Some(dir.join("state")),
+            ..ProtectOptions::default()
+        };
+        let err = verify_explicit_package(&pkg_path, &opts)
+            .expect_err("Targets/SchemaPolicy/ProjectContent must not authorise a system package");
+        assert!(matches!(err, EnrolCliError::ProtectVerificationFailed(_)));
         let _ = fs::remove_dir_all(&dir);
     }
 }
