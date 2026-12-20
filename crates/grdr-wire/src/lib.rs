@@ -22,6 +22,7 @@ pub mod enrolment_file;
 pub mod hook_spool;
 pub mod host_refusal;
 pub mod install_descriptor;
+pub mod install_file;
 pub mod install_layout;
 pub mod install_settings;
 mod install_settings_toml;

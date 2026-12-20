@@ -44,6 +44,7 @@ use crate::doctor::render::{compute_verdict, print_human_report, validate_doctor
 use crate::doctor::service_probe::SystemServiceProbe;
 use crate::doctor::table::{DOCTOR_SECTIONS, resolve_section_spec, supported_section_ids};
 use crate::egress::NetworkMode;
+use crate::enrol_install_status::InstallApplyRecord;
 use crate::fs_safe::read_bounded_utf8;
 use crate::version::{collect_version_report, load_local_install_config};
 use grdr_model::enrolment::{
@@ -230,6 +231,7 @@ pub fn collect_doctor_report_with_options(opts: &DoctorProbeOptions) -> DoctorRe
         _ => None,
     };
     let enrolment_result = load_enrolment_readonly(opts.profile, opts.state_dir.as_deref());
+    let install_apply = load_install_apply_readonly(opts.profile, opts.state_dir.as_deref());
     let discovery = discover_local_agents(opts.profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
     let version_report =
         collect_version_report(opts.profile, opts.state_dir.as_deref(), daemon_version);
@@ -246,6 +248,7 @@ pub fn collect_doctor_report_with_options(opts: &DoctorProbeOptions) -> DoctorRe
         service_result: &service_result,
         daemon_result: &daemon_result,
         enrolment_result: &enrolment_result,
+        install_apply: install_apply.as_ref(),
         discovery: &discovery,
         version_report: &version_report,
         install: &install,
@@ -385,6 +388,15 @@ pub fn load_enrolment_readonly(
     }
 }
 
+/// The last `grdr install apply` result, read without creating any folder.
+fn load_install_apply_readonly(
+    profile: InstallProfile,
+    override_dir: Option<&Path>,
+) -> Option<InstallApplyRecord> {
+    let dir = override_dir.map_or_else(|| default_readonly_state_dir(profile), Path::to_path_buf);
+    InstallApplyRecord::read(&dir, MAX_ENROL_STATE_BYTES)
+}
+
 fn default_readonly_state_dir(profile: InstallProfile) -> PathBuf {
     let wire_profile = match profile {
         InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
@@ -521,6 +533,88 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_install_apply_fails_the_enrolment_section_of_a_standalone_machine_only() {
+        let now = Timestamp::now();
+        let cfg = LocalInstallConfig::default();
+        let service = ServiceProbeResult::Running {
+            manager: ServiceManagerKind::SystemdSystem,
+            service_name: "grdr-daemon.service".into(),
+            pid: Some(4242),
+        };
+        let daemon = DaemonProbeResult::Unreachable {
+            detail: "not asked".into(),
+        };
+        let standalone = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
+            profile: InstallProfile::Protected,
+            capture_level: CaptureLevel::Metadata,
+            local_org_id: "org_local_standalone".into(),
+            history_preserved_entries: 0,
+            updated_at: now,
+        });
+        let discovery = sample_discovery(InstallProfile::Protected, true);
+        let versions = healthy_version_report(InstallProfile::Protected);
+        let net_env = NetworkEnvSnapshot::default();
+        let tls = MockTls(Ok(()));
+        let telemetry = MockTelemetry {
+            windows: false,
+            snapshot: WindowsTelemetryRegistrySnapshot::default(),
+        };
+        let processes = MockProcesses(Vec::new());
+        let failed = InstallApplyRecord::Failed {
+            code: "GRDR-INST-0001".into(),
+            reason: "GRDR-INST-0001: line 3: unknown field `key`".into(),
+            source: "/etc/grdr/install.toml".into(),
+            failed_at: now,
+        };
+        let ctx = DoctorProbeContext {
+            requested_profile: InstallProfile::Protected,
+            detected_profile: InstallProfile::Protected,
+            install_config: &cfg,
+            network_mode: NetworkMode::Standard,
+            allow_patterns: &[],
+            service_result: &service,
+            daemon_result: &daemon,
+            enrolment_result: &standalone,
+            install_apply: Some(&failed),
+            discovery: &discovery,
+            version_report: &versions,
+            network_env: &net_env,
+            tls_probe: &tls,
+            telemetry_reader: &telemetry,
+            process_source: &processes,
+            now,
+        };
+        let enrolment_of = |ctx: &DoctorProbeContext<'_>| {
+            build_doctor_report_from_context("host", Some("enrolment"), ctx)
+                .sections
+                .remove(0)
+        };
+        let section = enrolment_of(&ctx);
+        assert_eq!(section.state, DoctorSectionState::Fail);
+        assert_eq!(section.reason_code, "GRDR-INST-0001");
+        assert!(
+            section.summary.contains("stays standalone"),
+            "{}",
+            section.summary
+        );
+        assert!(section.fix.is_some());
+
+        let applied = InstallApplyRecord::Applied {
+            source: "/etc/grdr/install.toml".into(),
+            enrolled: false,
+            applied_at: now,
+        };
+        let healthy_again = DoctorProbeContext {
+            install_apply: Some(&applied),
+            ..ctx
+        };
+        assert_eq!(
+            enrolment_of(&healthy_again).reason_code,
+            codes::CODE_DOC_ENROL_STANDALONE
+        );
+    }
+
+    #[test]
     fn protected_profile_fails_and_names_service_when_daemon_and_service_missing() {
         let now = Timestamp::now();
         let cfg = LocalInstallConfig::default();
@@ -578,6 +672,7 @@ mod tests {
             service_result: &service,
             daemon_result: &daemon,
             enrolment_result: &enrolment,
+            install_apply: None,
             discovery: &discovery,
             version_report: &versions,
             install: &install,
@@ -692,6 +787,7 @@ mod tests {
             service_result: &service,
             daemon_result: &daemon,
             enrolment_result: &enrolment,
+            install_apply: None,
             discovery: &discovery,
             version_report: &versions,
             install: &install,
@@ -808,6 +904,7 @@ mod tests {
             service_result: &service,
             daemon_result: &daemon,
             enrolment_result: &enrolment,
+            install_apply: None,
             discovery: &discovery,
             version_report: &versions,
             install: &install,
@@ -950,6 +1047,7 @@ mod tests {
             service_result: &service,
             daemon_result: &daemon,
             enrolment_result: &enrolment,
+            install_apply: None,
             discovery: &discovery,
             version_report: &versions,
             install: &install,
@@ -1022,6 +1120,7 @@ mod tests {
             service_result: &service,
             daemon_result: &daemon,
             enrolment_result: &enrolment,
+            install_apply: None,
             discovery: &discovery,
             version_report: &versions,
             install: &install,

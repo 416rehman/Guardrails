@@ -18,6 +18,7 @@ use crate::doctor::model::{
 use crate::doctor::probes_env::sanitize_origin_url;
 use crate::egress::{NetworkMode, check_destination_allowed, parse_endpoint_host_port};
 use crate::enrol_credential::trust_of;
+use crate::enrol_install_status::InstallApplyRecord;
 use crate::enrol_tls::{OriginTrust, https_origin};
 use crate::server_preflight::{env_ssl_cert_file, probe_https_endpoint_tls};
 
@@ -31,6 +32,29 @@ impl ServerTlsProbePort for SystemServerTlsProbe {
 }
 
 pub fn probe_enrolment(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
+    let report = probe_enrolment_state(ctx);
+    match (ctx.install_apply, ctx.enrolment_result) {
+        (
+            Some(InstallApplyRecord::Failed { code, reason, .. }),
+            EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone { .. }),
+        ) => DoctorSectionReport {
+            state: DoctorSectionState::Fail,
+            severity: DoctorSectionState::Fail.severity(),
+            reason_code: code.clone(),
+            summary: format!(
+                "The install settings file could not be applied, so this machine stays standalone: {reason}"
+            ),
+            fix: Some(
+                "Correct the install settings file and run `grdr install apply`, or enrol with `grdr join`."
+                    .to_owned(),
+            ),
+            ..report
+        },
+        _ => report,
+    }
+}
+
+fn probe_enrolment_state(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
     let uplink_health = daemon_uplink_health(ctx.daemon_result);
     match ctx.enrolment_result {
         EnrolmentLoadResult::Invalid { detail } => DoctorSectionReport {

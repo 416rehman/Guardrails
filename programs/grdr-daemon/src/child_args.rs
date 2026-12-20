@@ -115,21 +115,18 @@ pub(crate) fn build_updater_args(
     install_profile: InstallProfile,
     authority: UpdaterAuthority,
 ) -> Result<Vec<String>, DaemonError> {
-    #[cfg(windows)]
-    let registry_authority = grdr_peer_os::win_registry::read_windows_update_authority();
-    #[cfg(not(windows))]
-    let registry_authority = None;
     let dist_keyring = grdr_ports::dist::load_embedded_dist_manifest()
         .map_err(|e| DaemonError::InitFailed(format!("load embedded dist.toml: {e}")))?
         .trust
         .linux_pgp_keyring_path;
-    let env_authority = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
-    let update_env = grdr_wire::install_settings::resolve_update_environment_with_dist_keyring(
+    let crate::managed_config::ManagedUpdateEnvironment {
+        resolved: update_env,
+        registry_authority,
+        env_authority,
+    } = crate::managed_config::resolve_managed_update_environment(
         install_profile,
         data_dir,
-        Some(state_dir),
-        registry_authority,
-        env_authority.as_deref(),
+        state_dir,
         (!dist_keyring.is_empty()).then_some(dist_keyring.as_str()),
     );
     let channel = update_env

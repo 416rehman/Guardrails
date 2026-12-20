@@ -20,6 +20,7 @@ import struct
 import sys
 import tomllib
 import tempfile
+import tomllib
 import unittest
 import unittest.mock
 import xml.etree.ElementTree as ET
@@ -446,7 +447,13 @@ class ReleaseToolsTests(unittest.TestCase):
             rt.ROOT / "security" / "fuzz-targets.toml",
             rt.ROOT / ".clusterfuzzlite" / "build.sh",
         )
-        self.assertEqual(len(names), 15)
+        expected = sorted(p.stem for p in (rt.ROOT / "fuzz" / "fuzz_targets").glob("*.rs"))
+        self.assertTrue(expected)
+        self.assertEqual(sorted(names), expected)
+        self.assertIn("fuzz_hook_capture", names)
+        fuzz_cargo = tomllib.loads((rt.ROOT / "fuzz" / "Cargo.toml").read_text("utf-8"))
+        cargo_bins = sorted(str(entry["name"]) for entry in fuzz_cargo.get("bin", []))
+        self.assertEqual(cargo_bins, expected)
         st.verify_containerfile_hardening(rt.ROOT / "deploy" / "docker" / "Containerfile.server")
         st.verify_containerfile_hardening(rt.ROOT / "deploy" / "release" / "fips" / "Containerfile.server-fips")
 

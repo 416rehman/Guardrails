@@ -214,4 +214,15 @@ impl BrandManifest {
             .collect();
         (!compact.is_empty()).then(|| format!("SOFTWARE\\{compact}"))
     }
+
+    /// Registry subkey under `HKLM` where an administrator's policy for this product lives
+    /// (Group Policy, Intune or any registry-based manager): `SOFTWARE\Policies\<compact product name>`.
+    #[must_use]
+    pub fn windows_policy_registry_subkey(&self) -> Option<String> {
+        self.windows_product_registry_subkey().and_then(|product| {
+            product
+                .strip_prefix("SOFTWARE\\")
+                .map(|name| format!("SOFTWARE\\Policies\\{name}"))
+        })
+    }
 }
