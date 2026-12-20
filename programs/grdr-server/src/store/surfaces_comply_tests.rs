@@ -2598,6 +2598,20 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
             .iter()
             .any(|f| f.id == beta_finding_id)
     );
+    assert!(
+        state
+            .incidents_for(org_b)
+            .await
+            .iter()
+            .any(|inc| inc.finding_ids.contains(&beta_finding_id))
+    );
+    assert!(
+        !state
+            .incidents_for(org_a)
+            .await
+            .iter()
+            .any(|inc| inc.finding_ids.contains(&beta_finding_id))
+    );
 
     // H2: Pseudonym-only hold protects matching attempts and receipts in trim_retained.
     {
