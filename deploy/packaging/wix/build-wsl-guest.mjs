@@ -215,7 +215,10 @@ export function verifyStagedWslGuests(servicesPath, stageDir, platforms) {
   const { packageName } = guestDecl;
   const verified = [];
   for (const target of selectTargets(guestDecl, platforms)) {
-    const { dest, digestPath } = stagePaths(stageDir, target, packageName);
+    const { destDir, dest, digestPath } = stagePaths(stageDir, target, packageName);
+    if (!lstatSync(destDir).isDirectory()) {
+      throw new Error(`staged WSL2 guest parent directory must be a regular directory: ${destDir}`);
+    }
     assertRegularFile(dest, "staged WSL2 guest binary");
     assertRegularFile(digestPath, "staged WSL2 guest digest");
     validateElf64ForTarget(dest, target);

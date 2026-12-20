@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Secret detection for outbound text: the product's content recognisers (`packs/lists/content-recognisers.yaml`)
-//! plus the header names, auth schemes and key separators in `packs/lists/secret-markers.yaml` (`D-10`, `P8`).
+//! plus the secret key names and auth schemes in `packs/lists/secret-markers.yaml` (`D-10`, `P8`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -31,9 +31,8 @@ const KNOWN_KEYS: &[&str] = &[
     "max_redacted_chars",
     "replacement",
     "min_credential_chars",
-    "auth_headers",
+    "secret_key_names",
     "auth_schemes",
-    "key_separators",
 ];
 
 static DEFAULT_SECRET_MARKERS: OnceLock<Result<SecretMarkerPack, SecretMarkerError>> =
@@ -45,12 +44,14 @@ pub struct SecretMarkerError(pub String);
 
 /// What outbound text is checked against before it leaves: the product's secret recognisers and
 /// the marker list. Built only from validated content, so a pack that exists is safe to use.
+/// `secret_key_names` are the header, field and parameter names whose value is secret wherever
+/// they appear; `key_separators` are those names as `name=` assignments in free text.
 #[derive(Debug, Clone)]
 pub struct SecretMarkerPack {
     pub max_redacted_chars: usize,
     pub replacement: String,
     pub min_credential_chars: usize,
-    pub auth_headers: Vec<String>,
+    pub secret_key_names: Vec<String>,
     pub auth_schemes: Vec<String>,
     pub key_separators: Vec<String>,
     recognisers: ContentRecogniserCatalog,
@@ -97,9 +98,18 @@ impl SecretMarkerPack {
         }
         let max_redacted_chars = bounded_count(map, "max_redacted_chars")?;
         let min_credential_chars = bounded_count(map, "min_credential_chars")?;
-        let auth_headers = marker_list(map, "auth_headers", &replacement)?;
-        let auth_schemes = marker_list(map, "auth_schemes", &replacement)?;
-        let key_separators = marker_list(map, "key_separators", &replacement)?;
+        let secret_key_names = marker_list(map, "secret_key_names")?;
+        let auth_schemes = marker_list(map, "auth_schemes")?;
+        let key_separators: Vec<String> = secret_key_names
+            .iter()
+            .map(|name| format!("{name}="))
+            .collect();
+        for (key, entries) in [
+            ("secret_key_names", &key_separators),
+            ("auth_schemes", &auth_schemes),
+        ] {
+            reject_inside_replacement(key, entries, &replacement)?;
+        }
         if !recognisers
             .rules
             .iter()
@@ -113,7 +123,7 @@ impl SecretMarkerPack {
             max_redacted_chars,
             replacement,
             min_credential_chars,
-            auth_headers,
+            secret_key_names,
             auth_schemes,
             key_separators,
             recognisers,
@@ -209,10 +219,19 @@ impl SecretMarkerPack {
         }
     }
 
+    /// True when a value stored under `name` (a header, field, attribute or query parameter)
+    /// is secret whatever it holds.
     #[must_use]
-    pub fn is_sensitive_header(&self, name: &str) -> bool {
+    pub fn is_secret_key_name(&self, name: &str) -> bool {
         let lower = name.trim().to_ascii_lowercase();
-        self.auth_headers.contains(&lower)
+        self.secret_key_names.contains(&lower)
+    }
+
+    /// True when `word` is an auth scheme that introduces a credential, such as `Bearer`.
+    #[must_use]
+    pub fn is_auth_scheme(&self, word: &str) -> bool {
+        let lower = word.trim().to_ascii_lowercase();
+        self.auth_schemes.contains(&lower)
     }
 }
 
@@ -257,7 +276,6 @@ fn bounded_count(map: &BTreeMap<String, YamlValue>, key: &str) -> Result<usize, 
 fn marker_list(
     map: &BTreeMap<String, YamlValue>,
     key: &str,
-    replacement: &str,
 ) -> Result<Vec<String>, SecretMarkerError> {
     let items = map
         .get(key)
@@ -268,7 +286,6 @@ fn marker_list(
             "`{key}` must hold 1 to {MAX_MARKERS_PER_LIST} entries"
         )));
     }
-    let replacement_lower = replacement.to_ascii_lowercase();
     let mut seen = BTreeSet::new();
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -286,11 +303,6 @@ fn marker_list(
                 "`{key}` entry `{raw}` holds whitespace"
             )));
         }
-        if replacement_lower.contains(&value) {
-            return Err(marker_err(&format!(
-                "`{key}` entry `{raw}` occurs in the replacement text"
-            )));
-        }
         if !seen.insert(value.clone()) {
             return Err(marker_err(&format!(
                 "`{key}` entry `{raw}` is listed twice"
@@ -299,4 +311,21 @@ fn marker_list(
         out.push(value);
     }
     Ok(out)
+}
+
+fn reject_inside_replacement(
+    key: &str,
+    entries: &[String],
+    replacement: &str,
+) -> Result<(), SecretMarkerError> {
+    let replacement_lower = replacement.to_ascii_lowercase();
+    match entries
+        .iter()
+        .find(|e| replacement_lower.contains(e.as_str()))
+    {
+        Some(entry) => Err(marker_err(&format!(
+            "`{key}` entry `{entry}` occurs in the replacement text"
+        ))),
+        None => Ok(()),
+    }
 }

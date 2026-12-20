@@ -11,6 +11,27 @@ const REG_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._ -]*$/;
 const ASCII_GRAPHIC_RE = /^[!-~]+$/;
 const CLSID_RE = /^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$/;
 const HKLM_PREFIX_RE = /^HKLM\\/i;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+export function validateRegistryKeySegment(value, label) {
+  if (
+    typeof value !== "string" ||
+    !value.trim() ||
+    value === "." ||
+    value.includes("\\") ||
+    value.includes("/") ||
+    value.includes("..") ||
+    value.includes("[") ||
+    value.includes("]") ||
+    value.includes('"') ||
+    value.includes("'") ||
+    value.includes("$") ||
+    CONTROL_CHAR_RE.test(value)
+  ) {
+    throw new Error(`invalid ${label}: ${String(value)}`);
+  }
+  return value;
+}
 
 function assertSafeToken(value, label, pattern) {
   if (

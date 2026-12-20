@@ -629,7 +629,7 @@ polluted = "nope"
 __proto__ = "polluted"
 constructor = "polluted"
 prototype = "polluted"
-product_name = "Acme$Guard"
+product_name = "Acme & Guard (ADR)"
 short_name = "Acme"
 publisher = "Acme$(Corp)"
 [os_identity]
@@ -766,7 +766,7 @@ amsi_display_name = "Acme AMSI Provider"
             self.assertIn('<?define WindowsAmsiProviderDll = "acme_amsi.dll" ?>', wxi_text)
             self.assertIn('<?define WindowsAmsiProviderClsid = "{11111111-2222-3333-4444-555555555555}" ?>', wxi_text)
             self.assertIn('<?define WindowsAmsiDisplayName = "Acme AMSI Provider" ?>', wxi_text)
-            self.assertIn('<?define WindowsAmsiStateRegistryKey = "SOFTWARE\\Acme$$Guard\\Amsi" ?>', wxi_text)
+            self.assertIn('<?define WindowsAmsiStateRegistryKey = "SOFTWARE\\Acme & Guard (ADR)\\Amsi" ?>', wxi_text)
             for platform in ("ia64", "__proto__"):
                 refused = subprocess.run(
                     [
@@ -786,7 +786,7 @@ amsi_display_name = "Acme AMSI Provider"
                 )
                 self.assertNotEqual(refused.returncode, 0, platform)
                 self.assertIn("wsl_guest.targets", refused.stderr)
-            self.assertIn('<?define ProductName = "Acme$$Guard" ?>', wxi_text)
+            self.assertIn('<?define ProductName = "Acme & Guard (ADR)" ?>', wxi_text)
             self.assertIn('<?define Manufacturer = "Acme$$(Corp)" ?>', wxi_text)
             self.assertIn('<?define WindowsProgramDir = "Acme$$Dir" ?>', wxi_text)
             self.assertIn('<?define ProxyDescription = "Proxy $$(Bin)" ?>', wxi_text)
@@ -1839,6 +1839,24 @@ amsi_display_name = "Acme AMSI Provider"
             )
             self.assertNotEqual(missing_sha.returncode, 0)
 
+            # Symlinked target parent directory fails verification (skip if OS denies symlink creation).
+            sym_stage = pathlib.Path(tmpdir) / "sym-stage"
+            sym_stage.mkdir()
+            sym_target = sym_stage / "x86_64-unknown-linux-musl"
+            try:
+                sym_target.symlink_to(target_dir, target_is_directory=True)
+            except OSError:
+                pass
+            else:
+                sha_path.write_text(f"{hashlib.sha256(good_bytes).hexdigest()}  grdr-wsl-guest\n", encoding="utf-8")
+                sym_run = subprocess.run(
+                    ["node", script, "--verify-stage", str(sym_stage), "--platform", "x64"],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(sym_run.returncode, 0)
+                self.assertIn("regular directory", sym_run.stderr)
+
             probe = subprocess.run(
                 [
                     "node",
@@ -1866,6 +1884,10 @@ amsi_display_name = "Acme AMSI Provider"
                         "  assert.throws(() => v.validateWslGuestPath(bad));\n"
                         "}\n"
                         "assert.throws(() => v.validateClsid('9D4B6C21-3E7A-4F8B-9C12-7A1E4D5B8F01', 'clsid'));\n"
+                        "assert.equal(v.validateRegistryKeySegment('Acme & Guard (ADR)', 'product_name'), 'Acme & Guard (ADR)');\n"
+                        "for (const bad of ['A\\\\B', 'A/B', 'A..B', 'A[B]', 'A\"B', \"A'B\", 'A$B', 'A\\nB', 'A\\x00B', '.']) {\n"
+                        "  assert.throws(() => v.validateRegistryKeySegment(bad, 'product_name'));\n"
+                        "}\n"
                         "const lines = [\n"
                         "  JSON.stringify({reason:'compiler-artifact',target:{name:'grdr-wsl-guest',kind:['bin']},profile:{test:true},executable:'/tmp/test-bin'}),\n"
                         "  JSON.stringify({reason:'compiler-artifact',target:{name:'grdr-wsl-guest',kind:['lib']},profile:{test:false},executable:'/tmp/lib-bin'}),\n"

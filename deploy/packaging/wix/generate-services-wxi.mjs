@@ -14,6 +14,7 @@ import {
   validateDllName,
   validateHklmRegistryKey,
   validatePluginName,
+  validateRegistryKeySegment,
   validateWslGuestDecl,
   validateWslGuestPath,
 } from "./validate-wix-decl.mjs";
@@ -273,7 +274,8 @@ export function generateIncludes(brandPath, servicesPath, outDir, platform) {
     "windows_display",
     "amsi_display_name"
   );
-  const windowsAmsiStateRegistryKey = "SOFTWARE\\" + productName + "\\Amsi";
+  const windowsAmsiStateRegistryKey =
+    "SOFTWARE\\" + validateRegistryKeySegment(productName, "identity.product_name") + "\\Amsi";
   const windowsWslGuestInstallDir = validateDirSegment(
     requireBrandField(osId, "os_identity", "windows_wsl_guest_install_dir"),
     "os_identity.windows_wsl_guest_install_dir"
