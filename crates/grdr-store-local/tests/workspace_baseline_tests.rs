@@ -17,7 +17,7 @@ use grdr_ports::{
 };
 use grdr_schema::limits::{WorkspaceBaselineLimits, load_embedded_limits};
 use grdr_store_local::workspace_baseline::{
-    BaselineCopyStrategy, BaselineError, NotRestorableReason, RestoreAction, WorkspaceBaselineStore,
+    BaselineError, NotRestorableReason, RestoreAction, WorkspaceBaselineStore,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -258,12 +258,14 @@ fn a_file_changed_without_capture_is_reported_not_restored() -> TestResult {
     let sandbox = Sandbox::seeded()?;
     let store = sandbox.store()?;
     let snapshot = store.create("sess-1", &sandbox.workspace(), 10)?;
-    let cloned = store.copy_strategy(&snapshot.snapshot_id)? == BaselineCopyStrategy::Clone;
+    let copies_clean = store
+        .copy_strategy(&snapshot.snapshot_id)?
+        .copies_clean_files();
     sandbox.write("c.txt", "shell edit")?;
     store.freeze(&snapshot.snapshot_id)?;
 
     let receipt = store.restore(&snapshot.snapshot_id, &[])?;
-    if cloned {
+    if copies_clean {
         assert!(receipt.is_complete());
         assert_eq!(sandbox.content("c.txt")?.as_deref(), Some("charlie"));
     } else {

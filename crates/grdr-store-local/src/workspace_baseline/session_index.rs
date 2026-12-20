@@ -107,11 +107,19 @@ impl WorkspaceBaselineStore {
                 Err(BaselineError::Record(_)) => continue,
                 Err(err) => return Err(err),
             };
-            let lifecycle = self.read_lifecycle(&dir)?;
+            let lifecycle = match self.read_lifecycle(&dir) {
+                Ok(lifecycle) => lifecycle,
+                Err(BaselineError::Record(_)) => continue,
+                Err(err) => return Err(err),
+            };
             if lifecycle != Lifecycle::Recording {
                 continue;
             }
-            let header = self.read_header(&dir)?;
+            let header = match self.read_header(&dir) {
+                Ok(header) => header,
+                Err(BaselineError::Record(_)) => continue,
+                Err(err) => return Err(err),
+            };
             if !index.contains(&header.session_id) {
                 let (captured_files, captured_bytes) = self.captured_tally(&dir)?;
                 index.insert(

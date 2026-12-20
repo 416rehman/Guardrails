@@ -93,6 +93,12 @@ impl WorkspaceBaselineStore {
                 return Err(BaselineError::NotRegular(redact_path_label(&abs)));
             }
             Ok(meta) => {
+                if let Some(expected) = baseline_entry
+                    && expected.baseline_copy.is_some()
+                    && meta.len() != expected.size
+                {
+                    return Ok(());
+                }
                 if meta.len() > self.limits.file_max_bytes {
                     return Err(BaselineError::FileTooLarge {
                         path: redact_path_label(&abs),
@@ -103,9 +109,6 @@ impl WorkspaceBaselineStore {
                     return self.record_diverged(recording, &record_path, rel);
                 };
                 if meta.len() != expected.size {
-                    if expected.baseline_copy.is_some() {
-                        return Ok(());
-                    }
                     return self.record_diverged(recording, &record_path, rel);
                 }
                 let (current_sha, _, _) = hash_file(&abs, self.limits.file_max_bytes)?;

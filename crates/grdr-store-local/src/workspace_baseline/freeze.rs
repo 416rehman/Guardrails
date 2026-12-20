@@ -82,7 +82,7 @@ impl WorkspaceBaselineStore {
             self.limits.manifest_max_bytes,
         )?;
         guard.index.remove(&header.session_id);
-        self.prune_locked(&mut guard.index, frozen_at_ms)?;
+        let _ = self.prune_locked(&mut guard.index, frozen_at_ms);
         Ok(header.snapshot_ref(&frozen))
     }
 }

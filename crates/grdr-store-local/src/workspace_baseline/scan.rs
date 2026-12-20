@@ -16,7 +16,7 @@ use super::paths::{path_eq, path_key, validate_baseline_rel_path};
 use super::records::FileRecord;
 use crate::fs_hardening::{is_symlink_or_reparse, redact_path_label};
 
-const MAX_SCAN_DEPTH: usize = 64;
+pub(super) const MAX_SCAN_DEPTH: usize = 64;
 const ENTRY_SCAN_MULTIPLIER: u64 = 4;
 
 pub(crate) struct ScanScope<'a> {

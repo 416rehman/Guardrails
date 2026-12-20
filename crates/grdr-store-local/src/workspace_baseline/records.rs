@@ -11,9 +11,18 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum BaselineCopyStrategy {
     Clone,
+    Eager,
     EagerGitUnrecoverable,
     #[default]
     None,
+}
+
+impl BaselineCopyStrategy {
+    /// Returns whether session-start copying attempted to include clean tracked files.
+    #[must_use]
+    pub const fn copies_clean_files(self) -> bool {
+        matches!(self, Self::Clone | Self::Eager)
+    }
 }
 
 /// Whether a manifest file has a session-start copy in the snapshot blob store.
@@ -166,6 +175,8 @@ pub struct PruneReport {
     pub evicted_snapshots: Vec<String>,
     pub removed_staging: u32,
     pub reclaimed_bytes: u64,
+    #[serde(default)]
+    pub skipped_errors: u32,
 }
 
 /// The record of one restore: written to the store whether or not every file was put back.

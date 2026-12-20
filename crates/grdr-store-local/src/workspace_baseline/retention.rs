@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Snapshot store retention (docs/design/16 section 9): enforces per-device byte cap, session
-//! count cap, finished-session retention window, and orphaned `.staging-*` cleanup. Active
-//! recording snapshots are never evicted.
+//! count cap, finished-session retention window, and orphaned `.staging-wb_<hex>` cleanup. Active
+//! recording and unreadable/corrupt snapshots are never evicted.
 
 use std::fs;
 use std::io;
@@ -13,12 +13,15 @@ use std::time::UNIX_EPOCH;
 use super::blobs::io_error;
 use super::error::BaselineError;
 use super::records::{Lifecycle, PruneReport};
+use super::scan::MAX_SCAN_DEPTH;
 use super::session_index::SessionIndex;
-use super::store::{STAGING_PREFIX, WorkspaceBaselineStore};
+use super::store::{STAGING_PREFIX, WorkspaceBaselineStore, is_valid_snapshot_id};
 use crate::fs_hardening::{is_symlink_or_reparse, sync_parent_dir};
 
 const MS_PER_SEC: u64 = 1_000;
 const MS_PER_HOUR: u64 = 3_600_000;
+const ENTRY_SCAN_MULTIPLIER: u64 = 4;
+const MIN_ENTRY_BUDGET: u64 = 1_024;
 
 struct FinishedEntry {
     snapshot_id: String,
@@ -30,8 +33,8 @@ struct FinishedEntry {
 }
 
 impl WorkspaceBaselineStore {
-    /// Applies retention caps and removes stale orphaned `.staging-*` directories using `now_ms`.
-    /// Recording snapshots are never evicted.
+    /// Applies retention caps and removes stale orphaned `.staging-wb_<hex>` directories using
+    /// `now_ms`. Recording and corrupt snapshots are never evicted.
     pub fn prune(&self, now_ms: i64) -> Result<PruneReport, BaselineError> {
         let mut guard = self.lock_store()?;
         self.prune_locked(&mut guard.index, now_ms)
@@ -43,15 +46,19 @@ impl WorkspaceBaselineStore {
         now_ms: i64,
     ) -> Result<PruneReport, BaselineError> {
         let mut report = PruneReport::default();
-        let staging_max_age_ms =
-            i64::try_from(self.limits.staging_max_age_secs.saturating_mul(MS_PER_SEC))
-                .unwrap_or(i64::MAX);
-        let retention_ms = i64::try_from(
-            self.limits
-                .finished_retention_hours
-                .saturating_mul(MS_PER_HOUR),
-        )
-        .unwrap_or(i64::MAX);
+        let staging_max_age_ms = self
+            .limits
+            .staging_max_age_secs
+            .checked_mul(MS_PER_SEC)
+            .and_then(|ms| i64::try_from(ms).ok());
+        let retention_ms = self
+            .limits
+            .finished_retention_hours
+            .checked_mul(MS_PER_HOUR)
+            .and_then(|ms| i64::try_from(ms).ok());
+        let max_entries = u64::from(self.limits.files_max)
+            .saturating_mul(ENTRY_SCAN_MULTIPLIER)
+            .max(MIN_ENTRY_BUDGET);
 
         let mut active_count: usize = 0;
         let mut total_bytes: u64 = 0;
@@ -59,14 +66,29 @@ impl WorkspaceBaselineStore {
 
         let entries = fs::read_dir(&self.dir).map_err(|err| io_error("list", &self.dir, &err))?;
         for entry in entries {
-            let entry = entry.map_err(|err| io_error("list", &self.dir, &err))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    report.skipped_errors = report.skipped_errors.saturating_add(1);
+                    continue;
+                }
+            };
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
             let path = entry.path();
-            if name.starts_with(STAGING_PREFIX) {
-                if self.try_remove_stale_staging(&path, now_ms, staging_max_age_ms)? {
-                    report.removed_staging = report.removed_staging.saturating_add(1);
+            if is_staging_dir_name(&name) {
+                let Some(max_age_ms) = staging_max_age_ms else {
+                    continue;
+                };
+                match self.try_remove_stale_staging(&path, now_ms, max_age_ms) {
+                    Ok(true) => {
+                        report.removed_staging = report.removed_staging.saturating_add(1);
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        report.skipped_errors = report.skipped_errors.saturating_add(1);
+                    }
                 }
                 continue;
             }
@@ -75,17 +97,19 @@ impl WorkspaceBaselineStore {
             }
             let dir = match self.snapshot_dir(&name) {
                 Ok(dir) => dir,
-                Err(BaselineError::Record(_)) => continue,
-                Err(err) => return Err(err),
+                Err(_) => continue,
             };
+            let (bytes, had_err) = dir_size_nofollow(&dir, max_entries);
+            total_bytes = total_bytes.saturating_add(bytes);
+            if had_err {
+                report.skipped_errors = report.skipped_errors.saturating_add(1);
+            }
             let Ok(lifecycle) = self.read_lifecycle(&dir) else {
                 continue;
             };
             let Ok(header) = self.read_header(&dir) else {
                 continue;
             };
-            let bytes = dir_size_nofollow(&dir)?;
-            total_bytes = total_bytes.saturating_add(bytes);
             match lifecycle {
                 Lifecycle::Recording => {
                     active_count = active_count.saturating_add(1);
@@ -116,8 +140,12 @@ impl WorkspaceBaselineStore {
         let max_sessions = usize::try_from(self.limits.max_sessions).unwrap_or(usize::MAX);
         let mut kept: Vec<FinishedEntry> = Vec::with_capacity(finished.len());
         for item in finished {
-            if now_ms.saturating_sub(item.finished_at_ms) >= retention_ms {
-                evict_entry(index, &item, &mut total_bytes, &mut report)?;
+            let expired = retention_ms.is_some_and(|ttl| {
+                i128::from(now_ms).saturating_sub(i128::from(item.finished_at_ms))
+                    >= i128::from(ttl)
+            });
+            if expired {
+                let _ = evict_entry(index, &item, &mut total_bytes, &mut report);
             } else {
                 kept.push(item);
             }
@@ -133,7 +161,7 @@ impl WorkspaceBaselineStore {
                 break;
             }
             if let Some(item) = kept.get(remaining_start) {
-                evict_entry(index, item, &mut total_bytes, &mut report)?;
+                let _ = evict_entry(index, item, &mut total_bytes, &mut report);
             }
             remaining_start = remaining_start.saturating_add(1);
         }
@@ -161,7 +189,7 @@ impl WorkspaceBaselineStore {
             return Ok(false);
         };
         let modified_ms = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
-        if now_ms.saturating_sub(modified_ms) < max_age_ms {
+        if i128::from(now_ms).saturating_sub(i128::from(modified_ms)) < i128::from(max_age_ms) {
             return Ok(false);
         }
         fs::remove_dir_all(path).map_err(|err| io_error("remove staging", path, &err))?;
@@ -170,52 +198,110 @@ impl WorkspaceBaselineStore {
     }
 }
 
+fn is_staging_dir_name(name: &str) -> bool {
+    name.strip_prefix(STAGING_PREFIX)
+        .is_some_and(is_valid_snapshot_id)
+}
+
 fn evict_entry(
     index: &mut SessionIndex,
     item: &FinishedEntry,
     total_bytes: &mut u64,
     report: &mut PruneReport,
-) -> Result<(), BaselineError> {
-    fs::remove_dir_all(&item.dir).map_err(|err| io_error("evict", &item.dir, &err))?;
-    sync_parent_dir(&item.dir).map_err(BaselineError::Io)?;
+) -> bool {
+    if fs::remove_dir_all(&item.dir).is_err() || sync_parent_dir(&item.dir).is_err() {
+        report.skipped_errors = report.skipped_errors.saturating_add(1);
+        return false;
+    }
     index.remove(&item.session_id);
     *total_bytes = total_bytes.saturating_sub(item.bytes);
     report.reclaimed_bytes = report.reclaimed_bytes.saturating_add(item.bytes);
     report.evicted_snapshots.push(item.snapshot_id.clone());
-    Ok(())
+    true
 }
 
-/// Sums regular file sizes under `root`, skipping symlinks and reparse points.
-fn dir_size_nofollow(root: &Path) -> Result<u64, BaselineError> {
-    const MAX_DEPTH: usize = 16;
+/// Sums regular file sizes under `root`, skipping symlinks and reparse points, bounded by
+/// `MAX_SCAN_DEPTH` and `max_entries`. Returns `(total_bytes, had_error)`.
+pub(super) fn dir_size_nofollow(root: &Path, max_entries: u64) -> (u64, bool) {
     let mut total: u64 = 0;
+    let mut visited: u64 = 0;
+    let mut had_error = false;
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = pending.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(io_error("list", &dir, &err)),
+            Err(_) => {
+                had_error = true;
+                continue;
+            }
         };
         for entry in entries {
-            let entry = entry.map_err(|err| io_error("list", &dir, &err))?;
+            visited = visited.saturating_add(1);
+            if visited > max_entries {
+                return (total, true);
+            }
+            let Ok(entry) = entry else {
+                had_error = true;
+                continue;
+            };
             let path = entry.path();
             let meta = match fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(err) => return Err(io_error("inspect", &path, &err)),
+                Err(_) => {
+                    had_error = true;
+                    continue;
+                }
             };
             if is_symlink_or_reparse(&meta) {
                 continue;
             }
             if meta.is_dir() {
                 let next_depth = depth.saturating_add(1);
-                if next_depth <= MAX_DEPTH {
+                if next_depth <= MAX_SCAN_DEPTH {
                     pending.push((path, next_depth));
+                } else {
+                    had_error = true;
                 }
             } else if meta.is_file() {
                 total = total.saturating_add(meta.len());
             }
         }
     }
-    Ok(total)
+    (total, had_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_dir_name_requires_exact_snapshot_id() {
+        assert!(is_staging_dir_name(
+            ".staging-wb_0123456789abcdef0123456789abcdef"
+        ));
+        assert!(!is_staging_dir_name(".staging-other"));
+        assert!(!is_staging_dir_name(".staging-wb_UPPER"));
+        assert!(!is_staging_dir_name(
+            ".staging-wb_0123456789abcdef0123456789abcde"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_size_nofollow_skips_symlinks() {
+        let base = std::env::temp_dir().join(format!("grdr-wb-size-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let outside = base.join("outside.bin");
+        assert!(fs::create_dir_all(&root).is_ok());
+        assert!(fs::write(root.join("real.bin"), b"12345").is_ok());
+        assert!(fs::write(&outside, vec![0u8; 4096]).is_ok());
+        assert!(std::os::unix::fs::symlink(&outside, root.join("link.bin")).is_ok());
+        let (bytes, had_err) = dir_size_nofollow(&root, 128);
+        assert_eq!(bytes, 5);
+        assert!(!had_err);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

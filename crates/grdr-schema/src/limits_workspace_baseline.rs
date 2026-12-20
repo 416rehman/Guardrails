@@ -98,6 +98,28 @@ pub fn validate_workspace_baseline(limits: &WorkspaceBaselineLimits) -> Result<(
             reason: "must not exceed device_max_bytes".to_owned(),
         });
     }
+    if limits
+        .finished_retention_hours
+        .checked_mul(3_600_000)
+        .and_then(|ms| i64::try_from(ms).ok())
+        .is_none()
+    {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{WORKSPACE_BASELINE_SECTION}.finished_retention_hours"),
+            reason: "duration overflows signed milliseconds".to_owned(),
+        });
+    }
+    if limits
+        .staging_max_age_secs
+        .checked_mul(1_000)
+        .and_then(|ms| i64::try_from(ms).ok())
+        .is_none()
+    {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{WORKSPACE_BASELINE_SECTION}.staging_max_age_secs"),
+            reason: "duration overflows signed milliseconds".to_owned(),
+        });
+    }
     Ok(())
 }
 
@@ -134,5 +156,17 @@ mod tests {
             "device_max_bytes = 536870912",
         );
         assert!(parse_limits_toml(&inverted_device).is_err());
+
+        let overflow_hours = EMBEDDED_LIMITS_TOML.replace(
+            "finished_retention_hours = 72",
+            "finished_retention_hours = 9223372036854775807",
+        );
+        assert!(parse_limits_toml(&overflow_hours).is_err());
+
+        let overflow_staging = EMBEDDED_LIMITS_TOML.replace(
+            "staging_max_age_secs = 3600",
+            "staging_max_age_secs = 9223372036854775807",
+        );
+        assert!(parse_limits_toml(&overflow_staging).is_err());
     }
 }

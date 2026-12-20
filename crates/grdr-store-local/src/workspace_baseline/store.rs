@@ -17,6 +17,7 @@ use super::blobs::{BlobDir, io_error};
 use super::clone::populate_session_start_blobs;
 use super::error::{BaselineError, redact_id};
 use super::fs_safety::{open_store_lock, verify_dir_nofollow, verify_root_dir};
+use super::git_dirty::git_unrecoverable_keys;
 use super::paths::path_key;
 use super::records::{BaselineCopyStrategy, Header, Lifecycle, Manifest};
 use super::scan::{ScanScope, root_digest, scan_workspace};
@@ -114,18 +115,28 @@ impl WorkspaceBaselineStore {
         now_ms: i64,
     ) -> Result<WorkspaceSnapshotRef, BaselineError> {
         validate_session_id(session_id)?;
+        let root = {
+            let mut guard = self.lock_store()?;
+            self.adopt_recording(&mut guard.index, session_id)?;
+            if let Some(existing) = guard.index.recording_id(session_id) {
+                return Err(BaselineError::SessionHasSnapshot(existing.to_owned()));
+            }
+            verify_root_dir(root_path)?;
+            let root = fs::canonicalize(root_path)
+                .map_err(|_| BaselineError::Root(redact_path_label(root_path)))?;
+            if !root.is_dir() || root.parent().is_none() {
+                return Err(BaselineError::Root(redact_path_label(&root)));
+            }
+            root
+        };
+        let git_outcome = git_unrecoverable_keys(&root, self.limits.manifest_max_bytes);
         let mut guard = self.lock_store()?;
         self.adopt_recording(&mut guard.index, session_id)?;
         if let Some(existing) = guard.index.recording_id(session_id) {
             return Err(BaselineError::SessionHasSnapshot(existing.to_owned()));
         }
         self.ensure_snapshot_dir_capacity()?;
-        verify_root_dir(root_path)?;
-        let root = fs::canonicalize(root_path)
-            .map_err(|_| BaselineError::Root(redact_path_label(root_path)))?;
-        if !root.is_dir() || root.parent().is_none() {
-            return Err(BaselineError::Root(redact_path_label(&root)));
-        }
+        verify_root_dir(&root)?;
         let root_text = root
             .to_str()
             .ok_or_else(|| BaselineError::Root(redact_path_label(&root)))?
@@ -153,6 +164,7 @@ impl WorkspaceBaselineStore {
                 &self.limits,
                 &mut scanned.files,
                 &scanned.identities,
+                &git_outcome,
             )?;
             let initial_bytes = self.blob_bytes_tally(&staging_dir)?;
             let header = Header {
@@ -203,7 +215,7 @@ impl WorkspaceBaselineStore {
                 captured_bytes: initial_bytes,
             },
         );
-        self.prune_locked(&mut guard.index, now_ms)?;
+        let _ = self.prune_locked(&mut guard.index, super::freeze::now_ms());
         Ok(header.snapshot_ref(&Lifecycle::Recording))
     }
 
@@ -234,11 +246,7 @@ impl WorkspaceBaselineStore {
 
     /// Where a snapshot lives; refuses an id that is not one this store generated.
     fn snapshot_path(&self, snapshot_id: &str) -> Result<PathBuf, BaselineError> {
-        let random_hex = snapshot_id
-            .strip_prefix(SNAPSHOT_ID_PREFIX)
-            .filter(|rest| rest.len() == SNAPSHOT_ID_RANDOM_BYTES * 2)
-            .filter(|rest| is_lower_hex(rest));
-        if random_hex.is_none() {
+        if !is_valid_snapshot_id(snapshot_id) {
             return Err(BaselineError::Record(format!(
                 "bad snapshot id {}",
                 redact_id(snapshot_id)
@@ -354,6 +362,13 @@ fn encode_bounded_json<T: Serialize>(value: &T, max_bytes: u64) -> Result<Vec<u8
         )));
     }
     Ok(bytes)
+}
+
+pub(super) fn is_valid_snapshot_id(snapshot_id: &str) -> bool {
+    snapshot_id
+        .strip_prefix(SNAPSHOT_ID_PREFIX)
+        .filter(|rest| rest.len() == SNAPSHOT_ID_RANDOM_BYTES * 2)
+        .is_some_and(is_lower_hex)
 }
 
 fn is_lower_hex(text: &str) -> bool {

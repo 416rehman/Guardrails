@@ -34,6 +34,10 @@ pub(crate) struct FileIdentity {
     mtime_sec: i64,
     #[cfg(unix)]
     mtime_nsec: i64,
+    #[cfg(unix)]
+    ctime_sec: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
     #[cfg(windows)]
     creation_time: u64,
     #[cfg(windows)]
@@ -54,6 +58,8 @@ pub(crate) fn file_identity(meta: &fs::Metadata) -> FileIdentity {
             len: meta.len(),
             mtime_sec: meta.mtime(),
             mtime_nsec: meta.mtime_nsec(),
+            ctime_sec: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
         }
     }
     #[cfg(windows)]

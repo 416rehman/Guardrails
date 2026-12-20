@@ -378,9 +378,10 @@ pub(crate) fn hash_file(
     max_bytes: u64,
 ) -> Result<(String, u64, FileIdentity), BaselineError> {
     let mut input = open_nofollow_read(path).map_err(|err| io_error("open", path, &err))?;
-    let meta = input
+    let pre_meta = input
         .metadata()
         .map_err(|err| io_error("stat", path, &err))?;
+    let pre_id = file_identity(&pre_meta);
     let (sha256, size) = copy_hashing(&mut input, &mut io::sink(), max_bytes.saturating_add(1))?;
     if size > max_bytes {
         return Err(BaselineError::FileTooLarge {
@@ -388,7 +389,17 @@ pub(crate) fn hash_file(
             max: max_bytes,
         });
     }
-    Ok((sha256, size, file_identity(&meta)))
+    let post_meta = input
+        .metadata()
+        .map_err(|err| io_error("stat", path, &err))?;
+    let post_id = file_identity(&post_meta);
+    if post_id != pre_id {
+        return Err(BaselineError::Io(format!(
+            "file changed while hashing {}",
+            redact_path_label(path)
+        )));
+    }
+    Ok((sha256, size, post_id))
 }
 
 #[cfg(test)]

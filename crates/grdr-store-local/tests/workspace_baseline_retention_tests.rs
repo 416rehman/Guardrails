@@ -201,16 +201,130 @@ fn prune_removes_stale_staging_dirs_and_keeps_fresh_ones() -> TestResult {
     let staging = sandbox
         .store_dir()
         .join(".staging-wb_00000000000000000000000000000001");
+    let unrelated = sandbox.store_dir().join(".staging-other");
     fs::create_dir_all(&staging)?;
+    fs::create_dir_all(&unrelated)?;
 
     let now_ms = jiff::Timestamp::now().as_millisecond();
     let keep = store.prune(now_ms)?;
     assert_eq!(keep.removed_staging, 0);
     assert!(staging.exists());
+    assert!(unrelated.exists());
 
     let sweep = store.prune(now_ms.saturating_add(120_000))?;
     assert_eq!(sweep.removed_staging, 1);
     assert!(!staging.exists());
+    assert!(unrelated.exists());
+    Ok(())
+}
+
+#[test]
+fn corrupt_lifecycle_is_counted_and_does_not_brick_store_ops() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "alpha")?;
+    let mut cfg = limits()?;
+    cfg.device_max_bytes = 2048;
+    cfg.file_max_bytes = 1024;
+    cfg.snapshot_max_bytes = 1024;
+    let store = sandbox.store_with(cfg)?;
+
+    let corrupt = sandbox
+        .store_dir()
+        .join("wb_ffffffffffffffffffffffffffffffff");
+    fs::create_dir_all(&corrupt)?;
+    fs::write(corrupt.join("lifecycle.json"), b"{not valid json")?;
+    fs::write(corrupt.join("pad.bin"), vec![0u8; 1800])?;
+
+    let s1 = store.create("sess-ok-1", &sandbox.ws(), 100)?;
+    store.freeze(&s1.snapshot_id)?;
+    let s2 = store.create("sess-ok-2", &sandbox.ws(), 200)?;
+    store.freeze(&s2.snapshot_id)?;
+    let _ = store.prune(300)?;
+
+    assert!(corrupt.exists());
+    assert!(matches!(
+        store.snapshot_ref(&s1.snapshot_id).err(),
+        Some(BaselineError::Record(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn git_filter_config_skips_git_status_and_reports_none() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    run_git(&sandbox.ws(), &["init", "-q"])?;
+    sandbox.write("a.txt", "alpha")?;
+    let sentinel = sandbox.root.join("filter-ran");
+    let config_path = sandbox.ws().join(".git").join("config");
+    let mut config = fs::read_to_string(&config_path)?;
+    config.push_str(&format!(
+        "\n[filter \"evil\"]\n\tclean = touch {}\n\tsmudge = touch {}\n",
+        sentinel.display(),
+        sentinel.display()
+    ));
+    fs::write(&config_path, config)?;
+
+    let store = sandbox.store_with(limits()?)?;
+    let snap = store.create("sess-filter", &sandbox.ws(), 10)?;
+    let strategy = store.copy_strategy(&snap.snapshot_id)?;
+    assert!(!sentinel.exists());
+    if strategy != BaselineCopyStrategy::Clone {
+        assert_eq!(strategy, BaselineCopyStrategy::None);
+    }
+    Ok(())
+}
+
+#[test]
+fn capture_allows_shell_grown_baseline_copied_file() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "hello")?;
+    let mut cfg = limits()?;
+    cfg.file_max_bytes = 32;
+    cfg.snapshot_max_bytes = 128;
+    let store = sandbox.store_with(cfg)?;
+    let snap = store.create("sess-grow", &sandbox.ws(), 10)?;
+    assert!(store.copy_strategy(&snap.snapshot_id)?.copies_clean_files());
+
+    sandbox.write("a.txt", &"g".repeat(64))?;
+    store.capture("sess-grow", &["a.txt".to_owned()])?;
+    Ok(())
+}
+
+#[test]
+fn clean_git_file_diverged_before_capture_is_not_shadowed() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    run_git(&sandbox.ws(), &["init", "-q"])?;
+    run_git(
+        &sandbox.ws(),
+        &["config", "user.email", "test@example.invalid"],
+    )?;
+    run_git(&sandbox.ws(), &["config", "user.name", "Test"])?;
+    sandbox.write("clean.txt", "clean-base")?;
+    run_git(&sandbox.ws(), &["add", "clean.txt"])?;
+    run_git(&sandbox.ws(), &["commit", "-q", "-m", "init"])?;
+
+    let store = sandbox.store_with(limits()?)?;
+    let snap = store.create("sess-div-git", &sandbox.ws(), 10)?;
+    let strategy = store.copy_strategy(&snap.snapshot_id)?;
+    sandbox.write("clean.txt", "shell edit before capture")?;
+    store.capture("sess-div-git", &["clean.txt".to_owned()])?;
+    sandbox.write("clean.txt", "agent edit after capture")?;
+    store.freeze(&snap.snapshot_id)?;
+
+    let receipt = store.restore(&snap.snapshot_id, &[])?;
+    if strategy == BaselineCopyStrategy::Clone {
+        assert!(receipt.is_complete());
+        assert_eq!(
+            fs::read_to_string(sandbox.ws().join("clean.txt"))?,
+            "clean-base"
+        );
+    } else {
+        assert_eq!(receipt.not_restorable.len(), 1);
+        assert_eq!(
+            receipt.not_restorable.first().map(|e| e.reason),
+            Some(NotRestorableReason::NoPriorContent)
+        );
+    }
     Ok(())
 }
 

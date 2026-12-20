@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use grdr_ports::BaselineLifecycle;
 use grdr_schema::limits::{WorkspaceBaselineLimits, load_embedded_limits};
 use grdr_store_local::workspace_baseline::{
-    BaselineCopyStrategy, BaselineError, NotRestorableReason, WorkspaceBaselineStore,
+    BaselineError, NotRestorableReason, WorkspaceBaselineStore,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -146,10 +146,10 @@ fn diverged_baseline_is_not_shadowed_by_late_capture() -> TestResult {
     sandbox.write("untracked.txt", "agent edit")?;
 
     store.freeze(&snap.snapshot_id)?;
-    let cloned = store.copy_strategy(&snap.snapshot_id)? == BaselineCopyStrategy::Clone;
+    let copies_clean = store.copy_strategy(&snap.snapshot_id)?.copies_clean_files();
     let receipt = store.restore(&snap.snapshot_id, &[])?;
     assert!(!receipt.is_complete());
-    if cloned {
+    if copies_clean {
         assert_eq!(receipt.not_restorable.len(), 1);
         assert_eq!(
             receipt.not_restorable.first().map(|e| e.path.as_str()),

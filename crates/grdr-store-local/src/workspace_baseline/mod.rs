@@ -15,6 +15,14 @@
 mod blobs;
 mod capture;
 mod clone;
+#[cfg(any(
+    all(
+        target_os = "linux",
+        not(any(target_arch = "sparc", target_arch = "sparc64"))
+    ),
+    target_os = "macos"
+))]
+mod clone_unix;
 mod error;
 mod freeze;
 mod fs_safety;
