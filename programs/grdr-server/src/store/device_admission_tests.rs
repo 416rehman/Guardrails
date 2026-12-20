@@ -1600,12 +1600,24 @@ async fn a_delta_check_in_changes_only_what_it_names_and_a_wrong_digest_changes_
         "an unchanged rescan carries no bodies and keeps the held inventory"
     );
 
+    let (changed_items, delta) = grdr_model::Inventory {
+        agents: vec![a.clone(), c.clone()],
+        ..grdr_model::Inventory::default()
+    }
+    .delta_against(
+        &grdr_model::Inventory {
+            agents: vec![a.clone(), b.clone()],
+            ..grdr_model::Inventory::default()
+        }
+        .index()
+        .expect("index"),
+    )
+    .expect("delta");
+    assert_eq!(changed_items.agents.len(), 1);
+    assert_eq!(delta.removed_item_keys.len(), 1);
     let mut as_the_daemon_sends_it = device_report(&device);
-    as_the_daemon_sends_it.agents = vec![c.clone()];
-    as_the_daemon_sends_it.inventory_delta = Some(grdr_model::InventoryDelta {
-        removed_item_keys: vec!["agent:b".to_owned()],
-        inventory_digest: digest_of(&[a.clone(), c.clone()]),
-    });
+    as_the_daemon_sends_it.agents = changed_items.agents;
+    as_the_daemon_sends_it.inventory_delta = Some(delta);
     let changed = serde_json::to_value(&as_the_daemon_sends_it).expect("model json");
     assert_eq!(held_agent_ids(&fleet, &device, changed).await, ["a", "c"]);
 

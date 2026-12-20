@@ -19,8 +19,9 @@ pub use crate::limits_rpc::ServerRpcLimits;
 pub use crate::limits_session_join::EndpointSessionJoinLimits;
 pub use crate::limits_tls::ServerTlsLimits;
 pub use crate::limits_types_ops::{
-    LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
-    ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
+    LimitsError, ServerDetectLimits, ServerEnrolmentLimits, ServerIntegrationsLimits,
+    ServerOperatorLimits, ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits,
+    ServerTenancyLimits,
 };
 pub use crate::limits_updater::UpdaterLimits;
 
@@ -355,6 +356,7 @@ pub struct ServerLimits {
     pub federation: ServerFederationLimits,
     pub connector_wasm: crate::limits_connector_wasm::WasmComponentLimits,
     pub ingest: ServerIngestLimits,
+    pub detect: ServerDetectLimits,
     pub lake: ServerLakeLimits,
     pub relational: ServerRelationalLimits,
     pub tenancy: ServerTenancyLimits,

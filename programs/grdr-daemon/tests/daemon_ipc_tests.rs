@@ -3154,12 +3154,29 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             )?;
         }
         let out = hcmd.wait_with_output()?;
-        if out.status.code() != Some(2) {
+        // Claude Code declares block_signal: reply, so denials return exit 0 with a deny JSON reply.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if out.status.code() != Some(0) {
             return Err(format!(
-                "expected live grdr-hook exit 2, got {:?}",
+                "expected live grdr-hook exit 0 with deny reply, got {:?}: {stdout}",
                 out.status.code()
             )
             .into());
+        }
+        let reply: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .map_err(|e| format!("invalid grdr-hook JSON reply ({e}): {stdout}"))?;
+        let decision = reply
+            .get("hookSpecificOutput")
+            .and_then(|v| v.get("permissionDecision"))
+            .and_then(serde_json::Value::as_str);
+        if decision != Some("deny") {
+            return Err(format!(
+                "expected permissionDecision=deny from live grdr-hook, got {reply}"
+            )
+            .into());
+        }
+        if out.stderr.is_empty() {
+            return Err("expected live grdr-hook denial reason on stderr".into());
         }
     }
 
@@ -5274,6 +5291,7 @@ fn daemon_scans_its_machine_on_start_and_again_when_a_skill_is_added() {
     let root = test_root_dir(base_id);
     let _ = std::fs::remove_dir_all(&root);
     let _root_guard = TempDirGuard::new(root.clone());
+    grdr_peer_os::fs_open::create_private_dir_all(&root).expect("create test root");
     let bin_dir = staged_bin_dir(base_id);
     let _ = std::fs::remove_dir_all(&bin_dir);
     let _bin_guard = TempDirGuard::new(bin_dir.clone());
@@ -5282,6 +5300,24 @@ fn daemon_scans_its_machine_on_start_and_again_when_a_skill_is_added() {
     let (decide, local, ingest) = test_endpoints(&root, base_id);
 
     let home = root.join("home");
+    // macOS `/usr/bin/security` resolves keychains under HOME; keep agent dirs isolated in `home`.
+    #[cfg(target_os = "macos")]
+    if let Some(real_home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for rel in [
+            "Library/Keychains",
+            "Library/Preferences/com.apple.security.plist",
+        ] {
+            let src = real_home.join(rel);
+            let dst = home.join(rel);
+            if src.exists()
+                && !dst.exists()
+                && let Some(parent) = dst.parent()
+            {
+                let _ = std::fs::create_dir_all(parent);
+                let _ = std::os::unix::fs::symlink(src, dst);
+            }
+        }
+    }
     write_fixture(
         &home,
         ".claude/settings.json",
@@ -5336,10 +5372,34 @@ fn daemon_scans_its_machine_on_start_and_again_when_a_skill_is_added() {
         "{agents:?} in {first}"
     );
     assert!(agents.contains(&"Continue".to_owned()), "{agents:?}");
-    // The names of MCP servers and skills are shown to a privileged caller only; every caller
-    // sees how many there are.
-    let (_, mcp_servers, artifacts) = counts(&first);
-    assert_eq!((mcp_servers, artifacts), (2, 1), "{first}");
+    let privileged = first
+        .get("caller_privileged")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    let first_at = first
+        .pointer("/inventory/scan/last/at_unix_s")
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0);
+    if privileged {
+        let (_, mcp_servers, artifacts) = counts(&first);
+        assert_eq!((mcp_servers, artifacts), (2, 1), "{first}");
+    } else {
+        assert!(
+            first.pointer("/inventory/scan/last/mcp_servers").is_none()
+                && first.pointer("/inventory/scan/last/artifacts").is_none(),
+            "unprivileged status must redact inventory counts: {first}"
+        );
+        for agent_name in ["Claude Code", "Continue"] {
+            let mcp_count = first
+                .pointer("/discovery/agents")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .find(|a| a.get("name").and_then(serde_json::Value::as_str) == Some(agent_name))
+                .and_then(|a| a.get("mcp_count").and_then(serde_json::Value::as_u64));
+            assert_eq!(mcp_count, Some(1), "{agent_name} in {first}");
+        }
+    }
     let device_name = first
         .pointer("/discovery/device_name")
         .and_then(serde_json::Value::as_str)
@@ -5363,8 +5423,17 @@ fn daemon_scans_its_machine_on_start_and_again_when_a_skill_is_added() {
     )
     .expect("write new skill");
     let second = status_when(&local, &mut daemon.0, &stderr_log, |status| {
-        counts(status).2 == 2
+        if privileged {
+            counts(status).2 == 2
+        } else {
+            status
+                .pointer("/inventory/scan/last/at_unix_s")
+                .and_then(serde_json::Value::as_i64)
+                .is_some_and(|at| at > first_at)
+        }
     })
     .expect("the rescan after the change");
-    assert_eq!(counts(&second).1, 2);
+    if privileged {
+        assert_eq!(counts(&second).1, 2);
+    }
 }

@@ -6,7 +6,7 @@ The background service on each machine. It receives questions from the hook and 
 
 IT staff install it as a service; developers run it by hand. Users never call it directly.
 
-On Windows, the MSI starts the protected daemon with `--service`. Administrators can start, stop, or check `grdr-daemon` in Windows Services or with `sc.exe`. The installer allows two restart attempts after crashes and resets the failure count after a day without a crash.
+On Windows, the MSI starts the protected daemon with `--service`. Administrators can start, stop, or check `grdr-daemon` in Windows Services or with `sc.exe`. The installer allows two restart attempts after crashes and resets the failure count after a day without a crash. The daemon is the only Windows service: it starts the rule engine, the fleet uplink and the local proxy itself, so the installer registers no service for them.
 
 ## Use it
 

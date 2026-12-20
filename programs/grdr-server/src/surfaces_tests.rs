@@ -3940,7 +3940,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         "works-council"
     );
 
-    // 2. CompleteFirstRun updates only org-default's first_run and owned devices.
+    // 2. CompleteFirstRun sets only org-default's target mode and never edits a device record.
     let (st, fr_a): (_, CompleteFirstRunResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun",
@@ -3974,7 +3974,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
                 .find(|d| d.id == "dev-alpha-iso")
                 .unwrap()
                 .install_profile,
-            InstallProfile::Protected
+            InstallProfile::User
         );
         assert_eq!(
             g.devices
