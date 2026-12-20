@@ -32,7 +32,7 @@ const CATALOGUE_PACK_EXTENSION: &str = "json";
 const CATALOGUE_PACK_SIGNATURE_DOMAIN: &str = "grdr.catalogue-pack.v2";
 const CATALOGUE_PACK_REFUSAL_CODE: &str = "GRDR-DAEM-0023";
 const ENGINE_CMD_CATALOGUE_PACKS_SYNC: &str = "catalogue_packs_sync";
-const PACK_SYNC_FRAME_HEADROOM_BYTES: usize = 4_096;
+pub(crate) const FRAME_HEADROOM_BYTES: usize = 4_096;
 const DEFAULT_DIR_ENTRY_CAP: usize = 1_024;
 const DEFAULT_HOST_LEN_CAP: usize = 253;
 const DEFAULT_REL_PATH_CAP: usize = 256;
@@ -171,10 +171,9 @@ fn verified_packs(
     })?;
     let limits = embedded_limits()
         .map_err(|e| format!("{CATALOGUE_PACK_REFUSAL_CODE}: limits unavailable: {e}"))?;
-    let frame_budget = limits
-        .max_frame_bytes
-        .saturating_sub(PACK_SYNC_FRAME_HEADROOM_BYTES);
+    let frame_budget = limits.max_frame_bytes.saturating_sub(FRAME_HEADROOM_BYTES);
     let mut sync = CataloguePacksSync { packs: Vec::new() };
+    let mut running_bytes = "{\"packs\":[]}".len();
     for path in list_pack_files(&dir, limits.discovery.max_dir_entries_per_walk)? {
         let name = path
             .file_name()
@@ -194,15 +193,20 @@ fn verified_packs(
                 continue;
             }
         };
-        sync.packs.push(CataloguePackSource { name, kind, yaml });
-        let encoded_len = serde_json::to_vec(&sync).map_or(usize::MAX, |bytes| bytes.len());
-        if encoded_len > frame_budget {
-            sync.packs.pop();
+        let pack = CataloguePackSource { name, kind, yaml };
+        let item_bytes = serde_json::to_vec(&pack).map_or(usize::MAX, |bytes| bytes.len());
+        let sep_bytes = usize::from(!sync.packs.is_empty());
+        let next_bytes = running_bytes
+            .saturating_add(sep_bytes)
+            .saturating_add(item_bytes);
+        if next_bytes > frame_budget {
             tracing::warn!(
                 "{CATALOGUE_PACK_REFUSAL_CODE}: catalogue packs reached the frame cap; the rest were not included"
             );
             break;
         }
+        running_bytes = next_bytes;
+        sync.packs.push(pack);
     }
     Ok(sync)
 }

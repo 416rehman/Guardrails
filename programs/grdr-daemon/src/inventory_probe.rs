@@ -248,9 +248,12 @@ fn walk_tree(
         budget.truncated = true;
         return;
     }
-    if check_no_ancestor_symlinks(abs_dir).is_err() || open_nofollow_dir(abs_dir).is_err() {
+    if check_no_ancestor_symlinks(abs_dir).is_err() {
         return;
     }
+    let Ok(_dir_handle) = open_nofollow_dir(abs_dir) else {
+        return;
+    };
     let Ok(listing) = fs::read_dir(abs_dir) else {
         return;
     };
@@ -275,6 +278,9 @@ fn walk_tree(
             || validate_safe_rel_path(&rel_path, false, false, false).is_err()
         {
             budget.truncated = true;
+            continue;
+        }
+        if check_no_ancestor_symlinks(&abs_path).is_err() {
             continue;
         }
         let Ok(pre) = fs::symlink_metadata(&abs_path) else {

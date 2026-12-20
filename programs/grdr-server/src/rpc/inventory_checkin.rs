@@ -153,6 +153,20 @@ pub(crate) fn decode_checkin_request(
             "Provide fewer entries within device_mcp_servers limit.",
         )
     })?;
+    let max_field_len = limits.endpoint.discovery.max_rel_path_len;
+    if mcp_servers.iter().any(|server| {
+        server.name.len() > max_field_len
+            || server.name.chars().any(char::is_control)
+            || server.config_path.len() > max_field_len
+            || server.config_path.chars().any(char::is_control)
+    }) {
+        return Err(bad_checkin_field(
+            "INVALID_MCP_SERVER",
+            "mcp_server name or config_path exceeds max_rel_path_len or contains control characters"
+                .to_owned(),
+            "Provide bounded control-free MCP server names and config paths.",
+        ));
+    }
     let inventory_delta = req
         .inventory_delta
         .map(|delta| decode_inventory_delta(limits, delta))
@@ -316,5 +330,15 @@ mod tests {
                 .is_err()
             );
         }
+        let mut req = DeviceCheckinRequest {
+            mcp_servers: vec![grdr_proto::common::McpServerEntry {
+                name: "x".repeat(limits.endpoint.discovery.max_rel_path_len + 1),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(decode_checkin_request(limits, req.clone()).is_err());
+        req.mcp_servers[0].name = "bad\nname".to_owned();
+        assert!(decode_checkin_request(limits, req).is_err());
     }
 }

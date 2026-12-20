@@ -224,7 +224,10 @@ fn host_of(target: &str, max_host_len: usize) -> String {
         {
             return String::new();
         }
-        format!("[{}]", ipv6.to_ascii_lowercase())
+        let Ok(addr) = ipv6.parse::<std::net::Ipv6Addr>() else {
+            return String::new();
+        };
+        format!("[{addr}]")
     } else {
         without_user
             .split(':')
@@ -283,6 +286,8 @@ mod tests {
             "[2001:db8::1]"
         );
         assert_eq!(host_of("[::1]:443", 253), "[::1]");
+        assert_eq!(host_of("https://[not-ipv6]:443/x", 253), "");
+        assert_eq!(host_of("[::1::2]", 253), "");
         assert_eq!(host_of("/tmp/out", 253), "");
         assert_eq!(host_of("api.test", 4), "");
         assert_eq!(host_of("", 253), "");

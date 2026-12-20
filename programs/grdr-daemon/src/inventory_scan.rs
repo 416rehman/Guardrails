@@ -292,10 +292,13 @@ fn run_scan_with(
         observations,
         declaration_tomls: read_declarations(&inputs.data_dir, &inputs.limits),
     };
+    let frame_budget = inputs
+        .max_frame_bytes
+        .saturating_sub(crate::catalogue_packs::FRAME_HEADROOM_BYTES);
     let encoded = serde_json::to_vec(&request)
         .map_err(|err| format!("encode the scan request: {err}"))
         .and_then(|bytes| {
-            if bytes.len() > inputs.max_frame_bytes {
+            if bytes.len() > frame_budget {
                 Err("the scan request exceeds the IPC frame limit".to_owned())
             } else {
                 Ok(bytes)

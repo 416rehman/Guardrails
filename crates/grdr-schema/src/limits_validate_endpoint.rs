@@ -11,7 +11,7 @@ use crate::limits_validate_windows::validate_windows_sensor;
 
 const PROBE_ENTRY_JSON_OVERHEAD_BYTES: u64 = 80;
 const PROCESS_ROW_JSON_OVERHEAD_BYTES: u64 = 160;
-const OBSERVATION_FIXED_OVERHEAD_BYTES: u64 = 128;
+const OBSERVATION_FIXED_OVERHEAD_BYTES: u64 = 280;
 const TIMESTAMP_JSON_MAX_BYTES: u64 = 15;
 const HOST_JSON_OVERHEAD_BYTES: u64 = 4;
 const DISCOVERY_REQUEST_FIXED_BYTES: u64 = 8_192;
@@ -27,7 +27,7 @@ fn discovery_request_bytes(limits: &crate::limits_discovery::EndpointDiscoveryLi
     );
     let processes = (limits.max_process_rows as u64).saturating_mul(
         (limits.max_cmdline_bytes as u64)
-            .saturating_add(limits.max_rel_path_len as u64)
+            .saturating_add((limits.max_rel_path_len as u64).saturating_mul(2))
             .saturating_add(PROCESS_ROW_JSON_OVERHEAD_BYTES),
     );
     let declarations = (limits.max_declaration_total_bytes as u64).saturating_mul(2);
