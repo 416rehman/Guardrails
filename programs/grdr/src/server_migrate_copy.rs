@@ -178,7 +178,7 @@ pub(super) fn ensure_target_org_empty(
 /// Fails when the target's operator realm already holds rows: a cluster that has started seeds
 /// its own governance and audit chain, and an import must never replace them.
 pub(super) fn ensure_target_operator_empty(
-    dst: &PostgresRelationalStore,
+    dst: &dyn OperatorKvRepo,
     rel_path: &Path,
 ) -> Result<(), CodedError> {
     let mut namespaces: BTreeSet<String> = operator_namespaces(rel_path)?.into_iter().collect();
@@ -266,7 +266,7 @@ pub(super) fn copy_org(
 /// tenant context, then reads them back.
 pub(super) fn copy_operator(
     src: &SqliteRelationalStore,
-    dst: Option<&PostgresRelationalStore>,
+    dst: Option<&dyn OperatorKvRepo>,
     rel_path: &Path,
     ledger: &mut RowLedger,
 ) -> Result<(), CodedError> {

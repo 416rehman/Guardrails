@@ -20,7 +20,6 @@ use grdr_wire::frame::DEFAULT_INITIAL_CREDIT;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub(crate) const DEFAULT_MAX_ENGINE_SESSIONS: usize = 256;
 // Tolerates 4-vCPU CI scheduling stalls and initial daemon listener/sensor startup while still reaping orphaned engines promptly.
 pub(crate) const DAEMON_HEARTBEAT_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const CREDIT_REPLENISH_BATCH: u32 = DEFAULT_INITIAL_CREDIT / 2;
@@ -33,6 +32,7 @@ pub(crate) const LOCAL_CMD_INTEL_PACKS_SYNC: &str = "intel_packs_sync";
 pub(crate) const LOCAL_CMD_SPAWN_QUARANTINED_CHILD: &str = "spawn_quarantined_child";
 pub(crate) const LOCAL_CMD_BIND_BASELINE: &str = "bind_workspace_baseline";
 pub(crate) const LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT: &str = "issue_declassification_grant";
+pub(crate) const LOCAL_CMD_RECORD_MCP_OBSERVATION: &str = "record_mcp_observation";
 
 pub(crate) const ERROR_CODE_INVALID_BUNDLE: &str = "GRDR-ENGINE-0003";
 
@@ -62,6 +62,8 @@ pub(crate) enum EngineError {
     DaemonHeartbeatLost { elapsed_ms: u64 },
     #[error("GRDR-ENGINE-0006: engine self-test failed: {0}")]
     SelfTestFailed(String),
+    #[error("GRDR-ENGINE-0009: embedded limits unavailable: {0}")]
+    LimitsUnavailable(String),
 }
 
 #[derive(Debug, Parser)]
@@ -72,22 +74,17 @@ pub(crate) enum EngineError {
 pub(crate) struct Args {
     #[arg(long)]
     pub(crate) self_test: bool,
+    /// Step counters kept in memory; defaults to `endpoint.session.hot_engine_counters`.
     #[arg(long)]
-    pub(crate) service: bool,
-    #[arg(long, overrides_with = "max_sessions", default_value_t = DEFAULT_MAX_ENGINE_SESSIONS)]
-    pub(crate) max_sessions: usize,
-    #[arg(long, overrides_with = "device_id", default_value = "local-endpoint")]
+    pub(crate) max_sessions: Option<usize>,
+    #[arg(long, default_value = "local-endpoint")]
     pub(crate) device_id: String,
-    #[arg(long, overrides_with = "infer_bin")]
+    #[arg(long)]
     pub(crate) infer_bin: Option<PathBuf>,
-    #[arg(long, overrides_with = "profile")]
+    #[arg(long)]
     pub(crate) profile: Option<String>,
-    #[arg(long, overrides_with = "detect_mode")]
+    #[arg(long)]
     pub(crate) detect_mode: Option<String>,
-    #[arg(long, overrides_with = "pipe")]
-    pub(crate) pipe: Option<String>,
-    #[arg(long, overrides_with = "work_dir")]
-    pub(crate) work_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +118,7 @@ pub(crate) struct TrustKeysSyncEnvelope {
 pub(crate) struct IntelPackSource {
     pub(crate) name: String,
     pub(crate) pack_json: String,
+    pub(crate) mode: grdr_model::Mode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,9 +127,15 @@ pub(crate) struct IntelPacksSyncEnvelope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RefusedOrgIntelPack {
+    pub(crate) name: String,
+    pub(crate) reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IntelPacksSyncReport {
     pub(crate) loaded: usize,
-    pub(crate) refused: Vec<String>,
+    pub(crate) refused: Vec<RefusedOrgIntelPack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,6 +144,16 @@ pub(crate) struct SpawnQuarantinedChildEnvelope {
     pub(crate) child_session_id: String,
     #[serde(default)]
     pub(crate) allowed_return_fields: BTreeMap<String, ReturnFieldSchema>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RecordMcpObservationEnvelope {
+    pub(crate) session_id: String,
+    #[serde(default)]
+    pub(crate) caller_principal: String,
+    #[serde(default)]
+    pub(crate) os_logon_session_id: Option<u32>,
+    pub(crate) labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +176,15 @@ pub(crate) struct CompiledDownPayload {
     pub(crate) codex_requirements_toml: String,
     pub(crate) claude_rules: usize,
     pub(crate) codex_rules: usize,
+}
+
+pub(crate) fn resolve_max_sessions(requested: Option<usize>) -> Result<usize, EngineError> {
+    match requested {
+        Some(cap) => Ok(cap),
+        None => grdr_schema::limits::embedded_limits()
+            .map(|limits| limits.endpoint.session.hot_engine_counters)
+            .map_err(|err| EngineError::LimitsUnavailable(err.to_string())),
+    }
 }
 
 pub(crate) fn parse_install_profile(

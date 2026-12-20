@@ -15,6 +15,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::egress::{EgressDestination, NetworkMode};
+use crate::enrol_install_status::InstallApplyRecord;
 use crate::version::{
     ComponentVersionEntry, LocalInstallConfig, PackDigestSummary, UpdateAuthorityKind,
     VersionReport,
@@ -345,6 +346,7 @@ pub struct DoctorProbeContext<'a> {
     pub service_result: &'a ServiceProbeResult,
     pub daemon_result: &'a DaemonProbeResult,
     pub enrolment_result: &'a EnrolmentLoadResult,
+    pub install_apply: Option<&'a InstallApplyRecord>,
     pub discovery: &'a DiscoveryReport,
     pub version_report: &'a VersionReport,
     pub network_env: &'a NetworkEnvSnapshot,

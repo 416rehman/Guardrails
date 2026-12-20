@@ -140,6 +140,7 @@ fn compile_essentials_pack_from_cedar(source: &str) -> Result<PolicyPack, Confor
         version: "1.0.0".into(),
         channel: "schema-policy".into(),
         rules,
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     })

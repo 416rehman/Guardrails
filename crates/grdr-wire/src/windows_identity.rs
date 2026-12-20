@@ -106,21 +106,9 @@ impl DeclaredWindowsIdentities {
     /// Returns the declared daemon service entry.
     #[must_use]
     pub fn daemon(&self) -> Option<&DeclaredWindowsService> {
-        self.service(WindowsServiceRole::Daemon)
-    }
-
-    /// Returns the declared service entry for `role`, if present.
-    #[must_use]
-    pub fn service(&self, role: WindowsServiceRole) -> Option<&DeclaredWindowsService> {
-        self.services.iter().find(|svc| svc.role == role)
-    }
-
-    /// Returns true when `token_user_sid` matches either the declared proxy or daemon account SID.
-    #[must_use]
-    pub fn proxy_token_matches(&self, token_user_sid: &str) -> bool {
-        self.service(WindowsServiceRole::Proxy)
-            .is_some_and(|proxy| proxy.account_sid == token_user_sid)
-            || self.daemon_token_matches(token_user_sid)
+        self.services
+            .iter()
+            .find(|svc| svc.role == WindowsServiceRole::Daemon)
     }
 
     /// Returns the exact account SID expected on the daemon process token and pipe owner.
@@ -250,9 +238,11 @@ mod tests {
         assert!(ids.is_trusted_service_sid(SID_LOCAL_SYSTEM));
         assert!(ids.is_trusted_service_sid(SDDL_ALIAS_SYSTEM));
 
-        for svc in ["grdr-daemon", "grdr-engine", "grdr-uplink", "grdr-proxy"] {
-            let derived = derive_windows_service_sid(svc).unwrap();
-            assert!(ids.is_trusted_service_sid(&derived), "{svc}");
+        let daemon_sid = derive_windows_service_sid("grdr-daemon").unwrap();
+        assert!(ids.is_trusted_service_sid(&daemon_sid));
+        for retired in ["grdr-engine", "grdr-uplink", "grdr-proxy"] {
+            let derived = derive_windows_service_sid(retired).unwrap();
+            assert!(!ids.is_trusted_service_sid(&derived), "{retired}");
         }
 
         let spooler = derive_windows_service_sid("Spooler").unwrap();
@@ -275,20 +265,11 @@ mod tests {
             {
               "role": "daemon",
               "brand_key": "windows_daemon_service",
-              "account_kind": "local_system",
+              "account_kind": "network_service",
               "start_type": "auto",
               "sid_type": "unrestricted",
               "network": "none",
               "outbound_network": false
-            },
-            {
-              "role": "uplink",
-              "brand_key": "windows_uplink_service",
-              "account_kind": "network_service",
-              "start_type": "demand",
-              "sid_type": "restricted",
-              "network": "outbound_server_and_updates",
-              "outbound_network": true
             }
           ]
         }"#;
@@ -300,53 +281,14 @@ mod tests {
     }
 
     #[test]
-    fn proxy_token_matches_only_declared_proxy_or_daemon_account_sid() {
+    fn daemon_token_matches_only_the_declared_daemon_account_sid() {
         let embedded = DeclaredWindowsIdentities::embedded().expect("embedded");
-        let proxy_sid = &embedded
-            .service(WindowsServiceRole::Proxy)
-            .expect("proxy")
-            .account_sid;
-        let engine_sid = &embedded
-            .service(WindowsServiceRole::Engine)
-            .expect("engine")
-            .account_sid;
-        assert!(embedded.proxy_token_matches(proxy_sid));
-        assert!(embedded.proxy_token_matches(SID_LOCAL_SYSTEM));
-        assert!(!embedded.proxy_token_matches(engine_sid));
-        assert!(!embedded.proxy_token_matches(SID_TRUSTED_INSTALLER));
-        assert!(!embedded.proxy_token_matches(SID_LOCAL_SERVICE));
-
-        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
-        let custom = r#"{
-          "schema": "grdr.windows.services.v1alpha1",
-          "services": [
-            {
-              "role": "daemon",
-              "brand_key": "windows_daemon_service",
-              "account_kind": "local_service",
-              "start_type": "auto",
-              "sid_type": "unrestricted",
-              "network": "none",
-              "outbound_network": false
-            },
-            {
-              "role": "proxy",
-              "brand_key": "windows_proxy_service",
-              "account_kind": "virtual_service",
-              "start_type": "demand",
-              "sid_type": "restricted",
-              "network": "loopback_and_policy_upstreams",
-              "outbound_network": true
-            }
-          ]
-        }"#;
-        let ids = DeclaredWindowsIdentities::from_manifests(brand, custom).expect("custom");
-        let custom_proxy = &ids
-            .service(WindowsServiceRole::Proxy)
-            .expect("proxy")
-            .account_sid;
-        assert!(ids.proxy_token_matches(custom_proxy));
-        assert!(ids.proxy_token_matches(SID_LOCAL_SERVICE));
-        assert!(!ids.proxy_token_matches(SID_LOCAL_SYSTEM));
+        assert!(embedded.daemon_token_matches(SID_LOCAL_SYSTEM));
+        assert!(!embedded.daemon_token_matches(SID_TRUSTED_INSTALLER));
+        assert!(!embedded.daemon_token_matches(SID_LOCAL_SERVICE));
+        for retired in ["grdr-engine", "grdr-uplink", "grdr-proxy"] {
+            let derived = derive_windows_service_sid(retired).unwrap();
+            assert!(!embedded.daemon_token_matches(&derived), "{retired}");
+        }
     }
 }

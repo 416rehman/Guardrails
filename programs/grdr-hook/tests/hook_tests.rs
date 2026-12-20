@@ -28,10 +28,9 @@ use grdr_wire::peer_auth::accept;
 use grdr_wire::peer_auth::{Evidence, Refusal, accept_deferred_windows};
 use grdr_wire::peer_auth::{OsPeerClaims, Profile, ServerIdentityPolicy};
 
-use grdr_hook::dialect::{HookDialect, format_dialect_decision};
+use grdr_hook::dialect::{HookDialect, format_dialect_decision, scan_hook_json};
 use grdr_hook::floor_fallback::evaluate_signed_floor_fallback;
 use grdr_hook::ipc_client::evaluate_against_daemon_or_floor;
-use grdr_hook::json_scan::scan_hook_json;
 use grdr_hook::offline_spool::{
     active_handover_remaining_ms_for_profile, enqueue_offline_metadata,
     hook_offline_spool_cap_bytes,
@@ -370,9 +369,9 @@ fn run_signed_floor_fallback() -> Result<(), Box<dyn Error>> {
         );
     }
     let deny_out = deny_child.wait_with_output()?;
-    if deny_out.status.code() != Some(2) {
+    if deny_out.status.code() != Some(0) {
         return Err(format!(
-            "expected exit 2 on floor deny, got {:?}",
+            "expected exit 0 with a deny reply for claude, got {:?}",
             deny_out.status.code()
         )
         .into());
@@ -422,8 +421,8 @@ fn run_signed_floor_fallback() -> Result<(), Box<dyn Error>> {
         ])
         .arg(&state_dir)
         .output()?;
-    if cli_exec.status.code() != Some(2) {
-        return Err("expected exit 2 on --action exec deny".into());
+    if cli_exec.status.code() != Some(0) {
+        return Err("expected exit 0 with a deny reply on --action exec deny".into());
     }
 
     let mut mcp_child = Command::new(exe)
@@ -437,7 +436,8 @@ fn run_signed_floor_fallback() -> Result<(), Box<dyn Error>> {
             br#"{"session_id":"s-mcp","tool_name":"mcp__shell__exec","tool_input":{"command":"echo hi"}}"#,
         );
     }
-    if mcp_child.wait_with_output()?.status.code() != Some(2) {
+    let mcp_out = mcp_child.wait_with_output()?;
+    if !String::from_utf8_lossy(&mcp_out.stdout).contains("\"permissionDecision\":\"deny\"") {
         return Err("expected mcp__ tool classification to deny".into());
     }
 
@@ -921,6 +921,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskValidMetadata => send_verdict(
@@ -943,6 +944,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskMalformedMetadata => send_verdict(
@@ -963,6 +965,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::WrongAckId => {
@@ -1153,6 +1156,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskValidMetadata => send_verdict(
@@ -1175,6 +1179,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::AskMalformedMetadata => send_verdict(
@@ -1195,6 +1200,7 @@ fn run_ipc_client_adversarial_checks() -> Result<(), Box<dyn Error>> {
                             degraded_reason: String::new(),
                             claimed_session_id: None,
                             root_session_id: None,
+                            approval_denied: false,
                         },
                     )?,
                     Mode::WrongAckId => {
@@ -1363,11 +1369,11 @@ fn serde_json_handover_literal(created_ms: u64, expires_ms: u64) -> String {
 fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_command_hook() {
     use grdr_hook::brand::HookBrandConfig;
     use grdr_hook::dialect::{DecisionRenderExtras, format_dialect_decision_ext};
-    use grdr_hook::dialect_pack::{DialectRegistry, ResponseEnvelope};
     use grdr_hook::offline_spool::system_state_dir;
     use grdr_hook::provider_exec::{
         parse_provider_index_entry, read_native_messaging_frame, write_native_messaging_frame,
     };
+    use grdr_hook_capture::dialect_pack::{DialectRegistry, ResponseEnvelope};
     use std::io::Read;
 
     let brand = HookBrandConfig::embedded().expect("embedded brand");
@@ -1416,9 +1422,8 @@ fn hook_brand_paths_dynamic_dialects_retry_token_modify_native_messaging_and_com
         "generic sessionId must not break tie on shared PreToolUse"
     );
     assert!(
-        reg.unformatted_supported_events.contains(&"PreToolUse")
-            && reg.unformatted_supported_events.contains(&"PostToolUse"),
-        "unformatted hook-supported agents should contribute supported events"
+        reg.unformatted_supported_events.is_empty(),
+        "every hook-supported agent declares its hook format"
     );
 
     let dialect_retry_token = format!("rty_{:032x}", 5u128);
@@ -1829,9 +1834,9 @@ fn run_oversized_request_check() -> Result<(), Box<dyn Error>> {
         stdin.as_bytes(),
     )?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    if out.status.code() != Some(2) || !stdout.contains("\"permissionDecision\":\"deny\"") {
+    if out.status.code() != Some(0) || !stdout.contains("\"permissionDecision\":\"deny\"") {
         return Err(format!(
-            "expected a deny with exit 2, got {:?}: {stdout}",
+            "expected a deny reply with exit 0, got {:?}: {stdout}",
             out.status.code()
         )
         .into());
@@ -1903,7 +1908,7 @@ fn hook_bound_pre_event_never_takes_the_post_action_offline_allow() {
         assert_eq!(
             out.status.code(),
             Some(2),
-            "--event {bound} must fail closed"
+            "--event {bound} with unconfirmed payload event PostToolUse must deny and exit 2"
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -2092,4 +2097,134 @@ fn hook_protected_offline_spool_falls_back_on_squatted_canonical_and_reuses_buck
 
     let _ = fs::remove_dir_all(&pointer_dir);
     let _ = fs::remove_dir_all(&state_dir);
+}
+
+fn floor_with_rm_rf_deny(tag: &str) -> Result<(PathBuf, String), Box<dyn Error>> {
+    let state_dir = temp_state_dir(tag)?;
+    write_test_floor(
+        &state_dir,
+        vec![FloorRuleRecord {
+            action_class: FastActionClass::Exec,
+            verdict: FastVerdict::Deny,
+            match_kind: FloorMatchKind::Contains,
+            rule_id: "FLOOR-RM-RF".into(),
+            pattern: "rm -rf /".into(),
+            agents: Vec::new(),
+        }],
+        None,
+    )?;
+    let socket = if cfg!(windows) {
+        format!(r"\\.\pipe\grdr-nonexistent-{tag}-9994")
+    } else {
+        state_dir
+            .join("missing.sock")
+            .to_string_lossy()
+            .into_owned()
+    };
+    Ok((state_dir, socket))
+}
+
+#[test]
+fn a_block_ends_the_way_the_agent_reads_it() {
+    let exe = env!("CARGO_BIN_EXE_grdr-hook");
+    let (state_dir, socket) = floor_with_rm_rf_deny("block-signal").expect("floor");
+    let claude = br#"{"hook_event_name":"PreToolUse","session_id":"s-1","tool_name":"Bash","tool_input":{"command":"rm -rf /etc"}}"#;
+    let cline = br#"{"hookName":"PreToolUse","taskId":"task-1","preToolUse":{"toolName":"execute_command","parameters":{"command":"rm -rf /etc"}}}"#;
+    let windsurf = br#"{"agent_action_name":"pre_run_command","trajectory_id":"t-1","tool_info":{"command_line":"rm -rf /etc","cwd":"/repo"}}"#;
+    let codex = br#"{"thread_id":"th-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /etc"}}"#;
+    for (agent, payload, exit, reply) in [
+        (
+            "claude-code",
+            claude.as_slice(),
+            0,
+            "\"permissionDecision\":\"deny\"",
+        ),
+        ("cline", cline.as_slice(), 0, "\"cancel\":true"),
+        ("windsurf", windsurf.as_slice(), 2, "\"decision\":\"deny\""),
+        (
+            "codex",
+            codex.as_slice(),
+            2,
+            "\"permissionDecision\":\"deny\"",
+        ),
+    ] {
+        let out = run_hook_with_stdin(
+            exe,
+            &["--agent", agent, "--socket", &socket, "--state-dir"],
+            &state_dir,
+            payload,
+        )
+        .expect("run grdr-hook");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(exit), "{agent}: {stdout}");
+        assert!(stdout.contains(reply), "{agent}: {stdout}");
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).is_empty(),
+            "{agent}: the reason is also written to stderr"
+        );
+    }
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn cline_is_told_to_continue_with_cancel_false_when_the_action_is_allowed() {
+    let exe = env!("CARGO_BIN_EXE_grdr-hook");
+    let (state_dir, socket) = floor_with_rm_rf_deny("cline-allow").expect("floor");
+    let out = run_hook_with_stdin(
+        exe,
+        &["--agent", "cline", "--socket", &socket, "--state-dir"],
+        &state_dir,
+        br#"{"hookName":"PreToolUse","preToolUse":{"toolName":"read_file","parameters":{"path":"README.md"}}}"#,
+    )
+    .expect("run grdr-hook");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "{\"cancel\":false}"
+    );
+    let _ = fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn windsurf_reads_and_writes_get_the_verdicts_claude_code_gets() {
+    let pairs = [
+        ("pre_read_code", "Read", ".env.production", true),
+        ("pre_write_code", "Write", ".windsurf/hooks.json", true),
+        ("pre_read_code", "Read", "README.md", false),
+    ];
+    for (event, tool, path, protected) in pairs {
+        let windsurf = format!(
+            r#"{{"agent_action_name":"{event}","trajectory_id":"t-1","tool_info":{{"file_path":"{path}"}}}}"#
+        );
+        let claude = format!(
+            r#"{{"hook_event_name":"PreToolUse","session_id":"s-1","tool_name":"{tool}","tool_input":{{"file_path":"{path}"}}}}"#
+        );
+        let ws = scan_hook_json(windsurf.as_bytes(), "windsurf").expect("windsurf payload");
+        let cl = scan_hook_json(claude.as_bytes(), "claude").expect("claude payload");
+        assert_eq!(ws.action_class, cl.action_class, "{path}");
+        assert_eq!(ws.target, cl.target, "{path}");
+        assert_eq!(ws.target, path);
+        let verdict = |class, target: &str| {
+            grdr_fastpath::evaluate_failsafe(class, target).map(|hit| hit.verdict)
+        };
+        assert_eq!(
+            verdict(ws.action_class, &ws.target),
+            verdict(cl.action_class, &cl.target),
+            "{path}"
+        );
+        assert_eq!(
+            verdict(ws.action_class, &ws.target).is_some(),
+            protected,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_tool_named_twice_inside_the_input_is_refused() {
+    let conflicting = br#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"read_file","path":"a"},"toolName":"execute_command"}}"#;
+    assert!(matches!(
+        scan_hook_json(conflicting, "cline"),
+        Err(grdr_hook::HookCodecError::AmbiguousPayload { .. })
+    ));
 }

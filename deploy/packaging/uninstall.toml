@@ -37,7 +37,7 @@ home_roots = ["/Users"]
 package_ids = ["com.guardrailshq.grdr.core", "com.guardrailshq.grdr.desktop"]
 
 [windows]
-services = ["grdr-daemon", "grdr-engine", "grdr-uplink", "grdr-proxy"]
+services = ["grdr-daemon"]
 service_stop_timeout_ms = 30000
 service_stop_poll_ms = 250
 home_roots = ['C:\Users']

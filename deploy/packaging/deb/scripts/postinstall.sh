@@ -27,6 +27,16 @@ install_start_disabled() {
   return 1
 }
 
+apply_install_file() {
+  local cfg="${GRDR_INSTALL_FILE:-/etc/grdr/install.toml}"
+  local grdr_bin="${GRDR_BIN:-/usr/bin/grdr}"
+  [ -x "$grdr_bin" ] || return 0
+  [ -f "$cfg" ] && [ ! -L "$cfg" ] || return 0
+  if ! "$grdr_bin" install apply --install-file "$cfg"; then
+    echo "The install settings file was not applied and this machine stays standalone; run 'grdr doctor' for the reason." >&2
+  fi
+}
+
 if command -v systemd-sysusers >/dev/null 2>&1; then
   systemd-sysusers /usr/lib/sysusers.d/grdr.conf
 fi
@@ -59,5 +69,6 @@ if command -v systemctl >/dev/null 2>&1 && [ -d "$systemd_dir" ]; then
     else
       systemctl start grdr-decide.socket grdr-local.socket grdr-daemon.service
     fi
+    apply_install_file
   fi
 fi

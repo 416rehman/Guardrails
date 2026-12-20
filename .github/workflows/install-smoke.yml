@@ -6,6 +6,7 @@ name: install-smoke
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - deploy/**
       - programs/**
@@ -43,6 +44,7 @@ concurrency:
 jobs:
   plan:
     name: Plan install smoke
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -438,6 +440,7 @@ jobs:
 
   oracle-self-test:
     name: oracle-self-test
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
@@ -465,6 +468,7 @@ jobs:
 
   unit-lint-linux:
     name: unit-lint (linux)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -492,6 +496,7 @@ jobs:
 
   unit-lint-macos:
     name: unit-lint (macos)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: macos-26
     timeout-minutes: 10
     permissions:
@@ -544,6 +549,7 @@ jobs:
 
   homebrew-smoke:
     name: homebrew-smoke (${{ matrix.arch }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:

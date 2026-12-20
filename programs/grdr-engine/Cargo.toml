@@ -22,14 +22,12 @@ grdr-os-clock = { workspace = true }
 grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-ports = { workspace = true }
+grdr-schema = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-grdr-sensor-windows = { workspace = true }
 
 [lints]
 workspace = true

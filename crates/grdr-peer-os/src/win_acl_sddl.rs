@@ -881,12 +881,18 @@ mod tests {
     #[test]
     fn foreign_service_sid_and_undeclared_builtin_services_are_refused_in_acls() {
         let spooler = grdr_wire::windows_identity::derive_windows_service_sid("Spooler").unwrap();
-        let declared_engine =
-            grdr_wire::windows_identity::derive_windows_service_sid("grdr-engine").unwrap();
-        assert!(is_privileged_os_filesystem_sid(&declared_engine));
-        assert!(is_trusted_product_service_principal(&declared_engine));
-        assert!(is_declared_product_service_sid(&declared_engine));
-        assert!(validate_owner_sid(&declared_engine, None, None, true).is_ok());
+        let declared_daemon =
+            grdr_wire::windows_identity::derive_windows_service_sid("grdr-daemon").unwrap();
+        assert!(is_privileged_os_filesystem_sid(&declared_daemon));
+        assert!(is_trusted_product_service_principal(&declared_daemon));
+        assert!(is_declared_product_service_sid(&declared_daemon));
+        assert!(validate_owner_sid(&declared_daemon, None, None, true).is_ok());
+        for retired in ["grdr-engine", "grdr-uplink", "grdr-proxy"] {
+            let sid = grdr_wire::windows_identity::derive_windows_service_sid(retired).unwrap();
+            assert!(!is_privileged_os_filesystem_sid(&sid), "{retired}");
+            assert!(!is_trusted_product_service_principal(&sid), "{retired}");
+            assert!(!is_declared_product_service_sid(&sid), "{retired}");
+        }
 
         for denied in [spooler.as_str(), "S-1-5-19", "LS", "S-1-5-20", "NS"] {
             assert!(!is_privileged_os_filesystem_sid(denied), "{denied}");
@@ -909,20 +915,11 @@ mod tests {
             {
               "role": "daemon",
               "brand_key": "windows_daemon_service",
-              "account_kind": "local_system",
+              "account_kind": "local_service",
               "start_type": "auto",
               "sid_type": "unrestricted",
               "network": "none",
               "outbound_network": false
-            },
-            {
-              "role": "uplink",
-              "brand_key": "windows_uplink_service",
-              "account_kind": "local_service",
-              "start_type": "demand",
-              "sid_type": "restricted",
-              "network": "outbound_server_and_updates",
-              "outbound_network": true
             }
           ]
         }"#;

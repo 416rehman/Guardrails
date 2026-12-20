@@ -41,8 +41,6 @@ pub(crate) mod bundle_delivery;
 pub(crate) mod child_link;
 pub(crate) mod link_fault;
 pub(crate) mod link_io;
-#[cfg(windows)]
-pub(crate) mod windows_engine_service;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SupervisorError {
@@ -87,16 +85,10 @@ pub struct RestartSpec {
     pub(crate) uplink_origin: Option<crate::uplink_transport::UplinkOrigin>,
 }
 
-enum SupervisedProcess {
-    Spawned(ContainedChild),
-    #[cfg(windows)]
-    WindowsService(windows_engine_service::WindowsServiceEngineHandle),
-}
-
 pub struct SupervisedChild {
     pub role: ChildRole,
     pub ladder_path: PathBuf,
-    process: SupervisedProcess,
+    child: ContainedChild,
     link: ChildLink,
     pub monitor: ChildHeartbeatMonitor,
     pub ladder: CrashLoopLadder,
@@ -201,11 +193,6 @@ impl Drop for SupervisedChild {
 
 impl SupervisedChild {
     pub fn spawn(spec: &RestartSpec, now: Timestamp) -> Result<Self, SupervisorError> {
-        #[cfg(windows)]
-        if windows_engine_service::is_installed_protected_service(spec) {
-            return windows_engine_service::start_windows_engine_service(spec, now);
-        }
-
         let PreparedChild { launch, binary } = build_child_command(spec)?;
         let (mut child, containment) = match launch {
             ChildLaunchSpec::Contained(cmd) => {
@@ -273,64 +260,14 @@ impl SupervisedChild {
         Ok(supervised)
     }
 
-    #[cfg(windows)]
-    pub(crate) fn from_windows_service<S>(
-        spec: &RestartSpec,
-        handle: windows_engine_service::WindowsServiceEngineHandle,
-        channel: AuthenticatedChannel<S>,
-        budget: LinkBudget,
-        now: Timestamp,
-        sandbox_partial_reason: Option<String>,
-    ) -> Result<Self, SupervisorError>
-    where
-        S: FrameStream + Send + 'static,
-    {
-        let link = match ChildLink::start(spec.role, channel, budget) {
-            Ok(link) => link,
-            Err(err) => {
-                handle.stop_and_wait();
-                return Err(err);
-            }
-        };
-        let mut monitor = ChildHeartbeatMonitor::new(spec.role.name(), now);
-        monitor.mark_running(handle.pid(), now);
-        let (ladder, crash_epochs_s) = load_ladder_state(&spec.ladder_path, now);
-        Ok(Self {
-            role: spec.role,
-            ladder_path: spec.ladder_path.clone(),
-            process: SupervisedProcess::WindowsService(handle),
-            link,
-            monitor,
-            ladder,
-            memory_rungs: MemoryRungs::for_role(spec.role),
-            last_rss_bytes: 0,
-            unhealthy_reason: None,
-            sandbox_partial_reason,
-            containment: None,
-            awaiting_heartbeat: false,
-            acked_epoch: None,
-            crash_epochs_s,
-            uplink_origin: spec.uplink_origin.clone(),
-            transport_lease: Arc::new(Mutex::new(TransportLease::default())),
-        })
-    }
-
     #[cfg(test)]
     pub(crate) fn pid(&self) -> u32 {
-        match &self.process {
-            SupervisedProcess::Spawned(child) => child.id(),
-            #[cfg(windows)]
-            SupervisedProcess::WindowsService(handle) => handle.pid(),
-        }
+        self.child.id()
     }
 
     #[cfg(test)]
     pub(crate) fn spawned_child_mut(&mut self) -> Option<&mut Child> {
-        match &mut self.process {
-            SupervisedProcess::Spawned(child) => child.std_child_mut(),
-            #[cfg(windows)]
-            SupervisedProcess::WindowsService(_) => None,
-        }
+        self.child.std_child_mut()
     }
 
     /// Supervises `child`, whose requests travel over the already opened `channel`.
@@ -373,7 +310,7 @@ impl SupervisedChild {
         Ok(Self {
             role: spec.role,
             ladder_path: spec.ladder_path.clone(),
-            process: SupervisedProcess::Spawned(child),
+            child,
             link,
             monitor,
             ladder,
@@ -406,23 +343,11 @@ impl SupervisedChild {
     /// enforces the memory rungs from the OS reading, and queues the next heartbeat. Never waits
     /// on the child.
     pub fn heartbeat_tick(&mut self, seq: u64, mono_ms: u64, epoch: u64, now: Timestamp) -> bool {
-        match &mut self.process {
-            SupervisedProcess::Spawned(child) => {
-                if let Ok(Some(status)) = child.try_wait() {
-                    let exited = LinkFault::Exited(status);
-                    self.unhealthy_reason = Some(exited.reason(self.role));
-                    self.link.close(exited);
-                    return false;
-                }
-            }
-            #[cfg(windows)]
-            SupervisedProcess::WindowsService(handle) => {
-                if let Some(exited) = handle.check_exited() {
-                    self.unhealthy_reason = Some(exited.reason(self.role));
-                    self.link.close(exited);
-                    return false;
-                }
-            }
+        if let Ok(Some(status)) = self.child.try_wait() {
+            let exited = LinkFault::Exited(status);
+            self.unhealthy_reason = Some(exited.reason(self.role));
+            self.link.close(exited);
+            return false;
         }
         let acked = match self.link.health(Instant::now()) {
             LinkHealth::Faulted(fault) => {
@@ -449,29 +374,23 @@ impl SupervisedChild {
         if !alive {
             return false;
         }
-        self.last_rss_bytes = match &mut self.process {
-            SupervisedProcess::Spawned(child) => {
-                let kernel_bytes = if let Some(std_child) = child.std_child_mut() {
-                    child_process_rss_bytes(std_child)
-                } else {
-                    #[cfg(windows)]
-                    {
-                        child
-                            .windows_process_handle()
-                            .and_then(windows_handle_rss_bytes)
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        None
-                    }
-                };
-                match kernel_bytes {
-                    Some(kernel_bytes) => kernel_bytes.max(reported_rss.unwrap_or(0)),
-                    None => reported_rss.unwrap_or(self.last_rss_bytes),
-                }
-            }
+        let kernel_bytes = if let Some(std_child) = self.child.std_child_mut() {
+            child_process_rss_bytes(std_child)
+        } else {
             #[cfg(windows)]
-            SupervisedProcess::WindowsService(_) => reported_rss.unwrap_or(self.last_rss_bytes),
+            {
+                self.child
+                    .windows_process_handle()
+                    .and_then(windows_handle_rss_bytes)
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        };
+        self.last_rss_bytes = match kernel_bytes {
+            Some(kernel_bytes) => kernel_bytes.max(reported_rss.unwrap_or(0)),
+            None => reported_rss.unwrap_or(self.last_rss_bytes),
         };
         if !self.check_rss_rungs_and_enforce() {
             return false;
@@ -511,20 +430,14 @@ impl SupervisedChild {
 
     pub fn kill_and_wait(&mut self) {
         self.link.close(LinkFault::Closed);
-        match &mut self.process {
-            SupervisedProcess::Spawned(child) => {
-                if let Err(err) = child.kill() {
-                    let still_running = child.try_wait().ok().flatten().is_none();
-                    if still_running {
-                        tracing::warn!(role = self.role.name(), error = %err, "failed to kill child");
-                    }
-                }
-                if let Err(err) = child.wait() {
-                    tracing::warn!(role = self.role.name(), error = %err, "failed waiting on child exit");
-                }
+        if let Err(err) = self.child.kill() {
+            let still_running = self.child.try_wait().ok().flatten().is_none();
+            if still_running {
+                tracing::warn!(role = self.role.name(), error = %err, "failed to kill child");
             }
-            #[cfg(windows)]
-            SupervisedProcess::WindowsService(handle) => handle.stop_and_wait(),
+        }
+        if let Err(err) = self.child.wait() {
+            tracing::warn!(role = self.role.name(), error = %err, "failed waiting on child exit");
         }
     }
 
