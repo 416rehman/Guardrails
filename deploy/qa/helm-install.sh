@@ -37,7 +37,7 @@ issue_cert() {
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
     -subj "/CN=$2" -addext "subjectAltName=DNS:$2" -addext "basicConstraints=critical,CA:FALSE" \
     -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth" \
-    -keyout "$work/$1.key" -out "$work/$1.crt" 2> /dev/null
+    -keyout "$work/$1.key" -out "$work/$1.crt"
 }
 
 dump_pod_state() {
@@ -62,6 +62,7 @@ for node in $(kind get nodes --name "$cluster"); do
     docker exec --interactive "$node" sh -c "cat > /etc/containerd/certs.d/localhost:${registry_port}/hosts.toml"
 done
 
+timeout 30 bash -c "until curl -fsS http://127.0.0.1:${registry_port}/v2/ > /dev/null; do sleep 1; done"
 docker push "localhost:${registry_port}/grdr-server:ci" > /dev/null
 image_ref="$(docker inspect --format '{{index .RepoDigests 0}}' "localhost:${registry_port}/grdr-server:ci")"
 digest="${image_ref#*@}"
@@ -70,11 +71,17 @@ echo "Pushed grdr-server at ${digest}"
 echo "Creating the Secrets"
 issue_cert console "$console_host"
 issue_cert operator "$operator_host"
+(
+  umask 077
+  for key in api-token enroll-token operator-token; do
+    openssl rand -hex 32 | tr -d '\n' > "$work/$key"
+  done
+)
 kubectl create namespace "$namespace"
 kubectl --namespace "$namespace" create secret generic "$release" \
-  --from-literal=api-token="$(openssl rand -hex 32)" \
-  --from-literal=enroll-token="$(openssl rand -hex 32)" \
-  --from-literal=operator-token="$(openssl rand -hex 32)"
+  --from-file=api-token="$work/api-token" \
+  --from-file=enroll-token="$work/enroll-token" \
+  --from-file=operator-token="$work/operator-token"
 for plane in console operator; do
   kubectl --namespace "$namespace" create secret tls "${release}-${plane}-tls" \
     --cert "$work/${plane}.crt" --key "$work/${plane}.key"

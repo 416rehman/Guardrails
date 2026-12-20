@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: The Guardrails ADR Authors
 """The server chart installs from its defaults plus one Secret, and the old secret values are gone."""
 
+import json
 import pathlib
 import re
 import shutil
@@ -13,6 +14,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "deploy/release"))
 import chart_tools  # noqa: E402
+import manifest_tools  # noqa: E402
 
 SERVER = "deploy/helm/grdr-server"
 SENSOR = "deploy/helm/grdr-node-sensor"
@@ -41,8 +43,16 @@ def template(*args: str, chart: pathlib.Path | str = SERVER, cwd: pathlib.Path =
     return helm("template", "t", str(chart), *args, cwd=cwd)
 
 
-def secret_refs(rendered: str) -> dict[str, tuple[str, str]]:
-    refs = re.findall(r"- name: (GRDR_\w+)\n\s+valueFrom:\n\s+secretKeyRef:\n\s+name: (\S+)\n\s+key: (\S+)", rendered)
+def container_secret_refs(rendered: str, container_name: str) -> dict[str, tuple[str, str]]:
+    marker = f"        - name: {container_name}\n"
+    start = rendered.find(marker)
+    if start < 0:
+        raise AssertionError(f"container {container_name!r} not found in rendered manifest")
+    body = rendered[start + len(marker) :]
+    next_container = re.search(r"(?m)^        - name: |\n---", body)
+    if next_container is not None:
+        body = body[: next_container.start()]
+    refs = re.findall(r"- name: (GRDR_\w+)\n\s+valueFrom:\n\s+secretKeyRef:\n\s+name: (\S+)\n\s+key: (\S+)", body)
     return {env: (name, key) for env, name, key in refs}
 
 
@@ -65,17 +75,32 @@ class ServerChartInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             manifest = root / "release-manifest.json"
-            manifest.write_text(
-                '{"components": {"grdr-server": {"oci_digest": "%s"}, "grdr-node-sensor": {"oci_digest": "%s"}}}'
-                % (DIGEST, "sha256:" + "2" * 64),
-                "utf-8",
+            sensor_digest = "sha256:" + "2" * 64
+            manifest_doc = manifest_tools.build_release_manifest(
+                "1.0.0",
+                "a" * 40,
+                "stable",
+                [
+                    {
+                        "name": "grdr-server-1.0.0-linux-x86_64",
+                        "kind": "server-binary",
+                        "os": "linux",
+                        "arch": "x86_64",
+                        "uri": "https://example.invalid/grdr-server",
+                        "sha256": "3" * 64,
+                        "size_bytes": 1,
+                        "platform_signature_present": False,
+                    }
+                ],
+                component_digests={"grdr-server": DIGEST, "grdr-node-sensor": sensor_digest},
             )
+            manifest.write_text(json.dumps(manifest_doc), "utf-8")
             (root / "deploy/release").mkdir(parents=True)
             shutil.copy(ROOT / "deploy/release/components.toml", root / "deploy/release/components.toml")
             for chart in (SERVER, SENSOR):
                 shutil.copytree(ROOT / chart, root / chart)
             chart_tools.stamp_chart_digests(manifest, root)
-            for chart, digest in ((SERVER, DIGEST), (SENSOR, "sha256:" + "2" * 64)):
+            for chart, digest in ((SERVER, DIGEST), (SENSOR, sensor_digest)):
                 with self.subTest(chart=chart):
                     self.assertEqual(helm("lint", str(root / chart)).returncode, 0)
                     extra = ["--set", "profile=embedded", *MINIMAL_INSTALL] if chart == SERVER else []
@@ -83,10 +108,17 @@ class ServerChartInstallTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f"@{digest}", result.stdout)
 
+    def test_malformed_image_digest_is_refused_without_schema_validation(self) -> None:
+        for chart, extra in ((SERVER, MINIMAL_INSTALL), (SENSOR, [])):
+            with self.subTest(chart=chart):
+                result = template("--skip-schema-validation", "--set", "image.digest=latest", *extra, chart=chart)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("sha256:<64 hex>", result.stderr)
+
     def test_one_secret_carries_every_credential_the_server_reads(self) -> None:
         result = template("--set", f"image.digest={DIGEST}", *MINIMAL_INSTALL)
         self.assertEqual(result.returncode, 0, result.stderr)
-        refs = secret_refs(result.stdout)
+        refs = container_secret_refs(result.stdout, "grdr-server")
         self.assertEqual(refs["GRDR_API_TOKEN"], ("grdr", "api-token"))
         self.assertEqual(refs["GRDR_ENROLL_TOKEN"], ("grdr", "enroll-token"))
         self.assertEqual(refs["GRDR_OPERATOR_TOKEN"], ("grdr", "operator-token"))
@@ -123,9 +155,37 @@ class ServerChartInstallTests(unittest.TestCase):
         by_cidr = template(*base, "--set", "operator.ingress.allowCidrs[0]=203.0.113.0/24")
         self.assertEqual(by_cidr.returncode, 0, by_cidr.stderr)
         self.assertIn("whitelist-source-range: 203.0.113.0/24", by_cidr.stdout)
-        by_namespace = template(*base, "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx")
+        ns_no_mtls = template(*base, "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx")
+        self.assertNotEqual(ns_no_mtls.returncode, 0)
+        self.assertIn("operator.clientCA.existingSecret", ns_no_mtls.stderr)
+        ns_no_netpol = template(
+            *base,
+            "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx",
+            "--set", "operator.clientCA.existingSecret=op-ca",
+            "--set", "networkPolicy.enabled=false",
+        )
+        self.assertNotEqual(ns_no_netpol.returncode, 0)
+        self.assertIn("networkPolicy.enabled=true", ns_no_netpol.stderr)
+        by_namespace = template(
+            *base,
+            "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx",
+            "--set", "operator.clientCA.existingSecret=op-ca",
+        )
         self.assertEqual(by_namespace.returncode, 0, by_namespace.stderr)
         self.assertNotIn("whitelist-source-range", by_namespace.stdout)
+        for ann_key in (
+            r"nginx\.ingress\.kubernetes\.io/whitelist-source-range",
+            r"NGINX\.INGRESS\.KUBERNETES\.IO/Whitelist-Source-Range",
+            r"haproxy\.org/allow-list",
+        ):
+            with self.subTest(annotation=ann_key):
+                spoofed = template(
+                    *base,
+                    "--set", "operator.ingress.allowCidrs[0]=203.0.113.0/24",
+                    "--set", f"operator.ingress.annotations.{ann_key}=0.0.0.0/0",
+                )
+                self.assertNotEqual(spoofed.returncode, 0)
+                self.assertIn("must not override source allow-list annotation", spoofed.stderr)
 
     def test_no_network_range_is_allowed_by_default(self) -> None:
         values = (ROOT / SERVER / "values.yaml").read_text("utf-8")

@@ -10,7 +10,7 @@ This directory contains offline air-gap distribution and site-mirror configurati
 - `k3s-import-images.sh`: Offline `k3s`/`RKE2` containerd archive staging script requiring a signed `images.sha256` manifest (`.sigstore.json` via `grdr verify-artefact` or `.asc`/`.gpg` via `gpgv`), strict filename allowlisting (`.tar`, `.tar.gz`, `.tgz`, `.oci.tar`, `.tar.zst`), zero extra unmanifested archives, and symlink rejection.
 - `terraform-mirror.tfrc`: Filesystem provider mirror configuration forbidding outbound registry lookups (`direct { exclude = ["*/*"] }`).
 
-Before deploying with Zarf, set the site's HTTPS Console origin with `GRDR_CONSOLE_ORIGIN`. Provide existing Secrets in the `guardrails` namespace through `GRDR_SERVER_SECRET` (`api-token`, `enroll-token` and `operator-token`) and `GRDR_DATABASE_SECRET` (`database-url` with `sslmode=verify-full`). Put the site's private CA bundle in the `grdr-airgap-ca` ConfigMap under the `ca.crt` key.
+Before deploying with Zarf, set the site's HTTPS Console origin with `GRDR_CONSOLE_ORIGIN`. Provide existing Secrets in the `guardrails` namespace through `GRDR_SERVER_SECRET` (`api-token`, `enroll-token` and `operator-token`) and `GRDR_DATABASE_SECRET` (`database-url` with `sslmode=verify-full`). Never reuse `GRDR_SERVER_SECRET` for `grdr-node-sensor`'s `server.enrollExistingSecret`; give node sensors a separate Secret containing only `enroll-token`. Put the site's private CA bundle in the `grdr-airgap-ca` ConfigMap under the `ca.crt` key.
 
 ## CLI Workflow Summary
 

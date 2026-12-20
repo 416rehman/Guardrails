@@ -17,6 +17,7 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from chart_tools import validate_oci_digest
 from component_tools import (
     REPO_SLUG_RE,
     ROOT,
@@ -140,6 +141,7 @@ def build_release_manifest(
     channel: str,
     artefacts: list[dict[str, Any]],
     root: Path = ROOT,
+    component_digests: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     lifecycle = load_lifecycle_contract(root)
     allowed_channels = lifecycle["channels"]["allowed"]
@@ -189,6 +191,26 @@ def build_release_manifest(
     min_upgrade_from = f"{t_maj}.{max(0, t_min - max_hop)}.0"
     oidc = _extract_dist_oidc(dist)
 
+    signed_all = all(bool(a.get("sigstore_bundle")) for a in artefacts)
+    components: dict[str, dict[str, Any]] = {
+        "grdr-bundle": {
+            "version": bundle_version,
+            "sha256": bundle_sha256,
+            "signed": signed_all,
+        }
+    }
+    if component_digests:
+        for comp_name, raw_digest in sorted(component_digests.items()):
+            if not isinstance(comp_name, str) or not comp_name.strip():
+                raise ValueError(f"invalid component name for oci_digest: {comp_name!r}")
+            digest = validate_oci_digest(raw_digest, f"component {comp_name!r} oci_digest")
+            components[comp_name] = {
+                "version": bundle_version,
+                "sha256": digest.removeprefix("sha256:"),
+                "oci_digest": digest,
+                "signed": signed_all,
+            }
+
     return {
         "schema_version": "grdr.release-manifest.v1",
         "bundle_version": bundle_version,
@@ -215,13 +237,7 @@ def build_release_manifest(
             "kubernetes_min": str(support["platform"]["kubernetes"]["supported_versions"][0]),
             "helm_min": str(support["platform"]["kubernetes"]["helm_min_v3"]),
         },
-        "components": {
-            "grdr-bundle": {
-                "version": bundle_version,
-                "sha256": bundle_sha256,
-                "signed": all(bool(a.get("sigstore_bundle")) for a in artefacts),
-            }
-        },
+        "components": components,
         "artefacts": artefacts,
         "upgrade_paths": [
             {

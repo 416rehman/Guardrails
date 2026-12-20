@@ -44,6 +44,16 @@ class StampValuesTextTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 ch.stamp_values_text(text, SERVER_DIGEST)
 
+    def test_crlf_line_endings_and_comments_are_preserved(self) -> None:
+        text = 'image:\r\n  digest: "" # pinned\r\n'
+        stamped = ch.stamp_values_text(text, SERVER_DIGEST)
+        self.assertEqual(stamped, f'image:\r\n  digest: "{SERVER_DIGEST}" # pinned\r\n')
+
+    def test_invalid_digest_passed_directly_is_refused(self) -> None:
+        for bad in (SERVER_DIGEST + "\n", ch.ZERO_DIGEST, "latest", 123):
+            with self.subTest(digest=bad), self.assertRaises(ValueError):
+                ch.stamp_values_text('image:\n  digest: ""\n', bad)  # type: ignore[arg-type]
+
 
 class ComponentDigestTests(unittest.TestCase):
     def test_reads_the_component_oci_digest(self) -> None:
@@ -55,11 +65,25 @@ class ComponentDigestTests(unittest.TestCase):
             manifest(),
             manifest(**{"grdr-server": {}}),
             manifest(**{"grdr-server": {"oci_digest": "sha256:abc"}}),
+            manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST + "\n"}}),
             manifest(**{"grdr-server": {"oci_digest": ch.ZERO_DIGEST}}),
             manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST.upper()}}),
+            {"components": []},
+            [],
         ):
             with self.subTest(doc=doc), self.assertRaises(ValueError):
-                ch.component_digest(doc, "grdr-server")
+                ch.component_digest(doc, "grdr-server")  # type: ignore[arg-type]
+
+    def test_chart_targets_rejects_bad_types_and_duplicate_paths(self) -> None:
+        for cfg in (
+            [],
+            {"charts": "bad"},
+            {"charts": ["bad"]},
+            {"charts": [{"path": "deploy/helm/a", "component": 123}]},
+            {"charts": [{"path": "deploy/helm/a", "component": "a"}, {"path": "deploy/helm/a", "component": "b"}]},
+        ):
+            with self.subTest(cfg=cfg), self.assertRaises(ValueError):
+                ch.chart_targets(cfg)  # type: ignore[arg-type]
 
 
 class StampChartDigestsTests(unittest.TestCase):
@@ -106,9 +130,30 @@ class StampChartDigestsTests(unittest.TestCase):
         for chart, text in before.items():
             self.assertEqual((self.root / "deploy/helm" / chart / "values.yaml").read_text("utf-8"), text)
 
+    def test_chart_path_outside_deploy_helm_is_refused(self) -> None:
+        (self.root / "deploy/release/components.toml").write_text(
+            'schema = "grdr.release-components.v1alpha1"\n[[charts]]\npath = "deploy/airgap"\ncomponent = "grdr-server"\n',
+            "utf-8",
+        )
+        (self.root / "deploy/airgap").mkdir(parents=True)
+        (self.root / "deploy/airgap/values.yaml").write_text('image:\n  digest: ""\n', "utf-8")
+        path = self.write_manifest(manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST}}))
+        with self.assertRaisesRegex(ValueError, "deploy/helm/"):
+            ch.stamp_chart_digests(path, self.root)
+
     def test_the_release_cli_has_the_stamp_command(self) -> None:
         parsed = rt._build_parser().parse_args(["stamp-chart-digests", "--manifest", "m.json"])
         self.assertEqual(parsed.cmd, "stamp-chart-digests")
+        manifest_args = rt._build_parser().parse_args([
+            "build-manifest",
+            "--version", "1.0.0",
+            "--commit", "a" * 40,
+            "--artefacts-json", "a.json",
+            "--out-manifest", "m.json",
+            "--out-upgrade-path", "u.json",
+            "--component-digest", f"grdr-server={SERVER_DIGEST}",
+        ])
+        self.assertEqual(manifest_args.component_digest, [f"grdr-server={SERVER_DIGEST}"])
 
     def test_the_repository_declares_both_charts_with_stampable_values(self) -> None:
         targets = ch.chart_targets(rt.load_components_config(ROOT))

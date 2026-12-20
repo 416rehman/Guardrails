@@ -290,6 +290,10 @@ export function checkHelmCharts(ctx, errors) {
   for (const [digest, description] of [["", "empty image.digest"], [zeroDigest, "zero image.digest"]]) {
     assertCommandFails("helm", [...validEmbedded, "--set", `image.digest=${digest}`], description, errors);
   }
+  assertCommandFails("helm", [...validEmbedded, "--skip-schema-validation", "--set", "image.digest=latest"],
+    "non-digest server image.digest without schema validation", errors, "sha256:<64 hex>");
+  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--skip-schema-validation", "--set", "image.digest=latest"],
+    "non-digest sensor image.digest without schema validation", errors, "sha256:<64 hex>");
   assertCommandFails("helm", [...validEmbedded, "--set", "existingSecret="], "missing existingSecret", errors,
     "set existingSecret to a Secret with the keys api-token, enroll-token");
   assertCommandFails("helm", [...haWithoutEgress, ...publicUrlArgs], "ha without an egress target", errors,
@@ -300,7 +304,32 @@ export function checkHelmCharts(ctx, errors) {
   ];
   assertCommandFails("helm", operatorIngressArgs, "Operator ingress without an allow-list", errors,
     "set operator.ingress.allowCidrs or operator.ingress.allowNamespaces");
-  mustCommand("helm", [...operatorIngressArgs, "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx"]);
+  assertCommandFails("helm", [...operatorIngressArgs, "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx"],
+    "Operator ingress allowNamespaces without mTLS", errors,
+    "operator.clientCA.existingSecret");
+  assertCommandFails("helm", [
+    ...operatorIngressArgs,
+    "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx",
+    "--set", "operator.clientCA.existingSecret=op-ca",
+    "--set", "networkPolicy.enabled=false",
+  ], "Operator ingress allowNamespaces without NetworkPolicy", errors,
+    "networkPolicy.enabled=true");
+  for (const [annKey, label] of [
+    ["nginx\\.ingress\\.kubernetes\\.io/whitelist-source-range", "nginx whitelist-source-range override"],
+    ["NGINX\\.INGRESS\\.KUBERNETES\\.IO/Whitelist-Source-Range", "mixed-case whitelist-source-range override"],
+    ["haproxy\\.org/allow-list", "haproxy allow-list override"],
+  ]) {
+    assertCommandFails("helm", [
+      ...operatorIngressArgs,
+      ...OPERATOR_INGRESS_ALLOW_ARGS,
+      "--set", `operator.ingress.annotations.${annKey}=0.0.0.0/0`,
+    ], label, errors, "must not override source allow-list annotation");
+  }
+  mustCommand("helm", [
+    ...operatorIngressArgs,
+    "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx",
+    "--set", "operator.clientCA.existingSecret=op-ca",
+  ]);
   mustCommand("helm", [...operatorIngressArgs, ...OPERATOR_INGRESS_ALLOW_ARGS]);
   assertCommandFails("helm", [...validHa, "--set", "storage.database.existingSecret="], "missing ha database secret", errors);
   assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);

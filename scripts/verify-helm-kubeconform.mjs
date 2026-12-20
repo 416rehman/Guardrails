@@ -64,8 +64,53 @@ function render({ chart, args }) {
   });
 }
 
+function parseCommand(command) {
+  const args = [];
+  let current = "";
+  let quote = null;
+  let hasToken = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+        i += 1;
+        current += command[i];
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+    } else if (/\s/.test(ch)) {
+      if (hasToken) {
+        args.push(current);
+        current = "";
+        hasToken = false;
+      }
+    } else {
+      current += ch;
+      hasToken = true;
+    }
+  }
+  if (quote !== null) {
+    throw new Error("KUBECONFORM contains an unclosed quote");
+  }
+  if (hasToken) {
+    args.push(current);
+  }
+  return args;
+}
+
 function validate(command, version, manifests) {
-  const [program, ...flags] = command.split(/\s+/).filter(Boolean);
+  const parsed = parseCommand(command);
+  if (parsed.length === 0) {
+    throw new Error("KUBECONFORM command is empty");
+  }
+  const [program, ...flags] = parsed;
   return execFileSync(program, [...flags, "-strict", "-summary", "-kubernetes-version", version, "-"], {
     cwd: ROOT,
     encoding: "utf8",

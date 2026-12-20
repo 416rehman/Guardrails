@@ -14,7 +14,7 @@ Platform teams who run the server or the Linux node sensor in a cluster.
   - `existingSecret` is not set,
   - `storage.database.existingSecret` is not set for the `ha` and `distributed` profiles,
   - `networkPolicy.allowEgressNamespaces` and `networkPolicy.allowEgressCidrs` are both empty for the `ha` and `distributed` profiles while the network policy is on (the server could not reach PostgreSQL),
-  - an enabled Operator ingress has neither `operator.ingress.allowCidrs` nor `operator.ingress.allowNamespaces`,
+  - an enabled Operator ingress has neither `operator.ingress.allowCidrs` nor `operator.ingress.allowNamespaces`, uses `allowNamespaces` without both `networkPolicy.enabled=true` and `operator.clientCA.existingSecret` (mTLS), or sets source-range annotations in `operator.ingress.annotations`,
   - an enabled plane has no TLS Secret containing `tls.crt` and `tls.key`,
   - an Ingress is missing its hostname, public TLS Secret or upstream TLS Secret (`proxyTlsExistingSecret`),
   - `storage.nats.url` is missing or is not a `tls://host:port` address for `distributed`,
@@ -47,7 +47,7 @@ helm template grdr deploy/helm/grdr-server \
   --set operator.tlsExistingSecret=<operator TLS secret>
 ```
 
-Create the Secrets in the cluster first. The server Secret holds three distinct values under these keys: `api-token` (Console sign-in), `enroll-token` (the secret machines use to join) and `operator-token` (Operator plane sign-in, needed while `operator.enabled` is true). The chart maps each key to the variable the server reads. A chart from a release already carries the image digest; with a chart from the source tree, add `--set image.digest=sha256:<digest of your image from release-manifest.json>`.
+Create the Secrets in the cluster first. The server Secret holds three distinct values under these keys: `api-token` (Console sign-in), `enroll-token` (the secret machines use to join) and `operator-token` (Operator plane sign-in, needed while `operator.enabled` is true). The single server pod reads all three from one Secret today; a future per-plane pod split will separate Operator credentials. Never reuse this Secret for `grdr-node-sensor`'s `server.enrollExistingSecret`: give node sensors a separate Secret containing only `enroll-token`. The chart maps each key to the variable the server reads. A chart from a release already carries the image digest; with a chart from the source tree, add `--set image.digest=sha256:<digest of your image from release-manifest.json>`.
 
 For `ha` and `distributed`, also set `profile`, `storage.database.existingSecret` and where the server may connect (`networkPolicy.allowEgressNamespaces` or `networkPolicy.allowEgressCidrs`). Put the application DSN in the database Secret's `database-url` key, the migration owner DSN in its `migration-url` key and the DSN of the `grdr_operator` login in its `operator-url` key (`storage.database.operatorUrlKey`). Only `grdr_operator` may read or write the Operator Plane's records; the schema step creates the role without a login when it is missing and removes every other role's grant on them. Give the application role read access to the migration ledger and the privileges required for the application tables.
 

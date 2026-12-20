@@ -141,6 +141,7 @@ def _build_parser() -> argparse.ArgumentParser:
     rm.add_argument("--artefacts-json", type=Path, required=True)
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
+    rm.add_argument("--component-digest", action="append", default=[], metavar="COMPONENT=SHA256")
 
     sc = sub.add_parser("stamp-chart-digests")
     sc.add_argument("--manifest", type=Path, required=True)
@@ -265,7 +266,21 @@ def _cmd_support_matrix(args: argparse.Namespace) -> int:
 
 def _cmd_build_manifest(args: argparse.Namespace) -> int:
     artefacts = json.loads(args.artefacts_json.read_text("utf-8"))
-    manifest = build_release_manifest(args.version, args.commit, args.channel, artefacts)
+    component_digests: dict[str, str] = {}
+    for raw in args.component_digest:
+        if "=" not in raw:
+            raise ValueError(f"--component-digest must be COMPONENT=SHA256, got {raw!r}")
+        comp, digest = raw.split("=", 1)
+        if comp in component_digests:
+            raise ValueError(f"duplicate --component-digest for component {comp!r}")
+        component_digests[comp] = digest
+    manifest = build_release_manifest(
+        args.version,
+        args.commit,
+        args.channel,
+        artefacts,
+        component_digests=component_digests or None,
+    )
     args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
     args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
     upgrade_path = build_upgrade_path_doc(args.version, manifest)

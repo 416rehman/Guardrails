@@ -43,8 +43,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- define "grdr-server.image" -}}
 {{- $zero := "sha256:0000000000000000000000000000000000000000000000000000000000000000" -}}
-{{- if or (not .Values.image.digest) (eq .Values.image.digest $zero) -}}
-{{- fail "grdr-server image.digest is not set: install the chart from a release, which carries the image digest, or set image.digest to the sha256 digest from release-manifest.json (D-59)" -}}
+{{- if or (not .Values.image.digest) (not (regexMatch "^sha256:[0-9a-f]{64}$" .Values.image.digest)) (eq .Values.image.digest $zero) -}}
+{{- fail "grdr-server image.digest is not set: install the chart from a release, which carries the image digest, or set image.digest to a non-zero sha256:<64 hex> digest from release-manifest.json (D-59)" -}}
 {{- end -}}
 {{- printf "%s/%s@%s" (.Values.global.imageRegistry | trimSuffix "/") .Values.image.repository .Values.image.digest -}}
 {{- end -}}
@@ -135,8 +135,17 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and (trim .Values.publicUrl) (eq $publicHost $opHost) -}}
 {{- fail "D-70 violation: publicUrl must use a hostname distinct from operator.ingress.host" -}}
 {{- end -}}
+{{- range $annKey, $_ := .Values.operator.ingress.annotations -}}
+{{- $normKey := regexReplaceAll "\\s+" (lower $annKey) "" -}}
+{{- if or (eq $normKey "nginx.ingress.kubernetes.io/whitelist-source-range") (eq $normKey "haproxy.org/allow-list") (hasSuffix "/whitelist-source-range" $normKey) (hasSuffix "/allow-list" $normKey) -}}
+{{- fail (printf "operator.ingress.annotations must not override source allow-list annotation %q; use operator.ingress.allowCidrs" $annKey) -}}
+{{- end -}}
+{{- end -}}
 {{- if and (not .Values.operator.ingress.allowCidrs) (not .Values.operator.ingress.allowNamespaces) -}}
 {{- fail "set operator.ingress.allowCidrs or operator.ingress.allowNamespaces when operator.ingress.enabled is true" -}}
+{{- end -}}
+{{- if and (not .Values.operator.ingress.allowCidrs) (or (not .Values.networkPolicy.enabled) (not (trim .Values.operator.clientCA.existingSecret))) -}}
+{{- fail "operator.ingress.allowNamespaces without operator.ingress.allowCidrs requires networkPolicy.enabled=true and operator.clientCA.existingSecret (mTLS)" -}}
 {{- end -}}
 {{- if not (trim .Values.operator.ingress.proxyTlsExistingSecret) -}}
 {{- fail "set operator.ingress.proxyTlsExistingSecret to verify the Operator HTTPS backend" -}}
