@@ -11,23 +11,25 @@ use serde::{Deserialize, Serialize};
 use grdr_model::Mode;
 
 use crate::IntelError;
-pub use crate::breaker::{BreakerState, IntelCircuitBreaker, MAX_HOURLY_INTEL_BLOCKS, ONE_HOUR_MS};
+pub use crate::breaker::{
+    BreakerEvent, BreakerFinding, BreakerSnapshot, BreakerState, IntelCircuitBreaker,
+    MAX_HOURLY_INTEL_BLOCKS, ONE_HOUR_MS,
+};
 use crate::canonical::{
     canonical_index_key_and_version, canonicalize_domain, is_guard_listed_host,
-    normalize_observable, split_purl_body_and_version,
+    normalize_observable,
 };
-use crate::feeds::version_in_vulnerable_range;
 use crate::fuse::BinaryFuse24;
-use crate::pack::ValidatedIntelPack;
-use crate::record::{GrdrIntelId, IntelSeverity, IntelStatus, ObservableKind, compute_status};
-use crate::semver::{is_unbounded_all_versions_range, validate_version_range_syntax};
-use crate::validators::validate_observable_syntax;
-
-const MAX_ENTRY_STR_BYTES: usize = 4_096;
-const MAX_INDEX_GUARD_DOMAINS: usize = 10_000;
-const MAX_INDEX_KEYS: usize = 500_000;
-const MAX_INDEX_TOTAL_ENTRIES: usize = 1_000_000;
-const MAX_ENTRIES_PER_KEY: usize = 4_096;
+pub use crate::index_ext::CidrRule;
+use crate::index_ext::{
+    canonical_guard_entry_key, collect_pack_entries, compute_state_digest, merge_pack_into_index,
+    parse_cidr_prefix, state_digest_hex, validate_index_fields, validate_verdict_entry_fields,
+};
+use crate::index_lookup::{
+    entry_pinned_purl_version, resolve_candidate_entries, select_strictest_entry,
+};
+use crate::pack::{GuardEntry, ValidatedIntelPack};
+use crate::record::{IntelSeverity, IntelStatus, ObservableKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawIntelVerdictEntry")]
@@ -87,6 +89,7 @@ pub struct LookupOutcome {
     pub verdict: ReputationVerdict,
     pub tier: LookupTier,
     pub breaker_alert: Option<IntelError>,
+    pub breaker_finding: Option<BreakerFinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +98,10 @@ pub struct IntelIndex {
     fuse: BinaryFuse24,
     exact_entries: BTreeMap<String, Vec<IntelVerdictEntry>>,
     guard_domains: BTreeSet<String>,
+    #[serde(default)]
+    guard_entries: BTreeSet<String>,
+    #[serde(default)]
+    cidr_entries: Vec<CidrRule>,
     rapid_lane: bool,
 }
 
@@ -104,6 +111,10 @@ struct RawIntelIndex {
     fuse: BinaryFuse24,
     exact_entries: BTreeMap<String, Vec<IntelVerdictEntry>>,
     guard_domains: BTreeSet<String>,
+    #[serde(default)]
+    guard_entries: BTreeSet<String>,
+    #[serde(default)]
+    cidr_entries: Vec<CidrRule>,
     rapid_lane: bool,
 }
 
@@ -111,30 +122,14 @@ impl TryFrom<RawIntelVerdictEntry> for IntelVerdictEntry {
     type Error = IntelError;
 
     fn try_from(raw: RawIntelVerdictEntry) -> Result<Self, Self::Error> {
-        let canonical_id = GrdrIntelId::parse(&raw.record_id)?;
-        if raw.canonical_value.len() > MAX_ENTRY_STR_BYTES
-            || raw.canonical_value.chars().any(char::is_control)
-        {
-            return Err(IntelError::InvalidRecord(
-                "entry canonical_value contains controls or exceeds bound".into(),
-            ));
-        }
-        let prefix = format!("{:?}:", raw.kind);
-        let bare = raw.canonical_value.strip_prefix(&prefix).ok_or_else(|| {
-            IntelError::InvalidRecord("entry canonical_value missing kind prefix".into())
-        })?;
-        validate_observable_syntax(raw.kind, bare, MAX_ENTRY_STR_BYTES)
-            .map_err(|msg| IntelError::InvalidRecord(msg.into()))?;
-        if normalize_observable(raw.kind, bare) != raw.canonical_value {
-            return Err(IntelError::InvalidRecord(
-                "non-canonical entry canonical_value".into(),
-            ));
-        }
-        if let Some(ref vr) = raw.version_range {
-            validate_version_range_syntax(vr)?;
-        }
+        let record_id = validate_verdict_entry_fields(
+            &raw.record_id,
+            raw.kind,
+            &raw.canonical_value,
+            raw.version_range.as_deref(),
+        )?;
         Ok(Self {
-            record_id: canonical_id.as_str().to_owned(),
+            record_id,
             kind: raw.kind,
             canonical_value: raw.canonical_value,
             version_range: raw.version_range,
@@ -149,123 +144,79 @@ impl TryFrom<RawIntelIndex> for IntelIndex {
     type Error = IntelError;
 
     fn try_from(raw: RawIntelIndex) -> Result<Self, Self::Error> {
-        raw.fuse.validate()?;
-        if raw.guard_domains.len() > MAX_INDEX_GUARD_DOMAINS {
-            return Err(IntelError::NonRestrictivePack(
-                "index guard_domains exceeds bound".into(),
-            ));
-        }
-        for domain in &raw.guard_domains {
-            if domain.is_empty() || domain.len() > 253 || canonicalize_domain(domain) != *domain {
-                return Err(IntelError::NonRestrictivePack(
-                    "index guard_domains entry is not canonical".into(),
-                ));
-            }
-        }
-        if raw.exact_entries.len() > MAX_INDEX_KEYS {
-            return Err(IntelError::InvalidRecord(
-                "index exact_entries key count exceeds bound".into(),
-            ));
-        }
-        let mut total_entries: usize = 0;
-        for (key, entries) in &raw.exact_entries {
-            if key.trim().is_empty()
-                || key.len() > MAX_ENTRY_STR_BYTES
-                || key.chars().any(char::is_control)
-                || entries.is_empty()
-                || entries.len() > MAX_ENTRIES_PER_KEY
-            {
-                return Err(IntelError::InvalidRecord(
-                    "index exact_entries bucket invalid or exceeds bound".into(),
-                ));
-            }
-            total_entries = total_entries
-                .checked_add(entries.len())
-                .filter(|&n| n <= MAX_INDEX_TOTAL_ENTRIES)
-                .ok_or_else(|| {
-                    IntelError::InvalidRecord(
-                        "index exact_entries total count exceeds bound".into(),
-                    )
-                })?;
-            if !raw.fuse.might_contain(key)? {
-                return Err(IntelError::CorruptFilter(
-                    "index exact_entries key absent from fuse filter".into(),
-                ));
-            }
-            for entry in entries {
-                let prefix = format!("{:?}:", entry.kind);
-                let bare = entry.canonical_value.strip_prefix(&prefix).unwrap_or("");
-                let (expected_key, _) = canonical_index_key_and_version(entry.kind, bare);
-                if expected_key != *key {
-                    return Err(IntelError::InvalidRecord(
-                        "index entry does not match bucket key".into(),
-                    ));
-                }
-            }
-        }
+        validate_index_fields(
+            &raw.fuse,
+            &raw.exact_entries,
+            &raw.guard_domains,
+            &raw.guard_entries,
+            &raw.cidr_entries,
+        )?;
         Ok(Self {
             fuse: raw.fuse,
             exact_entries: raw.exact_entries,
             guard_domains: raw.guard_domains,
+            guard_entries: raw.guard_entries,
+            cidr_entries: raw.cidr_entries,
             rapid_lane: raw.rapid_lane,
         })
     }
 }
 
 impl IntelIndex {
-    /// Builds an index using guard domains carried in the validated pack manifest.
-    pub fn from_pack(pack: &ValidatedIntelPack) -> Result<Self, IntelError> {
-        Self::from_pack_with_guard_list(pack, &pack.manifest.guard_domains, 1)
+    pub(crate) const fn from_parts(
+        fuse: BinaryFuse24,
+        exact_entries: BTreeMap<String, Vec<IntelVerdictEntry>>,
+        guard_domains: BTreeSet<String>,
+        guard_entries: BTreeSet<String>,
+        cidr_entries: Vec<CidrRule>,
+        rapid_lane: bool,
+    ) -> Self {
+        Self {
+            fuse,
+            exact_entries,
+            guard_domains,
+            guard_entries,
+            cidr_entries,
+            rapid_lane,
+        }
     }
 
-    /// Builds an index with an explicit data-driven guard list and activation epoch.
+    /// Builds an index using guard domains and guard entries carried in the validated pack manifest.
+    pub fn from_pack(pack: &ValidatedIntelPack) -> Result<Self, IntelError> {
+        Self::from_pack_with_guard_entries(
+            pack,
+            &pack.manifest.guard_domains,
+            &pack.manifest.guard_entries,
+            1,
+        )
+    }
+
+    /// Builds an index with an explicit data-driven domain guard list and activation epoch.
     pub fn from_pack_with_guard_list(
         pack: &ValidatedIntelPack,
         guard_list: &[String],
         activation_epoch: u64,
     ) -> Result<Self, IntelError> {
+        Self::from_pack_with_guard_entries(
+            pack,
+            guard_list,
+            &pack.manifest.guard_entries,
+            activation_epoch,
+        )
+    }
+
+    /// Builds an index with explicit domain and typed all-artefact guard lists.
+    pub fn from_pack_with_guard_entries(
+        pack: &ValidatedIntelPack,
+        guard_list: &[String],
+        guard_entry_list: &[GuardEntry],
+        activation_epoch: u64,
+    ) -> Result<Self, IntelError> {
         let mut exact_entries: BTreeMap<String, Vec<IntelVerdictEntry>> = BTreeMap::new();
         let mut keys = Vec::new();
-        for rec in &pack.records {
-            let status = compute_status(rec);
-            if status == IntelStatus::None {
-                continue;
-            }
-            for obs in &rec.observables {
-                validate_observable_syntax(obs.kind, &obs.value, MAX_ENTRY_STR_BYTES)
-                    .map_err(|msg| IntelError::InvalidRecord(msg.into()))?;
-                if let Some(ref vr) = obs.version_range {
-                    validate_version_range_syntax(vr)?;
-                }
-                let full_canonical = normalize_observable(obs.kind, &obs.value);
-                if full_canonical.is_empty() {
-                    continue;
-                }
-                let (index_key, pinned_ver) = canonical_index_key_and_version(obs.kind, &obs.value);
-                let effective_range = match (&obs.version_range, pinned_ver.as_deref()) {
-                    (Some(r), _) => Some(r.clone()),
-                    (None, Some(v)) => {
-                        let pinned_range = format!("=={v}");
-                        validate_version_range_syntax(&pinned_range)
-                            .ok()
-                            .map(|()| pinned_range)
-                    }
-                    (None, None) => None,
-                };
-                keys.push(index_key.clone());
-                exact_entries
-                    .entry(index_key)
-                    .or_default()
-                    .push(IntelVerdictEntry {
-                        record_id: rec.id.as_str().to_owned(),
-                        kind: obs.kind,
-                        canonical_value: full_canonical,
-                        version_range: effective_range,
-                        status,
-                        severity: rec.severity,
-                        activation_epoch,
-                    });
-            }
+        for (index_key, entry) in collect_pack_entries(pack, activation_epoch)? {
+            keys.push(index_key.clone());
+            exact_entries.entry(index_key).or_default().push(entry);
         }
         let fuse = BinaryFuse24::build(&keys)?;
         let guard_domains: BTreeSet<String> = guard_list
@@ -273,17 +224,97 @@ impl IntelIndex {
             .map(|d| canonicalize_domain(d))
             .filter(|d| !d.is_empty())
             .collect();
+        let guard_entries: BTreeSet<String> = guard_entry_list
+            .iter()
+            .filter_map(canonical_guard_entry_key)
+            .collect();
         Ok(Self {
             fuse,
             exact_entries,
             guard_domains,
+            guard_entries,
+            cidr_entries: Vec::new(),
             rapid_lane: pack.manifest.channel == "rapid",
         })
+    }
+
+    /// Adds a validated IPv4/IPv6 CIDR rule (rejecting overly broad `< /8` v4 or `< /16` v6 ranges).
+    pub fn add_cidr_rule(
+        &mut self,
+        cidr: &str,
+        entry: IntelVerdictEntry,
+    ) -> Result<(), IntelError> {
+        let Some((network, prefix_len)) = parse_cidr_prefix(cidr) else {
+            return Err(IntelError::InvalidRecord(
+                "invalid or overly broad CIDR rule".into(),
+            ));
+        };
+        self.cidr_entries.push(CidrRule {
+            network: network.to_string(),
+            prefix_len,
+            entry,
+        });
+        Ok(())
+    }
+
+    /// Merges a validated daily/rapid delta pack into this index, rebuilding the fuse filter.
+    pub fn merge_delta(
+        &self,
+        delta: &ValidatedIntelPack,
+        activation_epoch: u64,
+    ) -> Result<Self, IntelError> {
+        merge_pack_into_index(
+            &self.exact_entries,
+            &self.guard_domains,
+            &self.guard_entries,
+            &self.cidr_entries,
+            self.rapid_lane,
+            delta,
+            activation_epoch,
+        )
+    }
+
+    #[must_use]
+    pub fn state_digest(&self) -> [u8; 32] {
+        compute_state_digest(
+            &self.exact_entries,
+            &self.guard_domains,
+            &self.guard_entries,
+            &self.cidr_entries,
+            self.rapid_lane,
+        )
+    }
+
+    #[must_use]
+    pub fn state_digest_hex(&self) -> String {
+        state_digest_hex(&self.state_digest())
+    }
+
+    #[must_use]
+    pub fn record_count(&self) -> usize {
+        self.exact_entries.values().map(Vec::len).sum()
+    }
+
+    #[must_use]
+    pub fn is_mcp_server_guarded(&self, server_id: &str) -> bool {
+        let key = format!("McpServer:{}", server_id.trim().to_ascii_lowercase());
+        self.guard_entries.contains(&key)
     }
 
     #[must_use]
     pub const fn fuse(&self) -> &BinaryFuse24 {
         &self.fuse
+    }
+
+    fn is_guard_protected(
+        &self,
+        kind: ObservableKind,
+        full_canonical: &str,
+        index_key: &str,
+    ) -> bool {
+        is_guard_listed_host(kind, full_canonical, &self.guard_domains)
+            || self.guard_entries.contains(full_canonical)
+            || self.guard_entries.contains(index_key)
     }
 
     /// Authoritative lookup returning `Err(IntelError::CorruptFilter)` if fuse invariants fail,
@@ -304,15 +335,20 @@ impl IntelIndex {
                 verdict: ReputationVerdict::Unrated,
                 tier: LookupTier::FuseReject,
                 breaker_alert: None,
+                breaker_finding: None,
             });
         }
 
-        let fuse_hit = self.fuse.might_contain(&index_key)?;
-        let candidates = self.exact_entries.get(&index_key);
-        let matched = candidates
-            .map(|entries| filter_matching_entries(entries, kind, candidate_ver.as_deref()));
-
-        let Some(matched_entries) = matched.filter(|m| !m.is_empty()) else {
+        let (fuse_hit, matched_owned) = resolve_candidate_entries(
+            &self.fuse,
+            &self.exact_entries,
+            &self.cidr_entries,
+            kind,
+            value,
+            &index_key,
+            candidate_ver.as_deref(),
+        )?;
+        if matched_owned.is_empty() {
             let tier = if fuse_hit {
                 LookupTier::NeedsRemoteConfirm
             } else {
@@ -322,16 +358,19 @@ impl IntelIndex {
                 verdict: ReputationVerdict::Unrated,
                 tier,
                 breaker_alert: None,
+                breaker_finding: None,
             });
-        };
+        }
+        let matched_refs: Vec<&IntelVerdictEntry> = matched_owned.iter().collect();
 
         let Some((effective_status, entry)) =
-            select_strictest_entry(&matched_entries, kind, candidate_ver.as_deref())
+            select_strictest_entry(&matched_refs, kind, candidate_ver.as_deref())
         else {
             return Ok(LookupOutcome {
                 verdict: ReputationVerdict::Unrated,
                 tier: LookupTier::LocalExact,
                 breaker_alert: None,
+                breaker_finding: None,
             });
         };
 
@@ -340,11 +379,12 @@ impl IntelIndex {
                 verdict: ReputationVerdict::Withdrawn,
                 tier: LookupTier::LocalExact,
                 breaker_alert: None,
+                breaker_finding: None,
             });
         }
 
         let full_canonical = normalize_observable(kind, value);
-        let guarded = is_guard_listed_host(kind, &full_canonical, &self.guard_domains);
+        let guarded = self.is_guard_protected(kind, &full_canonical, &index_key);
         let is_name_only_purl = kind == ObservableKind::PackagePurl
             && entry.version_range.is_none()
             && entry_pinned_purl_version(entry).is_none();
@@ -359,16 +399,24 @@ impl IntelIndex {
         };
 
         let mut breaker_alert = None;
+        let mut breaker_finding = None;
         if effective_status == IntelStatus::Malicious && effective_mode == Mode::Block {
-            match breaker.record_new_block(
+            match breaker.record_new_block_event(
                 device_id,
                 entry.activation_epoch,
                 &entry.canonical_value,
                 now_ms,
             ) {
-                Ok(BreakerState::Closed) => {}
-                Ok(BreakerState::Tripped) => {
-                    effective_mode = Mode::Ask;
+                Ok(ev) => {
+                    if let Some(finding) = ev.finding {
+                        effective_mode = Mode::Ask;
+                        breaker_alert = Some(IntelError::BreakerOpen(
+                            "hourly Block activation cap exceeded for device".into(),
+                        ));
+                        breaker_finding = Some(finding);
+                    } else if ev.state == BreakerState::Tripped {
+                        effective_mode = Mode::Ask;
+                    }
                 }
                 Err(err) => {
                     effective_mode = Mode::Ask;
@@ -394,6 +442,7 @@ impl IntelIndex {
             verdict,
             tier: LookupTier::LocalExact,
             breaker_alert,
+            breaker_finding,
         })
     }
 
@@ -412,92 +461,11 @@ impl IntelIndex {
     }
 }
 
-fn entry_pinned_purl_version(entry: &IntelVerdictEntry) -> Option<&str> {
-    if entry.kind != ObservableKind::PackagePurl {
-        return None;
-    }
-    let bare = entry
-        .canonical_value
-        .strip_prefix("PackagePurl:")
-        .unwrap_or(&entry.canonical_value);
-    split_purl_body_and_version(bare).1
-}
-
-fn filter_matching_entries<'a>(
-    entries: &'a [IntelVerdictEntry],
-    kind: ObservableKind,
-    candidate_ver: Option<&str>,
-) -> Vec<&'a IntelVerdictEntry> {
-    entries
-        .iter()
-        .filter(|entry| entry.status != IntelStatus::None)
-        .filter(|entry| {
-            if kind != ObservableKind::PackagePurl {
-                return true;
-            }
-            match (
-                &entry.version_range,
-                entry_pinned_purl_version(entry),
-                candidate_ver,
-            ) {
-                (Some(range), _, Some(ver)) => version_in_vulnerable_range(ver, range),
-                (None, Some(pinned), Some(ver)) => pinned == ver,
-                (Some(_), _, None) | (None, _, None) | (None, None, Some(_)) => true,
-            }
-        })
-        .collect()
-}
-
-fn effective_entry_status(
-    entry: &IntelVerdictEntry,
-    kind: ObservableKind,
-    candidate_ver: Option<&str>,
-) -> IntelStatus {
-    if entry.status == IntelStatus::Malicious
-        && kind == ObservableKind::PackagePurl
-        && candidate_ver.is_none()
-    {
-        if let Some(ref range) = entry.version_range {
-            if !is_unbounded_all_versions_range(range) {
-                return IntelStatus::Suspicious;
-            }
-        } else if entry_pinned_purl_version(entry).is_some() {
-            return IntelStatus::Suspicious;
-        }
-    }
-    entry.status
-}
-
-fn select_strictest_entry<'a>(
-    entries: &[&'a IntelVerdictEntry],
-    kind: ObservableKind,
-    candidate_ver: Option<&str>,
-) -> Option<(IntelStatus, &'a IntelVerdictEntry)> {
-    let active_rank = |status: IntelStatus| -> u8 {
-        match status {
-            IntelStatus::Malicious => 4,
-            IntelStatus::Suspicious => 3,
-            IntelStatus::Vulnerable => 2,
-            IntelStatus::Withdrawn => 1,
-            IntelStatus::None => 0,
-        }
-    };
-    entries
-        .iter()
-        .copied()
-        .map(|e| (effective_entry_status(e, kind, candidate_ver), e))
-        .max_by(|(sa, a), (sb, b)| {
-            active_rank(*sa)
-                .cmp(&active_rank(*sb))
-                .then_with(|| a.severity.cmp(&b.severity))
-                .then_with(|| b.record_id.cmp(&a.record_id))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pack::validate_intel_pack_json;
+    use crate::record::GrdrIntelId;
 
     #[test]
     fn fuse_lookup_returns_unrated_never_clean_and_trips_guard_and_breaker() {
@@ -1464,6 +1432,7 @@ mod tests {
                 channel: "standard".into(),
                 publisher: "Attacker".into(),
                 guard_domains: Vec::new(),
+                guard_entries: Vec::new(),
             },
             records: vec![IntelRecord {
                 id: GrdrIntelId::parse("GRDRI-2026-00705").unwrap(),
@@ -1486,6 +1455,10 @@ mod tests {
                     based_on_organisation: None,
                     summary: "Injected".into(),
                 }],
+                timestamp: None,
+                valid_until: None,
+                tlp: None,
+                withdrawal_tombstone: None,
             }],
             active_malicious_count: 1,
             active_suspicious_count: 0,
@@ -1515,6 +1488,7 @@ mod tests {
                 channel: "standard".into(),
                 publisher: "SecLab".into(),
                 guard_domains: Vec::new(),
+                guard_entries: Vec::new(),
             },
             records: vec![
                 IntelRecord {
@@ -1538,6 +1512,10 @@ mod tests {
                         based_on_organisation: None,
                         summary: "Mixed-case non-SemVer match".into(),
                     }],
+                    timestamp: None,
+                    valid_until: None,
+                    tlp: None,
+                    withdrawal_tombstone: None,
                 },
                 IntelRecord {
                     id: GrdrIntelId::parse("GRDRI-2026-00707").unwrap(),
@@ -1560,6 +1538,10 @@ mod tests {
                         based_on_organisation: None,
                         summary: "Mixed-case SemVer prerelease match".into(),
                     }],
+                    timestamp: None,
+                    valid_until: None,
+                    tlp: None,
+                    withdrawal_tombstone: None,
                 },
             ],
             active_malicious_count: 2,
@@ -1602,5 +1584,181 @@ mod tests {
             ),
             ReputationVerdict::Unrated
         );
+    }
+
+    #[test]
+    fn delta_merge_subdomain_url_host_cidr_and_all_artefact_guard_entries() {
+        use crate::pack::{GuardEntry, GuardEntryKind, validate_intel_pack_json};
+
+        let base_json = serde_json::json!({
+            "pack_id": "grdr.intel.base",
+            "kind": "intel",
+            "polarity": "protect",
+            "version": "1.0.0",
+            "channel": "standard",
+            "publisher": "OSSF",
+            "guard_entries": [
+                { "kind": "package-purl", "value": "pkg:pypi/Trusted_Pkg" },
+                { "kind": "mcp-server", "value": "io.github.modelcontextprotocol/filesystem" }
+            ],
+            "records": [{
+                "id": "GRDRI-2026-00801",
+                "title": "Evil parent domain",
+                "severity": "critical",
+                "withdrawn": false,
+                "observables": [{ "kind": "domain", "value": "evil.example", "version_range": null }],
+                "evidence": [{
+                    "feed": "ossf",
+                    "organisation": "OSSF",
+                    "method_family": "human_review",
+                    "nature": "malicious",
+                    "review_state": "published_external_human_review",
+                    "disposition": "active",
+                    "reference_url": null,
+                    "summary": "C2 root"
+                }]
+            }]
+        })
+        .to_string();
+        let base_pack = validate_intel_pack_json(&base_json).unwrap();
+        let mut idx = IntelIndex::from_pack(&base_pack).unwrap();
+        let d1 = idx.state_digest_hex();
+        let mut breaker = IntelCircuitBreaker::default();
+
+        // Subdomain and URL-host lookup match parent domain.
+        assert!(matches!(
+            idx.lookup(
+                ObservableKind::Domain,
+                "a.b.evil.example",
+                "dev-1",
+                100,
+                Mode::Block,
+                &mut breaker
+            ),
+            ReputationVerdict::Malicious(_)
+        ));
+        assert!(matches!(
+            idx.lookup(
+                ObservableKind::Url,
+                "https://c2.evil.example/drop.sh",
+                "dev-1",
+                100,
+                Mode::Block,
+                &mut breaker
+            ),
+            ReputationVerdict::Malicious(_)
+        ));
+        assert!(idx.is_mcp_server_guarded("io.github.modelcontextprotocol/filesystem"));
+
+        // CIDR match + overly broad CIDR rejected.
+        let sample_entry = IntelVerdictEntry {
+            record_id: "GRDRI-2026-00809".into(),
+            kind: ObservableKind::IpAddress,
+            canonical_value: "IpAddress:198.51.100.1".into(),
+            version_range: None,
+            status: IntelStatus::Malicious,
+            severity: IntelSeverity::High,
+            activation_epoch: 1,
+        };
+        assert!(
+            idx.add_cidr_rule("0.0.0.0/0", sample_entry.clone())
+                .is_err()
+        );
+        idx.add_cidr_rule("198.51.100.0/24", sample_entry).unwrap();
+        assert!(matches!(
+            idx.lookup(
+                ObservableKind::IpAddress,
+                "198.51.100.42",
+                "dev-1",
+                100,
+                Mode::Block,
+                &mut breaker
+            ),
+            ReputationVerdict::Malicious(_)
+        ));
+
+        // Delta merge withdraws GRDRI-2026-00801 and changes state_digest.
+        let delta_json = serde_json::json!({
+            "pack_id": "grdr.intel.delta",
+            "kind": "intel",
+            "polarity": "protect",
+            "version": "1.0.1",
+            "channel": "rapid",
+            "publisher": "OSSF",
+            "records": [{
+                "id": "GRDRI-2026-00801",
+                "title": "Withdrawn parent domain",
+                "severity": "critical",
+                "withdrawn": true,
+                "observables": [{ "kind": "domain", "value": "evil.example", "version_range": null }],
+                "evidence": []
+            }]
+        })
+        .to_string();
+        let delta_pack = validate_intel_pack_json(&delta_json).unwrap();
+        let merged = idx.merge_delta(&delta_pack, 2).unwrap();
+        assert_ne!(merged.state_digest_hex(), d1);
+        assert_eq!(
+            merged.lookup(
+                ObservableKind::Domain,
+                "evil.example",
+                "dev-1",
+                200,
+                Mode::Block,
+                &mut breaker
+            ),
+            ReputationVerdict::Withdrawn
+        );
+
+        // Guarded PyPI package downgrades rapid-lane malicious match to Watch.
+        let pkg_pack_json = serde_json::json!({
+            "pack_id": "grdr.intel.rapid-pkg",
+            "kind": "intel",
+            "polarity": "protect",
+            "version": "1.0.0",
+            "channel": "rapid",
+            "publisher": "OSSF",
+            "records": [{
+                "id": "GRDRI-2026-00802",
+                "title": "False positive on trusted pkg",
+                "severity": "critical",
+                "withdrawn": false,
+                "observables": [{ "kind": "package-purl", "value": "pkg:pypi/trusted-pkg@1.0", "version_range": null }],
+                "evidence": [{
+                    "feed": "ossf",
+                    "organisation": "OSSF",
+                    "method_family": "human_review",
+                    "nature": "malicious",
+                    "review_state": "published_external_human_review",
+                    "disposition": "active",
+                    "reference_url": null,
+                    "summary": "Guard test"
+                }]
+            }]
+        })
+        .to_string();
+        let pkg_pack = validate_intel_pack_json(&pkg_pack_json).unwrap();
+        let guarded_idx = IntelIndex::from_pack_with_guard_entries(
+            &pkg_pack,
+            &[],
+            &[GuardEntry {
+                kind: GuardEntryKind::PackagePurl,
+                value: "pkg:pypi/Trusted_Pkg".into(),
+            }],
+            1,
+        )
+        .unwrap();
+        let pkg_hit = guarded_idx.lookup(
+            ObservableKind::PackagePurl,
+            "pkg:pypi/trusted.pkg@1.0",
+            "dev-1",
+            300,
+            Mode::Block,
+            &mut breaker,
+        );
+        assert!(matches!(
+            pkg_hit,
+            ReputationVerdict::Malicious(m) if m.guard_list_protected && m.effective_mode == Mode::Watch
+        ));
     }
 }

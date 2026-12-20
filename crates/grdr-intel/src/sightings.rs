@@ -47,6 +47,15 @@ pub struct PublishedSighting {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpochRotationSummary {
+    pub previous_epoch: u64,
+    pub new_epoch: u64,
+    pub promoted: Vec<PublishedSighting>,
+    pub purged_promoted: u64,
+    pub purged_expired_below_k: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicArtefactFilter {
     fuse: BinaryFuse24,
     exact_public_keys: BTreeSet<String>,
@@ -64,6 +73,7 @@ struct ObservableBucket {
 #[derive(Clone)]
 pub struct SightingsAggregator {
     salt_key: Zeroizing<[u8; 32]>,
+    epoch_id: u64,
     public_filter: PublicArtefactFilter,
     buckets: BTreeMap<String, ObservableBucket>,
     org_bucket_counts: BTreeMap<String, usize>,
@@ -73,6 +83,7 @@ impl fmt::Debug for SightingsAggregator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SightingsAggregator")
             .field("salt_key", &"[REDACTED]")
+            .field("epoch_id", &self.epoch_id)
             .field("bucket_count", &self.buckets.len())
             .finish()
     }
@@ -108,10 +119,16 @@ impl SightingsAggregator {
         salt_key.zeroize();
         Self {
             salt_key: wrapped,
+            epoch_id: 0,
             public_filter,
             buckets: BTreeMap::new(),
             org_bucket_counts: BTreeMap::new(),
         }
+    }
+
+    #[must_use]
+    pub const fn epoch_id(&self) -> u64 {
+        self.epoch_id
     }
 
     /// Records a sighting after enforcing public-artefact membership, org eligibility,
@@ -152,7 +169,8 @@ impl SightingsAggregator {
             ));
         }
 
-        let mac = domain_hmac_sha256(&*self.salt_key, SIGHTING_HMAC_DOMAIN, clean_org.as_bytes());
+        let domain = format!("{SIGHTING_HMAC_DOMAIN}:epoch:{}", self.epoch_id);
+        let mac = domain_hmac_sha256(&*self.salt_key, &domain, clean_org.as_bytes());
         let org_digest = encode_lower_hex(&mac);
         let min_allowed_ms = now_ms
             .saturating_sub(SIGHTINGS_RETENTION_DAYS.saturating_mul(MS_PER_DAY))
@@ -275,8 +293,71 @@ impl SightingsAggregator {
             })
             .map(|(k, _)| k.clone())
             .collect();
+        self.remove_bucket_keys(expired_keys)
+    }
+
+    /// Exports and removes buckets that reached `k >= 5`, freeing per-org bucket capacity.
+    pub fn purge_promoted_buckets(&mut self) -> Vec<PublishedSighting> {
+        let promoted_keys: Vec<String> = self
+            .buckets
+            .iter()
+            .filter(|(_, b)| b.salted_org_digests.len() >= MIN_SIGHTINGS_COHORT_K)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let promoted: Vec<PublishedSighting> = promoted_keys
+            .iter()
+            .filter_map(|k| {
+                let b = self.buckets.get(k)?;
+                let prevalence_bucket = bucket_for_count(b.salted_org_digests.len())?;
+                Some(PublishedSighting {
+                    kind: b.kind,
+                    canonical_value: b.canonical_value.clone(),
+                    prevalence_bucket,
+                    first_seen_day: b.first_seen_day,
+                    last_seen_day: b.last_seen_day,
+                })
+            })
+            .collect();
+        self.remove_bucket_keys(promoted_keys);
+        promoted
+    }
+
+    /// Rotates the sightings epoch with a fresh salt key, exporting and purging promoted buckets,
+    /// purging expired below-`k` buckets, and resetting per-epoch org counters so active orgs
+    /// can keep recording sightings past `MAX_BUCKETS_PER_ORG`.
+    pub fn rotate_epoch(
+        &mut self,
+        next_epoch_id: u64,
+        mut new_salt_key: [u8; 32],
+        now_ms: i64,
+    ) -> Result<EpochRotationSummary, IntelError> {
+        if next_epoch_id <= self.epoch_id {
+            new_salt_key.zeroize();
+            return Err(IntelError::SightingRejected(
+                "sightings epoch_id must advance strictly".into(),
+            ));
+        }
+        let promoted = self.purge_promoted_buckets();
+        let purged_promoted = u64::try_from(promoted.len()).unwrap_or(u64::MAX);
+        let purged_expired_below_k = self.purge_expired_below_k(now_ms);
+        let previous_epoch = self.epoch_id;
+        self.epoch_id = next_epoch_id;
+        self.salt_key = Zeroizing::new(new_salt_key);
+        new_salt_key.zeroize();
+        self.buckets.clear();
+        self.org_bucket_counts.clear();
+        Ok(EpochRotationSummary {
+            previous_epoch,
+            new_epoch: next_epoch_id,
+            promoted,
+            purged_promoted,
+            purged_expired_below_k,
+        })
+    }
+
+    fn remove_bucket_keys(&mut self, keys: Vec<String>) -> u64 {
         let mut purged: u64 = 0;
-        for key in expired_keys {
+        for key in keys {
             if let Some(bucket) = self.buckets.remove(&key) {
                 purged = purged.saturating_add(1);
                 for org_digest in bucket.salted_org_digests {
@@ -658,5 +739,70 @@ mod tests {
         assert!(dbg_num.contains("[REDACTED]"));
         assert!(!dbg_num.contains("239"));
         assert!(!dbg_num.to_ascii_lowercase().contains("ef"));
+    }
+
+    #[test]
+    fn epoch_rotation_and_promoted_purge_allow_recording_past_256_buckets() {
+        let domains: Vec<String> = (0..(MAX_BUCKETS_PER_ORG + 10))
+            .map(|i| format!("b{i}.evil.example"))
+            .collect();
+        let pairs: Vec<(ObservableKind, &str)> = domains
+            .iter()
+            .map(|d| (ObservableKind::Domain, d.as_str()))
+            .collect();
+        let filter = PublicArtefactFilter::from_observables(&pairs).unwrap();
+        let mut agg = SightingsAggregator::new([11_u8; 32], filter);
+        let now_ms = 60 * MS_PER_DAY;
+
+        for dom in &domains[..MAX_BUCKETS_PER_ORG] {
+            for org_idx in 0..MIN_SIGHTINGS_COHORT_K {
+                agg.record_sighting(
+                    ObservableKind::Domain,
+                    dom,
+                    &format!("org-{org_idx}"),
+                    now_ms,
+                    now_ms,
+                    60,
+                    20,
+                )
+                .unwrap();
+            }
+        }
+        assert!(
+            agg.record_sighting(
+                ObservableKind::Domain,
+                &domains[MAX_BUCKETS_PER_ORG],
+                "org-0",
+                now_ms,
+                now_ms,
+                60,
+                20
+            )
+            .is_err()
+        );
+
+        let summary = agg
+            .rotate_epoch(1, [22_u8; 32], now_ms.saturating_add(MS_PER_DAY))
+            .unwrap();
+        assert_eq!(summary.previous_epoch, 0);
+        assert_eq!(summary.new_epoch, 1);
+        assert_eq!(summary.purged_promoted, MAX_BUCKETS_PER_ORG as u64);
+        assert_eq!(agg.bucket_count(), 0);
+        assert_eq!(agg.tracked_org_count(), 0);
+
+        for dom in &domains[MAX_BUCKETS_PER_ORG..] {
+            agg.record_sighting(
+                ObservableKind::Domain,
+                dom,
+                "org-0",
+                now_ms.saturating_add(MS_PER_DAY),
+                now_ms.saturating_add(MS_PER_DAY),
+                60,
+                20,
+            )
+            .unwrap();
+        }
+        assert_eq!(agg.bucket_count(), 10);
+        assert!(agg.rotate_epoch(1, [33_u8; 32], now_ms).is_err());
     }
 }
