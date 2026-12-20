@@ -340,13 +340,9 @@ fn scan_decoded_redaction_spans(
         || whole_status == Some(DecodeStatus::LimitExceeded)
         || fail_closed_malformed
     {
-        let (variants, eff_status) = if whole_layers > 0 && chunk.contains(&b'%') {
+        let (variants, eff_status) = if whole_layers > 0 && whole_status.is_none() {
             let (_, full_variants, full_status) = decode_payload_layers_checked(chunk);
-            let merged = match (whole_status, full_status) {
-                (Some(a), Some(b)) => Some(a.merge(b)),
-                (a, b) => a.or(b),
-            };
-            (full_variants, merged)
+            (full_variants, full_status)
         } else {
             (whole_variants, whole_status)
         };

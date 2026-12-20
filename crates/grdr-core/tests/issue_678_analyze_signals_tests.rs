@@ -294,6 +294,31 @@ fn round2_dos_bounds_embedded_percent_hex_chunk_truncation_and_tr_hardening() {
     assert!(!pct_redacted.contains(&b64_aws));
     assert!(pct_redacted.contains("[REDACTED:aws_access_key:redacted]"));
 
+    let b64_wrapped_emb = STANDARD.encode(format!("token={b64_aws}").as_bytes());
+    assert_eq!(
+        redact_sensitive_text(&b64_wrapped_emb),
+        "[REDACTED:aws_access_key:redacted]"
+    );
+
+    let hex_wrapped_emb = to_hex(&format!("token={b64_aws}"));
+    assert_eq!(
+        redact_sensitive_text(&hex_wrapped_emb),
+        "[REDACTED:aws_access_key:redacted]"
+    );
+
+    let b64_pct_wrapped_emb = STANDARD.encode(format!("prefix%20{b64_aws}").as_bytes());
+    assert_eq!(
+        redact_sensitive_text(&b64_pct_wrapped_emb),
+        "[REDACTED:aws_access_key:redacted]"
+    );
+
+    let b64_4_wrapped_emb =
+        STANDARD.encode(format!("msg={}", encode_layers(&aws_key, 3)).as_bytes());
+    assert_eq!(
+        redact_sensitive_text(&b64_4_wrapped_emb),
+        "[REDACTED:content.decode_truncated:redacted]"
+    );
+
     let nested_emb_4 = encode_layers(&format!("msg={b64_aws}"), 3);
     assert_eq!(
         decode_payload_layers_checked(nested_emb_4.as_bytes()).2,
