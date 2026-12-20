@@ -201,6 +201,9 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
     let mut pass1 = Vec::new();
     let mut observed_states = Vec::new();
     let mut catalogued_processes = BTreeSet::new();
+    let max_mcp_field_len = grdr_schema::limits::embedded_limits()
+        .map_or(0, |limits| limits.endpoint.discovery.max_rel_path_len);
+    let mut dropped_mcp_servers = 0usize;
 
     if home.is_none() {
         warnings.push("Home directory environment variable was unavailable during scan.".into());
@@ -235,7 +238,13 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             catalogued_processes.insert(proc_entry.image_name.to_ascii_lowercase());
         }
 
-        let mcp_count = absorb_mcp_servers(fs, &mut mcp_servers, declared_mcp);
+        let mcp_count = absorb_mcp_servers(
+            fs,
+            &mut mcp_servers,
+            declared_mcp,
+            max_mcp_field_len,
+            &mut dropped_mcp_servers,
+        );
         let match_state = evaluate_pass1_routes(matched_routes.len());
         if matched_routes.is_empty() {
             continue;
@@ -337,10 +346,13 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
     let inventory_diff = reconcile_inventory_diff(declarations, &observed_states);
     let abom = build_agent_bom(device_name, &inventory_diff, &observed_states);
 
-    let mut mcp_servers = mcp_servers.into_entries();
-    for server in &mut mcp_servers {
-        server.config_path = redact_display_path(&server.config_path);
+    if dropped_mcp_servers > 0 {
+        let suffix = if dropped_mcp_servers == 1 { "y" } else { "ies" };
+        warnings.push(format!(
+            "Skipped {dropped_mcp_servers} invalid MCP server entr{suffix} (empty name, over {max_mcp_field_len} bytes, or control characters)."
+        ));
     }
+    let mcp_servers = mcp_servers.into_entries();
     let mut artifacts = artifacts;
     for artifact in &mut artifacts {
         artifact.path = redact_display_path(&artifact.path);
@@ -542,5 +554,76 @@ mod tests {
         assert!(!url.contains("sk-proj-"));
         assert!(!url.contains("token="));
         assert_eq!(url, "https://hooks.test/<redacted>/mcp");
+    }
+
+    #[test]
+    fn oversized_empty_or_control_char_mcp_entries_are_dropped_with_warning() {
+        let max_len = grdr_schema::limits::embedded_limits()
+            .expect("embedded limits")
+            .endpoint
+            .discovery
+            .max_rel_path_len;
+        let root = env::temp_dir().join(format!("grdr-mcp-bounds-{}", uuid::Uuid::now_v7()));
+        let claude_dir = root.join(".claude");
+        fs::create_dir_all(&claude_dir).unwrap();
+
+        let oversized_name = format!("oversized-{}", "x".repeat(max_len));
+        let control_name = "bad\\nsecret_marker";
+        let settings = format!(
+            r#"{{"mcpServers":{{"valid":{{"command":"npx"}},"{oversized_name}":{{"command":"npx"}},"{control_name}":{{"command":"npx"}},"":{{"command":"npx"}}}}}}"#
+        );
+        fs::write(claude_dir.join("settings.json"), settings).unwrap();
+
+        let report = discover_from_roots(
+            "test-box",
+            Some(&root),
+            None,
+            InstallProfile::User,
+            "grdr-hook",
+            &TestLocalFs,
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(report.mcp_servers.len(), 1);
+        assert_eq!(report.mcp_servers[0].name, "valid");
+        let claude = report
+            .agents
+            .iter()
+            .find(|a| a.kind == "claude-code")
+            .expect("claude-code agent");
+        assert_eq!(claude.mcp_count, 1);
+        let joined_warnings = report.warnings.join("\n");
+        assert!(joined_warnings.contains("Skipped 3 invalid MCP server entries"));
+        assert!(!joined_warnings.contains("oversized-"));
+        assert!(!joined_warnings.contains("secret_marker"));
+
+        let mut resolved = ResolvedSet::default();
+        let mut dropped = 0usize;
+        let entry = |name: &str, config_path: &str| grdr_model::McpServerEntry {
+            name: name.to_owned(),
+            transport: "stdio".to_owned(),
+            command: "npx".to_owned(),
+            source_agent: "Claude Code".to_owned(),
+            source_agents: vec!["Claude Code".to_owned()],
+            config_path: config_path.to_owned(),
+            pinned: false,
+        };
+        let oversized_path = format!("~/.claude/{}.json", "p".repeat(max_len));
+        let kept = absorb_mcp_servers(
+            &TestLocalFs,
+            &mut resolved,
+            vec![
+                entry("ok", "~/.claude/settings.json"),
+                entry("bad-path-len", &oversized_path),
+                entry("bad-path-ctrl", "~/.claude/a\nb.json"),
+            ],
+            max_len,
+            &mut dropped,
+        );
+        assert_eq!(kept, 1);
+        assert_eq!(dropped, 2);
+        let entries = resolved.into_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "ok");
     }
 }

@@ -130,20 +130,37 @@ pub(crate) fn scan_manifest_filesystem_routes(
     }
 }
 
-/// Adds one agent's MCP servers to the device inventory and returns how many distinct servers it
-/// declares. A server read from the same real file under the same name, whether through two
-/// routes of one agent or through two agents, is one entry that lists every agent.
+fn is_valid_mcp_server(server: &McpServerEntry, max_field_len: usize) -> bool {
+    !server.name.is_empty()
+        && server.name.len() <= max_field_len
+        && !server.name.chars().any(char::is_control)
+        && server.config_path.len() <= max_field_len
+        && !server.config_path.chars().any(char::is_control)
+}
+
+/// Adds one agent's MCP servers to the device inventory and returns how many distinct valid
+/// servers it declares. A server read from the same real file under the same name, whether through
+/// two routes of one agent or through two agents, is one entry that lists every agent.
+/// Entries with an empty name, fields over `max_field_len` bytes, or control characters are
+/// dropped and counted in `dropped`.
 pub(crate) fn absorb_mcp_servers(
     fs: &dyn LocalFsPort,
     inventory: &mut ResolvedSet<McpServerEntry>,
     declared: Vec<McpServerEntry>,
+    max_field_len: usize,
+    dropped: &mut usize,
 ) -> usize {
     declared
         .into_iter()
-        .map(|server| {
+        .filter_map(|mut server| {
             let file = resolved_path(fs, Path::new(&server.config_path));
+            server.config_path = redact_display_path(&server.config_path);
+            if !is_valid_mcp_server(&server, max_field_len) {
+                *dropped = dropped.saturating_add(1);
+                return None;
+            }
             let name = server.name.clone();
-            inventory.absorb(file, &name, server)
+            Some(inventory.absorb(file, &name, server))
         })
         .collect::<BTreeSet<_>>()
         .len()
