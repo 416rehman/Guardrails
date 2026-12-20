@@ -14,7 +14,7 @@ use crate::analyze::pack_io::{
     collect_signed_pack_digests, detections_max_bytes, ensure_real_dir, pack_list_max_bytes,
     read_bounded_regular_bytes, read_bounded_regular_text, safe_pack_child_path,
 };
-use crate::detect::json_strict::reject_duplicate_json_keys;
+pub use crate::detect::json_strict::reject_duplicate_json_keys;
 pub use crate::detect::pack_trust::parse_trust_roots_toml;
 use crate::detect::pack_trust::{is_lower_hex_sha256, verify_pack_ed25519_strict};
 use crate::detect::types::{DetectError, VerifiedDetectionContent};

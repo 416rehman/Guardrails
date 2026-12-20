@@ -12,7 +12,7 @@ struct JsonKeyScanner<'a> {
     pos: usize,
 }
 
-pub(crate) fn reject_duplicate_json_keys(raw_json: &str) -> Result<(), String> {
+pub fn reject_duplicate_json_keys(raw_json: &str) -> Result<(), String> {
     let mut scanner = JsonKeyScanner {
         bytes: raw_json.as_bytes(),
         pos: 0,

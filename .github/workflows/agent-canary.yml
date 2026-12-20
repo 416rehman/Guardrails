@@ -1,0 +1,102 @@
+name: Agent Release Canary
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  canary:
+    name: Verify contracts and check catalogued npm releases
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Run agent contract verifier tests
+        run: cargo test --locked -p grdr-agents --test agent_contract_tests
+      - name: Check catalogued npm agent releases against signed contracts
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import urllib.error
+          import urllib.request
+
+          NPM_NAME_RE = re.compile(r"^@?[a-z0-9._-]+(?:/[a-z0-9._-]+)?$")
+
+          def parse_mm(raw):
+              parts = raw.strip().lstrip("v").split(".")
+              if len(parts) < 2:
+                  return None
+              try:
+                  return (int(parts[0]), int(parts[1].split("-", 1)[0].split("+", 1)[0]))
+              except ValueError:
+                  return None
+
+          contracts_dir = pathlib.Path("packs/catalogue/contracts")
+          contracts = {}
+          if contracts_dir.is_dir():
+              for path in sorted(contracts_dir.glob("*.json")):
+                  data = json.loads(path.read_text(encoding="utf-8"))
+                  contracts[data["agent_id"]] = data
+
+          rows = []
+          for manifest in sorted(pathlib.Path("packs/catalogue/agents").glob("*.yaml")):
+              text = manifest.read_text(encoding="utf-8")
+              id_match = re.search(r"^id:\s*([a-z0-9-]+)\s*$", text, re.MULTILINE)
+              npm_match = re.search(r"^\s*npm:\s*\[([^\]]+)\]\s*$", text, re.MULTILINE)
+              if not id_match or not npm_match:
+                  continue
+              agent_id = id_match.group(1)
+              packages = [p.strip().strip("'\"") for p in npm_match.group(1).split(",") if p.strip()]
+              for pkg in packages:
+                  if not NPM_NAME_RE.fullmatch(pkg):
+                      rows.append((agent_id, pkg, "invalid", "-", "skipped invalid npm package name"))
+                      continue
+                  url = f"https://registry.npmjs.org/{pkg}/latest"
+                  try:
+                      with urllib.request.urlopen(url, timeout=15) as resp:
+                          latest = json.loads(resp.read().decode("utf-8")).get("version", "unknown")
+                  except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                      rows.append((agent_id, pkg, "unreachable", "-", f"fetch failed: {exc}"))
+                      continue
+                  contract = contracts.get(agent_id)
+                  if contract is None:
+                      status = "no-signed-contract (monitored/open)"
+                      print(f"::warning::{agent_id} ({pkg}@{latest}) has no signed contract.json; stays monitored/open")
+                      rows.append((agent_id, pkg, latest, "none", status))
+                      continue
+                  max_mm = parse_mm(contract.get("max_version", ""))
+                  cur_mm = parse_mm(latest)
+                  if max_mm is None or cur_mm is None or cur_mm > max_mm:
+                      status = "unsupported-version (outside signed range)"
+                      print(f"::warning::{agent_id} ({pkg}@{latest}) exceeds signed max_version {contract.get('max_version')}")
+                  else:
+                      status = "covered"
+                  rows.append((agent_id, pkg, latest, f"{contract.get('min_version')}..={contract.get('max_version')}", status))
+
+          summary_env = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_env:
+              lines = [
+                  "### Agent Release Canary",
+                  "",
+                  "| Agent | Package | Latest npm | Signed contract | Status |",
+                  "|---|---|---|---|---|",
+              ]
+              for row in rows:
+                  lines.append(f"| {row[0]} | `{row[1]}` | `{row[2]}` | {row[3]} | {row[4]} |")
+              pathlib.Path(summary_env).write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY

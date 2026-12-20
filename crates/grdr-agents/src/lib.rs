@@ -18,6 +18,7 @@ mod catalogue_hook;
 mod catalogue_keys;
 mod catalogue_parse;
 mod catalogue_parse_hook;
+pub mod contract;
 pub mod cred_inventory;
 pub mod derived_lists;
 pub mod discover;
@@ -73,6 +74,15 @@ pub use catalogue::{
     ObserveResponse, SandboxDelegation, TimeoutUnit,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
+#[cfg(feature = "content-scan")]
+pub use contract::verify_agent_contract_json;
+pub use contract::{
+    AGENT_CONTRACT_DOMAIN, AGENT_CONTRACT_FORMAT, AgentContract, AgentContractPayload,
+    AssuranceDecision, CODE_CONTRACT_INVALID, CODE_CONTRACT_UNTRUSTED, ContractCheckStatus,
+    ContractFailMode, EffectiveFailMode, ProtectionClaim, REQUIRED_CONFORMANCE_CHECKS,
+    VerifiedAgentContract, evaluate_assurance_contract, render_failure_mode_table,
+    sign_agent_contract, verify_agent_contract_with_signers,
+};
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
     detect_hostname, discover_four_pass, discover_from_roots, discover_from_roots_with_workspace,
