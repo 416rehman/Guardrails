@@ -32,13 +32,15 @@ use crate::child_loop::minimal_child_env;
 use crate::child_loop::pinned_binary::verify_binary_ancestors_and_file;
 use crate::supervisor::ChildRole;
 
+mod reconcile;
+
 const BFE_WATCH_POLL_MS: u32 = 250;
-const RECONCILE_BASE_BACKOFF_MS: u64 = 250;
 
 struct VerifiedChildTarget {
     bin_path: PathBuf,
     protected_profile: bool,
     sha256: [u8; 32],
+    plan: grdr_sensor_windows::WfpSublayerPlan,
 }
 
 struct ChildPermitState {
@@ -279,7 +281,7 @@ impl DaemonWfpEgress {
             }
             let applied = st
                 .registry
-                .install(key, plan)
+                .install(key, plan.clone())
                 .map_err(|err| format!("install child WFP egress permit for {role:?}: {err}"))?;
             if !applied.applied {
                 return Err(format!(
@@ -296,6 +298,7 @@ impl DaemonWfpEgress {
                     bin_path: bin_path.to_path_buf(),
                     protected_profile,
                     sha256,
+                    plan,
                 },
             );
             generation
@@ -358,81 +361,71 @@ const fn role_key(role: WindowsChildRole) -> &'static str {
     }
 }
 
-fn should_release_for_generation(active: Option<u64>, lease_gen: u64) -> bool {
-    active == Some(lease_gen)
+fn role_from_key(key: &str) -> Option<WindowsChildRole> {
+    match key {
+        "child:engine" => Some(WindowsChildRole::Engine),
+        "child:uplink" => Some(WindowsChildRole::Uplink),
+        "child:proxy" => Some(WindowsChildRole::Proxy),
+        "child:updater" => Some(WindowsChildRole::Updater),
+        _ => None,
+    }
 }
 
-fn prune_unverified_children(st: &mut ChildPermitState) {
-    let roles: Vec<WindowsChildRole> = st.verified.keys().copied().collect();
-    for role in roles {
-        let Some(target) = st.verified.get(&role) else {
-            continue;
-        };
-        let verified_ok =
-            verify_binary_ancestors_and_file(&target.bin_path, target.protected_profile)
-                .and_then(|bin| bin.sha256_digest())
-                .is_ok_and(|digest| digest == target.sha256);
-        if !verified_ok {
-            tracing::warn!(
-                role = %role_key(role),
-                "refusing to reapply child WFP egress permit after binary verification failed"
-            );
-            st.verified.remove(&role);
-            st.generations.remove(&role);
-            let _ = st.registry.release(role_key(role));
-        }
-    }
+fn should_release_for_generation(active: Option<u64>, lease_gen: u64) -> bool {
+    active == Some(lease_gen)
 }
 
 fn reconcile_with_retry(state: &Arc<Mutex<ChildPermitState>>, stop: &AtomicBool) {
     let max_attempts = grdr_sensor_windows::windows_sensor_limits()
         .map_or(3, |l| l.wfp_bfe_lag_rearm_max_attempts.max(1));
-    for attempt in 0..max_attempts {
-        if stop.load(Ordering::SeqCst) {
-            return;
-        }
-        let outcome = match state.lock() {
-            Ok(mut st) => {
-                if let Err(err) = st.engine.reset_dynamic_session() {
-                    Err(format!("reset dynamic WFP session: {err}"))
-                } else {
-                    prune_unverified_children(&mut st);
-                    st.registry
-                        .reconcile()
-                        .map_err(|err| format!("WFP reconcile: {err}"))
-                }
-            }
-            Err(_) => return,
+    if let Some(pending) = reconcile::run_reconcile_retries(
+        max_attempts,
+        stop,
+        |needs_reset, pending| {
+            let mut st = state.lock().ok()?;
+            let engine = Arc::clone(&st.engine);
+            let ChildPermitState {
+                registry,
+                generations,
+                verified,
+                ..
+            } = &mut *st;
+            let mut tables = reconcile::PermitTables {
+                registry,
+                generations,
+                verified,
+            };
+            Some(reconcile::reconcile_step(
+                &mut tables,
+                needs_reset,
+                pending,
+                || {
+                    engine
+                        .reset_dynamic_session()
+                        .map_err(|err| format!("reset dynamic WFP session: {err}"))
+                },
+                |target| {
+                    verify_binary_ancestors_and_file(&target.bin_path, target.protected_profile)
+                        .and_then(|bin| bin.sha256_digest())
+                        .is_ok_and(|digest| digest == target.sha256)
+                },
+            ))
+        },
+        reconcile::sleep_interruptible,
+    ) && let Ok(mut st) = state.lock()
+    {
+        let ChildPermitState {
+            registry,
+            generations,
+            verified,
+            ..
+        } = &mut *st;
+        let mut tables = reconcile::PermitTables {
+            registry,
+            generations,
+            verified,
         };
-        match outcome {
-            Ok(report) if report.failed.is_empty() => {
-                tracing::info!(
-                    reapplied = ?report.reapplied,
-                    removed = report.removed_filters,
-                    "reconciled child WFP egress permits after BFE restart"
-                );
-                return;
-            }
-            Ok(report) => {
-                tracing::warn!(
-                    failed = ?report.failed,
-                    attempt = attempt.saturating_add(1),
-                    "some child WFP egress permits failed reconciliation after BFE restart"
-                );
-                return;
-            }
-            Err(err) => {
-                let shift = attempt.min(4);
-                let delay_ms = RECONCILE_BASE_BACKOFF_MS.saturating_mul(1u64 << shift);
-                tracing::warn!(
-                    error = %err,
-                    attempt = attempt.saturating_add(1),
-                    delay_ms,
-                    "child WFP reconcile failed after BFE restart; retrying"
-                );
-                std::thread::sleep(Duration::from_millis(delay_ms));
-            }
-        }
+        reconcile::clear_unrecovered_permits(&mut tables, &pending);
     }
 }
 
