@@ -122,6 +122,7 @@ jobs:
 
   package-smoke-linux:
     name: package-smoke (linux deb & rpm)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -210,6 +211,7 @@ jobs:
 
   package-smoke-windows:
     name: package-smoke (windows msi)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: windows-2025
     timeout-minutes: 45
     permissions:
@@ -299,6 +301,7 @@ jobs:
 
   package-smoke-macos:
     name: package-smoke (macos pkg)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: macos-26
     timeout-minutes: 45
     permissions:
@@ -532,6 +535,7 @@ jobs:
 
   unit-lint:
     needs: [unit-lint-linux, unit-lint-macos]
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     name: unit-lint
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -545,7 +549,7 @@ jobs:
         env:
           LINUX_FILES: ${{ needs.unit-lint-linux.outputs.files }}
           MACOS_FILES: ${{ needs.unit-lint-macos.outputs.files }}
-        run: echo "$((LINUX_FILES + MACOS_FILES)) files"
+        run: echo "$(( ${LINUX_FILES:-0} + ${MACOS_FILES:-0} )) files"
 
   homebrew-smoke:
     name: homebrew-smoke (${{ matrix.arch }})

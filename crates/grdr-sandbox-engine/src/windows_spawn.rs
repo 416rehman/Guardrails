@@ -277,17 +277,31 @@ pub(crate) fn spawn_windows_contained_worker(
             }
         }
 
-        if plan.spec.unshare_network
-            && let Ok(wfp_plan) = plan_session_wfp_filters_from_runtime(
+        if plan.spec.unshare_network {
+            match plan_session_wfp_filters_from_runtime(
                 WfpPrincipalKey::AppContainerPackageSid {
                     package_sid: ac.sid_string.clone(),
                 },
                 None,
             )
-            && let Ok(applied) = apply_wfp_sublayer_plan(&wfp_plan)
-            && applied.applied
-        {
-            keep.wfp_filters = Some(WfpFilterGuard(Some(applied)));
+            .and_then(|wfp_plan| apply_wfp_sublayer_plan(&wfp_plan))
+            {
+                Ok(applied) if applied.applied => {
+                    keep.wfp_filters = Some(WfpFilterGuard(Some(applied)));
+                }
+                Ok(applied) => {
+                    tracing::warn!(
+                        detail = %applied.detail,
+                        "AppContainer WFP network filter not applied; relying on zero-capability AppContainer"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "AppContainer WFP network filter planning/apply failed; relying on zero-capability AppContainer"
+                    );
+                }
+            }
         }
 
         ac_caps = Some(

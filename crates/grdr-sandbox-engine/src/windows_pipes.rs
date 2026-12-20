@@ -130,6 +130,10 @@ fn create_stdio_pipe(child_reads: bool) -> Result<(OwnedHandle, OwnedHandle), Sa
     let pid = std::process::id();
     let pipe_wide: Vec<u16> = OsStr::new(&pipe_name).encode_wide().chain([0]).collect();
 
+    // Default DACL is used because this crate has no `grdr-peer-os` or
+    // `Win32_Security_Authorization` dependency; the 64-bit random pipe name,
+    // `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, and the same-PID
+    // `GetNamedPipeClientProcessId` check below bound local racing.
     let mut sa_server = SECURITY_ATTRIBUTES {
         nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
         lpSecurityDescriptor: null_mut(),

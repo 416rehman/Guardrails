@@ -208,6 +208,14 @@ fn resolve_service_endpoint(
 }
 
 #[cfg(unix)]
+fn is_absent_launchd_socket_error(detail: &str) -> bool {
+    detail
+        .rsplit_once("errno ")
+        .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .is_some_and(|code| matches!(code, "2" | "3"))
+}
+
+#[cfg(unix)]
 pub(crate) fn adopt_service_listener(
     service: EndpointServiceKind,
 ) -> Result<Option<AdoptedListener>, IpcServerError> {
@@ -237,7 +245,7 @@ pub(crate) fn adopt_service_listener(
             Err(err) => {
                 let detail = err.to_string();
                 // ENOENT / ESRCH occur normally outside launchd or for unconfigured sockets.
-                if !detail.contains("errno 2") && !detail.contains("errno 3") {
+                if !is_absent_launchd_socket_error(&detail) {
                     tracing::warn!(
                         socket = name,
                         error = %detail,
@@ -468,5 +476,26 @@ mod tests {
             res.is_err(),
             "Protected profile must refuse sensor-ingest override"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launchd_absent_socket_check_matches_exact_errno_boundary() {
+        assert!(is_absent_launchd_socket_error(
+            "launch_activate_socket('decide') failed with errno 2"
+        ));
+        assert!(is_absent_launchd_socket_error(
+            "launch_activate_socket('local') failed with errno 3"
+        ));
+        assert!(is_absent_launchd_socket_error(
+            "launch_activate_socket('local') failed with errno 2 (ENOENT)"
+        ));
+        assert!(!is_absent_launchd_socket_error(
+            "launch_activate_socket('decide') failed with errno 22"
+        ));
+        assert!(!is_absent_launchd_socket_error(
+            "launch_activate_socket('decide') failed with errno 35"
+        ));
+        assert!(!is_absent_launchd_socket_error("unexpected launchd error"));
     }
 }

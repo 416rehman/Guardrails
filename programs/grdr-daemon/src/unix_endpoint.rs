@@ -177,6 +177,10 @@ pub(crate) fn verify_adopted_listener_path(
             return Ok(());
         }
         None if allow_unnamed && active_unix_socket_present(expected) => {
+            tracing::info!(
+                socket = %expected.display(),
+                "inherited listener has no pathname; verified active socket at expected path"
+            );
             return Ok(());
         }
         _ => {}

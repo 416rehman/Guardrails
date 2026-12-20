@@ -35,6 +35,30 @@ use crate::win_acl_sddl::{is_valid_sddl_sid, parse_owner_sddl_token, validate_ow
 use crate::win_peer::current_process_sid;
 use crate::win_token::{LocalAllocGuard, psid_to_string};
 
+fn is_allowed_worker_trustee_sid(sid: &str) -> bool {
+    if !is_valid_sddl_sid(sid) {
+        return false;
+    }
+    let numeric_tail = |rest: &str| {
+        !rest.is_empty()
+            && rest
+                .split('-')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if let Some(rest) = sid.strip_prefix("S-1-5-80-") {
+        return numeric_tail(rest);
+    }
+    if let Some(rest) = sid.strip_prefix("S-1-15-2-") {
+        // Reject ALL APPLICATION PACKAGES (S-1-15-2-1) and ALL RESTRICTED APPLICATION PACKAGES
+        // (S-1-15-2-2); real package SIDs have > 4 sub-authorities after S-1-15.
+        if matches!(sid, "S-1-15-2-1" | "S-1-15-2-2") {
+            return false;
+        }
+        return numeric_tail(rest) && sid.split('-').count().saturating_sub(3) > 4;
+    }
+    false
+}
+
 #[allow(
     unsafe_code,
     reason = "Opens non-reparse directory handle and applies protected service DACL with Low Mandatory Label"
@@ -44,9 +68,7 @@ pub fn apply_service_workdir_acl(
     trustee_sid: &str,
     protected: bool,
 ) -> Result<(), PeerError> {
-    if !is_valid_sddl_sid(trustee_sid)
-        || (!trustee_sid.starts_with("S-1-5-80-") && !trustee_sid.starts_with("S-1-15-2-"))
-    {
+    if !is_allowed_worker_trustee_sid(trustee_sid) {
         return Err(PeerError::Unverifiable(format!(
             "invalid Windows worker trustee SID `{trustee_sid}`"
         )));
@@ -290,6 +312,39 @@ mod tests {
             "expected Low Mandatory Label in SACL: {sacl_sddl}"
         );
         drop(opened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn service_workdir_acl_rejects_broad_or_short_appcontainer_sids() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-win-acl-reject-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        for rejected in [
+            "S-1-15-2-1",
+            "S-1-15-2-2",
+            "S-1-15-2-1-2-3",
+            "S-1-15-2-1-2-3-S",
+            "S-1-5-80-",
+            "S-1-5-80-123-S",
+            "S-1-5-21-100-200-300-1001",
+        ] {
+            assert!(!is_allowed_worker_trustee_sid(rejected), "{rejected}");
+            assert!(
+                matches!(
+                    apply_service_workdir_acl(&dir, rejected, false),
+                    Err(PeerError::Unverifiable(_))
+                ),
+                "expected refusal for {rejected}"
+            );
+        }
+        assert!(is_allowed_worker_trustee_sid("S-1-5-80-1234-5678"));
+        assert!(is_allowed_worker_trustee_sid("S-1-15-2-1-2-3-4"));
+        assert!(is_allowed_worker_trustee_sid(
+            "S-1-15-2-111-222-333-444-555-666-777"
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
