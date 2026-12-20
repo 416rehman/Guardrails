@@ -5,6 +5,7 @@
 //! Compact signed binary floor table (`GRDRFLT1`) shared between daemon compiler
 //! and fail-safe hook fallback without `serde_json` (`docs/design/11`, `docs/design/07`).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use grdr_crypto::{SigningKeypair, verify_bytes};
@@ -14,6 +15,7 @@ use grdr_fastpath::{
 };
 
 use crate::codes;
+use crate::floor_canon::canonical_form;
 use crate::floor_cursor::{
     Cursor, MAX_AGENTS_PER_RULE, MAX_PATTERN_LEN, MAX_RULE_ID_LEN, decode_floor_rule,
 };
@@ -156,22 +158,57 @@ impl fmt::Display for FloorBinError {
 
 impl std::error::Error for FloorBinError {}
 
+/// A target read once, in its raw and canonical spelling, so every row compares both.
+struct FloorTarget<'a> {
+    raw: &'a str,
+    canonical: Cow<'a, str>,
+}
+
+impl<'a> FloorTarget<'a> {
+    fn new(raw: &'a str) -> Self {
+        Self {
+            raw,
+            canonical: canonical_form(raw),
+        }
+    }
+}
+
 impl FloorRuleRecord {
-    /// Whether this pattern row decides `target`. An engine-unavailable row never matches here;
-    /// see [`Self::applies_on_engine_loss`].
+    /// Whether this pattern row decides `target`, read raw and in canonical spelling (backslashes,
+    /// quotes, dot segments, whitespace and split short flags folded). An engine-unavailable row
+    /// never matches here; see [`Self::applies_on_engine_loss`].
     #[must_use]
     pub fn matches(&self, action: FastActionClass, agent: &str, target: &str) -> bool {
+        self.matches_target(action, agent, &FloorTarget::new(target))
+    }
+
+    fn matches_target(
+        &self,
+        action: FastActionClass,
+        agent: &str,
+        target: &FloorTarget<'_>,
+    ) -> bool {
         if !self.covers(action, agent) {
             return false;
         }
         match self.match_kind {
             FloorMatchKind::Any => true,
-            FloorMatchKind::Contains => {
-                target_matches_contain_needle(&self.rule_id, target, &self.pattern)
-            }
-            FloorMatchKind::Prefix => starts_with_norm_icase(target, &self.pattern),
+            FloorMatchKind::Contains => self.pattern_hits(target, |t, p| {
+                target_matches_contain_needle(&self.rule_id, t, p)
+            }),
+            FloorMatchKind::Prefix => self.pattern_hits(target, starts_with_norm_icase),
             FloorMatchKind::OnEngineLoss => false,
         }
+    }
+
+    fn pattern_hits(&self, target: &FloorTarget<'_>, hit: impl Fn(&str, &str) -> bool) -> bool {
+        if hit(target.raw, &self.pattern) {
+            return true;
+        }
+        let pattern = canonical_form(&self.pattern);
+        let rewritten =
+            matches!(target.canonical, Cow::Owned(_)) || matches!(pattern, Cow::Owned(_));
+        rewritten && hit(&target.canonical, &pattern)
     }
 
     /// Whether this class-level row decides `action` from `agent` while the engine cannot answer.
@@ -211,11 +248,12 @@ pub fn strictest_floor_match<'a>(
     targets: &[&str],
     engine: EngineReach,
 ) -> Option<&'a FloorRuleRecord> {
+    let targets: Vec<FloorTarget<'_>> = targets.iter().map(|raw| FloorTarget::new(raw)).collect();
     let mut best: Option<&FloorRuleRecord> = None;
     for rule in rules {
         let decides = targets
             .iter()
-            .any(|target| rule.matches(action, agent, target))
+            .any(|target| rule.matches_target(action, agent, target))
             || (engine == EngineReach::Unavailable && rule.applies_on_engine_loss(action, agent));
         if decides
             && best.is_none_or(|prev| {
