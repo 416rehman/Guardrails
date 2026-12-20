@@ -18,7 +18,7 @@ use crate::store::outbox::dispatch::OutboxDispatchPayload;
 use crate::store::outbox::sink_spec::{SinkSettings, SinkSpec};
 
 fn events_of(data: &StoreData) -> Vec<FeedEvent> {
-    changes_since(data, &Default::default()).0
+    changes_since(data, DEFAULT_TENANT, &Default::default()).0
 }
 
 #[test]
@@ -30,10 +30,11 @@ fn an_exported_record_keeps_its_ids_and_title_but_not_the_raw_target() {
     let text = serde_json::to_string(&envelope).expect("json");
     assert!(text.contains("fnd_1") && text.contains("Credential read"));
     assert!(!text.contains(".aws/credentials"), "{text}");
+    assert_eq!(envelope.record["class_uid"], 2004);
     assert!(
-        envelope.record["target"]
+        envelope.record["resources"][0]["name"]
             .as_str()
-            .is_some_and(|t| t.starts_with("[redacted p8"))
+            .is_some_and(|t| t.starts_with("[redacted"))
     );
     assert_eq!(envelope.dedup_key, "finding:fnd_1:1");
 }

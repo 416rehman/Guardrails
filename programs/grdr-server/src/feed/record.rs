@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_export::redaction::{export_field_max_chars, strip_control_and_bidi};
+use grdr_export::ExportedAction;
+use grdr_export::redaction::{RedactionPolicy, export_field_max_chars, strip_control_and_bidi};
 use grdr_integrations::outbox::ExportStream;
 use grdr_model::error::CODE_STORE_CORRUPT;
 use grdr_model::{
-    ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecisionReceipt, Finding,
-    FindingLifecycle, FindingSeverity, Verdict,
+    ActionAttempt, ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecisionReceipt,
+    Finding, FindingLifecycle, FindingSeverity, Verdict,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::store::StoreData;
+use crate::store::export_download::{attempt_key, export_redaction, exported_actions, receipt_key};
 use crate::store::outbox::feed_log::{FeedLogRow, NewFeedRow};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,8 +27,27 @@ pub(crate) enum FeedRecord {
         /// The person the requesting device belongs to; nothing is known when no user is bound.
         owner: Option<String>,
     },
-    Decision(DecisionReceipt),
+    Decision {
+        receipt: DecisionReceipt,
+        /// The attempt the decision was made on, when the store still holds it, with its person
+        /// shown as the organisation's identity mode allows.
+        action: Option<Box<ExportedAction>>,
+    },
     Audit(AuditEntry),
+}
+
+/// A record as the feed log keeps it: the text it will leave with is redacted under the capture
+/// level the organisation had when the record was written.
+#[derive(Serialize)]
+struct StoredRecordRef<'a> {
+    redaction: RedactionPolicy,
+    record: &'a FeedRecord,
+}
+
+#[derive(Deserialize)]
+struct StoredRecord {
+    redaction: RedactionPolicy,
+    record: FeedRecord,
 }
 
 /// One record at one revision, as seen in the server's store.
@@ -36,6 +57,7 @@ pub(crate) struct FeedEvent {
     pub(crate) record_id: String,
     pub(crate) revision: u64,
     pub(crate) occurred_at: Timestamp,
+    pub(crate) redaction: RedactionPolicy,
     pub(crate) record: FeedRecord,
 }
 
@@ -47,6 +69,7 @@ impl FeedEvent {
         raw_id: &str,
         revision: u64,
         occurred_at: Timestamp,
+        redaction: RedactionPolicy,
         record: FeedRecord,
     ) -> Self {
         Self {
@@ -54,6 +77,7 @@ impl FeedEvent {
             record_id: strip_control_and_bidi(raw_id, export_field_max_chars()),
             revision,
             occurred_at,
+            redaction,
             record,
         }
     }
@@ -71,7 +95,11 @@ impl FeedEvent {
     }
 
     pub(crate) fn to_row(&self) -> Result<NewFeedRow, CodedError> {
-        let record_json = serde_json::to_string(&self.record).map_err(corrupt)?;
+        let record_json = serde_json::to_string(&StoredRecordRef {
+            redaction: self.redaction,
+            record: &self.record,
+        })
+        .map_err(corrupt)?;
         Ok(NewFeedRow {
             stream: self.stream.as_str().to_owned(),
             record_id: self.record_id.clone(),
@@ -85,12 +113,14 @@ impl FeedEvent {
         let stream: ExportStream =
             serde_json::from_value(serde_json::Value::String(row.stream.clone()))
                 .map_err(corrupt)?;
+        let stored: StoredRecord = serde_json::from_str(&row.record_json).map_err(corrupt)?;
         Ok(Self {
             stream,
             record_id: row.record_id.clone(),
             revision: row.revision,
             occurred_at: Timestamp::from_millisecond(row.occurred_at_ms).map_err(corrupt)?,
-            record: serde_json::from_str(&row.record_json).map_err(corrupt)?,
+            redaction: stored.redaction,
+            record: stored.record,
         })
     }
 }
@@ -113,8 +143,10 @@ fn corrupt(err: impl std::fmt::Display) -> CodedError {
 /// observed actions a policy would have stopped.
 pub(crate) fn changes_since(
     data: &StoreData,
+    org_id: &str,
     known: &BTreeSet<String>,
 ) -> (Vec<FeedEvent>, BTreeSet<String>) {
+    let redaction = export_redaction(data, org_id);
     let mut fresh = Vec::new();
     let mut keys = BTreeSet::new();
     let mut visit = |event: Option<FeedEvent>, key: String| {
@@ -136,6 +168,7 @@ pub(crate) fn changes_since(
                 &f.id,
                 revision,
                 f.detected_at,
+                redaction,
                 FeedRecord::Finding(f.clone()),
             )
         });
@@ -150,6 +183,7 @@ pub(crate) fn changes_since(
                 &a.id,
                 revision,
                 a.requested_at,
+                redaction,
                 FeedRecord::Approval {
                     request: a.clone(),
                     owner: owner_of(data, &a.device_id),
@@ -158,11 +192,18 @@ pub(crate) fn changes_since(
         });
         visit(event, key);
     }
-    for r in data
+    let decisions: Vec<&DecisionReceipt> = data
         .receipts
         .iter()
         .filter(|r| r.verdict != Verdict::Allow || r.would_be.is_some())
-    {
+        .collect();
+    let unseen_decisions: Vec<&DecisionReceipt> = decisions
+        .iter()
+        .copied()
+        .filter(|r| unseen(ExportStream::Decision, &r.receipt_id, 1).0)
+        .collect();
+    let mut actions = actions_by_receipt(data, org_id, &unseen_decisions);
+    for r in decisions {
         let (is_new, key) = unseen(ExportStream::Decision, &r.receipt_id, 1);
         let event = is_new.then(|| {
             FeedEvent::new(
@@ -170,7 +211,11 @@ pub(crate) fn changes_since(
                 &r.receipt_id,
                 1,
                 r.decided_at,
-                FeedRecord::Decision(r.clone()),
+                redaction,
+                FeedRecord::Decision {
+                    receipt: r.clone(),
+                    action: actions.remove(&r.receipt_id).map(Box::new),
+                },
             )
         });
         visit(event, key);
@@ -183,12 +228,39 @@ pub(crate) fn changes_since(
                 &e.id,
                 1,
                 e.timestamp,
+                redaction,
                 FeedRecord::Audit(e.clone()),
             )
         });
         visit(event, key);
     }
     (fresh, keys)
+}
+
+/// The attempt each decision was made on, keyed by receipt id.
+fn actions_by_receipt(
+    data: &StoreData,
+    org_id: &str,
+    receipts: &[&DecisionReceipt],
+) -> BTreeMap<String, ExportedAction> {
+    if receipts.is_empty() {
+        return BTreeMap::new();
+    }
+    let attempts: BTreeMap<_, &ActionAttempt> = data
+        .attempts
+        .iter()
+        .map(|attempt| (attempt_key(attempt), attempt))
+        .collect();
+    let matched: Vec<(&DecisionReceipt, &ActionAttempt)> = receipts
+        .iter()
+        .filter_map(|r| attempts.get(&receipt_key(r)).map(|a| (*r, *a)))
+        .collect();
+    let attempts: Vec<&ActionAttempt> = matched.iter().map(|(_, a)| *a).collect();
+    exported_actions(data, org_id, &attempts)
+        .into_iter()
+        .zip(matched)
+        .map(|(action, (receipt, _))| (receipt.receipt_id.clone(), action))
+        .collect()
 }
 
 /// The user a device was admitted for, who is the author of what its agents ask for. It comes

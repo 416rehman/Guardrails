@@ -32,6 +32,15 @@ pub fn strip_control_and_bidi(raw: &str, max_chars: usize) -> String {
         .to_owned()
 }
 
+/// Strips bidi, invisible, and control characters except newlines and tabs, keeping full length
+/// for multi-line source text such as policy rules.
+#[must_use]
+pub fn strip_control_and_bidi_multiline(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !is_bidi_or_invisible(*c) && (!c.is_control() || matches!(*c, '\n' | '\t')))
+        .collect()
+}
+
 fn strip_control_and_bidi_full(raw: &str) -> String {
     raw.chars()
         .filter(|c| !is_bidi_or_invisible(*c))

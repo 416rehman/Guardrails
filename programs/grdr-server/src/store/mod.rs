@@ -25,6 +25,9 @@ pub(crate) use device_audit::AUDIT_ACCESS;
 mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
+pub(crate) mod export_download;
+#[cfg(test)]
+mod export_download_tests;
 #[cfg(test)]
 mod ingest_hardening_tests;
 mod integrity;

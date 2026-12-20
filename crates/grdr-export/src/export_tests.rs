@@ -66,7 +66,7 @@ fn sample_receipt(target: &str) -> DecisionReceipt {
 #[test]
 fn ocsf19_validates_against_grdr_schema_and_scrubs_dynamic_markers() {
     let r = sample_receipt("Bearer sk-secret-token-value");
-    let val = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8);
+    let val = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8).expect("ocsf");
     assert!(validate_json(&schema_for(SchemaKind::OcsfEvent), &val).is_ok());
     let text = serde_json::to_string(&val).expect("serialize");
     assert!(!text.contains("sk-secret-token-value"));
@@ -98,20 +98,20 @@ fn declarative_manifests_map_ocsf13_ecs_asim_udm_and_splunk_cim() {
     let manifests = embedded_mapping_manifests();
     assert!(manifests.len() >= 7);
 
-    let ocsf19 = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8);
+    let ocsf19 = receipt_to_ocsf19(&r, RedactionPolicy::StrictP8).expect("ocsf");
     let ocsf13 = downconvert_ocsf19_to_13(&ocsf19);
     assert_eq!(ocsf13["metadata"]["version"], "1.3.0");
 
     let ecs = find_mapping_manifest("ecs", None).expect("ecs");
-    let ecs_val = map_receipt_with_manifest(&r, ecs, RedactionPolicy::StrictP8);
+    let ecs_val = map_receipt_with_manifest(&r, ecs, RedactionPolicy::StrictP8).expect("ecs");
     assert_eq!(ecs_val["ecs"]["version"], "9.5.0");
 
     let asim = find_mapping_manifest("asim", None).expect("asim");
-    let asim_val = map_receipt_with_manifest(&r, asim, RedactionPolicy::StrictP8);
+    let asim_val = map_receipt_with_manifest(&r, asim, RedactionPolicy::StrictP8).expect("asim");
     assert_eq!(asim_val["EventSchema"], "AgentEvent");
 
     let udm = find_mapping_manifest("udm", None).expect("udm");
-    let udm_val = map_receipt_with_manifest(&r, udm, RedactionPolicy::StrictP8);
+    let udm_val = map_receipt_with_manifest(&r, udm, RedactionPolicy::StrictP8).expect("udm");
     assert_eq!(
         udm_val["security_result"]["rule_id"],
         "essentials.egress-secrets"
@@ -200,7 +200,8 @@ fn standard_webhooks_hmac_ed25519_and_rotation_verify() {
 #[test]
 fn parquet_security_lake_and_zstd_framing_enforce_invariants() {
     let r = sample_receipt("https://api.example.com/resource");
-    let ocsf13 = downconvert_ocsf19_to_13(&receipt_to_ocsf19(&r, RedactionPolicy::StrictP8));
+    let ocsf13 =
+        downconvert_ocsf19_to_13(&receipt_to_ocsf19(&r, RedactionPolicy::StrictP8).expect("ocsf"));
     let parquet_bytes =
         write_ocsf13_parquet_object(std::slice::from_ref(&ocsf13)).expect("parquet");
     assert_eq!(&parquet_bytes[..4], b"PAR1");
