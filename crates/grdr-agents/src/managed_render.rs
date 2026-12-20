@@ -293,13 +293,13 @@ fn render_requirements(
     };
     let mut contents = format!(
         "allow_managed_hooks_only = true\n{compiled}\n[features]\nhooks = true\n\n[hooks]\n{directory_key} = {dir}\n",
-        dir = json!(dir)
+        dir = toml_string(&dir)
     );
     let timeout = written_timeout(manifest);
     for event in &manifest.hook.events {
-        let command = json!(format_hook_command(manifest, executable, event));
-        let key = json!(event);
-        let matcher = json!(manifest.hook.matcher.as_deref().unwrap_or(".*"));
+        let command = toml_string(&format_hook_command(manifest, executable, event));
+        let key = toml_string(event);
+        let matcher = toml_string(manifest.hook.matcher.as_deref().unwrap_or(".*"));
         writeln!(
             contents,
             "\n[[hooks.{key}]]\nmatcher = {matcher}\n\n[[hooks.{key}.hooks]]\ntype = \"command\"\ncommand = {command}\ntimeout = {timeout}"
@@ -307,6 +307,10 @@ fn render_requirements(
         .map_err(|_| managed_error("cannot serialize managed requirements"))?;
     }
     Ok(contents)
+}
+
+fn toml_string(raw: &str) -> String {
+    toml::Value::String(raw.to_owned()).to_string()
 }
 
 fn managed_error(message: impl Into<String>) -> CodedError {

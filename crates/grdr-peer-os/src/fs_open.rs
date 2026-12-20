@@ -8,6 +8,12 @@ use std::fs::{self, File, OpenOptions};
 use std::path::{Component, Path};
 
 use crate::PeerError;
+#[cfg(windows)]
+pub use crate::fs_managed::{
+    WindowsManagedDirAccess, apply_windows_managed_file_dacl, create_windows_managed_directory,
+    verify_windows_managed_file_readable, verify_windows_program_data_dir,
+};
+pub use crate::fs_managed::{open_nofollow_file_for_managed_stage, verify_executable_path};
 pub use crate::fs_open_trust::{
     open_private_key_file, verify_open_boot_file_trust, verify_open_dir_trust,
     verify_open_file_trust, verify_open_private_file, verify_open_private_file_for_profile,
@@ -16,14 +22,9 @@ pub use crate::fs_open_trust::{
 #[cfg(windows)]
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 #[cfg(windows)]
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+pub(crate) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
-#[cfg(windows)]
-const MANAGED_STAGE_ACCESS_USER: u32 = 0x0016_019F;
-#[cfg(windows)]
-const MANAGED_STAGE_ACCESS_PROTECTED: u32 = 0x001E_019F;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenNofollowAccess {
@@ -130,7 +131,7 @@ pub fn open_nofollow_file(
     open_regular_file(path, &opts)
 }
 
-fn open_regular_file(path: &Path, opts: &OpenOptions) -> Result<File, PeerError> {
+pub(crate) fn open_regular_file(path: &Path, opts: &OpenOptions) -> Result<File, PeerError> {
     let file = opts
         .open(path)
         .map_err(|e| io_open_error("open", path, e))?;
@@ -248,98 +249,6 @@ pub fn check_no_ancestor_symlinks(path: &Path) -> Result<(), PeerError> {
         }
     }
     Ok(())
-}
-
-pub fn verify_executable_path(path: &Path, protected: bool) -> Result<(), PeerError> {
-    if !path.is_absolute() {
-        return Err(PeerError::PathUnsafe(
-            "executable path must be absolute".into(),
-        ));
-    }
-    check_no_ancestor_symlinks(path)?;
-    for ancestor in path
-        .ancestors()
-        .skip(1)
-        .filter(|dir| dir.parent().is_some())
-    {
-        let directory = open_nofollow_dir(ancestor)?;
-        verify_open_dir_trust(&directory, ancestor, protected)?;
-    }
-    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0o600)?;
-    verify_open_file_trust(&file, protected)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = file
-            .metadata()
-            .map_err(|e| PeerError::Unverifiable(e.to_string()))?
-            .permissions()
-            .mode();
-        if mode & 0o111 == 0 {
-            return Err(PeerError::PathUnsafe("file is not executable".into()));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-pub use crate::win_acl_managed::WindowsManagedDirAccess;
-
-#[cfg(windows)]
-pub fn verify_windows_program_data_dir(file: &File) -> Result<(), PeerError> {
-    use std::os::windows::io::AsHandle as _;
-    crate::win_acl_managed::verify_program_data_security(file.as_handle())
-}
-
-#[cfg(windows)]
-pub fn create_windows_managed_directory(
-    path: &Path,
-    access: WindowsManagedDirAccess,
-    protected: bool,
-) -> std::io::Result<()> {
-    crate::win_acl_managed::create_managed_directory(path, access, protected)
-}
-
-#[cfg(windows)]
-pub fn apply_windows_managed_file_dacl(file: &File, protected: bool) -> Result<(), PeerError> {
-    use std::os::windows::io::AsHandle as _;
-    crate::win_acl_managed::apply_managed_file_dacl(file.as_handle(), protected)
-}
-
-#[cfg(windows)]
-pub fn verify_windows_managed_file_readable(file: &File) -> Result<bool, PeerError> {
-    use std::os::windows::io::AsHandle as _;
-    crate::win_acl_managed::verify_managed_file_readable_by_users(file.as_handle())
-}
-
-pub fn open_nofollow_file_for_managed_stage(
-    path: &Path,
-    unix_mode: u32,
-    protected: bool,
-) -> Result<File, PeerError> {
-    let mut opts = OpenOptions::new();
-    opts.create_new(true).read(true).write(true);
-    #[cfg(unix)]
-    {
-        let _ = protected;
-        apply_platform_open_flags(&mut opts, false, unix_mode);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        let _ = unix_mode;
-        opts.access_mode(if protected {
-            MANAGED_STAGE_ACCESS_PROTECTED
-        } else {
-            MANAGED_STAGE_ACCESS_USER
-        });
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (unix_mode, protected);
-    }
-    open_regular_file(path, &opts)
 }
 
 pub fn create_private_dir_all(dir: &Path) -> Result<File, PeerError> {
@@ -537,7 +446,7 @@ fn create_dir_all_with_mode(dir: &Path) -> Result<(), PeerError> {
 }
 
 #[cfg(unix)]
-fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, unix_mode: u32) {
+pub(crate) fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, unix_mode: u32) {
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut flags = libc::O_NOFOLLOW | libc::O_CLOEXEC;
     if is_dir {
@@ -550,7 +459,7 @@ fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, unix_mode: u3
 }
 
 #[cfg(windows)]
-fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, _unix_mode: u32) {
+pub(crate) fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, _unix_mode: u32) {
     use std::os::windows::fs::OpenOptionsExt as _;
     const FILE_FLAG_OPEN_NOFOLLOW: u32 = FILE_FLAG_OPEN_REPARSE_POINT;
     let flags = if is_dir {
@@ -562,7 +471,7 @@ fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, _unix_mode: u
 }
 
 #[cfg(not(any(unix, windows)))]
-fn apply_platform_open_flags(_opts: &mut OpenOptions, _is_dir: bool, _unix_mode: u32) {}
+pub(crate) fn apply_platform_open_flags(_opts: &mut OpenOptions, _is_dir: bool, _unix_mode: u32) {}
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn is_expected_macos_root_alias_target(path: &Path, target: &Path) -> bool {

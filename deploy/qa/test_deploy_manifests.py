@@ -251,6 +251,38 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("StateDirectory=grdr", systemd_managed)
         self.assertIn("ReadWritePaths=/var/lib/grdr", systemd_managed)
         self.assertIn("PrivateNetwork=true", systemd_managed)
+        self.assertIn(
+            "ExecStart=/usr/bin/grdr hook install --scope machine --agent all --apply",
+            systemd_managed,
+        )
+        self.assertIn("UMask=0022", systemd_managed)
+        self.assertIn("RestrictAddressFamilies=AF_UNIX", systemd_managed)
+        expected_config_dirs = []
+        for agent_yaml in sorted((ROOT / "packs/catalogue/agents").glob("*.yaml")):
+            text = agent_yaml.read_text("utf-8")
+            if "managed_format:" not in text:
+                continue
+            match = re.search(r'^\s+linux:\s*"([^"]+)"\s*$', text, re.MULTILINE)
+            self.assertIsNotNone(match, f"{agent_yaml.name} missing admin_config_paths.linux")
+            parts = pathlib.PurePosixPath(match.group(1)).parts
+            self.assertGreaterEqual(len(parts), 3, f"unexpected linux path {match.group(1)}")
+            self.assertEqual(parts[1], "etc", f"expected /etc path in {agent_yaml.name}")
+            expected_config_dirs.append(parts[2])
+        expected_config_dirs.sort()
+        cfg_line = next(
+            ln for ln in systemd_managed.splitlines() if ln.startswith("ConfigurationDirectory=")
+        )
+        rw_line = next(
+            ln for ln in systemd_managed.splitlines() if ln.startswith("ReadWritePaths=")
+        )
+        self.assertEqual(
+            sorted(cfg_line.split("=", 1)[1].split()),
+            expected_config_dirs,
+        )
+        self.assertEqual(
+            sorted(rw_line.split("=", 1)[1].split()),
+            sorted(["/var/lib/grdr", *(f"/etc/{name}" for name in expected_config_dirs)]),
+        )
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))

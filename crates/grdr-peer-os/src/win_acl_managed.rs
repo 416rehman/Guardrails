@@ -63,6 +63,12 @@ pub(crate) fn create_managed_directory(
         .map_err(|err| std::io::Error::other(err.to_string()))?;
     let descriptor =
         parse_sddl_descriptor(&sddl).map_err(|err| std::io::Error::other(err.to_string()))?;
+    if path.as_os_str().encode_wide().any(|unit| unit == 0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "managed directory path contains interior NUL",
+        ));
+    }
     let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let n_length =
         u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).map_err(std::io::Error::other)?;

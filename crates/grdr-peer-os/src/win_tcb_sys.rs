@@ -460,6 +460,11 @@ pub(crate) fn read_windows_machine_policy_value(
             "machine policy registry value read failed ({read_result})"
         )));
     }
+    if value_type != REG_SZ && value_type != REG_EXPAND_SZ {
+        return Err(PeerError::Unverifiable(format!(
+            "machine policy registry value has unexpected type {value_type}"
+        )));
+    }
     let used_units = usize::try_from(read_bytes)
         .unwrap_or(0)
         .saturating_div(2)

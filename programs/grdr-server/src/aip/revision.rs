@@ -78,6 +78,10 @@ impl RevisionTable {
         }
     }
 
+    pub(crate) fn instance_id(&self) -> &str {
+        &self.instance
+    }
+
     pub fn current(&self, collection: CollectionKind) -> u64 {
         self.entries
             .get(collection_key(collection))

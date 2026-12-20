@@ -178,6 +178,18 @@ fn native_settings_and_mdm_use_the_same_document_with_custom_locked_pack() {
         "Codex requirements.toml must express timeout in whole seconds, got:\n{}",
         requirements.contents
     );
+    let parsed_toml: toml::Value =
+        toml::from_str(&requirements.contents).expect("rendered requirements.toml must parse");
+    assert_eq!(
+        parsed_toml["hooks"]["windows_managed_dir"].as_str(),
+        Some(r"C:\Program Files\Guardrails ADR\bin")
+    );
+    assert_eq!(
+        parsed_toml["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str(),
+        Some(
+            "\"C:\\Program Files\\Guardrails ADR\\bin\\grdr-hook.exe\" --agent codex --event PreToolUse"
+        )
+    );
 }
 
 #[test]

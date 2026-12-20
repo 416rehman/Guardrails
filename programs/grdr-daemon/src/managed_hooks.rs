@@ -6,9 +6,9 @@
 //! trusted `grdr hook install --scope machine` worker (or `grdr-managed-hooks.service` on Linux).
 
 use std::collections::BTreeSet;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use grdr_model::{FindingClass, FindingSeverity};
@@ -42,6 +42,8 @@ struct Installer {
 
 struct ActiveWorker {
     child: Child,
+    stdout_reader: Option<JoinHandle<String>>,
+    stderr_reader: Option<JoinHandle<String>>,
     started_at: Instant,
     kind: InstallerKind,
 }
@@ -102,6 +104,7 @@ impl ManagedHooks {
                 {
                     let _ = timed_out.child.kill();
                     let _ = timed_out.child.wait();
+                    let _ = drain_worker_pipes(&mut timed_out);
                     tracing::warn!(
                         timeout_s = self.timeout.as_secs(),
                         "GRDR-DAEM-0004: managed settings worker timed out and was terminated"
@@ -122,6 +125,7 @@ impl ManagedHooks {
                 if let Some(mut broken) = self.worker.take() {
                     let _ = broken.child.kill();
                     let _ = broken.child.wait();
+                    let _ = drain_worker_pipes(&mut broken);
                 }
                 record_worker_fault(
                     state,
@@ -168,9 +172,19 @@ impl ManagedHooks {
             cmd.env(key, value);
         }
         match cmd.spawn() {
-            Ok(child) => {
+            Ok(mut child) => {
+                let stdout_reader = child
+                    .stdout
+                    .take()
+                    .map(|pipe| std::thread::spawn(move || read_bounded_pipe(pipe)));
+                let stderr_reader = child
+                    .stderr
+                    .take()
+                    .map(|pipe| std::thread::spawn(move || read_bounded_pipe(pipe)));
                 self.worker = Some(ActiveWorker {
                     child,
+                    stdout_reader,
+                    stderr_reader,
                     started_at: Instant::now(),
                     kind: installer.kind,
                 });
@@ -196,6 +210,7 @@ impl Drop for ManagedHooks {
         if let Some(mut active) = self.worker.take() {
             let _ = active.child.kill();
             let _ = active.child.wait();
+            let _ = drain_worker_pipes(&mut active);
         }
     }
 }
@@ -273,18 +288,7 @@ fn resolve_installer(state_dir: &Path) -> Option<Installer> {
 }
 
 fn handle_worker_exit(mut worker: ActiveWorker, status: ExitStatus, state: &DaemonState) {
-    let stdout = worker
-        .child
-        .stdout
-        .take()
-        .map(read_bounded_pipe)
-        .unwrap_or_default();
-    let stderr = worker
-        .child
-        .stderr
-        .take()
-        .map(read_bounded_pipe)
-        .unwrap_or_default();
+    let (stdout, stderr) = drain_worker_pipes(&mut worker);
 
     if worker.kind == InstallerKind::GrdrJson
         && let Ok(summary) = serde_json::from_str::<MachineReconcileSummary>(stdout.trim())
@@ -449,13 +453,41 @@ fn record_worker_fault(state: &DaemonState, degraded: &str, title: &'static str,
     state.set_managed_hooks_degraded(degraded.to_owned());
 }
 
+fn drain_worker_pipes(worker: &mut ActiveWorker) -> (String, String) {
+    let stdout = worker
+        .stdout_reader
+        .take()
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = worker
+        .stderr_reader
+        .take()
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    (stdout, stderr)
+}
+
 fn read_bounded_pipe(mut pipe: impl std::io::Read) -> String {
-    let mut buf = Vec::new();
-    let _ = pipe
-        .by_ref()
-        .take(MAX_WORKER_OUTPUT_BYTES)
-        .read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).into_owned()
+    let cap = usize::try_from(MAX_WORKER_OUTPUT_BYTES).unwrap_or(usize::MAX);
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                let remaining = cap.saturating_sub(kept.len());
+                if remaining > 0 {
+                    let take = read.min(remaining);
+                    if let Some(bytes) = chunk.get(..take) {
+                        kept.extend_from_slice(bytes);
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
 }
 
 fn compact_diagnostic(raw: &str, fallback: &str) -> String {
@@ -625,6 +657,52 @@ mod tests {
             }],
         };
         process_reconcile_summary(&clean, ok_status, "", &state);
+        assert!(state.health_summary().degraded_reason.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn worker_emitting_large_stderr_completes_without_pipe_deadlock() {
+        let (root, state) = test_daemon_state("large-stderr");
+        let (exe, args) = if cfg!(windows) {
+            let ps = grdr_peer_os::trusted_windows_powershell().expect("trusted powershell");
+            let script = "[Console]::Error.Write(('x' * 131072)); Write-Output '{\"agents\":[]}'";
+            (
+                ps,
+                vec![
+                    "-NoProfile".to_owned(),
+                    "-NonInteractive".to_owned(),
+                    "-Command".to_owned(),
+                    script.to_owned(),
+                ],
+            )
+        } else {
+            let script = "awk 'BEGIN { for (i=0; i<131072; i++) printf \"x\" }' >&2; printf '{\"agents\":[]}\\n'";
+            (
+                PathBuf::from("/bin/sh"),
+                vec!["-c".to_owned(), script.to_owned()],
+            )
+        };
+        let mut hooks = ManagedHooks {
+            installer: Some(Installer {
+                executable: exe,
+                args,
+                kind: InstallerKind::GrdrJson,
+                verify_protected: false,
+            }),
+            worker: None,
+            timeout: Duration::from_secs(15),
+        };
+        hooks.reconcile(&state);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while hooks.worker.is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+            hooks.poll(&state);
+        }
+        assert!(
+            hooks.worker.is_none(),
+            "large stderr must not deadlock worker"
+        );
         assert!(state.health_summary().degraded_reason.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }

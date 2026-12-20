@@ -6,6 +6,7 @@ pub mod binary_sig;
 #[cfg(any(windows, target_os = "macos"))]
 mod binary_sig_os;
 pub mod decision;
+mod fs_managed;
 pub mod fs_open;
 mod fs_open_trust;
 #[cfg(windows)]

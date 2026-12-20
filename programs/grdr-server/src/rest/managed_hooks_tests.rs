@@ -10,6 +10,7 @@ use grdr_agents::{
 use grdr_model::{
     ActionClass, ApprovalGrade, KillSwitchState, Mode, PolicyPack, PolicyRule, RuleMatch,
 };
+use grdr_proto::common::CollectionKind;
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -210,6 +211,7 @@ async fn managed_hook_endpoint_matches_local_renderer_for_custom_locked_org_pack
         guard.packs = vec![pack.clone()];
         guard.kill_switch = KillSwitchState::Inactive;
     }
+    state.bump_revision(CollectionKind::Packs);
     let app = app_with_state(state);
 
     let resp = app
@@ -253,6 +255,49 @@ async fn managed_hook_endpoint_matches_local_renderer_for_custom_locked_org_pack
         server_bytes, local_doc.contents,
         "server MDM download and local machine renderer must be byte-identical for custom locked packs"
     );
+}
+
+#[tokio::test]
+async fn managed_hook_policy_cache_isolates_orgs_and_invalidates_on_revision_bump() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let (org_a_packs, _) = super::managed_hooks::cached_compiled_policy(&state, "org-alpha")
+        .await
+        .unwrap();
+    assert_eq!(org_a_packs[0].id, grdr_core::policy::essentials_pack().id);
+
+    let custom = custom_locked_pack();
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .packs_by_org
+            .insert("org-beta".to_owned(), vec![custom.clone()]);
+    }
+    state.bump_revision(CollectionKind::Packs);
+
+    let (org_b_packs, _) = super::managed_hooks::cached_compiled_policy(&state, "org-beta")
+        .await
+        .unwrap();
+    assert_eq!(org_b_packs.len(), 1);
+    assert_eq!(org_b_packs[0].id, custom.id);
+
+    let (org_a_again, _) = super::managed_hooks::cached_compiled_policy(&state, "org-alpha")
+        .await
+        .unwrap();
+    assert_eq!(org_a_again[0].id, grdr_core::policy::essentials_pack().id);
+
+    let mut updated = custom;
+    updated.version = "3.0.0".into();
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .packs_by_org
+            .insert("org-beta".to_owned(), vec![updated]);
+    }
+    state.bump_revision(CollectionKind::Packs);
+    let (org_b_updated, _) = super::managed_hooks::cached_compiled_policy(&state, "org-beta")
+        .await
+        .unwrap();
+    assert_eq!(org_b_updated[0].version, "3.0.0");
 }
 
 #[test]

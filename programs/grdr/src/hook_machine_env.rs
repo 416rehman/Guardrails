@@ -159,11 +159,13 @@ fn probe_windows_mdm(
     else {
         return Ok(DeviceManagementOwnership::NotManaged);
     };
-    Ok(if policy_text_contains_hook(&raw, executable) {
-        DeviceManagementOwnership::ManagedWithHook
-    } else {
-        DeviceManagementOwnership::AwaitingOwner
-    })
+    Ok(
+        if crate::hook_machine_mdm::windows_policy_contains_hook(&raw, manifest, executable) {
+            DeviceManagementOwnership::ManagedWithHook
+        } else {
+            DeviceManagementOwnership::AwaitingOwner
+        },
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -199,50 +201,14 @@ fn probe_macos_mdm(
         return Err(cli_err("managed preferences file exceeds maximum size"));
     }
     Ok(
-        if !raw.is_empty() && plist_bytes_contain_hook(&raw, executable) {
+        if !raw.is_empty()
+            && crate::hook_machine_mdm::plist_bytes_contain_hook(&raw, manifest, executable)
+        {
             DeviceManagementOwnership::ManagedWithHook
         } else {
             DeviceManagementOwnership::AwaitingOwner
         },
     )
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-fn policy_text_contains_hook(raw: &str, executable: &str) -> bool {
-    raw.contains(executable)
-        || raw.contains(&executable.replace('\\', "\\\\"))
-        || raw.contains("grdr-hook")
-}
-
-#[cfg(target_os = "macos")]
-fn plist_bytes_contain_hook(raw: &[u8], executable: &str) -> bool {
-    if let Ok(text) = std::str::from_utf8(raw) {
-        if policy_text_contains_hook(text, executable) {
-            return true;
-        }
-        if let Some(decoded) = extract_base64_requirements_toml(text)
-            && policy_text_contains_hook(&decoded, executable)
-        {
-            return true;
-        }
-    }
-    let needle = b"grdr-hook";
-    let exe_bytes = executable.as_bytes();
-    let has_needle = raw.windows(needle.len()).any(|w| w == needle);
-    let has_exe = !exe_bytes.is_empty() && raw.windows(exe_bytes.len()).any(|w| w == exe_bytes);
-    has_needle || has_exe
-}
-
-#[cfg(target_os = "macos")]
-fn extract_base64_requirements_toml(xml: &str) -> Option<String> {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-
-    let key_marker = "<key>requirements_toml_base64</key>";
-    let after_key = xml.split_once(key_marker)?.1;
-    let after_open = after_key.split_once("<string>")?.1;
-    let b64 = after_open.split_once("</string>")?.0.trim();
-    let decoded = STANDARD.decode(b64).ok()?;
-    String::from_utf8(decoded).ok()
 }
 
 pub(crate) fn prepare_directory(
@@ -328,7 +294,17 @@ fn create_managed_dir_step(
         },
         protected,
     );
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    let create = {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let _ = protected;
+        let mode = match kind {
+            ManagedDirKind::PrivateState => 0o700,
+            ManagedDirKind::SharedManagedConfig => 0o755,
+        };
+        std::fs::DirBuilder::new().mode(mode).create(directory)
+    };
+    #[cfg(not(any(windows, unix)))]
     let create = {
         let _ = (kind, protected);
         std::fs::create_dir(directory)

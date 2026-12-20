@@ -34,6 +34,9 @@ mod fs_safe;
 mod hook;
 mod hook_machine;
 mod hook_machine_env;
+mod hook_machine_mdm;
+#[cfg(any(target_os = "macos", test))]
+mod hook_machine_plist;
 mod import;
 mod lineage;
 mod mcp_proxy;

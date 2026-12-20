@@ -14,7 +14,7 @@ use grdr_agents::{
 use grdr_core::policy::{CompiledRuleMeta, essentials_pack};
 use grdr_model::error::CODE_NOT_FOUND;
 use grdr_model::{KillSwitchState, PolicyPack};
-use grdr_proto::common::ErrorClass;
+use grdr_proto::common::{CollectionKind, ErrorClass};
 use serde::Deserialize;
 
 use super::authz::{RestPolicy, authorize_rest};
@@ -28,7 +28,7 @@ use crate::store::AppState;
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
 
 static EMBEDDED_CATALOGUE: OnceLock<Result<AgentCatalogue, String>> = OnceLock::new();
-static COMPILED_POLICY_CACHE: OnceLock<Mutex<Option<CachedManagedPolicy>>> = OnceLock::new();
+static COMPILED_POLICY_CACHE: OnceLock<Mutex<ManagedPolicyCache>> = OnceLock::new();
 
 #[derive(Deserialize)]
 pub(super) struct ManagedHookQuery {
@@ -37,11 +37,20 @@ pub(super) struct ManagedHookQuery {
     executable: String,
 }
 
+#[derive(Default)]
+struct ManagedPolicyCache {
+    next_tick: u64,
+    entries: BTreeMap<(String, String), CachedManagedPolicy>,
+}
+
 struct CachedManagedPolicy {
-    packs: Arc<Vec<PolicyPack>>,
+    packs_rev: u64,
+    kill_switch_rev: u64,
     is_default_essentials: bool,
     kill_switch: KillSwitchState,
+    packs: Arc<Vec<PolicyPack>>,
     rules: Arc<Vec<CompiledRuleMeta>>,
+    last_used: u64,
 }
 
 pub(super) async fn render(
@@ -72,7 +81,7 @@ pub(super) async fn render(
         return api_error_json_response(&not_found_error(&id));
     }
 
-    let (packs, rules) = match cached_compiled_policy(&state).await {
+    let (packs, rules) = match cached_compiled_policy(&state, &auth.tenant_id).await {
         Ok(pair) => pair,
         Err(error) => return api_error_json_response(&error),
     };
@@ -129,27 +138,38 @@ fn embedded_catalogue() -> Result<&'static AgentCatalogue, &'static str> {
         .map_err(|_| "embedded agent catalogue could not be loaded")
 }
 
-async fn cached_compiled_policy(
+pub(super) async fn cached_compiled_policy(
     state: &AppState,
+    org_id: &str,
 ) -> Result<(Arc<Vec<PolicyPack>>, Arc<Vec<CompiledRuleMeta>>), ApiError> {
-    let cache = COMPILED_POLICY_CACHE.get_or_init(|| Mutex::new(None));
+    let cache = COMPILED_POLICY_CACHE.get_or_init(|| Mutex::new(ManagedPolicyCache::default()));
+    let key = (state.revisions.instance_id().to_owned(), org_id.to_owned());
+    let packs_rev = state.revisions.current(CollectionKind::Packs);
+    let kill_switch_rev = state.revisions.current(CollectionKind::KillSwitch);
     let (packs_to_compile, is_default_essentials, kill_switch) = {
         let guard = state.inner.read().await;
-        if let Ok(slot) = cache.lock()
-            && let Some(hit) = slot.as_ref()
-            && hit.kill_switch == guard.kill_switch
-            && ((!guard.packs.is_empty() && hit.packs.as_slice() == guard.packs.as_slice())
-                || (guard.packs.is_empty() && hit.is_default_essentials))
-        {
-            return Ok((Arc::clone(&hit.packs), Arc::clone(&hit.rules)));
+        let org_packs = guard.packs_for(org_id);
+        let is_default = org_packs.is_empty();
+        let org_kill_switch = guard.kill_switch_for(org_id);
+        if let Ok(mut table) = cache.lock() {
+            let ManagedPolicyCache { next_tick, entries } = &mut *table;
+            if let Some(hit) = entries.get_mut(&key)
+                && hit.packs_rev == packs_rev
+                && hit.kill_switch_rev == kill_switch_rev
+                && hit.is_default_essentials == is_default
+                && hit.kill_switch == *org_kill_switch
+            {
+                *next_tick = next_tick.saturating_add(1);
+                hit.last_used = *next_tick;
+                return Ok((Arc::clone(&hit.packs), Arc::clone(&hit.rules)));
+            }
         }
-        let is_default = guard.packs.is_empty();
         let effective_packs = if is_default {
             vec![essentials_pack()]
         } else {
-            guard.packs.clone()
+            org_packs.to_vec()
         };
-        (effective_packs, is_default, guard.kill_switch.clone())
+        (effective_packs, is_default, org_kill_switch.clone())
     };
 
     let compiled = tokio::task::spawn_blocking(move || {
@@ -161,13 +181,41 @@ async fn cached_compiled_policy(
     .map_err(|_| internal_error("policy compilation worker failed"))??;
 
     let (packs_arc, kill_switch, rules_arc) = compiled;
-    if let Ok(mut slot) = cache.lock() {
-        *slot = Some(CachedManagedPolicy {
-            packs: Arc::clone(&packs_arc),
-            is_default_essentials,
-            kill_switch,
-            rules: Arc::clone(&rules_arc),
-        });
+    let max_entries = state.limits.server.detect.max_engines_cache.max(1);
+    if let Ok(mut table) = cache.lock() {
+        let should_insert = table
+            .entries
+            .get(&key)
+            .is_none_or(|cur| cur.packs_rev <= packs_rev && cur.kill_switch_rev <= kill_switch_rev);
+        if should_insert {
+            while !table.entries.contains_key(&key) && table.entries.len() >= max_entries {
+                let oldest = table
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(entry_key, _)| entry_key.clone());
+                match oldest {
+                    Some(entry_key) => {
+                        table.entries.remove(&entry_key);
+                    }
+                    None => break,
+                }
+            }
+            table.next_tick = table.next_tick.saturating_add(1);
+            let tick = table.next_tick;
+            table.entries.insert(
+                key,
+                CachedManagedPolicy {
+                    packs_rev,
+                    kill_switch_rev,
+                    is_default_essentials,
+                    kill_switch,
+                    packs: Arc::clone(&packs_arc),
+                    rules: Arc::clone(&rules_arc),
+                    last_used: tick,
+                },
+            );
+        }
     }
     Ok((packs_arc, rules_arc))
 }
