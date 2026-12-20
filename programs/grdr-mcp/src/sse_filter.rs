@@ -70,6 +70,7 @@ impl<S: AsyncDecisionSource> McpServerPayloadHandler for BrokerPayloadHandler<'_
     ) -> MediationFuture<'a, Result<bool, ServerPayloadError>> {
         Box::pin(async move {
             filter_tools_list_rpc_value(self.service, rpc_obj)
+                .await
                 .map_err(|e| ServerPayloadError::malformed(e.to_string()))
         })
     }

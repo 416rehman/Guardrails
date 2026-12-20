@@ -19,8 +19,8 @@ use grdr_mcp_proto::{
 use grdr_model::eval::ObligationKind;
 use grdr_model::{
     ActionAttempt, ActionClass, CodedError, CompiledFloorTable, ControlPoint, DecisionReceipt,
-    Grant, Mode, PolicyPack, ProvenanceSource, SignatureStatus, TrustedKeyInfo, Verdict,
-    verify_floor_table,
+    Grant, MCP_APPROVAL_RULE_IDS, McpAttemptFacts, McpTransport, Mode, PolicyPack,
+    ProvenanceSource, SignatureStatus, TrustedKeyInfo, Verdict, verify_floor_table,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_ports::DecisionEnginePort;
@@ -47,6 +47,15 @@ pub struct MediationResult {
     pub degraded: bool,
 }
 
+/// What the broker holds besides the request: how the server is reached, the signed floor for
+/// degraded mode, and the runtime egress controls.
+#[derive(Clone, Copy)]
+pub struct MediationEnv<'a> {
+    pub transport: McpTransport,
+    pub floor: Option<(&'a CompiledFloorTable, &'a [TrustedKeyInfo])>,
+    pub controls: Option<&'a McpRuntimeControls>,
+}
+
 struct PreResolvedEngine {
     receipt: DecisionReceipt,
 }
@@ -66,29 +75,22 @@ impl DecisionEnginePort for PreResolvedEngine {
 }
 
 /// Evaluates an MCP request through pin verification, shadowing check, poisoning check,
-/// async daemon decision (or verified D-14 signed floor fallback), and `grdr_broker::McpBroker`.
-pub async fn mediate_mcp_request<S: AsyncDecisionSource>(
-    source: &S,
-    pins: &PinRegistry,
-    req: &McpRequest,
-    desc: Option<&ToolDescriptor>,
-    ctx: &McpAttemptContext,
-    floor: Option<(&CompiledFloorTable, &[TrustedKeyInfo])>,
-) -> Result<MediationResult, McpBrokerError> {
-    mediate_mcp_request_with_controls(source, pins, req, desc, ctx, floor, None).await
-}
-
-/// Evaluates an MCP request with runtime egress controls (honeytokens, clipboard-write `ui.act`,
-/// production targets, and CoW `snapshot` obligation enforcement).
+/// async daemon decision (or verified D-14 signed floor fallback), and `grdr_broker::McpBroker`,
+/// with runtime egress controls (honeytokens, clipboard-write `ui.act`, production targets, and
+/// CoW `snapshot` obligation enforcement). The attempt carries the server's identity and approval.
 pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
     source: &S,
     pins: &PinRegistry,
     req: &McpRequest,
     desc: Option<&ToolDescriptor>,
     ctx: &McpAttemptContext,
-    floor: Option<(&CompiledFloorTable, &[TrustedKeyInfo])>,
-    controls: Option<&McpRuntimeControls>,
+    env: MediationEnv<'_>,
 ) -> Result<MediationResult, McpBrokerError> {
+    let MediationEnv {
+        transport,
+        floor,
+        controls,
+    } = env;
     let manifest_pinned = pins.is_manifest_pinned(&ctx.server_name);
     let pin_state = if req.method == McpMethod::ToolsCall {
         let tool = req.tool_name.as_deref().unwrap_or("");
@@ -108,6 +110,13 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
         )
         .map_err(|e| McpBrokerError::FailClosed(e.to_string()))?;
     }
+    attempt_facts(
+        pins,
+        ctx,
+        transport,
+        pin_state == PinApprovalState::ApprovedMatched,
+    )
+    .stamp(&mut attempt);
 
     let arg_text = format!(
         "{} {} {}",
@@ -274,6 +283,56 @@ async fn resolve_with_floor_fallback<S: AsyncDecisionSource>(
         ),
         true,
     ))
+}
+
+fn attempt_facts(
+    pins: &PinRegistry,
+    ctx: &McpAttemptContext,
+    transport: McpTransport,
+    tool_approved: bool,
+) -> McpAttemptFacts {
+    McpAttemptFacts {
+        server_id: ctx.server_name.clone(),
+        transport,
+        server_approved: pins.is_manifest_pinned(&ctx.server_name),
+        tool_approved,
+    }
+}
+
+/// Whether policy denies a call to `tool` on a server whose tools are not approved, by one of the
+/// approval rules. The broker hides such tools from `tools/list`. An unreachable daemon answers
+/// `false`: the listing stays complete and every call is still decided on its own.
+pub async fn denies_unapproved_tool<S: AsyncDecisionSource>(
+    source: &S,
+    pins: &PinRegistry,
+    ctx: &McpAttemptContext,
+    transport: McpTransport,
+    tool: &str,
+) -> bool {
+    let probe = McpRequest {
+        id: None,
+        method: McpMethod::ToolsCall,
+        tool_name: Some(tool.to_owned()),
+        arguments: serde_json::Value::Null,
+        target_hint: None,
+    };
+    let Ok(mut attempt) = mcp_call_to_attempt(&probe, ctx) else {
+        return false;
+    };
+    attempt_facts(pins, ctx, transport, false).stamp(&mut attempt);
+    match source.evaluate_attempt(&attempt).await {
+        Ok(receipt) => {
+            receipt.verdict == Verdict::Deny
+                && receipt
+                    .rule_id
+                    .as_deref()
+                    .is_some_and(|rule| MCP_APPROVAL_RULE_IDS.contains(&rule))
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "approval check for tools/list skipped; calls stay mediated");
+            false
+        }
+    }
 }
 
 #[must_use]

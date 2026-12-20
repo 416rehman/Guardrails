@@ -71,6 +71,12 @@ impl PinRegistry {
         self.approved_manifests.contains_key(server_name)
     }
 
+    #[must_use]
+    pub fn is_tool_approved(&self, server_name: &str, tool_name: &str) -> bool {
+        self.approved_tools
+            .contains_key(&(server_name.to_owned(), tool_name.to_owned()))
+    }
+
     /// Inspects a `tools/list` catalog from `server_name`:
     /// - verifies against approved manifest hash if present (drift rejects all tools),
     /// - drops tools containing poisoning findings,

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_fastpath::FastVerdict;
-use grdr_model::{ControlPoint, ProvenanceSource};
+use grdr_model::{ControlPoint, McpAttemptFacts, ProvenanceSource};
 use grdr_wire::messages::{
     DecideRequestFrame, EngineAuthoredRecord, EngineResultFrame, WireControlPoint, WireVerdict,
 };
@@ -446,7 +446,7 @@ pub(crate) fn extract_trusted_proxy_attributes_for_session(
     origin: DecisionOrigin,
     claimed_session_id: Option<&str>,
 ) -> BTreeMap<String, String> {
-    const ALLOWED_KEYS: &[&str] = &[
+    const PROXY_KEYS: &[&str] = &[
         "content.secret",
         "content.secret.rule",
         "cloud.verified",
@@ -459,16 +459,19 @@ pub(crate) fn extract_trusted_proxy_attributes_for_session(
         "github.owner",
     ];
     let mut out = BTreeMap::new();
-    if origin != DecisionOrigin::SupervisedProxy
-        || req.control_point != WireControlPoint::Proxy as i32
-    {
+    if origin != DecisionOrigin::SupervisedProxy {
         return out;
     }
+    let allowed_keys: &[&str] = match WireControlPoint::try_from(req.control_point) {
+        Ok(WireControlPoint::Proxy) => PROXY_KEYS,
+        Ok(WireControlPoint::McpBroker) => &McpAttemptFacts::ATTRIBUTE_KEYS,
+        _ => return out,
+    };
     let Some(attempt) = parse_mediated_proxy_attempt(origin, req, claimed_session_id) else {
         return out;
     };
     for (k, v) in attempt.attributes {
-        if ALLOWED_KEYS.contains(&k.as_str()) && v.len() <= 256 {
+        if allowed_keys.contains(&k.as_str()) && v.len() <= 256 {
             out.insert(k, v);
         }
     }

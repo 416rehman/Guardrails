@@ -24,13 +24,14 @@ use grdr_mcp_relay::{
     ClientRequestOutcome, HookFuture, McpRelayError, McpRelayHook, McpServerIdentity, RelayChannel,
     ServerResponseOutcome, run_stdio_relay,
 };
-use grdr_model::{CompiledFloorTable, ControlPoint, TrustedKeyInfo, Verdict};
+use grdr_model::{CompiledFloorTable, ControlPoint, McpTransport, TrustedKeyInfo, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
 
 use crate::McpBrokerError;
 use crate::decision::{
-    AsyncDecisionSource, mediate_mcp_request_with_controls, synthetic_floor_receipt,
+    AsyncDecisionSource, MediationEnv, denies_unapproved_tool, mediate_mcp_request_with_controls,
+    synthetic_floor_receipt,
 };
 use crate::egress_controls::McpRuntimeControls;
 use crate::http_upstream::{
@@ -158,18 +159,7 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         req: &McpRequest,
         revision: McpProtocolRevision,
     ) -> Result<Option<McpResponse>, McpBrokerError> {
-        let now = SystemClock::new()
-            .now_wall()
-            .map_err(|e| McpBrokerError::FailClosed(format!("wall clock unavailable: {e}")))?;
-        let ctx = McpAttemptContext {
-            attempt_id: format!("att_{}", Uuid::now_v7().simple()),
-            session_id: self.session_id.clone(),
-            device_id: "dev-local".into(),
-            device_name: "local-host".into(),
-            agent_name: self.agent_name.clone(),
-            server_name: self.server_name.clone(),
-            timestamp: now,
-        };
+        let ctx = self.attempt_context()?;
         if self.include_progressive_tools
             && req.method == McpMethod::ToolsCall
             && req
@@ -188,16 +178,13 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
             .as_ref()
             .map(|(table, keys)| (table, keys.as_slice()));
 
-        match mediate_mcp_request_with_controls(
-            &self.source,
-            &self.pins,
-            req,
-            desc,
-            &ctx,
-            floor_ref,
-            Some(&self.controls),
-        )
-        .await
+        let env = MediationEnv {
+            transport: self.transport(),
+            floor: floor_ref,
+            controls: Some(&self.controls),
+        };
+        match mediate_mcp_request_with_controls(&self.source, &self.pins, req, desc, &ctx, env)
+            .await
         {
             Ok(res) => {
                 self.degraded = res.degraded;
@@ -234,6 +221,64 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
                 )))
             }
         }
+    }
+
+    fn attempt_context(&self) -> Result<McpAttemptContext, McpBrokerError> {
+        let now = SystemClock::new()
+            .now_wall()
+            .map_err(|e| McpBrokerError::FailClosed(format!("wall clock unavailable: {e}")))?;
+        Ok(McpAttemptContext {
+            attempt_id: format!("att_{}", Uuid::now_v7().simple()),
+            session_id: self.session_id.clone(),
+            device_id: "dev-local".into(),
+            device_name: "local-host".into(),
+            agent_name: self.agent_name.clone(),
+            server_name: self.server_name.clone(),
+            timestamp: now,
+        })
+    }
+
+    fn transport(&self) -> McpTransport {
+        if self.upstream.is_some() {
+            McpTransport::Http
+        } else {
+            McpTransport::Stdio
+        }
+    }
+
+    /// Removes tools outside the approved manifest from a recorded `tools/list` result when
+    /// policy denies calling them, so the agent is offered only what it may use.
+    async fn hide_denied_unapproved_tools(&self, result: &mut Value) -> Result<(), McpBrokerError> {
+        let Some(tools) = result.get("tools").and_then(Value::as_array) else {
+            return Ok(());
+        };
+        let is_unapproved = |tool: &Value| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| !self.pins.is_tool_approved(&self.server_name, name))
+        };
+        let Some(sample) = tools
+            .iter()
+            .find(|tool| is_unapproved(tool))
+            .and_then(|tool| tool.get("name"))
+            .and_then(Value::as_str)
+        else {
+            return Ok(());
+        };
+        let ctx = self.attempt_context()?;
+        if !denies_unapproved_tool(&self.source, &self.pins, &ctx, self.transport(), sample).await {
+            return Ok(());
+        }
+        let Some(tools) = result.get_mut("tools").and_then(Value::as_array_mut) else {
+            return Ok(());
+        };
+        let before = tools.len();
+        tools.retain(|tool| !is_unapproved(tool));
+        let hidden = before.saturating_sub(tools.len());
+        if let Some(meta) = result.get_mut("_meta").and_then(Value::as_object_mut) {
+            meta.insert("grdr/unapproved_hidden_count".into(), hidden.into());
+        }
+        Ok(())
     }
 
     fn ensure_progressive_descriptors(&mut self) {
@@ -301,7 +346,7 @@ where
     .map_err(|e| McpBrokerError::Transport(e.to_string()))
 }
 
-pub(crate) fn filter_tools_list_rpc_value<S: AsyncDecisionSource>(
+pub(crate) async fn filter_tools_list_rpc_value<S: AsyncDecisionSource>(
     service: &mut McpBrokerService<S>,
     val: &mut Value,
 ) -> Result<bool, McpBrokerError> {
@@ -312,7 +357,10 @@ pub(crate) fn filter_tools_list_rpc_value<S: AsyncDecisionSource>(
         McpBrokerError::Transport(format!("malformed tools/list descriptor payload: {e}"))
     })?;
 
-    let filtered_result = service.record_tools_list(&tools)?;
+    let mut filtered_result = service.record_tools_list(&tools)?;
+    service
+        .hide_denied_unapproved_tools(&mut filtered_result)
+        .await?;
     if let Some(obj) = val.as_object_mut() {
         obj.insert("result".into(), filtered_result);
     }

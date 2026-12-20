@@ -8,6 +8,7 @@ use cedar_policy::{Effect, PolicySet};
 use grdr_model::{ActionClass, IdentityMode};
 
 use super::PolicyError;
+use super::entities_mcp::MCP_APPROVED_CLASS;
 pub(crate) use super::lint_scan::{
     MAX_CEDAR_NESTING_DEPTH, cedar_body_slice, check_cedar_nesting_depth, scope_header_slice,
     strip_comments_and_strings,
@@ -188,8 +189,12 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
             ],
             ContextField::LlmTenant,
         ),
-        (&["resource.identity_pinned"], ContextField::McpServerPin),
+        (
+            &["resource.identity_pinned", MCP_APPROVED_CLASS],
+            ContextField::McpServerPin,
+        ),
         (&["resource.manifest_pinned"], ContextField::McpToolPin),
+        (&["resource.write_capable"], ContextField::McpWriteCapable),
         (
             &["context.args.classes", "context.args.extracted"],
             ContextField::McpArgs,
@@ -278,8 +283,9 @@ fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
             ContextField::HttpClasses => "context.http.classes",
             ContextField::CloudMeta => "context.cloud",
             ContextField::LlmTenant => "context.tenant",
-            ContextField::McpServerPin => "mcp.identity_pinned",
-            ContextField::McpToolPin => "mcp.manifest_pinned",
+            ContextField::McpServerPin => "resource.identity_pinned",
+            ContextField::McpToolPin => "resource.manifest_pinned",
+            ContextField::McpWriteCapable => "resource.write_capable",
             ContextField::McpArgs => "context.args",
             ContextField::ChildAgentMeta => "context.child",
             ContextField::ConfigClasses => "config.change_classes",

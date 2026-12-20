@@ -1210,6 +1210,60 @@ mod tests {
     }
 
     #[test]
+    fn extract_trusted_attributes_forwards_only_the_mcp_facts_for_the_mcp_broker() {
+        let facts = grdr_model::McpAttemptFacts {
+            server_id: "github".into(),
+            transport: grdr_model::McpTransport::Http,
+            server_approved: true,
+            tool_approved: false,
+        };
+        let mut attempt = grdr_model::ActionAttempt {
+            id: "att-mcp".into(),
+            session_id: "sess-mcp".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::McpCall,
+            control_point: ControlPoint::McpBroker,
+            target: "github/search".into(),
+            timestamp: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+            ..Default::default()
+        };
+        facts.stamp(&mut attempt);
+        attempt
+            .attributes
+            .insert("cloud.verified".into(), "true".into());
+        attempt
+            .attributes
+            .insert("evil.spoof".into(), "admin".into());
+        let req = DecideRequestFrame {
+            request_id: "r-mcp".into(),
+            session_id: "sess-mcp".into(),
+            control_point: WireControlPoint::McpBroker as i32,
+            raw_payload: serde_json::to_vec(&attempt).unwrap(),
+            ..Default::default()
+        };
+
+        let extracted = extract_trusted_proxy_attributes(&req, DecisionOrigin::SupervisedProxy);
+        assert_eq!(grdr_model::McpAttemptFacts::read(&extracted), Some(facts));
+        assert_eq!(
+            extracted.len(),
+            grdr_model::McpAttemptFacts::ATTRIBUTE_KEYS.len()
+        );
+
+        assert!(extract_trusted_proxy_attributes(&req, DecisionOrigin::Interactive).is_empty());
+        let unmediated = {
+            attempt.provenance = ProvenanceSource::Claimed;
+            DecideRequestFrame {
+                raw_payload: serde_json::to_vec(&attempt).unwrap(),
+                ..req
+            }
+        };
+        assert!(
+            extract_trusted_proxy_attributes(&unmediated, DecisionOrigin::SupervisedProxy)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn proxy_control_point_requires_supervised_proxy_origin() {
         let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
             "grdr-decision-proxy-origin-{}",

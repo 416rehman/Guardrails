@@ -44,3 +44,29 @@ vectors:
     server_pinned: true
     tool_pinned: false
     args_extracted: true
+  - id: vec.mcp.allow-list.watch-unapproved-server
+    expect_verdict: Allow
+    expect_rule: mcp.server-allow-list
+    action: mcp.call
+    target: "rogue/docs.search"
+    server_pinned: false
+    tool_pinned: true
+    args_extracted: true
+    read_only_hint: true
+  - id: vec.mcp.allow-list.approved-server
+    expect_verdict: Allow
+    action: mcp.call
+    target: "github/docs.search"
+    server_pinned: true
+    tool_pinned: true
+    args_extracted: true
+    read_only_hint: true
+  - id: vec.mcp.tool-pin.watch-unapproved-tool
+    expect_verdict: Allow
+    expect_rule: mcp.tool-pin
+    action: mcp.call
+    target: "github/docs.search"
+    server_pinned: true
+    tool_pinned: false
+    args_extracted: true
+    read_only_hint: true

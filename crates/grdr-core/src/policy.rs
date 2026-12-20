@@ -17,6 +17,7 @@ mod engine_snapshot;
 mod engine_snapshot_ext;
 mod engine_types;
 mod entities;
+mod entities_mcp;
 mod essentials_cedar;
 mod floor_lowering;
 mod layers;
@@ -490,6 +491,8 @@ fn build_receipt(
 
 #[cfg(test)]
 mod engine_session_cap_tests;
+#[cfg(test)]
+mod tests_mcp_approval;
 #[cfg(test)]
 mod tests_wave1;
 
