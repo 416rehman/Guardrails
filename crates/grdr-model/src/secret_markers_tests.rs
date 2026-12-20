@@ -60,6 +60,12 @@ fn recogniser_samples() -> Vec<(&'static str, String)> {
             "pypi_token",
             format!("pypi-{}", "AgEIcHlwaS5vcmc".repeat(4)),
         ),
+        ("grdr_work_token", format!("grdr_wk_{}", mixed.repeat(3))),
+        ("grdr_phantom_token", format!("grdr_ph_{}", mixed.repeat(3))),
+        (
+            "google_oauth_access_token",
+            format!("ya29.{}", mixed.repeat(4)),
+        ),
         ("hashicorp_vault_token", format!("hvs.{}", mixed.repeat(3))),
         ("docker_pat", format!("dckr_pat_{}", mixed.repeat(3))),
         (
@@ -82,12 +88,45 @@ fn shipped_marker_list_loads_with_the_product_recognisers() {
     let shipped = default_secret_markers().expect("shipped markers");
     let rebuilt = pack_from(MARKERS_YAML).expect("pack");
     assert_eq!(rebuilt.replacement, shipped.replacement);
-    assert_eq!(rebuilt.auth_headers, shipped.auth_headers);
+    assert_eq!(rebuilt.secret_key_names, shipped.secret_key_names);
     assert_eq!(rebuilt.auth_schemes, shipped.auth_schemes);
     assert_eq!(rebuilt.key_separators, shipped.key_separators);
     assert_eq!(shipped.replacement, "[redacted secret material]");
     assert_eq!(export_field_max_chars(), shipped.max_redacted_chars);
-    assert!(shipped.is_sensitive_header("Proxy-Authorization"));
+    assert!(shipped.is_secret_key_name("Proxy-Authorization"));
+}
+
+#[test]
+fn secret_key_names_serve_headers_assignments_and_structured_names() {
+    let pack = default_secret_markers().expect("markers");
+    for name in ["Authorization", " X-Goog-Api-Key ", "cookie", "dd-api-key"] {
+        assert!(pack.is_secret_key_name(name), "{name}");
+    }
+    assert!(!pack.is_secret_key_name("service.name"));
+    assert_eq!(pack.key_separators.len(), pack.secret_key_names.len());
+    assert!(
+        pack.secret_key_names
+            .iter()
+            .all(|name| pack.key_separators.contains(&format!("{name}="))),
+        "every secret key name must have a matching key separator"
+    );
+    assert_eq!(
+        pack.scrub("id_token=abc and master_key=xyz"),
+        format!("id_token={0} and master_key={0}", pack.replacement)
+    );
+}
+
+#[test]
+fn auth_schemes_include_the_token_scheme() {
+    let pack = default_secret_markers().expect("markers");
+    for scheme in ["Bearer", "basic", " Splunk", "TOKEN"] {
+        assert!(pack.is_auth_scheme(scheme), "{scheme}");
+    }
+    assert!(!pack.is_auth_scheme("digest"));
+    assert_eq!(
+        pack.scrub("Authorization: token opaque-credential-1"),
+        format!("Authorization: {}", pack.replacement)
+    );
 }
 
 #[test]
@@ -304,7 +343,7 @@ fn malformed_marker_lists_are_rejected() {
             "format",
         ),
         (
-            MARKERS_YAML.replace("auth_headers:", "auth_header:"),
+            MARKERS_YAML.replace("secret_key_names:", "secret_key_name:"),
             "unknown key",
         ),
         (
@@ -320,8 +359,15 @@ fn malformed_marker_lists_are_rejected() {
             "listed twice",
         ),
         (
-            MARKERS_YAML.replace("  - \"api_key=\"", "  - \"api key=\""),
+            MARKERS_YAML.replace("  - \"api_key\"", "  - \"api key\""),
             "whitespace",
+        ),
+        (
+            MARKERS_YAML.replace(
+                "replacement: \"[redacted secret material]\"",
+                "replacement: \"[api_key=hidden]\"",
+            ),
+            "replacement",
         ),
         (
             MARKERS_YAML.replace("max_redacted_chars: 240", "max_redacted_chars: 0"),

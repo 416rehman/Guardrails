@@ -14,8 +14,8 @@ pub use crate::otlp_redact::{
     DecodedOtlpSignal, OtlpSecretPatternsManifest, redact_otlp_text, try_otlp_secret_patterns,
 };
 use crate::otlp_redact::{
-    OtlpExtractAcc, check_otlp_depth, finalize_decoded, matches_any_ci, push_summary,
-    record_attr_for_acc, redact_otlp_attr_key, scrub_wire_bytes_value,
+    OtlpExtractAcc, check_otlp_depth, finalize_decoded, push_summary, record_attr_for_acc,
+    redact_otlp_attr_key, scrub_wire_bytes_value,
 };
 use crate::otlp_wire::{
     AnyValue, Exemplar, ExportLogsServiceRequest, ExportMetricsServiceRequest,
@@ -384,7 +384,7 @@ fn sanitize_wire_any_value(
     depth: usize,
 ) -> Result<Value, ProxyError> {
     check_otlp_depth(depth)?;
-    let is_secret_key = parent_key.is_some_and(|k| matches_any_ci(&acc.cfg.secret_key_names, k));
+    let is_secret_key = parent_key.is_some_and(|k| acc.cfg.is_secret_key(k));
     let next_depth = depth.saturating_add(1);
     let out = match &val.value {
         Some(any_value::Value::StringValue(s)) => {
