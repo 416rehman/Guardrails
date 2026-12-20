@@ -31,6 +31,7 @@ use crate::discover_routes::{
 };
 use crate::parse::display_path;
 use crate::resolved_set::ResolvedSet;
+use crate::user_hook_paths::UserHookEnvOverrides;
 use crate::windows_process_parse::WindowsProcessEntry;
 
 static EMBEDDED_DISCOVERY_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
@@ -81,15 +82,37 @@ pub fn discover_local_agents(
     let appdata = env::var_os("APPDATA").map(PathBuf::from);
     let cwd = env::current_dir().ok();
     let hostname = detect_hostname();
-    discover_from_roots_with_workspace(
-        &hostname,
-        home.as_deref(),
-        appdata.as_deref(),
-        cwd.as_deref(),
-        profile,
-        hook_command,
-        fs,
+    let Some(catalogue) = EMBEDDED_DISCOVERY_CATALOGUE
+        .get_or_init(|| AgentCatalogue::embedded().ok())
+        .as_ref()
+    else {
+        return empty_report(&hostname, profile);
+    };
+    let Some(blocks) = EMBEDDED_DISCOVERY_BLOCKS
+        .get_or_init(|| BuildingBlockCatalogue::embedded().ok())
+        .as_ref()
+    else {
+        return empty_report(&hostname, profile);
+    };
+    let overrides = UserHookEnvOverrides::from_process_env(catalogue);
+    discover_four_pass_with_overrides(
+        &FourPassDiscoveryInput {
+            device_name: &hostname,
+            home: home.as_deref(),
+            appdata: appdata.as_deref(),
+            workspace: cwd.as_deref(),
+            profile,
+            hook_command,
+            fs,
+            catalogue,
+            blocks,
+            processes: &[],
+            observations: &[],
+            declarations: &[],
+        },
+        &overrides,
     )
+    .report
 }
 
 #[must_use]
@@ -161,6 +184,14 @@ pub fn discover_from_roots_with_workspace(
 
 #[must_use]
 pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscoveryReport {
+    discover_four_pass_with_overrides(input, &UserHookEnvOverrides::none())
+}
+
+#[must_use]
+pub fn discover_four_pass_with_overrides(
+    input: &FourPassDiscoveryInput<'_>,
+    overrides: &UserHookEnvOverrides,
+) -> FourPassDiscoveryReport {
     let FourPassDiscoveryInput {
         device_name,
         home,
@@ -198,6 +229,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             home,
             appdata,
             workspace,
+            overrides,
             hook_command,
             fs,
             &mut matched_routes,

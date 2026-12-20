@@ -3,161 +3,34 @@
 
 //! Dynamic P14 multi-harness hook installer with dry-run diff and journal rollback (`docs/design/07`).
 
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use serde::{Deserialize, Serialize};
+use grdr_model::{AssuranceLevel, TamperGrade};
 use serde_json::Value;
 
-use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
+use grdr_ports::{LocalFsPort, RegularEntryKind};
 
 use crate::canary::HookHealthState;
-use crate::catalogue::{AgentCatalogue, AgentManifest, HookInstallLayout};
+use crate::catalogue::{AgentCatalogue, HookInstallLayout};
 use crate::hook_dialects::HookFormatState;
 use crate::install_entries::{
-    HookTimeoutRounding, MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview,
-    read_existing_regular_config, remove_grdr_entries, resolve_hook_manifest, safe_join_home,
-    timeout_rounding, validate_hook_command,
+    MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview, read_existing_regular_config,
+    remove_grdr_entries, resolve_hook_manifest, timeout_rounding, validate_hook_command,
 };
 use crate::install_journal::{
     PriorFile, detect_state_dir, read_journal_hook_command, restore_from_journal,
     write_journal_if_absent,
 };
 use crate::install_layout;
+pub use crate::install_types::{
+    HookDryRunDiff, HookInstallReport, HookInstallState, HookStatusReport, HookTargetKind,
+    InstallOutcome,
+};
 use crate::parse::{json_contains_hook_command, read_json};
+use crate::user_hook_paths::{UserHookEnvOverrides, UserHookPaths};
 
 static EMBEDDED_HOOK_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct HookTargetKind(Cow<'static, str>);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InstallOutcome {
-    Applied,
-    AlreadyInstalled,
-    DryRunPreview,
-    Unchanged,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HookInstallState {
-    Effective,
-    NotConfigured,
-    NoHookFormat,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HookStatusReport {
-    pub agent: String,
-    pub state: HookInstallState,
-    pub health: HookHealthState,
-    pub installed: bool,
-    pub config_path: PathBuf,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HookInstallReport {
-    pub agent: String,
-    pub config_path: PathBuf,
-    pub journal_path: PathBuf,
-    pub outcome: InstallOutcome,
-    pub health: HookHealthState,
-    pub preview_json: String,
-    pub timeout_rounding: Option<HookTimeoutRounding>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HookDryRunDiff {
-    pub agent: String,
-    pub config_path: PathBuf,
-    pub before_content: String,
-    pub after_content: String,
-    pub added_events: Vec<String>,
-    pub changed: bool,
-    pub timeout_rounding: Option<HookTimeoutRounding>,
-}
-
-impl HookTargetKind {
-    #[allow(
-        non_upper_case_globals,
-        reason = "preserves API compatibility for existing HookTargetKind::ClaudeCode callers while P14 manifests drive targets dynamically"
-    )]
-    pub const ClaudeCode: Self = Self(Cow::Borrowed("claude-code"));
-
-    #[allow(
-        non_upper_case_globals,
-        reason = "preserves API compatibility for existing HookTargetKind::Cursor callers"
-    )]
-    pub const Cursor: Self = Self(Cow::Borrowed("cursor"));
-
-    #[allow(
-        non_upper_case_globals,
-        reason = "preserves API compatibility for existing HookTargetKind::Gemini callers"
-    )]
-    pub const Gemini: Self = Self(Cow::Borrowed("gemini-cli"));
-
-    pub fn from_name(raw: &str) -> Result<Self, String> {
-        let cat = embedded_catalogue()?;
-        Self::from_name_with_catalogue(raw, cat)
-    }
-
-    pub fn from_name_with_catalogue(raw: &str, catalogue: &AgentCatalogue) -> Result<Self, String> {
-        let normalized = raw.trim().replace('_', "-");
-        if let Some(manifest) = catalogue.resolve(&normalized) {
-            if manifest.hook.supported {
-                return Ok(Self(Cow::Owned(manifest.id.clone())));
-            }
-            return Err(format!(
-                "GRDR-AGENTS-0001: agent `{}` uses adapter `{}` and has no native hook config target",
-                manifest.id, manifest.adapter
-            ));
-        }
-        Err(format!(
-            "GRDR-AGENTS-0001: unsupported hook install target `{raw}`"
-        ))
-    }
-
-    #[must_use]
-    pub fn from_manifest(manifest: &AgentManifest) -> Self {
-        Self(Cow::Owned(manifest.id.clone()))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        self.0.as_ref()
-    }
-
-    #[must_use]
-    pub fn config_path(&self, home_dir: &Path) -> PathBuf {
-        if let Ok(cat) = embedded_catalogue()
-            && let Some(manifest) = cat.resolve(self.as_str())
-            && validate_safe_rel_path(&manifest.hook.config_rel, false, false, false).is_ok()
-        {
-            return home_dir.join(&manifest.hook.config_rel);
-        }
-        let slug: String = self
-            .as_str()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-            .collect();
-        let safe_slug = if slug.is_empty() { "agent" } else { &slug };
-        home_dir.join(format!(".{safe_slug}/hooks.json"))
-    }
-
-    #[must_use]
-    pub fn journal_path(&self, state_dir: &Path) -> PathBuf {
-        let slug: String = self
-            .as_str()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-            .collect();
-        let safe_slug = if slug.is_empty() { "agent" } else { &slug };
-        state_dir.join(format!("hook-backup-{safe_slug}.json"))
-    }
-}
 
 pub fn recorded_hook_command(
     target: &HookTargetKind,
@@ -165,6 +38,15 @@ pub fn recorded_hook_command(
     fs: &dyn LocalFsPort,
 ) -> Result<Option<String>, String> {
     read_journal_hook_command(&target.journal_path(state_dir), fs)
+}
+
+pub fn recorded_hook_command_with_overrides(
+    target: &HookTargetKind,
+    state_dir: &Path,
+    _overrides: &UserHookEnvOverrides,
+    fs: &dyn LocalFsPort,
+) -> Result<Option<String>, String> {
+    recorded_hook_command(target, state_dir, fs)
 }
 
 pub fn hook_status(
@@ -184,13 +66,35 @@ pub fn hook_status_with_catalogue(
     catalogue: &AgentCatalogue,
     fs: &dyn LocalFsPort,
 ) -> Result<HookStatusReport, String> {
+    hook_status_with_overrides(
+        target,
+        home_dir,
+        hook_command,
+        &UserHookEnvOverrides::none(),
+        catalogue,
+        fs,
+    )
+}
+
+pub fn hook_status_with_overrides(
+    target: &HookTargetKind,
+    home_dir: &Path,
+    hook_command: &str,
+    overrides: &UserHookEnvOverrides,
+    catalogue: &AgentCatalogue,
+    fs: &dyn LocalFsPort,
+) -> Result<HookStatusReport, String> {
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
-    let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
+    let paths = UserHookPaths::resolve(manifest, overrides)?;
+    let config_path = paths.config(home_dir)?;
     let installed = match manifest.hook.install_layout {
-        HookInstallLayout::JsonFile => {
-            json_config_installed(manifest, home_dir, &config_path, hook_command, fs)?
-        }
+        HookInstallLayout::JsonFile => json_config_installed(
+            manifest,
+            &paths.status_candidates(home_dir)?,
+            hook_command,
+            fs,
+        )?,
         HookInstallLayout::PerEventExecutable | HookInstallLayout::PluginModule => {
             install_layout::status_installed(manifest, home_dir, hook_command, fs)?
         }
@@ -216,23 +120,22 @@ pub fn hook_status_with_catalogue(
         health,
         installed,
         config_path,
+        assurance_level: if installed {
+            AssuranceLevel::Al1Observed
+        } else {
+            AssuranceLevel::Al0Inventoried
+        },
+        tamper: TamperGrade::User,
     })
 }
 
 fn json_config_installed(
-    manifest: &AgentManifest,
-    home_dir: &Path,
-    config_path: &Path,
+    manifest: &crate::catalogue::AgentManifest,
+    candidates: &[PathBuf],
     hook_command: &str,
     fs: &dyn LocalFsPort,
 ) -> Result<bool, String> {
-    let mut candidates = vec![config_path.to_path_buf()];
-    for rel in &manifest.routes.config_paths {
-        if !rel.starts_with('$') && rel != &manifest.hook.config_rel && rel.ends_with(".json") {
-            candidates.push(safe_join_home(home_dir, rel)?);
-        }
-    }
-    for path in &candidates {
+    for path in candidates {
         match fs.inspect_nofollow(path)? {
             RegularEntryKind::Missing => continue,
             RegularEntryKind::File => {
@@ -289,7 +192,8 @@ pub fn dry_run_hook_diff(
     if manifest.hook.install_layout != HookInstallLayout::JsonFile {
         return install_layout::dry_run_diff(manifest, home_dir, hook_command, fs);
     }
-    let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
+    let config_path =
+        UserHookPaths::resolve(manifest, &UserHookEnvOverrides::none())?.config(home_dir)?;
     let before_content = read_existing_regular_config(&config_path, fs)?;
 
     let (merge, after_content, added_events) = compute_hook_preview(
@@ -346,14 +250,38 @@ pub fn install_hook_with_catalogue(
     catalogue: &AgentCatalogue,
     fs: &dyn LocalFsPort,
 ) -> Result<HookInstallReport, String> {
+    install_hook_with_overrides(
+        target,
+        home_dir,
+        state_dir,
+        hook_command,
+        dry_run,
+        &UserHookEnvOverrides::none(),
+        catalogue,
+        fs,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn install_hook_with_overrides(
+    target: &HookTargetKind,
+    home_dir: &Path,
+    state_dir: &Path,
+    hook_command: &str,
+    dry_run: bool,
+    overrides: &UserHookEnvOverrides,
+    catalogue: &AgentCatalogue,
+    fs: &dyn LocalFsPort,
+) -> Result<HookInstallReport, String> {
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
     HookFormatState::require(manifest)?;
     if manifest.hook.install_layout != HookInstallLayout::JsonFile {
         return install_layout::install(manifest, home_dir, state_dir, hook_command, dry_run, fs);
     }
-    let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
-    let journal_path = HookTargetKind::from_manifest(manifest).journal_path(state_dir);
+    let paths = UserHookPaths::resolve(manifest, overrides)?;
+    let config_path = paths.config(home_dir)?;
+    let journal_path = paths.journal(state_dir);
 
     let prior = match fs.inspect_nofollow(&config_path)? {
         RegularEntryKind::Missing => {
@@ -445,12 +373,33 @@ pub fn uninstall_hook_with_catalogue(
     catalogue: &AgentCatalogue,
     fs: &dyn LocalFsPort,
 ) -> Result<HookInstallReport, String> {
+    uninstall_hook_with_overrides(
+        target,
+        home_dir,
+        state_dir,
+        hook_command,
+        &UserHookEnvOverrides::none(),
+        catalogue,
+        fs,
+    )
+}
+
+pub fn uninstall_hook_with_overrides(
+    target: &HookTargetKind,
+    home_dir: &Path,
+    state_dir: &Path,
+    hook_command: Option<&str>,
+    overrides: &UserHookEnvOverrides,
+    catalogue: &AgentCatalogue,
+    fs: &dyn LocalFsPort,
+) -> Result<HookInstallReport, String> {
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
     if manifest.hook.install_layout != HookInstallLayout::JsonFile {
         return install_layout::uninstall(manifest, home_dir, state_dir, hook_command, fs);
     }
-    let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
-    let journal_path = HookTargetKind::from_manifest(manifest).journal_path(state_dir);
+    let paths = UserHookPaths::resolve(manifest, overrides)?;
+    let config_path = paths.config(home_dir)?;
+    let journal_path = paths.journal(state_dir);
 
     let restore = restore_from_journal(&journal_path, &config_path, fs)?;
     if let Some(preview_json) = restore.restored_content {
@@ -512,7 +461,7 @@ pub fn uninstall_hook_with_catalogue(
     })
 }
 
-fn embedded_catalogue() -> Result<&'static AgentCatalogue, String> {
+pub(crate) fn embedded_catalogue() -> Result<&'static AgentCatalogue, String> {
     EMBEDDED_HOOK_CATALOGUE
         .get_or_init(|| AgentCatalogue::embedded().ok())
         .as_ref()

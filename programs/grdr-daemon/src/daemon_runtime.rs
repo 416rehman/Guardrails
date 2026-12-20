@@ -106,6 +106,9 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     report_scm_state(ScmState::StartPending, 0)
         .map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let is_protected = profile == Profile::Protected;
+    if is_protected {
+        crate::managed_hooks::enforce_windows_service_network_isolation(&state);
+    }
     let update_authority = resolve_effective_update_authority(is_protected, &data_dir, &state_dir);
     let workers = resolve_worker_bins(
         WorkerOverrides {
@@ -254,6 +257,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
 
     let clock = SystemClock::new();
     let mut scheduler = SchedulerCadence::new(&device_id);
+    let mut managed_hooks = crate::managed_hooks::ManagedHooks::new(is_protected, &state_dir);
     let mut hb_seq = 1u64;
     let mut next_tick = advance_tick(Instant::now());
     while loop_err.is_none() && !shutdown_requested() && !stop.load(Ordering::SeqCst) {
@@ -306,7 +310,10 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             }
         }
         proxy_slot.start_or_supervise(&state, now_wall().as_second());
-        scheduler.tick(hb_seq, &state, &state_dir);
+        managed_hooks.poll(&state);
+        if scheduler.tick(hb_seq, &state, &state_dir) || hb_seq == 1 {
+            managed_hooks.reconcile(&state);
+        }
         let local_handover = state.pending_handover.lock().is_ok_and(|g| g.is_some());
         if scheduler.handover_requested || local_handover {
             preserve_for_handover.store(true, Ordering::SeqCst);

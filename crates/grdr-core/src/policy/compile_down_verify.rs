@@ -21,31 +21,29 @@ pub fn render_claude_settings_json(settings: &ClaudeCodeManagedSettings) -> Stri
         .map(|r| format!("\"{}\"", escape_quoted_string(r)))
         .collect();
     format!(
-        "{{\n  \"disableBypassPermissionsMode\": \"{}\",\n  \"allowManagedPermissionRulesOnly\": {},\n  \"allowManagedHooksOnly\": {},\n  \"allowManagedMcpServersOnly\": {},\n  \"permissions\": {{\n    \"deny\": [{}]\n  }}\n}}",
-        escape_quoted_string(settings.disable_bypass_permissions_mode),
+        "{{\n  \"allowManagedPermissionRulesOnly\": {},\n  \"allowManagedHooksOnly\": {},\n  \"allowManagedMcpServersOnly\": {},\n  \"permissions\": {{\n    \"disableBypassPermissionsMode\": \"{}\",\n    \"deny\": [{}]\n  }}\n}}",
         settings.allow_managed_permission_rules_only,
         settings.allow_managed_hooks_only,
         settings.allow_managed_mcp_servers_only,
+        escape_quoted_string(settings.disable_bypass_permissions_mode),
         deny_list.join(", ")
     )
 }
 
 pub fn render_codex_requirements_toml(req: &CodexRequirements) -> String {
     let mut out = format!(
-        "approval_policy = \"{}\"\nsandbox_mode = \"{}\"\n",
+        "allowed_approval_policies = [\"{}\"]\nallowed_sandbox_modes = [\"{}\"]\n",
         escape_quoted_string(&req.approval_policy),
         escape_quoted_string(&req.sandbox_mode)
     );
     for pat in &req.prefix_rules {
+        let tokens = pat
+            .split_ascii_whitespace()
+            .map(|token| format!("{{ token = \"{}\" }}", escape_quoted_string(token)))
+            .collect::<Vec<_>>()
+            .join(", ");
         out.push_str(&format!(
-            "\n[[rules]]\naction = \"forbid\"\npattern = \"{}\"\n",
-            escape_quoted_string(pat)
-        ));
-    }
-    for mcp in &req.mcp_deny_patterns {
-        out.push_str(&format!(
-            "\n[mcp_servers.\"{}\"]\nallowed = false\n",
-            escape_quoted_string(mcp)
+            "\n[[rules.prefix_rules]]\ndecision = \"forbidden\"\npattern = [{tokens}]\n",
         ));
     }
     out

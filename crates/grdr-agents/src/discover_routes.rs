@@ -24,6 +24,7 @@ use crate::parse::{
     read_json,
 };
 use crate::resolved_set::{ResolvedSet, resolved_path};
+use crate::user_hook_paths::{UserHookEnvOverrides, UserHookPaths};
 use crate::windows_process_parse::{WindowsProcessEntry, executable_basename};
 
 const MAX_CONFIG_READ_BYTES: u64 = 1_048_576;
@@ -45,6 +46,7 @@ pub(crate) fn scan_manifest_filesystem_routes(
     home: Option<&Path>,
     appdata: Option<&Path>,
     workspace: Option<&Path>,
+    overrides: &UserHookEnvOverrides,
     hook_command: &str,
     fs: &dyn LocalFsPort,
     matched_routes: &mut Vec<String>,
@@ -54,6 +56,35 @@ pub(crate) fn scan_manifest_filesystem_routes(
     scanned_paths: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) {
+    let override_hook_path = match UserHookPaths::resolve(manifest, overrides) {
+        Ok(paths) => paths.override_path().map(Path::to_path_buf),
+        Err(err) => {
+            warnings.push(err);
+            None
+        }
+    };
+    if let Some(override_path) = &override_hook_path {
+        scanned_paths.push(display_path(override_path));
+        if fs.is_regular_file_nofollow(override_path) {
+            let env_label = manifest
+                .hook
+                .config_dir_env
+                .as_deref()
+                .unwrap_or("override");
+            matched_routes.push(format!("env:{env_label}"));
+            *primary_path = Some(override_path.clone());
+            inspect_config_file(
+                manifest,
+                override_path,
+                hook_command,
+                fs,
+                hook_installed,
+                mcp_servers,
+                warnings,
+            );
+        }
+    }
+
     if let Some(home_dir) = home {
         for rel in &manifest.routes.state_dirs {
             if validate_safe_rel_path(rel, false, false, false).is_err() {
@@ -76,13 +107,21 @@ pub(crate) fn scan_manifest_filesystem_routes(
         scanned_paths.push(display_path(&path));
         if fs.is_regular_file_nofollow(&path) {
             matched_routes.push(format!("config:{rel}"));
-            *primary_path = Some(path.clone());
+            if override_hook_path.is_none() || primary_path.is_none() {
+                *primary_path = Some(path.clone());
+            }
+            let mut shadowed_hook = false;
+            let hook_slot = if override_hook_path.is_some() {
+                &mut shadowed_hook
+            } else {
+                &mut *hook_installed
+            };
             inspect_config_file(
                 manifest,
                 &path,
                 hook_command,
                 fs,
-                hook_installed,
+                hook_slot,
                 mcp_servers,
                 warnings,
             );
@@ -97,12 +136,18 @@ pub(crate) fn scan_manifest_filesystem_routes(
             scanned_paths.push(display_path(&path));
             if fs.is_regular_file_nofollow(&path) {
                 matched_routes.push(format!("mcp:{rel}"));
+                let mut shadowed_hook = false;
+                let hook_slot = if override_hook_path.is_some() {
+                    &mut shadowed_hook
+                } else {
+                    &mut *hook_installed
+                };
                 inspect_config_file(
                     manifest,
                     &path,
                     hook_command,
                     fs,
-                    hook_installed,
+                    hook_slot,
                     mcp_servers,
                     warnings,
                 );
@@ -110,7 +155,8 @@ pub(crate) fn scan_manifest_filesystem_routes(
         }
     }
 
-    if let Some(home_dir) = home
+    if override_hook_path.is_none()
+        && let Some(home_dir) = home
         && !manifest.hook.config_rel.is_empty()
         && !manifest
             .routes
@@ -401,6 +447,7 @@ mod tests {
             Some(Path::new("/home/u")),
             None,
             None,
+            &UserHookEnvOverrides::none(),
             "grdr-hook",
             &ErrOnInspectFs,
             &mut matched,

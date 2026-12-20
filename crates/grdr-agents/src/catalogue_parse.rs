@@ -296,6 +296,19 @@ pub(crate) fn parse_agent_map(
             supported,
             format,
             config_rel,
+            config_dir_env: opt_clean_str(hook_map, "config_dir_env", "GRDR-AGENTS-0004")?,
+            managed_format: opt_clean_str(hook_map, "managed_format", "GRDR-AGENTS-0004")?
+                .map(|format| match format.as_str() {
+                    "json" => Ok(crate::catalogue::ManagedHookFormat::Json),
+                    "json-powershell" => Ok(crate::catalogue::ManagedHookFormat::JsonPowershell),
+                    "policy-json" => Ok(crate::catalogue::ManagedHookFormat::PolicyJson),
+                    "requirements-toml" => {
+                        Ok(crate::catalogue::ManagedHookFormat::RequirementsToml)
+                    }
+                    "policy-drop-in" => Ok(crate::catalogue::ManagedHookFormat::PolicyDropIn),
+                    _ => Err(cat_err("GRDR-AGENTS-0004", "unknown managed hook format")),
+                })
+                .transpose()?,
             config_format: opt_str(hook_map, "config_format"),
             root_key: opt_clean_str(hook_map, "root_key", "GRDR-AGENTS-0004")?.unwrap_or_default(),
             version_field,

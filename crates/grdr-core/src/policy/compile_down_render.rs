@@ -457,35 +457,30 @@ pub(super) fn codex_patterns_for_rule(
     profile: &CompileTargetProfile,
     rule: &PolicyRule,
     meta: Option<&CompiledRuleMeta>,
-) -> Option<(Vec<String>, Vec<String>)> {
-    let all_covered = !rule.matcher.action_classes.is_empty()
-        && rule.matcher.action_classes.iter().all(|a| {
-            matches!(a, ActionClass::McpCall | ActionClass::McpConnect)
-                || (*a == ActionClass::Exec && profile.supports_exec_rules)
-        });
-    if !all_covered {
+) -> Option<Vec<String>> {
+    if !profile.supports_exec_rules
+        || rule.matcher.action_classes.is_empty()
+        || rule
+            .matcher
+            .action_classes
+            .iter()
+            .any(|action| *action != ActionClass::Exec)
+        || !rule.matcher.target_contains.is_empty()
+    {
         return None;
     }
-    let mut cmds = Vec::new();
-    let mut mcps = Vec::new();
-    for action in &rule.matcher.action_classes {
-        let dest = if matches!(action, ActionClass::McpCall | ActionClass::McpConnect) {
-            &mut mcps
-        } else {
-            &mut cmds
-        };
-        for pat in rule
-            .matcher
-            .target_prefixes
-            .iter()
-            .chain(&rule.matcher.target_contains)
-            .chain(meta.into_iter().flat_map(|m| m.protect_list.iter()))
-        {
-            let clean = pat.trim();
-            if !clean.is_empty() {
-                dest.push(clean.to_string());
-            }
-        }
-    }
-    Some((cmds, mcps))
+    rule.matcher
+        .target_prefixes
+        .iter()
+        .chain(meta.into_iter().flat_map(|meta| meta.protect_list.iter()))
+        .map(|pattern| {
+            let prefix = pattern.trim();
+            (!prefix.is_empty()
+                && prefix.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric()
+                        || matches!(byte, b' ' | b'-' | b'_' | b'.' | b'/' | b':')
+                }))
+            .then(|| prefix.to_owned())
+        })
+        .collect()
 }

@@ -60,9 +60,11 @@ const ARTIFACT_KEYS: [&str; 6] = [
     "subagents",
     "transcripts",
 ];
-const HOOK_KEYS: [&str; 24] = [
+const HOOK_KEYS: [&str; 26] = [
     "supported",
     "config_rel",
+    "config_dir_env",
+    "managed_format",
     "config_format",
     "install_layout",
     "script",

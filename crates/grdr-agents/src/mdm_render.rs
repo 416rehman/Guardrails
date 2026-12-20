@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Enterprise MDM policy template rendering from P14 agent manifests (`docs/design/07`).
+use std::fmt::Write as _;
 
-use grdr_model::CodedError;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use grdr_core::policy::{CompiledRuleMeta, essentials_pack};
+use grdr_crypto::sha256_hex;
+use grdr_model::{CodedError, KillSwitchState, PolicyPack};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
-use crate::catalogue::{AgentManifest, HookInstallLayout};
-use crate::install_entries::{build_entry_for_manifest, format_hook_command};
+use crate::catalogue::{AgentManifest, ManagedHookFormat};
+use crate::managed_render::{
+    ManagedHookOs, VendorFailClosedGate, compile_managed_hook_policy, render_managed_hook,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MdmTemplateFormat {
     Json,
+    Toml,
     Plist,
     Reg,
     Intune,
@@ -22,208 +28,251 @@ pub enum MdmTemplateFormat {
 
 pub fn render_mdm_snippet(
     manifest: &AgentManifest,
-    hook_command: &str,
+    executable: &str,
     format: MdmTemplateFormat,
 ) -> Result<String, CodedError> {
-    if !manifest.hook.supported {
-        return Err(mdm_err(format!(
-            "agent `{}` does not declare native hook control support",
-            manifest.id
-        )));
-    }
-    if manifest.hook.install_layout != HookInstallLayout::JsonFile {
-        return Err(mdm_err(format!(
-            "agent `{}` loads its hook from a script, which a policy template cannot carry",
-            manifest.id
-        )));
-    }
-    validate_mdm_scalar("manifest.id", &manifest.id)?;
-    validate_mdm_scalar("hook_command", hook_command)?;
-    let brand = grdr_schema::brand::embedded().map_err(|err| mdm_err(err.to_string()))?;
-    let root_key = if manifest.hook.root_key.is_empty() {
-        "hooks"
-    } else {
-        manifest.hook.root_key.as_str()
+    let packs = [essentials_pack()];
+    let rules = compile_managed_hook_policy(&packs, &KillSwitchState::Inactive)?;
+    let os = match format {
+        MdmTemplateFormat::Plist | MdmTemplateFormat::Jamf => ManagedHookOs::Macos,
+        MdmTemplateFormat::Reg | MdmTemplateFormat::Intune => ManagedHookOs::Windows,
+        MdmTemplateFormat::Json | MdmTemplateFormat::Toml if !executable.starts_with('/') => {
+            ManagedHookOs::Windows
+        }
+        MdmTemplateFormat::Json | MdmTemplateFormat::Toml => ManagedHookOs::Linux,
     };
-    validate_mdm_scalar("hook.root_key", root_key)?;
-    let primary_event = manifest
-        .hook
-        .events
-        .first()
-        .map(String::as_str)
-        .unwrap_or("PreToolUse");
-    validate_mdm_scalar("hook.event", primary_event)?;
+    render_mdm_hook(
+        manifest,
+        executable,
+        os,
+        format,
+        &packs,
+        &rules,
+        VendorFailClosedGate::DefaultOpen,
+    )
+}
 
-    let cmd = format_hook_command(manifest, hook_command, primary_event);
-    let default_domain = format!("{}.agent", brand.os_identity.macos_agent_label);
-    let default_subkey = format!(
-        r"Software\Policies\{}\Agent",
-        brand.os_identity.windows_program_dir
-    );
-
-    match format {
-        MdmTemplateFormat::Json => {
-            let entry = build_entry_for_manifest(manifest, hook_command, primary_event);
-            let payload = match manifest.hook.version_field {
-                Some(ver) => json!({
-                    "version": ver,
-                    root_key: {
-                        primary_event: [entry]
-                    }
-                }),
-                None => json!({
-                    root_key: {
-                        primary_event: [entry]
-                    }
-                }),
+pub fn render_mdm_hook(
+    manifest: &AgentManifest,
+    executable: &str,
+    os: ManagedHookOs,
+    format: MdmTemplateFormat,
+    packs: &[PolicyPack],
+    rules: &[CompiledRuleMeta],
+    fail_closed: VendorFailClosedGate,
+) -> Result<String, CodedError> {
+    let document = render_managed_hook(manifest, executable, os, packs, rules, fail_closed)?;
+    let managed_format = manifest.hook.managed_format;
+    let content = document.contents;
+    match (format, managed_format, os) {
+        (MdmTemplateFormat::Toml, Some(ManagedHookFormat::RequirementsToml), _) => Ok(content),
+        (
+            MdmTemplateFormat::Json,
+            Some(
+                ManagedHookFormat::Json
+                | ManagedHookFormat::JsonPowershell
+                | ManagedHookFormat::PolicyJson
+                | ManagedHookFormat::PolicyDropIn,
+            ),
+            _,
+        ) => Ok(content),
+        (
+            delivery @ (MdmTemplateFormat::Plist | MdmTemplateFormat::Jamf),
+            Some(managed),
+            ManagedHookOs::Macos,
+        ) => {
+            let fields = match managed {
+                ManagedHookFormat::PolicyJson => serde_json::from_str::<Value>(&content)
+                    .map_err(|_| mdm_error("invalid managed JSON settings"))?,
+                ManagedHookFormat::RequirementsToml => {
+                    json!({"requirements_toml_base64": STANDARD.encode(content)})
+                }
+                _ => {
+                    return Err(mdm_error(
+                        "agent requires file-based deployment for this platform",
+                    ));
+                }
             };
-            serde_json::to_string_pretty(&payload).map_err(|e| mdm_err(e.to_string()))
-        }
-        MdmTemplateFormat::Plist => {
             let domain = manifest
                 .hook
                 .mdm_ids
                 .plist_domain
                 .as_deref()
-                .unwrap_or(&default_domain);
-            validate_plist_domain(domain)?;
-            Ok(render_macos_plist(domain, primary_event, &cmd))
+                .filter(|value| valid_plist_domain(value))
+                .ok_or_else(|| mdm_error("invalid managed preferences domain"))?;
+            if delivery == MdmTemplateFormat::Plist {
+                render_plist(domain, &fields)
+            } else {
+                render_mobileconfig(domain, fields)
+            }
         }
-        MdmTemplateFormat::Jamf => {
-            let domain = manifest
-                .hook
-                .mdm_ids
-                .plist_domain
-                .as_deref()
-                .unwrap_or(&default_domain);
-            validate_plist_domain(domain)?;
-            Ok(render_jamf_mobileconfig(domain, primary_event, &cmd))
-        }
-        MdmTemplateFormat::Reg => {
+        (
+            delivery @ (MdmTemplateFormat::Reg | MdmTemplateFormat::Intune),
+            Some(managed),
+            ManagedHookOs::Windows,
+        ) => {
             let subkey = manifest
                 .hook
                 .mdm_ids
                 .registry_subkey
                 .as_deref()
-                .unwrap_or(&default_subkey);
-            validate_reg_subkey(subkey)?;
-            Ok(render_windows_reg(subkey, primary_event, &cmd))
+                .filter(|value| valid_registry_subkey(value))
+                .ok_or_else(|| mdm_error("invalid managed policy registry subkey"))?;
+            let name = match managed {
+                ManagedHookFormat::PolicyJson => "Settings",
+                ManagedHookFormat::PolicyDropIn => "Policy",
+                _ => {
+                    return Err(mdm_error(
+                        "agent requires file-based deployment for this platform",
+                    ));
+                }
+            };
+            let compact = compact_json_settings(&content)?;
+            if delivery == MdmTemplateFormat::Intune {
+                let encoded = STANDARD.encode(compact.as_bytes());
+                return Ok(format!(
+                    "$ErrorActionPreference = 'Stop'\r\n$path = 'HKLM:\\{subkey}'\r\n$settings = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'))\r\nNew-Item -Path $path -Force | Out-Null\r\nNew-ItemProperty -Path $path -Name '{name}' -Value $settings -PropertyType String -Force | Out-Null\r\n"
+                ));
+            }
+            Ok(format_for_registry(subkey, name, &compact))
         }
-        MdmTemplateFormat::Intune => {
-            let subkey = manifest
-                .hook
-                .mdm_ids
-                .registry_subkey
-                .as_deref()
-                .unwrap_or(&default_subkey);
-            validate_reg_subkey(subkey)?;
-            let segment = manifest.id.replace('-', "_");
-            validate_oma_uri_segment(&segment)?;
-            let oma_uri = format!("./Device/Vendor/MSFT/Policy/Config/{segment}/HookCommand");
-            let payload = json!({
-                "omaUri": oma_uri,
-                "registryPath": format!("HKLM\\{subkey}"),
-                "event": primary_event,
-                "command": cmd
-            });
-            serde_json::to_string_pretty(&payload).map_err(|e| mdm_err(e.to_string()))
-        }
+        _ => Err(mdm_error(
+            "managed settings do not support the requested delivery format",
+        )),
     }
 }
 
-fn mdm_err(msg: impl Into<String>) -> CodedError {
-    CodedError::new(
-        "GRDR-AGENTS-0006",
-        msg,
-        "Ensure MDM hook snippet fields contain safe non-control characters and valid identifiers.",
-    )
-}
-
-fn validate_mdm_scalar(label: &str, raw: &str) -> Result<(), CodedError> {
-    if raw.trim().is_empty() {
-        return Err(mdm_err(format!("{label} cannot be empty")));
-    }
-    if raw.chars().any(char::is_control) {
-        return Err(mdm_err(format!(
-            "{label} contains forbidden control character or newline"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_plist_domain(domain: &str) -> Result<(), CodedError> {
-    validate_mdm_scalar("plist_domain", domain)?;
-    let valid_chars = domain
-        .bytes()
-        .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-'));
-    if !valid_chars
-        || !domain.contains('.')
-        || domain.starts_with('.')
-        || domain.ends_with('.')
-        || domain.contains("..")
-    {
-        return Err(mdm_err(format!(
-            "plist_domain `{domain}` must be a reverse-DNS identifier matching [A-Za-z0-9.-]+"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_reg_subkey(subkey: &str) -> Result<(), CodedError> {
-    validate_mdm_scalar("registry_subkey", subkey)?;
-    if subkey.contains('[')
-        || subkey.contains(']')
-        || subkey.contains("..")
-        || subkey.contains('/')
-        || subkey.starts_with('\\')
-        || subkey.ends_with('\\')
-        || subkey.to_ascii_uppercase().starts_with("HKEY_")
-        || subkey.split('\\').any(str::is_empty)
-    {
-        return Err(mdm_err(format!(
-            "registry_subkey `{subkey}` violates safe subkey syntax"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_oma_uri_segment(seg: &str) -> Result<(), CodedError> {
-    if seg.is_empty()
-        || !seg
+fn valid_plist_domain(value: &str) -> bool {
+    value.contains('.')
+        && !value.contains("--")
+        && value
             .bytes()
-            .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_'))
-    {
-        return Err(mdm_err(format!(
-            "Intune OMA-URI segment `{seg}` must match [A-Za-z0-9_]+"
-        )));
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
+        && value
+            .split('.')
+            .all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
+}
+
+fn valid_registry_subkey(value: &str) -> bool {
+    value.starts_with(r"Software\Policies\")
+        && value.len() > r"Software\Policies\".len()
+        && value.split('\\').all(|segment| {
+            !segment.is_empty()
+                && !matches!(segment, "." | "..")
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'-' | b'_'))
+        })
+}
+
+fn compact_json_settings(content: &str) -> Result<String, CodedError> {
+    let value = serde_json::from_str::<Value>(content)
+        .map_err(|_| mdm_error("invalid managed JSON settings"))?;
+    serde_json::to_string(&value)
+        .map_err(|_| mdm_error("cannot serialize managed registry settings"))
+}
+
+fn format_for_registry(subkey: &str, name: &str, compact: &str) -> String {
+    let escaped = compact.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_LOCAL_MACHINE\\{subkey}]\r\n\"{name}\"=\"{escaped}\"\r\n"
+    )
+}
+
+fn render_mobileconfig(domain: &str, fields: Value) -> Result<String, CodedError> {
+    let Value::Object(mut payload_fields) = fields else {
+        return Err(mdm_error(
+            "managed preferences payload must be a JSON object",
+        ));
+    };
+    let brand = grdr_schema::brand::embedded().map_err(|err| mdm_error(&err.to_string()))?;
+    let brand_name = brand.identity.short_name.as_str();
+    let brand_slug = brand_name.to_ascii_lowercase();
+    payload_fields.insert(
+        "PayloadDisplayName".to_owned(),
+        json!(format!("{brand_name} Managed Settings ({domain})")),
+    );
+    payload_fields.insert(
+        "PayloadIdentifier".to_owned(),
+        json!(format!("{domain}.{brand_slug}.managed.payload")),
+    );
+    payload_fields.insert("PayloadType".to_owned(), json!(domain));
+    payload_fields.insert(
+        "PayloadUUID".to_owned(),
+        json!(deterministic_uuid(&format!("payload:{domain}"))),
+    );
+    payload_fields.insert("PayloadVersion".to_owned(), json!(1));
+
+    let profile = json!({
+        "PayloadContent": [Value::Object(payload_fields)],
+        "PayloadDisplayName": format!("{brand_name} Managed Settings ({domain})"),
+        "PayloadIdentifier": format!("{domain}.{brand_slug}.managed"),
+        "PayloadScope": "System",
+        "PayloadType": "Configuration",
+        "PayloadUUID": deterministic_uuid(&format!("profile:{domain}")),
+        "PayloadVersion": 1,
+    });
+    render_plist_document(&profile, None)
+}
+
+fn render_plist(domain: &str, fields: &Value) -> Result<String, CodedError> {
+    render_plist_document(fields, Some(domain))
+}
+
+fn render_plist_document(
+    value: &Value,
+    comment_domain: Option<&str>,
+) -> Result<String, CodedError> {
+    let mut output = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+    );
+    if let Some(domain) = comment_domain {
+        writeln!(output, "<!-- {domain} -->")
+            .map_err(|_| mdm_error("cannot serialize managed preferences"))?;
     }
-    Ok(())
+    output.push_str("<plist version=\"1.0\">\n");
+    plist_value(&mut output, value)?;
+    output.push_str("</plist>\n");
+    Ok(output)
 }
 
-fn render_macos_plist(domain: &str, event: &str, command: &str) -> String {
-    let dom = escape_xml(domain);
-    let ev = escape_xml(event);
-    let cmd = escape_xml(command);
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>PayloadDomain</key>\n  <string>{dom}</string>\n  <key>HookEvent</key>\n  <string>{ev}</string>\n  <key>HookCommand</key>\n  <string>{cmd}</string>\n</dict>\n</plist>\n"
-    )
+fn deterministic_uuid(seed: &str) -> String {
+    let digest = sha256_hex(seed.as_bytes()).to_ascii_uppercase();
+    let p1 = digest.get(0..8).unwrap_or("00000000");
+    let p2 = digest.get(8..12).unwrap_or("0000");
+    let p3 = digest.get(12..16).unwrap_or("0000");
+    let p4 = digest.get(16..20).unwrap_or("0000");
+    let p5 = digest.get(20..32).unwrap_or("000000000000");
+    format!("{p1}-{p2}-{p3}-{p4}-{p5}")
 }
 
-fn render_jamf_mobileconfig(domain: &str, event: &str, command: &str) -> String {
-    let dom = escape_xml(domain);
-    let ev = escape_xml(event);
-    let cmd = escape_xml(command);
-    format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n  <key>PayloadType</key>\n  <string>Configuration</string>\n  <key>PayloadIdentifier</key>\n  <string>{dom}.hook</string>\n  <key>PayloadContent</key>\n  <array>\n    <dict>\n      <key>PayloadType</key>\n      <string>{dom}</string>\n      <key>HookEvent</key>\n      <string>{ev}</string>\n      <key>HookCommand</key>\n      <string>{cmd}</string>\n    </dict>\n  </array>\n</dict>\n</plist>\n"
-    )
+fn plist_value(output: &mut String, value: &Value) -> Result<(), CodedError> {
+    let result = match value {
+        Value::Bool(true) => writeln!(output, "<true/>"),
+        Value::Bool(false) => writeln!(output, "<false/>"),
+        Value::Number(value) if value.is_f64() => writeln!(output, "<real>{value}</real>"),
+        Value::Number(value) => writeln!(output, "<integer>{value}</integer>"),
+        Value::String(value) => writeln!(output, "<string>{}</string>", escape_xml(value)),
+        Value::Array(items) => {
+            output.push_str("<array>\n");
+            for item in items {
+                plist_value(output, item)?;
+            }
+            writeln!(output, "</array>")
+        }
+        Value::Object(fields) => plist_fields(output, fields),
+        Value::Null => return Err(mdm_error("managed preferences cannot contain null values")),
+    };
+    result.map_err(|_| mdm_error("cannot serialize managed preferences"))
 }
 
-fn render_windows_reg(subkey: &str, event: &str, command: &str) -> String {
-    let esc_cmd = command.replace('\\', "\\\\").replace('"', "\\\"");
-    let esc_evt = event.replace('\\', "\\\\").replace('"', "\\\"");
-    format!(
-        "Windows Registry Editor Version 5.00\n\n[HKEY_LOCAL_MACHINE\\{subkey}]\n\"HookEvent\"=\"{esc_evt}\"\n\"HookCommand\"=\"{esc_cmd}\"\n"
-    )
+fn plist_fields(output: &mut String, fields: &Map<String, Value>) -> std::fmt::Result {
+    writeln!(output, "<dict>")?;
+    for (key, value) in fields {
+        writeln!(output, "<key>{}</key>", escape_xml(key))?;
+        plist_value(output, value).map_err(|_| std::fmt::Error)?;
+    }
+    writeln!(output, "</dict>")
 }
 
 fn escape_xml(raw: &str) -> String {
@@ -232,4 +281,12 @@ fn escape_xml(raw: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+fn mdm_error(message: &str) -> CodedError {
+    CodedError::new(
+        "GRDR-AGENTS-0006",
+        message,
+        "Use a vendor-supported managed settings format and an absolute hook executable path.",
+    )
 }

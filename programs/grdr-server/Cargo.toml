@@ -22,6 +22,7 @@ base64 = { workspace = true }
 cedar-policy = { workspace = true }
 clap = { workspace = true }
 futures-util = { workspace = true }
+grdr-agents = { workspace = true }
 grdr-blob = { workspace = true }
 grdr-bus-log = { workspace = true }
 grdr-bus-nats = { workspace = true }

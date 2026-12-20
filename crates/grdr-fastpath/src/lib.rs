@@ -844,8 +844,12 @@ mod tests {
                 br#"{"tool_name":"Write","tool_input":{"file_path":"/mnt/var/lib/grdr/leases.db"}}"#,
             ),
             (
-                "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
-                br#"{"tool_name":"Write","tool_input":{"file_path":"/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml"}}"#,
+                "/Volumes/Backup/Library/Application Support/ClaudeCode/managed-settings.d/50-grdr.json",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/Volumes/Backup/Library/Application Support/ClaudeCode/managed-settings.d/50-grdr.json"}}"#,
+            ),
+            (
+                "/Volumes/Backup/etc/codex/requirements.toml",
+                br#"{"tool_name":"Write","tool_input":{"file_path":"/Volumes/Backup/etc/codex/requirements.toml"}}"#,
             ),
             (
                 "/rootfs/etc/grdr",

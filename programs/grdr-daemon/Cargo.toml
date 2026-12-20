@@ -48,6 +48,9 @@ zeroize = { workspace = true }
 [lints]
 workspace = true
 
+[target.'cfg(windows)'.dependencies]
+grdr-sensor-windows = { workspace = true }
+
 [dev-dependencies]
 grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-identity = { workspace = true, features = ["test-support"] }

@@ -133,8 +133,17 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
         Command::InstallHook {
             agent,
             command,
+            scope,
             apply,
-        } => dispatch_hooks::install_hook(&agent, &command, apply),
+            json,
+        } => dispatch_hooks::install_hook_scoped(
+            &agent,
+            &command,
+            scope,
+            apply,
+            json,
+            "install-hook --scope machine",
+        ),
         Command::UninstallHook { agent } => dispatch_hooks::uninstall_hook(&agent),
         Command::McpProxy {
             server_name,

@@ -197,7 +197,10 @@ routes:
   vscode_extensions: []
   state_dirs: [.novabot]
   config_paths: [.novabot/config.json]
-  admin_config_paths: {}
+  admin_config_paths:
+    macos: "/Library/Application Support/NovaBot/managed-settings.json"
+    linux: "/etc/novabot/managed-settings.json"
+    windows: '%ProgramFiles%\NovaBot\managed-settings.json'
   mcp_config_paths: [.novabot/config.json]
   mcp_config_key: mcpServers
   env_markers: [NOVABOT_KEY]
@@ -218,6 +221,7 @@ hook:
     exit_code: 0
   default_event: PreToolUse
   config_rel: .novabot/hooks.json
+  managed_format: json
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
@@ -309,14 +313,49 @@ hook:
     assert_eq!(canary.canary, CanaryStatus::Passed);
     assert_eq!(canary.health, HookHealthState::Effective);
 
-    let plist = render_mdm_snippet(manifest, "grdr-hook", MdmTemplateFormat::Plist).unwrap();
-    let reg = render_mdm_snippet(manifest, "grdr-hook", MdmTemplateFormat::Reg).unwrap();
-    let intune = render_mdm_snippet(manifest, "grdr-hook", MdmTemplateFormat::Intune).unwrap();
-    let jamf = render_mdm_snippet(manifest, "grdr-hook", MdmTemplateFormat::Jamf).unwrap();
+    let mdm_json = render_mdm_snippet(
+        manifest,
+        "/usr/local/bin/grdr-hook",
+        MdmTemplateFormat::Json,
+    )
+    .unwrap();
+    assert!(mdm_json.contains("/usr/local/bin/grdr-hook --agent novabot --event "));
+    let mut policy_manifest = AgentCatalogue::embedded()
+        .unwrap()
+        .resolve("claude-code")
+        .unwrap()
+        .clone();
+    policy_manifest.hook.mdm_ids = manifest.hook.mdm_ids.clone();
+    let plist = render_mdm_snippet(
+        &policy_manifest,
+        "/usr/local/bin/grdr-hook",
+        MdmTemplateFormat::Plist,
+    )
+    .unwrap();
+    let jamf = render_mdm_snippet(
+        &policy_manifest,
+        "/usr/local/bin/grdr-hook",
+        MdmTemplateFormat::Jamf,
+    )
+    .unwrap();
+    let reg = render_mdm_snippet(
+        &policy_manifest,
+        r"C:\Program Files\Guardrails ADR\bin\grdr-hook.exe",
+        MdmTemplateFormat::Reg,
+    )
+    .unwrap();
+    let intune = render_mdm_snippet(
+        &policy_manifest,
+        r"C:\Program Files\Guardrails ADR\bin\grdr-hook.exe",
+        MdmTemplateFormat::Intune,
+    )
+    .unwrap();
     assert!(plist.contains("dev.novaworks.novabot"));
+    assert!(jamf.contains("<key>PayloadType</key>\n<string>Configuration</string>"));
+    assert!(jamf.contains("<key>PayloadContent</key>"));
+    assert!(jamf.contains("dev.novaworks.novabot"));
     assert!(reg.contains(r"Software\Policies\NovaWorks\NovaBot"));
-    assert!(intune.contains("omaUri"));
-    assert!(jamf.contains("PayloadContent"));
+    assert!(intune.contains(r"Software\Policies\NovaWorks\NovaBot"));
 
     // 4-Pass Discovery picks up novabot (AL2 Request), langgraph/mcp building blocks, and ABOM!
     let mut signals = std::collections::BTreeSet::new();
@@ -1046,6 +1085,10 @@ id: mdm-flags-agent
 name: MdmFlagsAgent
 routes:
   state_dirs: [.mdmflags]
+  admin_config_paths:
+    macos: "/Library/Application Support/MdmFlags/hooks.json"
+    linux: "/etc/mdmflags/hooks.json"
+    windows: '%ProgramData%\MdmFlags\hooks.json'
 hook:
   supported: true
   response_format: hook-specific-output
@@ -1054,6 +1097,7 @@ hook:
     exit_code: 0
   default_event: PreToolUse
   config_rel: .mdmflags/hooks.json
+  managed_format: json
   root_key: lifecycle
   entry_style: matcher-hooks
   entry_name: guardrails-check
@@ -1080,16 +1124,17 @@ hook:
         assert_eq!(err.code, "GRDR-AGENTS-0004", "{bad_event}: {}", err.message);
     }
     let mut mdm_manifest = mdm_cat.resolve("mdm-flags-agent").unwrap().clone();
-    let mdm_json = render_mdm_snippet(&mdm_manifest, "/opt/grdr", MdmTemplateFormat::Json).unwrap();
+    let mdm_json =
+        render_mdm_snippet(&mdm_manifest, "/opt/grdr-hook", MdmTemplateFormat::Json).unwrap();
     assert!(
-        mdm_json.contains("/opt/grdr --agent mdm-flags-agent --event "),
+        mdm_json.contains("/opt/grdr-hook --agent mdm-flags-agent --event "),
         "{mdm_json}"
     );
     assert!(mdm_json.contains("\"timeout\": 2"));
     assert!(mdm_json.contains("\"name\": \"guardrails-check\""));
     mdm_manifest.hook.mdm_ids.plist_domain = Some("..evil.domain".into());
     assert_eq!(
-        render_mdm_snippet(&mdm_manifest, "/opt/grdr", MdmTemplateFormat::Plist)
+        render_mdm_snippet(&mdm_manifest, "/opt/grdr-hook", MdmTemplateFormat::Plist)
             .unwrap_err()
             .code,
         "GRDR-AGENTS-0006"

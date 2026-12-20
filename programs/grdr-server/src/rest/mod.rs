@@ -12,6 +12,7 @@ pub mod etag;
 pub mod guard;
 pub mod idempotency;
 pub mod json_scan;
+mod managed_hooks;
 pub mod openapi;
 pub mod policy_rest;
 pub mod rate_limit;
@@ -29,6 +30,8 @@ mod concurrency_tests;
 mod durability_tests;
 #[cfg(test)]
 mod endpoint_parity_tests;
+#[cfg(test)]
+mod managed_hooks_tests;
 #[cfg(test)]
 mod sensitive_read_tests;
 #[cfg(test)]

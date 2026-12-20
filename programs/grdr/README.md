@@ -58,6 +58,18 @@ Set `tls.ca_file` in the boot configuration for private PostgreSQL and NATS root
 
 The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `audit verify` work on a single machine with no server.
 
+On a Protected machine, an administrator can preview settings for every supported agent with
+
+```sh
+grdr hook install --scope machine --agent all
+```
+
+Add `--apply` to write the settings. Pass one agent name to limit the operation to that agent.
+Machine settings use the hook installed alongside the CLI. Existing files owned by another administrator are preserved.
+
+On a User installation, `grdr hook status --json` includes the assurance level and tamper grade.
+Claude Code and Codex use their configured directories when `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is set.
+
 ## Limits
 
 - `check`, `status`, `run` and `mcp-proxy` talk to the local service over its peer-verified local socket or named pipe, never HTTP. `--endpoint` (or `GRDR_LOCAL_ENDPOINT` for `status`, `GRDR_DECIDE_ENDPOINT` for the rest) names another local socket or pipe; an `http://` or `https://` address is refused with exit code 2, and the Protected profile refuses any override. When nothing answers, `check` uses the built-in Essentials rules and prints `offline-essentials` as the source; `status` exits 5.

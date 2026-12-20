@@ -8,7 +8,12 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
+    RegOpenKeyExW, RegQueryValueExW,
+};
 use windows_sys::Win32::System::Services::{
     CloseServiceHandle, ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW, OpenSCManagerW,
     SC_ENUM_PROCESS_INFO, SC_HANDLE, SC_MANAGER_ENUMERATE_SERVICE, SERVICE_ACTIVE, SERVICE_WIN32,
@@ -16,6 +21,7 @@ use windows_sys::Win32::System::Services::{
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 use crate::PeerError;
+use crate::win_acl_managed_sddl::validate_machine_policy_query;
 
 const SYSTEM_PROCESS_INFORMATION_CLASS: u32 = 5;
 const SYSTEM_PROCESS_ID_INFORMATION_CLASS: u32 = 88;
@@ -23,6 +29,7 @@ const STATUS_INFO_LENGTH_MISMATCH: i32 = -1073741820;
 const ERROR_MORE_DATA: u32 = 234;
 const MAX_NT_PATH_BYTES: usize = 16_384;
 const MAX_PROC_LIST_BYTES: usize = 16 * 1024 * 1024;
+const MAX_POLICY_REG_VALUE_BYTES: usize = 1024 * 1024;
 
 #[repr(C)]
 struct UnicodeString {
@@ -65,6 +72,7 @@ pub(crate) struct KernelProcess {
 }
 
 struct ScopedScHandle(SC_HANDLE);
+struct ScopedRegKey(HKEY);
 
 #[allow(
     unsafe_code,
@@ -87,6 +95,18 @@ impl Drop for ScopedScHandle {
             // SAFETY: `self.0` was returned by `OpenSCManagerW`.
             unsafe {
                 let _ = CloseServiceHandle(self.0);
+            }
+        }
+    }
+}
+
+impl Drop for ScopedRegKey {
+    #[allow(unsafe_code, reason = "Closes Win32 HKEY owned by ScopedRegKey")]
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was opened by `RegOpenKeyExW`.
+            unsafe {
+                let _ = RegCloseKey(self.0);
             }
         }
     }
@@ -349,4 +369,111 @@ pub(crate) fn scm_pid_hosts_active_service(pid: u32) -> bool {
         }
     }
     false
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Win32 read-only machine policy registry value probe and bounded UTF-16 read"
+)]
+pub(crate) fn read_windows_machine_policy_value(
+    subkey: &str,
+    value_name: &str,
+) -> Result<Option<String>, PeerError> {
+    validate_machine_policy_query(subkey, value_name)?;
+    let wide_subkey: Vec<u16> = subkey.encode_utf16().chain([0]).collect();
+    let mut key: HKEY = null_mut();
+    // SAFETY: `wide_subkey` is NUL-terminated UTF-16; `RegOpenKeyExW` writes `key` on success.
+    let open_result = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            wide_subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+            &mut key,
+        )
+    };
+    match open_result {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(None),
+        _ => {
+            return Err(PeerError::Unverifiable(format!(
+                "machine policy registry open failed ({open_result})"
+            )));
+        }
+    }
+    let _guard = ScopedRegKey(key);
+
+    let wide_value: Vec<u16> = value_name.encode_utf16().chain([0]).collect();
+    let mut value_type: u32 = 0;
+    let mut byte_len: u32 = 0;
+    // SAFETY: `key` is a valid open HKEY and `wide_value` is NUL-terminated UTF-16; null data pointer probes size and type.
+    let probe = unsafe {
+        RegQueryValueExW(
+            key,
+            wide_value.as_ptr(),
+            null_mut(),
+            &mut value_type,
+            null_mut(),
+            &mut byte_len,
+        )
+    };
+    match probe {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => return Ok(None),
+        _ => {
+            return Err(PeerError::Unverifiable(format!(
+                "machine policy registry value probe failed ({probe})"
+            )));
+        }
+    }
+    if value_type != REG_SZ && value_type != REG_EXPAND_SZ {
+        return Err(PeerError::Unverifiable(format!(
+            "machine policy registry value has unexpected type {value_type}"
+        )));
+    }
+    let needed = usize::try_from(byte_len).unwrap_or(usize::MAX);
+    if needed == 0 {
+        return Ok(None);
+    }
+    if needed > MAX_POLICY_REG_VALUE_BYTES {
+        return Err(PeerError::Unverifiable(format!(
+            "machine policy registry value exceeds {MAX_POLICY_REG_VALUE_BYTES} bytes"
+        )));
+    }
+
+    let words = needed.div_ceil(2);
+    let mut buf = vec![0u16; words];
+    let mut read_bytes = u32::try_from(words.saturating_mul(2)).unwrap_or(u32::MAX);
+    // SAFETY: `buf` has `read_bytes` writable bytes; `key` and `wide_value` remain live.
+    let read_result = unsafe {
+        RegQueryValueExW(
+            key,
+            wide_value.as_ptr(),
+            null_mut(),
+            &mut value_type,
+            buf.as_mut_ptr().cast::<u8>(),
+            &mut read_bytes,
+        )
+    };
+    if read_result != ERROR_SUCCESS {
+        return Err(PeerError::Unverifiable(format!(
+            "machine policy registry value read failed ({read_result})"
+        )));
+    }
+    let used_units = usize::try_from(read_bytes)
+        .unwrap_or(0)
+        .saturating_div(2)
+        .min(buf.len());
+    let slice = buf.get(..used_units).unwrap_or(&[]);
+    let end = slice
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(slice.len());
+    let text = String::from_utf16(slice.get(..end).unwrap_or(&[])).map_err(|_| {
+        PeerError::Unverifiable("machine policy registry value is invalid UTF-16".into())
+    })?;
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(text))
 }

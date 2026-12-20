@@ -49,7 +49,6 @@ pub struct ClaudeCodeManagedSettings {
 pub struct CodexRequirements {
     pub approval_policy: String,
     pub sandbox_mode: String,
-    pub mcp_deny_patterns: Vec<String>,
     pub prefix_rules: Vec<String>,
     pub compiled_rule_ids: Vec<String>,
     pub skipped: Vec<CompileDownSkip>,
@@ -146,7 +145,6 @@ pub fn compile_down_codex(packs: &[PolicyPack], metas: &[CompiledRuleMeta]) -> C
         return CodexRequirements {
             approval_policy: "on-request".into(),
             sandbox_mode: "workspace-write".into(),
-            mcp_deny_patterns: Vec::new(),
             prefix_rules: Vec::new(),
             compiled_rule_ids: Vec::new(),
             skipped: collect_all_enabled_skips(packs),
@@ -162,7 +160,6 @@ pub(super) fn compile_down_codex_with_profile(
 ) -> CodexRequirements {
     let meta_index = build_meta_map(metas);
     let mut prefix_rules = BTreeSet::new();
-    let mut mcp_deny_patterns = BTreeSet::new();
     let mut compiled_rule_ids = Vec::new();
     let mut skipped = Vec::new();
 
@@ -186,14 +183,14 @@ pub(super) fn compile_down_codex_with_profile(
                 continue;
             }
             let meta_opt = resolve_meta(rule, &meta_index);
-            let Some((cmds, mcps)) = codex_patterns_for_rule(profile, rule, meta_opt) else {
+            let Some(cmds) = codex_patterns_for_rule(profile, rule, meta_opt) else {
                 skipped.push(CompileDownSkip {
                     rule_id: rule.id.clone(),
                     reason: CompileDownSkipReason::UnsupportedDynamicPredicate,
                 });
                 continue;
             };
-            if cmds.is_empty() && mcps.is_empty() {
+            if cmds.is_empty() {
                 skipped.push(CompileDownSkip {
                     rule_id: rule.id.clone(),
                     reason: CompileDownSkipReason::UnsupportedDynamicPredicate,
@@ -202,9 +199,6 @@ pub(super) fn compile_down_codex_with_profile(
             }
             for cmd in cmds {
                 prefix_rules.insert(cmd);
-            }
-            for mcp in mcps {
-                mcp_deny_patterns.insert(mcp);
             }
             compiled_rule_ids.push(rule.id.clone());
         }
@@ -219,7 +213,6 @@ pub(super) fn compile_down_codex_with_profile(
             .sandbox_mode
             .clone()
             .unwrap_or_else(|| "workspace-write".into()),
-        mcp_deny_patterns: mcp_deny_patterns.into_iter().collect(),
         prefix_rules: prefix_rules.into_iter().collect(),
         compiled_rule_ids,
         skipped,

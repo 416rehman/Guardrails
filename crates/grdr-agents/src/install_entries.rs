@@ -96,17 +96,21 @@ pub(crate) fn resolve_hook_manifest<'a>(
     Ok(manifest)
 }
 
+pub(crate) fn hook_root_key(manifest: &AgentManifest) -> &str {
+    if manifest.hook.root_key.is_empty() {
+        "hooks"
+    } else {
+        manifest.hook.root_key.as_str()
+    }
+}
+
 pub(crate) fn compute_hook_preview(
     manifest: &AgentManifest,
     existing_raw: Option<&str>,
     config_path: &Path,
     hook_command: &str,
 ) -> Result<(MergeOutcome, String, Vec<String>), String> {
-    let root_key = if manifest.hook.root_key.is_empty() {
-        "hooks"
-    } else {
-        manifest.hook.root_key.as_str()
-    };
+    let root_key = hook_root_key(manifest);
 
     if let Some(raw) = existing_raw {
         let mut root: Value = serde_json::from_str(raw)
@@ -457,7 +461,7 @@ pub(crate) fn build_entry_for_manifest(
     }
 }
 
-fn written_timeout(manifest: &AgentManifest) -> u32 {
+pub(crate) fn written_timeout(manifest: &AgentManifest) -> u32 {
     match manifest.hook.timeout_unit {
         TimeoutUnit::Seconds => manifest.hook.timeout_ms.div_ceil(1000).max(1),
         TimeoutUnit::Milliseconds => manifest.hook.timeout_ms,

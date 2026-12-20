@@ -72,6 +72,7 @@ var OpListUsers = Operation{ID: "list_users", Method: "GET", Path: "/users", Sum
 var OpListWebhookEndpoints = Operation{ID: "list_webhook_endpoints", Method: "GET", Path: "/webhook-endpoints", Summary: "List webhook endpoints", Idempotent: false, Paginated: false, ItemsField: "endpoints", Plane: "console"}
 var OpPutKillSwitch = Operation{ID: "put_kill_switch", Method: "PUT", Path: "/kill-switch", Summary: "Update kill switch state", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpReconcileGitopsBinding = Operation{ID: "reconcile_gitops_binding", Method: "POST", Path: "/gitops-binding:reconcile", Summary: "Reconcile GitOps bundle commit hash", Idempotent: true, Paginated: false, ItemsField: "", Plane: "operator"}
+var OpRenderManagedHook = Operation{ID: "render_managed_hook", Method: "GET", Path: "/agents/{id}/managed-hook", Summary: "Render agent managed settings for device management", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpReplayRule = Operation{ID: "replay_rule", Method: "POST", Path: "/rules/{id}:replay", Summary: "Replay rule against historical telemetry", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpRequestBindingChange = Operation{ID: "request_binding_change", Method: "POST", Path: "/gitops-binding:change", Summary: "Request replacing or removing the GitOps lock; two operators must prove it", Idempotent: true, Paginated: false, ItemsField: "", Plane: "operator"}
 var OpRequestEditAnyway = Operation{ID: "request_edit_anyway", Method: "POST", Path: "/gitops-binding:edit-anyway", Summary: "Request a policy edit that bypasses the GitOps lock; two operators must prove it", Idempotent: true, Paginated: false, ItemsField: "", Plane: "operator"}
@@ -138,6 +139,7 @@ var Operations = []Operation{
 	OpListWebhookEndpoints,
 	OpPutKillSwitch,
 	OpReconcileGitopsBinding,
+	OpRenderManagedHook,
 	OpReplayRule,
 	OpRequestBindingChange,
 	OpRequestEditAnyway,
@@ -401,6 +403,11 @@ func (c *Client) PutKillSwitch(ctx context.Context, body map[string]any, opts ..
 // ReconcileGitopsBinding: Reconcile GitOps bundle commit hash.
 func (c *Client) ReconcileGitopsBinding(ctx context.Context, body map[string]any, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpReconcileGitopsBinding, nil, body, opts...)
+}
+
+// RenderManagedHook: Render agent managed settings for device management.
+func (c *Client) RenderManagedHook(ctx context.Context, agentID string, opts ...CallOption) (map[string]any, error) {
+	return c.Invoke(ctx, OpRenderManagedHook, []string{agentID}, nil, opts...)
 }
 
 // ReplayRule: Replay rule against historical telemetry.

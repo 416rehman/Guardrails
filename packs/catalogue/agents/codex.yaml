@@ -27,7 +27,7 @@ routes:
   state_dirs: [.codex]
   config_paths: [.codex/config.toml, .codex/hooks.json, $WORKSPACE/.codex/config.toml]
   admin_config_paths:
-    macos: "/Library/Managed Preferences/codex-requirements.toml"
+    macos: "/etc/codex/requirements.toml"
     linux: "/etc/codex/requirements.toml"
     windows: '%ProgramData%\OpenAI\Codex\requirements.toml'
   mcp_config_paths: [.codex/config.toml, $WORKSPACE/.codex/config.toml]
@@ -45,6 +45,8 @@ routes:
 hook:
   supported: true
   config_rel: .codex/hooks.json
+  config_dir_env: CODEX_HOME
+  managed_format: requirements-toml
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
@@ -59,6 +61,7 @@ hook:
   default_event: PreToolUse
   event_hints: [PreModelRequest]
   timeout_ms: 250
+  timeout_unit_secs: true
   fail_mode: closed
   mdm_ids:
     plist_domain: com.openai.codex

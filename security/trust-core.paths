@@ -51,8 +51,12 @@ crates/grdr-agents/src/install.rs
 crates/grdr-agents/src/install_entries.rs
 crates/grdr-agents/src/install_journal.rs
 crates/grdr-agents/src/install_layout.rs
+crates/grdr-agents/src/install_types.rs
+crates/grdr-agents/src/managed_install.rs
+crates/grdr-agents/src/managed_render.rs
 crates/grdr-agents/src/triage.rs
 crates/grdr-agents/src/triage_fleet.rs
+crates/grdr-agents/src/user_hook_paths.rs
 crates/grdr-agents/src/windows_discovery.rs
 crates/grdr-agents/src/windows_telemetry.rs
 crates/grdr-broker/**

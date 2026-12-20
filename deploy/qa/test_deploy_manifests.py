@@ -246,6 +246,12 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("decide", launchd_daemon["Sockets"])
         self.assertIn("local", launchd_daemon["Sockets"])
 
+        systemd_managed = (ROOT / "deploy/packaging/systemd/grdr-managed-hooks.service").read_text("utf-8")
+        self.assertIn("ProtectSystem=strict", systemd_managed)
+        self.assertIn("StateDirectory=grdr", systemd_managed)
+        self.assertIn("ReadWritePaths=/var/lib/grdr", systemd_managed)
+        self.assertIn("PrivateNetwork=true", systemd_managed)
+
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
         os_id = brand["os_identity"]
@@ -570,6 +576,11 @@ class DeployManifestTests(unittest.TestCase):
             self.assertIn("/var/lib/grdr", nfpm_txt)
             self.assertIn("owner: root", nfpm_txt)
             self.assertNotIn("owner: grdr", nfpm_txt)
+            for unit in ("grdr-daemon.service", "grdr-managed-hooks.service"):
+                self.assertRegex(
+                    nfpm_txt,
+                    rf'dst:\s*"/usr/lib/systemd/system/{re.escape(unit)}"\s*\n\s*file_info:\s*\n\s*mode:\s*0644',
+                )
 
             srv_txt = (ROOT / f"deploy/packaging/{pkg}/nfpm-server.yaml").read_text("utf-8")
             self.assertIn("${GRDR_BIN_DIR}/grdr-server", srv_txt)

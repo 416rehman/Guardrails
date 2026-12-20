@@ -16,7 +16,8 @@ use crate::store::AppState;
 use super::super::gitops::{self, operator as gitops_operator};
 use super::endpoints::{EndpointMethod, EndpointPlane, EndpointSpec, rest_endpoints};
 use super::{
-    collections, collections_ops, guard, openapi, policy_rest, response_rest, webhook_handlers,
+    collections, collections_ops, guard, managed_hooks, openapi, policy_rest, response_rest,
+    webhook_handlers,
 };
 
 pub(crate) fn mount_plane(plane: EndpointPlane) -> Router<AppState> {
@@ -77,6 +78,7 @@ fn handler_for(endpoint: &EndpointSpec, plane: EndpointPlane) -> Option<MethodRo
         ("list_audit_events", _) => get(collections_ops::list_audit_events),
         ("list_users", _) => get(collections_ops::list_users),
         ("list_packs", _) => get(policy_rest::list_packs),
+        ("render_managed_hook", _) => get(managed_hooks::render),
         ("list_browser_policies", _) => get(policy_rest::list_browser_policies),
         ("update_browser_policy", _) => put(policy_rest::update_browser_policy),
         ("create_rule", _) => post(policy_rest::create_rule),

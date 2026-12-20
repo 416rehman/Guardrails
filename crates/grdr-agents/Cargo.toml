@@ -15,6 +15,7 @@ default = ["content-scan"]
 content-scan = ["dep:grdr-core"]
 
 [dependencies]
+base64 = { workspace = true }
 grdr-core = { workspace = true, optional = true }
 grdr-crypto = { workspace = true }
 grdr-discover = { workspace = true }

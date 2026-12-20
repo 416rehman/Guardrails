@@ -43,6 +43,7 @@ routes:
 hook:
   supported: true
   config_rel: .codeium/windsurf/hooks.json
+  managed_format: json
   config_format: json
   root_key: hooks
   entry_style: command-item

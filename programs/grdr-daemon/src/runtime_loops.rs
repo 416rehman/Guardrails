@@ -159,11 +159,17 @@ impl SchedulerCadence {
         }
     }
 
-    pub(crate) fn tick(&mut self, seq: u64, state: &DaemonState, state_dir: &std::path::Path) {
+    pub(crate) fn tick(
+        &mut self,
+        seq: u64,
+        state: &DaemonState,
+        state_dir: &std::path::Path,
+    ) -> bool {
         if self.handover_flag.load(Ordering::Acquire) {
             self.handover_requested = true;
         }
-        if seq >= self.next_discovery_tick {
+        let discovery_ran = seq >= self.next_discovery_tick;
+        if discovery_ran {
             self.next_discovery_tick = seq.saturating_add(DISCOVERY_CADENCE_SECS);
             let state = state.clone();
             self.discovery_worker
@@ -212,6 +218,7 @@ impl SchedulerCadence {
         if self.handover_flag.load(Ordering::Acquire) {
             self.handover_requested = true;
         }
+        discovery_ran
     }
 
     pub(crate) fn finish_hook_spool_ingest(&mut self) {

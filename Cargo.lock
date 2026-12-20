@@ -2467,6 +2467,7 @@ dependencies = [
 name = "grdr-agents"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "grdr-core",
  "grdr-crypto",
  "grdr-discover",
@@ -2708,6 +2709,7 @@ dependencies = [
  "grdr-schema",
  "grdr-sensor-host",
  "grdr-sensor-linux",
+ "grdr-sensor-windows",
  "grdr-session-join",
  "grdr-store-local",
  "grdr-update",
@@ -3541,6 +3543,7 @@ dependencies = [
  "cedar-policy",
  "clap",
  "futures-util",
+ "grdr-agents",
  "grdr-blob",
  "grdr-bus-log",
  "grdr-bus-nats",

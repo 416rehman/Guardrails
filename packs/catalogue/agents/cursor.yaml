@@ -46,6 +46,7 @@ routes:
 hook:
   supported: true
   config_rel: .cursor/hooks.json
+  managed_format: json-powershell
   config_format: json
   root_key: hooks
   version_field: 1

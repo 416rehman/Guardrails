@@ -33,8 +33,13 @@ pub mod install;
 mod install_entries;
 mod install_journal;
 mod install_layout;
+mod install_types;
 mod json_edit;
 pub mod lineage;
+mod managed_install;
+#[cfg(feature = "content-scan")]
+mod managed_render;
+#[cfg(feature = "content-scan")]
 pub mod mdm_render;
 mod parse;
 mod resolved_set;
@@ -42,6 +47,7 @@ mod resolved_set;
 mod test_fs;
 pub mod triage;
 pub mod triage_fleet;
+mod user_hook_paths;
 pub mod windows_discovery;
 pub mod windows_process_parse;
 pub mod windows_telemetry;
@@ -69,14 +75,14 @@ pub use canary::{
 pub use catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentIcon, AgentManifest, AgentRoutes,
     AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
-    HookEntryStyle, HookFormat, HookInstallLayout, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
-    ObserveResponse, SandboxDelegation, TimeoutUnit,
+    HookEntryStyle, HookFormat, HookInstallLayout, HookSpec, MacosSandbox, ManagedHookFormat,
+    MdmIds, NativeSandbox, ObserveResponse, SandboxDelegation, TimeoutUnit,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
-    detect_hostname, discover_four_pass, discover_from_roots, discover_from_roots_with_workspace,
-    discover_local_agents,
+    detect_hostname, discover_four_pass, discover_four_pass_with_overrides, discover_from_roots,
+    discover_from_roots_with_workspace, discover_local_agents,
 };
 pub use discover_routes::{ContainmentTier, evaluate_hook_assurance};
 #[cfg(feature = "content-scan")]
@@ -99,13 +105,25 @@ pub use importers::{
 pub use install::{
     HookDryRunDiff, HookInstallReport, HookInstallState, HookStatusReport, HookTargetKind,
     InstallOutcome, dry_run_hook_diff, hook_status, hook_status_with_canary,
-    hook_status_with_catalogue, install_hook, install_hook_in_state_dir,
-    install_hook_with_catalogue, recorded_hook_command, uninstall_hook,
-    uninstall_hook_in_state_dir, uninstall_hook_with_catalogue,
+    hook_status_with_catalogue, hook_status_with_overrides, install_hook,
+    install_hook_in_state_dir, install_hook_with_catalogue, install_hook_with_overrides,
+    recorded_hook_command, recorded_hook_command_with_overrides, uninstall_hook,
+    uninstall_hook_in_state_dir, uninstall_hook_with_catalogue, uninstall_hook_with_overrides,
 };
 pub use install_entries::HookTimeoutRounding;
 pub use install_journal::{detect_state_dir, state_dir_for_home};
-pub use mdm_render::{MdmTemplateFormat, render_mdm_snippet};
+pub use managed_install::{
+    ManagedInstallOutcome, ManagedTrustMode, reconcile_managed_hook,
+    reconcile_managed_hook_with_trust,
+};
+#[cfg(feature = "content-scan")]
+pub use managed_render::{
+    MAX_MANAGED_EXECUTABLE_LEN, ManagedHookDocument, ManagedHookOs,
+    VENDOR_FAIL_CLOSED_MIN_EFFECTIVE_SESSIONS, VendorFailClosedGate, compile_managed_hook_policy,
+    quote_hook_executable, render_managed_hook, validate_managed_hook_executable,
+};
+#[cfg(feature = "content-scan")]
+pub use mdm_render::{MdmTemplateFormat, render_mdm_hook, render_mdm_snippet};
 pub use triage::{
     TriageDisposition, TriageItem, TriageObservationUpdate, TriageReopenTrigger,
     apply_triage_disposition, evaluate_triage_reopen, triage_finding_from_assessment,
@@ -115,6 +133,7 @@ pub use triage_fleet::{
     OrgEntryAttributes, generate_org_catalogue_entry, reconcile_fleet_states,
     sanitize_upstream_proposal,
 };
+pub use user_hook_paths::UserHookEnvOverrides;
 pub use windows_discovery::{
     CODE_WIN_SNAPSHOT_UNAVAILABLE, DiscoveryObserverState, ObservedWindowsAgent,
     ProcessInstanceKey, ProcessSnapshotSource, SYSTEM_SNAPSHOT_SOURCE_NAME, WindowsDiscoveryEvent,

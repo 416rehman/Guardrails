@@ -25,9 +25,9 @@ routes:
   state_dirs: [.copilot, .config/github-copilot]
   config_paths: [.copilot/hooks.json, .config/github-copilot/hosts.json, $WORKSPACE/.github/hooks/grdr.json]
   admin_config_paths:
-    macos: "/Library/Application Support/GitHubCopilot/hooks.json"
-    linux: "/etc/github-copilot/hooks.json"
-    windows: '%ProgramData%\GitHubCopilot\hooks.json'
+    macos: "/etc/github-copilot/policy.d/50-grdr.json"
+    linux: "/etc/github-copilot/policy.d/50-grdr.json"
+    windows: '%ProgramData%\GitHub\Copilot\policy.d\50-grdr.json'
   mcp_config_paths: [.copilot/mcp-config.json, $WORKSPACE/.vscode/mcp.json, $APPDATA/Code/User/mcp.json]
   mcp_config_key: servers
   env_markers: [GITHUB_COPILOT_TOKEN, GH_TOKEN]
@@ -43,8 +43,10 @@ routes:
 hook:
   supported: true
   config_rel: .copilot/hooks.json
+  managed_format: policy-drop-in
   config_format: json
   root_key: hooks
+  version_field: 1
   entry_style: matcher-hooks
   events: [preToolUse]
   all_events: [preToolUse, postToolUse, sessionStart, sessionEnd]
