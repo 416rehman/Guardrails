@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_model::{CodedError, error::CODE_STORE_IO};
+use grdr_ports::OperatorKvRepo as _;
 use grdr_ports::operator_namespaces::OPERATOR_DISK_PURGES;
-use grdr_ports::{OperatorKvRepo as _, OrgId};
 use grdr_server_config::dir_lock::DirLock;
 use grdr_server_config::state_layout;
 
 use super::super::operator_state::OperatorPlaneState;
-use super::super::organisation::{Organisation, OrganisationDirectory};
+use super::super::organisation::{Organisation, OrganisationDirectory, OrganisationState};
 use super::super::organisation_purge;
 use super::super::persistence::{EmbeddedStorage, LeaseStart};
 use super::super::{BackendTrust, StorageBackend};
@@ -41,8 +41,11 @@ pub(super) fn open_signing_key_and_storage(
             None,
         )),
         StorageBackend::Disk(dir) => {
-            if organisation.has_tenant_data() {
-                reconcile_stale_disk_tombstones(dir, org, operator_plane)?;
+            if matches!(
+                organisation.state,
+                OrganisationState::Active | OrganisationState::Suspended
+            ) {
+                reconcile_stale_disk_tombstones(dir, organisation, operator_plane)?;
             }
             let signing_key = load_or_create_keypair(&dir.join(state_layout::SIGNING_KEY_FILE))
                 .map_err(|e| {
@@ -110,9 +113,16 @@ fn keys_state_dir<'a>(operator_plane: &'a OperatorPlaneState, fallback: &'a Path
 
 pub(super) fn reconcile_stale_disk_tombstones(
     dir: &Path,
-    org: &OrgId,
+    organisation: &Organisation,
     operator_plane: &OperatorPlaneState,
 ) -> Result<(), CodedError> {
+    if !matches!(
+        organisation.state,
+        OrganisationState::Active | OrganisationState::Suspended
+    ) {
+        return Ok(());
+    }
+    let org = &organisation.id;
     if operator_plane
         .organisation_directory
         .get_operator_kv(OPERATOR_DISK_PURGES, org.as_str())?
@@ -121,8 +131,15 @@ pub(super) fn reconcile_stale_disk_tombstones(
         return Ok(());
     }
     let marker = dir.join(state_layout::ORGANISATION_DELETED_FILE);
-    match std::fs::remove_file(&marker) {
-        Ok(()) => {}
+    match std::fs::read_to_string(&marker) {
+        Ok(raw) if raw.trim() == org.as_str() => return Ok(()),
+        Ok(_) => match std::fs::remove_file(&marker) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(organisation_purge::removal_failed(&marker, &err));
+            }
+        },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
             return Err(organisation_purge::removal_failed(&marker, &err));
@@ -167,5 +184,52 @@ pub(super) fn open_directory(
             let policy = backend.transport_policy()?;
             OrganisationDirectory::open_postgres_with_policy(dsn, policy, ca_pem)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_ports::OrgId;
+
+    use super::*;
+    use crate::store::organisation::OwnerOfRecord;
+    use crate::store::organisation_tests::tenant;
+
+    #[test]
+    fn reconcile_stale_disk_tombstones_guards_deleting_and_self_named_marker() {
+        let dir =
+            std::env::temp_dir().join(format!("grdr-init-tombstone-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = tenant("Tombstone Co", "acc_tomb");
+        let plane = &app.operator_plane;
+        let marker = dir.join(state_layout::ORGANISATION_DELETED_FILE);
+        let destroyed = dir.join("lake.kek.destroyed");
+
+        let mut org =
+            Organisation::new("Tombstone Co", OwnerOfRecord::Customer, "opr".into()).unwrap();
+        org.id = OrgId::new("org_new_active").unwrap();
+
+        // Deleting state must never clear markers even when the marker names another org.
+        let mut deleting = org.clone();
+        deleting.state = OrganisationState::Deleting;
+        std::fs::write(&marker, "org_prior").unwrap();
+        std::fs::write(&destroyed, b"").unwrap();
+        reconcile_stale_disk_tombstones(&dir, &deleting, plane).unwrap();
+        assert!(marker.exists());
+        assert!(destroyed.exists());
+
+        // Active org named by ORGANISATION_DELETED_FILE must never clear its own marker.
+        std::fs::write(&marker, org.id.as_str()).unwrap();
+        reconcile_stale_disk_tombstones(&dir, &org, plane).unwrap();
+        assert!(marker.exists());
+        assert!(destroyed.exists());
+
+        // Active org with a prior org's stale marker clears both markers.
+        std::fs::write(&marker, "org_prior").unwrap();
+        reconcile_stale_disk_tombstones(&dir, &org, plane).unwrap();
+        assert!(!marker.exists());
+        assert!(!destroyed.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

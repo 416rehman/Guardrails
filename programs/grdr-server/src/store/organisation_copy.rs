@@ -99,6 +99,12 @@ impl OrganisationDirectory {
         Ok(self.confirm()?.into_iter().find(|record| &record.id == org))
     }
 
+    /// Returns the in-memory copy's entry without querying the database, or `None` when the copy
+    /// is missing or expired.
+    pub(crate) fn cached_current(&self, org: &OrgId) -> Option<Option<Organisation>> {
+        self.fresh(|records| records.get(org).cloned())
+    }
+
     /// Reads the whole directory and makes it this replica's confirmed copy, unless a change on
     /// this replica dropped the copy while the read was running.
     pub(crate) fn confirm(&self) -> Result<Vec<Organisation>, CodedError> {

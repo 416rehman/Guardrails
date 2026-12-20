@@ -316,6 +316,38 @@ impl TenantListener {
     ) -> Result<(Option<Arc<Bff>>, FederationState, Router), ApiError> {
         let id = app.org_id().clone();
         let has_data = app.organisation.has_tenant_data();
+        let federation = self.federation.for_organisation(app.clone()).await?;
+        let org_bff = match self.primary_bff.as_deref() {
+            Some(base_bff) => {
+                let org_bff = Bff::for_organisation(base_bff, app.clone()).map_err(|_| {
+                    ApiError::from_coded(CodedError::new(
+                        CODE_STORE_IO,
+                        "Browser session realm could not be initialized for the organisation.",
+                        "Check browser sign-in configuration and retry.",
+                    ))
+                })?;
+                let org_bff = Arc::new(org_bff);
+                security.bff = Some(org_bff.clone());
+                Some(org_bff)
+            }
+            None => {
+                security.bff = None;
+                None
+            }
+        };
+        let router = try_build_console_router_with_federation(
+            app.clone(),
+            self.web_dir.clone(),
+            security,
+            federation.clone(),
+        )
+        .map_err(|err| {
+            ApiError::from_coded(CodedError::new(
+                CODE_API_ROUTE_TABLE,
+                err.to_string(),
+                "Fix contracts/http-routes.toml.",
+            ))
+        })?;
         if let Some(store) = &app.storage {
             self.primary.register_active_storage(&id, store);
         }
@@ -343,47 +375,18 @@ impl TenantListener {
                     .chain(app.chat_instance_ids())
                     .map(|instance| (instance, id.clone())),
             );
-            app.start_organisation_outbox_delivery().await?;
-        }
-        let federation = self.federation.for_organisation(app.clone()).await?;
-        if has_data {
+            if let Err(err) = app.start_organisation_outbox_delivery().await {
+                self.abort_opened_org(&id, Some(&app)).await;
+                return Err(err.into());
+            }
             self.federations
                 .lock()
                 .await
                 .insert(id.clone(), federation.clone());
         }
-        let org_bff = match self.primary_bff.as_deref() {
-            Some(base_bff) => {
-                let org_bff = Bff::for_organisation(base_bff, app.clone()).map_err(|_| {
-                    ApiError::from_coded(CodedError::new(
-                        CODE_STORE_IO,
-                        "Browser session realm could not be initialized for the organisation.",
-                        "Check browser sign-in configuration and retry.",
-                    ))
-                })?;
-                let org_bff = Arc::new(org_bff);
-                org_bff.start_expiry_worker();
-                security.bff = Some(org_bff.clone());
-                Some(org_bff)
-            }
-            None => {
-                security.bff = None;
-                None
-            }
-        };
-        let router = try_build_console_router_with_federation(
-            app,
-            self.web_dir.clone(),
-            security,
-            federation.clone(),
-        )
-        .map_err(|err| {
-            ApiError::from_coded(CodedError::new(
-                CODE_API_ROUTE_TABLE,
-                err.to_string(),
-                "Fix contracts/http-routes.toml.",
-            ))
-        })?;
+        if let Some(org_bff) = &org_bff {
+            org_bff.start_expiry_worker();
+        }
         Ok((org_bff, federation, router))
     }
 
@@ -412,20 +415,9 @@ impl TenantListener {
             apps.remove(id);
         }
         self.other_bffs.lock().await.remove(id);
-        self.federations.lock().await.remove(id);
-        // Preserve declared startup webhook mappings and deployment_orgs across LRU eviction so
-        // incoming webhooks and enrolled/federation traffic still reopen the organisation later.
-        self.webhook_orgs.lock().await.retain(|instance, owner| {
-            self.declared_webhook_orgs.contains_key(instance) || owner.as_ref() != Some(id)
-        });
-        self.primary.retire_active_storage(id);
-        if let Err(err) = OutboxWorker::evict_organisation_from_workers(id).await {
-            tracing::warn!(
-                organisation = %id,
-                code = %err.code,
-                "Outbox worker eviction failed while closing organisation"
-            );
-        }
+        // Preserve deployment_orgs across LRU eviction so enrolled/federation traffic can reopen it.
+        self.cleanup_org_routes_and_outbox(id, false, "closing organisation")
+            .await;
     }
 
     async fn purge_organisation_routes(&self, id: &OrgId) {

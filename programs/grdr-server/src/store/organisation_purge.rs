@@ -342,7 +342,7 @@ impl TenantMaintenance {
         match &self.backend {
             StorageBackend::Memory => {}
             StorageBackend::Disk(dir) => {
-                if dir.join(state_layout::LAKE_KEK_FILE).exists() {
+                if dir.is_dir() {
                     LocalLakeKek::open(dir)?.destroy()?;
                 }
             }
