@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Device, type ReviewBucket, type ReviewCluster, type ReviewQueueResponse } from "@grdr/api";
