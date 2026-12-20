@@ -123,10 +123,13 @@ def create_test_certificate(subject: str, valid_days: int, cer_path: Path) -> st
 def remove_test_certificate(thumbprint: str) -> None:
     if not _is_hex_thumbprint(thumbprint):
         return
-    _run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", REMOVE_CERT_SCRIPT],
-        {"GRDR_CERT_THUMBPRINT": thumbprint},
-    )
+    try:
+        _run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", REMOVE_CERT_SCRIPT],
+            {"GRDR_CERT_THUMBPRINT": thumbprint},
+        )
+    except (OSError, RuntimeError) as err:
+        print(f"warning: failed to remove test certificate {thumbprint}: {err}", file=sys.stderr)
 
 
 def pack_package(layout_dir: Path, msix_path: Path) -> None:

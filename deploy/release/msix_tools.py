@@ -99,6 +99,25 @@ def _validate_https_origin(origin: str) -> str:
     return origin.rstrip("/")
 
 
+def _validate_targets_origin(origin: str) -> tuple[str, str, str]:
+    clean = _validate_https_origin(origin)
+    head, _, tail = clean.rpartition("/")
+    if tail != "download" or not head:
+        raise ValueError(
+            f"targets update source origin must end in /download to derive the App Installer URI: {clean!r}"
+        )
+    return clean, head, tail
+
+
+def _validate_publisher_value(value: str, label: str) -> str:
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError(f"{label} must not contain control characters")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{label} must not be empty")
+    return cleaned
+
+
 def artefact_name(contents: dict[str, Any], kind: str, **values: str) -> str:
     rendered = str(contents["artefacts"][kind]).format(**values)
     return _safe_rel_path(rendered, f"artefacts.{kind}", single_segment=True)
@@ -177,14 +196,22 @@ def validate_msix_contents(
         found = set(re.findall(r"\{(\w+)\}", template))
         if found != required:
             raise ValueError(f"artefacts.{kind} must use exactly {sorted(required)}, uses {sorted(found)}")
+    targets = [item for item in dist.get("updates", {}).get("sources", []) if item.get("role") == "targets"]
+    if targets:
+        primary = min(targets, key=lambda item: int(item["priority"]))
+        _validate_targets_origin(str(primary["uri"]))
 
 
 def resolve_publisher(dist: dict[str, Any], override: str | None) -> str:
     if override is not None:
-        if not override.strip():
-            raise ValueError("--publisher must not be empty")
-        return override.strip()
-    subjects = [str(item).strip() for item in dist["trust"]["windows_authenticode_subjects"] if str(item).strip()]
+        return _validate_publisher_value(override, "--publisher")
+    subjects: list[str] = []
+    for item in dist["trust"]["windows_authenticode_subjects"]:
+        raw = str(item)
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            raise ValueError("dist.toml [trust] windows_authenticode_subjects must not contain control characters")
+        if raw.strip():
+            subjects.append(raw.strip())
     if len(subjects) == 1:
         return subjects[0]
     reason = "names several Authenticode subjects" if subjects else "names no Authenticode subject"
@@ -324,17 +351,34 @@ def stage_msix_layout(
 ) -> list[Path]:
     contents, components_cfg, brand, _dist = load_msix_context(root)
     manifest = render_manifest(arch, publisher, bundle_version, root)
+    programs_resolved = programs_dir.resolve()
     wanted = [_program_filename(components_cfg, str(item["stem"])) for item in contents["programs"]]
-    absent = [name for name in wanted if not (programs_dir / name).is_file()]
+    sources: list[tuple[str, Path]] = []
+    absent: list[str] = []
+    for name in wanted:
+        src = programs_dir / name
+        if src.is_symlink():
+            raise ValueError(f"MSIX program source must not be a symlink: {src}")
+        if not src.exists():
+            absent.append(name)
+            continue
+        if not src.is_file():
+            raise ValueError(f"MSIX program source is not a regular file: {src}")
+        if not src.resolve().is_relative_to(programs_resolved):
+            raise ValueError(f"MSIX program source escapes {programs_dir}: {src}")
+        sources.append((name, src))
     if absent:
         raise FileNotFoundError(f"programs listed in the MSIX contents are missing from {programs_dir}: {absent}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
-    for name in wanted:
-        shutil.copy2(programs_dir / name, out_dir / name)
-        written.append(out_dir / name)
-    logo_src = confine_repo_path(root, str(brand["assets"]["icon_desktop_png"]))
     out_resolved = out_dir.resolve()
+    written: list[Path] = []
+    for name, src in sources:
+        dest = (out_dir / name).resolve()
+        if not dest.is_relative_to(out_resolved):
+            raise ValueError("MSIX program destination escapes output directory")
+        shutil.copy2(src, dest)
+        written.append(dest)
+    logo_src = confine_repo_path(root, str(brand["assets"]["icon_desktop_png"]))
     assets_rel = _safe_rel_path(str(contents["package"]["assets_dir"]), "package.assets_dir")
     logo_dest = (out_dir / assets_rel / logo_src.name).resolve()
     if not logo_dest.is_relative_to(out_resolved):
@@ -359,12 +403,11 @@ def render_app_installer(publisher: str, bundle_version: str, root: Path = ROOT)
     sources = [item for item in dist["updates"]["sources"] if item["role"] == "targets"]
     if not sources:
         raise ValueError("dist.toml has no [[updates.sources]] with role = \"targets\"")
-    origin = _validate_https_origin(str(min(sources, key=lambda item: int(item["priority"]))["uri"]))
+    origin, head, tail = _validate_targets_origin(str(min(sources, key=lambda item: int(item["priority"]))["uri"]))
     namespace = str(brand["identity"]["namespace"])
     version = msix_version(bundle_version)
     bundle = artefact_name(contents, "bundle", namespace=namespace, version=bundle_version)
     installer = artefact_name(contents, "app_installer", namespace=namespace)
-    head, _, tail = origin.rpartition("/")
     stable_segment = str(contents["app_installer"]["stable_segment"])
     if not SAFE_SEGMENT_RE.match(stable_segment) or stable_segment in (".", ".."):
         raise ValueError(f"app_installer.stable_segment must be a single safe segment: {stable_segment!r}")

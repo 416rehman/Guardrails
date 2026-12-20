@@ -1565,6 +1565,11 @@ class MsixToolsTests(unittest.TestCase):
         self.assertEqual(mx.resolve_publisher(dist, " CN=Run Cert "), "CN=Run Cert")
         with self.assertRaises(ValueError):
             mx.resolve_publisher(dist, "  ")
+        with self.assertRaisesRegex(ValueError, "control characters"):
+            mx.resolve_publisher(dist, "CN=Bad\nName")
+        dist["trust"]["windows_authenticode_subjects"] = ["CN=Signer\r"]
+        with self.assertRaisesRegex(ValueError, "control characters"):
+            mx.resolve_publisher(dist, None)
         dist["trust"]["windows_authenticode_subjects"] = ["CN=Signer"]
         self.assertEqual(mx.resolve_publisher(dist, None), "CN=Signer")
         dist["trust"]["windows_authenticode_subjects"] = ["CN=A", "CN=B"]
@@ -1641,6 +1646,15 @@ class MsixToolsTests(unittest.TestCase):
         with unittest.mock.patch.object(mx, "load_dist_contract", return_value=bad_query_dist):
             with self.assertRaisesRegex(ValueError, "query or fragment"):
                 mx.render_app_installer(self.PUBLISHER, "1.2.3")
+        bad_suffix_dist = copy.deepcopy(dist)
+        for src in bad_suffix_dist["updates"]["sources"]:
+            if src["role"] == "targets":
+                src["uri"] = "https://example.test/rel/dl"
+        with self.assertRaisesRegex(ValueError, "/download"):
+            mx.validate_msix_contents(mx.load_msix_contents(), cfg, brand, bad_suffix_dist)
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=bad_suffix_dist):
+            with self.assertRaisesRegex(ValueError, "/download"):
+                mx.render_app_installer(self.PUBLISHER, "1.2.3")
         bad_brand = copy.deepcopy(brand)
         bad_brand["os_identity"]["windows_package_name"] = "x"
         with self.assertRaisesRegex(ValueError, "package identity name"):
@@ -1669,6 +1683,19 @@ class MsixToolsTests(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, "grdr-hook.exe"):
                 mx.stage_msix_layout("x86_64", self._program_dir(tmp_path, skip="grdr-hook"), tmp_path / "layout", self.PUBLISHER, "1.2.3")
             self.assertFalse((tmp_path / "layout").exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            programs = self._program_dir(tmp_path, skip="grdr-hook")
+            outside = tmp_path / "outside.exe"
+            outside.write_bytes(b"MZ")
+            try:
+                (programs / "grdr-hook.exe").symlink_to(outside)
+            except OSError:
+                pass
+            else:
+                with self.assertRaisesRegex(ValueError, "symlink"):
+                    mx.stage_msix_layout("x86_64", programs, tmp_path / "layout", self.PUBLISHER, "1.2.3")
+                self.assertFalse((tmp_path / "layout").exists())
 
     def test_release_artefact_names_classify_and_the_bundle_carries_the_unsigned_label(self) -> None:
         contents = mx.load_msix_contents()
@@ -1814,6 +1841,8 @@ class MsixToolsTests(unittest.TestCase):
                 return "C" * 40
             if "pack" in argv:
                 raise RuntimeError("pack failed")
+            if "Remove-Item" in argv[-1]:
+                raise RuntimeError("cert store locked")
             return ""
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1831,9 +1860,10 @@ class MsixToolsTests(unittest.TestCase):
             at.write_reproducible_archive(archives / f"{stem_name}.zip", "zip", stem_name, files, 1700000000)
             with unittest.mock.patch.object(mb, "_run", fake_run), unittest.mock.patch.object(
                 mb, "find_sdk_tool", side_effect=lambda name: Path(name)
-            ):
+            ), contextlib.redirect_stderr(io.StringIO()) as err:
                 with self.assertRaisesRegex(RuntimeError, "pack failed"):
                     mb.build_msix_bundle("0.1.0", [("x86_64-pc-windows-msvc", True)], archives, tmp_path / "out")
+            self.assertIn("failed to remove test certificate", err.getvalue())
         self.assertEqual([Path(c[0]).name if c[0] != "powershell" else "powershell" for c in calls], ["powershell", "makeappx.exe", "powershell"])
 
     def test_bundle_build_refuses_when_dist_already_pins_a_production_subject(self) -> None:

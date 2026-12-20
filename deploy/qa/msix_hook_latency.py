@@ -125,7 +125,9 @@ def time_invocations(
     timings: list[float] = []
     for index in range(warmup + samples):
         started = clock()
-        subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=timeout_s)
+        proc = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=timeout_s)
+        if proc.returncode != 0:
+            raise RuntimeError(f"{argv[0]} exited with status {proc.returncode}")
         elapsed_ms = (clock() - started) * 1000.0
         if index >= warmup:
             timings.append(elapsed_ms)

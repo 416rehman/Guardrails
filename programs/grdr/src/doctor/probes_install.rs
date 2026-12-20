@@ -27,15 +27,15 @@ impl InstallFacts {
             .as_deref()
             .map_or(DescriptorState::Absent, read_descriptor_beside);
         let package_full_name = grdr_peer_os::win_package::current_package_full_name();
-        let effective_descriptor = match descriptor {
-            DescriptorState::Present(d)
-                if d.install_method == InstallMethod::Msix
-                    && !has_verified_brand_package_identity(package_full_name.as_deref()) =>
-            {
-                DescriptorState::Absent
-            }
-            other => other,
-        };
+        let admin_protected_exe = exe
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .is_some_and(grdr_peer_os::fs_open::is_admin_protected_dir);
+        let effective_descriptor = effective_descriptor_for(
+            descriptor,
+            package_full_name.as_deref(),
+            admin_protected_exe,
+        );
         let install_method = match (exe.as_deref(), load_brand_install_names()) {
             (Some(exe), Some(names)) => detect_install_method(
                 exe,
@@ -49,6 +49,23 @@ impl InstallFacts {
             descriptor,
             package_full_name,
         }
+    }
+}
+
+fn effective_descriptor_for(
+    descriptor: DescriptorState,
+    package_full_name: Option<&str>,
+    admin_protected_exe: bool,
+) -> DescriptorState {
+    match descriptor {
+        DescriptorState::Present(d)
+            if (d.install_method == InstallMethod::Msix
+                && !has_verified_brand_package_identity(package_full_name))
+                || (d.install_method != InstallMethod::Msix && !admin_protected_exe) =>
+        {
+            DescriptorState::Absent
+        }
+        other => other,
     }
 }
 
@@ -72,11 +89,9 @@ fn install_section(
         _ => InstallSlotState::None,
     };
     let verified_msix = has_verified_brand_package_identity(facts.package_full_name.as_deref());
-    let package = facts
-        .package_full_name
-        .as_deref()
-        .filter(|_| verified_msix)
-        .map_or_else(String::new, |name| format!(" (package {name})"));
+    let verified_package_name = facts.package_full_name.as_deref().filter(|_| verified_msix);
+    let package =
+        verified_package_name.map_or_else(String::new, |name| format!(" (package {name})"));
     let packaged_without_identity = facts.descriptor.descriptor().is_some_and(|descriptor| {
         descriptor.install_method == InstallMethod::Msix && !verified_msix
     });
@@ -129,7 +144,7 @@ fn install_section(
         fix,
         details: DoctorSectionDetails::Install {
             install_method: facts.install_method,
-            package_full_name: facts.package_full_name.clone(),
+            package_full_name: verified_package_name.map(str::to_owned),
             update_authority: authority,
             slot_state,
         },
@@ -188,6 +203,40 @@ mod tests {
         assert_eq!(section.state, DoctorSectionState::Advisory);
         assert_eq!(section.reason_code, CODE_DOC_INSTALL_ATTENTION);
         assert!(!section.summary.contains("Other.Vendor"));
+        let json = serde_json::to_value(&section.details).expect("details json");
+        assert!(json.get("package_full_name").is_none());
+    }
+
+    #[test]
+    fn a_non_msix_descriptor_requires_an_admin_protected_dir() {
+        let msi = DescriptorState::Present(InstallDescriptor {
+            install_method: InstallMethod::Msi,
+            update_authority: WireAuthority::Managed,
+        });
+        assert_eq!(
+            effective_descriptor_for(msi, None, false),
+            DescriptorState::Absent
+        );
+        assert_eq!(effective_descriptor_for(msi, None, true), msi);
+
+        let msix = DescriptorState::Present(InstallDescriptor {
+            install_method: InstallMethod::Msix,
+            update_authority: WireAuthority::Managed,
+        });
+        let pkg = brand_package_full_name();
+        assert_eq!(
+            effective_descriptor_for(msix, None, true),
+            DescriptorState::Absent
+        );
+        assert_eq!(
+            effective_descriptor_for(msix, Some("Other.Vendor_1.0.0.0_x64__abc"), true),
+            DescriptorState::Absent
+        );
+        assert_eq!(effective_descriptor_for(msix, Some(&pkg), false), msix);
+        assert_eq!(
+            effective_descriptor_for(DescriptorState::Invalid, None, false),
+            DescriptorState::Invalid
+        );
     }
 
     #[test]

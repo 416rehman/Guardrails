@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import io
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 import unittest.mock
@@ -79,8 +80,9 @@ class RunTests(unittest.TestCase):
     def test_the_hook_runs_through_the_alias_with_the_contents_arguments(self) -> None:
         calls: list[list[str]] = []
 
-        def fake_run(argv: list[str], **_kwargs: object) -> None:
+        def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
             calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0)
 
         ticks = iter(range(0, 10_000))
         with unittest.mock.patch.object(latency.subprocess, "run", fake_run):
@@ -90,6 +92,15 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(calls), 5)
         self.assertEqual(len(timings), 3)
         self.assertTrue(all(call == ["alias.exe", "--agent", "x"] for call in calls))
+
+    def test_nonzero_hook_exit_fails_the_check(self) -> None:
+        with unittest.mock.patch.object(
+            latency.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["alias.exe"], 2),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "exited with status 2"):
+                latency.time_invocations(["alias.exe"], warmup=0, samples=1, timeout_s=1.0)
 
     def test_install_requires_the_bundle_and_certificate(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
