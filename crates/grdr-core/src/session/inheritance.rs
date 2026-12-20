@@ -38,6 +38,7 @@ impl core::fmt::Debug for SessionRuleState {
                 "inherited_extra_labels_count",
                 &self.inherited_extra_labels.len(),
             )
+            .field("advisory_labels_count", &self.advisory_labels.len())
             .field("taint", &self.taint)
             .field("bulk_mutations_count", &self.bulk_mutations.len())
             .field("latest_ts_sec", &self.latest_ts_sec)
@@ -64,6 +65,18 @@ impl SessionRuleState {
         let mut combined = self.extra_labels.clone();
         combined.extend(self.inherited_extra_labels.iter().cloned());
         combined
+    }
+
+    /// True while the session holds any label, taint axis or tripped breaker that policy reads.
+    #[must_use]
+    pub fn carries_active_labels(&self) -> bool {
+        !(self.labels.is_empty()
+            && self.inherited_labels.is_empty()
+            && self.extra_labels.is_empty()
+            && self.inherited_extra_labels.is_empty()
+            && self.taint.integrity.is_empty()
+            && self.taint.confidentiality.is_empty()
+            && self.breaker_state == MassChangeBreakerState::Normal)
     }
 
     #[must_use]

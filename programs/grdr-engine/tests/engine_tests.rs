@@ -24,10 +24,16 @@ use jiff::Timestamp;
 const SAMPLE_INTEL_PACK_JSON: &str =
     include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
 
+#[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+struct RefusedOrgIntelReport {
+    name: String,
+    reason: String,
+}
+
 #[derive(serde::Deserialize)]
 struct IntelSyncReport {
     loaded: usize,
-    refused: Vec<String>,
+    refused: Vec<RefusedOrgIntelReport>,
 }
 
 /// Test-only IPC deadline. A freshly spawned debug engine can take longer than the product
@@ -527,13 +533,30 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     chan.send_frame(WireFrame::with_payload(
         1,
         14,
-        WirePayload::EngineForward(forward),
+        WirePayload::EngineForward(forward.clone()),
     ))?;
     let retry = recv_engine_result(&mut chan)?;
     if retry.verdict != WireVerdict::Allow as i32
         || retry.consumed_grant_ids != grant_res.consumed_grant_ids
     {
         return Err(format!("engine spent a grant before daemon confirmation: {retry:?}").into());
+    }
+
+    // A new attempt reusing pre-taint grants after curl tainted the session must fail closed.
+    forward.request_id = "req-curl-after-taint".to_owned();
+    forward.attempt_id = "att-curl-after-taint".to_owned();
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        14,
+        WirePayload::EngineForward(forward),
+    ))?;
+    let post_taint = recv_engine_result(&mut chan)?;
+    if post_taint.verdict == WireVerdict::Allow as i32 || !post_taint.consumed_grant_ids.is_empty()
+    {
+        return Err(format!(
+            "pre-taint grant must not authorize a new attempt after untrusted-web taint: {post_taint:?}"
+        )
+        .into());
     }
 
     // Verify essentials_pack was NOT displaced by pack-custom.
@@ -1033,8 +1056,8 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
 
         let intel_payload = serde_json::to_vec(&serde_json::json!({
             "packs": [
-                {"name": "a-schema-invalid.json", "pack_json": "{\"not\":\"an intel pack\"}"},
-                {"name": "b-sample.json", "pack_json": SAMPLE_INTEL_PACK_JSON},
+                {"name": "a-schema-invalid.json", "pack_json": "{\"not\":\"an intel pack\"}", "mode": "block"},
+                {"name": "b-sample.json", "pack_json": SAMPLE_INTEL_PACK_JSON, "mode": "block"},
             ]
         }))?;
         chan.send_frame(WireFrame::with_payload(
@@ -1052,7 +1075,11 @@ fn run_intel_sigma_and_snapshot_checks() -> Result<(), Box<dyn Error>> {
         let report: IntelSyncReport = serde_json::from_slice(&intel_sync_res.payload)?;
         if !intel_sync_res.ok
             || report.loaded != 1
-            || report.refused != ["a-schema-invalid.json"]
+            || report.refused.len() != 1
+            || report
+                .refused
+                .first()
+                .is_none_or(|r| r.name != "a-schema-invalid.json" || r.reason.is_empty())
             || !intel_sync_res
                 .message
                 .contains("Loaded 1 organisation intel pack(s), refused 1")
