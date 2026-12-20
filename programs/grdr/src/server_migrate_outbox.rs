@@ -321,15 +321,15 @@ pub(super) fn refuse_keystore_refs(
 ) -> Result<(), CodedError> {
     for row in &config.destinations {
         let spec = parse_destination_spec(org, row)?;
-        if let Some(secret) = SecretRef::all_in(&spec)
+        if let Some(reference) = SecretRef::all_in(&spec)
             .into_iter()
-            .find(|secret| secret.store == KEYSTORE_REF_STORE)
+            .find(|reference| reference.store == KEYSTORE_REF_STORE)
         {
             return Err(CodedError::new(
                 CODE_MIGRATE_OUTBOX_SECRET,
                 format!(
                     "Export destination `{}` keeps secret `{}` in this host's keystore, which cluster servers cannot read.",
-                    row.destination_id, secret.key
+                    row.destination_id, reference.key
                 ),
                 "On the embedded server, store the secret in OpenBao (`openbao`) or the environment (`env`) and point the destination at it, then retry.",
             ));
