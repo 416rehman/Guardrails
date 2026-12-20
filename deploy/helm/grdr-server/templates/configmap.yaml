@@ -59,7 +59,7 @@ data:
     {{- if (trim .Values.storage.objectStore.bucket) }}
     bucket = {{ trim .Values.storage.objectStore.bucket | quote }}
     {{- end }}
-    {{- if (trim .Values.storage.objectStore.prefix) }}
+    {{- if and (trim .Values.storage.objectStore.bucket) (trim .Values.storage.objectStore.prefix) }}
     prefix = {{ trim .Values.storage.objectStore.prefix | quote }}
     {{- end }}
     {{- if (trim .Values.storage.objectStore.backupBucket) }}

@@ -185,9 +185,65 @@ fn the_bucket_resolves_with_its_credentials_file_and_trust() {
     );
     let shown = format!("{lake:?}");
     assert!(
-        !shown.contains("s3cr3t") && !shown.contains("tok\""),
+        !shown.contains("s3cr3t") && !shown.contains("tok\"") && !shown.contains("PEM"),
         "{shown}"
     );
+    let sensitive = S3Lake {
+        endpoint: "https://user:urlsecret@s3.example.invalid:9443/path?sig=qsecret#frag".into(),
+        ..lake
+    };
+    let redacted = format!("{sensitive:?}");
+    assert!(!redacted.contains("urlsecret") && !redacted.contains("qsecret"));
+    assert!(redacted.contains("https://s3.example.invalid:9443"));
+}
+
+#[test]
+fn credentials_reject_blank_or_control_chars_and_drop_blank_session_token() {
+    for (name, text) in [
+        (
+            "empty-ak",
+            "access_key_id = \"  \"\nsecret_access_key = \"S\"\n",
+        ),
+        (
+            "padded-sk",
+            "access_key_id = \"A\"\nsecret_access_key = \" S \"\n",
+        ),
+        (
+            "ctrl-sk",
+            "access_key_id = \"A\"\nsecret_access_key = \"S\\nX\"\n",
+        ),
+        (
+            "ctrl-tok",
+            "access_key_id = \"A\"\nsecret_access_key = \"S\"\nsession_token = \"T\\rX\"\n",
+        ),
+    ] {
+        let path = write(name, text);
+        let cfg = boot(
+            &format!("{name}-boot"),
+            &format!(
+                "{LAKE}credentials_file = {:?}\n",
+                path.display().to_string()
+            ),
+        );
+        let err = cfg.resolve_s3_lake(&|_| None, None, &no_trust).unwrap_err();
+        assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID, "{name}");
+    }
+    let blank_tok = write(
+        "blank-tok-creds",
+        "access_key_id = \"AK\"\nsecret_access_key = \"SK\"\nsession_token = \"   \"\n",
+    );
+    let cfg = boot(
+        "blank-tok-boot",
+        &format!(
+            "{LAKE}credentials_file = {:?}\n",
+            blank_tok.display().to_string()
+        ),
+    );
+    let resolved = cfg
+        .resolve_s3_lake(&|_| None, None, &no_trust)
+        .unwrap()
+        .unwrap();
+    assert!(resolved.credentials.session_token.is_none());
 }
 
 #[test]

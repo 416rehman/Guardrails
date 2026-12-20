@@ -72,7 +72,8 @@ impl S3Credentials {
             session_token: credentials
                 .session_token
                 .as_ref()
-                .map(|token| token.as_str().to_owned()),
+                .map(|token| token.trim().to_owned())
+                .filter(|token| !token.is_empty()),
             region,
         }
     }
@@ -131,8 +132,13 @@ pub fn sign_aws_sigv4_headers(
         ),
         ("x-amz-date".to_string(), amz_date.clone()),
     ];
-    if let Some(tok) = &creds.session_token {
-        headers.push(("x-amz-security-token".to_string(), tok.clone()));
+    if let Some(tok) = creds
+        .session_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        headers.push(("x-amz-security-token".to_string(), tok.to_owned()));
     }
     headers.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -179,8 +185,13 @@ pub fn sign_aws_sigv4_headers(
         "x-amz-content-sha256".to_string(),
         EMPTY_SHA256_HEX.to_string(),
     ));
-    if let Some(tok) = &creds.session_token {
-        out.push(("x-amz-security-token".to_string(), tok.clone()));
+    if let Some(tok) = creds
+        .session_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        out.push(("x-amz-security-token".to_string(), tok.to_owned()));
     }
     out.push(("Authorization".to_string(), auth_header));
     Ok(out)
@@ -504,5 +515,35 @@ pub fn build_bucket_url(
                 })?;
             Ok(url.to_string().trim_end_matches('/').to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_session_token_is_omitted_from_sigv4_headers() {
+        let creds = S3Credentials {
+            access_key: "AKID".into(),
+            secret_key: "SECRET".into(),
+            session_token: Some("   ".into()),
+            region: "eu-west-1".into(),
+        };
+        let headers = sign_aws_sigv4_headers(
+            "GET",
+            "https://s3.example.invalid/bucket?versioning",
+            &creds,
+            1_700_000_000,
+        )
+        .unwrap();
+        assert!(!headers.iter().any(|(k, _)| k == "x-amz-security-token"));
+        let auth = headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .unwrap()
+            .1
+            .as_str();
+        assert!(!auth.contains("x-amz-security-token"));
     }
 }

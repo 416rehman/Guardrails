@@ -59,7 +59,6 @@ pub(crate) fn resolve_target(
     let boot =
         BootSettings::load_installed(Some(config), &env, &verify_boot_file_trust)?.resolve()?;
     let refs = boot.resolve_references(dsn, None, None, None, &verify_boot_file_trust)?;
-    let s3_lake = boot.resolve_s3_lake(&env, refs.ca_pem.as_deref(), &verify_boot_file_trust)?;
     if boot.profile == ProfileKind::Embedded {
         return Err(CodedError::new(
             CODE_MIGRATE_INVALID_TARGET,
@@ -70,6 +69,8 @@ pub(crate) fn resolve_target(
             "Pass the boot configuration of the ha or distributed server you are migrating to.",
         ));
     }
+    boot.validate_storage(refs.database_dsn.is_some())?;
+    let s3_lake = boot.resolve_s3_lake(&env, refs.ca_pem.as_deref(), &verify_boot_file_trust)?;
     let profile = agree(
         "--to",
         flags.to,
@@ -173,5 +174,34 @@ mod tests {
         assert_eq!(target.profile.as_deref(), Some("ha"));
         assert_eq!(target.object_store_dir, Some(PathBuf::from("objects")));
         assert!(target.bus_credentials.is_none());
+    }
+
+    #[test]
+    fn resolve_target_validates_storage_of_the_boot_configuration() {
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-migrate-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+        let cfg = dir.join("server.toml");
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+            &cfg,
+            b"[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.internal\"\n",
+        )
+        .unwrap();
+        let err = resolve_target(
+            Some(&cfg),
+            TargetFlags {
+                to: None,
+                data_dir: None,
+                object_store_dir: None,
+                postgres_dsn: Some("postgres://grdr@db.example.invalid/grdr".into()),
+                nats_url: None,
+                outbox_key_file: None,
+            },
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.code, grdr_server_config::CODE_BOOT_CONFIG_INVALID);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

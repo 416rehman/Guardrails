@@ -118,6 +118,16 @@ fn collect_root_certs_with_ssl(
     Ok(store)
 }
 
+pub(crate) fn build_rustls_client_config_for_trust(
+    trust: crate::server_preflight::probe_types::TlsTrust<'_>,
+    thresholds: &PreflightThresholds,
+) -> Result<ClientConfig, String> {
+    if let Some(pem) = trust.boot_ca_pem.filter(|pem| !pem.trim().is_empty()) {
+        return grdr_blob::build_s3_tls_config(Some(pem)).map_err(|err| err.message);
+    }
+    build_rustls_client_config_with_ssl(trust.cert_files, trust.ssl_cert_file, thresholds)
+}
+
 pub(crate) fn build_rustls_client_config_with_ssl(
     cert_files: &[PathBuf],
     ssl_cert_file: Option<&Path>,
@@ -155,11 +165,7 @@ pub(crate) fn connect_tls_on_tcp(
         .map_err(|e| format!("Failed setting TLS read timeout: {e}"))?;
     tcp.set_write_timeout(Some(read_timeout))
         .map_err(|e| format!("Failed setting TLS write timeout: {e}"))?;
-    let cfg = Arc::new(build_rustls_client_config_with_ssl(
-        trust.cert_files,
-        trust.ssl_cert_file,
-        thresholds,
-    )?);
+    let cfg = Arc::new(build_rustls_client_config_for_trust(trust, thresholds)?);
     let sni = rustls_pki_types::ServerName::try_from(host.to_owned())
         .map_err(|_| format!("Invalid TLS server name `{host}`."))?;
     let mut conn = rustls::ClientConnection::new(cfg, sni)

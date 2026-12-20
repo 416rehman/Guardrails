@@ -45,8 +45,10 @@ initContainers:
       - name: data
         mountPath: /var/lib/grdr
       {{- if ne .Values.profile "embedded" }}
+      {{- if not (trim .Values.storage.objectStore.bucket) }}
       - name: object-store-data
         mountPath: {{ trim .Values.storage.objectStore.dir | quote }}
+      {{- end }}
       - name: outbox-key
         mountPath: /etc/grdr/secrets/outbox-key
         subPath: key
@@ -182,8 +184,10 @@ containers:
       - name: data
         mountPath: /var/lib/grdr
       {{- if ne .Values.profile "embedded" }}
+      {{- if not (trim .Values.storage.objectStore.bucket) }}
       - name: object-store-data
         mountPath: {{ trim .Values.storage.objectStore.dir | quote }}
+      {{- end }}
       - name: outbox-key
         mountPath: /etc/grdr/secrets/outbox-key
         subPath: key
@@ -242,8 +246,10 @@ volumes:
     emptyDir: {}
   {{- end }}
   {{- if ne .Values.profile "embedded" }}
+  {{- if not (trim .Values.storage.objectStore.bucket) }}
   - name: object-store-data
     emptyDir: {}
+  {{- end }}
   - name: outbox-key
     secret:
       secretName: {{ default (printf "%s-outbox" .Release.Name) (trim .Values.secrets.outboxExistingSecret) | quote }}
@@ -314,12 +320,16 @@ volumes:
     secretKeyRef:
       name: {{ trim .Values.storage.objectStore.existingSecret }}
       key: access-key
-      optional: true
 - name: AWS_SECRET_ACCESS_KEY
   valueFrom:
     secretKeyRef:
       name: {{ trim .Values.storage.objectStore.existingSecret }}
       key: secret-key
+- name: AWS_SESSION_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ trim .Values.storage.objectStore.existingSecret }}
+      key: session-token
       optional: true
 {{- end }}
 {{- if (trim .Values.secrets.privateCAConfigMap) }}

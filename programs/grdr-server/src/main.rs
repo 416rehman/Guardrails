@@ -188,6 +188,29 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(endpoint) = boot
+        .object_store
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|endpoint| !endpoint.is_empty())
+    {
+        let policy_check = backend.transport_policy().and_then(|policy| {
+            policy.check(
+                grdr_ports::transport::BackendConnection::S3,
+                grdr_ports::transport::s3_endpoint_verification(endpoint),
+            )
+        });
+        if let Err(err) = policy_check {
+            error!(
+                code = %err.code,
+                message = %err.message,
+                next_step = %err.next_step,
+                "Invalid object-store transport configuration"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
     if args.postgres_migration_dsn_stdin
         && let Err(err) = backend.migrate_postgres_from_stdin(ca_pem.as_deref())
     {

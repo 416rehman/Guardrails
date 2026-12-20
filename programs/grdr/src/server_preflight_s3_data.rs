@@ -191,7 +191,10 @@ fn trust_anchor_pem(
     opts: &PreflightOptions<'_>,
     thresholds: &PreflightThresholds,
 ) -> Result<Option<String>, String> {
-    let mut pem = opts.boot_ca_pem.unwrap_or_default().to_string();
+    if let Some(pem) = opts.boot_ca_pem.filter(|p| !p.trim().is_empty()) {
+        return Ok(Some(pem.to_owned()));
+    }
+    let mut pem = String::new();
     let files = opts
         .cert_files
         .iter()

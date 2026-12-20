@@ -80,6 +80,19 @@ impl<B: BlobPort> BlobPort for Bucket<B> {
         bytes: &[u8],
         condition: &BlobVersionCondition,
     ) -> Result<BlobMetadata, CodedError> {
+        let seen = self.puts.fetch_add(1, Ordering::SeqCst);
+        if self.fail_from_put.is_some_and(|limit| seen >= limit) {
+            return Err(CodedError::new(
+                CODE_BLOB_IO,
+                "The bucket refused the upload.",
+                "Retry.",
+            ));
+        }
+        if self.corrupt {
+            let mut altered = bytes.to_vec();
+            altered.push(b'!');
+            return self.inner.put_versioned(ctx, path, &altered, condition);
+        }
         self.inner.put_versioned(ctx, path, bytes, condition)
     }
 
@@ -108,6 +121,8 @@ impl<B: BlobPort> BlobPort for Bucket<B> {
         self.inner.delete(ctx, path)
     }
 }
+
+impl<B: BlobPort> objects::LakeBucket for Bucket<B> {}
 
 fn lake() -> S3Lake {
     S3Lake {
@@ -418,6 +433,69 @@ fn a_lake_object_with_a_name_no_key_can_carry_refuses_the_migration() {
         .unwrap_err();
 
     assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID);
+}
+
+#[test]
+fn apply_to_preflight_propagates_bucket_ca_pem_when_unset() {
+    let fx = lake_fixture("bucket-ca-preflight");
+    let mut s3 = lake();
+    s3.ca_pem = Some("-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n".into());
+    let data = fx.base.join("cluster-data");
+    let layout = ClusterLayout::resolve("ha", &bucket_opts(&fx, &data, &s3)).unwrap();
+    let mut pf = crate::server_preflight::PreflightOptions::for_profile("ha");
+    layout.apply_to_preflight(&mut pf);
+    assert_eq!(pf.boot_ca_pem, s3.ca_pem.as_deref());
+}
+
+#[test]
+fn resuming_checks_empty_source_org_directories_for_stray_bucket_objects() {
+    let fx = lake_fixture("bucket-empty-org-resume");
+    let blobs = fx.src.join("blobs");
+    std::fs::create_dir_all(blobs.join("org=org-empty")).unwrap();
+    let bucket_dir = fx.base.join("bucket");
+    let puts = Arc::new(AtomicUsize::new(0));
+    let bucket = Bucket::open(&bucket_dir, &puts);
+    let empty_ctx = SingleCtx::new(OrgId::new("org-empty").unwrap());
+    bucket
+        .put(
+            &empty_ctx,
+            &TenantPath::parse(&empty_ctx, "class=decision/day=2026-01-01/stray.json").unwrap(),
+            b"stray",
+        )
+        .unwrap();
+
+    let record = objects::copy_into_bucket(&blobs, Some(&bucket), true).unwrap();
+    assert!(!record.matches(), "{record:?}");
+    assert_eq!(record.target_count, LIVE_OBJECTS + 1);
+}
+
+#[test]
+fn an_oversized_object_refuses_bucket_migration_before_any_write() {
+    let fx = lake_fixture("bucket-oversized");
+    let (data, lake) = (fx.base.join("cluster-data"), lake());
+    let big = fx
+        .src
+        .join("blobs")
+        .join(format!("org={ORG}"))
+        .join("class=decision/day=2026-11-26/huge.json");
+    std::fs::create_dir_all(big.parent().unwrap()).unwrap();
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(grdr_blob::MAX_S3_RESPONSE_BYTES as u64 + 1)
+        .unwrap();
+    drop(file);
+    let puts = Arc::new(AtomicUsize::new(0));
+    let cluster = offline();
+    let targets = targets_on(Bucket::open(&fx.base.join("bucket"), &puts), &cluster);
+
+    let err = migrate_with_targets(&bucket_opts(&fx, &data, &lake), &targets).unwrap_err();
+    assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{err:?}");
+    assert!(
+        err.next_step.contains("grdr server lake rebuild"),
+        "{}",
+        err.next_step
+    );
+    assert_eq!(puts.load(Ordering::SeqCst), 0);
+    assert!(matches!(import_lease_state(&cluster), LeaseState::Vacant));
 }
 
 /// A disposable versioned bucket such as SeaweedFS, set through `GRDR_TEST_S3_ENDPOINT`,

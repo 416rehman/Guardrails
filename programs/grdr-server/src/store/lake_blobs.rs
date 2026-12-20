@@ -12,6 +12,7 @@ use grdr_ports::{
 use grdr_server_config::{ClusterLake, S3Lake};
 
 pub const CODE_STORE_LAKE_PROBE: &str = "GRDR-STORE-0009";
+const MS_PER_S: u64 = 1_000;
 
 /// Where the lake's objects live: a directory on this host or a bucket.
 #[derive(Debug)]
@@ -34,9 +35,18 @@ impl LakeBlobs {
 
     /// Connects to the bucket and refuses it unless it passes the data-plane probe, so a
     /// store that cannot give read-after-write, listing, ranges, versions and multipart
-    /// uploads never holds the lake.
+    /// uploads never holds the lake. Runs once per start (includes a 5 MiB multipart upload
+    /// and deletes only its own versions; noncurrent versions expire via bucket lifecycle).
     fn open_s3(lake: &S3Lake) -> Result<Self, CodedError> {
-        let store = S3BlobStore::connect(s3_blob_config(lake))?;
+        let mut config = s3_blob_config(lake);
+        if let Ok(limits) = grdr_schema::limits::load_embedded_limits() {
+            let pf = &limits.server.preflight;
+            config = config.with_timeouts_ms(
+                pf.probe_http_timeout_s.saturating_mul(MS_PER_S),
+                pf.s3_data_probe_timeout_s.saturating_mul(MS_PER_S),
+            );
+        }
+        let store = S3BlobStore::connect(config)?;
         let report = store.run_data_plane_probes();
         if !report.is_conformant() {
             let failed = report

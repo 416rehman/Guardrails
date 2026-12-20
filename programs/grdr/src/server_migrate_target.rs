@@ -7,8 +7,8 @@ use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_model::CodedError;
 use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
-    BlobPort, FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState,
-    OutboxImportPort, OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
+    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, OutboxImportPort,
+    OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
 };
 use grdr_rel_postgres::{PostgresConfig, PostgresRelationalStore};
 use grdr_server_config::state_layout::{EVENT_STORE_LEASE, IMPORT_LEASE};
@@ -16,6 +16,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::server_migrate::lake::ClusterLayout;
+use crate::server_migrate::objects::LakeBucket;
 use crate::server_migrate::{
     CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_TARGET_NOT_EMPTY, CODE_MIGRATE_TARGET_UNREADY,
     MigrateOptions,
@@ -59,7 +60,7 @@ pub(super) struct Targets {
     /// even when nothing moves into it.
     pub(super) outbox_rows: Arc<dyn OutboxRowCount>,
     /// The lake bucket, when the cluster keeps its lake in one rather than a directory.
-    pub(super) lake_bucket: Option<Box<dyn BlobPort>>,
+    pub(super) lake_bucket: Option<Box<dyn LakeBucket>>,
 }
 
 /// The deployment-scoped lease this run holds while it writes.

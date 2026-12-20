@@ -211,6 +211,11 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
         },
     };
     copy::check_source_tables(plan.source(RELATIONAL_FILE)?)?;
+    if matches!(plan.layout.lake, LakeTarget::Bucket(_))
+        && let Some(blobs) = plan.inventory.path_of(BLOBS_DIR)
+    {
+        objects::validate_source_for_bucket(blobs)?;
+    }
     Ok(plan)
 }
 

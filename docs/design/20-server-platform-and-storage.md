@@ -108,7 +108,7 @@ Port traits live in `grdr-ports` (layer 2), are sealed (`seal::Sealed`), and are
 | Relational | Typed repositories per module (`DeviceRepo`, `FindingRepo`, `CatalogueRepo`, ...), each method one SQL text per dialect; `tx(ctx, mode)` | SQLite (`rusqlite` 0.41.1, WAL), PostgreSQL 18 | `grdr-rel-sqlite`, `grdr-rel-postgres` |
 | Events | `append(fence, LakeBatch)`, `flush(fence, due, deadline)`, `plan(OrgRead, QueryIr, QueryLimits)`, `execute(Planned)` (reads via `plan_query` and `run_query` returning `OrgRows`; `retain`, `erase`, `hold`, `manifest` and `Aggregate`/`Lookup`/`Hunt`/`Export` follow by RFC amendment) | Lake on local disk, lake on object storage (one engine, two `object_store` back ends) | `grdr-lake` |
 | Bus | `append(stream, key, msgs) -> offsets`, `subscribe(group, stream, partitions)`, `commit(group, partition, offset, fence)`, `lag()` | Log on the relational port; NATS JetStream | `grdr-bus-log`, `grdr-bus-nats` |
-| Blobs | `put`, `put_versioned`, `get`, `get_range`, `list`, `delete`, all on a `TenantPath` | Filesystem; S3-compatible, GCS and Azure through `object_store` 0.14.2 | `grdr-blob` |
+| Blobs | `put`, `put_versioned`, `get`, `get_range`, `list`, `delete`, all on a `TenantPath` | Filesystem; direct SigV4 S3-compatible client (GCS and Azure not wired yet) | `grdr-blob` |
 | Jobs | `enqueue(kind, idempotency_key)`, `claim(kinds, lease)`, `step(job, n, name, f)`, `complete`, `lease(name)` | Step journal on the relational port | `grdr-jobs` |
 | Keys | Owned by 21 | `local`; `kms` (AWS KMS, GCP Cloud KMS, OpenBao Transit, PKCS#11); key modes operator KMS and customer-managed key | 21 |
 

@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 
 use grdr_blob::{S3AddressingStyle, S3BlobConfig, S3BlobStore, S3Credentials};
 use grdr_model::CodedError;
-use grdr_ports::BlobPort;
 use grdr_server_config::S3Lake;
 use grdr_server_config::state_layout::resolve_cluster_dirs;
 use serde::Serialize;
 
+use crate::server_migrate::objects::LakeBucket;
 use crate::server_migrate::{CODE_MIGRATE_INVALID_TARGET, MigrateOptions};
 use crate::server_preflight::{
     ObjectStoreDataProbe, PreflightOptions, S3AddressingStyle as PreflightAddressing,
@@ -155,6 +155,9 @@ impl ClusterLayout {
                 pf.object_store_region = Some(&lake.region);
                 pf.object_store_prefix = lake.prefix.as_deref();
                 pf.object_store_credentials = Some(&lake.credentials);
+                if pf.boot_ca_pem.is_none() {
+                    pf.boot_ca_pem = lake.ca_pem.as_deref();
+                }
                 pf.object_store_addressing = if lake.path_style {
                     PreflightAddressing::PathStyle
                 } else {
@@ -166,7 +169,7 @@ impl ClusterLayout {
     }
 
     /// Connects to the bucket; `None` when the lake is a directory.
-    pub(super) fn open_bucket(&self) -> Result<Option<Box<dyn BlobPort>>, CodedError> {
+    pub(super) fn open_bucket(&self) -> Result<Option<Box<dyn LakeBucket>>, CodedError> {
         let LakeTarget::Bucket(lake) = &self.lake else {
             return Ok(None);
         };

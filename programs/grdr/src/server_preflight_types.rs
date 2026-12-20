@@ -123,6 +123,7 @@ pub struct PreflightReport {
 pub struct TlsTrust<'a> {
     pub cert_files: &'a [PathBuf],
     pub ssl_cert_file: Option<&'a Path>,
+    pub boot_ca_pem: Option<&'a str>,
 }
 
 pub struct PreflightOptions<'a> {
@@ -188,6 +189,7 @@ impl<'a> PreflightOptions<'a> {
             ssl_cert_file: self
                 .ssl_cert_file
                 .filter(|p| !p.to_string_lossy().trim().is_empty()),
+            boot_ca_pem: self.boot_ca_pem.filter(|p| !p.trim().is_empty()),
         }
     }
 }

@@ -31,7 +31,7 @@ pub struct ObjectStoreCredentials {
 }
 
 /// A lake bucket with everything needed to open it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct S3Lake {
     pub endpoint: String,
     pub bucket: String,
@@ -41,6 +41,33 @@ pub struct S3Lake {
     pub credentials: ObjectStoreCredentials,
     /// The deployment's `tls.ca_file` bundle, pinned for the bucket's certificate.
     pub ca_pem: Option<String>,
+}
+
+impl fmt::Debug for S3Lake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S3Lake")
+            .field("endpoint", &redacted_endpoint(&self.endpoint))
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("prefix", &self.prefix)
+            .field("path_style", &self.path_style)
+            .field("credentials", &self.credentials)
+            .field("ca_pem", &self.ca_pem.as_ref().map(|_| "[PRESENT]"))
+            .finish()
+    }
+}
+
+fn redacted_endpoint(raw: &str) -> String {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return "[REDACTED]".to_owned();
+    };
+    let Some(host) = parsed.host_str() else {
+        return "[REDACTED]".to_owned();
+    };
+    match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    }
 }
 
 /// Where an `ha` or `distributed` server keeps its lake objects.
@@ -88,17 +115,31 @@ impl ObjectStoreCredentials {
                 ))),
             }
         };
-        let required = |name: &str| {
-            field(name)?.ok_or_else(|| {
+        let required = |name: &str| -> Result<String, CodedError> {
+            let value = field(name)?.ok_or_else(|| {
                 invalid(format!(
                     "object-store credentials file {shown} has no `{name}`"
                 ))
-            })
+            })?;
+            validate_credential_field(name, &value, &format!("credentials file {shown}"))?;
+            Ok(value)
+        };
+        let session_token = match field(SESSION_TOKEN_FIELD)? {
+            Some(value) if value.trim().is_empty() => None,
+            Some(value) => {
+                validate_credential_field(
+                    SESSION_TOKEN_FIELD,
+                    &value,
+                    &format!("credentials file {shown}"),
+                )?;
+                Some(Zeroizing::new(value))
+            }
+            None => None,
         };
         Ok(Self {
             access_key_id: required(ACCESS_KEY_FIELD)?,
             secret_access_key: Zeroizing::new(required(SECRET_KEY_FIELD)?),
-            session_token: field(SESSION_TOKEN_FIELD)?.map(Zeroizing::new),
+            session_token,
         })
     }
 
@@ -110,17 +151,42 @@ impl ObjectStoreCredentials {
                 .map(|value| value.trim().to_owned())
         };
         match (first(&ACCESS_KEY_ENV), first(&SECRET_KEY_ENV)) {
-            (Some(access_key_id), Some(secret)) => Ok(Some(Self {
-                access_key_id,
-                secret_access_key: Zeroizing::new(secret),
-                session_token: first(&SESSION_TOKEN_ENV).map(Zeroizing::new),
-            })),
+            (Some(access_key_id), Some(secret)) => {
+                validate_credential_field(ACCESS_KEY_FIELD, &access_key_id, "environment")?;
+                validate_credential_field(SECRET_KEY_FIELD, &secret, "environment")?;
+                let session_token = match first(&SESSION_TOKEN_ENV) {
+                    Some(token) => {
+                        validate_credential_field(SESSION_TOKEN_FIELD, &token, "environment")?;
+                        Some(Zeroizing::new(token))
+                    }
+                    None => None,
+                };
+                Ok(Some(Self {
+                    access_key_id,
+                    secret_access_key: Zeroizing::new(secret),
+                    session_token,
+                }))
+            }
             (None, None) => Ok(None),
             _ => Err(invalid(
                 "object-store credentials need both an access key and a secret key".into(),
             )),
         }
     }
+}
+
+fn validate_credential_field(name: &str, value: &str, source: &str) -> Result<(), CodedError> {
+    if value.trim().is_empty() || value != value.trim() {
+        return Err(invalid(format!(
+            "object-store {source} `{name}` must be non-empty without leading or trailing whitespace"
+        )));
+    }
+    if value.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err(invalid(format!(
+            "object-store {source} `{name}` contains forbidden control characters"
+        )));
+    }
+    Ok(())
 }
 
 impl BootConfig {
