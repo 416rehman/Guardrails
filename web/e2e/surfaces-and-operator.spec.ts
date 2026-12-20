@@ -169,8 +169,10 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Operator upgrades");
     await captureVerifiedScreenshot(page, testInfo.project.name, "10-operator-upgrades");
+    const targetVersion = process.env.GRDR_E2E_TARGET_VERSION?.trim() || "0.3.0";
+    await page.getByLabel("Target version").fill(targetVersion);
     await page.getByRole("button", { name: "Run preflight" }).click();
-    await expect(page.getByText(/Preflight for v/)).toBeVisible();
+    await expect(page.getByText(`Preflight for v${targetVersion} found no blockers.`)).toBeVisible();
     await waitRpcsSettled();
 
     await navigateOperatorSection(page, isMobile, "Backups");
