@@ -62,12 +62,13 @@ What makes an installed skill, rule, plugin or command risky is data here, not c
 - `rules/inspection.yaml`: the rules and the size bounds of a scan (`max_artifact_bytes`, `max_artifact_files`, which may not exceed the ceilings in `contracts/limits.toml`).
 - `pack.toml`: the pack manifest.
 
-Each rule has an `id` (lower case letters, digits and `-`), a `severity` (`low`, `medium`, `high` or `critical`), a plain-language `message` and a `match` list. A rule fires when any entry of its `match` list fires on any file of the item. An entry holds exactly one of:
+Each rule has an `id` (starts with a lower-case letter or digit, then lower-case letters, digits and `-`), a `severity` (`low`, `medium`, `high` or `critical`), a plain-language `message` and a `match` list. A rule fires when any entry of its `match` list fires on any file of the item. An entry holds exactly one of:
 
 | Entry | Fires when |
 | --- | --- |
 | `extensions` | a file has one of these extensions |
 | `extensionless_prefix` | a file with no extension starts with this text, such as `#!` |
+| `text_prefix` | a text file starts with this text (after an optional UTF-8 byte order mark), such as `#!` |
 | `prefix_hex` | a file starts with these bytes, such as the header of a program binary |
 | `text_contains` | a text file contains this text, ignoring case |
 | `fence_labels` | a Markdown code block is labelled with one of these languages |

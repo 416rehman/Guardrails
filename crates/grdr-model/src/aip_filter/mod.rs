@@ -356,6 +356,11 @@ mod tests {
         assert!(matches_text_set("risk_signals:*", &["has-scripts"]));
         assert!(!matches_text_set("risk_signals:*", &[]));
         assert!(matches_text_set("NOT risk_signals:*", &[]));
+        assert!(!matches_text_set(r#"risk_signals:"*""#, &["has-scripts"]));
+        assert!(matches_text_set(r#"risk_signals:"*""#, &["*"]));
+        assert!(matches_text_set(r#"risk_signals = "*""#, &["*"]));
+        assert!(!matches_text_set(r#"risk_signals = "*""#, &["has-scripts"]));
+        assert!(parse_filter(r#"kinds:"*""#, SET_SPECS, &LIMITS).is_err());
         for filter in ["risk_signals > has-scripts", "risk_signals = *"] {
             assert!(
                 parse_filter(filter, SET_SPECS, &LIMITS).is_err(),

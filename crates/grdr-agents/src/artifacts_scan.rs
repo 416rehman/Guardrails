@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope};
 use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 
-use crate::artifact_identity::kind_tag;
+use crate::artifact_tables::kind_row;
 use crate::artifacts_entry::build_artifact_entry;
 use crate::catalogue::ArtifactRouteMode;
 use crate::inspection_pack::InspectionPack;
@@ -20,6 +20,7 @@ use crate::parse::display_path;
 use crate::resolved_set::{ResolvedSet, resolved_path};
 
 const SKILL_MANIFEST: &str = "SKILL.md";
+const MAX_ARTIFACT_WALK_DEPTH: usize = 32;
 
 pub(crate) struct ArtifactRouteSpec {
     pub(crate) relative_path: String,
@@ -117,6 +118,7 @@ fn scan_dir_children(
             &child_path,
             fs,
             ctx.inspection.bounds.max_artifact_files,
+            warnings,
             &mut files,
         );
         if files.is_empty() {
@@ -169,6 +171,10 @@ fn scan_file_children(
     }
 }
 
+fn kind_tag(kind: ArtifactKind) -> &'static str {
+    kind_row(kind).map_or("oth", |(_, tag)| tag)
+}
+
 fn file_name(path: &Path, fallback: &str) -> String {
     path.file_name()
         .and_then(|s| s.to_str())
@@ -180,13 +186,15 @@ fn collect_files_sorted(
     root: &Path,
     fs: &dyn LocalFsPort,
     max_files: usize,
+    warnings: &mut Vec<String>,
     out: &mut Vec<PathBuf>,
 ) {
     if !fs.is_regular_dir_nofollow(root) {
         return;
     }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0_usize)];
+    let mut depth_warned = false;
+    while let Some((dir, depth)) = stack.pop() {
         let Ok(entries) = fs.read_dir_entries(&dir) else {
             continue;
         };
@@ -196,7 +204,19 @@ fn collect_files_sorted(
                 return;
             }
             match fs.inspect_nofollow(&path) {
-                Ok(RegularEntryKind::Dir) => stack.push(path),
+                Ok(RegularEntryKind::Dir) => {
+                    if depth >= MAX_ARTIFACT_WALK_DEPTH {
+                        if !depth_warned {
+                            warnings.push(format!(
+                                "Artifact directory `{}` exceeded max walk depth ({MAX_ARTIFACT_WALK_DEPTH}); digest partial.",
+                                display_path(root)
+                            ));
+                            depth_warned = true;
+                        }
+                        continue;
+                    }
+                    stack.push((path, depth.saturating_add(1)));
+                }
                 Ok(RegularEntryKind::File) => out.push(path),
                 _ => {}
             }

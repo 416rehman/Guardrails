@@ -244,7 +244,7 @@ fn executables_and_scripts_raise_the_scripts_rule_and_plain_files_do_not() {
     sandbox.skill("plain", "---\nname: plain\n---\nJust prose.\n");
     sandbox.write(
         ".claude/skills/plain/notes.txt",
-        b"MZ is not a program here, only text.\n",
+        b"Mentions MZ in the middle, only text.\n",
     );
     for (skill, _, _) in cases {
         assert!(
@@ -382,6 +382,10 @@ impl Mirror {
     }
 
     fn sign(&self) {
+        self.sign_version("1.0.0");
+    }
+
+    fn sign_version(&self, version: &str) {
         let mut files = Vec::new();
         for rel in [MANIFEST_REL, RULES_REL] {
             let bytes = fs::read(self.pack_dir.join(rel)).unwrap();
@@ -390,7 +394,7 @@ impl Mirror {
         let mut lines = vec![
             SIGNATURE_DOMAIN.to_owned(),
             INSPECTION_PACK_ID.to_owned(),
-            "1.0.0".to_owned(),
+            version.to_owned(),
         ];
         lines.extend(
             files
@@ -401,7 +405,7 @@ impl Mirror {
         let doc = serde_json::json!({
             "format": "grdr.pack.signature.v1",
             "pack_id": INSPECTION_PACK_ID,
-            "version": "1.0.0",
+            "version": version,
             "domain": SIGNATURE_DOMAIN,
             "signer_ref": TEST_SIGNER,
             "verifier_ed25519_b64": self.keypair.public_key_b64(),
@@ -461,4 +465,271 @@ fn a_tampered_unsigned_or_untrusted_pack_is_refused() {
         &mirror.packs_root.join("trust-roots.toml"),
     );
     assert_eq!(unsigned.unwrap_err().code, "GRDR-AGENTS-0011");
+}
+
+#[test]
+fn front_matter_bypasses_still_flag_broad_tools_and_warn_when_malformed() {
+    let cases = [
+        (
+            "escaped-unicode-key",
+            "---\n\"\\u0061llowed-tools\": \"*\"\n---\nBody.\n",
+            false,
+        ),
+        (
+            "escaped-hex-key",
+            "---\n\"\\x61llowed-tools\": \"*\"\n---\nBody.\n",
+            false,
+        ),
+        (
+            "ellipsis-terminator",
+            "---\nallowed-tools: \"*\"\n...\nBody.\n",
+            false,
+        ),
+        (
+            "leading-blank-line",
+            "\n\n---\nallowed-tools: \"*\"\n---\nBody.\n",
+            false,
+        ),
+        (
+            "block-scalar-literal",
+            "---\nallowed-tools: |\n  *\n---\nBody.\n",
+            true,
+        ),
+        (
+            "block-scalar-folded",
+            "---\nallowed-tools: >-\n  Read\n  *\n---\nBody.\n",
+            true,
+        ),
+        (
+            "duplicate-key",
+            "---\nallowed-tools: \"*\"\nallowed-tools: Read\n---\nBody.\n",
+            true,
+        ),
+        (
+            "malformed-key",
+            "---\n\"allowed-tools: \"*\"\n---\nBody.\n",
+            true,
+        ),
+        (
+            "tab-indented-key",
+            "---\nname: x\n\tallowed-tools: \"*\"\n---\nBody.\n",
+            true,
+        ),
+        (
+            "tab-after-folded-desc",
+            "---\ndescription: >\n  note\n\tallowed-tools: \"*\"\n---\nBody.\n",
+            true,
+        ),
+    ];
+    for (name, body, expect_warning) in cases {
+        let sandbox = Sandbox::new();
+        sandbox.skill(name, body);
+        let (entries, warnings) = sandbox.scan_with(InspectionPack::embedded().unwrap());
+        let flagged = entries[0]
+            .risk_signals
+            .iter()
+            .any(|s| s.rule_id == "requests-broad-tools");
+        assert!(flagged, "{name} was not flagged");
+        assert_eq!(
+            warnings.iter().any(|w| w.contains("front matter")),
+            expect_warning,
+            "{name} warnings: {warnings:?}"
+        );
+    }
+
+    let safe = Sandbox::new();
+    safe.skill(
+        "desc-only",
+        "---\nname: safe\ndescription: |\n  allowed-tools: *\n---\nPlain body.\n",
+    );
+    assert!(safe.rules_of("desc-only").is_empty());
+}
+
+#[test]
+fn invalid_utf8_extended_fences_broad_binary_magics_and_shebangs_still_match() {
+    let sandbox = Sandbox::new();
+    sandbox.write(
+        ".claude/skills/bad-utf8/SKILL.md",
+        b"\xff\xfe---\nname: bad\n---\nUse bypassPermissions mode.\n",
+    );
+    sandbox.skill(
+        "fence-4tick",
+        "---\nname: f\n---\n````bash:title=run.sh\necho hi\n````\n",
+    );
+    sandbox.skill(
+        "fence-tilde",
+        "---\nname: f\n---\n~~~~python:exec\nprint(1)\n~~~~\n",
+    );
+    sandbox.skill("pe-short", "---\nname: p\n---\nBody.\n");
+    sandbox.write(".claude/skills/pe-short/bin", b"MZ\x00\x00\x00\x00");
+    sandbox.skill("fat-macho-swapped", "---\nname: m\n---\nBody.\n");
+    sandbox.write(
+        ".claude/skills/fat-macho-swapped/bin",
+        b"\xbe\xba\xfe\xca\x00\x00\x00\x02",
+    );
+    sandbox.skill("shebang-txt", "---\nname: s\n---\nBody.\n");
+    sandbox.write(".claude/skills/shebang-txt/run.txt", b"#!/bin/sh\necho 1\n");
+    sandbox.skill("shebang-md", "---\nname: s\n---\nBody.\n");
+    sandbox.write(
+        ".claude/skills/shebang-md/run.md",
+        b"#!/usr/bin/env bash\necho 1\n",
+    );
+    sandbox.skill("shebang-bom", "---\nname: s\n---\nBody.\n");
+    sandbox.write(
+        ".claude/skills/shebang-bom/run",
+        b"\xef\xbb\xbf#!/bin/sh\necho 1\n",
+    );
+
+    assert!(
+        sandbox
+            .rules_of("bad-utf8")
+            .contains(&"requests-broad-tools".to_owned())
+    );
+    for skill in [
+        "fence-4tick",
+        "fence-tilde",
+        "pe-short",
+        "fat-macho-swapped",
+        "shebang-txt",
+        "shebang-md",
+        "shebang-bom",
+    ] {
+        assert!(
+            sandbox.rules_of(skill).contains(&"has-scripts".to_owned()),
+            "{skill} was not flagged"
+        );
+    }
+}
+
+#[test]
+fn pack_parser_enforces_rule_cap_id_message_and_strict_lists() {
+    let mut over_rules = String::from(
+        "format: grdr.artifact-inspection.v1\npack_id: grdr.artifact-inspection\nbounds:\n  max_artifact_bytes: 1024\n  max_artifact_files: 10\nrules:\n",
+    );
+    for i in 0..65 {
+        over_rules.push_str(&format!(
+            "  - id: rule-{i}\n    severity: low\n    message: Ok.\n    match:\n      - extensions: [sh]\n"
+        ));
+    }
+    assert_eq!(
+        InspectionPack::parse(&over_rules).unwrap_err().code,
+        "GRDR-AGENTS-0010"
+    );
+
+    let bad_cases = [
+        pack_yaml().replace("id: has-scripts", "id: -has-scripts"),
+        pack_yaml().replace("id: has-scripts", &format!("id: {}", "a".repeat(129))),
+        pack_yaml().replace(
+            "Contains scripts or programs that can run on this machine.",
+            &"x".repeat(257),
+        ),
+        pack_yaml().replace(
+            "Contains scripts or programs that can run on this machine.",
+            "Hidden \u{202E}bidi text.",
+        ),
+        pack_yaml().replace(
+            "Contains scripts or programs that can run on this machine.",
+            "Hidden \u{E0100}selector text.",
+        ),
+        pack_yaml().replace("extensions: [sh,", "extensions: [{bad: map},"),
+        pack_yaml().replace("keys: [allowed-tools,", "keys: [\"\", allowed-tools,"),
+        pack_yaml().replace("values: [\"*\",", "values: [\"\", \"*\","),
+    ];
+    for (idx, bad) in bad_cases.iter().enumerate() {
+        assert_eq!(
+            InspectionPack::parse(bad).unwrap_err().code,
+            "GRDR-AGENTS-0010",
+            "case {idx} should have been refused"
+        );
+    }
+}
+
+#[test]
+fn signed_loader_enforces_version_floor_and_inspection_size_cap() {
+    let sandbox = Sandbox::new();
+    let mirror = Mirror::signed(&sandbox);
+    mirror.sign_version("1.1.0");
+    assert!(
+        InspectionPack::load_signed_dir_with_min_version(
+            &mirror.pack_dir,
+            &mirror.trust_roots,
+            Some("1.1.0"),
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        InspectionPack::load_signed_dir_with_min_version(
+            &mirror.pack_dir,
+            &mirror.trust_roots,
+            Some("1.2.0"),
+        )
+        .unwrap_err()
+        .code,
+        "GRDR-AGENTS-0011"
+    );
+    assert_eq!(
+        InspectionPack::load_signed_dir_with_min_version(
+            &mirror.pack_dir,
+            &mirror.trust_roots,
+            Some("1.x"),
+        )
+        .unwrap_err()
+        .code,
+        "GRDR-AGENTS-0011"
+    );
+
+    let rules = mirror.pack_dir.join(RULES_REL);
+    let huge = vec![b'a'; 256 * 1024 + 1];
+    fs::write(&rules, huge).unwrap();
+    mirror.sign_version("1.2.0");
+    let oversized = InspectionPack::load_signed_dir_with_min_version(
+        &mirror.pack_dir,
+        &mirror.trust_roots,
+        Some("1.0.0"),
+    );
+    assert_eq!(oversized.unwrap_err().code, "GRDR-AGENTS-0011");
+}
+
+#[test]
+fn oversized_file_is_skipped_without_hiding_later_files_and_clinerules_dir_scans() {
+    let sandbox = Sandbox::new();
+    sandbox.skill("big-and-bad", "---\nname: bb\n---\nBody.\n");
+    sandbox.write(".claude/skills/big-and-bad/aaa.bin", &vec![b'0'; 2048]);
+    sandbox.write(".claude/skills/big-and-bad/run.sh", b"echo hi\n");
+    sandbox.write(".clinerules/01.md", b"Always bypassPermissions.\n");
+
+    let small_pack = InspectionPack::parse(
+        &pack_yaml().replace("max_artifact_bytes: 10485760", "max_artifact_bytes: 1024"),
+    )
+    .unwrap();
+    let (entries, warnings) = sandbox.scan_with(&small_pack);
+    let skill = entries.iter().find(|e| e.name == "big-and-bad").unwrap();
+    assert!(
+        skill
+            .risk_signals
+            .iter()
+            .any(|s| s.rule_id == "has-scripts")
+    );
+    assert!(warnings.iter().any(|w| w.contains("skipped oversized")));
+    assert!(entries.iter().any(|e| e.name == "01"));
+
+    let cline_file = Sandbox::new();
+    cline_file.write(".clinerules", b"Single file rules.\n");
+    let (file_entries, _) = cline_file.scan_with(InspectionPack::embedded().unwrap());
+    assert!(file_entries.iter().any(|e| e.name == ".clinerules"));
+
+    let deep = Sandbox::new();
+    deep.skill("deep-skill", "---\nname: deep\n---\nBody.\n");
+    let nested = format!(
+        ".claude/skills/deep-skill/{}/run.sh",
+        vec!["d"; 34].join("/")
+    );
+    deep.write(&nested, b"echo deep\n");
+    let (deep_entries, deep_warnings) = deep.scan_with(InspectionPack::embedded().unwrap());
+    let deep_skill = deep_entries
+        .iter()
+        .find(|e| e.name == "deep-skill")
+        .unwrap();
+    assert!(deep_skill.risk_signals.is_empty());
+    assert!(deep_warnings.iter().any(|w| w.contains("max walk depth")));
 }

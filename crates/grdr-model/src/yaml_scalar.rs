@@ -117,7 +117,7 @@ pub(super) fn parse_inline_or_scalar(
     }
 }
 
-pub(super) fn split_map_key(line: &str) -> Result<Option<(String, &str)>, String> {
+pub fn split_map_key(line: &str) -> Result<Option<(String, &str)>, String> {
     let mut in_single = false;
     let mut in_double = false;
     let mut prev_esc = false;

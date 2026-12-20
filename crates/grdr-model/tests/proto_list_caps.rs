@@ -254,8 +254,17 @@ fn run_artifact_and_key_caps() -> Result<(), String> {
     let limits = caps()?;
 
     let flag_cap = to_len(limits.artifact_risk_signals)?;
+    let make_signals = |count: usize| -> Vec<pb::ArtifactRiskSignal> {
+        (0..count)
+            .map(|i| pb::ArtifactRiskSignal {
+                rule_id: format!("rule-{i}"),
+                severity: pb::FindingSeverity::Low as i32,
+                message: "Risk signal.".into(),
+            })
+            .collect()
+    };
     let ok_art = pb::ArtifactEntry {
-        risk_signals: vec![pb::ArtifactRiskSignal::default(); flag_cap],
+        risk_signals: make_signals(flag_cap),
         ..Default::default()
     };
     check_len(
@@ -265,7 +274,7 @@ fn run_artifact_and_key_caps() -> Result<(), String> {
     )?;
     check_over_limit(
         proto_to_artifact(pb::ArtifactEntry {
-            risk_signals: vec![pb::ArtifactRiskSignal::default(); flag_cap.saturating_add(1)],
+            risk_signals: make_signals(flag_cap.saturating_add(1)),
             ..Default::default()
         }),
         "artifact.risk_signals",

@@ -8,8 +8,9 @@ use std::sync::OnceLock;
 
 use grdr_schema::limits::load_embedded_limits;
 
+pub use crate::yaml_scalar::split_map_key;
 use crate::yaml_scalar::{
-    MAX_YAML_NESTING_DEPTH, ParseBudget, insert_unique_key, parse_inline_or_scalar, split_map_key,
+    MAX_YAML_NESTING_DEPTH, ParseBudget, insert_unique_key, parse_inline_or_scalar,
     strip_unquoted_comment,
 };
 

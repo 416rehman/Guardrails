@@ -153,8 +153,9 @@ fn is_floor_eligible_rule(rule: &PolicyRule) -> bool {
         "resource.provider",
         "resource.transport",
         "resource.kind",
-        "resource.digest_pinned",
-        "resource.risk_rules",
+        ".digest_pinned",
+        ".risk_rules",
+        "Grdr::Skill",
         "principal in",
         "principal.",
         " like ",
@@ -590,5 +591,74 @@ mod tests {
                 "binary floor missed subpath {target}"
             );
         }
+    }
+
+    #[test]
+    fn floor_compiler_skips_locked_forbids_referencing_skill_entity_attrs() {
+        let now = Timestamp::UNIX_EPOCH;
+        let skill_rule = |id: &str, cedar: &str| grdr_model::PolicyRule {
+            id: id.into(),
+            title: id.into(),
+            description: String::new(),
+            mode: Mode::Block,
+            min_grade: grdr_model::ApprovalGrade::G2,
+            enabled: true,
+            locked: true,
+            matcher: grdr_model::RuleMatch {
+                action_classes: vec![ActionClass::Exec],
+                target_prefixes: Vec::new(),
+                target_contains: vec!["deploy".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "Blocked skill action".into(),
+            cedar: Some(cedar.into()),
+        };
+        let pack = PolicyPack {
+            id: "custom.skill-floor".into(),
+            name: "Skill".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "custom".into(),
+            rules: vec![
+                skill_rule(
+                    "custom.skill-risk-rules",
+                    r#"@final("true")
+forbid(principal, action == Grdr::Action::"exec", resource) when {
+    Grdr::Skill::"deploy-helper".risk_rules.contains("has-scripts")
+};"#,
+                ),
+                skill_rule(
+                    "custom.skill-digest-pinned",
+                    r#"@final("true")
+forbid(principal, action == Grdr::Action::"exec", resource) when {
+    !Grdr::Skill::"deploy-helper".digest_pinned
+};"#,
+                ),
+                skill_rule(
+                    "custom.skill-kind",
+                    r#"@final("true")
+forbid(principal, action == Grdr::Action::"exec", resource) when {
+    Grdr::Skill::"deploy-helper".kind == "skill"
+};"#,
+                ),
+            ],
+            key_id: None,
+            signature: None,
+        };
+        let floor = compile_floor_table(std::slice::from_ref(&pack), now);
+        assert!(
+            floor.rules.is_empty(),
+            "expected no unconditional floor rules, got {:?}",
+            floor.rules
+        );
+        let bin = compile_binary_floor_table(&[pack]).unwrap();
+        assert!(
+            evaluate_binary_floor(&bin, ActionClass::Exec, true, &[], "claude-code", "deploy")
+                .unwrap()
+                .is_none()
+        );
     }
 }

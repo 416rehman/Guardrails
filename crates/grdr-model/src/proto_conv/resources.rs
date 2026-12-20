@@ -14,17 +14,17 @@ use super::enums::{
     control_point_to_proto, control_strength_to_proto, finding_severity_to_proto,
     install_profile_to_proto, mode_to_proto, on_failure_to_proto, proto_to_action_class,
     proto_to_artifact_kind, proto_to_artifact_scope, proto_to_assurance, proto_to_control_point,
-    proto_to_control_strength, proto_to_finding_severity, proto_to_install_profile, proto_to_mode,
-    proto_to_on_failure, proto_to_provenance, proto_to_span_kind, proto_to_tamper_grade,
-    proto_to_verdict, proto_to_visibility, provenance_to_proto, span_kind_to_proto,
-    tamper_grade_to_proto, validate_other_label, verdict_to_proto, visibility_to_proto,
+    proto_to_control_strength, proto_to_install_profile, proto_to_mode, proto_to_on_failure,
+    proto_to_provenance, proto_to_span_kind, proto_to_tamper_grade, proto_to_verdict,
+    proto_to_visibility, provenance_to_proto, span_kind_to_proto, tamper_grade_to_proto,
+    validate_other_label, verdict_to_proto, visibility_to_proto,
 };
+use super::enums_ops::proto_to_artifact_risk_signals;
 use super::workload::{proto_to_workload, workload_to_proto};
 use crate::{
-    ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, ArtifactRiskSignal, AssuranceRecord,
-    CheckinRefusal, ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry,
-    SecondaryAction, SessionSummary, TrustedKeyInfo, TurnSummary, UpdateReport, Verdict,
-    purposes_from_names,
+    ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
+    ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, SecondaryAction,
+    SessionSummary, TrustedKeyInfo, TurnSummary, UpdateReport, Verdict, purposes_from_names,
 };
 
 pub fn parse_ts(raw: &str) -> Result<Timestamp, String> {
@@ -162,11 +162,7 @@ pub fn artifact_to_proto(a: &ArtifactEntry) -> pb::ArtifactEntry {
 pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> {
     let kind = proto_to_artifact_kind(a.kind);
     let kind_other = validate_other_label(a.kind_other, kind == ArtifactKind::Other, "kind_other")?;
-    check_embedded_list_len(
-        a.risk_signals.len(),
-        |l| l.artifact_risk_signals,
-        "artifact.risk_signals",
-    )?;
+    let risk_signals = proto_to_artifact_risk_signals(a.risk_signals)?;
     check_embedded_list_len(
         a.source_agents.len(),
         |l| l.device_agents,
@@ -186,15 +182,7 @@ pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> 
         total_bytes: a.total_bytes,
         usage_count: a.usage_count,
         pinned: a.pinned,
-        risk_signals: a
-            .risk_signals
-            .into_iter()
-            .map(|signal| ArtifactRiskSignal {
-                rule_id: signal.rule_id,
-                severity: proto_to_finding_severity(signal.severity),
-                message: signal.message,
-            })
-            .collect(),
+        risk_signals,
         device_id: a.device_id,
         device_name: a.device_name,
         user_id: a.user_id,

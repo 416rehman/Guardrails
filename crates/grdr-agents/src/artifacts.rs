@@ -9,20 +9,39 @@ use std::sync::OnceLock;
 
 use jiff::Timestamp;
 
-use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope};
+use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope, CodedError};
 use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
 use crate::artifact_tables::{kind_row, scope_row};
 use crate::artifacts_scan::{ArtifactRouteSpec, ScanContext, scan_route_set};
-use crate::catalogue::{AgentCatalogue, ArtifactRoute};
+use crate::catalogue::{AgentCatalogue, ArtifactRoute, ArtifactRouteMode};
 use crate::inspection_pack::InspectionPack;
 use crate::resolved_set::ResolvedSet;
 
 const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
 
-static EMBEDDED_ARTIFACT_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
+static EMBEDDED_ARTIFACT_CATALOGUE: OnceLock<Result<AgentCatalogue, CodedError>> = OnceLock::new();
 
-type RouteKey = (usize, String, usize);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ModeKey {
+    SkillDirs,
+    PluginDirs,
+    Files(String),
+    File,
+}
+
+type RouteKey = (usize, String, usize, ModeKey);
+
+impl ModeKey {
+    fn from_mode(mode: &ArtifactRouteMode) -> Self {
+        match mode {
+            ArtifactRouteMode::SkillDirs => Self::SkillDirs,
+            ArtifactRouteMode::PluginDirs => Self::PluginDirs,
+            ArtifactRouteMode::Files { extension } => Self::Files(extension.to_ascii_lowercase()),
+            ArtifactRouteMode::File => Self::File,
+        }
+    }
+}
 
 fn push_route(
     specs: &mut BTreeMap<RouteKey, ArtifactRouteSpec>,
@@ -44,7 +63,12 @@ fn push_route(
     let (Some((scope_rank, _)), Some((kind_rank, _))) = (scope_row(scope), kind_row(kind)) else {
         return;
     };
-    let key = (scope_rank, rel.to_owned(), kind_rank);
+    let key = (
+        scope_rank,
+        rel.to_owned(),
+        kind_rank,
+        ModeKey::from_mode(&route.mode),
+    );
     specs
         .entry(key)
         .or_insert_with(|| ArtifactRouteSpec {
@@ -92,14 +116,21 @@ pub fn scan_artifacts_for_roots(
     scanned_paths: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> Vec<ArtifactEntry> {
-    let Some(catalogue) = EMBEDDED_ARTIFACT_CATALOGUE
-        .get_or_init(|| AgentCatalogue::embedded().ok())
-        .as_ref()
-    else {
-        return Vec::new();
+    let catalogue = match EMBEDDED_ARTIFACT_CATALOGUE.get_or_init(AgentCatalogue::embedded) {
+        Ok(catalogue) => catalogue,
+        Err(err) => {
+            warnings.push(format!("Embedded agent catalogue unavailable: {err}"));
+            return Vec::new();
+        }
     };
-    let Ok(inspection) = InspectionPack::embedded() else {
-        return Vec::new();
+    let inspection = match InspectionPack::embedded() {
+        Ok(pack) => pack,
+        Err(err) => {
+            warnings.push(format!(
+                "Embedded artifact-inspection pack unavailable: {err}"
+            ));
+            return Vec::new();
+        }
     };
     scan_artifacts_for_roots_with_catalogue(
         catalogue,

@@ -101,6 +101,7 @@ describe("inventory totals come from the server", () => {
     expect(signalClause("flagged")).toBe("risk_signals:*");
     expect(signalClause("clean")).toBe("NOT risk_signals:*");
     expect(signalClause("has-scripts")).toBe("risk_signals:has-scripts");
+    expect(signalClause("-leading-dash")).toBeNull();
     expect(signalClause("not_a_flag")).toBeNull();
   });
 

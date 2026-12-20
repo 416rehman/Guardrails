@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::collections::BTreeSet;
+
 use grdr_proto::common as pb;
 
+use crate::error::CODE_INVALID_INPUT;
+use crate::proto_conv::bounds::{check_embedded_list_len, embedded_limits};
 use crate::{
-    ArtifactKind, ArtifactScope, FindingClass, FindingLifecycle, FindingSeverity,
-    MAX_OTHER_LABEL_CHARS,
+    ArtifactKind, ArtifactRiskSignal, ArtifactScope, FindingClass, FindingLifecycle,
+    FindingSeverity, MAX_OTHER_LABEL_CHARS, validate_risk_signal_id, validate_risk_signal_message,
 };
 
 pub(crate) fn validate_other_label(
@@ -65,12 +69,51 @@ pub fn finding_severity_to_proto(val: FindingSeverity) -> i32 {
 }
 
 pub fn proto_to_finding_severity(val: i32) -> FindingSeverity {
-    match pb::FindingSeverity::try_from(val).ok() {
-        Some(pb::FindingSeverity::Medium) => FindingSeverity::Medium,
-        Some(pb::FindingSeverity::High) => FindingSeverity::High,
-        Some(pb::FindingSeverity::Critical) => FindingSeverity::Critical,
-        _ => FindingSeverity::Low,
+    proto_to_finding_severity_strict(val).unwrap_or(FindingSeverity::Low)
+}
+
+pub fn proto_to_finding_severity_strict(val: i32) -> Option<FindingSeverity> {
+    match pb::FindingSeverity::try_from(val).ok()? {
+        pb::FindingSeverity::Low => Some(FindingSeverity::Low),
+        pb::FindingSeverity::Medium => Some(FindingSeverity::Medium),
+        pb::FindingSeverity::High => Some(FindingSeverity::High),
+        pb::FindingSeverity::Critical => Some(FindingSeverity::Critical),
+        pb::FindingSeverity::Unspecified => None,
     }
+}
+
+pub(crate) fn proto_to_artifact_risk_signals(
+    signals: Vec<pb::ArtifactRiskSignal>,
+) -> Result<Vec<ArtifactRiskSignal>, String> {
+    check_embedded_list_len(
+        signals.len(),
+        |l| l.artifact_risk_signals,
+        "artifact.risk_signals",
+    )?;
+    let max_msg_chars = embedded_limits()?.endpoint.enrolment.server_text_max_chars;
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(signals.len());
+    for signal in signals {
+        validate_risk_signal_id(&signal.rule_id)
+            .map_err(|e| format!("{CODE_INVALID_INPUT}: `artifact.risk_signals.rule_id`: {e}"))?;
+        if !seen.insert(signal.rule_id.clone()) {
+            return Err(format!(
+                "{CODE_INVALID_INPUT}: duplicate `artifact.risk_signals.rule_id` `{}`",
+                signal.rule_id
+            ));
+        }
+        validate_risk_signal_message(&signal.message, max_msg_chars)
+            .map_err(|e| format!("{CODE_INVALID_INPUT}: `artifact.risk_signals.message`: {e}"))?;
+        let severity = proto_to_finding_severity_strict(signal.severity).ok_or_else(|| {
+            format!("{CODE_INVALID_INPUT}: `artifact.risk_signals.severity` must be specified")
+        })?;
+        out.push(ArtifactRiskSignal {
+            rule_id: signal.rule_id,
+            severity,
+            message: signal.message,
+        });
+    }
+    Ok(out)
 }
 
 pub fn finding_lifecycle_to_proto(val: FindingLifecycle) -> i32 {
@@ -306,6 +349,60 @@ mod tests {
             assert!(
                 proto_to_finding(base_finding.clone()).is_err(),
                 "expected rejection for finding_class_other={bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn artifact_risk_signals_reject_invalid_fields_duplicates_and_unspecified_severity() {
+        use grdr_proto::common as pb;
+
+        let make_art = |signals: Vec<pb::ArtifactRiskSignal>| pb::ArtifactEntry {
+            id: "art-1".into(),
+            kind: pb::ArtifactKind::Skill as i32,
+            scope: pb::ArtifactScope::Workspace as i32,
+            risk_signals: signals,
+            detected_at: "2026-06-01T12:00:00Z".into(),
+            ..Default::default()
+        };
+        let valid = |rule_id: &str| pb::ArtifactRiskSignal {
+            rule_id: rule_id.into(),
+            severity: pb::FindingSeverity::High as i32,
+            message: "Flags risky pattern.".into(),
+        };
+
+        assert!(proto_to_artifact(make_art(vec![valid("has-scripts")])).is_ok());
+        assert!(
+            proto_to_artifact(make_art(vec![valid("has-scripts"), valid("has-scripts")])).is_err()
+        );
+        for bad_id in ["", "-leading-dash", "Upper", "bad_char", &"a".repeat(129)] {
+            assert!(
+                proto_to_artifact(make_art(vec![valid(bad_id)])).is_err(),
+                "expected rejection for rule_id={bad_id:?}"
+            );
+        }
+        for bad_msg in [
+            "",
+            "   ",
+            "line\nbreak",
+            "bidi\u{202E}hide",
+            "zw\u{200B}space",
+            "vs\u{E0100}hidden",
+            &"m".repeat(257),
+        ] {
+            let mut sig = valid("has-scripts");
+            sig.message = bad_msg.into();
+            assert!(
+                proto_to_artifact(make_art(vec![sig])).is_err(),
+                "expected rejection for message={bad_msg:?}"
+            );
+        }
+        for bad_sev in [pb::FindingSeverity::Unspecified as i32, 9_999] {
+            let mut sig = valid("has-scripts");
+            sig.severity = bad_sev;
+            assert!(
+                proto_to_artifact(make_art(vec![sig])).is_err(),
+                "expected rejection for severity={bad_sev}"
             );
         }
     }

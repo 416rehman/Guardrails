@@ -42,11 +42,19 @@ pub(crate) fn build_artifact_entry(
             continue;
         }
         let remaining = bounds.max_artifact_bytes.saturating_sub(total_bytes);
-        let Ok(bytes) = ctx.fs.read_bounded_regular_bytes(file, remaining) else {
+        if remaining == 0 {
             warnings.push(format!(
-                "Artifact {name} exceeded size limit or unsafe file skipped."
+                "Artifact {name} exceeded size limit ({}); digest partial.",
+                bounds.max_artifact_bytes
             ));
             break;
+        }
+        let Ok(bytes) = ctx.fs.read_bounded_regular_bytes(file, remaining) else {
+            warnings.push(format!(
+                "Artifact {name} skipped oversized or unsafe file `{}`; digest partial.",
+                display_path(file)
+            ));
+            continue;
         };
         total_bytes = total_bytes.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         file_count = file_count.saturating_add(1);
@@ -59,13 +67,21 @@ pub(crate) fn build_artifact_entry(
             .unwrap_or(name)
             .replace('\\', "/");
 
+        let rel_bytes = rel.as_bytes();
+        let rel_len = u64::try_from(rel_bytes.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes();
+        let content_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_be_bytes();
         let mut leaf_hasher = Sha256Hasher::new();
-        leaf_hasher.update(rel.as_bytes());
-        leaf_hasher.update(b"\0");
+        leaf_hasher.update(&rel_len);
+        leaf_hasher.update(rel_bytes);
+        leaf_hasher.update(&content_len);
         leaf_hasher.update(&bytes);
         let leaf_digest = leaf_hasher.finalize_digest();
 
-        tree_hasher.update(rel.as_bytes());
+        tree_hasher.update(&rel_len);
+        tree_hasher.update(rel_bytes);
+        tree_hasher.update(b"\0");
         tree_hasher.update(&leaf_digest);
 
         ctx.inspection.inspect_file(file, &bytes, &mut inspection);
@@ -76,7 +92,7 @@ pub(crate) fn build_artifact_entry(
     }
     if inspection.unreadable_front_matter() {
         warnings.push(format!(
-            "Artifact {name} has front matter that is not valid YAML; only its text was inspected."
+            "Artifact {name} has front matter that is not valid YAML; fell back to raw line inspection."
         ));
     }
 

@@ -10,7 +10,9 @@ use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
 use grdr_discover::yaml::{YamlValue, parse_yaml};
-use grdr_model::{CodedError, FindingSeverity};
+use grdr_model::{
+    CodedError, FindingSeverity, validate_risk_signal_id, validate_risk_signal_message,
+};
 use grdr_schema::limits::load_embedded_limits;
 
 const EMBEDDED_RULES_YAML: &str =
@@ -47,6 +49,7 @@ pub(crate) enum Matcher {
         extensionless_only: bool,
         prefixes: Vec<Vec<u8>>,
     },
+    TextPrefixes(Vec<String>),
     TextContains(Vec<String>),
     FenceLabels(Vec<String>),
     FrontMatter {
@@ -94,7 +97,11 @@ impl InspectionPack {
     }
 
     fn read(yaml: &str) -> Result<Self, String> {
-        let limits = load_embedded_limits().map_err(|e| e.to_string())?.packs;
+        let all_limits = load_embedded_limits().map_err(|e| e.to_string())?;
+        let limits = all_limits.packs;
+        let max_rules = usize::try_from(all_limits.model.max_repeated_items.artifact_risk_signals)
+            .map_err(|_| "model.max_repeated_items.artifact_risk_signals overflows")?;
+        let max_message_chars = all_limits.endpoint.enrolment.server_text_max_chars;
         let max_bytes = usize::try_from(limits.artifact_inspection_max_kb)
             .ok()
             .and_then(|kib| kib.checked_mul(BYTES_PER_KIB))
@@ -114,7 +121,7 @@ impl InspectionPack {
             ceiling_bytes,
             u64::from(limits.artifact_scan_max_files),
         )?;
-        let rules = parse_rules(top.get("rules"))?;
+        let rules = parse_rules(top.get("rules"), max_rules, max_message_chars)?;
         let front_matter_keys = rules
             .iter()
             .flat_map(|rule| &rule.matchers)
@@ -153,14 +160,24 @@ fn parse_bounds(
     })
 }
 
-fn parse_rules(value: Option<&YamlValue>) -> Result<Vec<InspectionRule>, String> {
+fn parse_rules(
+    value: Option<&YamlValue>,
+    max_rules: usize,
+    max_message_chars: usize,
+) -> Result<Vec<InspectionRule>, String> {
     let seq = value
         .and_then(YamlValue::as_seq)
         .filter(|seq| !seq.is_empty())
         .ok_or("pack needs a non-empty `rules` list")?;
+    if seq.len() > max_rules {
+        return Err(format!(
+            "pack defines {} rules, exceeding model.max_repeated_items.artifact_risk_signals ({max_rules})",
+            seq.len()
+        ));
+    }
     let mut rules: Vec<InspectionRule> = Vec::with_capacity(seq.len());
     for item in seq {
-        let rule = parse_rule(item)?;
+        let rule = parse_rule(item, max_message_chars)?;
         if rules.iter().any(|seen| seen.id == rule.id) {
             return Err(format!("rule id `{}` appears twice", rule.id));
         }
@@ -169,24 +186,16 @@ fn parse_rules(value: Option<&YamlValue>) -> Result<Vec<InspectionRule>, String>
     Ok(rules)
 }
 
-fn parse_rule(item: &YamlValue) -> Result<InspectionRule, String> {
+fn parse_rule(item: &YamlValue, max_message_chars: usize) -> Result<InspectionRule, String> {
     let map = known_keys(item, &RULE_KEYS, "rule")?;
     let text = |key: &str| {
         map.get(key)
             .and_then(YamlValue::as_str)
-            .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
             .map(str::to_owned)
             .ok_or_else(|| format!("rule needs a plain-text `{key}`"))
     };
     let id = text("id")?;
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    {
-        return Err(format!(
-            "rule id `{id}` may hold only lower-case letters, digits and `-`"
-        ));
-    }
+    validate_risk_signal_id(&id)?;
     let severity = match text("severity")?.as_str() {
         "low" => FindingSeverity::Low,
         "medium" => FindingSeverity::Medium,
@@ -194,6 +203,9 @@ fn parse_rule(item: &YamlValue) -> Result<InspectionRule, String> {
         "critical" => FindingSeverity::Critical,
         other => return Err(format!("rule `{id}` has unknown severity `{other}`")),
     };
+    let message = text("message")?;
+    validate_risk_signal_message(&message, max_message_chars)
+        .map_err(|e| format!("rule `{id}`: {e}"))?;
     let matchers = map
         .get("match")
         .and_then(YamlValue::as_seq)
@@ -206,7 +218,7 @@ fn parse_rule(item: &YamlValue) -> Result<InspectionRule, String> {
     Ok(InspectionRule {
         id,
         severity,
-        message: text("message")?,
+        message,
         matchers,
     })
 }
@@ -214,10 +226,15 @@ fn parse_rule(item: &YamlValue) -> Result<InspectionRule, String> {
 fn parse_matcher(item: &YamlValue) -> Result<Matcher, String> {
     let map = item.as_map().ok_or("a matcher must be a map")?;
     let strings = |key: &str| -> Result<Vec<String>, String> {
-        map.get(key)
-            .map(YamlValue::to_string_list)
-            .filter(|list| !list.is_empty() && list.iter().all(|s| !s.is_empty()))
-            .ok_or_else(|| format!("matcher `{key}` needs a non-empty list of text"))
+        let list = map
+            .get(key)
+            .ok_or_else(|| format!("matcher `{key}` needs a non-empty list of text"))?
+            .try_to_string_list()
+            .map_err(|e| format!("matcher `{key}`: {e}"))?;
+        if list.is_empty() || list.iter().any(String::is_empty) {
+            return Err(format!("matcher `{key}` needs a non-empty list of text"));
+        }
+        Ok(list)
     };
     let lowered =
         |key: &str| strings(key).map(|list| list.iter().map(|s| s.to_lowercase()).collect());
@@ -235,6 +252,7 @@ fn parse_matcher(item: &YamlValue) -> Result<Matcher, String> {
                 .map(String::into_bytes)
                 .collect(),
         }),
+        ["text_prefix"] => Ok(Matcher::TextPrefixes(strings("text_prefix")?)),
         ["prefix_hex"] => Ok(Matcher::Prefix {
             extensionless_only: false,
             prefixes: strings("prefix_hex")?
@@ -263,12 +281,18 @@ fn parse_front_matter(value: Option<&YamlValue>) -> Result<Matcher, String> {
         &FRONT_MATTER_KEYS,
         "front_matter",
     )?;
-    let list = |key: &str| {
-        map.get(key)
-            .map(YamlValue::to_string_list)
-            .filter(|list| !list.is_empty())
-            .map(|list| list.iter().map(|s| s.to_lowercase()).collect())
-            .ok_or_else(|| format!("`front_matter.{key}` needs a non-empty list"))
+    let list = |key: &str| -> Result<Vec<String>, String> {
+        let items = map
+            .get(key)
+            .ok_or_else(|| format!("`front_matter.{key}` needs a non-empty list"))?
+            .try_to_string_list()
+            .map_err(|e| format!("`front_matter.{key}`: {e}"))?;
+        if items.is_empty() || items.iter().any(|s| s.trim().is_empty()) {
+            return Err(format!(
+                "`front_matter.{key}` needs a non-empty list of non-empty text"
+            ));
+        }
+        Ok(items.iter().map(|s| s.to_lowercase()).collect())
     };
     Ok(Matcher::FrontMatter {
         keys: list("keys")?,
