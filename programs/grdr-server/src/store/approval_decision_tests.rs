@@ -649,6 +649,39 @@ forbid (principal, action == Grdr::Action::"file.read", resource) when { resourc
     assert!(escalated.message.contains("G2"), "{}", escalated.message);
     assert!(reloaded.inner.read().await.grants.is_empty());
 
+    let upgraded = reloaded
+        .decide_approval_inner(
+            DEFAULT_TENANT,
+            "apr-disk",
+            decide_input(true),
+            "alice@acme.test",
+            Some(proof(ApprovalGrade::G2, false)),
+            None,
+            |g| reloaded.signing_key.sign_grant(g),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(upgraded.state, ApprovalState::Pending { .. }));
+    assert!(reloaded.inner.read().await.grants.is_empty());
+
+    let completed = reloaded
+        .decide_approval_inner(
+            DEFAULT_TENANT,
+            "apr-disk",
+            decide_input(true),
+            "bob@acme.test",
+            Some(proof(ApprovalGrade::G2, false)),
+            None,
+            |g| reloaded.signing_key.sign_grant(g),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(completed.state, ApprovalState::Approved { .. }));
+    assert_eq!(
+        reloaded.inner.read().await.grants[0].grade,
+        ApprovalGrade::G2
+    );
+
     let legacy: super::state_types::ApprovalQuorumVote =
         serde_json::from_str(r#"{"principal_id":"alice","proven_grade":"G2"}"#).unwrap();
     assert!(legacy.backup_eligible);

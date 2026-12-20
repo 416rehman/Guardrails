@@ -157,11 +157,27 @@ pub(super) fn evaluate_quorum_vote(
         .and_then(|by_id| by_id.get(approval_id))
         .cloned()
         .unwrap_or_default();
-    votes.push(ApprovalQuorumVote {
-        principal_id: actor.to_owned(),
+    let actor_trimmed = actor.trim();
+    let new_vote = ApprovalQuorumVote {
+        principal_id: actor_trimmed.to_owned(),
         proven_grade: proof.proven_grade,
         backup_eligible: proof.backup_eligible,
-    });
+    };
+    if let Some(existing) = votes
+        .iter_mut()
+        .find(|v| v.principal_id.trim().eq_ignore_ascii_case(actor_trimmed))
+    {
+        let existing_meta = ApprovalProofMeta {
+            proof_ref: "quorum-vote".to_owned(),
+            proven_grade: existing.proven_grade,
+            backup_eligible: existing.backup_eligible,
+        };
+        if validate_approval_proof(required_grade, Some(&existing_meta)).is_err() {
+            *existing = new_vote;
+            return Ok((votes, None));
+        }
+    }
+    votes.push(new_vote);
     if votes.len() < 2 {
         return Ok((votes, None));
     }
