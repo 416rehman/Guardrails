@@ -296,6 +296,7 @@ Generated automatically from `contracts/codes/registry.toml` (754 registered cod
 | `GRDR-ENGINE-0006` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0007` | `grdr-engine` | `programs/grdr-engine/src/infer_client.rs` |
 | `GRDR-ENGINE-0008` | `grdr-engine` | `programs/grdr-engine/src/reply_fit.rs` |
+| `GRDR-ENGINE-0009` | `grdr-engine` | `programs/grdr-engine/src/types.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
 | `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_credential.rs` |
 | `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
@@ -490,6 +491,7 @@ Generated automatically from `contracts/codes/registry.toml` (754 registered cod
 | `GRDR-LSTORE-0017` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0018` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0019` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
+| `GRDR-LSTORE-0020` | `grdr-store-local` | `crates/grdr-store-local/src/session_spill.rs` |
 | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
@@ -645,6 +647,7 @@ Generated automatically from `contracts/codes/registry.toml` (754 registered cod
 | `GRDR-SESS-0002` | `grdr-session-join` | `crates/grdr-session-join/src/lifecycle.rs` |
 | `GRDR-SESS-0003` | `grdr-session-join` | `crates/grdr-session-join/src/graph.rs` |
 | `GRDR-SESS-0004` | `grdr-session-join` | `crates/grdr-session-join/src/reconcile.rs` |
+| `GRDR-SESS-0005` | `grdr-session-join` | `crates/grdr-session-join/src/spill.rs` |
 | `GRDR-STORE-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |

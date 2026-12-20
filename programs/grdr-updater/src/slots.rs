@@ -876,10 +876,11 @@ mod tests {
             grdr_os_keystore::device_keystore::DeviceKeyDescriptor,
             grdr_os_keystore::device_keystore::DeviceKeyError,
         > {
-            self.load_existing_key(_label, _scope)?
-                .ok_or_else(|| grdr_os_keystore::device_keystore::DeviceKeyError::StoreFailed {
+            self.load_existing_key(_label, _scope)?.ok_or_else(|| {
+                grdr_os_keystore::device_keystore::DeviceKeyError::StoreFailed {
                     detail: "missing".into(),
-                })
+                }
+            })
         }
 
         fn load_existing_key(
@@ -1039,7 +1040,10 @@ mod tests {
         );
 
         assert_eq!(std::fs::read(&pack_file).unwrap(), pack_before);
-        assert!(!lkg_file.exists(), "LKG pack must not be written on sign failure");
+        assert!(
+            !lkg_file.exists(),
+            "LKG pack must not be written on sign failure"
+        );
         assert_eq!(std::fs::read(&journal_file).unwrap(), journal_before_bytes);
         assert_eq!(mgr.journal(), &journal_before);
         let _ = std::fs::remove_dir_all(&dir);

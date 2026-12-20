@@ -27,11 +27,12 @@ impl StateLock {
     /// Take the state folder's lock, or refuse while another updater holds it.
     pub fn acquire(state_root: &Path) -> Result<Self, UpdaterError> {
         let path = state_root.join(LOCK_FILE);
-        let file = open_nofollow_file(&path, OpenNofollowAccess::ReadWriteCreate, 0o600).map_err(
-            |e| UpdaterError::PathUnsafe {
-                detail: format!("open updater state lock: {e}"),
-            },
-        )?;
+        let file =
+            open_nofollow_file(&path, OpenNofollowAccess::ReadWriteCreate, 0o600).map_err(|e| {
+                UpdaterError::PathUnsafe {
+                    detail: format!("open updater state lock: {e}"),
+                }
+            })?;
         match file.try_lock() {
             Ok(()) => Ok(Self { _file: file, path }),
             Err(TryLockError::WouldBlock) => {
@@ -67,10 +68,8 @@ mod tests {
 
     #[test]
     fn acquire_rejects_symlinked_lock_file() {
-        let dir = private_test_base_dir().join(format!(
-            "grdr-lock-sym-{}",
-            uuid::Uuid::now_v7().simple()
-        ));
+        let dir = private_test_base_dir()
+            .join(format!("grdr-lock-sym-{}", uuid::Uuid::now_v7().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("victim");
         std::fs::write(&target, b"keep").unwrap();

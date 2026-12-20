@@ -30,9 +30,9 @@ use crate::dir_guard::{
 use crate::floor_compiler::CompiledFloorCache;
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{now_wall_checked, persist_snapshot};
+pub(crate) use crate::rule_state_backup::RuleStateBackup;
 use crate::sensor_ingest::SensorIngestLimiter;
 use crate::snapshot_custody::{AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, RECORDER_FILE};
-pub(crate) use crate::types::RuleStateBackup;
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
     DecisionOrigin, FleetEnrollment, ProcessIdentity, SupervisedProxyIdentity, UplinkState,
@@ -144,6 +144,10 @@ impl DaemonState {
             .as_ref()
             .map(|s| (s.approvals.clone(), s.approval_streaks.clone()))
             .unwrap_or_default();
+        let (org_intel_packs, org_intel_watermarks) = snap
+            .as_ref()
+            .map(|s| (s.org_intel_packs.clone(), s.org_intel_watermarks.clone()))
+            .unwrap_or_default();
         let (
             device_id,
             packs,
@@ -219,6 +223,7 @@ impl DaemonState {
                 &state_dir,
                 &signing_key,
                 &device_id,
+                dir_trust,
             )?;
         }
         let hostname = platform_hostname();
@@ -269,6 +274,10 @@ impl DaemonState {
             degraded_reason,
             sandbox_partial_reason: None,
             org_intel_degraded_reason: String::new(),
+            org_intel_packs,
+            org_intel_watermarks,
+            org_intel_finding_keys: Default::default(),
+            org_intel_active_on_engine: false,
             discovery,
             packs,
             grants,

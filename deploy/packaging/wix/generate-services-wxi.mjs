@@ -279,12 +279,10 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
   ];
   const coreDataDirAces = [];
   const coreStateDirAces = [];
-  const proxyDataDirAces = [];
   const filesAndBodies = new Map([
     ["grdr-services.wxi", defines],
     ["core-datadir-aces.wxi", coreDataDirAces],
     ["core-statedir-aces.wxi", coreStateDirAces],
-    ["proxy-datadir-aces.wxi", proxyDataDirAces],
   ]);
   const resolvedRoles = new Set();
 
@@ -339,8 +337,6 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
         coreDataDirAces.push(ace);
       } else if (feature === "Core" && dirId === "StateDir") {
         coreStateDirAces.push(ace);
-      } else if (feature === "Proxy" && dirId === "DataDir") {
-        proxyDataDirAces.push(ace);
       } else {
         throw new Error(`unmapped dir ACL target ${feature}/${dirId}`);
       }

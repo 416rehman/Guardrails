@@ -489,7 +489,9 @@ pub(crate) fn spawn_updater_into_slot(state: &DaemonState, spec: RestartSpec, no
             }
         }
         Err(err) => {
-            let retry_s = now.as_second().saturating_add(updater_retry_delay_secs(&err));
+            let retry_s = now
+                .as_second()
+                .saturating_add(updater_retry_delay_secs(&err));
             tracing::warn!(error = %err, "grdr-updater start refused; retaining spec for backoff");
             record_updater_start_error(state, &err.to_string());
             if let Ok(mut slot) = state.updater_child.lock() {
@@ -543,7 +545,11 @@ mod tests {
 
     #[test]
     fn fatal_updater_custody_codes_back_off_longer_than_transient_errors() {
-        for fatal in ["GRDR-UPDATER-0014", "GRDR-UPDATER-0015", "GRDR-UPDATER-0016"] {
+        for fatal in [
+            "GRDR-UPDATER-0014",
+            "GRDR-UPDATER-0015",
+            "GRDR-UPDATER-0016",
+        ] {
             let err = SupervisorError::ChildError(format!(
                 "handshake with grdr-updater failed: {fatal}: custody failed"
             ));

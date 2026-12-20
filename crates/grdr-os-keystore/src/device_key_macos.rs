@@ -123,9 +123,9 @@ mod darwin {
     use security_framework_sys::item::{kSecAttrTokenID, kSecAttrTokenIDSecureEnclave};
 
     use super::{
-        ECDSA_P256_SEC1_LEN, ERR_SEC_DUPLICATE_ITEM, ERR_SEC_ITEM_NOT_FOUND,
-        classify_cf_sec_code, classify_duplicate_lookup_result, classify_sec_code,
-        classify_token_id_match, validate_sec1_p256_bytes,
+        ECDSA_P256_SEC1_LEN, ERR_SEC_DUPLICATE_ITEM, ERR_SEC_ITEM_NOT_FOUND, classify_cf_sec_code,
+        classify_duplicate_lookup_result, classify_sec_code, classify_token_id_match,
+        validate_sec1_p256_bytes,
     };
     use crate::device_key_macos_access::{
         missing_access_group, own_keychain_access_group, with_access_group,

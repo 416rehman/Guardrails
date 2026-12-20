@@ -2697,6 +2697,7 @@ dependencies = [
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-identity",
+ "grdr-intel",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
@@ -2770,6 +2771,7 @@ dependencies = [
  "grdr-os-service",
  "grdr-peer-os",
  "grdr-ports",
+ "grdr-schema",
  "grdr-wire",
  "jiff 1.1.0",
  "serde",
@@ -3567,6 +3569,7 @@ dependencies = [
  "grdr-export",
  "grdr-identity",
  "grdr-integrations",
+ "grdr-intel",
  "grdr-jobs",
  "grdr-keys",
  "grdr-lake",
@@ -3637,18 +3640,21 @@ dependencies = [
  "grdr-model",
  "grdr-schema",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "grdr-store-local"
 version = "0.1.0"
 dependencies = [
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
  "grdr-ports",
  "grdr-ports-testkit",
  "grdr-proto",
  "grdr-schema",
+ "grdr-session-join",
  "jiff 1.1.0",
  "libc",
  "prost",
@@ -3735,6 +3741,7 @@ dependencies = [
  "clap",
  "grdr-compat",
  "grdr-crypto",
+ "grdr-intel",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
