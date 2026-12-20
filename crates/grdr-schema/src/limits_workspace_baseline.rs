@@ -42,9 +42,7 @@ pub(crate) fn parse_workspace_baseline(
     })
 }
 
-pub(crate) fn validate_workspace_baseline(
-    limits: &WorkspaceBaselineLimits,
-) -> Result<(), LimitsError> {
+pub fn validate_workspace_baseline(limits: &WorkspaceBaselineLimits) -> Result<(), LimitsError> {
     ensure_positive_u64("workspace_baseline.file_max_bytes", limits.file_max_bytes)?;
     ensure_positive_u64("workspace_baseline.files_max", u64::from(limits.files_max))?;
     ensure_positive_u64(

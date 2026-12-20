@@ -208,7 +208,7 @@ fn a_change_made_after_the_freeze_is_never_overwritten() -> TestResult {
     let incomplete = store.restore_snapshot(&ctx()?, &snapshot, &[]);
     assert_eq!(
         incomplete.err().map(|err| err.code),
-        Some("GRDR-LSTORE-0027".to_owned())
+        Some("GRDR-LSTORE-0028".to_owned())
     );
     Ok(())
 }

@@ -39,6 +39,9 @@ pub(crate) enum Prior {
         mode: Option<u32>,
     },
     Absent,
+    /// On-disk state already diverged from the baseline manifest before capture was called, so
+    /// the original baseline bytes are unknown and restore must report `NoPriorContent`.
+    Diverged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +61,10 @@ pub(crate) enum Lifecycle {
         frozen_at_ms: i64,
         changes: FrozenChanges,
     },
+    PartiallyRestored {
+        frozen_at_ms: i64,
+        changes: FrozenChanges,
+    },
     Restored {
         frozen_at_ms: i64,
         changes: FrozenChanges,
@@ -69,6 +76,7 @@ impl Lifecycle {
         match self {
             Self::Recording => "recording",
             Self::Frozen { .. } => "frozen",
+            Self::PartiallyRestored { .. } => "partially_restored",
             Self::Restored { .. } => "restored",
         }
     }
@@ -76,7 +84,9 @@ impl Lifecycle {
     pub(crate) fn port_state(&self) -> BaselineLifecycle {
         match self {
             Self::Recording => BaselineLifecycle::Active,
-            Self::Frozen { .. } => BaselineLifecycle::CircuitBreakerTripped,
+            Self::Frozen { .. } | Self::PartiallyRestored { .. } => {
+                BaselineLifecycle::CircuitBreakerTripped
+            }
             Self::Restored { .. } => BaselineLifecycle::Restored,
         }
     }

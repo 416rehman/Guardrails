@@ -191,19 +191,19 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
     if let Some(ctrl) = controls
         && receipt.verdict == Verdict::Allow
         && (req_needs_snapshot || receipt_needs_snapshot)
-        && let Err((rule_code, detail)) = ctrl.enforce_cow_snapshot_obligation(
+    {
+        let snapshot_targets =
+            grdr_llm_proto::egress_controls::extract_file_targets_from_json(&req.arguments);
+        if let Err((rule_code, detail)) = ctrl.enforce_cow_snapshot_obligation(
             &[ObligationKind::Snapshot],
             receipt.verdict,
             &ctx.session_id,
-            &[req
-                .target_hint
-                .clone()
-                .unwrap_or_else(|| attempt.target.clone())],
-        )
-    {
-        receipt.verdict = Verdict::Deny;
-        receipt.rule_id = Some(rule_code.to_owned());
-        receipt.reason = detail;
+            &snapshot_targets,
+        ) {
+            receipt.verdict = Verdict::Deny;
+            receipt.rule_id = Some(rule_code.to_owned());
+            receipt.reason = detail;
+        }
     }
 
     let mut broker = McpBroker::new(PreResolvedEngine { receipt });

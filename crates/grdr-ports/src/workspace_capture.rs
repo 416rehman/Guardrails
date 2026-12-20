@@ -9,7 +9,7 @@ use grdr_model::CodedError;
 /// snapshot, so a control point can honour the `snapshot` obligation before it allows the action.
 pub trait WorkspaceCapturePort: Send + Sync + std::fmt::Debug {
     /// Captures each of `targets` once: a later call for a path already captured changes nothing.
-    /// An empty `targets` only requires that `session_id` has a snapshot that is still recording.
-    /// An error means the control point must deny the action: the change would not be restorable.
+    /// Callers fulfilling a `snapshot` obligation must pass the concrete workspace file targets;
+    /// an error means the control point must deny the action: the change would not be restorable.
     fn capture_before_write(&self, session_id: &str, targets: &[String]) -> Result<(), CodedError>;
 }

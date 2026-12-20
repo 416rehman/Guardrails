@@ -5,11 +5,17 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
+use super::blobs::io_error;
 use super::error::BaselineError;
-use super::records::{Header, Lifecycle};
-use super::store::{BLOBS_DIR, CAPTURES_DIR, HEADER_FILE, WorkspaceBaselineStore};
+use super::records::Lifecycle;
+use super::store::{BLOBS_DIR, CAPTURES_DIR, WorkspaceBaselineStore};
+use crate::fs_hardening::is_symlink_or_reparse;
+
+const MAX_SNAPSHOT_DIRS_SCAN: usize = 1_024;
 
 pub(crate) struct RecordingSnapshot {
     pub snapshot_id: String,
@@ -21,6 +27,8 @@ pub(crate) struct RecordingSnapshot {
 #[derive(Default)]
 pub(crate) struct SessionIndex {
     recording: BTreeMap<String, RecordingSnapshot>,
+    last_scan_mtime: Option<SystemTime>,
+    scanned_once: bool,
 }
 
 impl SessionIndex {
@@ -48,8 +56,8 @@ impl SessionIndex {
 }
 
 impl WorkspaceBaselineStore {
-    /// Loads a session's recording snapshot from disk into the index when this process has not
-    /// seen it yet, as after a restart.
+    /// Loads recording snapshots from disk into the index when the store directory changed since
+    /// the last scan (or was not scanned yet), avoiding repeated O(N) scans for unknown sessions.
     pub(super) fn adopt_recording(
         &self,
         index: &mut SessionIndex,
@@ -58,25 +66,43 @@ impl WorkspaceBaselineStore {
         if index.contains(session_id) {
             return Ok(());
         }
-        let entries = fs::read_dir(&self.dir)
-            .map_err(|err| super::blobs::io_error("list", &self.dir, &err))?;
-        for entry in entries.flatten() {
+        let dir_mtime = fs::symlink_metadata(&self.dir)
+            .map_err(|err| io_error("inspect", &self.dir, &err))?
+            .modified()
+            .ok();
+        if index.scanned_once && dir_mtime.is_some() && dir_mtime == index.last_scan_mtime {
+            return Ok(());
+        }
+        let entries = fs::read_dir(&self.dir).map_err(|err| io_error("list", &self.dir, &err))?;
+        let mut scanned: usize = 0;
+        for entry in entries {
+            let entry = entry.map_err(|err| io_error("list", &self.dir, &err))?;
             let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let Ok(dir) = self.snapshot_dir(&id) else {
+            if !id.starts_with("wb_") {
                 continue;
+            }
+            scanned = scanned.saturating_add(1);
+            if scanned > MAX_SNAPSHOT_DIRS_SCAN {
+                return Err(BaselineError::Record(format!(
+                    "store exceeds {MAX_SNAPSHOT_DIRS_SCAN} snapshot directories"
+                )));
+            }
+            let dir = match self.snapshot_dir(&id) {
+                Ok(dir) => dir,
+                Err(BaselineError::Record(_)) => continue,
+                Err(err) => return Err(err),
             };
-            let (Ok(header), Ok(Lifecycle::Recording)) = (
-                self.read_json::<Header>(&dir.join(HEADER_FILE)),
-                self.read_lifecycle(&dir),
-            ) else {
+            let lifecycle = self.read_lifecycle(&dir)?;
+            if lifecycle != Lifecycle::Recording {
                 continue;
-            };
-            if header.session_id == session_id {
+            }
+            let header = self.read_header(&dir)?;
+            if !index.contains(&header.session_id) {
                 let (captured_files, captured_bytes) = self.captured_tally(&dir)?;
                 index.insert(
-                    session_id,
+                    &header.session_id,
                     RecordingSnapshot {
                         snapshot_id: header.snapshot_id,
                         root: PathBuf::from(header.root),
@@ -84,21 +110,47 @@ impl WorkspaceBaselineStore {
                         captured_bytes,
                     },
                 );
-                return Ok(());
             }
         }
+        index.scanned_once = true;
+        index.last_scan_mtime = dir_mtime;
         Ok(())
     }
 
-    fn captured_tally(&self, dir: &std::path::Path) -> Result<(u32, u64), BaselineError> {
-        let count = fs::read_dir(dir.join(CAPTURES_DIR))
-            .map_err(|err| super::blobs::io_error("list", dir, &err))?
-            .count();
-        let bytes = fs::read_dir(dir.join(BLOBS_DIR))
-            .map_err(|err| super::blobs::io_error("list", dir, &err))?
-            .flatten()
-            .filter_map(|entry| entry.metadata().ok())
-            .fold(0u64, |acc, meta| acc.saturating_add(meta.len()));
-        Ok((u32::try_from(count).unwrap_or(u32::MAX), bytes))
+    pub(super) fn captured_tally(&self, dir: &Path) -> Result<(u32, u64), BaselineError> {
+        let captures_dir = dir.join(CAPTURES_DIR);
+        let mut count: u32 = 0;
+        for entry in
+            fs::read_dir(&captures_dir).map_err(|err| io_error("list", &captures_dir, &err))?
+        {
+            let entry = entry.map_err(|err| io_error("list", &captures_dir, &err))?;
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                count = count.saturating_add(1);
+            }
+        }
+        let bytes = self.blob_bytes_tally(dir)?;
+        Ok((count, bytes))
+    }
+
+    pub(super) fn blob_bytes_tally(&self, dir: &Path) -> Result<u64, BaselineError> {
+        let blobs_dir = dir.join(BLOBS_DIR);
+        let mut total: u64 = 0;
+        for entry in fs::read_dir(&blobs_dir).map_err(|err| io_error("list", &blobs_dir, &err))? {
+            let entry = entry.map_err(|err| io_error("list", &blobs_dir, &err))?;
+            let path = entry.path();
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(io_error("inspect", &path, &err)),
+            };
+            if is_symlink_or_reparse(&meta) || !meta.is_file() {
+                return Err(BaselineError::Record(
+                    "blob entry is not a regular file".to_owned(),
+                ));
+            }
+            total = total.saturating_add(meta.len());
+        }
+        Ok(total)
     }
 }

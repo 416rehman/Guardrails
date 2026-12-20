@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+#![allow(
+    clippy::panic_in_result_fn,
+    reason = "a failed assertion is how these tests fail"
+)]
+
+use std::collections::BTreeSet;
+use std::error::Error;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use grdr_ports::BaselineLifecycle;
+use grdr_schema::limits::{WorkspaceBaselineLimits, load_embedded_limits};
+use grdr_store_local::workspace_baseline::{
+    BaselineError, NotRestorableReason, WorkspaceBaselineStore,
+};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
+
+struct Sandbox {
+    root: PathBuf,
+}
+
+impl Sandbox {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "grdr-wb-sec-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(root.join("ws"))?;
+        fs::create_dir_all(root.join("store"))?;
+        Ok(Self { root })
+    }
+
+    fn ws(&self) -> PathBuf {
+        self.root.join("ws")
+    }
+
+    fn store_with(
+        &self,
+        limits: WorkspaceBaselineLimits,
+    ) -> Result<WorkspaceBaselineStore, Box<dyn Error>> {
+        Ok(WorkspaceBaselineStore::open(
+            &self.root.join("store"),
+            limits,
+            [".git".to_owned()],
+        )?)
+    }
+
+    fn write(&self, rel: &str, body: &str) -> TestResult {
+        let path = self.ws().join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, body)?;
+        Ok(())
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn limits() -> Result<WorkspaceBaselineLimits, Box<dyn Error>> {
+    Ok(load_embedded_limits()?.workspace_baseline)
+}
+
+#[test]
+fn error_codes_are_unique_and_match_display_prefix() {
+    let errors = [
+        BaselineError::Root("r".into()),
+        BaselineError::TooManyFiles { max: 1 },
+        BaselineError::BadPath("p".into()),
+        BaselineError::FileTooLarge {
+            path: "f".into(),
+            max: 1,
+        },
+        BaselineError::SnapshotFull { max: 1 },
+        BaselineError::NoRecordingSnapshot,
+        BaselineError::WrongState {
+            id: "wb_x".into(),
+            actual: "a",
+            needed: "b",
+        },
+        BaselineError::RestoreIncomplete {
+            receipt_id: "rr_x".into(),
+            restored: 1,
+            left: 1,
+        },
+        BaselineError::Io("io".into()),
+        BaselineError::Record("rec".into()),
+        BaselineError::NotRegular("nr".into()),
+        BaselineError::SessionHasSnapshot("wb_y".into()),
+    ];
+    let mut seen = BTreeSet::new();
+    for err in &errors {
+        let code = err.code();
+        assert!(seen.insert(code), "duplicate code {code}");
+        assert!(err.to_string().starts_with(code), "{err}");
+    }
+    assert_eq!(seen.len(), 12);
+    assert!(seen.contains("GRDR-LSTORE-0021"));
+    assert!(seen.contains("GRDR-LSTORE-0032"));
+    assert!(!seen.contains("GRDR-LSTORE-0020"));
+}
+
+#[test]
+fn open_rejects_invalid_limits_and_bad_session_ids() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut bad = limits()?;
+    bad.file_max_bytes = 0;
+    assert!(sandbox.store_with(bad).is_err());
+
+    let mut inverted = limits()?;
+    inverted.file_max_bytes = inverted.snapshot_max_bytes.saturating_add(1);
+    assert!(sandbox.store_with(inverted).is_err());
+
+    let store = sandbox.store_with(limits()?)?;
+    for bad_sid in ["", "a/b", "a\\b", "bad\nid", &"s".repeat(129)] {
+        let err = store.create(bad_sid, &sandbox.ws(), 10).err();
+        assert!(matches!(err, Some(BaselineError::Record(_))), "{bad_sid:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn diverged_baseline_is_not_shadowed_by_late_capture() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "original")?;
+    let store = sandbox.store_with(limits()?)?;
+    let snap = store.create("sess-div", &sandbox.ws(), 10)?;
+
+    sandbox.write("a.txt", "shell edit before capture")?;
+    store.capture("sess-div", &["a.txt".to_owned()])?;
+    sandbox.write("a.txt", "agent edit after capture")?;
+    sandbox.write("untracked.txt", "shell created")?;
+    store.capture("sess-div", &["untracked.txt".to_owned()])?;
+    sandbox.write("untracked.txt", "agent edit")?;
+
+    store.freeze(&snap.snapshot_id)?;
+    let receipt = store.restore(&snap.snapshot_id, &[])?;
+    assert!(!receipt.is_complete());
+    assert_eq!(receipt.not_restorable.len(), 2);
+    for entry in &receipt.not_restorable {
+        assert_eq!(entry.reason, NotRestorableReason::NoPriorContent);
+    }
+    assert_eq!(
+        fs::read_to_string(sandbox.ws().join("a.txt"))?,
+        "agent edit after capture"
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.ws().join("untracked.txt"))?,
+        "agent edit"
+    );
+    assert_eq!(
+        store.snapshot_ref(&snap.snapshot_id)?.lifecycle,
+        BaselineLifecycle::CircuitBreakerTripped
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_max_bytes_is_enforced_with_dedup_on_capture_and_restore() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "1234567890")?;
+    sandbox.write("b.txt", "1234567890")?;
+    sandbox.write("c.txt", "abcdefghij")?;
+    let mut small = limits()?;
+    small.file_max_bytes = 16;
+    small.snapshot_max_bytes = 16;
+    let store = sandbox.store_with(small)?;
+    store.create("sess-cap", &sandbox.ws(), 10)?;
+
+    store.capture("sess-cap", &["a.txt".to_owned()])?;
+    // Identical content deduplicates so b.txt fits within the 16-byte cap.
+    store.capture("sess-cap", &["b.txt".to_owned()])?;
+    let err = store.capture("sess-cap", &["c.txt".to_owned()]).err();
+    assert!(matches!(err, Some(BaselineError::SnapshotFull { .. })));
+    Ok(())
+}
+
+#[test]
+fn restore_enforces_snapshot_max_bytes_when_keeping_replaced_content() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "1234567890")?;
+    let mut small = limits()?;
+    small.file_max_bytes = 16;
+    small.snapshot_max_bytes = 16;
+    let store = sandbox.store_with(small)?;
+    let snap = store.create("sess-rcap", &sandbox.ws(), 10)?;
+    store.capture("sess-rcap", &["a.txt".to_owned()])?;
+    // Distinct 10-byte replacement would push the 16-byte snapshot store to 20 bytes.
+    sandbox.write("a.txt", "abcdefghij")?;
+    store.freeze(&snap.snapshot_id)?;
+    let receipt = store.restore(&snap.snapshot_id, &[])?;
+    assert!(!receipt.is_complete());
+    assert_eq!(receipt.not_restorable.len(), 1);
+    assert_eq!(
+        receipt.not_restorable.first().map(|e| e.reason),
+        Some(NotRestorableReason::TooLargeToKeep)
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.ws().join("a.txt"))?,
+        "abcdefghij"
+    );
+    Ok(())
+}
+
+#[test]
+fn cross_process_capture_respects_external_freeze() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "alpha")?;
+    let store_a = sandbox.store_with(limits()?)?;
+    let store_b = sandbox.store_with(limits()?)?;
+    let snap = store_a.create("sess-xp", &sandbox.ws(), 10)?;
+    store_b.freeze(&snap.snapshot_id)?;
+    let err = store_a.capture("sess-xp", &["a.txt".to_owned()]).err();
+    assert!(matches!(err, Some(BaselineError::NoRecordingSnapshot)));
+    Ok(())
+}
+
+#[test]
+fn windows_reserved_names_and_trailing_dots_are_rejected() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("ok.txt", "ok")?;
+    let store = sandbox.store_with(limits()?)?;
+    store.create("sess-win", &sandbox.ws(), 10)?;
+    for name in ["CON", "nul.txt", "COM1", "lpt9.log", "foo.", "bar "] {
+        let err = store.capture("sess-win", &[name.to_owned()]).err();
+        assert!(matches!(err, Some(BaselineError::BadPath(_))), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn error_messages_redact_control_chars_and_long_ids() {
+    let noisy = format!("wb_{}\n{}", "a".repeat(200), "\x1b[31m");
+    let err = BaselineError::SessionHasSnapshot(noisy).to_string();
+    assert!(!err.contains('\n'));
+    assert!(!err.contains('\x1b'));
+    assert!(err.contains("..."));
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_strips_setuid_and_setgid_bits() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new()?;
+    sandbox.write("tool.sh", "#!/bin/sh\necho hi\n")?;
+    let file = sandbox.ws().join("tool.sh");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o4755))?;
+    let store = sandbox.store_with(limits()?)?;
+    let snap = store.create("sess-mode", &sandbox.ws(), 10)?;
+    store.capture("sess-mode", &["tool.sh".to_owned()])?;
+    sandbox.write("tool.sh", "#!/bin/sh\necho changed\n")?;
+    store.freeze(&snap.snapshot_id)?;
+    let receipt = store.restore(&snap.snapshot_id, &[])?;
+    assert!(receipt.is_complete());
+    let mode = fs::metadata(&file)?.permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o0755);
+    Ok(())
+}

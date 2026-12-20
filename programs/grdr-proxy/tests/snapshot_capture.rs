@@ -36,10 +36,9 @@ impl WorkspaceCapturePort for RecordingCapture {
 }
 
 fn controls() -> Result<ProxyRuntimeControls, Box<dyn Error>> {
-    let mut controls =
-        ProxyRuntimeControls::try_new(control_point_caps_without_hold(ControlPoint::Proxy))?;
-    controls.set_snapshot_support(ObligationSupport::Unsupported);
-    Ok(controls)
+    Ok(ProxyRuntimeControls::try_new(
+        control_point_caps_without_hold(ControlPoint::Proxy),
+    )?)
 }
 
 fn enforce(controls: &ProxyRuntimeControls) -> Result<Verdict, (&'static str, String)> {
@@ -52,9 +51,23 @@ fn enforce(controls: &ProxyRuntimeControls) -> Result<Verdict, (&'static str, St
 }
 
 #[test]
-fn snapshot_obligation_is_unmet_until_a_capture_capability_is_attached()
--> Result<(), Box<dyn Error>> {
-    let mut controls = controls()?;
+fn snapshot_obligation_fails_closed_by_default_and_without_a_port() -> Result<(), Box<dyn Error>> {
+    let mut caps = control_point_caps_without_hold(ControlPoint::Proxy);
+    caps.snapshot = ObligationSupport::Supported;
+    let mut controls = ProxyRuntimeControls::try_new(caps)?;
+    assert_eq!(
+        controls.control_point_caps.snapshot,
+        ObligationSupport::Unsupported
+    );
+    controls.set_snapshot_support(ObligationSupport::Supported);
+    assert_eq!(
+        controls.control_point_caps.snapshot,
+        ObligationSupport::Unsupported
+    );
+    let (rule, _) = enforce(&controls).unwrap_err();
+    assert_eq!(rule, "policy.obligation-unmet");
+
+    controls.control_point_caps.snapshot = ObligationSupport::Supported;
     let (rule, _) = enforce(&controls).unwrap_err();
     assert_eq!(rule, "policy.obligation-unmet");
 
@@ -65,6 +78,19 @@ fn snapshot_obligation_is_unmet_until_a_capture_capability_is_attached()
         *capture.calls.lock().unwrap(),
         [("sess-1".to_owned(), vec!["src/lib.rs".to_owned()])]
     );
+    Ok(())
+}
+
+#[test]
+fn empty_targets_fail_closed_even_with_an_attached_port() -> Result<(), Box<dyn Error>> {
+    let mut controls = controls()?;
+    let capture = Arc::new(RecordingCapture::default());
+    controls.attach_snapshot_capture(capture.clone());
+    let (rule, _) = controls
+        .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow, "sess-1", &[])
+        .unwrap_err();
+    assert_eq!(rule, "policy.obligation-unmet");
+    assert!(capture.calls.lock().unwrap().is_empty());
     Ok(())
 }
 

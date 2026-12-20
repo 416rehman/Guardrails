@@ -65,12 +65,13 @@ impl std::fmt::Debug for ZeroizedHmacKey {
 }
 
 impl ProxyRuntimeControls {
-    pub fn try_new(control_point_caps: ControlPointCaps) -> Result<Self, ProxyError> {
+    pub fn try_new(mut control_point_caps: ControlPointCaps) -> Result<Self, ProxyError> {
         let egress =
             EgressControls::try_new().map_err(|error| ProxyError::Transport(error.to_string()))?;
         let mut raw_key = Zeroizing::new([0u8; 32]);
         fill_random(raw_key.as_mut())
             .map_err(|e| ProxyError::Transport(format!("CSPRNG clipboard key init failed: {e}")))?;
+        control_point_caps.snapshot = ObligationSupport::Unsupported;
         Ok(Self {
             replica_state: ReplicaSyncState::Synchronized,
             sharded_kill_sessions: BTreeSet::new(),
@@ -177,16 +178,32 @@ impl ProxyRuntimeControls {
             })
     }
 
+    /// Sets snapshot obligation support. `Supported` requires an attached capture port; without
+    /// one the capability stays `Unsupported` so the obligation fails closed.
     pub fn set_snapshot_support(&mut self, support: ObligationSupport) {
-        self.control_point_caps.snapshot = support;
+        self.control_point_caps.snapshot = match support {
+            ObligationSupport::Supported if self.snapshot_capture.is_none() => {
+                ObligationSupport::Unsupported
+            }
+            other => other,
+        };
     }
 
     /// Makes the `snapshot` obligation satisfiable: from now on it is met only after `capture`
-    /// has copied the files the action is about to change (an empty target list needs only a
-    /// recording snapshot for the session).
+    /// has copied every concrete workspace file target the action is about to change.
     pub fn attach_snapshot_capture(&mut self, capture: Arc<dyn WorkspaceCapturePort>) {
         self.control_point_caps.snapshot = ObligationSupport::Supported;
         self.snapshot_capture = Some(capture);
+    }
+
+    #[must_use]
+    pub fn snapshot_capture_state(
+        &self,
+    ) -> (ObligationSupport, Option<Arc<dyn WorkspaceCapturePort>>) {
+        (
+            self.control_point_caps.snapshot,
+            self.snapshot_capture.clone(),
+        )
     }
 
     pub fn enforce_cow_snapshot_obligation(
@@ -196,25 +213,14 @@ impl ProxyRuntimeControls {
         session_id: &str,
         targets: &[String],
     ) -> Result<Verdict, (&'static str, String)> {
-        let verdict = enforce_snapshot_obligation(
+        enforce_cow_snapshot_with_capture(
             self.control_point_caps.snapshot,
+            self.snapshot_capture.as_deref(),
             obligations,
             verdict,
-            SNAPSHOT_UNMET_REASON,
-        )?;
-        if let Some(capture) = &self.snapshot_capture
-            && obligations.contains(&ObligationKind::Snapshot)
-        {
-            capture
-                .capture_before_write(session_id, targets)
-                .map_err(|err| {
-                    (
-                        "policy.obligation-unmet",
-                        format!("{SNAPSHOT_UNMET_REASON} ({})", err.code),
-                    )
-                })?;
-        }
-        Ok(verdict)
+            session_id,
+            targets,
+        )
     }
 
     pub fn record_phantom_misuse(
@@ -250,4 +256,67 @@ impl ProxyRuntimeControls {
         self.findings.push(ev.clone());
         ev
     }
+}
+
+pub(crate) fn enforce_cow_snapshot_with_capture(
+    support: ObligationSupport,
+    capture: Option<&dyn WorkspaceCapturePort>,
+    obligations: &[ObligationKind],
+    verdict: Verdict,
+    session_id: &str,
+    targets: &[String],
+) -> Result<Verdict, (&'static str, String)> {
+    let verdict =
+        enforce_snapshot_obligation(support, obligations, verdict, SNAPSHOT_UNMET_REASON)?;
+    if !obligations.contains(&ObligationKind::Snapshot) {
+        return Ok(verdict);
+    }
+    let Some(capture) = capture else {
+        return Err(("policy.obligation-unmet", SNAPSHOT_UNMET_REASON.to_owned()));
+    };
+    if targets.is_empty() {
+        return Err((
+            "policy.obligation-unmet",
+            format!("{SNAPSHOT_UNMET_REASON} (no concrete file targets)"),
+        ));
+    }
+    capture
+        .capture_before_write(session_id, targets)
+        .map_err(|err| {
+            (
+                "policy.obligation-unmet",
+                format!("{SNAPSHOT_UNMET_REASON} ({})", err.code),
+            )
+        })?;
+    Ok(verdict)
+}
+
+/// Clones the snapshot capability under `state.controls`, drops the mutex before disk I/O, and
+/// runs `capture_before_write` on Tokio's blocking pool.
+pub(crate) async fn enforce_snapshot_for_state<C: crate::ProxyDecisionClient + 'static>(
+    state: &crate::router::ProxyGatewayState<C>,
+    session_id: &str,
+    targets: &[String],
+) -> Result<(), (&'static str, String)> {
+    let (support, capture) = state.controls.lock().await.snapshot_capture_state();
+    let session_id = session_id.to_owned();
+    let targets = targets.to_vec();
+    tokio::task::spawn_blocking(move || {
+        enforce_cow_snapshot_with_capture(
+            support,
+            capture.as_deref(),
+            &[ObligationKind::Snapshot],
+            Verdict::Allow,
+            &session_id,
+            &targets,
+        )
+        .map(|_| ())
+    })
+    .await
+    .map_err(|_| {
+        (
+            "policy.obligation-unmet",
+            format!("{SNAPSHOT_UNMET_REASON} (capture worker failed)"),
+        )
+    })?
 }

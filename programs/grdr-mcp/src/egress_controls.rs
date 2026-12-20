@@ -56,7 +56,7 @@ fn new_decoy_registry() -> Result<DecoyRegistry, McpBrokerError> {
 }
 
 impl McpRuntimeControls {
-    pub fn try_new(control_point_caps: ControlPointCaps) -> Result<Self, McpBrokerError> {
+    pub fn try_new(mut control_point_caps: ControlPointCaps) -> Result<Self, McpBrokerError> {
         let egress = EgressControls::try_new()
             .map_err(|error| McpBrokerError::Transport(error.to_string()))?;
         let mut raw_key = Zeroizing::new([0u8; 32]);
@@ -64,6 +64,7 @@ impl McpRuntimeControls {
             McpBrokerError::Transport(format!("CSPRNG MCP hmac key init failed: {e}"))
         })?;
         let honeytokens = new_decoy_registry()?;
+        control_point_caps.snapshot = ObligationSupport::Unsupported;
         Ok(Self {
             honeytokens,
             clipboard_hmac_key: ZeroizedHmacKey(raw_key),
@@ -125,13 +126,19 @@ impl McpRuntimeControls {
             })
     }
 
+    /// Sets snapshot obligation support. `Supported` requires an attached capture port; without
+    /// one the capability stays `Unsupported` so the obligation fails closed.
     pub fn set_snapshot_support(&mut self, support: ObligationSupport) {
-        self.control_point_caps.snapshot = support;
+        self.control_point_caps.snapshot = match support {
+            ObligationSupport::Supported if self.snapshot_capture.is_none() => {
+                ObligationSupport::Unsupported
+            }
+            other => other,
+        };
     }
 
     /// Makes the `snapshot` obligation satisfiable: from now on it is met only after `capture`
-    /// has copied the files the action is about to change (an empty target list needs only a
-    /// recording snapshot for the session).
+    /// has copied every concrete workspace file target the action is about to change.
     pub fn attach_snapshot_capture(&mut self, capture: Arc<dyn WorkspaceCapturePort>) {
         self.control_point_caps.snapshot = ObligationSupport::Supported;
         self.snapshot_capture = Some(capture);
@@ -150,18 +157,26 @@ impl McpRuntimeControls {
             verdict,
             SNAPSHOT_UNMET_REASON,
         )?;
-        if let Some(capture) = &self.snapshot_capture
-            && obligations.contains(&ObligationKind::Snapshot)
-        {
-            capture
-                .capture_before_write(session_id, targets)
-                .map_err(|err| {
-                    (
-                        "policy.obligation-unmet",
-                        format!("{SNAPSHOT_UNMET_REASON} ({})", err.code),
-                    )
-                })?;
+        if !obligations.contains(&ObligationKind::Snapshot) {
+            return Ok(verdict);
         }
+        let Some(capture) = &self.snapshot_capture else {
+            return Err(("policy.obligation-unmet", SNAPSHOT_UNMET_REASON.to_owned()));
+        };
+        if targets.is_empty() {
+            return Err((
+                "policy.obligation-unmet",
+                format!("{SNAPSHOT_UNMET_REASON} (no concrete file targets)"),
+            ));
+        }
+        capture
+            .capture_before_write(session_id, targets)
+            .map_err(|err| {
+                (
+                    "policy.obligation-unmet",
+                    format!("{SNAPSHOT_UNMET_REASON} ({})", err.code),
+                )
+            })?;
         Ok(verdict)
     }
 }

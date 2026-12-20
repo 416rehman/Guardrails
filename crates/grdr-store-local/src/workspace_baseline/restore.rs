@@ -10,15 +10,15 @@ use grdr_crypto::{Sha256Hasher, encode_lower_hex, fill_random};
 
 use super::error::BaselineError;
 use super::freeze::now_ms;
+use super::fs_safety::verify_root_dir;
 use super::paths::{absolute_of, resolve_target};
 use super::records::{
     Header, Lifecycle, Manifest, Prior, RestoreAction, RestoreReceipt, RestoredPath,
 };
-use super::restore_apply::PathOutcome;
-use super::store::{
-    HEADER_FILE, LIFECYCLE_FILE, MANIFEST_FILE, RESTORES_DIR, WorkspaceBaselineStore,
-};
-use super::target::{current_digest, wanted_state};
+use super::restore_apply::{PathOutcome, RestorePathInput};
+use super::store::{LIFECYCLE_FILE, RESTORES_DIR, WorkspaceBaselineStore};
+use super::target::{current_state, wanted_state};
+use crate::fs_hardening::redact_path_label;
 
 const RECEIPT_ID_PREFIX: &str = "rr_";
 const RECEIPT_ID_RANDOM_BYTES: usize = 8;
@@ -50,11 +50,15 @@ impl WorkspaceBaselineStore {
         snapshot_id: &str,
         targets: &[String],
     ) -> Result<RestoreReceipt, BaselineError> {
-        let _index = self.lock_index()?;
+        let _guard = self.lock_store()?;
         let dir = self.snapshot_dir(snapshot_id)?;
-        let header = self.read_json::<Header>(&dir.join(HEADER_FILE))?;
+        let header: Header = self.read_header(&dir)?;
         let (frozen_at_ms, changes) = match self.read_lifecycle(&dir)? {
             Lifecycle::Frozen {
+                frozen_at_ms,
+                changes,
+            }
+            | Lifecycle::PartiallyRestored {
                 frozen_at_ms,
                 changes,
             }
@@ -71,10 +75,12 @@ impl WorkspaceBaselineStore {
             }
         };
         let root = PathBuf::from(&header.root);
+        verify_root_dir(&root)?;
         let selection = self.selection(&root, targets)?;
-        let manifest = self.read_json::<Manifest>(&dir.join(MANIFEST_FILE))?;
+        let manifest = self.read_manifest(&dir)?;
         let captures = self.load_captures(&dir)?;
         let blobs = self.blobs(&dir);
+        let mut used_bytes = self.blob_bytes_tally(&dir)?;
 
         let mut receipt = RestoreReceipt {
             receipt_id: new_receipt_id()?,
@@ -93,26 +99,76 @@ impl WorkspaceBaselineStore {
             }
             let wanted = wanted_state(path, &manifest, &captures);
             let abs = absolute_of(&root, path);
-            match self.restore_path(&blobs, path, &abs, frozen, &wanted)? {
-                PathOutcome::Unchanged => receipt.unchanged = receipt.unchanged.saturating_add(1),
-                PathOutcome::Restored(done) => receipt.restored.push(done),
-                PathOutcome::ChangedAfterFreeze => receipt.changed_after_freeze.push(path.clone()),
-                PathOutcome::NotRestorable(entry) => receipt.not_restorable.push(entry),
+            let outcome = self.restore_path(
+                &blobs,
+                RestorePathInput {
+                    root: &root,
+                    path,
+                    abs: &abs,
+                    frozen,
+                    wanted: &wanted,
+                },
+                &mut used_bytes,
+            );
+            match outcome {
+                Ok(PathOutcome::Unchanged) => {
+                    receipt.unchanged = receipt.unchanged.saturating_add(1)
+                }
+                Ok(PathOutcome::Restored(done)) => receipt.restored.push(done),
+                Ok(PathOutcome::ChangedAfterFreeze) => {
+                    receipt.changed_after_freeze.push(path.clone());
+                }
+                Ok(PathOutcome::NotRestorable(entry)) => receipt.not_restorable.push(entry),
+                Err(err) => {
+                    if !receipt.restored.is_empty() {
+                        let _ = self.write_json(
+                            &dir.join(RESTORES_DIR)
+                                .join(format!("{}.json", receipt.receipt_id)),
+                            &receipt,
+                            self.limits.manifest_max_bytes,
+                        );
+                        let _ = self.write_json(
+                            &dir.join(LIFECYCLE_FILE),
+                            &Lifecycle::PartiallyRestored {
+                                frozen_at_ms,
+                                changes: changes.clone(),
+                            },
+                            self.limits.manifest_max_bytes,
+                        );
+                    }
+                    return Err(err);
+                }
             }
         }
-        receipt.verified_digest_sha256 =
-            verify_restored(&root, &receipt.restored, &manifest, &captures)?;
+        let verified = verify_restored(
+            &root,
+            &receipt.restored,
+            &manifest,
+            &captures,
+            self.limits.snapshot_max_bytes,
+        )?;
+        receipt.verified_digest_sha256 = verified;
         self.write_json(
             &dir.join(RESTORES_DIR)
                 .join(format!("{}.json", receipt.receipt_id)),
             &receipt,
+            self.limits.manifest_max_bytes,
         )?;
-        self.write_json(
-            &dir.join(LIFECYCLE_FILE),
-            &Lifecycle::Restored {
+        let next_lifecycle = if receipt.is_complete() {
+            Lifecycle::Restored {
                 frozen_at_ms,
                 changes,
-            },
+            }
+        } else {
+            Lifecycle::PartiallyRestored {
+                frozen_at_ms,
+                changes,
+            }
+        };
+        self.write_json(
+            &dir.join(LIFECYCLE_FILE),
+            &next_lifecycle,
+            self.limits.manifest_max_bytes,
         )?;
         Ok(receipt)
     }
@@ -127,7 +183,7 @@ impl WorkspaceBaselineStore {
         }
         let mut selected = Vec::new();
         for target in targets {
-            if let Some(rel) = resolve_target(root, &self.excluded, target)? {
+            if let Some(rel) = resolve_target(root, &self.excluded_keys, target)? {
                 selected.push(rel);
             }
         }
@@ -141,12 +197,14 @@ fn verify_restored(
     restored: &[RestoredPath],
     manifest: &Manifest,
     captures: &BTreeMap<String, Prior>,
+    max_bytes: u64,
 ) -> Result<String, BaselineError> {
     let mut hasher = Sha256Hasher::new();
     let mut paths: Vec<&RestoredPath> = restored.iter().collect();
     paths.sort_by(|a, b| a.path.cmp(&b.path));
     for done in paths {
-        let on_disk = current_digest(&absolute_of(root, &done.path))?;
+        let abs = absolute_of(root, &done.path);
+        let on_disk = current_state(&abs, max_bytes)?.map(|(sha, _)| sha);
         let wanted = wanted_state(&done.path, manifest, captures);
         let expected = match done.action {
             RestoreAction::Rewritten => wanted.digest(),
@@ -155,7 +213,7 @@ fn verify_restored(
         if on_disk.as_deref() != expected {
             return Err(BaselineError::Io(format!(
                 "restored file {} does not match its snapshot state",
-                done.path
+                redact_path_label(&abs)
             )));
         }
         hasher.update(done.path.as_bytes());

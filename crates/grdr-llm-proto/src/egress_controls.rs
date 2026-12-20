@@ -12,6 +12,21 @@ use serde::Deserialize;
 use crate::ProtoError;
 
 const DEFAULT_MANIFEST: &str = include_str!("../schemas/egress_controls.json");
+const SINGLE_FILE_TARGET_KEYS: &[&str] = &[
+    "path",
+    "file_path",
+    "file",
+    "target_path",
+    "source_path",
+    "dest_path",
+    "destination",
+    "from",
+    "to",
+    "old_path",
+    "new_path",
+];
+const LIST_FILE_TARGET_KEYS: &[&str] = &["paths", "files", "file_paths", "targets"];
+const SYNTHETIC_TARGET_PREFIXES: &[&str] = &["production-target:"];
 
 #[derive(Debug, Clone, Deserialize)]
 struct ClipboardCommandRule {
@@ -152,6 +167,113 @@ pub fn enforce_snapshot_obligation(
     Ok(verdict)
 }
 
+/// Returns true when `raw` is empty, contains control bytes, is a URL, or carries a synthetic
+/// routing prefix rather than a workspace file path.
+#[must_use]
+pub fn is_synthetic_or_url_target(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
+        return true;
+    }
+    if trimmed.contains("://") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    SYNTHETIC_TARGET_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Extracts concrete file path targets structurally from a JSON tool argument payload.
+/// Skips URLs, synthetic prefixes, and empty strings, preserving order without duplicates.
+#[must_use]
+pub fn extract_file_targets_from_json(value: &serde_json::Value) -> Vec<String> {
+    const MAX_DEPTH: usize = 8;
+    const MAX_TARGETS: usize = 256;
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    collect_file_targets(value, 0, MAX_DEPTH, MAX_TARGETS, &mut seen, &mut out);
+    out
+}
+
+fn push_file_target(
+    raw: &str,
+    max_targets: usize,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    if out.len() >= max_targets || is_synthetic_or_url_target(raw) {
+        return;
+    }
+    let trimmed = raw.trim();
+    if seen.insert(trimmed.to_owned()) {
+        out.push(trimmed.to_owned());
+    }
+}
+
+fn collect_file_targets(
+    value: &serde_json::Value,
+    depth: usize,
+    max_depth: usize,
+    max_targets: usize,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    if depth > max_depth || out.len() >= max_targets {
+        return;
+    }
+    let Some(obj) = value.as_object() else {
+        return;
+    };
+    for (key, val) in obj {
+        let lower = key.to_ascii_lowercase();
+        if SINGLE_FILE_TARGET_KEYS.contains(&lower.as_str()) {
+            if let Some(s) = val.as_str() {
+                push_file_target(s, max_targets, seen, out);
+            }
+        } else if LIST_FILE_TARGET_KEYS.contains(&lower.as_str()) {
+            if let Some(arr) = val.as_array() {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        push_file_target(s, max_targets, seen, out);
+                    } else if item.is_object() {
+                        collect_file_targets(
+                            item,
+                            depth.saturating_add(1),
+                            max_depth,
+                            max_targets,
+                            seen,
+                            out,
+                        );
+                    }
+                }
+            }
+        } else if val.is_object() {
+            collect_file_targets(
+                val,
+                depth.saturating_add(1),
+                max_depth,
+                max_targets,
+                seen,
+                out,
+            );
+        } else if let Some(arr) = val.as_array() {
+            for item in arr {
+                if item.is_object() {
+                    collect_file_targets(
+                        item,
+                        depth.saturating_add(1),
+                        max_depth,
+                        max_targets,
+                        seen,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn matches_arg_patterns(words: &[&str], patterns: &[String]) -> bool {
     patterns.is_empty()
         || patterns
@@ -271,5 +393,27 @@ mod tests {
             ),
             Ok(Verdict::Deny)
         );
+    }
+
+    #[test]
+    fn file_target_extraction_skips_urls_synthetic_prefixes_and_duplicates() {
+        let args = serde_json::json!({
+            "path": "src/lib.rs",
+            "url": "https://example.test/not-a-file",
+            "target_path": "production-target:db",
+            "files": ["src/lib.rs", "src/main.rs", "mcp://tool/write"],
+            "edits": [
+                {"file_path": "crates/a.rs"},
+                {"destination": "  crates/b.rs  "}
+            ]
+        });
+        assert_eq!(
+            extract_file_targets_from_json(&args),
+            vec!["src/lib.rs", "src/main.rs", "crates/a.rs", "crates/b.rs"]
+        );
+        assert!(is_synthetic_or_url_target("mcp://server/tool"));
+        assert!(is_synthetic_or_url_target("production-target:foo"));
+        assert!(is_synthetic_or_url_target("  "));
+        assert!(!is_synthetic_or_url_target("src/lib.rs"));
     }
 }

@@ -13,6 +13,7 @@ mod blobs;
 mod capture;
 mod error;
 mod freeze;
+mod fs_safety;
 mod paths;
 mod port;
 mod records;

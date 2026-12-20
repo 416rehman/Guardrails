@@ -1,43 +1,62 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fmt;
+
 use grdr_model::CodedError;
 
-#[derive(Debug, thiserror::Error)]
+const MAX_DISPLAY_ID_CHARS: usize = 64;
+
+/// Strips control characters and caps untrusted IDs or digests before placing them in errors.
+#[must_use]
+pub(crate) fn redact_id(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if out.chars().count() >= MAX_DISPLAY_ID_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if ch.is_control() {
+            out.push('?');
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.is_empty() {
+        "<empty>".to_owned()
+    } else {
+        out
+    }
+}
+
+#[derive(Debug)]
 pub enum BaselineError {
-    #[error("GRDR-LSTORE-0020: workspace root is not a usable directory: {0}")]
     Root(String),
-    #[error("GRDR-LSTORE-0021: workspace holds more than {max} files")]
-    TooManyFiles { max: u32 },
-    #[error("GRDR-LSTORE-0022: path is outside the workspace or not representable: {0}")]
+    TooManyFiles {
+        max: u32,
+    },
     BadPath(String),
-    #[error("GRDR-LSTORE-0023: file is larger than the {max} byte snapshot cap: {path}")]
-    FileTooLarge { path: String, max: u64 },
-    #[error("GRDR-LSTORE-0024: snapshot already holds {max} bytes of prior content")]
-    SnapshotFull { max: u64 },
-    #[error("GRDR-LSTORE-0025: session has no snapshot that is still recording")]
+    FileTooLarge {
+        path: String,
+        max: u64,
+    },
+    SnapshotFull {
+        max: u64,
+    },
     NoRecordingSnapshot,
-    #[error("GRDR-LSTORE-0026: snapshot {id} is {actual}, but this step needs it {needed}")]
     WrongState {
         id: String,
         actual: &'static str,
         needed: &'static str,
     },
-    #[error(
-        "GRDR-LSTORE-0027: restore {receipt_id} is incomplete: {restored} restored, {left} left in place"
-    )]
     RestoreIncomplete {
         receipt_id: String,
         restored: u32,
         left: u32,
     },
-    #[error("GRDR-LSTORE-0028: snapshot store I/O failed: {0}")]
     Io(String),
-    #[error("GRDR-LSTORE-0029: snapshot record is unknown or unreadable: {0}")]
     Record(String),
-    #[error("GRDR-LSTORE-0030: not a regular file: {0}")]
     NotRegular(String),
-    #[error("GRDR-LSTORE-0031: session already has snapshot {0}")]
     SessionHasSnapshot(String),
 }
 
@@ -45,18 +64,62 @@ impl BaselineError {
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Root(_) => "GRDR-LSTORE-0020",
-            Self::TooManyFiles { .. } => "GRDR-LSTORE-0021",
-            Self::BadPath(_) => "GRDR-LSTORE-0022",
-            Self::FileTooLarge { .. } => "GRDR-LSTORE-0023",
-            Self::SnapshotFull { .. } => "GRDR-LSTORE-0024",
-            Self::NoRecordingSnapshot => "GRDR-LSTORE-0025",
-            Self::WrongState { .. } => "GRDR-LSTORE-0026",
-            Self::RestoreIncomplete { .. } => "GRDR-LSTORE-0027",
-            Self::Io(_) => "GRDR-LSTORE-0028",
-            Self::Record(_) => "GRDR-LSTORE-0029",
-            Self::NotRegular(_) => "GRDR-LSTORE-0030",
-            Self::SessionHasSnapshot(_) => "GRDR-LSTORE-0031",
+            Self::Root(_) => "GRDR-LSTORE-0021",
+            Self::TooManyFiles { .. } => "GRDR-LSTORE-0022",
+            Self::BadPath(_) => "GRDR-LSTORE-0023",
+            Self::FileTooLarge { .. } => "GRDR-LSTORE-0024",
+            Self::SnapshotFull { .. } => "GRDR-LSTORE-0025",
+            Self::NoRecordingSnapshot => "GRDR-LSTORE-0026",
+            Self::WrongState { .. } => "GRDR-LSTORE-0027",
+            Self::RestoreIncomplete { .. } => "GRDR-LSTORE-0028",
+            Self::Io(_) => "GRDR-LSTORE-0029",
+            Self::Record(_) => "GRDR-LSTORE-0030",
+            Self::NotRegular(_) => "GRDR-LSTORE-0031",
+            Self::SessionHasSnapshot(_) => "GRDR-LSTORE-0032",
+        }
+    }
+
+    fn write_message(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root(path) => write!(f, "workspace root is not a usable directory: {path}"),
+            Self::TooManyFiles { max } => write!(f, "workspace holds more than {max} files"),
+            Self::BadPath(path) => {
+                write!(
+                    f,
+                    "path is outside the workspace or not representable: {path}"
+                )
+            }
+            Self::FileTooLarge { path, max } => {
+                write!(f, "file is larger than the {max} byte snapshot cap: {path}")
+            }
+            Self::SnapshotFull { max } => {
+                write!(f, "snapshot already holds {max} bytes of prior content")
+            }
+            Self::NoRecordingSnapshot => {
+                f.write_str("session has no snapshot that is still recording")
+            }
+            Self::WrongState { id, actual, needed } => {
+                write!(
+                    f,
+                    "snapshot {} is {actual}, but this step needs it {needed}",
+                    redact_id(id)
+                )
+            }
+            Self::RestoreIncomplete {
+                receipt_id,
+                restored,
+                left,
+            } => write!(
+                f,
+                "restore {} is incomplete: {restored} restored, {left} left in place",
+                redact_id(receipt_id)
+            ),
+            Self::Io(detail) => write!(f, "snapshot store I/O failed: {detail}"),
+            Self::Record(detail) => write!(f, "snapshot record is unknown or unreadable: {detail}"),
+            Self::NotRegular(path) => write!(f, "not a regular file: {path}"),
+            Self::SessionHasSnapshot(id) => {
+                write!(f, "session already has snapshot {}", redact_id(id))
+            }
         }
     }
 
@@ -79,6 +142,15 @@ impl BaselineError {
         }
     }
 }
+
+impl fmt::Display for BaselineError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: ", self.code())?;
+        self.write_message(f)
+    }
+}
+
+impl std::error::Error for BaselineError {}
 
 impl From<BaselineError> for CodedError {
     fn from(err: BaselineError) -> Self {
