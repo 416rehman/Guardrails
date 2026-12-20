@@ -3,6 +3,7 @@
 
 //! Route, config, process, and assurance helpers for `discover.rs`.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,7 @@ use crate::parse::{
     read_json,
 };
 use crate::parse_yaml_mcp::extract_yaml_mcp_servers;
+use crate::resolved_set::{ResolvedSet, resolved_path};
 use crate::windows_process_parse::{WindowsProcessEntry, executable_basename};
 
 const MAX_CONFIG_READ_BYTES: u64 = 1_048_576;
@@ -126,6 +128,24 @@ pub(crate) fn scan_manifest_filesystem_routes(
             }
         }
     }
+}
+
+/// Adds one agent's MCP servers to the device inventory and returns how many distinct servers it
+/// declares. A server read from the same real file under the same name, whether through two
+/// routes of one agent or through two agents, is one entry that lists every agent.
+pub(crate) fn absorb_mcp_servers(
+    inventory: &mut ResolvedSet<McpServerEntry>,
+    declared: Vec<McpServerEntry>,
+) -> usize {
+    declared
+        .into_iter()
+        .map(|server| {
+            let file = resolved_path(Path::new(&server.config_path));
+            let name = server.name.clone();
+            inventory.absorb(file, &name, server)
+        })
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 pub(crate) fn build_program_identity(manifest: &AgentManifest, exe_path: &str) -> ProgramIdentity {

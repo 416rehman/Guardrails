@@ -5,6 +5,7 @@
 
 pub mod abom;
 pub mod abom_formats;
+mod artifact_identity;
 pub mod artifacts;
 mod artifacts_scan;
 pub mod blocks_catalogue;
@@ -34,6 +35,7 @@ pub mod lineage;
 pub mod mdm_render;
 mod parse;
 mod parse_yaml_mcp;
+mod resolved_set;
 pub mod snapshot_fs;
 #[cfg(test)]
 mod test_fs;

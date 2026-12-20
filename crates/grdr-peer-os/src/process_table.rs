@@ -114,12 +114,11 @@ fn command_line(dir: &std::path::Path) -> Option<String> {
     (!joined.trim().is_empty()).then_some(joined)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(any(windows, target_os = "linux"))]
     fn lists_this_process_within_the_cap() {
         let deadline = Duration::from_millis(500);
         let rows = list(100_000, deadline);

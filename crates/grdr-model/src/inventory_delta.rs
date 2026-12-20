@@ -241,6 +241,7 @@ mod tests {
             transport: "stdio".to_owned(),
             command: "npx".to_owned(),
             source_agent: "claude-code".to_owned(),
+            source_agents: vec!["claude-code".to_owned()],
             config_path: "~/.claude/settings.json".to_owned(),
             pinned: false,
         }

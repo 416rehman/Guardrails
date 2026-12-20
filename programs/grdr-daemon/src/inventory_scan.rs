@@ -437,6 +437,7 @@ mod tests {
                         kind_other: None,
                         scope: ArtifactScope::User,
                         source_agent: "Zephyr Agent".to_owned(),
+                        source_agents: vec!["Zephyr Agent".to_owned()],
                         path: format!("~/.zephyr/skills/{name}"),
                         content_digest: sha256_hex(&file.bytes),
                         file_count: 1,

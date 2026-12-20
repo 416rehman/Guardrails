@@ -48,6 +48,7 @@ pub(crate) fn extract_yaml_mcp_servers(
             transport: if url.is_some() { "http" } else { "stdio" }.to_owned(),
             command,
             source_agent: source_agent.to_owned(),
+            source_agents: vec![source_agent.to_owned()],
             config_path: display_path(config_path),
             pinned: cfg.get("digest").is_some() || cfg.get("sha256").is_some(),
         });

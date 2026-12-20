@@ -2463,7 +2463,7 @@ components:
         id:
           type: string
           title: id
-          description: Unique artifact identifier.
+          description: Stable identity over install scope, route and relative path; content_digest is the version.
         name:
           type: string
           title: name
@@ -2479,7 +2479,7 @@ components:
         sourceAgent:
           type: string
           title: source_agent
-          description: Originating agent harness.
+          description: 'First of source_agents: the originating agent harness.'
         path:
           type: string
           title: path
@@ -2536,6 +2536,12 @@ components:
             - "null"
           title: kind_other
           description: Optional custom artifact kind label when ARTIFACT_KIND_OTHER is used.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness whose route leads to this artifact, sorted by name.
       title: ArtifactEntry
       additionalProperties: false
       description: Discovered agent artifact such as a skill, rule, plugin, command, or subagent.
@@ -2966,7 +2972,7 @@ components:
         sourceAgent:
           type: string
           title: source_agent
-          description: Agent harness that declared this MCP server.
+          description: 'First of source_agents: the agent harness that declared this MCP server.'
         configPath:
           type: string
           title: config_path
@@ -2975,6 +2981,12 @@ components:
           type: boolean
           title: pinned
           description: True when pinned to an approved digest or manifest.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness that declares this server in the same configuration file, sorted by name.
       title: McpServerEntry
       additionalProperties: false
       description: Discovered MCP server transport configuration on an endpoint.

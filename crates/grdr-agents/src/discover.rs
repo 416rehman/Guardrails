@@ -29,10 +29,11 @@ use crate::artifacts::scan_artifacts_for_roots_with_catalogue;
 use crate::blocks_scan::{DetectedBuildingBlock, scan_workspace_building_blocks};
 use crate::catalogue::{AgentCatalogue, BuildingBlockCatalogue};
 use crate::discover_routes::{
-    assurance_for_hook, build_program_identity, empty_report, find_matching_process,
-    scan_manifest_filesystem_routes,
+    absorb_mcp_servers, assurance_for_hook, build_program_identity, empty_report,
+    find_matching_process, scan_manifest_filesystem_routes,
 };
 use crate::parse::display_path;
+use crate::resolved_set::ResolvedSet;
 use crate::windows_process_parse::WindowsProcessEntry;
 
 const SHADOW_AGENT_KIND: &str = "shadow-agent";
@@ -194,7 +195,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
     } = *input;
     let now = Timestamp::now();
     let mut agents = Vec::new();
-    let mut mcp_servers = Vec::new();
+    let mut mcp_servers = ResolvedSet::default();
     let mut scanned_paths = Vec::new();
     let mut warnings = Vec::new();
     let mut pass1 = Vec::new();
@@ -209,7 +210,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         let mut matched_routes = Vec::new();
         let mut primary_path: Option<PathBuf> = None;
         let mut hook_installed = false;
-        let mcp_before = mcp_servers.len();
+        let mut declared_mcp = Vec::new();
 
         scan_manifest_filesystem_routes(
             manifest,
@@ -221,7 +222,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             &mut matched_routes,
             &mut primary_path,
             &mut hook_installed,
-            &mut mcp_servers,
+            &mut declared_mcp,
             &mut scanned_paths,
             &mut warnings,
         );
@@ -234,7 +235,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
             catalogued_processes.insert(proc_entry.image_name.to_ascii_lowercase());
         }
 
-        let mcp_count = mcp_servers.len().saturating_sub(mcp_before);
+        let mcp_count = absorb_mcp_servers(&mut mcp_servers, declared_mcp);
         let match_state = evaluate_pass1_routes(matched_routes.len());
         if matched_routes.is_empty() {
             continue;
@@ -337,7 +338,7 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         arch: env::consts::ARCH.into(),
         install_profile: profile,
         agents,
-        mcp_servers,
+        mcp_servers: mcp_servers.into_entries(),
         artifacts,
         scanned_paths,
         warnings,

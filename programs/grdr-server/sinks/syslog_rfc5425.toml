@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "syslog_rfc5425"
+transport = "syslog"
+codec = "syslog_cef"
+streams = ["finding", "decision", "approval", "audit"]
+settings = ["port", "use_tls"]
+required_settings = ["port", "use_tls"]
+
+[auth]
+schemes = ["none"]
