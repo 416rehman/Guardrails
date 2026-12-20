@@ -241,6 +241,63 @@ fn windows_reserved_names_and_trailing_dots_are_rejected() -> TestResult {
 }
 
 #[test]
+fn subset_restore_keeps_partially_restored_until_all_changes_are_restored() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "alpha")?;
+    sandbox.write("b.txt", "bravo")?;
+    let store = sandbox.store_with(limits()?)?;
+    let snap = store.create("sess-sub", &sandbox.ws(), 10)?;
+    store.capture("sess-sub", &["a.txt".to_owned(), "b.txt".to_owned()])?;
+    sandbox.write("a.txt", "edit-a")?;
+    sandbox.write("b.txt", "edit-b")?;
+    store.freeze(&snap.snapshot_id)?;
+
+    let partial = store.restore(&snap.snapshot_id, &["a.txt".to_owned()])?;
+    assert!(partial.is_complete());
+    assert_eq!(
+        store.snapshot_ref(&snap.snapshot_id)?.lifecycle,
+        BaselineLifecycle::CircuitBreakerTripped
+    );
+    let lifecycle_text = fs::read_to_string(
+        sandbox
+            .root
+            .join("store")
+            .join(&snap.snapshot_id)
+            .join("lifecycle.json"),
+    )?;
+    assert!(lifecycle_text.contains("partially_restored"));
+
+    let full = store.restore(&snap.snapshot_id, &[])?;
+    assert!(full.is_complete());
+    assert_eq!(
+        store.snapshot_ref(&snap.snapshot_id)?.lifecycle,
+        BaselineLifecycle::Restored
+    );
+    Ok(())
+}
+
+#[test]
+fn staging_dir_is_ignored_and_same_tick_snapshot_is_adopted() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "alpha")?;
+    let staging = sandbox
+        .root
+        .join("store")
+        .join(".staging-wb_00000000000000000000000000000000");
+    fs::create_dir_all(&staging)?;
+    let store_a = sandbox.store_with(limits()?)?;
+    let store_b = sandbox.store_with(limits()?)?;
+    // Prime store_a with a miss before store_b creates a snapshot in the same mtime tick.
+    assert!(matches!(
+        store_a.capture("sess-late", &["a.txt".to_owned()]).err(),
+        Some(BaselineError::NoRecordingSnapshot)
+    ));
+    let _snap = store_b.create("sess-late", &sandbox.ws(), 10)?;
+    store_a.capture("sess-late", &["a.txt".to_owned()])?;
+    Ok(())
+}
+
+#[test]
 fn error_messages_redact_control_chars_and_long_ids() {
     let noisy = format!("wb_{}\n{}", "a".repeat(200), "\x1b[31m");
     let err = BaselineError::SessionHasSnapshot(noisy).to_string();

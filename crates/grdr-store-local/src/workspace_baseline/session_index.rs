@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use super::blobs::io_error;
 use super::error::BaselineError;
@@ -27,8 +26,6 @@ pub(crate) struct RecordingSnapshot {
 #[derive(Default)]
 pub(crate) struct SessionIndex {
     recording: BTreeMap<String, RecordingSnapshot>,
-    last_scan_mtime: Option<SystemTime>,
-    scanned_once: bool,
 }
 
 impl SessionIndex {
@@ -56,21 +53,14 @@ impl SessionIndex {
 }
 
 impl WorkspaceBaselineStore {
-    /// Loads recording snapshots from disk into the index when the store directory changed since
-    /// the last scan (or was not scanned yet), avoiding repeated O(N) scans for unknown sessions.
+    /// Scans published `wb_*` snapshot directories into the index on cache miss, bounded by
+    /// `MAX_SNAPSHOT_DIRS_SCAN`. Does not skip scans based on coarse directory mtime ticks.
     pub(super) fn adopt_recording(
         &self,
         index: &mut SessionIndex,
         session_id: &str,
     ) -> Result<(), BaselineError> {
         if index.contains(session_id) {
-            return Ok(());
-        }
-        let dir_mtime = fs::symlink_metadata(&self.dir)
-            .map_err(|err| io_error("inspect", &self.dir, &err))?
-            .modified()
-            .ok();
-        if index.scanned_once && dir_mtime.is_some() && dir_mtime == index.last_scan_mtime {
             return Ok(());
         }
         let entries = fs::read_dir(&self.dir).map_err(|err| io_error("list", &self.dir, &err))?;
@@ -112,8 +102,6 @@ impl WorkspaceBaselineStore {
                 );
             }
         }
-        index.scanned_once = true;
-        index.last_scan_mtime = dir_mtime;
         Ok(())
     }
 

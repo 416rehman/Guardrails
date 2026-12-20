@@ -143,32 +143,36 @@ impl WorkspaceBaselineStore {
             root_digest_sha256: root_digest(&files),
         };
         let snapshot_dir = self.snapshot_path(&header.snapshot_id)?;
-        fs::create_dir(&snapshot_dir).map_err(|err| io_error("create", &snapshot_dir, &err))?;
+        let staging_dir = self.dir.join(format!(".staging-{}", header.snapshot_id));
+        fs::create_dir(&staging_dir).map_err(|err| io_error("create", &staging_dir, &err))?;
         let init_res = (|| -> Result<(), BaselineError> {
             for sub in [CAPTURES_DIR, BLOBS_DIR, RESTORES_DIR] {
-                let sub_path = snapshot_dir.join(sub);
+                let sub_path = staging_dir.join(sub);
                 ensure_private_dir_all(&sub_path).map_err(BaselineError::Io)?;
             }
             self.write_json(
-                &snapshot_dir.join(MANIFEST_FILE),
+                &staging_dir.join(MANIFEST_FILE),
                 &Manifest { files },
                 self.limits.manifest_max_bytes,
             )?;
             self.write_json(
-                &snapshot_dir.join(HEADER_FILE),
+                &staging_dir.join(HEADER_FILE),
                 &header,
                 self.small_record_max(),
             )?;
             self.write_json(
-                &snapshot_dir.join(LIFECYCLE_FILE),
+                &staging_dir.join(LIFECYCLE_FILE),
                 &Lifecycle::Recording,
                 self.limits.manifest_max_bytes,
             )?;
+            sync_parent_dir(&staging_dir.join(LIFECYCLE_FILE)).map_err(BaselineError::Io)?;
+            fs::rename(&staging_dir, &snapshot_dir)
+                .map_err(|err| io_error("publish", &snapshot_dir, &err))?;
             sync_parent_dir(&snapshot_dir).map_err(BaselineError::Io)?;
             Ok(())
         })();
         if let Err(err) = init_res {
-            let _ = fs::remove_dir_all(&snapshot_dir);
+            let _ = fs::remove_dir_all(&staging_dir);
             return Err(err);
         }
         guard.index.insert(

@@ -364,18 +364,22 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
             let needs_snapshot = req.requires_cow_snapshot
                 || receipt.rule_id.as_deref() == Some("obligation.snapshot")
                 || receipt.reason.contains("obligation:snapshot");
-            if final_verdict == Verdict::Allow
-                && needs_snapshot
-                && let Err((rule_code, detail)) =
-                    crate::egress_controls::enforce_snapshot_for_state(
-                        &state,
-                        &attempt.session_id,
-                        &req.snapshot_targets,
-                    )
-                    .await
-            {
-                final_verdict = Verdict::Deny;
-                reason = format!("{rule_code}: {detail}");
+            if final_verdict == Verdict::Allow && needs_snapshot {
+                let res = match &req.snapshot_targets {
+                    Ok(targets) => {
+                        crate::egress_controls::enforce_snapshot_for_state(
+                            &state,
+                            &attempt.session_id,
+                            targets,
+                        )
+                        .await
+                    }
+                    Err(msg) => Err(("policy.obligation-unmet", format!("GRDR-PROXY-0003: {msg}"))),
+                };
+                if let Err((rule_code, detail)) = res {
+                    final_verdict = Verdict::Deny;
+                    reason = format!("{rule_code}: {detail}");
+                }
             }
             let blocked = final_verdict != Verdict::Allow;
             record_assurance(&state, &adapter_id, on_failure, blocked, false).await;

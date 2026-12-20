@@ -93,8 +93,10 @@ impl WorkspaceBaselineStore {
             not_restorable: Vec::new(),
             verified_digest_sha256: String::new(),
         };
+        let mut skipped_any = false;
         for (path, frozen) in &changes {
             if !is_selected(path, selection.as_deref()) {
+                skipped_any = true;
                 continue;
             }
             let wanted = wanted_state(path, &manifest, &captures);
@@ -121,32 +123,27 @@ impl WorkspaceBaselineStore {
                 Ok(PathOutcome::NotRestorable(entry)) => receipt.not_restorable.push(entry),
                 Err(err) => {
                     if !receipt.restored.is_empty() {
-                        let _ = self.write_json(
-                            &dir.join(RESTORES_DIR)
-                                .join(format!("{}.json", receipt.receipt_id)),
-                            &receipt,
-                            self.limits.manifest_max_bytes,
-                        );
-                        let _ = self.write_json(
-                            &dir.join(LIFECYCLE_FILE),
-                            &Lifecycle::PartiallyRestored {
-                                frozen_at_ms,
-                                changes: changes.clone(),
-                            },
-                            self.limits.manifest_max_bytes,
-                        );
+                        self.persist_partial_restore(&dir, frozen_at_ms, &changes, &receipt);
                     }
                     return Err(err);
                 }
             }
         }
-        let verified = verify_restored(
+        let verified = match verify_restored(
             &root,
             &receipt.restored,
             &manifest,
             &captures,
             self.limits.snapshot_max_bytes,
-        )?;
+        ) {
+            Ok(digest) => digest,
+            Err(err) => {
+                if !receipt.restored.is_empty() {
+                    self.persist_partial_restore(&dir, frozen_at_ms, &changes, &receipt);
+                }
+                return Err(err);
+            }
+        };
         receipt.verified_digest_sha256 = verified;
         self.write_json(
             &dir.join(RESTORES_DIR)
@@ -154,7 +151,7 @@ impl WorkspaceBaselineStore {
             &receipt,
             self.limits.manifest_max_bytes,
         )?;
-        let next_lifecycle = if receipt.is_complete() {
+        let next_lifecycle = if receipt.is_complete() && !skipped_any {
             Lifecycle::Restored {
                 frozen_at_ms,
                 changes,
@@ -171,6 +168,29 @@ impl WorkspaceBaselineStore {
             self.limits.manifest_max_bytes,
         )?;
         Ok(receipt)
+    }
+
+    fn persist_partial_restore(
+        &self,
+        dir: &Path,
+        frozen_at_ms: i64,
+        changes: &BTreeMap<String, Option<String>>,
+        receipt: &RestoreReceipt,
+    ) {
+        let _ = self.write_json(
+            &dir.join(RESTORES_DIR)
+                .join(format!("{}.json", receipt.receipt_id)),
+            receipt,
+            self.limits.manifest_max_bytes,
+        );
+        let _ = self.write_json(
+            &dir.join(LIFECYCLE_FILE),
+            &Lifecycle::PartiallyRestored {
+                frozen_at_ms,
+                changes: changes.clone(),
+            },
+            self.limits.manifest_max_bytes,
+        );
     }
 
     fn selection(

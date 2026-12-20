@@ -10,7 +10,7 @@ use std::path::Path;
 
 use grdr_crypto::sha256_hex;
 
-use super::blobs::{hash_file, io_error};
+use super::blobs::{PutOutcome, hash_file, io_error};
 use super::error::BaselineError;
 use super::fs_safety::verify_under_root_nofollow;
 use super::paths::{absolute_of, resolve_target};
@@ -129,8 +129,11 @@ impl WorkspaceBaselineStore {
                             max: self.limits.snapshot_max_bytes,
                         });
                     }
-                    let blob = match blobs.put_file(&abs, max_copy) {
-                        Ok(blob) => blob,
+                    let blob = match blobs.put_file(&abs, max_copy, Some(&expected.sha256)) {
+                        Ok(PutOutcome::Stored(blob)) => blob,
+                        Ok(PutOutcome::DigestMismatch) => {
+                            return self.record_diverged(recording, &record_path, rel);
+                        }
                         Err(BaselineError::FileTooLarge { .. })
                             if max_copy < self.limits.file_max_bytes =>
                         {
@@ -140,9 +143,6 @@ impl WorkspaceBaselineStore {
                         }
                         Err(err) => return Err(err),
                     };
-                    if blob.sha256 != expected.sha256 {
-                        return self.record_diverged(recording, &record_path, rel);
-                    }
                     if !blob.already_existed {
                         recording.captured_bytes =
                             recording.captured_bytes.saturating_add(blob.size);

@@ -198,19 +198,27 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
             || receipt.reason.contains("obligation:snapshot"))
     {
-        let snapshot_targets = parsed_req
-            .as_ref()
-            .map(|r| grdr_llm_proto::egress_controls::extract_file_targets_from_json(&r.arguments))
-            .unwrap_or_default();
-        if let Err((rule_code, detail)) = crate::egress_controls::enforce_snapshot_for_state(
-            &state,
-            &reg.session_id,
-            &snapshot_targets,
-        )
-        .await
-        {
-            final_verdict = Verdict::Deny;
-            denial_reason = format!("{rule_code}: {detail}");
+        let extracted = parsed_req.as_ref().map_or(Ok(Vec::new()), |r| {
+            grdr_llm_proto::egress_controls::extract_file_targets_from_json(&r.arguments)
+        });
+        match extracted {
+            Ok(snapshot_targets) => {
+                if let Err((rule_code, detail)) =
+                    crate::egress_controls::enforce_snapshot_for_state(
+                        &state,
+                        &reg.session_id,
+                        &snapshot_targets,
+                    )
+                    .await
+                {
+                    final_verdict = Verdict::Deny;
+                    denial_reason = format!("{rule_code}: {detail}");
+                }
+            }
+            Err(reason) => {
+                final_verdict = Verdict::Deny;
+                denial_reason = format!("policy.obligation-unmet: GRDR-PROXY-0003: {reason}");
+            }
         }
     }
     if final_verdict != Verdict::Allow {

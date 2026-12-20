@@ -186,14 +186,16 @@ pub fn is_synthetic_or_url_target(raw: &str) -> bool {
 
 /// Extracts concrete file path targets structurally from a JSON tool argument payload.
 /// Skips URLs, synthetic prefixes, and empty strings, preserving order without duplicates.
-#[must_use]
-pub fn extract_file_targets_from_json(value: &serde_json::Value) -> Vec<String> {
+/// Returns an error if nesting depth or distinct target count exceeds the safety bound.
+pub fn extract_file_targets_from_json(
+    value: &serde_json::Value,
+) -> Result<Vec<String>, &'static str> {
     const MAX_DEPTH: usize = 8;
     const MAX_TARGETS: usize = 256;
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    collect_file_targets(value, 0, MAX_DEPTH, MAX_TARGETS, &mut seen, &mut out);
-    out
+    collect_file_targets(value, 0, MAX_DEPTH, MAX_TARGETS, &mut seen, &mut out)?;
+    Ok(out)
 }
 
 fn push_file_target(
@@ -201,14 +203,20 @@ fn push_file_target(
     max_targets: usize,
     seen: &mut BTreeSet<String>,
     out: &mut Vec<String>,
-) {
-    if out.len() >= max_targets || is_synthetic_or_url_target(raw) {
-        return;
+) -> Result<(), &'static str> {
+    if is_synthetic_or_url_target(raw) {
+        return Ok(());
     }
     let trimmed = raw.trim();
-    if seen.insert(trimmed.to_owned()) {
-        out.push(trimmed.to_owned());
+    if seen.contains(trimmed) {
+        return Ok(());
     }
+    if out.len() >= max_targets {
+        return Err("file target count exceeds maximum limit");
+    }
+    seen.insert(trimmed.to_owned());
+    out.push(trimmed.to_owned());
+    Ok(())
 }
 
 fn collect_file_targets(
@@ -218,24 +226,24 @@ fn collect_file_targets(
     max_targets: usize,
     seen: &mut BTreeSet<String>,
     out: &mut Vec<String>,
-) {
-    if depth > max_depth || out.len() >= max_targets {
-        return;
+) -> Result<(), &'static str> {
+    if depth > max_depth {
+        return Err("file target nesting exceeds maximum depth");
     }
     let Some(obj) = value.as_object() else {
-        return;
+        return Ok(());
     };
     for (key, val) in obj {
         let lower = key.to_ascii_lowercase();
         if SINGLE_FILE_TARGET_KEYS.contains(&lower.as_str()) {
             if let Some(s) = val.as_str() {
-                push_file_target(s, max_targets, seen, out);
+                push_file_target(s, max_targets, seen, out)?;
             }
         } else if LIST_FILE_TARGET_KEYS.contains(&lower.as_str()) {
             if let Some(arr) = val.as_array() {
                 for item in arr {
                     if let Some(s) = item.as_str() {
-                        push_file_target(s, max_targets, seen, out);
+                        push_file_target(s, max_targets, seen, out)?;
                     } else if item.is_object() {
                         collect_file_targets(
                             item,
@@ -244,7 +252,7 @@ fn collect_file_targets(
                             max_targets,
                             seen,
                             out,
-                        );
+                        )?;
                     }
                 }
             }
@@ -256,7 +264,7 @@ fn collect_file_targets(
                 max_targets,
                 seen,
                 out,
-            );
+            )?;
         } else if let Some(arr) = val.as_array() {
             for item in arr {
                 if item.is_object() {
@@ -267,11 +275,12 @@ fn collect_file_targets(
                         max_targets,
                         seen,
                         out,
-                    );
+                    )?;
                 }
             }
         }
     }
+    Ok(())
 }
 
 fn matches_arg_patterns(words: &[&str], patterns: &[String]) -> bool {
@@ -409,7 +418,29 @@ mod tests {
         });
         assert_eq!(
             extract_file_targets_from_json(&args),
-            vec!["src/lib.rs", "src/main.rs", "crates/a.rs", "crates/b.rs"]
+            Ok(vec![
+                "src/lib.rs".to_owned(),
+                "src/main.rs".to_owned(),
+                "crates/a.rs".to_owned(),
+                "crates/b.rs".to_owned(),
+            ])
+        );
+        let mut deep = serde_json::json!({"path": "leaf.rs"});
+        for _ in 0..10 {
+            deep = serde_json::json!({"nested": deep});
+        }
+        assert!(extract_file_targets_from_json(&deep).is_err());
+
+        let many: Vec<serde_json::Value> = (0..257)
+            .map(|i| serde_json::Value::String(format!("f{i}.rs")))
+            .collect();
+        assert!(extract_file_targets_from_json(&serde_json::json!({"paths": many})).is_err());
+
+        let mut dupes: Vec<serde_json::Value> = vec!["same.rs".into(); 300];
+        dupes.push("other.rs".into());
+        assert_eq!(
+            extract_file_targets_from_json(&serde_json::json!({"paths": dupes})),
+            Ok(vec!["same.rs".to_owned(), "other.rs".to_owned()])
         );
         assert!(is_synthetic_or_url_target("mcp://server/tool"));
         assert!(is_synthetic_or_url_target("production-target:foo"));

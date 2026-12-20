@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::blobs::{BlobDir, WriteBlobRequest, io_error, verify_expected_destination};
+use super::blobs::{BlobDir, PutOutcome, WriteBlobRequest, io_error, verify_expected_destination};
 use super::error::BaselineError;
 use super::fs_safety::verify_under_root_nofollow;
 use super::records::{NotRestorable, NotRestorableReason, Prior, RestoreAction, RestoredPath};
@@ -77,14 +77,16 @@ impl WorkspaceBaselineStore {
                 if blobs.has_verified_blob(digest, self.limits.file_max_bytes)? {
                     Some(digest.clone())
                 } else {
-                    match blobs.put_file(abs, max_keep) {
-                        Ok(kept) if &kept.sha256 == digest => {
+                    match blobs.put_file(abs, max_keep, Some(digest)) {
+                        Ok(PutOutcome::Stored(kept)) => {
                             if !kept.already_existed {
                                 *used_bytes = used_bytes.saturating_add(kept.size);
                             }
                             Some(kept.sha256)
                         }
-                        Ok(_) => return Ok(PathOutcome::ChangedAfterFreeze),
+                        Ok(PutOutcome::DigestMismatch) => {
+                            return Ok(PathOutcome::ChangedAfterFreeze);
+                        }
                         Err(BaselineError::FileTooLarge { .. }) => {
                             return not_restorable(NotRestorableReason::TooLargeToKeep);
                         }

@@ -192,17 +192,24 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
         && receipt.verdict == Verdict::Allow
         && (req_needs_snapshot || receipt_needs_snapshot)
     {
-        let snapshot_targets =
-            grdr_llm_proto::egress_controls::extract_file_targets_from_json(&req.arguments);
-        if let Err((rule_code, detail)) = ctrl.enforce_cow_snapshot_obligation(
-            &[ObligationKind::Snapshot],
-            receipt.verdict,
-            &ctx.session_id,
-            &snapshot_targets,
-        ) {
-            receipt.verdict = Verdict::Deny;
-            receipt.rule_id = Some(rule_code.to_owned());
-            receipt.reason = detail;
+        match grdr_llm_proto::egress_controls::extract_file_targets_from_json(&req.arguments) {
+            Ok(snapshot_targets) => {
+                if let Err((rule_code, detail)) = ctrl.enforce_cow_snapshot_obligation(
+                    &[ObligationKind::Snapshot],
+                    receipt.verdict,
+                    &ctx.session_id,
+                    &snapshot_targets,
+                ) {
+                    receipt.verdict = Verdict::Deny;
+                    receipt.rule_id = Some(rule_code.to_owned());
+                    receipt.reason = detail;
+                }
+            }
+            Err(reason) => {
+                receipt.verdict = Verdict::Deny;
+                receipt.rule_id = Some("policy.obligation-unmet".to_owned());
+                receipt.reason = format!("GRDR-MCP-0007: {reason}");
+            }
         }
     }
 

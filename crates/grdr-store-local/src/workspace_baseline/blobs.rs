@@ -36,6 +36,11 @@ pub(crate) struct StoredBlob {
     pub already_existed: bool,
 }
 
+pub(crate) enum PutOutcome {
+    Stored(StoredBlob),
+    DigestMismatch,
+}
+
 pub(crate) struct WriteBlobRequest<'a> {
     pub root: &'a Path,
     pub sha256: &'a str,
@@ -133,9 +138,16 @@ impl BlobDir {
         }
     }
 
-    /// Copies `src` into the store, refusing a file over `max_bytes`. Reuses an existing blob only
-    /// after verifying it is a regular non-symlink file whose digest matches its name.
-    pub(crate) fn put_file(&self, src: &Path, max_bytes: u64) -> Result<StoredBlob, BaselineError> {
+    /// Copies `src` into the store, refusing a file over `max_bytes`. When `expected_sha256` is
+    /// given and the copied bytes do not match, deletes the temp file before renaming so no orphan
+    /// blob enters the store. Reuses an existing blob only after verifying it is a regular
+    /// non-symlink file whose digest matches its name.
+    pub(crate) fn put_file(
+        &self,
+        src: &Path,
+        max_bytes: u64,
+        expected_sha256: Option<&str>,
+    ) -> Result<PutOutcome, BaselineError> {
         let mut input = open_nofollow_read(src).map_err(|err| io_error("open", src, &err))?;
         let tmp_path = self.dir.join(temp_name(BLOB_TEMP_PREFIX)?);
         let mut tmp =
@@ -148,13 +160,20 @@ impl BlobDir {
                     max: max_bytes,
                 });
             }
+            if expected_sha256.is_some_and(|exp| sha256 != exp) {
+                return Ok(None);
+            }
             tmp.sync_all()
                 .map_err(|err| io_error("sync", &tmp_path, &err))?;
-            Ok((sha256, size))
+            Ok(Some((sha256, size)))
         });
         drop(tmp);
         let (sha256, size) = match finished {
-            Ok(done) => done,
+            Ok(Some(done)) => done,
+            Ok(None) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Ok(PutOutcome::DigestMismatch);
+            }
             Err(err) => {
                 let _ = fs::remove_file(&tmp_path);
                 return Err(err);
@@ -177,11 +196,11 @@ impl BlobDir {
                         redact_id(&sha256)
                     )));
                 }
-                Ok(StoredBlob {
+                Ok(PutOutcome::Stored(StoredBlob {
                     sha256,
                     size,
                     already_existed: true,
-                })
+                }))
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if let Err(err) = fs::rename(&tmp_path, &target) {
@@ -189,11 +208,11 @@ impl BlobDir {
                     return Err(io_error("store", &target, &err));
                 }
                 sync_parent_dir(&target).map_err(BaselineError::Io)?;
-                Ok(StoredBlob {
+                Ok(PutOutcome::Stored(StoredBlob {
                     sha256,
                     size,
                     already_existed: false,
-                })
+                }))
             }
             Err(err) => {
                 let _ = fs::remove_file(&tmp_path);
@@ -359,4 +378,27 @@ pub(crate) fn hash_file(
         });
     }
     Ok((sha256, size, file_identity(&meta)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mismatched_expected_sha256_leaves_no_orphan_blob_or_temp_file() {
+        let base = std::env::temp_dir().join(format!("grdr-wb-blob-{}", std::process::id()));
+        let blobs_dir = base.join("blobs");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&blobs_dir).expect("create blobs dir");
+        let src = base.join("input.txt");
+        fs::write(&src, b"hello").expect("write input");
+
+        let dir = BlobDir::new(blobs_dir.clone());
+        let wrong = "0".repeat(64);
+        let outcome = dir.put_file(&src, 64, Some(&wrong)).expect("put_file");
+        assert!(matches!(outcome, PutOutcome::DigestMismatch));
+        let remaining = fs::read_dir(&blobs_dir).expect("list blobs").count();
+        assert_eq!(remaining, 0);
+        let _ = fs::remove_dir_all(&base);
+    }
 }
