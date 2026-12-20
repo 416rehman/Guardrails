@@ -28,11 +28,11 @@ The setup command prints the path to `enrol.toml` in the volume. Copy it out wit
 
 For a mounted certificate, add read-only certificate directory mounts to the service and use `server init --tls mounted` with the paths inside the container. See the [server setup options](../../programs/grdr-server/README.md).
 
-The `ha` file requires `GRDR_PUBLIC_URL` set to the shared HTTPS Console origin, `GRDR_OPERATOR_HOST` set to the HTTPS Operator hostname, and three distinct tokens in `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Set `GRDR_CONSOLE_TLS_DIR` and `GRDR_OPERATOR_TLS_DIR` to directories containing the PEM certificate chain (`tls.crt`) and private key (`tls.key`) for each listener. It also needs `GRDR_POSTGRES_PASSWORD`, `GRDR_OUTBOX_KEY_FILE` (a root-owned 32-byte key file readable by group `65532`), and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`. Use `sslmode=verify-full` in both `GRDR_SCHEMA_POSTGRES_DSN` (the migration owner) and `GRDR_POSTGRES_DSN` (the application role).
+The `ha` file requires `GRDR_PUBLIC_URL` set to the shared HTTPS Console origin, `GRDR_OPERATOR_HOST` set to the HTTPS Operator hostname, and three distinct tokens in `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Set `GRDR_CONSOLE_TLS_DIR` and `GRDR_OPERATOR_TLS_DIR` to directories containing the PEM certificate chain (`tls.crt`) and private key (`tls.key`) for each listener. It also needs `GRDR_POSTGRES_PASSWORD`, `GRDR_OUTBOX_KEY_FILE` (a root-owned 32-byte key file readable by group `65532`), and the files named by `GRDR_CA_CERT_FILE`, `GRDR_PG_TLS_CERT_FILE` and `GRDR_PG_TLS_KEY_FILE`. It also needs `GRDR_OPERATOR_POSTGRES_DSN`, the login of the `grdr_operator` role that alone may read and write the Operator Plane's records. Use `sslmode=verify-full` in `GRDR_SCHEMA_POSTGRES_DSN` (the migration owner), `GRDR_POSTGRES_DSN` (the application role) and `GRDR_OPERATOR_POSTGRES_DSN`.
 
 For a fresh local database, bring up the `postgres` service first and provision the application login. As the migration owner, grant it default table and sequence privileges before running `docker compose -f deploy/compose/ha.yml up --build`. The `grdr-schema` service completes before the server starts. The migration ledger accepts changes only from the owner, and `grdr_delivery_key` / `grdr_job_fence` revoke write privileges on creation.
 
-The two DSNs must select the same host, database and default schema. The schema service checks both connections before applying changes. Earlier Compose files mounted the named volume outside the active PostgreSQL 18 data directory. Before replacing an existing PostgreSQL container from one of those files, take a logical backup from that container. Restore it to the PostgreSQL service using the corrected mount at `/var/lib/postgresql` before starting the schema service and the server.
+The three DSNs must select the same host, database and default schema, with a different role in each. The schema service checks the migration and application connections before applying changes, and the server refuses to start when the operator login holds anything but the Operator Plane's table, or when the application role holds that table. Earlier Compose files mounted the named volume outside the active PostgreSQL 18 data directory. Before replacing an existing PostgreSQL container from one of those files, take a logical backup from that container. Restore it to the PostgreSQL service using the corrected mount at `/var/lib/postgresql` before starting the schema service and the server.
 
 For a runtime login named `grdr_runtime`, the migration owner can configure the grants as follows.
 
@@ -44,6 +44,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT USAGE, SELECT ON SEQUENCES TO grdr_runtime;
 ```
+
+Create the operator login before the schema service runs, for example `CREATE ROLE grdr_operator LOGIN PASSWORD '<secret>';`. The schema service creates the role without a login when it is missing (the migration owner then needs `CREATEROLE`), grants it the Operator Plane's table and nothing else, and removes every other role's grant on that table, including the default privileges above.
 
 ## Related
 

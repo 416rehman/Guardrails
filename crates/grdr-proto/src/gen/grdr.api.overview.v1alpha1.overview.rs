@@ -520,6 +520,15 @@ pub struct SetupStep {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub detail: ::buffa::alloc::string::String,
+    /// Route id the step's button opens; empty when the step has no console action.
+    ///
+    /// Field 5: `action`
+    #[serde(
+        rename = "action",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub action: ::buffa::alloc::string::String,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -531,6 +540,7 @@ impl ::core::fmt::Debug for SetupStep {
             .field("label", &self.label)
             .field("done", &self.done)
             .field("detail", &self.detail)
+            .field("action", &self.action)
             .finish()
     }
 }
@@ -573,6 +583,9 @@ impl ::buffa::Message for SetupStep {
         if !self.detail.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.detail) as u64;
         }
+        if !self.action.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.action) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -594,6 +607,9 @@ impl ::buffa::Message for SetupStep {
         }
         if !self.detail.is_empty() {
             ::buffa::types::put_string_field(4u32, &self.detail, buf);
+        }
+        if !self.action.is_empty() {
+            ::buffa::types::put_string_field(5u32, &self.action, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -636,6 +652,13 @@ impl ::buffa::Message for SetupStep {
                 )?;
                 ::buffa::types::merge_string(&mut self.detail, buf)?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.action, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -648,6 +671,7 @@ impl ::buffa::Message for SetupStep {
         self.label.clear();
         self.done = false;
         self.detail.clear();
+        self.action.clear();
         self.__buffa_unknown_fields.clear();
     }
 }

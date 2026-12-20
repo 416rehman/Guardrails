@@ -51,6 +51,7 @@ grdr-review = { workspace = true }
 grdr-schema = { workspace = true, features = ["cedar"] }
 grdr-server-config = { workspace = true }
 grdr-strings = { workspace = true }
+grdr-update = { workspace = true }
 grdr-wire = { workspace = true }
 jiff = { workspace = true }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }

@@ -45,6 +45,7 @@ fn overview_setup_steps_to_proto(o: &OverviewResponse) -> Vec<api_pb::overview::
             label: s.label.clone(),
             done: s.done,
             detail: s.detail.clone(),
+            action: s.action.clone(),
             ..Default::default()
         })
         .collect()

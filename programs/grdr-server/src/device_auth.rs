@@ -33,8 +33,7 @@ use crate::routes::gitops::GitopsStore;
 use crate::routes::rest::rate_limit::{TrafficClass, rate_limited_response};
 use crate::store::AppState;
 use crate::store::device_credentials::{forbidden, invalid_proof};
-use trusted_proxy::client_ip;
-pub(crate) use trusted_proxy::{TrustedProxyCidr, parse_trusted_proxies};
+pub(crate) use trusted_proxy::{TrustedProxyCidr, client_ip, parse_trusted_proxies};
 
 pub(crate) const REST_INGEST_PATH: &str = "/v1/ingest";
 
@@ -129,14 +128,7 @@ pub(crate) async fn require_device_admin_for(
             "Use an authorised Console account.",
         ));
     }
-    let owner = state
-        .inner
-        .read()
-        .await
-        .respond
-        .device_orgs
-        .get(device_id)
-        .cloned();
+    let owner = state.device_org_owner(device_id).await?;
     match owner {
         Some(org) if org == auth.tenant_id => Ok(()),
         Some(_) => Err(CodedError::new(
@@ -438,11 +430,8 @@ pub(crate) async fn audit_denial<T>(
         Err(error) if error.code == crate::store::CODE_STORE_WRITER_STANDBY => Err(error.into()),
         Err(error) => {
             let org_id = state
-                .inner
-                .read()
-                .await
-                .org_for_device(&endpoint.proof.device_id)
-                .to_owned();
+                .org_for_device_or_credential(&endpoint.proof.device_id)
+                .await?;
             state
                 .audit_org_endpoint(
                     &org_id,
