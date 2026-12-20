@@ -155,7 +155,6 @@ describe("generated enum value tables and console filters", () => {
     const agentsSpy = vi.spyOn(api, "listAgentsPage").mockResolvedValue(emptyPage());
     renderWithProviders(
       <InventoryAgentsSection
-        devices={[]}
         globalQuery=""
         onSelectDevice={() => {}}
         urlSearch={{ assurance: "proxy" }}
@@ -169,7 +168,6 @@ describe("generated enum value tables and console filters", () => {
     const artifactsSpy = vi.spyOn(api, "listArtifactsPage").mockResolvedValue(emptyPage());
     renderWithProviders(
       <SkillsAndRulesView
-        devices={[]}
         globalQuery=""
         onSelectDevice={() => {}}
         urlSearch={{ kind: "rule", scope: "managed" }}
