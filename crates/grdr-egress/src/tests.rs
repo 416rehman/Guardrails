@@ -11,6 +11,7 @@ use axum::routing::{get, post};
 use grdr_schema::limits::load_embedded_limits;
 
 use super::*;
+use crate::retry_after::parse_retry_after;
 
 fn allowing(ranges: &[&str]) -> EgressPolicy {
     EgressPolicy::for_org(&OrgEgressSettings {
@@ -199,7 +200,7 @@ fn http_answers_map_to_one_delivery_outcome() {
         DeliveryOutcome::from_http(&resp(204), 3),
         DeliveryOutcome::Delivered { bytes_sent: 3, .. }
     ));
-    for status in [408, 429, 503] {
+    for status in [408, 425, 429, 503] {
         assert!(matches!(
             DeliveryOutcome::from_http(&resp(status), 3),
             DeliveryOutcome::RetryableFailure {
@@ -664,4 +665,53 @@ fn pem_cert(der: &[u8]) -> String {
         });
     }
     format!("-----BEGIN CERTIFICATE-----\n{out}\n-----END CERTIFICATE-----\n")
+}
+
+#[test]
+fn retry_after_accepts_seconds_and_http_dates() {
+    use jiff::Timestamp;
+
+    let now: Timestamp = "1994-11-06T08:49:07Z".parse().expect("timestamp");
+    assert_eq!(parse_retry_after("2", now), Some(2));
+    assert_eq!(parse_retry_after(" 120 ", now), Some(120));
+    assert_eq!(
+        parse_retry_after("999999999999999999999999", now),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        parse_retry_after("Sun, 06 Nov 1994 08:49:37 GMT", now),
+        Some(30)
+    );
+    assert_eq!(
+        parse_retry_after("Sun, 06 Nov 1994 08:00:00 GMT", now),
+        Some(0),
+        "a date in the past means retry now"
+    );
+    assert_eq!(parse_retry_after("soon", now), None);
+    assert_eq!(parse_retry_after("+5", now), None);
+    assert_eq!(parse_retry_after("-5", now), None);
+    assert_eq!(parse_retry_after("", now), None);
+}
+
+#[tokio::test]
+async fn send_reads_retry_after_from_a_date_header() {
+    let at = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(90))
+        .expect("later")
+        .strftime("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string();
+    let app = Router::new().route(
+        "/busy",
+        post(move || {
+            let at = at.clone();
+            async move { (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, at)]) }
+        }),
+    );
+    let addr = serve(app).await;
+    let policy = allowing(&["127.0.0.0/8"]);
+    let resp = send(&request(format!("http://{addr}/busy")), &policy)
+        .await
+        .expect("sent");
+    let wait = resp.retry_after_secs.expect("a wait");
+    assert!((60..=90).contains(&wait), "waited {wait}");
 }

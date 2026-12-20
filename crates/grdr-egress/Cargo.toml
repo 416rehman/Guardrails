@@ -16,6 +16,7 @@ grdr-schema = { workspace = true }
 grdr-wire = { workspace = true }
 idna = { workspace = true }
 ipnet = { workspace = true }
+jiff = { workspace = true }
 reqwest = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws-lc-rs"] }
 rustls-pki-types = { version = "1.16", default-features = false, features = ["std"] }

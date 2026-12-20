@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use ipnet::IpNet;
+use jiff::Timestamp;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
 use reqwest::{Client, ClientBuilder, Method, Proxy, Response};
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use url::Url;
 
 use crate::EgressError;
 use crate::policy::EgressPolicy;
+use crate::retry_after::parse_retry_after;
 use crate::target::{PinnedTarget, pin_url};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,7 +85,7 @@ pub async fn send_pinned(
         .headers()
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok());
+        .and_then(|value| parse_retry_after(value, Timestamp::now()));
     let headers = resp
         .headers()
         .iter()
