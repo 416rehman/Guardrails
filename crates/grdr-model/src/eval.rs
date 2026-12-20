@@ -170,6 +170,25 @@ pub fn essentials_pack_with_rules(rules: Vec<PolicyRule>) -> PolicyPack {
         version: PACK_ESSENTIALS_VERSION.into(),
         channel: "schema-policy".into(),
         rules,
+        declared_reads: [
+            "resource.classes",
+            "command.classes",
+            "path.in_workspace",
+            "context.recursive",
+            "context.session.labels",
+            "context.http.classes",
+            "context.cloud",
+            "context.tenant",
+            "config.change_classes",
+            "endpoint.port",
+            "context.child",
+            "user.identity",
+            "context.grants",
+            "context.assurance.control",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
         key_id: None,
         signature: None,
     }

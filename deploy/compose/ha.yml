@@ -1,6 +1,6 @@
 # High-availability reference evaluation topology for Docker Compose (docs/design/24 section 6).
 # For single-host evaluation and backup/restore drills; production ha belongs on Kubernetes or HA VMs.
-# Requires TLS-enabled PostgreSQL connection URI via GRDR_POSTGRES_DSN (sslmode=verify-full) and a mounted CA bundle.
+# Requires TLS-enabled PostgreSQL connection URIs via GRDR_POSTGRES_DSN and GRDR_OPERATOR_POSTGRES_DSN (sslmode=verify-full) and a mounted CA bundle.
 
 x-grdr-server-environment: &grdr-server-environment
   GRDR_SERVER_PROFILE: ha
@@ -17,7 +17,7 @@ x-grdr-server-environment: &grdr-server-environment
   GRDR_BACKUP_BUCKET: "${GRDR_BACKUP_BUCKET:-grdr-backup}"
   GRDR_OBJECT_STORE_PATH_STYLE: "${GRDR_OBJECT_STORE_PATH_STYLE:-true}"
   GRDR_POSTGRES_DSN: ${GRDR_POSTGRES_DSN:?set GRDR_POSTGRES_DSN with sslmode=verify-full}
-  GRDR_OPERATOR_POSTGRES_DSN: ${GRDR_OPERATOR_POSTGRES_DSN:?set the organisation directory role DSN}
+  GRDR_OPERATOR_POSTGRES_DSN: ${GRDR_OPERATOR_POSTGRES_DSN:?set GRDR_OPERATOR_POSTGRES_DSN to the grdr_operator login with sslmode=verify-full}
   GRDR_OUTBOX_KEY_FILE: /run/secrets/grdr_outbox_key
   GRDR_API_TOKEN: ${GRDR_API_TOKEN:?set GRDR_API_TOKEN before starting ha compose}
   GRDR_OPERATOR_TOKEN: ${GRDR_OPERATOR_TOKEN:?set GRDR_OPERATOR_TOKEN before starting ha compose}

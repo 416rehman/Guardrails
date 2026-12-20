@@ -431,10 +431,8 @@ impl AppState {
         let _ = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
         report.reported_at = report.reported_at.min(now);
 
+        let device_org = self.org_for_device_or_credential(&device_id).await?;
         let mut guard = self.inner.write().await;
-        let device_org = guard
-            .org_for_device(&device_id, self.org_id().as_str())
-            .to_owned();
         let audit = AuditEntry {
             organisation: Some(device_org.clone()),
             id: format!("aud_{}", Uuid::now_v7().simple()),

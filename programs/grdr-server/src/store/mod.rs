@@ -67,7 +67,9 @@ mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
 mod session_evidence;
+pub(crate) use session_evidence::receipt_matches_attempt;
 mod session_ops;
+pub(crate) mod setup_progress;
 mod state_types;
 pub(crate) mod support_access;
 pub(crate) mod support_access_audit;
@@ -86,6 +88,7 @@ mod surfaces_holds;
 mod surfaces_operator;
 mod surfaces_operator_helpers;
 mod surfaces_operator_ops;
+mod surfaces_operator_releases;
 #[cfg_attr(
     not(test),
     allow(
@@ -187,6 +190,7 @@ use grdr_proto::common::CollectionKind;
 use crate::aip::revision::RevisionTable;
 use crate::chat::ChatCallbacks;
 use crate::feed::EventFeed;
+use crate::fleet_key::FleetKey;
 use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
@@ -246,6 +250,7 @@ pub struct AppState {
     pub signing_key: SigningKeypair,
     /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
     pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,
+    pub(crate) fleet_key: Arc<FleetKey>,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
@@ -267,6 +272,7 @@ pub struct AppState {
     /// Serialises pending support audit flushes inside one process.
     pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) detect: Arc<crate::detect::DetectHost>,
     pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
     pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
     /// Makes store snapshots fail, to test what callers do when the store refuses a write.

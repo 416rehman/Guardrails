@@ -28,7 +28,7 @@ const MAX_CAS_RETRIES: usize = 32;
 pub(super) fn pg_overview(
     pg: &PostgresRelationalStore,
     org: &OrgId,
-    backend: &StorageBackend,
+    _backend: &StorageBackend,
 ) -> Result<OverviewResponse, CodedError> {
     let ctx = TenantCtx::Single(SingleCtx::new(org.clone()));
     let mut owned = StoreData {
@@ -75,7 +75,15 @@ pub(super) fn pg_overview(
     }
     let audit = decode_audit(pg.get_kv(&ctx, KV_NAMESPACE_STATE, AUDIT_KEY)?.as_deref())?;
     let kill_switch = owned.kill_switch.clone();
-    Ok(build_overview(&owned, &packs, kill_switch, &audit, backend))
+    let first_run = crate::store::surfaces_types::FirstRunPersistedState::default();
+    Ok(build_overview(
+        &owned,
+        &packs,
+        kill_switch,
+        &audit,
+        &first_run,
+        grdr_schema::setup::FactReading::NotChecked,
+    ))
 }
 
 pub(super) fn pg_audit_snapshot(

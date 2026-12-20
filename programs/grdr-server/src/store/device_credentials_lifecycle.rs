@@ -14,8 +14,8 @@ use grdr_wire::device_request::{
 use jiff::Timestamp;
 
 use super::{
-    CredentialStatus, DeviceCredentials, device_id_for_key, ensure_tenant_realm, forbidden,
-    invalid_proof, keys_match, not_enrolled, valid_key,
+    CredentialStatus, DeviceCredential, DeviceCredentials, device_id_for_key, ensure_tenant_realm,
+    forbidden, invalid_proof, keys_match, not_enrolled, valid_key,
 };
 use crate::store::AppState;
 use crate::store::deployment_credentials::require_issuing_key;
@@ -182,8 +182,22 @@ impl AppState {
     }
 }
 
+pub(super) fn is_active_credential(device: &DeviceCredential) -> bool {
+    matches!(device.status, CredentialStatus::Active)
+        && device.admission != DeviceAdmission::Released
+}
+
+pub(super) fn active_org_device_count(credentials: &DeviceCredentials, org_id: &str) -> usize {
+    credentials
+        .devices
+        .values()
+        .filter(|device| device.org_id == org_id && is_active_credential(device))
+        .count()
+}
+
 pub(in crate::store) fn check_enrol_slot(
     credentials: &DeviceCredentials,
+    org_id: &str,
     device_id: &str,
     key: &TrustedKeyInfo,
     existing_inventory: bool,
@@ -202,7 +216,7 @@ pub(in crate::store) fn check_enrol_slot(
     match previous.map(|device| &device.status) {
         Some(CredentialStatus::ReenrolmentAllowed(candidate)) if keys_match(candidate, key) => {}
         None if !existing_inventory && device_id == device_id_for_key(&key.public_key_b64) => {
-            if credentials.devices.len() >= max_devices {
+            if active_org_device_count(credentials, org_id) >= max_devices {
                 return Err(forbidden("Organisation device limit reached."));
             }
         }

@@ -63,6 +63,7 @@ pub(super) fn open_signing_key_and_storage(
         }
         StorageBackend::Ha {
             postgres_dsn,
+            operator_postgres_dsn,
             object_store_dir,
             state_dir,
         } => {
@@ -72,6 +73,7 @@ pub(super) fn open_signing_key_and_storage(
                 keys_state_dir,
                 object_store_dir,
                 postgres_dsn,
+                operator_postgres_dsn,
                 org,
                 policy,
                 trust,
@@ -81,6 +83,7 @@ pub(super) fn open_signing_key_and_storage(
         }
         StorageBackend::Distributed {
             postgres_dsn,
+            operator_postgres_dsn,
             nats_url,
             object_store_dir,
             state_dir,
@@ -91,6 +94,7 @@ pub(super) fn open_signing_key_and_storage(
                 keys_state_dir,
                 object_store_dir,
                 postgres_dsn,
+                operator_postgres_dsn,
                 nats_url,
                 org,
                 policy,

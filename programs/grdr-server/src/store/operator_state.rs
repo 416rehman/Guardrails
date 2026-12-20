@@ -107,6 +107,12 @@ pub(crate) trait TenantPort: Send + Sync {
         cutoff: Timestamp,
         orgs: &'a [OrgId],
     ) -> PortFuture<'a, ()>;
+
+    /// Reads fleet daemon versions and database schema health metadata for upgrade preflight.
+    fn preflight_metadata<'a>(&'a self) -> PortFuture<'a, (Vec<String>, Result<u32, CodedError>)>;
+
+    /// Probes the event lake manifest metadata without reading tenant event records.
+    fn event_lake_probe<'a>(&'a self) -> PortFuture<'a, Result<String, String>>;
 }
 
 pub(crate) type TenantAppsRegistry = Mutex<BTreeMap<OrgId, super::AppState>>;

@@ -3,7 +3,7 @@
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,6 +16,28 @@ const GET_PROVIDER_WORKSPACE_PATH =
   "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace";
 const STARTUP_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 250;
+const E2E_TARGET_RELEASE = "0.3.0";
+
+function seedE2eReleaseCatalogue(dataDir: string, repoRoot: string): void {
+  const upgradePath = JSON.parse(
+    readFileSync(join(repoRoot, "contracts", "upgrade-path.json"), "utf8"),
+  ) as { wire_major: number; schema_rev: number };
+  const releasesDir = join(dataDir, "releases");
+  mkdirSync(releasesDir, { recursive: true });
+  writeFileSync(
+    join(releasesDir, `${E2E_TARGET_RELEASE}.json`),
+    JSON.stringify({
+      schema_version: "grdr.release-manifest.v1",
+      bundle_version: E2E_TARGET_RELEASE,
+      channel: "stable",
+      released_at: "2026-12-01T00:00:00Z",
+      avoid: false,
+      wire_major: upgradePath.wire_major,
+      schema_rev: upgradePath.schema_rev,
+    }),
+    "utf8",
+  );
+}
 
 function resolveServerBinary(repoRoot: string): string {
   const fromEnv = process.env.GRDR_SERVER_BIN?.trim();
@@ -239,6 +261,7 @@ async function startEphemeralServer(
   const evaluateToken = `e2e-eval-${randomBytes(16).toString("hex")}`;
   const operatorToken = `e2e-operator-${randomBytes(16).toString("hex")}`;
   const dataDir = mkdtempSync(join(tmpdir(), "grdr-e2e-"));
+  seedE2eReleaseCatalogue(dataDir, repoRoot);
 
   const spawnInstance = async (extraArgs: string[]) => {
     const consolePort = await reserveEphemeralPort();
@@ -400,6 +423,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   if (hasOperatorDist) {
     process.env.GRDR_E2E_OPERATOR_BASE_URL = srv.operatorBaseUrl;
     process.env.GRDR_E2E_OPERATOR_TOKEN = srv.operatorToken;
+    process.env.GRDR_E2E_TARGET_VERSION = E2E_TARGET_RELEASE;
   }
 
   return async () => {

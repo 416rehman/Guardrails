@@ -12,6 +12,7 @@ mod jobs;
 mod jobs_lease;
 mod jobs_transfer;
 pub mod migrations;
+mod operator_store;
 mod organisations;
 mod outbox;
 mod outbox_import;
@@ -22,7 +23,7 @@ mod repos;
 mod repos_core;
 mod repos_kv;
 mod repos_token_use;
-mod runtime_role;
+mod role_checks;
 mod schema_credentials;
 mod schema_pg;
 mod scram;
@@ -44,6 +45,7 @@ pub use dialect::{
     rls_write_statements,
 };
 pub use migrations::POSTGRES_MIGRATIONS;
+pub use operator_store::{PairingIdentity, PostgresOperatorStore};
 pub use organisations::{InsertIdempotentOutcome, PostgresOrganisationDirectory};
 pub use outbox::{
     OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
@@ -57,8 +59,7 @@ pub use outbox_seal::{
     protected_data_error as outbox_protected_data_error,
 };
 pub use pool::{PgConnectionPool, PgPoolStats};
-pub use runtime_role::inspect_postgres_runtime_schema;
-pub use schema_pg::inspect_postgres_schema;
+pub use schema_pg::{inspect_postgres_runtime_schema, inspect_postgres_schema};
 pub use store::PostgresRelationalStore;
 pub use tls::tls_server_end_point_binding;
 pub use transport_policy::PostgresCaSource;
@@ -883,7 +884,7 @@ mod tests {
             .apply_schema(grdr_ports::SchemaApply::Additive)
             .unwrap();
         assert!(report.applied_now.is_empty());
-        assert_eq!(report.status.database_version, 7);
+        assert_eq!(report.status.database_version, 8);
         drop(store);
         let seen = srv.join().unwrap();
         assert!(seen.iter().any(|q| q.contains("pg_try_advisory_lock")));
@@ -899,7 +900,7 @@ mod tests {
         assert!(outbox.contains("privilege_type NOT IN ('SELECT', 'INSERT')"));
         assert!(outbox.contains("privilege_type NOT IN ('USAGE', 'SELECT')"));
 
-        let runtime_sql = runtime_role::runtime_role_sql_for_test();
+        let runtime_sql = role_checks::runtime_role_sql_for_test();
         assert!(runtime_sql.contains("'organisation'"));
         assert!(!runtime_sql.contains("'outbox_schedule'"));
         assert!(runtime_sql.contains("'token_use_schedule'"));
@@ -972,7 +973,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(status.database_version, 7);
+        assert_eq!(status.database_version, 8);
 
         let err = inspect_postgres_runtime_schema(|sql| {
             if sql.contains("to_regclass('schema_migrations')") {
@@ -1001,7 +1002,7 @@ mod tests {
         })
         .unwrap();
         assert!(!checked_role_before_expand);
-        assert_eq!(empty.pending.len(), 7);
+        assert_eq!(empty.pending.len(), 8);
     }
 
     #[test]

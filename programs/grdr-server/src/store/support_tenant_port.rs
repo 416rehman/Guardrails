@@ -40,6 +40,64 @@ impl TenantMaintenance {
         guard.get(org).cloned()
     }
 
+    pub(super) async fn preflight_metadata_for(
+        &self,
+    ) -> Result<(Vec<String>, Result<u32, CodedError>), CodedError> {
+        let apps = self.all_open_apps();
+        let mut fleet_versions = Vec::new();
+        let mut database_schema = Ok(0_u32);
+        let mut saw_schema = false;
+        for app in apps {
+            let guard = app.inner.read().await;
+            fleet_versions.extend(guard.devices.iter().map(|d| d.daemon_version.clone()));
+            drop(guard);
+            if !saw_schema {
+                database_schema = app.schema_health.read().await.clone();
+                saw_schema = true;
+            }
+        }
+        if !saw_schema {
+            if let Some(inner) = self.inner.upgrade() {
+                let guard = inner.read().await;
+                fleet_versions.extend(guard.devices.iter().map(|d| d.daemon_version.clone()));
+            }
+            if let Some(health) = self.schema_health.upgrade() {
+                database_schema = health.read().await.clone();
+                saw_schema = true;
+            }
+        }
+        if !saw_schema {
+            database_schema = Err(CodedError::new(
+                CODE_STORE_IO,
+                "Database schema health has not been reported by an active tenant plane.",
+                "Retry once the server has finished starting.",
+            ));
+        }
+        Ok((fleet_versions, database_schema))
+    }
+
+    pub(super) async fn event_lake_probe_for(&self) -> Result<Result<String, String>, CodedError> {
+        let storage = self
+            .all_open_apps()
+            .into_iter()
+            .find_map(|app| app.storage.clone())
+            .or_else(|| self.primary_storage.as_ref().and_then(std::sync::Weak::upgrade));
+        let Some(storage) = storage else {
+            return Ok(Ok(
+                "No event lake: this server keeps data in memory only".to_owned(),
+            ));
+        };
+        Ok(match storage.lake_manifest() {
+            Ok(Some(manifest)) => Ok(format!(
+                "Lake manifest {} lists {} segments",
+                manifest.manifest_seq,
+                manifest.entries.len()
+            )),
+            Ok(None) => Ok("Lake reachable; no segments committed yet".to_owned()),
+            Err(e) => Err(format!("Lake manifest could not be read: {}", e.message)),
+        })
+    }
+
     fn all_open_apps(&self) -> Vec<AppState> {
         let mut out = Vec::new();
         if let Some(cell) = self.live_primary.upgrade()

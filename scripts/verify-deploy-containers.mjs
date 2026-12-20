@@ -153,6 +153,9 @@ export function checkContainersAndCompose({ readRel, mustCommand }, errors) {
         server?.environment?.GRDR_OPERATOR_POSTGRES_DSN === server?.environment?.GRDR_POSTGRES_DSN) {
       errors.push(`deploy/compose/ha.yml: ${name} must wait for schema setup and use distinct runtime and operator credentials`);
     }
+    if (server?.environment?.GRDR_OPERATOR_POSTGRES_DSN !== composeEnv.GRDR_OPERATOR_POSTGRES_DSN) {
+      errors.push(`deploy/compose/ha.yml: ${name} must reach the operator realm through its own database login`);
+    }
   }
   if (!services.postgres?.volumes?.some((mount) => mount.target === "/var/lib/postgresql")) {
     errors.push("deploy/compose/ha.yml: the named volume must cover the PostgreSQL 18 data directory");

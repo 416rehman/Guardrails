@@ -37,6 +37,7 @@ crates/grdr-agents/src/blocks_env_scan.rs
 crates/grdr-agents/src/blocks_scan.rs
 crates/grdr-agents/src/canary.rs
 crates/grdr-agents/src/canary_exec.rs
+crates/grdr-agents/src/catalogue_hook.rs
 crates/grdr-agents/src/cred_inventory.rs
 crates/grdr-agents/src/discover.rs
 crates/grdr-agents/src/discover_routes.rs
@@ -44,10 +45,12 @@ crates/grdr-agents/src/endpoints_creds.rs
 crates/grdr-agents/src/endpoints_pack.rs
 crates/grdr-agents/src/fs_safe.rs
 crates/grdr-agents/src/hook_codec.rs
+crates/grdr-agents/src/hook_codec_fields.rs
 crates/grdr-agents/src/importers.rs
 crates/grdr-agents/src/install.rs
 crates/grdr-agents/src/install_entries.rs
 crates/grdr-agents/src/install_journal.rs
+crates/grdr-agents/src/install_layout.rs
 crates/grdr-agents/src/triage.rs
 crates/grdr-agents/src/triage_fleet.rs
 crates/grdr-agents/src/windows_discovery.rs

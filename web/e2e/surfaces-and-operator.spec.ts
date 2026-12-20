@@ -74,12 +74,12 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
 
     await page.goto("/setup");
     await expect(page.getByRole("heading", { name: "First run setup" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Onboarding checklist", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Setup checklist", exact: true })).toBeVisible();
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "First run page");
     await captureVerifiedScreenshot(page, testInfo.project.name, "05-first-run");
-    await page.getByRole("button", { name: "Confirm protection profile" }).click();
-    await expect(page.getByText(/Protection profile .* activated/)).toBeVisible();
+    await page.getByRole("button", { name: "Set target install mode" }).click();
+    await expect(page.getByText(/Target install mode set to/)).toBeVisible();
     await waitRpcsSettled();
 
     await navigateConsoleSection(page, isMobile, "Respond", "Review queue");
@@ -169,8 +169,10 @@ test.describe("Web Console Surfaces, WhyCard, and Operator Plane", () => {
     await waitRpcsSettled();
     await assertNoHorizontalOverflow(page, "Operator upgrades");
     await captureVerifiedScreenshot(page, testInfo.project.name, "10-operator-upgrades");
+    const targetVersion = process.env.GRDR_E2E_TARGET_VERSION?.trim() || "0.3.0";
+    await page.getByLabel("Target version").fill(targetVersion);
     await page.getByRole("button", { name: "Run preflight" }).click();
-    await expect(page.getByText(/Preflight for v/)).toBeVisible();
+    await expect(page.getByText(`Preflight for v${targetVersion} found no blockers.`)).toBeVisible();
     await waitRpcsSettled();
 
     await navigateOperatorSection(page, isMobile, "Backups");

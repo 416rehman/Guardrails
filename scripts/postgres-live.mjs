@@ -154,8 +154,7 @@ function main() {
   try {
     writeCertificates(certDir);
     const port = startPostgres(name, image, certDir, ownerPassword);
-    psql(name, "postgres", `CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'`);
-    psql(name, "postgres", `CREATE ROLE ${OPERATOR} LOGIN PASSWORD '${operatorPassword}'`);
+    psql(name, "postgres", `CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'; CREATE ROLE ${OPERATOR} LOGIN PASSWORD '${operatorPassword}'`);
     for (const suite of SUITES) {
       psql(name, "postgres", `CREATE DATABASE ${suite.database}`);
       psql(name, suite.database, [
@@ -172,7 +171,7 @@ function main() {
       const suiteEnv = {
         ...process.env,
         GRDR_TEST_POSTGRES_DSN: runtimeDsn,
-        GRDR_TEST_OPERATOR_POSTGRES_DSN: operatorDsn,
+        GRDR_TEST_POSTGRES_OPERATOR_DSN: operatorDsn,
         GRDR_TEST_PG_DSN: dsn({ ...at, user: OWNER, password: ownerPassword }),
       };
       {

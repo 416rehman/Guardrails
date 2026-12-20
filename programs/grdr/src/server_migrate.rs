@@ -76,7 +76,7 @@ pub struct MigrateOptions<'a> {
     /// The cluster's `storage.object_store.dir`.
     pub target_object_store_dir: Option<&'a Path>,
     pub postgres_dsn: Option<&'a str>,
-    /// The directory-only role a cluster server reads organisations through.
+    /// The cluster's operator realm DSN (`grdr_operator`), which holds `organisation` and `operator_kv`.
     pub operator_postgres_dsn: Option<&'a str>,
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
@@ -561,8 +561,9 @@ fn offline_targets(
         Some(port) => Arc::clone(port) as Arc<dyn grdr_ports::OutboxRowCount>,
         None => Arc::new(grdr_ports_testkit::MemoryOutboxImport::default()),
     };
+    let relational = Arc::new(relational);
     Targets {
-        relational: Arc::new(relational),
+        relational,
         organisations,
         leases,
         bus,

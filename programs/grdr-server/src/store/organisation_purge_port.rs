@@ -69,4 +69,14 @@ impl TenantPort for TenantMaintenance {
     ) -> PortFuture<'a, ()> {
         Box::pin(self.prune_support_audits_for(cutoff, orgs))
     }
+
+    fn preflight_metadata<'a>(
+        &'a self,
+    ) -> PortFuture<'a, (Vec<String>, Result<u32, grdr_model::CodedError>)> {
+        Box::pin(self.preflight_metadata_for())
+    }
+
+    fn event_lake_probe<'a>(&'a self) -> PortFuture<'a, Result<String, String>> {
+        Box::pin(self.event_lake_probe_for())
+    }
 }

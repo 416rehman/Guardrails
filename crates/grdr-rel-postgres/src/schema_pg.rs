@@ -14,7 +14,7 @@ use grdr_ports::{
 
 use crate::config::{CODE_PG_CONFIG, CODE_PG_MIGRATION};
 use crate::migrations::{OFFLINE_MIGRATIONS, POSTGRES_MIGRATIONS};
-use crate::runtime_role::{first_cell, inspect_postgres_runtime_schema};
+use crate::role_checks::verify_runtime_role;
 use crate::store::{PostgresRelationalStore, StoreBackend, pg_sql_err};
 use crate::wire::PgWireConnection;
 
@@ -64,8 +64,8 @@ $ledger$;";
 
 pub(crate) const PG_LEDGER_SELECT_SQL: &str =
     "SELECT version::text, name, phase, to_jsonb(m)->>'release',
-            to_jsonb(m)->>'requires', applied_at::text
-     FROM schema_migrations AS m ORDER BY version ASC";
+            to_jsonb(m)->>'requires', applied_at::text, (NOT (to_jsonb(m) ? 'requires'))::text
+     FROM schema_migrations AS m ORDER BY m.version ASC";
 
 const OFFLINE_LEDGER_SQL: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -122,6 +122,17 @@ pub fn inspect_postgres_schema(
     query: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>, CodedError>,
 ) -> Result<SchemaStatus, CodedError> {
     SchemaStatus::compute(POSTGRES_MIGRATIONS, read_pg_ledger(query)?)
+}
+
+/// Checks schema readiness and runtime role least-privilege invariants without acquiring locks.
+pub fn inspect_postgres_runtime_schema(
+    mut query: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>, CodedError>,
+) -> Result<SchemaStatus, CodedError> {
+    let status = inspect_postgres_schema(&mut query)?;
+    if status.ensure_ready().is_ok() {
+        verify_runtime_role(&mut query)?;
+    }
+    Ok(status)
 }
 
 fn read_pg_ledger(
@@ -380,6 +391,12 @@ fn acquire_schema_lock(conn: &mut PgWireConnection, timing: LockTiming) -> Resul
         }
         std::thread::sleep(timing.poll);
     }
+}
+
+pub(crate) fn first_cell(rows: &[Vec<Option<String>>]) -> Option<&str> {
+    rows.first()
+        .and_then(|row| row.first())
+        .and_then(|cell| cell.as_deref())
 }
 
 #[cfg(test)]

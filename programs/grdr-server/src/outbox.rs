@@ -27,6 +27,9 @@ mod ha_tests;
 #[path = "outbox_ops.rs"]
 mod ops;
 #[cfg(test)]
+#[path = "outbox_alert_retry_tests.rs"]
+mod outbox_alert_retry_tests;
+#[cfg(test)]
 #[path = "outbox_capacity_tests.rs"]
 mod outbox_capacity_tests;
 #[cfg(test)]

@@ -17,7 +17,7 @@ use crate::chat::ChatCallbacks;
 #[cfg(any(test, feature = "demo-seed"))]
 use crate::demo;
 use crate::feed::EventFeed;
-use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 
 use super::operator_state::OperatorPlaneState;
@@ -309,6 +309,17 @@ impl AppState {
         }
         data.respond.validate_on_restore()?;
 
+        if let Some(store) = &storage {
+            let mut org_ids = std::collections::BTreeSet::new();
+            org_ids.insert(org.as_str().to_owned());
+            if !matches!(backend, StorageBackend::Disk(_)) {
+                org_ids.extend(data.respond.device_orgs.values().cloned());
+                org_ids.extend(data.respond.session_orgs.values().cloned());
+                org_ids.extend(data.detections.org_layers.keys().cloned());
+            }
+            data.detections.detect = store.load_detect_states(&org_ids)?;
+        }
+
         match seed {
             SeedMode::Empty => {}
             #[cfg(any(test, feature = "demo-seed"))]
@@ -341,10 +352,12 @@ impl AppState {
         let enrolment_digest_key = Arc::new(
             super::deployment_credentials::load_enrolment_digest_key(identity_dir)?,
         );
+        let (fleet_key, placed_deployment_id) =
+            crate::fleet_key::FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
         let deployment_id = if organisation.has_tenant_data() {
             operator_plane.ensure_organisation_deployment_id(&organisation.id, identity_dir)?
         } else {
-            load_or_create_deployment_id(None, limits.server.keys.max_deployment_id_bytes)?
+            placed_deployment_id
         };
         let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
         if organisation.has_tenant_data() {
@@ -379,6 +392,7 @@ impl AppState {
         );
         let tls_rotation = Arc::clone(&operator_plane.tls_rotation);
         let policy_gate = Arc::clone(&operator_plane.policy_gate);
+        let detect = Arc::new(crate::detect::DetectHost::load(&limits.server.detect)?);
         let app = Self {
             organisation: Arc::new(organisation),
             organisation_directory,
@@ -394,6 +408,7 @@ impl AppState {
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation,
+            detect,
             activity_reads: Arc::default(),
             tail_polls: Arc::default(),
             #[cfg(test)]
@@ -422,6 +437,7 @@ impl AppState {
                 .map(|secret| Arc::new(zeroize::Zeroizing::new(secret.to_string()))),
             signing_key,
             enrolment_digest_key,
+            fleet_key: Arc::new(fleet_key),
             fleet_replies,
             page_key,
             revisions,

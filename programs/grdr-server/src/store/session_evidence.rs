@@ -101,6 +101,17 @@ fn resolve_source(
     })
 }
 
+pub(crate) fn receipt_matches_attempt(attempt: &ActionAttempt, receipt: &DecisionReceipt) -> bool {
+    receipt.attempt_id == attempt.id
+        && receipt.device_id == attempt.device_id
+        && receipt.session_id == attempt.session_id
+        && receipt.control_point == attempt.control_point
+        && receipt.action_class == attempt.action_class
+        && receipt.agent_name == attempt.agent_name
+        && (receipt.target == attempt.target
+            || receipt.target == receipt_target_fingerprint(&attempt.target))
+}
+
 fn verified_source(
     attempt: &ActionAttempt,
     receipts: &ReceiptsByAttempt<'_>,
@@ -115,16 +126,7 @@ fn verified_source(
     receipts
         .get(attempt.id.as_str())?
         .iter()
-        .any(|receipt| {
-            receipt.device_id == attempt.device_id
-                && receipt.session_id == attempt.session_id
-                && receipt.control_point == attempt.control_point
-                && receipt.action_class == attempt.action_class
-                && receipt.agent_name == attempt.agent_name
-                && (receipt.target == attempt.target
-                    || receipt.target == receipt_target_fingerprint(&attempt.target))
-                && device_signed(receipt)
-        })
+        .any(|receipt| receipt_matches_attempt(attempt, receipt) && device_signed(receipt))
         .then_some(source)
 }
 

@@ -169,6 +169,20 @@ pub const STEP_OPERATOR_KV_REALM: MigrationStep = MigrationStep {
     requires: 0,
 };
 
+/// Gives `operator_kv` to its own database role (`D-70`): only `grdr_operator` keeps access, and
+/// every other role loses its grants. Roles are a PostgreSQL feature; embedded SQLite records the
+/// step without a statement.
+///
+/// Not N-compatible: a binary built before this step reaches `operator_kv` with the runtime role,
+/// which this step stops, so upgrade every replica before or with it.
+pub const STEP_OPERATOR_KV_ROLE: MigrationStep = MigrationStep {
+    version: 8,
+    name: "0008_expand_operator_kv_role",
+    phase: MigrationPhase::Expand,
+    release: "0.1.0",
+    requires: 0,
+};
+
 /// The SQLite form of steps that only change PostgreSQL.
 pub const SQLITE_NO_OP_SQL: &str = "SELECT 1; -- PostgreSQL-only step";
 
@@ -180,4 +194,5 @@ pub const RELATIONAL_SCHEMA_STEPS: &[MigrationStep] = &[
     STEP_OPERATOR_KV,
     STEP_TOKEN_USE_LEDGER,
     STEP_OPERATOR_KV_REALM,
+    STEP_OPERATOR_KV_ROLE,
 ];

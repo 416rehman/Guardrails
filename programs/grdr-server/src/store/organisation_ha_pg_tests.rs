@@ -37,6 +37,7 @@ fn replica(dir: &Path, name: &str) -> AppState {
         ProfileKind::Ha,
         StorageBackend::Ha {
             postgres_dsn: tenant_dsn.into(),
+            operator_postgres_dsn: directory_dsn.clone().into(),
             object_store_dir: dir.join("objects"),
             state_dir: dir.join(name),
         },

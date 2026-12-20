@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use grdr_blob::FilesystemBlobStore;
@@ -16,7 +18,7 @@ use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryRe
 use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_server_config::dir_lock::DirLock;
 
-use super::adapters::{ServerBus, ServerRelational};
+use super::adapters::{ServerBus, ServerOperatorKv, ServerRelational};
 
 #[path = "persistence_keys.rs"]
 mod keys;
@@ -49,10 +51,13 @@ const STORE_CONSUMER_GROUP: &str = "store";
 pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
     pub(super) relational: Arc<ServerRelational>,
+    operator_kv: ServerOperatorKv,
     bus: Arc<ServerBus>,
     events_stream: String,
     jobs: Arc<dyn JobPort + Send + Sync>,
     lake: Arc<LakeStore<FilesystemBlobStore>>,
+    #[cfg(test)]
+    blobs_dir: PathBuf,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
     _dir_lock: Arc<DirLock>,
@@ -61,6 +66,7 @@ pub(crate) struct EmbeddedStorage {
 /// The adapters one profile runs the store on.
 struct StoreAdapters {
     relational: ServerRelational,
+    operator_kv: ServerOperatorKv,
     bus: ServerBus,
     jobs: Arc<dyn JobPort + Send + Sync>,
 }
@@ -137,6 +143,12 @@ impl EmbeddedStorage {
         }
     }
 
+    /// The folder event lake blobs live in.
+    #[cfg(test)]
+    pub(crate) fn blobs_dir(&self) -> &Path {
+        &self.blobs_dir
+    }
+
     pub(crate) fn jobs_port(&self) -> Arc<dyn JobPort + Send + Sync> {
         Arc::clone(&self.jobs)
     }
@@ -152,6 +164,7 @@ impl EmbeddedStorage {
     ) -> Result<Self, CodedError> {
         let StoreAdapters {
             relational,
+            operator_kv,
             bus,
             jobs,
         } = adapters;
@@ -199,10 +212,13 @@ impl EmbeddedStorage {
         Ok(Self {
             org_ctx,
             relational,
+            operator_kv,
             bus,
             events_stream,
             jobs,
             lake,
+            #[cfg(test)]
+            blobs_dir: blobs_dir.to_path_buf(),
             lease,
             _dir_lock: dir_lock,
         })
@@ -347,7 +363,7 @@ impl EmbeddedStorage {
         namespace: &str,
         key: &str,
     ) -> Result<Option<String>, CodedError> {
-        self.relational.get_operator_kv(namespace, key)
+        self.operator_kv.get(namespace, key)
     }
 
     pub(crate) fn operator_kv_put_if_unchanged(
@@ -358,13 +374,13 @@ impl EmbeddedStorage {
         value: &str,
     ) -> Result<bool, CodedError> {
         self.claim_store_writer()?;
-        self.relational
-            .put_operator_kv_if_unchanged(namespace, key, expected, value)
+        self.operator_kv
+            .put_if_unchanged(namespace, key, expected, value)
     }
 
     pub(crate) fn operator_kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
         self.claim_store_writer()?;
-        self.relational.delete_operator_kv(namespace, key)
+        self.operator_kv.delete(namespace, key)
     }
 
     pub(crate) fn operator_kv_delete_if_unchanged(
@@ -374,15 +390,15 @@ impl EmbeddedStorage {
         expected: &str,
     ) -> Result<bool, CodedError> {
         self.claim_store_writer()?;
-        self.relational
-            .delete_operator_kv_if_unchanged(namespace, key, expected)
+        self.operator_kv
+            .delete_if_unchanged(namespace, key, expected)
     }
 
     pub(crate) fn operator_kv_list(
         &self,
         namespace: &str,
     ) -> Result<Vec<(String, String)>, CodedError> {
-        self.relational.list_operator_kv(namespace)
+        self.operator_kv.list(namespace)
     }
 
     pub(crate) fn trusted_clock_ms(&self) -> Result<Option<i64>, CodedError> {
@@ -401,7 +417,11 @@ impl EmbeddedStorage {
 
     pub(crate) fn check_schema_health(&self) -> Result<u32, CodedError> {
         match self.relational.as_ref() {
-            ServerRelational::Postgres(store) => store.check_runtime_schema_health(),
+            ServerRelational::Postgres(store) => {
+                let version = store.check_runtime_schema_health()?;
+                self.operator_kv.check_role()?;
+                Ok(version)
+            }
             ServerRelational::Sqlite(store) => {
                 let status = store.schema_status()?;
                 status.ensure_ready()?;

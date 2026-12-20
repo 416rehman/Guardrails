@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL};
 use grdr_crypto::SigningKeypair;
 use grdr_identity::jwt_keys::TokenKeyRing;
 use grdr_model::{
@@ -12,9 +14,11 @@ use grdr_model::{
     SigningKeypairExt as _,
 };
 use grdr_schema::scim::scim_contract;
-use jiff::Timestamp;
+use grdr_wire::device_request::device_id_for_key;
 use tower::ServiceExt as _;
 
+use super::attestation::attestation_binding;
+use super::attestation::fixtures::{AkKey, Ca, quote, sign_quote};
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
@@ -73,6 +77,86 @@ async fn send_scim(
         serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
     };
     (status, headers, json)
+}
+
+async fn enrol_acme_hardware(
+    app: &axum::Router,
+    key: &SigningKeypair,
+) -> (StatusCode, serde_json::Value, String) {
+    let device_id = device_id_for_key(&key.public_key_b64());
+    let ca = Ca::new("Acme TPM root");
+    let (st_anchor, _, anchor) = send_scim_json(
+        app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
+        Some("acme-admin"),
+        Some(serde_json::json!({
+            "kind": "hardware_ca",
+            "hardware_vendor": "tpm2",
+            "certificate_pem": ca.issuer.pem()
+        })),
+    )
+    .await;
+    assert_eq!(st_anchor, StatusCode::OK, "{anchor}");
+    let root_id = anchor["kid"].as_str().expect("root id");
+    let (st_rule, _, rule_body) = send_scim_json(
+        app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/CreateEnrolmentRule",
+        Some("acme-admin"),
+        Some(serde_json::json!({
+            "name": format!("Acme TPM {device_id}"),
+            "kind": "attested_hardware",
+            "hardware_vendor": "tpm2",
+            "accepted_root_ids": [root_id],
+            "accepted_models": []
+        })),
+    )
+    .await;
+    assert_eq!(st_rule, StatusCode::OK, "{rule_body}");
+    let (st_ch, _, ch_body) = send_scim_json(
+        app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/IssueEnrolmentChallenge",
+        None,
+        Some(serde_json::json!({ "trust_domain": "org-acme", "hardware_vendor": "tpm2" })),
+    )
+    .await;
+    assert_eq!(st_ch, StatusCode::OK, "{ch_body}");
+    let challenge = ch_body["challenge"].as_str().expect("challenge");
+    let nonce = B64_URL.decode(challenge).expect("b64")[..16].to_vec();
+    let kind = AkKey::Ecdsa;
+    let ak = ca.tpm_ak(kind, Some("TP-SCIM"));
+    let quote_bytes = quote(&attestation_binding(
+        &nonce,
+        "org-acme",
+        "tpm2",
+        &key.public_key_b64(),
+    ));
+    let evidence = serde_json::json!({
+        "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
+        "quote_b64": B64.encode(&quote_bytes),
+        "signature_b64": B64.encode(sign_quote(&kind, &ak.key, &quote_bytes)),
+    })
+    .to_string();
+    let (st, _, body) = send_scim_json(
+        app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
+        None,
+        Some(serde_json::json!({
+            "trust_domain": "org-acme",
+            "device_id": device_id,
+            "hostname": "h-acme",
+            "boot_id": "b-acme",
+            "hardware_vendor": "tpm2",
+            "public_key_b64": key.public_key_b64(),
+            "challenge": challenge,
+            "attestation_evidence": evidence
+        })),
+    )
+    .await;
+    (st, body, device_id)
 }
 
 async fn send_scim_json(
@@ -628,62 +712,9 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
     let acme_state =
         crate::store::organisation_tests::tenant_with_id("Acme", "usr_acme", "org-acme");
     let acme_app = routes::build_router_with_security(acme_state, None, scim_security_config());
-    let hw_ca_kp = SigningKeypair::generate().expect("hw ca");
-    let hw_ring = TokenKeyRing::from_active(Arc::new(hw_ca_kp.clone()));
-    let (st_cross_anchor, _, _) = send_scim_json(
-        &app,
-        "POST",
-        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        Some("acme-admin"),
-        Some(serde_json::json!({
-            "kind": "hardware_ca",
-            "hardware_vendor": "tpm2",
-            "jwk": hw_ring.active_jwk()
-        })),
-    )
-    .await;
-    assert_eq!(st_cross_anchor, StatusCode::FORBIDDEN);
-    let (st_anchor, _, _) = send_scim_json(
-        &acme_app,
-        "POST",
-        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        Some("acme-admin"),
-        Some(serde_json::json!({
-            "kind": "hardware_ca",
-            "hardware_vendor": "tpm2",
-            "jwk": hw_ring.active_jwk()
-        })),
-    )
-    .await;
-    assert_eq!(st_anchor, StatusCode::OK);
-    let now_sec = Timestamp::now().as_second();
-    let hw_payload = serde_json::json!({
-        "device_id": "dev_acme_prot",
-        "boot_id": "b-acme",
-        "hardware_vendor": "tpm2",
-        "device_pubkey_b64": kp_other_tenant.public_key_b64(),
-        "nonce": "nonce_acme_1",
-        "iat": now_sec,
-        "exp": now_sec + 300
-    })
-    .to_string();
-    let hw_sig = hw_ca_kp.sign_bytes("grdr.enrol.hardware.v1", hw_payload.as_bytes());
-    let (st_acme_dev, _, _) = send_scim_json(
-        &acme_app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
-        Some("acme-admin"),
-        Some(serde_json::json!({
-            "device_id": "dev_acme_prot",
-            "hostname": "h-acme",
-            "boot_id": "b-acme",
-            "hardware_vendor": "tpm2",
-            "attestation_signature_b64": hw_sig,
-            "attestation_payload": hw_payload
-        })),
-    )
-    .await;
-    assert_eq!(st_acme_dev, StatusCode::OK);
+    let (st_acme_dev, acme_dev_body, acme_dev_id) =
+        enrol_acme_hardware(&acme_app, &kp_other_tenant).await;
+    assert_eq!(st_acme_dev, StatusCode::OK, "{acme_dev_body}");
 
     // Check in dev_prot_ok with hook_effective = true
     let ep_prot = crate::device_auth_tests::TestEndpoint::with_key(
@@ -757,7 +788,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
             "local_agi_id": "agi_cross_dev",
             "org_id": "org-default",
             "sponsor_id": sponsor_id,
-            "device_id": "dev_acme_prot"
+            "device_id": acme_dev_id
         })),
     )
     .await;
@@ -1256,47 +1287,9 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
     )
     .await;
     assert_eq!(st_cross_anchor, StatusCode::FORBIDDEN);
-    let (st_acme_anchor, _, _) = send_scim_json(
-        &acme_app,
-        "POST",
-        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
-        Some("acme-admin"),
-        Some(serde_json::json!({
-            "kind": "hardware_ca",
-            "hardware_vendor": "tpm2",
-            "jwk": acme_ring.active_jwk()
-        })),
-    )
-    .await;
-    assert_eq!(st_acme_anchor, StatusCode::OK);
-    let now_sec = Timestamp::now().as_second();
-    let collide_payload = serde_json::json!({
-        "device_id": "dev_collision_guard",
-        "boot_id": "b-acme",
-        "hardware_vendor": "tpm2",
-        "device_pubkey_b64": kp_def.public_key_b64(),
-        "nonce": "nonce_collide_1",
-        "iat": now_sec,
-        "exp": now_sec + 300
-    })
-    .to_string();
-    let collide_sig = acme_ca.sign_bytes("grdr.enrol.hardware.v1", collide_payload.as_bytes());
-    let (st_collide, _, _) = send_scim_json(
-        &acme_app,
-        "POST",
-        "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
-        Some("acme-admin"),
-        Some(serde_json::json!({
-            "device_id": "dev_collision_guard",
-            "hostname": "h-acme",
-            "boot_id": "b-acme",
-            "hardware_vendor": "tpm2",
-            "attestation_signature_b64": collide_sig,
-            "attestation_payload": collide_payload
-        })),
-    )
-    .await;
-    assert_eq!(st_collide, StatusCode::OK);
+    let (st_collide, collide_body, acme_collide_id) =
+        enrol_acme_hardware(&acme_app, &kp_def).await;
+    assert_eq!(st_collide, StatusCode::OK, "{collide_body}");
 
     // 7. ReenrolmentAllowed drops AL3 -> AL1, and Pseudonymous masks Agent.sponsor_id & includes meta
     let ep_def = crate::device_auth_tests::TestEndpoint::with_key(
@@ -1337,7 +1330,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
             "local_agi_id": "agi_acme_collision",
             "org_id": "org-acme",
             "sponsor_id": "acme.sponsor@acme.example",
-            "device_id": "dev_collision_guard"
+            "device_id": acme_collide_id
         })),
     )
     .await;

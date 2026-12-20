@@ -19,8 +19,11 @@ use tokio::sync::RwLock;
 use zeroize::Zeroizing;
 
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::routes::rest::rate_limit::TenantRateLimiter;
 use crate::store::AppState;
 
+use super::attestation::HardwareTrustRoot;
+use super::enrol_rules::EnrolmentRule;
 use super::ledger::TokenUseLedger;
 use super::trust_anchors::WorkloadTrustAnchor;
 
@@ -55,12 +58,14 @@ pub enum ServerEnrolmentState {
     Rejected,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EnrolmentMethod {
-    DeploymentKey,
-    WorkloadOidc,
-    AttestedHardware,
+/// What admitted a machine: the enrolment key an administrator issued, or the organisation
+/// enrolment rule its own identity proof matched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum EnrolmentOrigin {
+    DeploymentKey { deployment_key_id: String },
+    WorkloadOidc { rule_id: String },
+    AttestedHardware { rule_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,9 +191,9 @@ pub struct EnrolledDeviceRecord {
     pub profile: InstallProfile,
     pub essentials_floor_locked: bool,
     pub state: ServerEnrolmentState,
-    pub method: EnrolmentMethod,
+    #[serde(flatten)]
+    pub origin: EnrolmentOrigin,
     pub key_id: Option<String>,
-    pub deployment_key_id: Option<String>,
     pub enrolled_at: Timestamp,
 }
 
@@ -211,7 +216,10 @@ pub struct TenantFederationState {
     pub trusted_ssf_keys_by_issuer: BTreeMap<String, Vec<OkpEd25519Jwk>>,
     #[serde(default)]
     pub workload_trust_anchors: BTreeMap<String, WorkloadTrustAnchor>,
-    pub trusted_hardware_ca_keys: BTreeMap<String, Vec<OkpEd25519Jwk>>,
+    #[serde(default)]
+    pub trusted_hardware_roots: BTreeMap<String, Vec<HardwareTrustRoot>>,
+    #[serde(default)]
+    pub enrolment_rules: BTreeMap<String, EnrolmentRule>,
     pub user_bindings: BTreeMap<String, DeviceUserBinding>,
     pub scim_users: BTreeMap<String, ScimUserRecord>,
     pub scim_groups: BTreeMap<String, ScimGroupRecord>,
@@ -242,6 +250,7 @@ pub struct FederationRuntime {
     pub limits: FederationLimits,
     pub org_hmac_key: Zeroizing<[u8; 32]>,
     pub device_hmac_key: Zeroizing<[u8; 32]>,
+    pub enrol_challenge_hmac_key: Zeroizing<[u8; 32]>,
     pub snapshot_key: AeadKey,
     pub key_ring: TokenKeyRing,
     pub tenants: BTreeMap<String, TenantFederationState>,
@@ -252,6 +261,8 @@ pub struct FederationState {
     pub app: AppState,
     pub runtime: Arc<RwLock<FederationRuntime>>,
     pub ledger: TokenUseLedger,
+    pub enrol_limiter: TenantRateLimiter,
+    pub trusted_proxies: Arc<Vec<crate::device_auth::TrustedProxyCidr>>,
     pub state_dir: Option<PathBuf>,
     pub load_error: Option<CodedError>,
     pub(crate) prune_stop: Arc<(std::sync::atomic::AtomicBool, tokio::sync::Notify)>,

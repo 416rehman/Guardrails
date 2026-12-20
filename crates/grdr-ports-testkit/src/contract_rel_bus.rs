@@ -208,6 +208,7 @@ fn assert_relational_scope(
             reason_template: "Blocked".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

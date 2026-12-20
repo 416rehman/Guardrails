@@ -43,38 +43,6 @@ pub(crate) fn mount_plane(plane: EndpointPlane) -> Router<AppState> {
     router
 }
 
-/// Mounts only the registered routes for `plane` pointing to `handler` so unmatched paths fall
-/// through to 404 before auth middleware or live state resolution run.
-pub(crate) fn mount_plane_dispatcher<S, H, T>(plane: EndpointPlane, handler: H) -> Router<S>
-where
-    S: Clone + Send + Sync + 'static,
-    H: axum::handler::Handler<T, S> + Clone,
-    T: 'static,
-{
-    let endpoints = match rest_endpoints() {
-        Ok(endpoints) => endpoints,
-        Err(err) => return fail_closed(err.to_string()),
-    };
-    let mut router = Router::new();
-    let mut mounted: Vec<(String, EndpointMethod)> = Vec::new();
-    for endpoint in endpoints.iter().filter(|e| e.has_plane(plane)) {
-        let route = endpoint.route_path().to_owned();
-        if mounted.contains(&(route.clone(), endpoint.method)) {
-            continue;
-        }
-        let method_router = match endpoint.method {
-            EndpointMethod::Get => get(handler.clone()),
-            EndpointMethod::Post => post(handler.clone()),
-            EndpointMethod::Put => put(handler.clone()),
-            EndpointMethod::Patch => patch(handler.clone()),
-            EndpointMethod::Delete => delete(handler.clone()),
-        };
-        router = router.route(&route, method_router);
-        mounted.push((route, endpoint.method));
-    }
-    router
-}
-
 fn fail_closed<S: Clone + Send + Sync + 'static>(message: String) -> Router<S> {
     Router::new().fallback(move || {
         let body = json!({ "code": "internal", "reason": "ENDPOINT_TABLE_INVALID", "message": message });

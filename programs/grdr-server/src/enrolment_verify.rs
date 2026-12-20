@@ -4,6 +4,8 @@
 //! `POST /v1/enrolment/verify`: a joining machine proves it holds an active enrolment key and
 //! receives the fleet trust it pins before it asks to be admitted.
 
+use std::sync::Arc;
+
 use axum::Extension;
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
@@ -12,6 +14,7 @@ use axum::response::{IntoResponse, Response};
 use grdr_wire::enrolment_file::ENROLMENT_CREDENTIAL_HEADER;
 
 use crate::auth::single_header;
+use crate::device_auth::{TrustedProxyCidr, client_ip};
 use crate::routes::rest::rate_limit::{self, TenantRateLimiter, TrafficClass};
 use crate::store::AppState;
 
@@ -21,6 +24,7 @@ pub struct EnrolmentVerifyState {
     pub limiter: TenantRateLimiter,
     pub rate_per_min_per_ip: u32,
     pub window_secs: i64,
+    pub trusted_proxies: Arc<Vec<TrustedProxyCidr>>,
 }
 
 pub async fn verify_enrolment_credential(
@@ -33,9 +37,11 @@ pub async fn verify_enrolment_credential(
     if https.is_none() {
         return (StatusCode::NOT_FOUND, no_store).into_response();
     }
-    let peer_ip = connect_info
-        .map(|Extension(ConnectInfo(addr))| addr.ip().to_string())
-        .unwrap_or_else(|| "unknown-peer".to_owned());
+    let peer_ip = client_ip(
+        &headers,
+        connect_info.map(|Extension(ConnectInfo(addr))| addr),
+        &verify.trusted_proxies,
+    );
     let decision = verify
         .limiter
         .check_with_limit(

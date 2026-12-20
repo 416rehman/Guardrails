@@ -67,11 +67,8 @@ pub async fn rotate_device_key(
             };
             audit_denial(&state, "device.rotation_denied", &endpoint, result).await?;
             let org_id = state
-                .inner
-                .read()
-                .await
-                .org_for_device(&endpoint.proof.device_id, state.org_id().as_str())
-                .to_owned();
+                .org_for_device_or_credential(&endpoint.proof.device_id)
+                .await?;
             state
                 .audit_org_endpoint(
                     &org_id,

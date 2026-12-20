@@ -166,7 +166,7 @@ fn is_trusted_proxy(ip: IpAddr, trusted: &[TrustedProxyCidr]) -> bool {
     trusted.iter().any(|cidr| cidr.contains(ip))
 }
 
-fn client_ip(
+pub(crate) fn client_ip(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     trusted: &[TrustedProxyCidr],
@@ -235,6 +235,24 @@ pub(crate) fn require_device_administrator(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn require_device_admin_for(
+    state: &AppState,
+    auth: &AuthContext,
+    device_id: &str,
+) -> Result<(), CodedError> {
+    let owner = state.device_org_owner(device_id).await?;
+    match owner {
+        Some(org) if org == auth.tenant_id => require_device_administrator(state, auth),
+        Some(_) => Err(CodedError::new(
+            grdr_model::error::CODE_NOT_FOUND,
+            format!("Device `{device_id}` was not found in this organisation."),
+            "Check the device identifier in Inventory.",
+        )),
+        None => require_tenant_console(state, auth),
+    }
 }
 
 pub(crate) async fn require_device_proof(
@@ -544,11 +562,8 @@ pub(crate) async fn audit_denial<T>(
         }
         Err(error) => {
             let org_id = state
-                .inner
-                .read()
-                .await
-                .org_for_device(&endpoint.proof.device_id, state.org_id().as_str())
-                .to_owned();
+                .org_for_device_or_credential(&endpoint.proof.device_id)
+                .await?;
             state
                 .audit_org_endpoint(
                     &org_id,

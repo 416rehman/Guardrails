@@ -518,6 +518,20 @@ fn migrate_refuses_missing_or_unsupported_targets_before_touching_anything() {
         migrate_embedded(&fx.opts("embedded")).unwrap_err().code,
         CODE_MIGRATE_INVALID_TARGET
     );
+    let mut no_operator = fx.opts("ha");
+    no_operator.operator_postgres_dsn = None;
+    let refused = migrate_embedded(&no_operator).unwrap_err();
+    assert_eq!(refused.code, CODE_MIGRATE_INVALID_TARGET);
+    assert!(refused.message.contains("--operator-postgres-dsn"));
+    let mut shared_role = fx.opts("ha");
+    shared_role.operator_postgres_dsn = shared_role.postgres_dsn;
+    let unready = migrate_embedded(&shared_role).unwrap_err();
+    assert_eq!(unready.code, CODE_MIGRATE_TARGET_UNREADY);
+    assert!(
+        unready.message.contains("postgres_operator_dsn"),
+        "preflight refuses an operator DSN that logs in as the application role: {}",
+        unready.message
+    );
     let mut no_profile = fx.opts("ha");
     no_profile.to_profile = None;
     assert_eq!(
@@ -1270,7 +1284,7 @@ fn bus_replay_resumes_without_duplicating_what_already_landed() {
 }
 
 #[test]
-#[ignore = "requires GRDR_TEST_POSTGRES_DSN and GRDR_TEST_OPERATOR_POSTGRES_DSN pointing to a disposable, schema-applied PostgreSQL database"]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN and GRDR_TEST_POSTGRES_OPERATOR_DSN pointing to a disposable, schema-applied PostgreSQL database"]
 fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     let config = grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn)
@@ -1278,11 +1292,12 @@ fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
         .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
     let pg = Arc::new(PostgresRelationalStore::connect(config).unwrap());
     pg.check_runtime_schema().unwrap();
-    let operator_dsn = std::env::var("GRDR_TEST_OPERATOR_POSTGRES_DSN").unwrap();
-    let directory = grdr_rel_postgres::PostgresOrganisationDirectory::connect(
-        grdr_rel_postgres::PostgresConfig::parse_dsn(&operator_dsn).unwrap(),
-    )
-    .unwrap();
+    let operator_dsn = std::env::var("GRDR_TEST_POSTGRES_OPERATOR_DSN").unwrap();
+    let operator_config = grdr_rel_postgres::PostgresConfig::parse_dsn(&operator_dsn)
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
+    let directory =
+        grdr_rel_postgres::PostgresOrganisationDirectory::connect(operator_config).unwrap();
     let targets = Targets {
         leases: pg.clone(),
         outbox_rows: pg.clone(),

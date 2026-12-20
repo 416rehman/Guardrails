@@ -148,14 +148,6 @@ impl StoreData {
         self.held_ceiling.effective()
     }
 
-    /// Owning organisation for `device_id`, falling back to `default_org` for local/unbound records.
-    pub fn org_for_device<'a>(&'a self, device_id: &str, default_org: &'a str) -> &'a str {
-        self.respond
-            .device_orgs
-            .get(device_id)
-            .map_or(default_org, String::as_str)
-    }
-
     /// Owning organisation for a session/device record, falling back to `default_org`.
     pub fn org_for_record<'a>(
         &'a self,

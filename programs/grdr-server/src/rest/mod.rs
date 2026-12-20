@@ -102,13 +102,11 @@ struct CachedOperatorV1 {
 pub fn operator_v1_router(auth_state: AuthLayerState, live: LiveAppState) -> Router<()> {
     let routes = route_table::mount_plane(EndpointPlane::Operator);
     let cache = std::sync::Arc::new(tokio::sync::RwLock::new(None::<CachedOperatorV1>));
-    let dispatcher =
-        route_table::mount_plane_dispatcher(EndpointPlane::Operator, dispatch_live_operator_v1)
-            .with_state((routes, auth_state.clone(), live, cache))
-            .route_layer(middleware::from_fn_with_state(
-                auth_state,
-                require_dedicated_operator_auth,
-            ));
+    // Dispatch through fallback so the outer router does not capture path params into UrlParams
+    // before the inner router matches and extracts them.
+    let dispatcher = Router::new()
+        .fallback(dispatch_live_operator_v1)
+        .with_state((routes, auth_state, live, cache));
     Router::new().nest("/v1", dispatcher)
 }
 
@@ -122,6 +120,16 @@ async fn dispatch_live_operator_v1(
     )>,
     mut request: Request<Body>,
 ) -> Response {
+    let path = request.uri().path();
+    if endpoints::validate_path_encoding(path).is_err() {
+        return authz::reject_pre_execution(&endpoints::invalid_path_encoding_err());
+    }
+    if find_endpoint_on(EndpointPlane::Operator, request.method(), path).is_none() {
+        if path_served_on(EndpointPlane::Operator, path) {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let app = match live.resolve_api().await {
         Ok(app) => app,
         Err(err) => return crate::routes::gitops::api_error_json_response(&err),
@@ -149,6 +157,10 @@ async fn dispatch_live_operator_v1(
                 &auth_state,
                 app.clone(),
             )
+            .route_layer(middleware::from_fn_with_state(
+                auth_state.clone(),
+                require_dedicated_operator_auth,
+            ))
             .with_state(app);
             *cache.write().await = Some(CachedOperatorV1 {
                 org_id,

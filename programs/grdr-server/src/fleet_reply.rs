@@ -260,7 +260,7 @@ pub(crate) async fn sign_checkin_response(
         Err(err) => return signing_failed(err.to_string()),
     };
     let proof = match state.fleet_replies.prove(
-        &state.signing_key,
+        state.fleet_signer(),
         binding,
         &bytes,
         server_time.as_second(),

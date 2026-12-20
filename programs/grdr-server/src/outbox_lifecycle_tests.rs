@@ -347,6 +347,10 @@ async fn shared_outbox_worker_survives_initial_org_shred_and_secondary_org_lru_e
     let mut primary = crate::store::organisation_tests::tenant("Primary Co", "acc_primary");
     primary.backend = StorageBackend::Ha {
         postgres_dsn: dsn.to_owned().into(),
+        operator_postgres_dsn:
+            "postgres://grdr_operator:secret_pw@127.0.0.1:5432/guardrails?sslmode=disable"
+                .to_owned()
+                .into(),
         object_store_dir: dir.join("objects"),
         state_dir: dir.join("state"),
     };
@@ -358,6 +362,10 @@ async fn shared_outbox_worker_survives_initial_org_shred_and_secondary_org_lru_e
     let mut distributed = crate::store::organisation_tests::tenant("Dist Co", "acc_dist");
     distributed.backend = StorageBackend::Distributed {
         postgres_dsn: dsn.to_owned().into(),
+        operator_postgres_dsn:
+            "postgres://grdr_operator:secret_pw@127.0.0.1:5432/guardrails?sslmode=disable"
+                .to_owned()
+                .into(),
         nats_url: "nats://127.0.0.1:4222".into(),
         object_store_dir: dir.join("objects"),
         state_dir: dir.join("state"),
