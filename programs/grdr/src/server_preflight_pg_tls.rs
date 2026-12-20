@@ -8,7 +8,7 @@ use std::time::Duration;
 use grdr_model::CodedError;
 use grdr_ports::transport::BackendTransportPolicy;
 use grdr_rel_postgres::{
-    CODE_PG_IO, PostgresConfig, PostgresSslMode, PostgresTransport,
+    CODE_PG_IO, PairingIdentity, PostgresConfig, PostgresSslMode, PostgresTransport,
     inspect_postgres_runtime_schema, tls_server_end_point_binding,
 };
 
@@ -49,7 +49,8 @@ pub(super) fn probe_postgres(
     clock_probe: PgClockProbe,
     thresholds: &PreflightThresholds,
     checks: &mut Vec<PreflightCheck>,
-) {
+    query_pairing: bool,
+) -> Option<Result<PairingIdentity, CodedError>> {
     let PostgresTransport::TcpWire {
         endpoint,
         user,
@@ -57,7 +58,7 @@ pub(super) fn probe_postgres(
         password,
     } = &cfg.transport
     else {
-        return;
+        return None;
     };
 
     if cfg.ssl_mode == PostgresSslMode::Disable {
@@ -76,9 +77,10 @@ pub(super) fn probe_postgres(
                 .into(),
             Some("Set sslmode=verify-full on GRDR_POSTGRES_DSN."),
         )));
-        return;
+        return None;
     }
 
+    let mut runtime_pairing = None;
     match upgrade_pg_ssl_and_tls(cfg, endpoint, thresholds) {
         Ok(mut tls_stream) => {
             checks.push(raw_to_check(pg_res(
@@ -117,6 +119,12 @@ pub(super) fn probe_postgres(
             match (auth, clock_probe) {
                 (Ok(()), PgClockProbe::Skip) => {
                     checks.push(check_postgres_schema(&mut tls_stream, thresholds));
+                    if query_pairing {
+                        runtime_pairing = Some(PairingIdentity::query(|sql| {
+                            query_pg_rows(&mut tls_stream, sql, thresholds)
+                                .map_err(schema_query_error)
+                        }));
+                    }
                 }
                 (Ok(()), PgClockProbe::Enforce) => {
                     let clock = current_unix_s().and_then(|host_before| {
@@ -133,6 +141,12 @@ pub(super) fn probe_postgres(
                     checks.push(raw_to_check(result));
                     if clock_passed {
                         checks.push(check_postgres_schema(&mut tls_stream, thresholds));
+                        if query_pairing {
+                            runtime_pairing = Some(PairingIdentity::query(|sql| {
+                                query_pg_rows(&mut tls_stream, sql, thresholds)
+                                    .map_err(schema_query_error)
+                            }));
+                        }
                     }
                 }
                 (Err(detail), PgClockProbe::Skip) => {
@@ -177,6 +191,7 @@ pub(super) fn probe_postgres(
             )));
         }
     }
+    runtime_pairing
 }
 
 fn check_postgres_schema(

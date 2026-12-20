@@ -555,6 +555,7 @@ mod tests {
                     cedar: None,
                 },
             ],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -647,6 +648,7 @@ forbid(principal, action == Grdr::Action::"exec", resource) when {
             ],
             key_id: None,
             signature: None,
+            declared_reads: Default::default(),
         };
         let floor = compile_floor_table(std::slice::from_ref(&pack), now);
         assert!(

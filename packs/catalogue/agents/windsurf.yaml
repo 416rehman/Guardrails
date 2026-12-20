@@ -50,16 +50,15 @@ hook:
   config_format: json
   root_key: hooks
   entry_style: command-item
-  events: [pre_run_command, pre_mcp_tool_use]
-  all_events: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]
-  payload_session_keys: [session_id]
+  events: [pre_read_code, pre_write_code, pre_run_command, pre_mcp_tool_use]
+  all_events: [post_read_code, post_write_code, post_run_command, post_mcp_tool_use]
+  payload_session_keys: [trajectory_id]
   response_format: decision-reason
   observe_response:
     stdout: ""
     exit_code: 0
-  modify_field: updatedInput
   default_event: pre_run_command
-  event_hints: [pre_run_command, pre_write_code, pre_mcp_tool_use, post_run_command]
+  event_hints: [pre_read_code, pre_write_code, pre_run_command, pre_mcp_tool_use, post_read_code, post_write_code, post_run_command, post_mcp_tool_use]
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:

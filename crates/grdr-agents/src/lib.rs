@@ -16,6 +16,7 @@ pub mod blocks_scan;
 pub mod canary;
 mod canary_exec;
 pub mod catalogue;
+mod catalogue_hook;
 mod catalogue_keys;
 mod catalogue_parse;
 mod catalogue_parse_hook;
@@ -28,6 +29,7 @@ pub mod endpoints_creds;
 mod endpoints_pack;
 mod fs_safe;
 pub mod hook_codec;
+mod hook_codec_fields;
 pub mod hook_dialects;
 pub mod importers;
 mod inspection_engine;
@@ -40,6 +42,7 @@ mod inspection_tests;
 pub mod install;
 mod install_entries;
 mod install_journal;
+mod install_layout;
 mod json_edit;
 pub mod lineage;
 pub mod mdm_render;
@@ -74,10 +77,10 @@ pub use canary::{
     verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
-    AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode, BuildingBlockCatalogue,
-    BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox,
-    MdmIds, NativeSandbox, ObserveResponse, SandboxDelegation, TimeoutUnit,
+    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentIcon, AgentManifest, AgentRoutes,
+    AgentSupportTier, ArtifactRoute, ArtifactRouteMode, BuildingBlockCatalogue,
+    BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat, HookInstallLayout,
+    HookSpec, MacosSandbox, MdmIds, NativeSandbox, ObserveResponse, SandboxDelegation, TimeoutUnit,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{
@@ -95,7 +98,7 @@ pub use endpoints_creds::{
 };
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
-    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
+    AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
     HookDialectSpec, HookDialectTable, HookFieldKeys, HookFormatState, HookResponseFormat,
     SESSION_SLOT,
 };

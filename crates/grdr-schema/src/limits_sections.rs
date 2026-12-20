@@ -119,6 +119,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (PROXY_MITM_SECTION, PROXY_MITM_KEYS),
     (MCP_SECTION, MCP_KEYS),
+    (
+        crate::limits_session::SESSION_SECTION,
+        crate::limits_session::SESSION_KEYS,
+    ),
     (SESSION_JOIN_SECTION, SESSION_JOIN_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
     (
@@ -132,6 +136,8 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "artifact_inspection_max_kb",
             "artifact_scan_max_mb",
             "artifact_scan_max_files",
+            "org_intel_max_kb",
+            "org_intel_max_files",
         ],
     ),
     (
@@ -182,6 +188,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     (
         crate::limits_docs::DOCS_SECTION,
         crate::limits_docs::DOCS_KEYS,
+    ),
+    (
+        crate::limits_release_tuf::RELEASE_TUF_SECTION,
+        crate::limits_release_tuf::RELEASE_TUF_KEYS,
     ),
 ];
 

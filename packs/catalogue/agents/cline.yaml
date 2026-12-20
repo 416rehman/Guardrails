@@ -41,20 +41,20 @@ routes:
   autonomy_flags: [--auto-approve]
 hook:
   supported: true
-  config_rel: .cline/hooks.json
-  config_format: json
-  root_key: hooks
-  entry_style: matcher-hooks
+  config_rel: Documents/Cline/Hooks
+  config_format: none
+  install_layout: per-event-executable
+  script: per-event-shell.sh
+  entry_style: none
   events: [PreToolUse]
-  all_events: [PreToolUse, PostToolUse, TaskStart]
-  payload_session_keys: [session_id]
-  response_format: decision-reason
+  all_events: [PostToolUse, TaskStart]
+  payload_session_keys: [taskId]
+  response_format: cancel-flag
+  block_signal: reply
   observe_response:
     stdout: ""
     exit_code: 0
-  modify_field: updatedInput
-  default_event: beforeTool
-  event_hints: [beforeTool]
+  default_event: PreToolUse
   timeout_ms: 250
   fail_mode: closed
   mdm_ids:

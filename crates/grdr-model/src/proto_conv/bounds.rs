@@ -81,6 +81,40 @@ where
     capped_collect(items, select(limits), field, convert)
 }
 
+pub(super) fn detect_id_max_bytes() -> Result<usize, String> {
+    let loaded = EMBEDDED_LIMITS.get_or_init(|| {
+        load_embedded_limits()
+            .map_err(|e| format!("{CODE_INVALID_INPUT}: invalid embedded limits: {e}"))
+    });
+    match loaded {
+        Ok(cfg) => Ok(cfg.server.detect.max_id_bytes),
+        Err(err) => Err(err.clone()),
+    }
+}
+
+/// True when `id` is non-empty, within `max_bytes`, and uses only safe identifier characters.
+#[must_use]
+pub fn is_valid_event_id(id: &str, max_bytes: usize) -> bool {
+    !id.is_empty()
+        && id.len() <= max_bytes
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+pub(super) fn validate_optional_event_id(id: &str, field: &str) -> Result<(), String> {
+    if id.is_empty() {
+        return Ok(());
+    }
+    let max_bytes = detect_id_max_bytes()?;
+    if !is_valid_event_id(id, max_bytes) {
+        return Err(format!(
+            "{CODE_INVALID_INPUT}: `{field}` exceeds {max_bytes} bytes or contains disallowed characters"
+        ));
+    }
+    Ok(())
+}
+
 /// Server certificate pins from a message: bounded by `server_tls_pins`, each a valid SHA-256 hex
 /// hash, returned in lowercase without duplicates and in the order given.
 pub fn proto_to_spki_pins(pins: Vec<String>) -> Result<Vec<String>, String> {
