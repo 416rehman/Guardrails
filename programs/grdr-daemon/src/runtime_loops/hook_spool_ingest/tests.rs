@@ -721,12 +721,14 @@ fn fair_owner_planner_caps_noisy_owner_rotates_and_honors_scan_and_time_bounds()
         .map(|i| BucketCandidate {
             path: PathBuf::from(format!("/hook-spool/u-1000-{i:032x}")),
             owner_key: owner_a.clone(),
+            expected_owner: None,
             kind: BucketKind::Fallback,
         })
         .collect();
     let b_bucket = BucketCandidate {
         path: PathBuf::from("/hook-spool/u-2000"),
         owner_key: owner_b.clone(),
+        expected_owner: None,
         kind: BucketKind::Canonical,
     };
     grouped.insert(owner_a.clone(), a_buckets);
@@ -890,12 +892,14 @@ fn interleave_owner_buckets_prevents_canonical_and_fallback_starvation() {
     let mut buckets_a = vec![BucketCandidate {
         path: PathBuf::from("/hook-spool/u-1000"),
         owner_key: owner.clone(),
+        expected_owner: None,
         kind: BucketKind::Canonical,
     }];
     for i in 0..4 {
         buckets_a.push(BucketCandidate {
             path: PathBuf::from(format!("/hook-spool/u-1000-{i:032x}")),
             owner_key: owner.clone(),
+            expected_owner: None,
             kind: BucketKind::Fallback,
         });
     }
@@ -922,6 +926,7 @@ fn interleave_owner_buckets_prevents_canonical_and_fallback_starvation() {
         buckets_b.push(BucketCandidate {
             path: PathBuf::from(format!("/hook-spool/shared-canon-{i:02}")),
             owner_key: owner.clone(),
+            expected_owner: None,
             kind: BucketKind::Canonical,
         });
     }
@@ -929,6 +934,7 @@ fn interleave_owner_buckets_prevents_canonical_and_fallback_starvation() {
         buckets_b.push(BucketCandidate {
             path: PathBuf::from(format!("/hook-spool/u-1000-{i:032x}")),
             owner_key: owner.clone(),
+            expected_owner: None,
             kind: BucketKind::Fallback,
         });
     }
@@ -992,6 +998,7 @@ fn plan_protected_candidates_multi_pass_traverses_past_max_scan_entries() {
         max_scan_entries: 4,
         max_buckets_per_owner: 10,
         max_buckets_per_pass: 10,
+        pass_budget_ms: 10_000,
         ..default_test_budget()
     };
     let mut cursor = DropboxScanCursor::default();

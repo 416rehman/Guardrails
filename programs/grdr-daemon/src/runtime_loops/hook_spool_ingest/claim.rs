@@ -16,7 +16,7 @@ use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, open_nofollow_file, sync_parent_dir,
 };
 use grdr_peer_os::hook_spool_fs::{
-    claim_spool_dir_entries_for_bucket, verify_open_dropbox_claim_file_trust,
+    ClaimOwnerExpectation, claim_spool_dir_entries_verified, verify_open_dropbox_claim_file_trust,
 };
 use grdr_store_local::fs_hardening::is_symlink_or_reparse;
 use grdr_wire::hook_spool::{
@@ -26,7 +26,8 @@ use grdr_wire::hook_spool::{
 use grdr_wire::peer_auth::Profile;
 
 use super::IngestBudget;
-use super::owner;
+use super::owner::{self, OwnerRead};
+use super::progress;
 use super::protected_buckets::{
     BucketCandidate, BucketKind, DropboxScanCursor, plan_protected_candidates,
 };
@@ -38,11 +39,15 @@ pub(super) const LOCK_WAIT: Duration = Duration::ZERO;
 
 /// The pending batch as read, capped at the spool cap plus the rotate overhead.
 pub(super) struct PendingBatch {
-    /// The account whose bucket the batch was claimed from; empty on the User profile.
-    pub(super) account: String,
+    /// Verified owner read from `hook-offline-owner.ingest`; `None` when the file is absent.
+    pub(super) account: Option<String>,
+    /// Populated when an existing owner file failed trust, size, or format checks.
+    pub(super) owner_error: Option<String>,
     pub(super) bytes: Vec<u8>,
     pub(super) truncated: bool,
     pub(super) dropped_by_shim: u64,
+    #[cfg(unix)]
+    pub(super) spool_uid: Option<u32>,
 }
 
 /// Why a pending batch was set aside instead of sealed.
@@ -58,7 +63,10 @@ pub(super) enum Taken {
     #[cfg(test)]
     Nothing,
     Batch(PendingBatch),
-    Rejected(Rejection),
+    Rejected {
+        rejection: Rejection,
+        account: String,
+    },
 }
 
 enum ReadFailure {
@@ -88,8 +96,12 @@ pub(super) fn read_and_validate_pending(
         Ok(batch) => Ok(Taken::Batch(batch)),
         Err(ReadFailure::Retry(error)) => Err(error),
         Err(ReadFailure::Rejected(rejection)) => {
+            let account = match owner::read(state_dir, protected) {
+                Ok(OwnerRead::Present(account)) => account,
+                _ => String::new(),
+            };
             quarantine(state_dir)?;
-            Ok(Taken::Rejected(rejection))
+            Ok(Taken::Rejected { rejection, account })
         }
     }
 }
@@ -103,8 +115,11 @@ pub(super) fn take_batch_with_budget(
     budget: IngestBudget,
     pass_offset: usize,
 ) -> Result<Taken, String> {
-    if !has_pending_batch(state_dir) && !claim_spool(state_dir, protected, budget, pass_offset)? {
-        return Ok(Taken::Nothing);
+    if !has_pending_batch(state_dir) {
+        owner::clear(state_dir)?;
+        if !claim_spool(state_dir, protected, budget, pass_offset)? {
+            return Ok(Taken::Nothing);
+        }
     }
     read_and_validate_pending(state_dir, protected, budget.cap_bytes)
 }
@@ -144,6 +159,7 @@ pub(super) fn plan_candidates(
         return Ok(vec![BucketCandidate {
             path: offline_spool_root(Profile::User, state_dir),
             owner_key: String::new(),
+            expected_owner: None,
             kind: BucketKind::DropboxRoot,
         }]);
     }
@@ -155,9 +171,17 @@ pub(super) fn claim_from_candidate(
     candidate: &BucketCandidate,
     state_dir: &Path,
     protected: bool,
-) -> Result<bool, String> {
-    owner::save(state_dir, &candidate.owner_key)?;
-    claim_spool_dir_entries_for_bucket(
+) -> Result<Option<String>, String> {
+    let expectation = if !protected {
+        ClaimOwnerExpectation::Any
+    } else if candidate.kind == BucketKind::DropboxRoot {
+        ClaimOwnerExpectation::ClaimFileOwner
+    } else if let Some(ref expected) = candidate.expected_owner {
+        ClaimOwnerExpectation::Bucket(expected)
+    } else {
+        return Err("GRDR-DAEM-0002: protected bucket missing expected owner".to_owned());
+    };
+    let Some(verified_owner) = claim_spool_dir_entries_verified(
         &candidate.path,
         state_dir,
         LOCK_WAIT,
@@ -165,8 +189,16 @@ pub(super) fn claim_from_candidate(
         &format!("{HOOK_OFFLINE_DROPS_FILE}.{PENDING_SUFFIX}"),
         protected,
         candidate.kind == BucketKind::Fallback,
+        &expectation,
     )
-    .map_err(|e| format!("GRDR-DAEM-0002: {e}"))
+    .map_err(|e| format!("GRDR-DAEM-0002: {e}"))?
+    else {
+        return Ok(None);
+    };
+    if protected {
+        owner::save(state_dir, true, &verified_owner)?;
+    }
+    Ok(Some(verified_owner))
 }
 
 fn entry_exists(path: &Path) -> bool {
@@ -191,8 +223,8 @@ fn claim_spool(
             break;
         }
         match claim_from_candidate(candidate, state_dir, protected) {
-            Ok(true) => return Ok(true),
-            Ok(false) => {}
+            Ok(Some(_)) => return Ok(true),
+            Ok(None) => {}
             Err(err) => {
                 if !protected {
                     return Err(err);
@@ -212,14 +244,14 @@ fn claim_spool(
 
 fn read_pending(state_dir: &Path, protected: bool, cap: u64) -> Result<PendingBatch, ReadFailure> {
     let spool_cap = cap.saturating_add(HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES);
-    let (bytes, truncated) = read_trusted(
+    let (bytes, truncated, _spool_uid) = read_trusted(
         &pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE),
         spool_cap,
         protected,
     )?;
     let drops_path = pending_path(state_dir, HOOK_OFFLINE_DROPS_FILE);
     let dropped_by_shim = if entry_exists(&drops_path) {
-        let (raw, _) = read_trusted(&drops_path, HOOK_OFFLINE_DROPS_MAX_BYTES, protected)?;
+        let (raw, _, _) = read_trusted(&drops_path, HOOK_OFFLINE_DROPS_MAX_BYTES, protected)?;
         String::from_utf8_lossy(&raw)
             .trim()
             .parse::<u64>()
@@ -227,15 +259,27 @@ fn read_pending(state_dir: &Path, protected: bool, cap: u64) -> Result<PendingBa
     } else {
         0
     };
+    let (account, owner_error) = match owner::read(state_dir, protected) {
+        Ok(OwnerRead::Present(acct)) => (Some(acct), None),
+        Ok(OwnerRead::Missing) => (None, None),
+        Err(err) => (None, Some(err)),
+    };
     Ok(PendingBatch {
-        account: owner::read(state_dir),
+        account,
+        owner_error,
         bytes,
         truncated,
         dropped_by_shim,
+        #[cfg(unix)]
+        spool_uid: _spool_uid,
     })
 }
 
-fn read_trusted(path: &Path, cap: u64, protected: bool) -> Result<(Vec<u8>, bool), ReadFailure> {
+fn read_trusted(
+    path: &Path,
+    cap: u64,
+    protected: bool,
+) -> Result<(Vec<u8>, bool, Option<u32>), ReadFailure> {
     let regular = |p: &Path| {
         std::fs::symlink_metadata(p)
             .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
@@ -250,7 +294,7 @@ fn read_trusted(path: &Path, cap: u64, protected: bool) -> Result<(Vec<u8>, bool
             ReadFailure::Rejected(Rejection::NotRegularFile)
         }
     })?;
-    check_open_file(&file, protected)?;
+    let owner_uid = check_open_file(&file, protected)?;
     let mut bytes = Vec::new();
     file.take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -258,14 +302,14 @@ fn read_trusted(path: &Path, cap: u64, protected: bool) -> Result<(Vec<u8>, bool
     let limit = usize::try_from(cap).unwrap_or(usize::MAX);
     let truncated = bytes.len() > limit;
     bytes.truncate(limit);
-    Ok((bytes, truncated))
+    Ok((bytes, truncated, owner_uid))
 }
 
-fn check_open_file(file: &File, protected: bool) -> Result<(), ReadFailure> {
-    let is_file = file
+fn check_open_file(file: &File, protected: bool) -> Result<Option<u32>, ReadFailure> {
+    let meta = file
         .metadata()
-        .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.is_file());
-    if !is_file {
+        .map_err(|_| ReadFailure::Rejected(Rejection::NotRegularFile))?;
+    if is_symlink_or_reparse(&meta) || !meta.is_file() {
         return Err(ReadFailure::Rejected(Rejection::NotRegularFile));
     }
     verify_open_dropbox_claim_file_trust(file, protected)
@@ -275,11 +319,19 @@ fn check_open_file(file: &File, protected: bool) -> Result<(), ReadFailure> {
         verify_open_file_trust(file, false)
             .map_err(|_| ReadFailure::Rejected(Rejection::Untrusted))?;
     }
-    Ok(())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Some(meta.uid()))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(None)
+    }
 }
 
-/// Renames the pending batch to a unique quarantine name, never following a link.
-fn quarantine(state_dir: &Path) -> Result<(), String> {
+/// Renames the pending batch to a unique quarantine name and clears ambient owner/progress state.
+pub(super) fn quarantine(state_dir: &Path) -> Result<(), String> {
     let stamp = uuid::Uuid::now_v7().simple().to_string();
     for name in [HOOK_OFFLINE_SPOOL_FILE, HOOK_OFFLINE_DROPS_FILE] {
         let pending = pending_path(state_dir, name);
@@ -290,5 +342,7 @@ fn quarantine(state_dir: &Path) -> Result<(), String> {
         std::fs::rename(&pending, &target)
             .map_err(|e| format!("GRDR-DAEM-0002: quarantine offline hook batch: {e}"))?;
     }
+    owner::clear(state_dir)?;
+    progress::clear(state_dir)?;
     sync_parent_dir(state_dir).map_err(|e| format!("GRDR-DAEM-0002: {e}"))
 }
