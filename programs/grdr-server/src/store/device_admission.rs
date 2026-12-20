@@ -138,7 +138,7 @@ impl AppState {
             locked_rules,
             requires_approval: entry.key.requires_approval,
         }
-        .sign(&self.signing_key)
+        .sign(self.fleet_signer())
         .map_err(|_| forbidden("The enrolment offer could not be signed."))
     }
 
