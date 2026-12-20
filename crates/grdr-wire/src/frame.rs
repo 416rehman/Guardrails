@@ -17,8 +17,8 @@ use crate::messages::{
     BrowserEventAckFrame, BrowserEventFrame, BrowserHelloRequestFrame, BrowserHelloResponseFrame,
     BundleLoadFrame, CreditGrantFrame, DecideAckFrame, DecideRequestFrame, DecideVerdictFrame,
     EngineForwardFrame, EngineResultFrame, ErrorFrame, HeartbeatFrame, HelloFrame,
-    LocalRequestFrame, LocalResponseFrame, ReadyFrame, UpdaterCommandFrame, UpdaterEventFrame,
-    UplinkCommandFrame, UplinkEventFrame,
+    LocalRequestFrame, LocalResponseFrame, McpObservationFrame, ReadyFrame, UpdaterCommandFrame,
+    UpdaterEventFrame, UplinkCommandFrame, UplinkEventFrame,
 };
 
 pub const IPC_WIRE_VERSION: u32 = 1;
@@ -77,12 +77,14 @@ pub enum WirePayload {
     #[prost(message, tag = "26")]
     Error(ErrorFrame),
     #[prost(message, tag = "27")]
-    BrowserHelloRequest(BrowserHelloRequestFrame),
+    McpObservation(McpObservationFrame),
     #[prost(message, tag = "28")]
-    BrowserHelloResponse(BrowserHelloResponseFrame),
+    BrowserHelloRequest(BrowserHelloRequestFrame),
     #[prost(message, tag = "29")]
-    BrowserEvent(BrowserEventFrame),
+    BrowserHelloResponse(BrowserHelloResponseFrame),
     #[prost(message, tag = "30")]
+    BrowserEvent(BrowserEventFrame),
+    #[prost(message, tag = "31")]
     BrowserEventAck(BrowserEventAckFrame),
 }
 
@@ -96,7 +98,7 @@ pub struct WireFrame {
     pub credit_delta: u32,
     #[prost(
         oneof = "WirePayload",
-        tags = "10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30"
+        tags = "10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31"
     )]
     pub payload: Option<WirePayload>,
 }

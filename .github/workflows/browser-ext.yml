@@ -6,6 +6,7 @@ name: browser-ext
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "platform/browser-ext/**"
       - "crates/grdr-fastpath/**"
@@ -37,6 +38,7 @@ concurrency:
 jobs:
   browser-ext:
     name: Build, test and load the browser extension
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:

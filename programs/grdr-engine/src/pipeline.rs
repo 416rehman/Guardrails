@@ -4,7 +4,7 @@
 //! Core `StatelessEngine` coordinator integrating `policy::Engine`,
 //! `SigmaDetectionEngine`, `IntelIndex`, `compile_down_*`, and snapshots.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use grdr_agents::detect_hostname;
@@ -26,6 +26,7 @@ use crate::codec::{
     scrub_grants_bundle,
 };
 use crate::detections::DetectorBridge;
+use crate::step_counters::StepCounters;
 use crate::types::{
     BindWorkspaceBaselineEnvelope, CompiledDownPayload, EngineError, IntelPackSource,
     IntelPacksSyncReport, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
@@ -50,14 +51,13 @@ pub(crate) struct StatelessEngine {
     hostname: String,
     install_profile: InstallProfile,
     snapshot_key: [u8; 32],
-    max_sessions: usize,
     bundle: VerifiedBundle,
     policy: Engine,
     latest_snapshot: EngineSnapshot,
     detector: DetectorBridge,
     trusted_keys: Vec<TrustedKeyInfo>,
     enforce_signatures: bool,
-    eval_counts: BTreeMap<EngineSessionScopeKey, u64>,
+    eval_counts: StepCounters<EngineSessionScopeKey>,
     consumed_grant_ids: BTreeSet<String>,
     pending_compiled_down: Option<CompiledDownPayload>,
     last_snapshot_seq: u64,
@@ -68,6 +68,15 @@ pub(crate) struct StatelessEngine {
 impl StatelessEngine {
     pub(crate) fn sync_org_intel(&mut self, packs: &[IntelPackSource]) -> IntelPacksSyncReport {
         self.detector.sync_org_intel(packs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_policy_state_counts(&self) -> (u64, usize, usize) {
+        (
+            self.policy.session_state_seq(),
+            self.policy.snapshot().sessions.len(),
+            self.latest_snapshot.sessions.len(),
+        )
     }
 
     pub(crate) fn new(
@@ -110,14 +119,13 @@ impl StatelessEngine {
             hostname,
             install_profile,
             snapshot_key,
-            max_sessions: max_sessions.max(1),
             bundle,
             policy,
             latest_snapshot,
             detector,
             trusted_keys: Vec::new(),
             enforce_signatures: false,
-            eval_counts: BTreeMap::new(),
+            eval_counts: StepCounters::new(max_sessions),
             consumed_grant_ids: BTreeSet::new(),
             pending_compiled_down: None,
             last_snapshot_seq: 0,
@@ -396,6 +404,45 @@ impl StatelessEngine {
         Ok(format!("Bound workspace baseline for session `{sid}`."))
     }
 
+    pub(crate) fn record_mcp_observation(
+        &mut self,
+        session_id: String,
+        caller_principal: String,
+        os_logon_session_id: Option<u32>,
+        labels: Vec<String>,
+        now_wall: Timestamp,
+    ) -> Result<String, EngineError> {
+        let mut entropy = CryptoEntropy;
+        let sid = session_id.trim();
+        let scope_prefix = (!caller_principal.trim().is_empty() || os_logon_session_id.is_some())
+            .then(|| {
+                format!(
+                    "{}|{}",
+                    caller_principal.trim(),
+                    os_logon_session_id.map_or_else(|| "none".to_owned(), |id| id.to_string())
+                )
+            });
+        let opts = grdr_core::policy::RequestBuildOptions {
+            state_scope_prefix: scope_prefix,
+            ..grdr_core::policy::RequestBuildOptions::default()
+        };
+        let state_key = opts.scoped_session_key(sid).into_owned();
+        self.policy
+            .step(
+                EngineInput::RecordSessionLabels {
+                    session_id: state_key,
+                    labels: labels.into_iter().collect(),
+                },
+                &mut entropy,
+                now_wall,
+            )
+            .map_err(|err| {
+                EngineError::InvalidBundle(format!("record mcp observation failed: {err}"))
+            })?;
+        self.latest_snapshot = self.policy.snapshot();
+        Ok(format!("Recorded MCP observation labels for `{sid}`."))
+    }
+
     pub(crate) fn issue_declassification_grant(
         &mut self,
         grant: DigestDeclassificationGrant,
@@ -477,6 +524,7 @@ mod tests {
             version: "1.0.0".to_owned(),
             channel: "test".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -523,6 +571,7 @@ mod tests {
                 reason_template: "blocked".to_owned(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

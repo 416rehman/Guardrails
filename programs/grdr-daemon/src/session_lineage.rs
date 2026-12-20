@@ -33,6 +33,12 @@ const MAX_PARENT_CHAIN_DEPTH: usize = 32;
 
 static BOOT_ID_CACHE: OnceLock<String> = OnceLock::new();
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifiedCallerKind {
+    General,
+    McpBroker,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCallerSession {
     pub session_id: String,
@@ -142,11 +148,12 @@ pub(crate) fn validate_decide_control_point(
     guard: &DaemonData,
     req: &DecideRequestFrame,
     caller: &CallerPrincipal,
-) -> Result<(), String> {
+) -> Result<VerifiedCallerKind, String> {
     let cp = WireControlPoint::from_wire_i32(req.control_point);
+    let mut verified_kind = VerifiedCallerKind::General;
     let sibling_candidates: &[&str] = match cp {
         Some(WireControlPoint::Hook | WireControlPoint::PostHook | WireControlPoint::Connector) => {
-            return Ok(());
+            return Ok(VerifiedCallerKind::General);
         }
         Some(WireControlPoint::Sensor | WireControlPoint::Unspecified) | None => {
             return Err(
@@ -155,16 +162,15 @@ pub(crate) fn validate_decide_control_point(
             );
         }
         Some(WireControlPoint::McpBroker) => {
-            if !crate::decision_outcome::proxy_payload_is_mediated(DecisionOrigin::Interactive, req)
-            {
-                return Ok(());
+            if !crate::decision_outcome::payload_claims_mediated(req) {
+                return Ok(VerifiedCallerKind::General);
             }
+            verified_kind = VerifiedCallerKind::McpBroker;
             &["grdr-mcp"]
         }
         Some(WireControlPoint::Gateway) => {
-            if !crate::decision_outcome::proxy_payload_is_mediated(DecisionOrigin::Interactive, req)
-            {
-                return Ok(());
+            if !crate::decision_outcome::payload_claims_mediated(req) {
+                return Ok(VerifiedCallerKind::General);
             }
             &["grdr-acp"]
         }
@@ -172,15 +178,16 @@ pub(crate) fn validate_decide_control_point(
         Some(WireControlPoint::Sandbox) => &["grdr-run"],
         Some(WireControlPoint::Browser) => &BROWSER_HOST_EXE_STEMS,
     };
-    require_trusted_sibling(guard, sibling_candidates, caller)
+    verify_sibling_caller(guard, caller, sibling_candidates)?;
+    Ok(verified_kind)
 }
 
 /// Accepts a caller only when the kernel-verified executable behind its peer is one of the
 /// Guardrails siblings named by `sibling_candidates`.
-pub(crate) fn require_trusted_sibling(
+pub(crate) fn verify_sibling_caller(
     guard: &DaemonData,
-    sibling_candidates: &[&str],
     caller: &CallerPrincipal,
+    sibling_candidates: &[&str],
 ) -> Result<(), String> {
     if caller.containment != Containment::Standard {
         return Err(
@@ -856,7 +863,7 @@ mod tests {
             let err = validate_decide_control_point(&guard, &req, &caller).unwrap_err();
             assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
         }
-        let err = require_trusted_sibling(&guard, &BROWSER_HOST_EXE_STEMS, &caller).unwrap_err();
+        let err = verify_sibling_caller(&guard, &caller, &BROWSER_HOST_EXE_STEMS).unwrap_err();
         assert!(
             err.starts_with("GRDR-DAEM-0004"),
             "a process named like the browser host is not the host unless it is the verified sibling: {err}"
@@ -880,7 +887,8 @@ mod tests {
                 raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
                 ..Default::default()
             };
-            assert!(validate_decide_control_point(&guard, &mediated_req, &caller).is_ok());
+            let err = validate_decide_control_point(&guard, &mediated_req, &caller).unwrap_err();
+            assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
             assert_eq!(
                 crate::decision_outcome::effective_control_point(
                     DecisionOrigin::Interactive,

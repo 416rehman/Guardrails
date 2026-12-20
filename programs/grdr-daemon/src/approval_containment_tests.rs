@@ -188,6 +188,7 @@ fn review_pack() -> PolicyPack {
             reason_template: String::new(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }

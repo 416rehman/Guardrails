@@ -27,7 +27,7 @@ use crate::dir_guard::session_recorder_key;
 use crate::floor_compiler::write_state_file;
 use crate::p8_scrub::scrub_p8_text;
 use crate::receipt_audit::{now_wall_checked, persist_checkpoint};
-use crate::session_lineage::{BROWSER_HOST_EXE_STEMS, require_trusted_sibling};
+use crate::session_lineage::{BROWSER_HOST_EXE_STEMS, verify_sibling_caller};
 use crate::state::{CallerPrincipal, DaemonState};
 
 /// Error code of a browser host request the daemon refused or could not record.
@@ -83,7 +83,7 @@ pub(crate) fn handle_browser_hello(
         .inner
         .lock()
         .map_err(|_| "daemon state lock poisoned".to_owned())?;
-    require_trusted_sibling(&guard, &BROWSER_HOST_EXE_STEMS, caller)?;
+    verify_sibling_caller(&guard, caller, &BROWSER_HOST_EXE_STEMS)?;
     let fail_closed = fail_closed_on_degraded(&guard.packs, &rule_ids);
     let summary = summarise(
         &guard.packs,
@@ -131,7 +131,7 @@ pub(crate) fn handle_browser_event(
         .inner
         .lock()
         .map_err(|_| "daemon state lock poisoned".to_owned())?;
-    require_trusted_sibling(&guard, &BROWSER_HOST_EXE_STEMS, caller)?;
+    verify_sibling_caller(&guard, caller, &BROWSER_HOST_EXE_STEMS)?;
     let session_id = browser.session_id(&guard.device_id);
     let attempt_id = format!(
         "att-browser-{}",

@@ -258,6 +258,7 @@ fn organisation_snapshot(device_id: &str, degraded_mode: Mode) -> PersistedDaemo
             rules: vec![rule],
             key_id: None,
             signature: None,
+            declared_reads: Default::default(),
         }],
         grants: Vec::new(),
         approvals: Vec::new(),
@@ -274,6 +275,8 @@ fn organisation_snapshot(device_id: &str, degraded_mode: Mode) -> PersistedDaemo
         receipt_owners: Vec::new(),
         last_checkin_server_s: None,
         last_state_reset_id: None,
+        org_intel_packs: Default::default(),
+        org_intel_watermarks: Default::default(),
     }
 }
 

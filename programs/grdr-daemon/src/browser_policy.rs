@@ -102,6 +102,7 @@ mod tests {
             }],
             key_id: None,
             signature: None,
+            declared_reads: Default::default(),
         }
     }
 
