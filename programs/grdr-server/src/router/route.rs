@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::fs::File;
 use std::path::Path;
 
 use grdr_crypto::{SigningKeypair, load_or_create_keypair, verify_bytes};
 use grdr_model::CodedError;
+use grdr_peer_os::fs_open::{OpenNofollowAccess, is_reparse_or_symlink, open_nofollow_file};
 use grdr_proto::canonical::fleet::Route;
 use grdr_server_config::BootFileKind;
 
@@ -37,12 +37,20 @@ pub(crate) struct RouteSigner {
 
 impl RouteSigner {
     pub(crate) fn open(key_file: &Path, ttl_s: u32) -> Result<Self, CodedError> {
-        let checked = if key_file.exists() {
-            let file = File::open(key_file).map_err(|err| key_error(err.to_string()))?;
-            crate::boot_config::verify_boot_file_trust(&file, key_file, BootFileKind::Secret)?;
-            Some(file)
-        } else {
-            None
+        let checked = match std::fs::symlink_metadata(key_file) {
+            Ok(meta) => {
+                if is_reparse_or_symlink(&meta) || !meta.is_file() {
+                    return Err(key_error(
+                        "the router key path must be a regular file".to_owned(),
+                    ));
+                }
+                let file = open_nofollow_file(key_file, OpenNofollowAccess::ReadOnly, 0o600)
+                    .map_err(|err| key_error(err.to_string()))?;
+                crate::boot_config::verify_boot_file_trust(&file, key_file, BootFileKind::Secret)?;
+                Some(file)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(key_error(err.to_string())),
         };
         let keypair = load_or_create_keypair(key_file).map_err(|err| key_error(err.to_string()))?;
         if let Some(file) = checked {
@@ -137,4 +145,52 @@ fn key_error(detail: String) -> CodedError {
         format!("The router signing key could not be opened: {detail}."),
         "Check that the key file is readable and private to the router.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RouteSigner;
+
+    #[test]
+    fn route_signer_refuses_directory_key_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-route-signer-dir-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let res = RouteSigner::open(&dir, 60);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "a directory key path must be refused");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn route_signer_refuses_symlink_key_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-route-signer-sym-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let missing = dir.join("missing.key");
+        let dangling = dir.join("dangling.key");
+        std::os::unix::fs::symlink(&missing, &dangling).expect("create dangling symlink");
+        assert!(
+            RouteSigner::open(&dangling, 60).is_err(),
+            "a dangling symlink key path must be refused"
+        );
+        assert!(
+            !missing.exists(),
+            "refusing a dangling symlink must not create its target"
+        );
+
+        let real = dir.join("real.key");
+        std::fs::write(&real, b"placeholder").expect("create target file");
+        let link = dir.join("link.key");
+        std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+        assert!(
+            RouteSigner::open(&link, 60).is_err(),
+            "a symlink to an existing key file must be refused"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
