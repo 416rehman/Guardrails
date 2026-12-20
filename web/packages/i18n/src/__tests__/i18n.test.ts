@@ -102,13 +102,13 @@ describe("@grdr/i18n unified interface contracts & runtime MF2", () => {
 
     setLocale("de-DE");
     const german = presentHealthFinding(finding);
-    expect(german?.title).toBe(t("health.sensor-unavailable.meaning"));
-    expect(german?.reason).toBe(t("health.ring_buffer_not_attached.cause"));
+    expect(german?.title).toBe(lookupMessage("de-DE", "health.sensor-unavailable.meaning"));
+    expect(german?.reason).toBe(lookupMessage("de-DE", "health.ring_buffer_not_attached.cause"));
     expect(german?.reason).not.toBe(presentHealthFinding(finding, "en-US")?.reason);
 
     const newerReason = presentHealthFinding({ ...finding, summary: "from_a_newer_daemon:x" });
-    expect(newerReason?.reason).toBe(t("health.sensor-unavailable.cause"));
-    expect(newerReason?.fix).toBe(t("health.sensor-unavailable.fix"));
+    expect(newerReason?.reason).toBe(lookupMessage("de-DE", "health.sensor-unavailable.cause"));
+    expect(newerReason?.fix).toBe(lookupMessage("de-DE", "health.sensor-unavailable.fix"));
     expect(presentHealthFinding({ ...finding, title: "stale hook" })).toBeUndefined();
     expect(presentHealthFinding({ ...finding, class: "policy_violation" })).toBeUndefined();
     expect(presentHealthFinding({ ...finding, title: "constructor" })).toBeUndefined();

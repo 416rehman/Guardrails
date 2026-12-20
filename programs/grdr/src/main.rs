@@ -37,6 +37,7 @@ mod runner;
 mod sensor_coverage;
 mod server_cmd;
 mod server_init;
+mod server_lake;
 mod server_migrate;
 mod server_preflight;
 mod status;
