@@ -7,7 +7,7 @@
 //! over each child's [`ChildLink`], so a heartbeat check never waits on a request in flight.
 
 use std::path::PathBuf;
-#[cfg(any(not(windows), test))]
+#[cfg(test)]
 use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -24,10 +24,10 @@ use jiff::Timestamp;
 
 use self::bundle_delivery::ResendAction;
 use self::child_link::{ChildLink, LinkBudget, LinkHealth};
+#[cfg(windows)]
+pub use self::child_spec::hard_limit_bytes;
 pub(crate) use self::child_spec::open_child_channel;
-pub use self::child_spec::{
-    ChildRole, MemoryRungs, RestartSpec, SupervisorError, hard_limit_bytes,
-};
+pub use self::child_spec::{ChildRole, MemoryRungs, RestartSpec, SupervisorError};
 use self::link_fault::{CHILD_UNRESPONSIVE, LinkFault};
 use crate::ladder_codec::{load_ladder_state, persist_ladder_state};
 use crate::uplink_transport::TransportLease;
@@ -121,7 +121,7 @@ impl SupervisedChild {
     }
 
     /// Supervises `child`, whose requests travel over the already opened `channel`.
-    #[cfg(any(not(windows), test))]
+    #[cfg(test)]
     pub(crate) fn from_channel<S>(
         spec: &RestartSpec,
         child: Child,

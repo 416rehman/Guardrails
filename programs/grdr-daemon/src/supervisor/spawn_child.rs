@@ -115,17 +115,17 @@ pub(super) fn spawn_platform_child(
         .as_ref()
         .and_then(|launch| launch.sandbox_report.partial_reason.as_deref())
         .map(|reason| format!("{ENGINE_SANDBOX_PARTIAL}: {reason}"));
+    let stdout = std_child
+        .stdout
+        .take()
+        .map(|p| std::fs::File::from(std::os::fd::OwnedFd::from(p)));
+    let stdin = std_child
+        .stdin
+        .take()
+        .map(|p| std::fs::File::from(std::os::fd::OwnedFd::from(p)));
     let mut process = ContainedProcess::from_std_child(std_child);
-    if let Some(std_inner) = process.as_std_child_mut() {
-        process.stdout = std_inner
-            .stdout
-            .take()
-            .map(|p| std::fs::File::from(std::os::fd::OwnedFd::from(p)));
-        process.stdin = std_inner
-            .stdin
-            .take()
-            .map(|p| std::fs::File::from(std::os::fd::OwnedFd::from(p)));
-    }
+    process.stdout = stdout;
+    process.stdin = stdin;
     if let Some(launch) = containment {
         process.launch = launch;
     }

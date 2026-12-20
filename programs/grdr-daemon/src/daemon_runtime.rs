@@ -207,6 +207,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
             .effective_deployment_id()
             .map_err(DaemonError::InitFailed)?
             .map(ToOwned::to_owned);
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut spec = build_updater_spec(
             updater_path,
             UpdaterSpecConfig {

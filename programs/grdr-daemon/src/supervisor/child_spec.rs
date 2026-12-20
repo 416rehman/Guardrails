@@ -93,6 +93,7 @@ impl ChildRole {
 }
 
 /// Computes the 1.5x hard memory rung in bytes (minimum 16 MiB) for a soft budget in MiB.
+#[cfg(windows)]
 #[must_use]
 pub const fn hard_limit_bytes(soft_mb: u32) -> u64 {
     let hard_mb = soft_mb
