@@ -7,11 +7,13 @@ pub mod assurance;
 pub mod brand;
 pub mod catalogue;
 mod catalogue_generated;
+pub mod console_users;
 pub mod dns_cache;
 pub mod es_clients;
 pub mod es_eval;
 mod es_eval_self;
 pub mod es_tree;
+pub mod es_xpc;
 pub mod ffi;
 mod ffi_common;
 pub mod ffi_net;
@@ -19,6 +21,7 @@ pub mod ffi_types;
 #[cfg(any(target_os = "macos", test))]
 mod fsevents_queue;
 mod fsevents_walk;
+mod fsevents_watch;
 pub mod macos_host_probes;
 pub mod macos_probes;
 pub mod network_ext;
@@ -52,6 +55,11 @@ pub use assurance::{
 };
 pub use brand::{MacOsBrandConfig, MacOsLimitsSnapshot, is_valid_apple_team_id};
 pub use catalogue::{DelegationPolicy, HarnessCatalogue, HarnessEntry, NativeSandboxKind};
+pub use console_users::{
+    ConsoleUserProbe, ConsoleUserSession, LiveConsoleUserProbe, enumerate_console_users,
+    filter_console_users, infer_agent_for_users, parse_dscl_home_directory, parse_uid_output,
+    parse_who_usernames, resolve_multi_user_watch_roots,
+};
 pub use dns_cache::{DnsDomainIpCache, DnsFlowScope};
 pub use es_clients::{
     EsClientRoleSpec, EsClientSetState, EsMutingStrategy, EsSubscribedEventKind,
@@ -66,6 +74,7 @@ pub use es_tree::{
     EsClientStatus, EsEventPayload, EsTreeFollower, HealthGapEvent, ProcessTreeKey,
     SupervisorWatchdogOutcome, synthesize_denied_exec_audit,
 };
+pub use es_xpc::{EsAgentRootRegistration, EsXpcAttachmentState, EsXpcBridge, EsXpcClient};
 pub use ffi::{
     grdr_macos_abi_version, grdr_macos_eval_es_event_bin_c, grdr_macos_eval_es_event_c,
     grdr_macos_follower_add_protected_path, grdr_macos_follower_add_self_path,
@@ -108,6 +117,7 @@ pub use seatbelt::{
 pub use tier1_source::{
     LiveProcessProbe, MacOsTier1Config, MacOsTier1EventSource, ProcessDiscoveryProbe,
 };
+mod tier1_tree;
 pub use tls_dns::{DnsParsedPacket, TlsSniPeekResult, parse_dns_packet, peek_tls_client_hello_sni};
 pub use transcript_tail::{
     TranscriptCanaryOutcome, TranscriptDeltaParser, TranscriptFdHandoff, TranscriptRawDelta,

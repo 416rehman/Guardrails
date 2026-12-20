@@ -148,6 +148,27 @@ impl SensorHost {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+pub fn macos_es_coverage_for_attachment(
+    state: &grdr_sensor_macos::EsXpcAttachmentState,
+) -> SensorCoverage {
+    match state {
+        grdr_sensor_macos::EsXpcAttachmentState::Attached { .. } => SensorCoverage::Full,
+        grdr_sensor_macos::EsXpcAttachmentState::NotAttached => SensorCoverage::Reduced(
+            SensorReason::new(SensorReasonCode::EndpointSecurityNotAttached),
+        ),
+        grdr_sensor_macos::EsXpcAttachmentState::AbiMismatch { expected, actual } => {
+            SensorCoverage::Unavailable(SensorReason::with_detail(
+                SensorReasonCode::EndpointSecurityAbiMismatch,
+                &format!("expected ABI {expected}, got {actual}"),
+            ))
+        }
+        grdr_sensor_macos::EsXpcAttachmentState::Degraded { reason } => SensorCoverage::Reduced(
+            SensorReason::with_detail(SensorReasonCode::EndpointSecurityDegraded, reason),
+        ),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn os_sensor_setup(config: &SensorHostConfig) -> OsSensorSetup {
     OsSensorSetup {
@@ -158,9 +179,7 @@ fn os_sensor_setup(config: &SensorHostConfig) -> OsSensorSetup {
         )),
         reports: vec![SensorReport::new(
             "macos-tier1",
-            SensorCoverage::Reduced(SensorReason::new(
-                SensorReasonCode::EndpointSecurityNotAttached,
-            )),
+            macos_es_coverage_for_attachment(&grdr_sensor_macos::EsXpcAttachmentState::NotAttached),
         )],
         polled_source: "macos-tier1",
     }
@@ -228,5 +247,53 @@ fn os_sensor_setup(config: &SensorHostConfig) -> OsSensorSetup {
         sensor: Some(sensor),
         reports: vec![SensorReport::new("windows-etw", coverage)],
         polled_source: "windows-etw",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_sensor_macos::EsXpcAttachmentState;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn maps_macos_es_xpc_attachment_state_to_sensor_coverage() {
+        assert_eq!(
+            macos_es_coverage_for_attachment(&EsXpcAttachmentState::NotAttached),
+            SensorCoverage::Reduced(SensorReason::new(
+                SensorReasonCode::EndpointSecurityNotAttached
+            ))
+        );
+
+        let mut statuses = BTreeMap::new();
+        statuses.insert("recorder".to_owned(), "active".to_owned());
+        assert_eq!(
+            macos_es_coverage_for_attachment(&EsXpcAttachmentState::Attached {
+                abi_version: grdr_sensor_macos::GRDR_MACOS_ABI_VERSION,
+                client_statuses: statuses,
+            }),
+            SensorCoverage::Full
+        );
+
+        let mismatch = macos_es_coverage_for_attachment(&EsXpcAttachmentState::AbiMismatch {
+            expected: 2,
+            actual: 99,
+        });
+        assert!(matches!(
+            mismatch,
+            SensorCoverage::Unavailable(reason)
+                if reason.code == SensorReasonCode::EndpointSecurityAbiMismatch
+                    && reason.detail.contains("expected ABI 2, got 99")
+        ));
+
+        let degraded = macos_es_coverage_for_attachment(&EsXpcAttachmentState::Degraded {
+            reason: "exec_authorizer=stopped".to_owned(),
+        });
+        assert!(matches!(
+            degraded,
+            SensorCoverage::Reduced(reason)
+                if reason.code == SensorReasonCode::EndpointSecurityDegraded
+                    && reason.detail.contains("exec_authorizer=stopped")
+        ));
     }
 }

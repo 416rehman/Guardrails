@@ -47,8 +47,12 @@ pub enum SensorReasonCode {
     SeccheckUnconnected,
     #[cfg(target_os = "linux")]
     NotStartedObserveMode,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     EndpointSecurityNotAttached,
+    #[cfg(any(target_os = "macos", test))]
+    EndpointSecurityAbiMismatch,
+    #[cfg(any(target_os = "macos", test))]
+    EndpointSecurityDegraded,
     #[cfg(target_os = "windows")]
     EtwProvidersFailed,
     #[cfg(target_os = "windows")]
@@ -123,8 +127,12 @@ impl SensorReasonCode {
             Self::SeccheckUnconnected => "seccheck_unconnected",
             #[cfg(target_os = "linux")]
             Self::NotStartedObserveMode => "not_started_observe_mode",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", test))]
             Self::EndpointSecurityNotAttached => "endpoint_security_not_attached",
+            #[cfg(any(target_os = "macos", test))]
+            Self::EndpointSecurityAbiMismatch => "endpoint_security_abi_mismatch",
+            #[cfg(any(target_os = "macos", test))]
+            Self::EndpointSecurityDegraded => "endpoint_security_degraded",
             #[cfg(target_os = "windows")]
             Self::EtwProvidersFailed => "etw_providers_failed",
             #[cfg(target_os = "windows")]
