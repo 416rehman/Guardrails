@@ -337,8 +337,9 @@ resource "helm_release" "grdr_server" {
 
   values = [
     yamlencode({
-      profile = "ha"
-      image   = { digest = var.server_image_digest }
+      profile        = "ha"
+      existingSecret = var.server_existing_secret
+      image          = { digest = var.server_image_digest }
       serviceAccount = {
         name = var.service_account_name
       }
@@ -355,12 +356,10 @@ resource "helm_release" "grdr_server" {
           existingSecret = var.object_store_existing_secret
         }
       }
-      secrets = {
-        bootstrapExistingSecret = var.bootstrap_existing_secret
-      }
       networkPolicy = {
         enabled                    = true
         allowIngressFromNamespaces = var.api_ingress_namespaces
+        allowEgressCidrs           = var.egress_allow_cidrs
       }
       ingress = {
         enabled                = true
@@ -372,8 +371,7 @@ resource "helm_release" "grdr_server" {
         }
       }
       operator = {
-        enabled        = true
-        existingSecret = var.operator_existing_secret
+        enabled = true
         clientCA = {
           existingSecret = var.operator_client_ca_existing_secret
         }

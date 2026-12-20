@@ -22,6 +22,7 @@ from archive_tools import (
     stage_release_dist as stage_release_dist,
     verify_rebuilder_pairs as verify_rebuilder_pairs,
 )
+from chart_tools import stamp_chart_digests as stamp_chart_digests
 from component_tools import (
     REPO_SLUG_RE as REPO_SLUG_RE,
     ROOT as ROOT,
@@ -140,6 +141,9 @@ def _build_parser() -> argparse.ArgumentParser:
     rm.add_argument("--artefacts-json", type=Path, required=True)
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
+
+    sc = sub.add_parser("stamp-chart-digests")
+    sc.add_argument("--manifest", type=Path, required=True)
 
     ca = sub.add_parser("collect-artefacts")
     ca.add_argument("--dist-dir", type=Path, required=True)
@@ -315,6 +319,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "build-manifest":
         return _cmd_build_manifest(args)
+    if args.cmd == "stamp-chart-digests":
+        stamped = stamp_chart_digests(args.manifest)
+        print(f"stamp-chart-digests PASS ({len(stamped)} charts)")
+        return 0
     if args.cmd == "collect-artefacts":
         items = collect_release_artefacts(args.dist_dir, args.version, args.repo, args.out)
         print(f"collect-artefacts PASS ({len(items)} artefacts -> {args.out})")

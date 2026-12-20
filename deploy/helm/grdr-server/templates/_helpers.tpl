@@ -44,7 +44,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "grdr-server.image" -}}
 {{- $zero := "sha256:0000000000000000000000000000000000000000000000000000000000000000" -}}
 {{- if or (not .Values.image.digest) (eq .Values.image.digest $zero) -}}
-{{- fail "grdr-server image.digest must be a valid non-zero sha256 digest (D-59)" -}}
+{{- fail "grdr-server image.digest is not set: install the chart from a release, which carries the image digest, or set image.digest to the sha256 digest from release-manifest.json (D-59)" -}}
 {{- end -}}
 {{- printf "%s/%s@%s" (.Values.global.imageRegistry | trimSuffix "/") .Values.image.repository .Values.image.digest -}}
 {{- end -}}
@@ -76,8 +76,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if or (eq (int .Values.probes.port) (int .Values.service.targetPort)) (eq (int .Values.probes.port) (int .Values.operator.listenPort)) (and .Values.metrics.enabled (eq (int .Values.probes.port) (int .Values.metrics.port))) -}}
 {{- fail "probes.port must be distinct from the API, operator, and metrics ports" -}}
 {{- end -}}
-{{- if and .Values.operator.enabled (not (trim .Values.operator.existingSecret)) -}}
-{{- fail "operator.existingSecret must be set when operator.enabled is true" -}}
+{{- if not (trim .Values.existingSecret) -}}
+{{- fail "set existingSecret to a Secret with the keys api-token, enroll-token and, while operator.enabled is true, operator-token" -}}
 {{- end -}}
 {{- if and (ne .Values.profile "embedded") (not (trim .Values.storage.database.existingSecret)) -}}
 {{- fail "storage.database.existingSecret must be set for ha and distributed profiles" -}}
@@ -135,8 +135,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and (trim .Values.publicUrl) (eq $publicHost $opHost) -}}
 {{- fail "D-70 violation: publicUrl must use a hostname distinct from operator.ingress.host" -}}
 {{- end -}}
-{{- if not .Values.operator.ingress.allowCidrs -}}
-{{- fail "operator.ingress.allowCidrs must not be empty when operator.ingress.enabled is true" -}}
+{{- if and (not .Values.operator.ingress.allowCidrs) (not .Values.operator.ingress.allowNamespaces) -}}
+{{- fail "set operator.ingress.allowCidrs or operator.ingress.allowNamespaces when operator.ingress.enabled is true" -}}
 {{- end -}}
 {{- if not (trim .Values.operator.ingress.proxyTlsExistingSecret) -}}
 {{- fail "set operator.ingress.proxyTlsExistingSecret to verify the Operator HTTPS backend" -}}
@@ -154,8 +154,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if and .Values.operator.enabled (not (include "grdr-server.operatorTlsSecret" .)) -}}
 {{- fail "set operator.tlsExistingSecret or operator.ingress.tls.secretName for Operator HTTPS" -}}
 {{- end -}}
-{{- if not (trim .Values.secrets.bootstrapExistingSecret) -}}
-{{- fail "set secrets.bootstrapExistingSecret with api-token and enroll-token for the Console listener" -}}
+{{- if and .Values.networkPolicy.enabled (ne .Values.profile "embedded") (not .Values.networkPolicy.allowEgressNamespaces) (not .Values.networkPolicy.allowEgressCidrs) -}}
+{{- fail "set networkPolicy.allowEgressNamespaces or networkPolicy.allowEgressCidrs so the server can reach PostgreSQL, or set networkPolicy.enabled to false" -}}
 {{- end -}}
 {{- end -}}
 

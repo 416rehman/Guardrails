@@ -7,6 +7,7 @@
     "global",
     "image",
     "profile",
+    "existingSecret",
     "replicaCount",
     "upgrade",
     "serviceAccount",
@@ -57,7 +58,7 @@
         "repository": { "type": "string", "minLength": 1 },
         "digest": {
           "type": "string",
-          "pattern": "^sha256:[0-9a-f]{64}$",
+          "pattern": "^(sha256:[0-9a-f]{64})?$",
           "not": {
             "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
           }
@@ -77,6 +78,7 @@
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },
     "profile": { "type": "string", "enum": ["embedded", "ha", "distributed"] },
+    "existingSecret": { "type": "string" },
     "publicUrl": { "type": "string", "pattern": "^(|https://[^/?#@\\s]+/?)$" },
     "replicaCount": { "type": "integer", "minimum": 1 },
     "upgrade": {
@@ -166,7 +168,7 @@
     "operator": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "listenPort", "service", "ingress", "clientCA", "existingSecret"],
+      "required": ["enabled", "listenPort", "service", "ingress", "clientCA"],
       "properties": {
         "enabled": { "type": "boolean" },
         "listenPort": { "type": "integer", "minimum": 1024, "maximum": 65535 },
@@ -219,8 +221,7 @@
           "required": ["existingSecret"],
           "properties": { "existingSecret": { "type": "string" } }
         },
-        "tlsExistingSecret": { "type": "string" },
-        "existingSecret": { "type": "string" }
+        "tlsExistingSecret": { "type": "string" }
       }
     },
     "metrics": {
@@ -305,9 +306,8 @@
     "secrets": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bootstrapExistingSecret", "tlsExistingSecret", "privateCAConfigMap"],
+      "required": ["tlsExistingSecret", "privateCAConfigMap"],
       "properties": {
-        "bootstrapExistingSecret": { "type": "string" },
         "tlsExistingSecret": { "type": "string" },
         "privateCAConfigMap": { "type": "string" },
         "outboxExistingSecret": { "type": "string" }

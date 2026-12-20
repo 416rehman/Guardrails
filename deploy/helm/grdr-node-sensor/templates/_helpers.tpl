@@ -44,7 +44,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "grdr-node-sensor.image" -}}
 {{- $zero := "sha256:0000000000000000000000000000000000000000000000000000000000000000" -}}
 {{- if or (not .Values.image.digest) (eq .Values.image.digest $zero) -}}
-{{- fail "grdr-node-sensor image.digest must be a valid non-zero sha256 digest (D-59)" -}}
+{{- fail "grdr-node-sensor image.digest is not set: install the chart from a release, which carries the image digest, or set image.digest to the sha256 digest from release-manifest.json (D-59)" -}}
 {{- end -}}
 {{- printf "%s/%s@%s" (.Values.global.imageRegistry | trimSuffix "/") .Values.image.repository .Values.image.digest -}}
 {{- end -}}

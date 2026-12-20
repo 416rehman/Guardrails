@@ -11,8 +11,10 @@ metadata:
   annotations:
     {{- $cidrs := join "," .Values.operator.ingress.allowCidrs -}}
     {{- $annotations := include "grdr-server.backendTlsAnnotations" (dict "host" .Values.operator.ingress.host "secret" .Values.operator.ingress.proxyTlsExistingSecret "namespace" .Release.Namespace) | fromYaml -}}
-    {{- $_ := set $annotations "nginx.ingress.kubernetes.io/whitelist-source-range" $cidrs -}}
-    {{- $_ := set $annotations "haproxy.org/allow-list" $cidrs -}}
+    {{- if $cidrs -}}
+      {{- $_ := set $annotations "nginx.ingress.kubernetes.io/whitelist-source-range" $cidrs -}}
+      {{- $_ := set $annotations "haproxy.org/allow-list" $cidrs -}}
+    {{- end -}}
     {{- with (trim .Values.operator.clientCA.existingSecret) -}}
       {{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-tls-secret" (printf "%s/%s" $.Release.Namespace .) -}}
       {{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-tls-verify-client" "on" -}}

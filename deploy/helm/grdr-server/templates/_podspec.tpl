@@ -282,23 +282,21 @@ volumes:
 {{- end -}}
 
 {{- define "grdr-server.bootEnv" -}}
-{{- if (trim .Values.secrets.bootstrapExistingSecret) }}
 - name: GRDR_API_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ trim .Values.secrets.bootstrapExistingSecret }}
+      name: {{ trim .Values.existingSecret }}
       key: api-token
 - name: GRDR_ENROLL_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ trim .Values.secrets.bootstrapExistingSecret }}
+      name: {{ trim .Values.existingSecret }}
       key: enroll-token
-{{- end }}
-{{- if and .Values.operator.enabled (trim .Values.operator.existingSecret) }}
+{{- if .Values.operator.enabled }}
 - name: GRDR_OPERATOR_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ trim .Values.operator.existingSecret }}
+      name: {{ trim .Values.existingSecret }}
       key: operator-token
 {{- end }}
 {{- if (trim .Values.storage.database.existingSecret) }}

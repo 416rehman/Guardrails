@@ -82,6 +82,7 @@ jobs:
           python3 -I -B deploy/release/release_tools.py check-fuzz-parity --targets security/fuzz-targets.toml --build-script .clusterfuzzlite/build.sh
           python3 -I -B deploy/release/test_release_tools.py -v
           python3 -I -B deploy/release/test_ceremony_tools.py -v
+          python3 -I -B deploy/release/test_chart_tools.py -v
           python3 -I -B deploy/release/ceremony_tools.py check-committed
           python3 -I -B deploy/release/ceremony_tools.py check-workflows
           python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
@@ -446,8 +447,8 @@ jobs:
           python3 -I -B deploy/release/release_tools.py check-grype-report --report grype-fips.json
           if command -v helm >/dev/null 2>&1; then
             mkdir -p helm-out
-            helm lint deploy/helm/grdr-server --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
-            helm lint deploy/helm/grdr-node-sensor --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
+            helm lint deploy/helm/grdr-server
+            helm lint deploy/helm/grdr-node-sensor
             helm package deploy/helm/grdr-server --destination helm-out
             helm package deploy/helm/grdr-node-sensor --destination helm-out
           fi

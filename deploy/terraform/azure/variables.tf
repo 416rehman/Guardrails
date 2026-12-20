@@ -155,20 +155,25 @@ variable "operator_ingress_namespaces" {
   default     = ["ingress-nginx"]
 }
 
-variable "bootstrap_existing_secret" {
+variable "server_existing_secret" {
   type        = string
-  description = "Existing Kubernetes Secret name holding api-token and enroll-token."
-  default     = "grdr-bootstrap"
-}
-
-variable "operator_existing_secret" {
-  type        = string
-  description = "Existing Kubernetes Secret name holding operator-token (D-70)."
-  default     = "grdr-operator"
+  description = "Existing Kubernetes Secret name holding the server's api-token, enroll-token and operator-token keys (D-70)."
+  default     = "grdr-server"
 
   validation {
-    condition     = length(trimspace(var.operator_existing_secret)) > 0
-    error_message = "operator_existing_secret must not be empty when operator plane is non-loopback."
+    condition     = length(trimspace(var.server_existing_secret)) > 0
+    error_message = "server_existing_secret must not be empty."
+  }
+}
+
+variable "egress_allow_cidrs" {
+  type        = list(string)
+  description = "Networks the server may connect to: PostgreSQL, the object store and the message bus."
+  default     = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+
+  validation {
+    condition     = length(var.egress_allow_cidrs) > 0 && alltrue([for c in var.egress_allow_cidrs : can(cidrsubnet(c, 0, 0))])
+    error_message = "egress_allow_cidrs must be a non-empty list of valid CIDRs."
   }
 }
 

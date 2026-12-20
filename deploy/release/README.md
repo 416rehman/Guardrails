@@ -11,6 +11,7 @@ Release engineers, and operators who want to know where Guardrails fetches updat
 - `release-please-config.json` and `.release-please-manifest.json`: settings for release-please, which opens a release pull request and builds the changelog and version numbers from the Conventional Commit messages on `main`. It uses the `rust` release type and tags with a `v` prefix. Before 1.0 a breaking change bumps the minor version and a feature bumps the patch version.
 - `components.toml`: the data-driven inventory of released endpoint programs, desktop app, shared libraries, server binary, archive formats (`tar.zst` on Linux and macOS, `zip` on Windows), and packaging manifest drift targets.
 - `dist.toml`: the distribution registry. It lists the release download address, the update metadata and mirror addresses, the container, Helm, crate, apt, RPM, winget and Homebrew locations, the update trust mode (`tuf`) and the update authorities (`self`, `managed` or `image`). It sets `phone_home = false`.
+- `chart_tools.py`: the `stamp-chart-digests` command, which writes the release image digest of each chart listed under `[[charts]]` in `components.toml` into that chart's `values.yaml`.
 - `release-manifest.schema.json`: the JSON schema of the signed release manifest that lists a release's files, digests and compatibility.
 
 ## Kernel objects

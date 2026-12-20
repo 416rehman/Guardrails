@@ -72,21 +72,24 @@ const BAD_SENSOR_PATH_CASES = [
   ["daemonset.seccheck.hostDir=run/grdr", "sensor relative seccheck.hostDir"],
 ];
 
+const EGRESS_ARGS = ["--set", "networkPolicy.allowEgressNamespaces[0]=postgres"];
+const OPERATOR_INGRESS_ALLOW_ARGS = ["--set", "operator.ingress.allowCidrs[0]=203.0.113.0/24"];
+
 function replicaArgs(profile, testDigest) {
   const args = [
     "--set", `image.digest=${testDigest}`, "--set", `profile=${profile}`,
-    "--set", "secrets.bootstrapExistingSecret=console-sec", "--set", "operator.existingSecret=op-sec",
+    "--set", "existingSecret=server-sec",
     "--set", "secrets.tlsExistingSecret=api-tls", "--set", "operator.tlsExistingSecret=ops-tls",
     "--set", "publicUrl=https://app.example.invalid",
   ];
-  if (profile !== "embedded") args.push("--set", "storage.database.existingSecret=db-sec");
+  if (profile !== "embedded") args.push("--set", "storage.database.existingSecret=db-sec", ...EGRESS_ARGS);
   if (profile === "distributed") args.push("--set", "storage.nats.url=tls://nats.example.invalid:4222");
   return args;
 }
 
 export function checkHelmCharts(ctx, errors) {
   const { root, testDigest, zeroDigest, readRel, walkFiles, mustCommand, assertCommandFails } = ctx;
-  const consoleCredentials = ["--set", "secrets.bootstrapExistingSecret=api-sec"];
+  const consoleCredentials = ["--set", "existingSecret=server-sec"];
   const consoleTlsArgs = ["--set", "secrets.tlsExistingSecret=api-tls"];
   const serverTlsArgs = [...consoleTlsArgs, "--set", "operator.tlsExistingSecret=ops-tls"];
   const publicUrlArgs = ["--set", "publicUrl=https://app.example.invalid"];
@@ -115,11 +118,10 @@ export function checkHelmCharts(ctx, errors) {
       }
     }
 
+    mustCommand("helm", ["lint", base]);
     const lintArgs = ["lint", base, "--set", `image.digest=${testDigest}`];
     if (chart === "grdr-server") {
       lintArgs.push(
-        "--set", "operator.existingSecret=op-sec",
-        "--set", "storage.database.existingSecret=db-sec",
         ...consoleCredentials,
         ...serverTlsArgs,
         ...publicUrlArgs,
@@ -134,7 +136,7 @@ export function checkHelmCharts(ctx, errors) {
     "--set", "profile=embedded",
     "--set", "storage.embedded.persistence.enabled=false",
     ...consoleCredentials,
-    "--set", "operator.existingSecret=op-sec",
+    ...OPERATOR_INGRESS_ALLOW_ARGS,
     "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid",
     "--set", "ingress.tls.secretName=api-tls",
     "--set", "ingress.proxyTlsExistingSecret=api-backend-ca",
@@ -174,9 +176,9 @@ export function checkHelmCharts(ctx, errors) {
     "template", "test", "deploy/helm/grdr-server",
     "--set", `image.digest=${testDigest}`,
     "--set", "profile=ha",
-    "--set", "secrets.bootstrapExistingSecret=console-sec",
-    "--set", "operator.existingSecret=op-sec",
+    ...consoleCredentials,
     "--set", "storage.database.existingSecret=db-sec",
+    ...EGRESS_ARGS,
     ...serverTlsArgs,
     ...publicUrlArgs,
   ]);
@@ -190,8 +192,10 @@ export function checkHelmCharts(ctx, errors) {
       !haOut.includes("key: migration-url")) {
     errors.push("grdr-server ha profile must run schema migrations with separate database credentials");
   }
-  if (!haOut.includes("name: console-sec") || !haOut.includes("key: api-token")) {
-    errors.push("grdr-server ha profile must pass the Console credential to the server");
+  for (const key of ["api-token", "enroll-token", "operator-token"]) {
+    if (!haOut.includes("name: server-sec") || !haOut.includes(`key: ${key}`)) {
+      errors.push(`grdr-server must pass the ${key} from existingSecret to the server`);
+    }
   }
   const haNetPol = (haOut.split("kind: NetworkPolicy")[1] || "").split(/\r?\n---/)[0];
   if (haNetPol.includes("port: 44444")) {
@@ -201,8 +205,8 @@ export function checkHelmCharts(ctx, errors) {
     "template", "mtls", "deploy/helm/grdr-server",
     "--set", `image.digest=${testDigest}`,
     "--set", "profile=embedded",
-    "--set", "operator.existingSecret=op-sec",
     ...consoleCredentials,
+    ...OPERATOR_INGRESS_ALLOW_ARGS,
     ...serverTlsArgs,
     ...publicUrlArgs,
     "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid",
@@ -232,7 +236,6 @@ export function checkHelmCharts(ctx, errors) {
     "template", "tls", "deploy/helm/grdr-server",
     "--set", `image.digest=${testDigest}`,
     "--set", "profile=embedded",
-    "--set", "operator.existingSecret=op-sec",
   ];
   assertCommandFails(
     "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...consoleCredentials], "missing Console TLS secret", errors,
@@ -245,14 +248,13 @@ export function checkHelmCharts(ctx, errors) {
   );
   assertCommandFails(
     "helm", [...embeddedTlsTemplate, ...publicUrlArgs, ...serverTlsArgs], "missing Console credentials secret", errors,
-    "set secrets.bootstrapExistingSecret with api-token and enroll-token for the Console listener",
+    "set existingSecret to a Secret with the keys api-token, enroll-token",
   );
 
   const consoleOnlyOut = mustCommand("helm", [
     "template", "test", "deploy/helm/grdr-server",
     "--set", `image.digest=${testDigest}`,
     "--set", "publicUrl=https://app.example.invalid",
-    "--set", "storage.database.existingSecret=db-sec",
     "--set", "operator.enabled=false",
     ...consoleCredentials,
     ...consoleTlsArgs,
@@ -273,21 +275,33 @@ export function checkHelmCharts(ctx, errors) {
   }
 
   const validEmbedded = [...embeddedTlsTemplate, ...consoleCredentials, ...serverTlsArgs, ...publicUrlArgs];
-  const haTemplate = [
+  const haWithoutEgress = [
     "template", "test", "deploy/helm/grdr-server",
     "--set", `image.digest=${testDigest}`,
-    "--set", "operator.existingSecret=op-sec",
+    "--set", "profile=ha",
     "--set", "storage.database.existingSecret=db-sec",
     ...consoleCredentials,
     ...serverTlsArgs,
   ];
+  const haTemplate = [...haWithoutEgress, ...EGRESS_ARGS];
   assertCommandFails("helm", haTemplate, "missing publicUrl without Console ingress", errors,
     "Set publicUrl to the HTTPS Console origin when Console ingress is disabled");
   const validHa = [...haTemplate, ...publicUrlArgs];
   for (const [digest, description] of [["", "empty image.digest"], [zeroDigest, "zero image.digest"]]) {
     assertCommandFails("helm", [...validEmbedded, "--set", `image.digest=${digest}`], description, errors);
   }
-  assertCommandFails("helm", [...validEmbedded, "--set", "operator.existingSecret="], "missing operator.existingSecret", errors);
+  assertCommandFails("helm", [...validEmbedded, "--set", "existingSecret="], "missing existingSecret", errors,
+    "set existingSecret to a Secret with the keys api-token, enroll-token");
+  assertCommandFails("helm", [...haWithoutEgress, ...publicUrlArgs], "ha without an egress target", errors,
+    "set networkPolicy.allowEgressNamespaces or networkPolicy.allowEgressCidrs");
+  const operatorIngressArgs = [
+    ...validEmbedded, "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid",
+    "--set", "operator.ingress.tls.secretName=ops-tls", "--set", "operator.ingress.proxyTlsExistingSecret=ops-backend-ca",
+  ];
+  assertCommandFails("helm", operatorIngressArgs, "Operator ingress without an allow-list", errors,
+    "set operator.ingress.allowCidrs or operator.ingress.allowNamespaces");
+  mustCommand("helm", [...operatorIngressArgs, "--set", "operator.ingress.allowNamespaces[0]=ingress-nginx"]);
+  mustCommand("helm", [...operatorIngressArgs, ...OPERATOR_INGRESS_ALLOW_ARGS]);
   assertCommandFails("helm", [...validHa, "--set", "storage.database.existingSecret="], "missing ha database secret", errors);
   assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);
   assertCommandFails("helm", [
