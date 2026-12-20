@@ -14,10 +14,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::blobs::{BlobDir, io_error};
+use super::clone::populate_session_start_blobs;
 use super::error::{BaselineError, redact_id};
 use super::fs_safety::{open_store_lock, verify_dir_nofollow, verify_root_dir};
 use super::paths::path_key;
-use super::records::{Header, Lifecycle, Manifest};
+use super::records::{BaselineCopyStrategy, Header, Lifecycle, Manifest};
 use super::scan::{ScanScope, root_digest, scan_workspace};
 use super::session_index::{RecordingSnapshot, SessionIndex};
 use crate::fs_hardening::{
@@ -39,6 +40,7 @@ pub(super) const LIFECYCLE_FILE: &str = "lifecycle.json";
 pub(super) const CAPTURES_DIR: &str = "captures";
 pub(super) const BLOBS_DIR: &str = "blobs";
 pub(super) const RESTORES_DIR: &str = "restores";
+pub(super) const STAGING_PREFIX: &str = ".staging-";
 pub(super) const SMALL_RECORD_MAX_BYTES: u64 = 65_536;
 const MAX_SESSION_ID_BYTES: usize = 128;
 pub(super) const SNAPSHOT_ID_PREFIX: &str = "wb_";
@@ -128,32 +130,45 @@ impl WorkspaceBaselineStore {
             .to_str()
             .ok_or_else(|| BaselineError::Root(redact_path_label(&root)))?
             .to_owned();
-        let files = scan_workspace(&ScanScope {
+        let mut scanned = scan_workspace(&ScanScope {
             root: &root,
             excluded_keys: &self.excluded_keys,
             store_dir: &self.dir,
             files_max: self.limits.files_max,
             max_hash_bytes: self.limits.file_max_bytes,
         })?;
-        let header = Header {
-            snapshot_id: new_snapshot_id()?,
-            session_id: session_id.to_owned(),
-            root: root_text,
-            created_at_ms: now_ms,
-            file_count: u32::try_from(files.len()).unwrap_or(u32::MAX),
-            root_digest_sha256: root_digest(&files),
-        };
-        let snapshot_dir = self.snapshot_path(&header.snapshot_id)?;
-        let staging_dir = self.dir.join(format!(".staging-{}", header.snapshot_id));
+        let snapshot_id = new_snapshot_id()?;
+        let snapshot_dir = self.snapshot_path(&snapshot_id)?;
+        let staging_dir = self.dir.join(format!("{STAGING_PREFIX}{snapshot_id}"));
         ensure_private_dir_all(&staging_dir).map_err(BaselineError::Io)?;
-        let init_res = (|| -> Result<(), BaselineError> {
+        let init_res = (|| -> Result<(Header, u64), BaselineError> {
             for sub in [CAPTURES_DIR, BLOBS_DIR, RESTORES_DIR] {
                 let sub_path = staging_dir.join(sub);
                 ensure_private_dir_all(&sub_path).map_err(BaselineError::Io)?;
             }
+            let staging_blobs = self.blobs(&staging_dir);
+            let copy_strategy = populate_session_start_blobs(
+                &root,
+                &staging_blobs,
+                &self.limits,
+                &mut scanned.files,
+                &scanned.identities,
+            )?;
+            let initial_bytes = self.blob_bytes_tally(&staging_dir)?;
+            let header = Header {
+                snapshot_id: snapshot_id.clone(),
+                session_id: session_id.to_owned(),
+                root: root_text,
+                created_at_ms: now_ms,
+                file_count: u32::try_from(scanned.files.len()).unwrap_or(u32::MAX),
+                root_digest_sha256: root_digest(&scanned.files),
+                copy_strategy,
+            };
             self.write_json(
                 &staging_dir.join(MANIFEST_FILE),
-                &Manifest { files },
+                &Manifest {
+                    files: scanned.files,
+                },
                 self.limits.manifest_max_bytes,
             )?;
             self.write_json(
@@ -170,22 +185,32 @@ impl WorkspaceBaselineStore {
             fs::rename(&staging_dir, &snapshot_dir)
                 .map_err(|err| io_error("publish", &snapshot_dir, &err))?;
             sync_parent_dir(&snapshot_dir).map_err(BaselineError::Io)?;
-            Ok(())
+            Ok((header, initial_bytes))
         })();
-        if let Err(err) = init_res {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(err);
-        }
+        let (header, initial_bytes) = match init_res {
+            Ok(done) => done,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err);
+            }
+        };
         guard.index.insert(
             session_id,
             RecordingSnapshot {
                 snapshot_id: header.snapshot_id.clone(),
                 root,
                 captured_files: 0,
-                captured_bytes: 0,
+                captured_bytes: initial_bytes,
             },
         );
+        self.prune_locked(&mut guard.index, now_ms)?;
         Ok(header.snapshot_ref(&Lifecycle::Recording))
+    }
+
+    /// How session-start copies were populated for `snapshot_id`.
+    pub fn copy_strategy(&self, snapshot_id: &str) -> Result<BaselineCopyStrategy, BaselineError> {
+        let dir = self.snapshot_dir(snapshot_id)?;
+        Ok(self.read_header(&dir)?.copy_strategy)
     }
 
     /// The current record of snapshot `snapshot_id`.

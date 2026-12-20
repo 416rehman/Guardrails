@@ -26,7 +26,7 @@ use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const RESTORE_TEMP_PREFIX: &str = ".grdr-restore-";
-const BLOB_TEMP_PREFIX: &str = ".blob-";
+pub(super) const BLOB_TEMP_PREFIX: &str = ".blob-";
 #[cfg(unix)]
 const RESTORE_MODE_MASK: u32 = 0o0777;
 
@@ -59,13 +59,13 @@ pub(crate) fn io_error(context: &str, path: &Path, err: &io::Error) -> BaselineE
     BaselineError::Io(format!("{context} {}: {err}", redact_path_label(path)))
 }
 
-fn temp_name(prefix: &str) -> Result<String, BaselineError> {
+pub(super) fn temp_name(prefix: &str) -> Result<String, BaselineError> {
     let mut nonce = [0u8; 8];
     fill_random(&mut nonce).map_err(|err| BaselineError::Io(format!("entropy failed: {err}")))?;
     Ok(format!("{prefix}{:016x}.tmp", u64::from_le_bytes(nonce)))
 }
 
-fn create_new_private(path: &Path) -> io::Result<File> {
+pub(super) fn create_new_private(path: &Path) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.create_new(true).write(true);
     #[cfg(unix)]
@@ -96,6 +96,17 @@ fn apply_mode_fd(_file: &File, _mode: Option<u32>) -> io::Result<()> {
 impl BlobDir {
     pub(crate) fn new(dir: PathBuf) -> Self {
         Self { dir }
+    }
+
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            not(any(target_arch = "sparc", target_arch = "sparc64"))
+        ),
+        target_os = "macos"
+    ))]
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub(crate) fn path_of(&self, sha256: &str) -> Result<PathBuf, BaselineError> {

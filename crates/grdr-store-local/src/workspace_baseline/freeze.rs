@@ -69,9 +69,11 @@ impl WorkspaceBaselineStore {
             store_dir: &self.dir,
             files_max: self.limits.files_max,
             max_hash_bytes: self.limits.file_max_bytes,
-        })?;
+        })?
+        .files;
+        let frozen_at_ms = now_ms();
         let frozen = Lifecycle::Frozen {
-            frozen_at_ms: now_ms(),
+            frozen_at_ms,
             changes: frozen_changes(&manifest, &captures, &current),
         };
         self.write_json(
@@ -80,6 +82,7 @@ impl WorkspaceBaselineStore {
             self.limits.manifest_max_bytes,
         )?;
         guard.index.remove(&header.session_id);
+        self.prune_locked(&mut guard.index, frozen_at_ms)?;
         Ok(header.snapshot_ref(&frozen))
     }
 }

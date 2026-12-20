@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use grdr_ports::BaselineLifecycle;
 use grdr_schema::limits::{WorkspaceBaselineLimits, load_embedded_limits};
 use grdr_store_local::workspace_baseline::{
-    BaselineError, NotRestorableReason, WorkspaceBaselineStore,
+    BaselineCopyStrategy, BaselineError, NotRestorableReason, WorkspaceBaselineStore,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -146,16 +146,26 @@ fn diverged_baseline_is_not_shadowed_by_late_capture() -> TestResult {
     sandbox.write("untracked.txt", "agent edit")?;
 
     store.freeze(&snap.snapshot_id)?;
+    let cloned = store.copy_strategy(&snap.snapshot_id)? == BaselineCopyStrategy::Clone;
     let receipt = store.restore(&snap.snapshot_id, &[])?;
     assert!(!receipt.is_complete());
-    assert_eq!(receipt.not_restorable.len(), 2);
-    for entry in &receipt.not_restorable {
-        assert_eq!(entry.reason, NotRestorableReason::NoPriorContent);
+    if cloned {
+        assert_eq!(receipt.not_restorable.len(), 1);
+        assert_eq!(
+            receipt.not_restorable.first().map(|e| e.path.as_str()),
+            Some("untracked.txt")
+        );
+        assert_eq!(fs::read_to_string(sandbox.ws().join("a.txt"))?, "original");
+    } else {
+        assert_eq!(receipt.not_restorable.len(), 2);
+        for entry in &receipt.not_restorable {
+            assert_eq!(entry.reason, NotRestorableReason::NoPriorContent);
+        }
+        assert_eq!(
+            fs::read_to_string(sandbox.ws().join("a.txt"))?,
+            "agent edit after capture"
+        );
     }
-    assert_eq!(
-        fs::read_to_string(sandbox.ws().join("a.txt"))?,
-        "agent edit after capture"
-    );
     assert_eq!(
         fs::read_to_string(sandbox.ws().join("untracked.txt"))?,
         "agent edit"

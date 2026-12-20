@@ -17,7 +17,7 @@ use grdr_ports::{
 };
 use grdr_schema::limits::{WorkspaceBaselineLimits, load_embedded_limits};
 use grdr_store_local::workspace_baseline::{
-    BaselineError, NotRestorableReason, RestoreAction, WorkspaceBaselineStore,
+    BaselineCopyStrategy, BaselineError, NotRestorableReason, RestoreAction, WorkspaceBaselineStore,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -258,15 +258,21 @@ fn a_file_changed_without_capture_is_reported_not_restored() -> TestResult {
     let sandbox = Sandbox::seeded()?;
     let store = sandbox.store()?;
     let snapshot = store.create("sess-1", &sandbox.workspace(), 10)?;
+    let cloned = store.copy_strategy(&snapshot.snapshot_id)? == BaselineCopyStrategy::Clone;
     sandbox.write("c.txt", "shell edit")?;
     store.freeze(&snapshot.snapshot_id)?;
 
     let receipt = store.restore(&snapshot.snapshot_id, &[])?;
-    let entry = receipt.not_restorable.first().ok_or("nothing reported")?;
-    assert_eq!(receipt.not_restorable.len(), 1);
-    assert_eq!(entry.path, "c.txt");
-    assert_eq!(entry.reason, NotRestorableReason::NoPriorContent);
-    assert_eq!(sandbox.content("c.txt")?.as_deref(), Some("shell edit"));
+    if cloned {
+        assert!(receipt.is_complete());
+        assert_eq!(sandbox.content("c.txt")?.as_deref(), Some("charlie"));
+    } else {
+        let entry = receipt.not_restorable.first().ok_or("nothing reported")?;
+        assert_eq!(receipt.not_restorable.len(), 1);
+        assert_eq!(entry.path, "c.txt");
+        assert_eq!(entry.reason, NotRestorableReason::NoPriorContent);
+        assert_eq!(sandbox.content("c.txt")?.as_deref(), Some("shell edit"));
+    }
     Ok(())
 }
 

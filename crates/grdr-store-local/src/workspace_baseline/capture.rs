@@ -103,10 +103,16 @@ impl WorkspaceBaselineStore {
                     return self.record_diverged(recording, &record_path, rel);
                 };
                 if meta.len() != expected.size {
+                    if expected.baseline_copy.is_some() {
+                        return Ok(());
+                    }
                     return self.record_diverged(recording, &record_path, rel);
                 }
                 let (current_sha, _, _) = hash_file(&abs, self.limits.file_max_bytes)?;
                 if current_sha != expected.sha256 {
+                    if expected.baseline_copy.is_some() {
+                        return Ok(());
+                    }
                     return self.record_diverged(recording, &record_path, rel);
                 }
                 let blobs = self.blobs(snapshot_dir);
@@ -132,6 +138,9 @@ impl WorkspaceBaselineStore {
                     let blob = match blobs.put_file(&abs, max_copy, Some(&expected.sha256)) {
                         Ok(PutOutcome::Stored(blob)) => blob,
                         Ok(PutOutcome::DigestMismatch) => {
+                            if expected.baseline_copy.is_some() {
+                                return Ok(());
+                            }
                             return self.record_diverged(recording, &record_path, rel);
                         }
                         Err(BaselineError::FileTooLarge { .. })
@@ -155,7 +164,10 @@ impl WorkspaceBaselineStore {
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                if baseline_entry.is_some() {
+                if let Some(expected) = baseline_entry {
+                    if expected.baseline_copy.is_some() {
+                        return Ok(());
+                    }
                     return self.record_diverged(recording, &record_path, rel);
                 }
                 Prior::Absent
