@@ -24,6 +24,8 @@ mod doctor;
 mod egress;
 mod enrol;
 mod enrol_credential;
+mod enrol_install;
+mod enrol_install_status;
 mod enrol_join;
 mod enrol_output;
 mod enrol_state;
@@ -307,6 +309,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: airgap::airgap_site_cmd::UpdateCommand,
     },
+    /// Apply the install settings file a silent install carries.
+    Install {
+        #[command(subcommand)]
+        action: enrol_install::InstallCommand,
+    },
     /// Enrol this standalone endpoint to a Guardrails server while preserving local history.
     Join(enrol::JoinCliArgs),
     /// Return an enrolled endpoint to standalone mode while preserving local history.
@@ -454,25 +461,27 @@ mod tests {
     }
 
     #[test]
-    fn the_join_line_deployment_templates_render_parses() {
-        let join = grdr_model::enrolment_join::JoinCommand {
+    fn the_apply_line_deployment_templates_render_parses() {
+        let apply = grdr_model::enrolment_join::InstallApplyCommand {
             program: "grdr",
-            server_url: "https://grdr.example.test:8443",
-            enrol_file: "/tmp/enrol.toml",
+            install_file: "/tmp/install.toml",
         };
-        let cli = Cli::try_parse_from(join.argv()).unwrap();
-        let Command::Join(args) = cli.command else {
-            panic!("`{:?}` did not parse as join", join.argv());
+        let cli = Cli::try_parse_from(apply.argv()).unwrap();
+        let Command::Install {
+            action: enrol_install::InstallCommand::Apply(args),
+        } = cli.command
+        else {
+            panic!("`{:?}` did not parse as install apply", apply.argv());
         };
-        assert_eq!(args.server, "https://grdr.example.test:8443");
         assert_eq!(
-            args.enrol_file.as_deref(),
-            Some(std::path::Path::new("/tmp/enrol.toml"))
+            args.install_file.as_deref(),
+            Some(std::path::Path::new("/tmp/install.toml"))
         );
         let command = Cli::command();
-        let join = command.find_subcommand("join").unwrap();
+        let install = command.find_subcommand("install").unwrap();
+        let apply = install.find_subcommand("apply").unwrap();
         assert!(
-            join.get_arguments().all(|arg| arg.get_id() != "key"),
+            apply.get_arguments().all(|arg| arg.get_id() != "key"),
             "the enrolment key never travels in argv"
         );
     }

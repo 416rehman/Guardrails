@@ -320,7 +320,11 @@ pub fn resolve_update_environment_with_dist_keyring(
     }
 }
 
-fn is_custom_data_dir(profile: InstallProfile, platform: PlatformKind, data_dir: &Path) -> bool {
+pub(crate) fn is_custom_data_dir(
+    profile: InstallProfile,
+    platform: PlatformKind,
+    data_dir: &Path,
+) -> bool {
     let Some(names) = brand_data_dirs() else {
         return true;
     };

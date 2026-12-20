@@ -8,8 +8,11 @@
 use std::path::{Path, PathBuf};
 
 use grdr_model::{InstallProfile, UpdateAuthority};
+use serde::{Deserialize, Serialize};
 
+use crate::data_dirs::DirEnv;
 use crate::endpoint::PlatformKind;
+use crate::install_settings_env::is_custom_data_dir;
 pub use crate::install_settings_env::{
     default_update_authority, install_config_candidates, install_config_layers, os_config_dir,
     pgp_keyring_candidates, project_root_candidates, resolve_effective_authority,
@@ -19,6 +22,8 @@ pub use crate::install_settings_toml::parse_install_toml;
 use crate::install_settings_toml::read_regular_bounded_utf8;
 
 const MAX_INSTALL_CONFIG_BYTES: usize = 65_536;
+const CONFIG_DROPIN_DIR: &str = "config.d";
+const CONFIG_DROPIN_EXTENSION: &str = "toml";
 
 /// Whether `network.allow` was explicitly configured in `install.toml` (including empty `[]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,10 +49,23 @@ pub enum InstallConfigLayerTrust {
 }
 
 /// Local egress policy mode configured in `install.toml`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InstallNetworkMode {
     Standard,
     Isolated,
+}
+
+impl InstallNetworkMode {
+    /// The mode a settings value names (`standard` or `isolated`, any case).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard" => Some(Self::Standard),
+            "isolated" => Some(Self::Isolated),
+            _ => None,
+        }
+    }
 }
 
 /// Parsed endpoint `install.toml` settings (`docs/design/24` section 4).
@@ -72,6 +90,58 @@ pub struct InstallSettings {
     pub config_path: Option<PathBuf>,
 }
 
+impl InstallSettings {
+    /// `higher` wins field by field: a value it sets replaces this one, an unset one keeps it.
+    /// A list replaces the whole list when `higher` explicitly sets it.
+    #[must_use]
+    pub fn overlaid_with(self, higher: Self) -> Self {
+        let higher_has_sources = higher.update_sources_presence == UpdateSourcesPresence::Explicit
+            || !higher.update_sources.is_empty();
+        let (update_sources, update_sources_presence, update_sources_config_path) =
+            if higher_has_sources {
+                (
+                    higher.update_sources,
+                    higher.update_sources_presence,
+                    higher.update_sources_config_path,
+                )
+            } else {
+                (
+                    self.update_sources,
+                    self.update_sources_presence,
+                    self.update_sources_config_path,
+                )
+            };
+        let higher_has_allow = higher.network_allow_presence == NetworkAllowPresence::Explicit
+            || !higher.network_allow.is_empty();
+        let (network_allow, network_allow_presence) = if higher_has_allow {
+            (higher.network_allow, higher.network_allow_presence)
+        } else {
+            (self.network_allow, self.network_allow_presence)
+        };
+        Self {
+            profile: higher.profile.or(self.profile),
+            update_authority: higher.update_authority.or(self.update_authority),
+            updates_enabled: higher.updates_enabled.or(self.updates_enabled),
+            channel: higher.channel.or(self.channel),
+            pin_version: higher.pin_version.or(self.pin_version),
+            paused: higher.paused.or(self.paused),
+            consistent_snapshots: higher.consistent_snapshots.or(self.consistent_snapshots),
+            update_sources,
+            update_sources_presence,
+            update_sources_config_path,
+            updates_root_fingerprint: higher
+                .updates_root_fingerprint
+                .or(self.updates_root_fingerprint),
+            network_mode: higher.network_mode.or(self.network_mode),
+            network_allow,
+            network_allow_presence,
+            project_root_path: higher.project_root_path.or(self.project_root_path),
+            pgp_keyring_path: higher.pgp_keyring_path.or(self.pgp_keyring_path),
+            config_path: self.config_path.or(higher.config_path),
+        }
+    }
+}
+
 /// Resolved update paths and effective authority for the current daemon/updater/CLI invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedUpdateEnvironment {
@@ -92,7 +162,38 @@ pub fn load_install_settings(
     state_dir: Option<&Path>,
 ) -> InstallSettings {
     let layers = install_config_layers(profile, platform, data_dir, state_dir);
-    load_install_settings_with_trust(&layers, profile)
+    let mut settings = load_install_settings_with_trust(&layers, profile);
+    if !is_custom_data_dir(profile, platform, data_dir)
+        && let Some(cfg_dir) = os_config_dir(profile, platform, &DirEnv::from_process())
+    {
+        settings = merge_config_dropins(settings, &cfg_dir.join(CONFIG_DROPIN_DIR));
+    }
+    settings
+}
+
+/// Overlays the `*.toml` drop-in files of `dir` on `base`, in file-name order, so a later file
+/// wins over an earlier one and every drop-in wins over `install.toml`. A missing folder, a
+/// symlink, an oversized file or one that is not UTF-8 is skipped.
+#[must_use]
+pub fn merge_config_dropins(base: InstallSettings, dir: &Path) -> InstallSettings {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return base;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(CONFIG_DROPIN_EXTENSION))
+        })
+        .collect();
+    files.sort();
+    files.into_iter().fold(base, |settings, path| {
+        match read_install_settings_layer(&path) {
+            Some(parsed) => settings.overlaid_with(parsed),
+            None => settings,
+        }
+    })
 }
 
 /// Load and merge `InstallSettings` across untrusted candidate paths as a `User` profile.
@@ -127,6 +228,21 @@ pub fn load_install_settings_user_layers_untrusted_for_anchors(
     load_install_settings_layers(layers, profile, true)
 }
 
+fn read_install_settings_layer(path: &Path) -> Option<InstallSettings> {
+    let raw = read_regular_bounded_utf8(path, MAX_INSTALL_CONFIG_BYTES)?;
+    let mut parsed = parse_install_toml(&raw);
+    if !parsed.update_sources.is_empty() {
+        parsed.update_sources_config_path = Some(path.to_path_buf());
+    }
+    if let Some(ref mut proj_root) = parsed.project_root_path
+        && proj_root.is_relative()
+        && let Some(parent) = path.parent()
+    {
+        *proj_root = parent.join(&*proj_root);
+    }
+    Some(parsed)
+}
+
 fn load_install_settings_layers(
     layers: &[(PathBuf, InstallConfigLayerTrust)],
     profile: InstallProfile,
@@ -134,17 +250,7 @@ fn load_install_settings_layers(
 ) -> InstallSettings {
     let mut merged = InstallSettings::default();
     for (path, trust) in layers {
-        if let Some(raw) = read_regular_bounded_utf8(path, MAX_INSTALL_CONFIG_BYTES) {
-            let mut parsed = parse_install_toml(&raw);
-            if !parsed.update_sources.is_empty() {
-                parsed.update_sources_config_path = Some(path.clone());
-            }
-            if let Some(ref mut proj_root) = parsed.project_root_path
-                && proj_root.is_relative()
-                && let Some(parent) = path.parent()
-            {
-                *proj_root = parent.join(&*proj_root);
-            }
+        if let Some(mut parsed) = read_install_settings_layer(path) {
             if profile == InstallProfile::Protected && *trust == InstallConfigLayerTrust::UserLayer
             {
                 strip_security_tagged_keys(&mut parsed);
@@ -387,6 +493,51 @@ mod tests {
             ),
             UpdateAuthority::Image
         );
+    }
+
+    #[test]
+    fn drop_ins_override_install_toml_in_file_name_order() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-wire-dropins-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&dir).expect("create drop-in dir");
+        fs::write(
+            dir.join("20-late.toml"),
+            "[updates]\nchannel = \"canary\"\n",
+        )
+        .expect("write");
+        fs::write(
+            dir.join("10-early.toml"),
+            "[updates]\nchannel = \"beta\"\npin = \"1.2.3\"\n[network]\nmode = \"isolated\"\n",
+        )
+        .expect("write");
+        fs::write(dir.join("README"), "[updates]\nchannel = \"ignored\"\n").expect("write");
+        fs::write(dir.join("30-bad.toml"), [0xFF, 0xFE]).expect("write");
+
+        let base = parse_install_toml(
+            "update_authority = \"self\"\n[updates]\nchannel = \"stable\"\nenabled = true\n",
+        );
+        let merged = merge_config_dropins(base, &dir);
+        assert_eq!(
+            merged.channel.as_deref(),
+            Some("canary"),
+            "the later drop-in wins"
+        );
+        assert_eq!(merged.pin_version.as_deref(), Some("1.2.3"));
+        assert_eq!(merged.network_mode, Some(InstallNetworkMode::Isolated));
+        assert_eq!(
+            merged.update_authority,
+            Some(UpdateAuthority::SelfManaged),
+            "unset keys keep install.toml"
+        );
+        assert_eq!(merged.updates_enabled, Some(true));
+
+        let missing = merge_config_dropins(InstallSettings::default(), &dir.join("absent"));
+        assert_eq!(missing, InstallSettings::default());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
