@@ -16,6 +16,13 @@ oracle = "Malformed inputs deny or return structured errors without panicking"
 schedule = ["nightly"]
 
 [[target]]
+name = "fuzz_hook_capture"
+component = "hook_capture_parser"
+source = "fuzz/fuzz_targets/fuzz_hook_capture.rs"
+oracle = "Bounded RFC 8259 hook parsing, classification, and native observe_response across every dialect without panicking"
+schedule = ["nightly"]
+
+[[target]]
 name = "fuzz_wire_frame"
 component = "grdr_wire_frames"
 source = "fuzz/fuzz_targets/fuzz_wire_frame.rs"
