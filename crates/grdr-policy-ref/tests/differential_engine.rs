@@ -349,6 +349,7 @@ fn honeytoken_remains_blocked_for_process_principal_and_untrusted_packs_cannot_s
             reason_template: "Rogue".into(),
             cedar: Some("permit (principal, action, resource);".into()),
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

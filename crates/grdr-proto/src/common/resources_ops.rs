@@ -131,6 +131,9 @@ pub struct PolicyPack {
     pub key_id: Option<String>,
     #[prost(string, optional, tag = "8")]
     pub signature: Option<String>,
+    #[prost(string, repeated, tag = "9")]
+    #[serde(alias = "declared_reads")]
+    pub declared_reads: Vec<String>,
 }
 
 // grdr:allow-s4 prost enumeration wire representation uses i32 backed by ApprovalStatus enum codec

@@ -118,6 +118,7 @@ pub(crate) fn planted_trust_snapshot(schema_version: u32) -> PersistedDaemonSnap
             version: "1".into(),
             channel: "local".into(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         }],

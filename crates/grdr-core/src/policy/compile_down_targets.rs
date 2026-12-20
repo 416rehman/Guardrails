@@ -281,6 +281,17 @@ mod tests {
     }
 
     fn single_pack(id: &str, rule: PolicyRule) -> PolicyPack {
+        let declared_reads = rule
+            .cedar
+            .as_deref()
+            .map(|src| {
+                let reads = crate::policy::lint::compute_cedar_reads(src);
+                crate::policy::lint::read_field_names(&reads)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
         PolicyPack {
             id: id.into(),
             name: id.into(),
@@ -288,6 +299,7 @@ mod tests {
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![rule],
+            declared_reads,
             key_id: None,
             signature: None,
         }

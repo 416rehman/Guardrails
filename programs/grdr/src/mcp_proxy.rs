@@ -549,6 +549,7 @@ mod tests {
                 reason_template: "Destructive MCP tool call blocked.".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

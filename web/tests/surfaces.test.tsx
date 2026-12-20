@@ -91,7 +91,7 @@ function installSurfacesMock(opts?: {
         open_incidents: 0,
         active_containments: 0,
         tiles: [],
-        setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready" }],
+        setup_steps: [{ id: "scan", label: "Scan", done: true, detail: "Ready", action: "" }],
       });
     }
     if (path === CONNECT_PATHS.listUsers) return jsonResp({ users: [], pageInfo: { totalSizeEstimate: 0 } });
@@ -307,7 +307,7 @@ function installSurfacesMock(opts?: {
           selected_profile: "protected",
           confirmed: false,
           step_up_enabled: true,
-          steps: [{ id: "s1", label: "Scan endpoints", detail: "Found Claude Code", done: true }],
+          steps: [{ id: "s1", label: "Scan endpoints", detail: "Found Claude Code", done: true, action: "" }],
         },
       });
     }

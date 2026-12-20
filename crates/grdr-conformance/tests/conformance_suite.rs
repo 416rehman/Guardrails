@@ -138,6 +138,7 @@ fn catalogue_aliases_match_canonical_agent_ids_across_core_and_ref() {
             reason_template: "Blocked by alias".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }];

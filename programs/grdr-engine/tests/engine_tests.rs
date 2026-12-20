@@ -433,6 +433,7 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             reason_template: "Need approval for curl".to_string(),
             cedar: None,
         }],
+        declared_reads: std::collections::BTreeSet::new(),
         key_id: None,
         signature: None,
     };
@@ -532,13 +533,30 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     chan.send_frame(WireFrame::with_payload(
         1,
         14,
-        WirePayload::EngineForward(forward),
+        WirePayload::EngineForward(forward.clone()),
     ))?;
     let retry = recv_engine_result(&mut chan)?;
     if retry.verdict != WireVerdict::Allow as i32
         || retry.consumed_grant_ids != grant_res.consumed_grant_ids
     {
         return Err(format!("engine spent a grant before daemon confirmation: {retry:?}").into());
+    }
+
+    // A new attempt reusing pre-taint grants after curl tainted the session must fail closed.
+    forward.request_id = "req-curl-after-taint".to_owned();
+    forward.attempt_id = "att-curl-after-taint".to_owned();
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        14,
+        WirePayload::EngineForward(forward),
+    ))?;
+    let post_taint = recv_engine_result(&mut chan)?;
+    if post_taint.verdict == WireVerdict::Allow as i32 || !post_taint.consumed_grant_ids.is_empty()
+    {
+        return Err(format!(
+            "pre-taint grant must not authorize a new attempt after untrusted-web taint: {post_taint:?}"
+        )
+        .into());
     }
 
     // Verify essentials_pack was NOT displaced by pack-custom.
@@ -791,6 +809,7 @@ fn run_engine_negative_and_churn_checks() -> Result<(), Box<dyn Error>> {
                 reason_template: "blocked".to_string(),
                 cedar: Some("this is not valid cedar :::".to_string()),
             }],
+            declared_reads: std::collections::BTreeSet::new(),
             key_id: None,
             signature: None,
         };
@@ -1396,6 +1415,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
         version: "1.0.0".to_string(),
         channel: "test".to_string(),
         rules: vec![rule],
+        declared_reads: std::collections::BTreeSet::new(),
         key_id: None,
         signature: None,
     };
@@ -1533,6 +1553,7 @@ fn run_adversarial_engine_security_checks() -> Result<(), Box<dyn Error>> {
             version: "1.0.0".to_string(),
             channel: "test".to_string(),
             rules: Vec::new(),
+            declared_reads: std::collections::BTreeSet::new(),
             key_id: None,
             signature: None,
         };
@@ -1606,6 +1627,7 @@ fn run_cwd_context_checks() -> Result<(), Box<dyn Error>> {
             reason_template: "Vault reads are blocked".to_string(),
             cedar: None,
         }],
+        declared_reads: std::collections::BTreeSet::new(),
         key_id: None,
         signature: None,
     };
@@ -1867,6 +1889,10 @@ fn run_issue_676_engine_ipc_e2e() -> Result<(), Box<dyn Error>> {
                 ),
             },
         ],
+        declared_reads: std::collections::BTreeSet::from([
+            "context.session.labels".into(),
+            "resource.classes".into(),
+        ]),
         key_id: None,
         signature: None,
     };
@@ -2477,6 +2503,7 @@ fn engine_preserves_claimed_and_unspecified_proxy_provenance_without_promoting_t
                 .into(),
             ),
         }],
+        declared_reads: std::collections::BTreeSet::from(["context.tenant".into()]),
         key_id: None,
         signature: None,
     };

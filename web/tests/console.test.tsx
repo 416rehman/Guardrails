@@ -60,7 +60,7 @@ const overviewFixture: OverviewResponse = {
     },
   ],
   setup_steps: [
-    { id: "step-1", label: "Install daemon", done: true, detail: "Connected" },
+    { id: "step-1", label: "Install daemon", done: true, detail: "Connected", action: "" },
   ],
 };
 

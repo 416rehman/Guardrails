@@ -70,6 +70,15 @@ impl StatelessEngine {
         self.detector.sync_org_intel(packs)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_policy_state_counts(&self) -> (u64, usize, usize) {
+        (
+            self.policy.session_state_seq(),
+            self.policy.snapshot().sessions.len(),
+            self.latest_snapshot.sessions.len(),
+        )
+    }
+
     pub(crate) fn new(
         default_device_id: String,
         max_sessions: usize,
@@ -385,6 +394,45 @@ impl StatelessEngine {
         Ok(format!("Bound workspace baseline for session `{sid}`."))
     }
 
+    pub(crate) fn record_mcp_observation(
+        &mut self,
+        session_id: String,
+        caller_principal: String,
+        os_logon_session_id: Option<u32>,
+        labels: Vec<String>,
+        now_wall: Timestamp,
+    ) -> Result<String, EngineError> {
+        let mut entropy = CryptoEntropy;
+        let sid = session_id.trim();
+        let scope_prefix = (!caller_principal.trim().is_empty() || os_logon_session_id.is_some())
+            .then(|| {
+                format!(
+                    "{}|{}",
+                    caller_principal.trim(),
+                    os_logon_session_id.map_or_else(|| "none".to_owned(), |id| id.to_string())
+                )
+            });
+        let opts = grdr_core::policy::RequestBuildOptions {
+            state_scope_prefix: scope_prefix,
+            ..grdr_core::policy::RequestBuildOptions::default()
+        };
+        let state_key = opts.scoped_session_key(sid).into_owned();
+        self.policy
+            .step(
+                EngineInput::RecordSessionLabels {
+                    session_id: state_key,
+                    labels: labels.into_iter().collect(),
+                },
+                &mut entropy,
+                now_wall,
+            )
+            .map_err(|err| {
+                EngineError::InvalidBundle(format!("record mcp observation failed: {err}"))
+            })?;
+        self.latest_snapshot = self.policy.snapshot();
+        Ok(format!("Recorded MCP observation labels for `{sid}`."))
+    }
+
     pub(crate) fn issue_declassification_grant(
         &mut self,
         grant: DigestDeclassificationGrant,
@@ -466,6 +514,7 @@ mod tests {
             version: "1.0.0".to_owned(),
             channel: "test".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -511,6 +560,7 @@ mod tests {
                 reason_template: "blocked".to_owned(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

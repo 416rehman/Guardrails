@@ -139,6 +139,7 @@ fn merge_essentials_rules(mut base_pack: PolicyPack, parity_pack: PolicyPack) ->
         merged.push(extra_rule);
     }
     base_pack.rules = merged;
+    base_pack.declared_reads.extend(parity_pack.declared_reads);
     base_pack
 }
 
@@ -263,6 +264,7 @@ pub fn compile_cedar_pack_from_sources(
         version: meta.version,
         channel: "signed-pack".into(),
         rules,
+        declared_reads: meta.declared_reads,
         key_id: None,
         signature: None,
     })

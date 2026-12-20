@@ -10,6 +10,7 @@ pub mod clock;
 pub mod dist;
 mod dist_parse;
 mod dist_signing;
+pub mod dist_target;
 mod dist_toml;
 mod dist_trust;
 pub mod dlp;
@@ -106,7 +107,7 @@ pub use schema_steps::{
     DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL, SQLITE_NO_OP_SQL,
     SQLITE_OPERATOR_KV_SQL, SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES,
     STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
-    STEP_OPERATOR_KV_REALM, STEP_TOKEN_USE_LEDGER,
+    STEP_OPERATOR_KV_REALM, STEP_OPERATOR_KV_ROLE, STEP_TOKEN_USE_LEDGER,
 };
 pub use seal::{HpkeSuite, SealKeyBroker, SealRecipient, SealedField};
 pub use tenant::{

@@ -50,6 +50,8 @@ pub struct SetupStep {
     pub done: bool,
     #[prost(string, tag = "4")]
     pub detail: String,
+    #[prost(string, tag = "5")]
+    pub action: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

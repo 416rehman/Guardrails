@@ -69,14 +69,11 @@ export function HomePage({
     );
     return !isAskDuplicate;
   });
-  const completedSteps = overview?.setup_steps.filter((s) => s.done).length ?? 0;
-  const totalSteps = overview?.setup_steps.length ?? 0;
-  const readinessPct = totalSteps === 0 ? 0 : Math.round((completedSteps / totalSteps) * 100);
 
   const allAgents = devices.flatMap((d) => d.agents);
   const boundaryAgents = allAgents.filter((a) => a.assurance.control.includes("boundary")).length;
-  const coveragePct =
-    allAgents.length === 0 ? 0 : Math.round((boundaryAgents / allAgents.length) * 100);
+  const coverageMeasured = allAgents.length > 0;
+  const coveragePct = coverageMeasured ? Math.round((boundaryAgents / allAgents.length) * 100) : 0;
   const totalRules = packs.reduce((sum, pack) => sum + pack.rules.length, 0);
 
   const headline =
@@ -185,12 +182,23 @@ export function HomePage({
         </div>
 
         <div className="ring-panel">
-          <GrdrCoverageRing
-            valuePct={coveragePct}
-            label="Boundary"
-            size={136}
-            tone={coveragePct >= 80 ? "allow" : "accent"}
-          />
+          {coverageMeasured ? (
+            <GrdrCoverageRing
+              valuePct={coveragePct}
+              label="Boundary"
+              size={136}
+              tone={coveragePct >= 80 ? "allow" : "accent"}
+            />
+          ) : (
+            <VStack gap={1} align="center">
+              <Text weight="semibold">Boundary not measured</Text>
+              <Text size="sm" color="secondary">
+                {devices.length === 0
+                  ? "No machines yet. Connect one to measure it."
+                  : "No agents found on your machines yet."}
+              </Text>
+            </VStack>
+          )}
 
           <Button
             variant="ghost"
@@ -428,9 +436,6 @@ export function HomePage({
       <section className="quiet-split" aria-label="Deployment checklist">
         <SetupReadinessCard
           steps={overview?.setup_steps ?? []}
-          completedSteps={completedSteps}
-          totalSteps={totalSteps}
-          readinessPct={readinessPct}
           onNavigate={onNavigate}
         />
         <EnrolledEndpointsCard

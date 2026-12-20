@@ -556,6 +556,7 @@ mod tests {
                     cedar: None,
                 },
             ],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

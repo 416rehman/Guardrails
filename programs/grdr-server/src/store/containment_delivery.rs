@@ -154,7 +154,14 @@ fn session_devices(guard: &StoreData, org_id: &str, session_id: &str) -> BTreeSe
 
 /// The devices of `org_id` that must confirm `record`.
 fn expected_devices(guard: &StoreData, org_id: &str, record: &ContainmentRecord) -> Vec<String> {
-    let in_org = |device_id: &String| guard.org_for_device(device_id) == org_id;
+    let in_org = |device_id: &String| {
+        guard
+            .respond
+            .device_orgs
+            .get(device_id)
+            .map_or(crate::auth::DEFAULT_TENANT, String::as_str)
+            == org_id
+    };
     match record.scope {
         KillScope::Organisation => guard
             .devices

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useState } from "react";
-import { api } from "@grdr/api";
+import { api, type TargetHealthEntry } from "@grdr/api";
 import { capitalizeLabel, formatTimestamp } from "@grdr/i18n";
 import {
   Banner,
@@ -16,6 +16,13 @@ import {
   VStack,
 } from "@grdr/ui";
 import type { OperatorSnapshot } from "./queries";
+
+const TARGET_TONES: Record<TargetHealthEntry["status"], "allow" | "ask" | "block" | "neutral"> = {
+  unchecked: "neutral",
+  healthy: "allow",
+  degraded: "ask",
+  open_circuit: "block",
+};
 
 type BackupPhase =
   | { kind: "idle" }
@@ -119,31 +126,33 @@ export function OperatorBackupsView({
                     <td data-label="Tier" className="mono">{`Tier ${tgt.tier}`}</td>
                     <td data-label="State">
                       <StatusInline
-                        tone={
-                          tgt.status === "healthy"
-                            ? "allow"
-                            : tgt.status === "degraded"
-                              ? "ask"
-                              : "block"
-                        }
+                        tone={TARGET_TONES[tgt.status]}
                         dot
-                        label={capitalizeLabel(tgt.status.replace(/_/g, " "))}
+                        label={
+                          tgt.status === "unchecked"
+                            ? "Not checked"
+                            : capitalizeLabel(tgt.status.replace(/_/g, " "))
+                        }
                       />
                     </td>
-                    <td data-label="Circuit" className="mono">{`${tgt.circuit_state} (${tgt.failure_count} err)`}</td>
-                    <td data-label="Latency" className="mono tabular">{`${tgt.latency_ms}ms`}</td>
+                    <td data-label="Circuit" className="mono">
+                      {tgt.status === "unchecked" ? "-" : `${tgt.circuit_state} (${tgt.failure_count} err)`}
+                    </td>
+                    <td data-label="Latency" className="mono tabular">
+                      {tgt.status === "unchecked" ? "-" : `${tgt.latency_ms}ms`}
+                    </td>
                     <td data-label="Actions">
-                      {tgt.circuit_state !== "closed" || tgt.status !== "healthy" ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          label="Reset breaker"
-                          isDisabled={phase.kind === "busy"}
-                          onClick={() => void resetBreaker(tgt.id)}
-                        />
-                      ) : (
-                        <Text size="sm" color="secondary">Nominal</Text>
-                      )}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        label={
+                          tgt.status === "degraded" || tgt.status === "open_circuit"
+                            ? "Reset breaker"
+                            : "Run check"
+                        }
+                        isDisabled={phase.kind === "busy"}
+                        onClick={() => void resetBreaker(tgt.id)}
+                      />
                     </td>
                   </tr>
                 ))}

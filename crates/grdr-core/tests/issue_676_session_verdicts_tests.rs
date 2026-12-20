@@ -108,6 +108,7 @@ fn make_g1_ask_pack(pack_id: &str, rule_id: &str, action_cedar: &str, needle: &s
                 "@id(\"{rule_id}\")\n@max_mode(\"Ask\")\n@min_grade(\"G1\")\n@approver(\"self\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"{action_cedar}\", resource) when {{ resource.classes.contains(\"match:{rule_id}\") }};"
             )),
         }],
+        declared_reads: std::collections::BTreeSet::from(["resource.classes".into()]),
         key_id: None,
         signature: None,
     }
@@ -681,6 +682,7 @@ fn extra_enforcing_labels_propagate_to_cedar_context_and_trigger_cedar_rules() {
                     "@id(\"{rule_id}\")\n@max_mode(\"Block\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"config.change\", resource) when {{ context.session.labels.contains(\"{label}\") }};"
                 )),
             }],
+            declared_reads: std::collections::BTreeSet::from(["context.session.labels".into()]),
             key_id: None,
             signature: None,
         };
@@ -761,6 +763,7 @@ fn extra_enforcing_labels_propagate_to_cedar_context_and_trigger_cedar_rules() {
                 "@id(\"custom.df-untrusted-repo\")\n@max_mode(\"Block\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"data.flow\", resource is Grdr::Sink) when { context.source_labels.contains(\"untrusted-repo\") };".into(),
             ),
         }],
+        declared_reads: std::collections::BTreeSet::from(["context.session.labels".into()]),
         key_id: None,
         signature: None,
     };
@@ -827,6 +830,7 @@ fn denied_credential_read_does_not_taint_while_allowed_write_propagates_to_read_
                 "@id(\"custom.deny-cred\")\n@max_mode(\"Block\")\n@final(\"true\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"file.read\", resource) when { resource.classes.contains(\"private-key\") };".into(),
             ),
         }],
+        declared_reads: std::collections::BTreeSet::from(["resource.classes".into()]),
         key_id: None,
         signature: None,
     };

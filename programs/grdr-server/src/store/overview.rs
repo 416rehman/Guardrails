@@ -7,16 +7,47 @@ use std::time::Duration;
 use jiff::Timestamp;
 
 use grdr_core::{detect, session};
-use grdr_discover::discover;
+use grdr_discover::discover::{self, FleetCoverageSummary};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{
-    ApprovalState, CodedError, FindingLifecycle, InsightTile, Mode, OverviewResponse, ServerHealth,
-    SetupStep, StorageMode, summarize_sessions,
+    ApprovalState, CodedError, Device, FindingLifecycle, InsightTile, Mode, OverviewResponse,
+    ServerHealth, SetupStep, StorageMode, summarize_sessions,
 };
 use grdr_ports::SingleCtx;
 
+use super::setup_progress::{OrgSetupInputs, organisation_steps};
 use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
 use crate::exports::{OcsfEvent, build_audit_jsonl, build_ocsf_events};
+
+fn coverage_tile(devices: &[Device], coverage: &FleetCoverageSummary) -> InsightTile {
+    if devices.is_empty() {
+        return InsightTile {
+            id: "tile-coverage".into(),
+            headline: "No machines yet. Connect one to measure coverage.".into(),
+            metric: String::new(),
+            comparison: "Coverage is measured across enrolled machines".into(),
+            action_label: "Connect a machine".into(),
+            route: "inventory.devices.add".into(),
+            tone: "neutral".into(),
+        };
+    }
+    InsightTile {
+        id: "tile-coverage".into(),
+        headline: format!(
+            "Coverage is {}%: {} of {} agent instances reach AL2 Guided or higher.",
+            coverage.coverage_percent, coverage.guided_or_higher, coverage.total_agents
+        ),
+        metric: format!("{}%", coverage.coverage_percent),
+        comparison: "Measured across enrolled endpoints".into(),
+        action_label: "Inspect inventory".into(),
+        route: "inventory".into(),
+        tone: if coverage.coverage_percent >= 80 {
+            "success".into()
+        } else {
+            "warning".into()
+        },
+    }
+}
 
 impl AppState {
     pub async fn storage_mode(&self) -> Result<StorageMode, CodedError> {
@@ -106,29 +137,8 @@ impl AppState {
             .filter(|r| r.mode_applied == Some(Mode::Watch))
             .count() as u64;
 
-        let has_daemon = !owned.devices.is_empty();
-        let has_hook = owned
-            .devices
-            .iter()
-            .any(|d| d.agents.iter().any(|a| a.hook_installed));
-
         let tiles = vec![
-            InsightTile {
-                id: "tile-coverage".into(),
-                headline: format!(
-                    "Coverage is {}%: {} of {} agent instances reach AL2 Guided or higher.",
-                    coverage.coverage_percent, coverage.guided_or_higher, coverage.total_agents
-                ),
-                metric: format!("{}%", coverage.coverage_percent),
-                comparison: "Measured across enrolled endpoints".into(),
-                action_label: "Inspect inventory".into(),
-                route: "inventory".into(),
-                tone: if coverage.coverage_percent >= 80 {
-                    "success".into()
-                } else {
-                    "warning".into()
-                },
-            },
+            coverage_tile(&owned.devices, &coverage),
             InsightTile {
                 id: "tile-approvals".into(),
                 headline: format!(
@@ -177,57 +187,26 @@ impl AppState {
             },
         ];
 
-        let storage_label = match &self.backend {
-            super::StorageBackend::Disk(_) => "Encrypted local SQLite storage active",
-            super::StorageBackend::Ha { .. } | super::StorageBackend::Distributed { .. } => {
-                "PostgreSQL storage active"
-            }
-            super::StorageBackend::Memory => "In-memory ephemeral store active",
-        };
-        let setup_steps = vec![
-            SetupStep {
-                id: "step-server".into(),
-                label: "API server started".into(),
-                done: true,
-                detail: storage_label.to_owned(),
-            },
-            SetupStep {
-                id: "step-essentials".into(),
-                label: "Essentials baseline policy active".into(),
-                done: true,
-                detail: "Block control-file edits and hook bypass by default".into(),
-            },
-            SetupStep {
-                id: "step-agent".into(),
-                label: "Endpoint daemon checked in".into(),
-                done: has_daemon,
-                detail: if has_daemon {
-                    format!("{online_devices} device(s) reporting telemetry")
-                } else {
-                    "Run `cargo run -p grdr-daemon -- --server <server-url>`".into()
-                },
-            },
-            SetupStep {
-                id: "step-hook".into(),
-                label: "Agent hook shim configured".into(),
-                done: has_hook,
-                detail: if has_hook {
-                    "Claude Code PreToolUse hook verified".into()
-                } else {
-                    "Run `cargo run -p grdr -- install-hook --agent claude-code`".into()
-                },
-            },
-            SetupStep {
-                id: "step-promote".into(),
-                label: "Replay and promote one Watch rule".into(),
-                done: self
-                    .audit_snapshot_for(&guard, org_id)
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|a| a.kind == "policy.rule.mode_updated"),
-                detail: "Simulate impact in Protect before enabling Ask or Block".into(),
-            },
-        ];
+        let first_run = guard.first_run_for(org_id);
+        let setup_steps = organisation_steps(&OrgSetupInputs {
+            devices: &owned.devices,
+            target_profile: first_run.selected_profile.parse().ok(),
+            mode_confirmed: first_run.confirmed,
+            enabled_rules: packs
+                .iter()
+                .map(|p| p.rules.iter().filter(|r| r.enabled).count())
+                .fold(0usize, usize::saturating_add),
+            approval_method: self.approval_method_reading(org_id),
+        })
+        .into_iter()
+        .map(|s| SetupStep {
+            id: s.id,
+            label: s.label,
+            done: s.done,
+            detail: s.detail,
+            action: s.action,
+        })
+        .collect();
 
         OverviewResponse {
             server_status: ServerHealth::Healthy,
