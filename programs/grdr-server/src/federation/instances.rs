@@ -101,15 +101,13 @@ pub async fn register_instance(
         None => None,
     };
 
-    if let Some(dev_id) = bound_device_id.as_deref() {
-        let store = st.app.inner.read().await;
-        if !st
+    if let Some(dev_id) = bound_device_id.as_deref()
+        && !st
             .app
-            .is_device_enrolled_in(&store, &ctx.tenant_id, dev_id)
+            .is_device_enrolled_in(&ctx.tenant_id, dev_id)
             .map_err(|err| super::runtime::api_internal(&err.message))?
-        {
-            return Err(api_denied("device_id is not enrolled in this tenant"));
-        }
+    {
+        return Err(api_denied("device_id is not enrolled in this tenant"));
     }
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();

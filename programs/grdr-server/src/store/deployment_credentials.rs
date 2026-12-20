@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::device_credentials::{
-    DeploymentCredential, DeviceCredential, check_enrol_slot, ensure_tenant_realm, forbidden,
-    invalid_proof, valid_key,
+    CredentialIssuer, DeploymentCredential, DeviceCredential, check_enrol_slot,
+    ensure_tenant_realm, forbidden, invalid_proof, valid_key,
 };
 
 /// The domain of the keyed digest a deployment key is stored as.
@@ -26,10 +26,13 @@ pub(super) fn require_issuing_key(
     keys: &BTreeMap<String, DeploymentCredential>,
     device: &DeviceCredential,
 ) -> Result<(), CodedError> {
-    if keys.contains_key(&device.deployment_key_id) {
-        return Ok(());
+    match &device.issuer {
+        CredentialIssuer::DeploymentKey { id } if keys.contains_key(id) => Ok(()),
+        CredentialIssuer::DeploymentKey { .. } => {
+            Err(forbidden("Issuing deployment key is unavailable."))
+        }
+        CredentialIssuer::AttestedHardware { .. } | CredentialIssuer::WorkloadOidc { .. } => Ok(()),
     }
-    Err(forbidden("Issuing deployment key is unavailable."))
 }
 
 /// The secret enrolment key digests are keyed with, kept beside the signing key in `dir`. A
@@ -268,7 +271,7 @@ impl AppState {
         body_device_id: Option<&str>,
         body_key: Option<&TrustedKeyInfo>,
     ) -> Result<(), CodedError> {
-        self.verify_active_deployment_token(proof, token)?;
+        let deployment = self.active_deployment_key(token, Timestamp::now())?;
         if body_device_id.is_some_and(|id| id != proof.device_id) {
             return Err(forbidden(
                 "Check-in device ID does not match the credential.",
@@ -295,6 +298,7 @@ impl AppState {
         let max_devices = self.limits.server.enrolment.max_devices_default as usize;
         check_enrol_slot(
             &credentials,
+            &deployment.org_id,
             &proof.device_id,
             key,
             has_inventory,

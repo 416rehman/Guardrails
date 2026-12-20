@@ -17,9 +17,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 
-use super::enrol::{
-    EnrolmentDecisionResponse, admit_federated_device, ensure_below_cap, ensure_not_enrolled,
-};
+use super::enrol::{EnrolmentDecisionResponse, admit_federated_device};
 use super::runtime::{api_bad_request, api_denied, console_caller, tenant_trust_domain};
 use super::trust_anchors::WorkloadTrustAnchor;
 use super::types::{
@@ -94,11 +92,6 @@ pub async fn enrol_workload_oidc(
             Duration::from_secs(u64::from(rt.limits.federation.jwks_cache_secs)),
         )
     };
-    {
-        let store_guard = st.app.inner.read().await;
-        ensure_not_enrolled(&st, &store_guard, &req.device_id)?;
-        ensure_below_cap(&st, &store_guard, &ctx.tenant_id).await?;
-    }
     let keys = anchor.keys(&req.claim.issuer, ttl).await?;
     let oidc_claims: WorkloadOidcClaims = keys
         .verify_oidc_token(req.id_token_jwt.trim())

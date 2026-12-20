@@ -24,6 +24,8 @@ pub enum DeviceLifecycle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceStanding {
     Retired,
+    Revoked,
+    ReenrolmentAllowed,
     AwaitingApproval,
     Approved,
 }
@@ -37,7 +39,9 @@ impl DeviceLifecycle {
         stale_after: SignedDuration,
     ) -> Self {
         match standing {
-            DeviceStanding::Retired => Self::Retired,
+            DeviceStanding::Retired
+            | DeviceStanding::Revoked
+            | DeviceStanding::ReenrolmentAllowed => Self::Retired,
             DeviceStanding::AwaitingApproval => Self::Pending,
             DeviceStanding::Approved if now.duration_since(last_seen) > stale_after => Self::Stale,
             DeviceStanding::Approved => Self::Active,
@@ -71,12 +75,18 @@ mod tests {
     }
 
     #[test]
-    fn retired_and_pending_ignore_the_clock() {
+    fn retired_revoked_reenrolment_and_pending_ignore_the_clock() {
         let long = at(10_000_000);
-        assert_eq!(
-            DeviceLifecycle::of(DeviceStanding::Retired, at(0), long, DAY),
-            DeviceLifecycle::Retired
-        );
+        for standing in [
+            DeviceStanding::Retired,
+            DeviceStanding::Revoked,
+            DeviceStanding::ReenrolmentAllowed,
+        ] {
+            assert_eq!(
+                DeviceLifecycle::of(standing, at(0), long, DAY),
+                DeviceLifecycle::Retired
+            );
+        }
         assert_eq!(
             DeviceLifecycle::of(DeviceStanding::AwaitingApproval, at(0), long, DAY),
             DeviceLifecycle::Pending

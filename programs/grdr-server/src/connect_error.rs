@@ -291,9 +291,15 @@ impl ApiError {
                 "PRECONDITION_CONFLICT",
                 ErrorClass::Conflict,
             )
+        } else if err.code == CODE_DEVICE_RETIRED {
+            (
+                ConnectCode::PermissionDenied,
+                "REENROL_REQUIRED",
+                ErrorClass::Permission,
+            )
         } else if matches!(
             err.code.as_str(),
-            CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN | CODE_DEVICE_RETIRED
+            CODE_POLICY_DENIED | CODE_DEVICE_FORBIDDEN
         ) {
             (
                 ConnectCode::PermissionDenied,

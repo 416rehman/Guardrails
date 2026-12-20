@@ -867,6 +867,118 @@ async fn hardware_enrolment_refuses_a_ca_key_unpinned_after_its_nonce_is_consume
 }
 
 #[tokio::test]
+async fn hardware_enrolment_fails_closed_when_tenant_disappears_during_ledger_wait() {
+    let h = Harness::start().await;
+    let ca = SigningKeypair::generate().expect("hardware ca");
+    let ca_ring = TokenKeyRing::from_active(Arc::new(ca.clone()));
+    register_anchor(
+        &h,
+        serde_json::json!({
+            "kind": "hardware_ca",
+            "hardware_vendor": HARDWARE_VENDOR,
+            "jwk": ca_ring.active_jwk()
+        }),
+    )
+    .await;
+    let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware";
+    let status = h
+        .race(
+            HookedCall::Consume(TokenUseKind::HardwareNonce),
+            path,
+            CONSOLE,
+            None,
+            hardware_enrol_body(&ca, "dev_hw_vanished_tenant"),
+            || async {
+                h.fed.runtime.write().await.tenants.remove("org-default");
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!h.enrolled("dev_hw_vanished_tenant").await);
+}
+
+#[tokio::test]
+async fn hardware_enrolment_writes_shared_credential_checks_proof_first_and_is_retirable() {
+    let h = Harness::start().await;
+    let ca = SigningKeypair::generate().expect("hardware ca");
+    let ca_ring = TokenKeyRing::from_active(Arc::new(ca.clone()));
+    register_anchor(
+        &h,
+        serde_json::json!({
+            "kind": "hardware_ca",
+            "hardware_vendor": HARDWARE_VENDOR,
+            "jwk": ca_ring.active_jwk()
+        }),
+    )
+    .await;
+    let path = "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware";
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        path,
+        CONSOLE,
+        &[],
+        Some(hardware_enrol_body(&ca, "dev_hw_unified")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        h.state
+            .is_device_enrolled_in("org-default", "dev_hw_unified")
+            .expect("enrolled")
+    );
+
+    // Invalid attestation against an existing device fails proof check (403), not conflict (412).
+    let wrong_ca = SigningKeypair::generate().expect("wrong ca");
+    let (bad_status, _) = send_json(
+        &h.app,
+        "POST",
+        path,
+        CONSOLE,
+        &[],
+        Some(hardware_enrol_body(&wrong_ca, "dev_hw_unified")),
+    )
+    .await;
+    assert_eq!(bad_status, StatusCode::FORBIDDEN);
+
+    // Assurance stays Protected from CredentialIssuer even if Device.install_profile is mutated.
+    {
+        let mut guard = h.state.inner.write().await;
+        guard
+            .devices
+            .iter_mut()
+            .find(|d| d.id == "dev_hw_unified")
+            .expect("device")
+            .install_profile = grdr_model::InstallProfile::User;
+        let assurance = h
+            .state
+            .measured_device_assurance(&guard, "org-default")
+            .expect("assurance");
+        assert_eq!(
+            assurance["dev_hw_unified"].profile,
+            grdr_model::InstallProfile::Protected
+        );
+    }
+
+    // Federated devices are retirable through the shared path and then fail binding checks.
+    let retired = h
+        .state
+        .retire_devices(
+            "org-default",
+            &["dev_hw_unified".to_owned()],
+            &crate::store::device_retirement::Retirer::SilenceSweep,
+        )
+        .await
+        .expect("retire");
+    assert_eq!(retired, vec!["dev_hw_unified"]);
+    assert!(
+        !h.state
+            .is_device_enrolled_in("org-default", "dev_hw_unified")
+            .expect("enrolled")
+    );
+}
+
+#[tokio::test]
 async fn a_ledger_failure_answers_without_the_store_error_text() {
     let h = Harness::start().await;
     h.access_token("jag-ledger-error", MCP_RESOURCE).await;

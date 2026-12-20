@@ -23,7 +23,7 @@ use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::rpc::{run_rpc, run_rpc_ctx};
 use crate::store::AppState;
 use crate::store::device_credentials::{forbidden, invalid_proof};
-use crate::store::device_retirement::Retirer;
+use crate::store::device_retirement::{Retirer, normalize_retire_device_ids};
 
 const RETIRE_DEVICE_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/RetireDevice";
 
@@ -125,11 +125,15 @@ pub async fn retire_device(State(state): State<AppState>, request: Request<Body>
         state,
         request,
         |state, auth, req: RetireDeviceRequest| async move {
-            for id in &req.device_ids {
+            let device_ids = normalize_retire_device_ids(
+                &req.device_ids,
+                state.limits.server.enrolment.retire_batch_max,
+            )?;
+            for id in &device_ids {
                 require_device_admin_for(&state, &auth, id).await?;
             }
             let retired = state
-                .retire_devices(&auth.tenant_id, &req.device_ids, &Retirer::Member(&auth))
+                .retire_devices(&auth.tenant_id, &device_ids, &Retirer::Member(&auth))
                 .await?;
             state.bump_revision(CollectionKind::Devices);
             Ok((

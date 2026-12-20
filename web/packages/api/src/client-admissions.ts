@@ -48,12 +48,13 @@ export const admissionApi = {
     deviceIds: string[],
     typedText: string,
     previewNonce?: string,
+    idempotencyKey?: string,
   ): Promise<string[]> => {
     const res = await connectConfirmedPost<RawRecord>(
       CONNECT_PATHS.retireDevice,
       { deviceIds },
       "confirmed",
-      { typedText, previewNonce },
+      { typedText, previewNonce, idempotencyKey },
     );
     return strArr(res.retiredDeviceIds ?? res.retired_device_ids);
   },

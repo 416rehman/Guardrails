@@ -15,7 +15,10 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 use crate::device_auth::require_device_administrator;
-use crate::store::device_credentials::{deployment_profile_from_str, initial_admission};
+use crate::store::device_credentials::{
+    CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF, CredentialIssuer, deployment_profile_from_str,
+    initial_admission,
+};
 
 use super::enrol_json::{
     MAX_HARDWARE_ATTESTATION_BYTES, has_forbidden_control_bytes, parse_hardware_attestation_payload,
@@ -96,7 +99,7 @@ pub async fn admit_deployment_key(
 
     let now = Timestamp::now();
     let mut store_guard = st.app.inner.write().await;
-    ensure_not_enrolled(&st, &store_guard, &req.device_id)?;
+    ensure_not_enrolled(&st, &store_guard, &ctx.tenant_id, &req.device_id)?;
 
     let trusted_key =
         grdr_model::TrustedKeyInfo::device_key(dev_key_id.clone(), req.public_key_b64.clone());
@@ -223,11 +226,6 @@ pub async fn enrol_attested_hardware(
     }
     let now = Timestamp::now();
     let now_sec = now.as_second();
-    {
-        let store_guard = st.app.inner.read().await;
-        ensure_not_enrolled(&st, &store_guard, &req.device_id)?;
-        ensure_below_cap(&st, &store_guard, &ctx.tenant_id).await?;
-    }
     let payload: HardwareAttestationPayload = {
         let mut rt = st.runtime.write().await;
         let max_skew = rt.limits.max_skew_secs;
@@ -299,15 +297,16 @@ pub async fn enrol_attested_hardware(
     let mut store_guard = st.app.inner.write().await;
     {
         let rt = st.runtime.read().await;
-        // The ledger wait released the lock: the signing CA key may have been unpinned since.
-        if let Some(tenant) = rt.tenant(&ctx.tenant_id) {
-            verify_pinned_hardware_signature(
-                tenant,
-                &req.hardware_vendor,
-                &req.attestation_payload,
-                &req.attestation_signature_b64,
-            )?;
-        }
+        // The ledger wait released the lock: the tenant or signing CA key may have been removed since.
+        let tenant = rt.tenant(&ctx.tenant_id).ok_or_else(|| {
+            api_denied("no pinned hardware CA keys configured for requested vendor")
+        })?;
+        verify_pinned_hardware_signature(
+            tenant,
+            &req.hardware_vendor,
+            &req.attestation_payload,
+            &req.attestation_signature_b64,
+        )?;
     }
     let trusted_key =
         grdr_model::TrustedKeyInfo::device_key(cert.key_id.clone(), cert.public_key_b64.clone());
@@ -356,12 +355,34 @@ pub(super) fn enrolled_device(
     }
 }
 
-/// Refuses a device ID that the inventory already holds.
+/// Refuses a device ID that is already enrolled. Same-tenant duplicates return conflict;
+/// collisions with another tenant or unowned record fail with forbidden to avoid an oracle.
 pub(super) fn ensure_not_enrolled(
     st: &FederationState,
     data: &crate::store::StoreData,
+    tenant_id: &str,
     device_id: &str,
 ) -> Result<(), FedError> {
+    if let Some(org_id) = st
+        .app
+        .credential_org(device_id)
+        .map_err(|e| api_internal(&e.message))?
+    {
+        if org_id == tenant_id {
+            return Err(api_conflict(&format!(
+                "device_id `{device_id}` is already enrolled"
+            )));
+        }
+        return Err(api_denied("device_id is unavailable for enrollment"));
+    }
+    if let Some(owner) = data.respond.device_orgs.get(device_id) {
+        if owner == tenant_id {
+            return Err(api_conflict(&format!(
+                "device_id `{device_id}` is already enrolled"
+            )));
+        }
+        return Err(api_denied("device_id is unavailable for enrollment"));
+    }
     let in_storage = match &st.app.storage {
         Some(storage) => storage
             .inventory_device(device_id)
@@ -370,33 +391,13 @@ pub(super) fn ensure_not_enrolled(
         None => false,
     };
     if in_storage || data.devices.iter().any(|d| d.id == device_id) {
-        return Err(api_conflict(&format!(
-            "device_id `{device_id}` is already enrolled"
-        )));
+        return Err(api_denied("device_id is unavailable for enrollment"));
     }
     Ok(())
 }
 
-/// Refuses an enrolment that would take the organisation past its device cap.
-pub(super) async fn ensure_below_cap(
-    st: &FederationState,
-    data: &crate::store::StoreData,
-    tenant_id: &str,
-) -> Result<(), FedError> {
-    let max_devices = st.runtime.read().await.limits.max_devices;
-    let held = data
-        .devices
-        .iter()
-        .filter(|d| data.respond.device_orgs.get(&d.id).map(String::as_str) == Some(tenant_id))
-        .count();
-    if held >= max_devices {
-        return Err(api_denied("tenant enrolled device cap reached"));
-    }
-    Ok(())
-}
-
-/// Records a device enrolled by attestation or workload identity in the one inventory, bound to
-/// its organisation. The caller holds the store lock; a failed write leaves nothing behind.
+/// Records a device enrolled by attestation or workload identity in both the shared credential
+/// store and the inventory. The caller holds the store lock; a failed write leaves nothing behind.
 pub(super) async fn admit_federated_device(
     st: &FederationState,
     data: &mut crate::store::StoreData,
@@ -405,21 +406,57 @@ pub(super) async fn admit_federated_device(
     key: grdr_model::TrustedKeyInfo,
     now: Timestamp,
 ) -> Result<(), FedError> {
-    ensure_not_enrolled(st, data, &dev.device_id)?;
-    ensure_below_cap(st, data, tenant_id).await?;
-    data.respond
+    ensure_not_enrolled(st, data, tenant_id, &dev.device_id)?;
+    let issuer = match dev.method {
+        EnrolmentMethod::AttestedHardware => CredentialIssuer::AttestedHardware {
+            install_profile: dev.profile,
+        },
+        EnrolmentMethod::WorkloadOidc => CredentialIssuer::WorkloadOidc {
+            install_profile: dev.profile,
+        },
+        EnrolmentMethod::DeploymentKey => {
+            return Err(api_internal(
+                "deployment key admission must use admit_endpoint",
+            ));
+        }
+    };
+    let max_devices = st.runtime.read().await.limits.max_devices;
+    st.app
+        .admit_federated_credential(tenant_id, &dev.device_id, &key, issuer.clone(), max_devices)
+        .map_err(|err| {
+            if err.code == grdr_model::error::CODE_CONFLICT {
+                api_conflict(&err.message)
+            } else if err.code == CODE_DEVICE_FORBIDDEN || err.code == CODE_DEVICE_PROOF {
+                api_denied(&err.message)
+            } else {
+                api_internal(&err.message)
+            }
+        })?;
+    let had_org = data.respond.device_orgs.contains_key(&dev.device_id);
+    if let Err(_err) = data
+        .respond
         .register_tenant_binding(tenant_id, None, Some(&dev.device_id))
-        .map_err(|err| api_conflict(&err.message))?;
+    {
+        let _ =
+            st.app
+                .remove_federated_credential_if_matches(tenant_id, &dev.device_id, &key, &issuer);
+        return Err(api_denied("device_id is unavailable for enrollment"));
+    }
     data.devices.push(enrolled_device(
         &dev.device_id,
         &dev.hostname,
         dev.profile,
-        key,
+        key.clone(),
         now,
     ));
     if let Err(err) = st.app.persist_store(data) {
         data.devices.retain(|d| d.id != dev.device_id);
-        data.respond.device_orgs.remove(&dev.device_id);
+        if !had_org {
+            data.respond.device_orgs.remove(&dev.device_id);
+        }
+        let _ =
+            st.app
+                .remove_federated_credential_if_matches(tenant_id, &dev.device_id, &key, &issuer);
         return Err(api_internal(&err.message));
     }
     Ok(())

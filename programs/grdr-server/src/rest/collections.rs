@@ -95,7 +95,10 @@ pub async fn get_overview(
     if let Some(not_mod) = etag_not_modified(&headers, &rev) {
         return not_mod;
     }
-    let ov = state.overview(&auth.tenant_id).await;
+    let ov = match state.overview(&auth.tenant_id).await {
+        Ok(ov) => ov,
+        Err(err) => return api_error_json_response(&crate::connect_error::ApiError::from(err)),
+    };
     let body = json!({
         "totalDevices": ov.total_devices,
         "onlineDevices": ov.online_devices,

@@ -11,6 +11,7 @@ type Call = {
   preview: string | null;
   nonce: string | null;
   typed: string | null;
+  idempotencyKey: string | null;
 };
 
 function isDisabled(name: string): boolean {
@@ -38,6 +39,7 @@ function installServer(expectedTyped: string, retireStatus = 200) {
       preview,
       nonce: headers.get("X-Grdr-Confirm-Nonce"),
       typed: headers.get("X-Grdr-Confirm-Typed"),
+      idempotencyKey: headers.get("Idempotency-Key"),
     });
     if (preview === "true") {
       return json({
@@ -98,9 +100,9 @@ describe("retire dialog", () => {
     expect(preview?.body).toEqual({ deviceIds: ["a", "b"] });
   });
 
-  it("keeps the dialog open and says why when the server refuses", async () => {
+  it("keeps the dialog open, says why, and reuses the same Idempotency-Key on retry", async () => {
     setApiToken("console-token");
-    installServer("dev-7f3a", 403);
+    const calls = installServer("dev-7f3a", 403);
     const onRetired = vi.fn();
     render(<DeviceRetireDialog deviceIds={["dev-7f3a"]} onClose={() => {}} onRetired={onRetired} />);
 
@@ -110,5 +112,32 @@ describe("retire dialog", () => {
 
     await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
     expect(onRetired).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retire" }));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === CONNECT_PATHS.retireDevice && c.preview === null)).toHaveLength(2),
+    );
+    const submits = calls.filter((c) => c.path === CONNECT_PATHS.retireDevice && c.preview === null);
+    expect(submits[0]?.idempotencyKey).toBeTruthy();
+    expect(submits[1]?.idempotencyKey).toBe(submits[0]?.idempotencyKey);
+  });
+
+  it("preserves device IDs containing newlines without splitting them", async () => {
+    setApiToken("console-token");
+    const ids = ["dev-line1\nline2", "dev-second"];
+    const calls = installServer("2 devices");
+    const onRetired = vi.fn();
+    render(<DeviceRetireDialog deviceIds={ids} onClose={() => {}} onRetired={onRetired} />);
+
+    await waitFor(() => expect(screen.getByText("Retire 2 machines")).toBeTruthy());
+    await waitFor(() => expect(screen.getByLabelText("Type to confirm")).toBeTruthy());
+    const preview = calls.find((c) => c.preview === "true");
+    expect(preview?.body).toEqual({ deviceIds: ids });
+    fireEvent.change(screen.getByLabelText("Type to confirm"), { target: { value: "2 devices" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalledWith(ids));
+    const submit = calls.find((c) => c.preview === null);
+    expect(submit?.body).toEqual({ deviceIds: ids });
+    expect(submit?.idempotencyKey).toBeTruthy();
   });
 });

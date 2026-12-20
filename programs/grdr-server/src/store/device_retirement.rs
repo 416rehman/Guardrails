@@ -6,7 +6,7 @@
 //! retired. A device that stays silent turns stale by the clock and, where the organisation set
 //! a retire threshold, is retired by the same path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
@@ -16,9 +16,9 @@ use grdr_schema::limits::ServerEnrolmentLimits;
 use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
-use super::device_admission::unaudited_change;
+use super::device_admission::{unaudited_change, wrong_state};
 use super::device_credentials::{
-    CredentialStatus, DeviceCredential, DeviceCredentials, ensure_tenant_realm,
+    CredentialStatus, DeviceCredential, DeviceCredentials, RetiredPriorStatus, ensure_tenant_realm,
 };
 use super::{AppState, StoreData};
 use crate::auth::AuthContext;
@@ -84,10 +84,60 @@ impl DeviceCredential {
     pub(super) fn standing(&self) -> DeviceStanding {
         match (&self.status, self.admission) {
             (CredentialStatus::Retired { .. }, _) => DeviceStanding::Retired,
+            (CredentialStatus::Revoked, _) => DeviceStanding::Revoked,
+            (CredentialStatus::ReenrolmentAllowed(_), _) => DeviceStanding::ReenrolmentAllowed,
             (_, DeviceAdmission::Pending) => DeviceStanding::AwaitingApproval,
             _ => DeviceStanding::Approved,
         }
     }
+}
+
+struct StatusTransition {
+    before: CredentialStatus,
+    after: CredentialStatus,
+}
+
+/// Trims, skips blanks, and deduplicates device IDs while preserving first-seen order.
+pub(crate) fn dedup_retire_device_ids(raw: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for id in raw {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+/// Trims, rejects blank entries, deduplicates, and enforces `batch_max` for retirement requests.
+pub(crate) fn normalize_retire_device_ids(
+    raw: &[String],
+    batch_max: usize,
+) -> Result<Vec<String>, CodedError> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for id in raw {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "Device ID cannot be empty.",
+                "Remove blank entries and try again.",
+            ));
+        }
+        if seen.insert(trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    if out.is_empty() || out.len() > batch_max {
+        return Err(CodedError::new(
+            CODE_INVALID_INPUT,
+            format!("Retire between 1 and {batch_max} devices at a time."),
+            "Select fewer devices and try again.",
+        ));
+    }
+    Ok(out)
 }
 
 impl StoreData {
@@ -136,17 +186,11 @@ impl AppState {
     ) -> Result<Vec<String>, CodedError> {
         ensure_tenant_realm(org_id)?;
         let batch_max = self.limits.server.enrolment.retire_batch_max;
-        if device_ids.is_empty() || device_ids.len() > batch_max {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                format!("Retire between 1 and {batch_max} devices at a time."),
-                "Select fewer devices and try again.",
-            ));
-        }
+        let device_ids = normalize_retire_device_ids(device_ids, batch_max)?;
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let prior = self.update_credentials(|credentials| {
-            mark_retired(credentials, org_id, device_ids, retirer.actor(), now)
+            mark_retired(credentials, org_id, &device_ids, retirer.actor(), now)
         })?;
         let retired: Vec<String> = prior.keys().cloned().collect();
         let entries: Vec<AuditEntry> = retired
@@ -182,12 +226,14 @@ impl AppState {
 
     fn restore_statuses(
         &self,
-        prior: BTreeMap<String, CredentialStatus>,
+        prior: BTreeMap<String, StatusTransition>,
     ) -> Result<(), CodedError> {
         self.update_credentials(|credentials| {
-            for (id, status) in &prior {
-                if let Some(device) = credentials.devices.get_mut(id) {
-                    device.status = status.clone();
+            for (id, change) in &prior {
+                if let Some(device) = credentials.devices.get_mut(id)
+                    && device.status == change.after
+                {
+                    device.status = change.before.clone();
                 }
             }
             Ok(())
@@ -232,15 +278,15 @@ impl AppState {
     }
 }
 
-/// Marks the named devices retired and returns the status each had before. A device that was
-/// retired already is skipped; an unknown one fails the whole call.
+/// Marks the named active devices retired and returns each transition. Already-retired devices
+/// are skipped; revoked, re-enrolling, or unknown devices fail the whole call.
 fn mark_retired(
     credentials: &mut DeviceCredentials,
     org_id: &str,
     device_ids: &[String],
     actor: &str,
     now: Timestamp,
-) -> Result<BTreeMap<String, CredentialStatus>, CodedError> {
+) -> Result<BTreeMap<String, StatusTransition>, CodedError> {
     let mut prior = BTreeMap::new();
     for id in device_ids {
         let device = credentials
@@ -254,17 +300,22 @@ fn mark_retired(
                     "Refresh the device list.",
                 )
             })?;
-        if matches!(device.status, CredentialStatus::Retired { .. }) {
-            continue;
+        match device.status {
+            CredentialStatus::Retired { .. } => continue,
+            CredentialStatus::Revoked | CredentialStatus::ReenrolmentAllowed(_) => {
+                return Err(wrong_state(
+                    "A revoked device or one awaiting key replacement cannot be retired.",
+                ));
+            }
+            CredentialStatus::Active => {}
         }
-        let before = std::mem::replace(
-            &mut device.status,
-            CredentialStatus::Retired {
-                at: now,
-                by: actor.to_owned(),
-            },
-        );
-        prior.insert(id.clone(), before);
+        let after = CredentialStatus::Retired {
+            at: now,
+            by: actor.to_owned(),
+            prior_status: RetiredPriorStatus::Active,
+        };
+        let before = std::mem::replace(&mut device.status, after.clone());
+        prior.insert(id.clone(), StatusTransition { before, after });
     }
     Ok(prior)
 }

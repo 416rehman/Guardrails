@@ -729,6 +729,10 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
     )
     .await;
     assert_eq!(st_c2, StatusCode::OK);
+    state
+        .approve_device_admission(crate::auth::DEFAULT_TENANT, "dev_user_spoof", "admin")
+        .await
+        .expect("approve dev_user_spoof");
 
     // Cannot bind cross-tenant device_id
     let (st_cross_dev, _, _) = send_scim_json(
@@ -1262,7 +1266,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
         })),
     )
     .await;
-    assert_eq!(st_collide, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(st_collide, StatusCode::FORBIDDEN);
 
     // 7. ReenrolmentAllowed drops AL3 -> AL1, and Pseudonymous masks Agent.sponsor_id & includes meta
     let ep_def = crate::device_auth_tests::TestEndpoint::with_key(

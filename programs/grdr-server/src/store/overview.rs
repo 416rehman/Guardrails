@@ -61,9 +61,9 @@ impl AppState {
         }));
     }
 
-    pub async fn overview(&self, org_id: &str) -> OverviewResponse {
+    pub async fn overview(&self, org_id: &str) -> Result<OverviewResponse, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
-        let silent = self.silent_device_ids(org_id).await;
+        let silent = self.silent_device_ids(org_id).await?;
         let guard = self.inner.read().await;
         let mut owned = grdr_ports::OrgId::new(org_id)
             .map(|id| tenant_evidence(&guard, &SingleCtx::new(id), local))
@@ -227,7 +227,7 @@ impl AppState {
             },
         ];
 
-        OverviewResponse {
+        Ok(OverviewResponse {
             server_status: ServerHealth::Healthy,
             total_devices: owned.devices.len(),
             online_devices,
@@ -240,7 +240,7 @@ impl AppState {
             kill_switch,
             tiles,
             setup_steps,
-        }
+        })
     }
 
     pub(crate) async fn org_ocsf_events(

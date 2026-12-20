@@ -29,7 +29,7 @@ use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 use crate::routes::gitops::GitopsStore;
 use crate::routes::rest::rate_limit::{TrafficClass, rate_limited_response};
 use crate::store::AppState;
-use crate::store::device_credentials::{forbidden, invalid_proof};
+use crate::store::device_credentials::{CODE_DEVICE_RETIRED, forbidden, invalid_proof};
 
 pub(crate) const REST_INGEST_PATH: &str = "/v1/ingest";
 
@@ -249,21 +249,20 @@ pub(crate) async fn require_device_admin_for(
             "Use an authorised Console account.",
         ));
     }
-    let owner = state
-        .inner
-        .read()
-        .await
-        .respond
-        .device_orgs
-        .get(device_id)
-        .cloned();
+    let owner = match state.credential_org(device_id)? {
+        Some(org) => Some(org),
+        None => state
+            .inner
+            .read()
+            .await
+            .respond
+            .device_orgs
+            .get(device_id)
+            .cloned(),
+    };
     match owner {
         Some(org) if org == auth.tenant_id => Ok(()),
-        Some(_) => Err(CodedError::new(
-            grdr_model::error::CODE_NOT_FOUND,
-            format!("Device `{device_id}` was not found in this organisation."),
-            "Check the device identifier in Inventory.",
-        )),
+        Some(_) => Err(forbidden("Device was not found in this organisation.")),
         None => require_tenant_console(auth),
     }
 }
@@ -433,7 +432,8 @@ async fn verify_request(
             .await
             .map_err(auth_err)?;
     } else if let Err(error) = state.app.authenticate_endpoint_with_history(&proof) {
-        let checkin_binding = (uri.path() == CHECKIN_PATH && error.code == DEVICE_NOT_ENROLLED)
+        let checkin_binding = (uri.path() == CHECKIN_PATH
+            && (error.code == DEVICE_NOT_ENROLLED || error.code == CODE_DEVICE_RETIRED))
             .then_some(proof.binding);
         return Err(ProofFailure::Auth {
             error,

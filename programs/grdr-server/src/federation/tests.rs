@@ -1245,6 +1245,10 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     )
     .await;
     assert_eq!(st_scim_checkin, StatusCode::OK);
+    state
+        .approve_device_admission(crate::auth::DEFAULT_TENANT, "dev_user_scim_1", "admin")
+        .await
+        .expect("approve dev_user_scim_1");
 
     let (st_cross_reg, _) = send_json(
         &app,
@@ -1913,6 +1917,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
+    let gha_kp = SigningKeypair::generate().expect("gha kp");
     let (st_oidc_ok, oidc_dev) = send_json(
         &app,
         "POST",
@@ -1934,7 +1939,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
             "device_id": "dev_gha_1",
             "hostname": "gha-runner",
             "boot_id": "boot_gha",
-            "public_key_b64": dev_kp.public_key_b64()
+            "public_key_b64": gha_kp.public_key_b64()
         })),
     )
     .await;
@@ -2095,12 +2100,13 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     assert_eq!(st_oidc_spoof, StatusCode::FORBIDDEN);
 
     let hw_ca_kp = SigningKeypair::generate().expect("hw ca");
+    let hw_kp = SigningKeypair::generate().expect("hw kp");
     let hw_ring = TokenKeyRing::from_active(Arc::new(hw_ca_kp.clone()));
     let hw_payload = serde_json::json!({
         "device_id": "dev_hw_1",
         "boot_id": "boot_hw_1",
         "hardware_vendor": "tpm2",
-        "device_pubkey_b64": dev_kp.public_key_b64(),
+        "device_pubkey_b64": hw_kp.public_key_b64(),
         "nonce": "nonce_hw_unique_1",
         "iat": now_sec,
         "exp": now_sec + 300

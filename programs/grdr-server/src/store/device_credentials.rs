@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 
 use grdr_crypto::validate_public_key_b64;
 use grdr_model::enrolment::DeviceAdmission;
-use grdr_model::{CodedError, DeploymentKey, InstallProfile, TrustedKeyInfo, error::CODE_STORE_IO};
+use grdr_model::{
+    CodedError, DeploymentKey, InstallProfile, TrustedKeyInfo,
+    error::{CODE_CONFLICT, CODE_STORE_IO},
+};
 use grdr_wire::device_request::{DEVICE_NOT_ENROLLED, DeviceRequestProof, device_id_for_key};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -37,19 +40,46 @@ pub(super) struct DeploymentCredential {
     pub(super) org_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum CredentialIssuer {
+    DeploymentKey { id: String },
+    AttestedHardware { install_profile: InstallProfile },
+    WorkloadOidc { install_profile: InstallProfile },
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct DeviceCredential {
     pub(super) key: TrustedKeyInfo,
     pub(super) previous_keys: Vec<TrustedKeyInfo>,
-    pub(super) deployment_key_id: String,
+    pub(super) issuer: CredentialIssuer,
     pub(super) status: CredentialStatus,
-    /// The organisation the device joined, from its deployment key.
+    /// The organisation the device joined, from its issuing credential.
     pub(super) org_id: String,
     /// Whether organisation packs and grants reach the device.
     pub(super) admission: DeviceAdmission,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+impl DeviceCredential {
+    pub(super) fn deployment_key_id(&self) -> Option<&str> {
+        match &self.issuer {
+            CredentialIssuer::DeploymentKey { id } => Some(id.as_str()),
+            CredentialIssuer::AttestedHardware { .. } | CredentialIssuer::WorkloadOidc { .. } => {
+                None
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RetiredPriorStatus {
+    Active,
+    #[default]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum CredentialStatus {
     Active,
     Revoked,
@@ -59,6 +89,8 @@ pub(super) enum CredentialStatus {
     Retired {
         at: Timestamp,
         by: String,
+        #[serde(default)]
+        prior_status: RetiredPriorStatus,
     },
 }
 
@@ -180,6 +212,14 @@ impl AppState {
             .map_or_else(DeviceCredentials::default, |r| r.value))
     }
 
+    pub(crate) fn credential_org(&self, device_id: &str) -> Result<Option<String>, CodedError> {
+        Ok(self
+            .credentials()?
+            .devices
+            .get(device_id)
+            .map(|device| device.org_id.clone()))
+    }
+
     pub(super) fn update_credentials<T>(
         &self,
         update: impl FnMut(&mut DeviceCredentials) -> Result<T, CodedError>,
@@ -200,7 +240,9 @@ impl AppState {
                 DeviceCredential {
                     key: key.clone(),
                     previous_keys: Vec::new(),
-                    deployment_key_id: format!("dk-{org_id}"),
+                    issuer: CredentialIssuer::DeploymentKey {
+                        id: format!("dk-{org_id}"),
+                    },
                     status: CredentialStatus::Active,
                     org_id: org_id.to_owned(),
                     admission: DeviceAdmission::Admitted,
@@ -317,7 +359,9 @@ impl AppState {
                 DeviceCredential {
                     key: normalized,
                     previous_keys: Vec::new(),
-                    deployment_key_id: deployment_key.id.clone(),
+                    issuer: CredentialIssuer::DeploymentKey {
+                        id: deployment_key.id.clone(),
+                    },
                     status: CredentialStatus::Active,
                     org_id,
                     admission,
@@ -328,6 +372,77 @@ impl AppState {
                 deployment_key_id: deployment_key.id.clone(),
             };
             Ok((deployment_key, rollback))
+        })
+    }
+
+    /// Registers an attested hardware or workload OIDC device in the shared credential store,
+    /// enforcing per-org caps and key uniqueness atomically.
+    pub(crate) fn admit_federated_credential(
+        &self,
+        org_id: &str,
+        device_id: &str,
+        key: &TrustedKeyInfo,
+        issuer: CredentialIssuer,
+        max_devices: usize,
+    ) -> Result<(), CodedError> {
+        ensure_tenant_realm(org_id)?;
+        valid_key(key)?;
+        let normalized = TrustedKeyInfo::device_key(key.key_id.clone(), key.public_key_b64.clone());
+        self.update_credentials(|credentials| {
+            if let Some(existing) = credentials.devices.get(device_id) {
+                if existing.org_id == org_id {
+                    return Err(CodedError::new(
+                        CODE_CONFLICT,
+                        format!("device_id `{device_id}` is already enrolled"),
+                        "Use a different device_id or retire the existing device first.",
+                    ));
+                }
+                return Err(forbidden("Device ID is unavailable for enrollment."));
+            }
+            let held = credentials
+                .devices
+                .values()
+                .filter(|device| device.org_id == org_id)
+                .count();
+            if held >= max_devices {
+                return Err(forbidden("tenant enrolled device cap reached"));
+            }
+            if used_key(credentials, device_id, &normalized) {
+                return Err(forbidden("The proposed device key is already registered."));
+            }
+            credentials.devices.insert(
+                device_id.to_owned(),
+                DeviceCredential {
+                    key: normalized.clone(),
+                    previous_keys: Vec::new(),
+                    issuer: issuer.clone(),
+                    status: CredentialStatus::Active,
+                    org_id: org_id.to_owned(),
+                    admission: DeviceAdmission::Admitted,
+                },
+            );
+            Ok(())
+        })
+    }
+
+    pub(crate) fn remove_federated_credential_if_matches(
+        &self,
+        org_id: &str,
+        device_id: &str,
+        key: &TrustedKeyInfo,
+        issuer: &CredentialIssuer,
+    ) -> Result<(), CodedError> {
+        self.update_credentials(|credentials| {
+            let matches = credentials.devices.get(device_id).is_some_and(|device| {
+                device.org_id == org_id
+                    && keys_match(&device.key, key)
+                    && device.issuer == *issuer
+                    && matches!(device.status, CredentialStatus::Active)
+            });
+            if matches {
+                credentials.devices.remove(device_id);
+            }
+            Ok(())
         })
     }
 
@@ -350,26 +465,38 @@ impl AppState {
         let max_devices = self.limits.server.enrolment.max_devices_default as usize;
         {
             let snapshot = self.credentials()?;
+            let dk = find_active_deployment_key(&snapshot.deployment_keys, &token_digest, now)
+                .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?;
             check_enrol_slot(
                 &snapshot,
+                &dk.org_id,
                 &proof.device_id,
                 key,
                 existing_inventory,
                 max_devices,
             )?;
-            if find_active_deployment_key(&snapshot.deployment_keys, &token_digest, now).is_none() {
-                return Err(forbidden("Deployment key is unavailable for enrollment."));
-            }
         }
         self.update_credentials(|credentials| {
             let device_id = &proof.device_id;
-            check_enrol_slot(credentials, device_id, key, existing_inventory, max_devices)?;
-            let entry = find_deployment_key_mut(&mut credentials.deployment_keys, &token_digest)
-                .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?;
             let now = Timestamp::now();
             if proof.expires_at <= now.as_second() {
                 return Err(invalid_proof());
             }
+            let org_id =
+                find_active_deployment_key(&credentials.deployment_keys, &token_digest, now)
+                    .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?
+                    .org_id
+                    .clone();
+            check_enrol_slot(
+                credentials,
+                &org_id,
+                device_id,
+                key,
+                existing_inventory,
+                max_devices,
+            )?;
+            let entry = find_deployment_key_mut(&mut credentials.deployment_keys, &token_digest)
+                .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?;
             let org_id = entry.org_id.clone();
             let deployment_key = use_deployment_key(entry, now)?;
             let previous = credentials.devices.get(device_id).cloned();
@@ -387,7 +514,9 @@ impl AppState {
                 DeviceCredential {
                     key: normalized.clone(),
                     previous_keys,
-                    deployment_key_id: deployment_key.id.clone(),
+                    issuer: CredentialIssuer::DeploymentKey {
+                        id: deployment_key.id.clone(),
+                    },
                     status: CredentialStatus::Active,
                     org_id,
                     admission: initial_admission(&deployment_key),
@@ -473,6 +602,7 @@ impl AppState {
 
 pub(super) fn check_enrol_slot(
     credentials: &DeviceCredentials,
+    org_id: &str,
     device_id: &str,
     key: &TrustedKeyInfo,
     existing_inventory: bool,
@@ -480,17 +610,26 @@ pub(super) fn check_enrol_slot(
 ) -> Result<(), CodedError> {
     let previous = credentials.devices.get(device_id);
     if let Some(device) = previous
+        && device.org_id == org_id
         && keys_match(&device.key, key)
         && (device.admission == DeviceAdmission::Released
             && matches!(device.status, CredentialStatus::Active)
-            || matches!(device.status, CredentialStatus::Retired { .. }))
+            || matches!(
+                device.status,
+                CredentialStatus::Retired {
+                    prior_status: RetiredPriorStatus::Active,
+                    ..
+                }
+            ))
     {
-        // A released or retired machine may join again with the key it already holds; that key
-        // is registered to this device alone, so no other device can collide with it.
+        // A released machine or one retired from Active may join the same org again with the
+        // key it already holds; that key belongs to this device alone.
         return Ok(());
     }
     match previous.map(|device| &device.status) {
-        Some(CredentialStatus::ReenrolmentAllowed(candidate)) if keys_match(candidate, key) => {}
+        Some(CredentialStatus::ReenrolmentAllowed(candidate))
+            if previous.is_some_and(|device| device.org_id == org_id)
+                && keys_match(candidate, key) => {}
         None if !existing_inventory && device_id == device_id_for_key(&key.public_key_b64) => {
             if credentials.devices.len() >= max_devices {
                 return Err(forbidden("Organisation device limit reached."));

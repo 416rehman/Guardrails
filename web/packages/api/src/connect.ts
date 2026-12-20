@@ -168,6 +168,7 @@ export interface ConfirmPostOptions {
   stepUpProof?: StepUpProofHeaders;
   quorum?: boolean;
   previewNonce?: string;
+  idempotencyKey?: string;
   onPreview?: (preview: ConfirmPreview) => Promise<boolean> | boolean | void;
 }
 
@@ -436,6 +437,10 @@ export async function connectConfirmedPost<T>(
   if (opts.stepUpProof) {
     headers["X-Grdr-Step-Up-Challenge"] = opts.stepUpProof.challenge;
     headers["X-Grdr-Step-Up-Proof"] = opts.stepUpProof.proof;
+  }
+  const idempotencyKey = opts.idempotencyKey?.trim();
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
   }
   return connectPost<T>(path, body, headers);
 }

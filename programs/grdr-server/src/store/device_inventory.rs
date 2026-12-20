@@ -23,8 +23,8 @@ use crate::rpc::check_filter_privacy;
 
 use super::device_admission::{LeftFrom, unaudited_change};
 use super::device_credentials::{
-    CredentialStatus, DeviceCredentials, EnrolRollback, deployment_profile_from_str, forbidden,
-    invalid_proof,
+    CredentialIssuer, CredentialStatus, DeviceCredentials, EnrolRollback,
+    deployment_profile_from_str, forbidden, invalid_proof,
 };
 use super::device_retirement::SilencePolicy;
 use super::users::{collect_sorted_artifacts, mask_devices};
@@ -317,33 +317,34 @@ impl AppState {
             .await
     }
 
-    /// Whether `device_id` is enrolled in `org_id`, preferring `DeviceCredentials` when present.
+    /// Whether `device_id` holds an active, admitted credential in `org_id`.
     pub(crate) fn is_device_enrolled_in(
         &self,
-        store: &StoreData,
         org_id: &str,
         device_id: &str,
     ) -> Result<bool, CodedError> {
         let credentials = self.credentials()?;
-        if let Some(credential) = credentials.devices.get(device_id) {
-            return Ok(credential.org_id == org_id);
-        }
-        Ok(store.respond.device_orgs.get(device_id).map(String::as_str) == Some(org_id))
+        Ok(credentials
+            .devices
+            .get(device_id)
+            .is_some_and(|credential| {
+                credential.org_id == org_id
+                    && matches!(credential.status, CredentialStatus::Active)
+                    && credential.admission == DeviceAdmission::Admitted
+            }))
     }
 
     /// Devices of `org_id` that are stale or retired, which the overview does not count.
-    pub(super) async fn silent_device_ids(&self, org_id: &str) -> BTreeSet<String> {
-        match self.device_rows_in(org_id).await {
-            Ok(rows) => rows
-                .into_iter()
-                .filter(|row| !row.lifecycle.is_active())
-                .map(|row| row.device.id)
-                .collect(),
-            Err(err) => {
-                tracing::warn!(code = %err.code, "Could not tell which devices are stale or retired");
-                BTreeSet::new()
-            }
-        }
+    pub(super) async fn silent_device_ids(
+        &self,
+        org_id: &str,
+    ) -> Result<BTreeSet<String>, CodedError> {
+        let rows = self.device_rows_in(org_id).await?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| !row.lifecycle.is_active())
+            .map(|row| row.device.id)
+            .collect())
     }
 
     async fn device_rows_in(&self, org_id: &str) -> Result<Vec<DeviceRow>, CodedError> {
@@ -547,7 +548,7 @@ impl AppState {
 
     /// Server-trusted assurance state of every device `org_id` enrolled whose credential is
     /// still active; revoked, retired, or re-enrolling devices attest nothing, and a device's
-    /// install profile comes from its issuing deployment key rather than its check-in report.
+    /// install profile comes exclusively from its issuing credential.
     pub(crate) fn measured_device_assurance(
         &self,
         store: &StoreData,
@@ -558,44 +559,29 @@ impl AppState {
             .devices
             .iter()
             .filter_map(|device| {
-                let assurance = match credentials.devices.get(&device.id) {
-                    Some(credential) => {
-                        if credential.org_id != org_id
-                            || !matches!(credential.status, CredentialStatus::Active)
-                        {
-                            return None;
-                        }
-                        let profile = credentials
-                            .deployment_keys
-                            .get(&credential.deployment_key_id)
-                            .and_then(|dk| {
-                                deployment_profile_from_str(&dk.key.install_profile).ok()
-                            })
-                            .unwrap_or(InstallProfile::User);
-                        MeasuredDeviceAssurance {
-                            admitted: credential.admission == DeviceAdmission::Admitted,
-                            profile,
-                            hook_effective: device.hook_effective,
-                        }
-                    }
-                    None => {
-                        if store
-                            .respond
-                            .device_orgs
-                            .get(&device.id)
-                            .map(String::as_str)
-                            != Some(org_id)
-                        {
-                            return None;
-                        }
-                        MeasuredDeviceAssurance {
-                            admitted: true,
-                            profile: device.install_profile,
-                            hook_effective: device.hook_effective,
-                        }
-                    }
+                let credential = credentials.devices.get(&device.id)?;
+                if credential.org_id != org_id
+                    || !matches!(credential.status, CredentialStatus::Active)
+                {
+                    return None;
+                }
+                let profile = match &credential.issuer {
+                    CredentialIssuer::DeploymentKey { id } => credentials
+                        .deployment_keys
+                        .get(id)
+                        .and_then(|dk| deployment_profile_from_str(&dk.key.install_profile).ok())
+                        .unwrap_or(InstallProfile::User),
+                    CredentialIssuer::AttestedHardware { install_profile }
+                    | CredentialIssuer::WorkloadOidc { install_profile } => *install_profile,
                 };
-                Some((device.id.clone(), assurance))
+                Some((
+                    device.id.clone(),
+                    MeasuredDeviceAssurance {
+                        admitted: credential.admission == DeviceAdmission::Admitted,
+                        profile,
+                        hook_effective: device.hook_effective,
+                    },
+                ))
             })
             .collect())
     }

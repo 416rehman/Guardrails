@@ -14,7 +14,7 @@ use grdr_wire::enrolment_file::{EnrolmentOffer, SignedEnrolmentOffer};
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use super::device_credentials::{CredentialStatus, forbidden, not_enrolled};
+use super::device_credentials::{CredentialStatus, RetiredPriorStatus, forbidden, not_enrolled};
 use super::{AppState, StoreData};
 use crate::bff::OPERATOR_TENANT;
 
@@ -31,6 +31,8 @@ pub(super) struct CheckinTerms {
 pub(super) struct LeftFrom {
     admission: DeviceAdmission,
     status: CredentialStatus,
+    written_admission: DeviceAdmission,
+    written_status: CredentialStatus,
 }
 
 /// A machine that joined with a key that needs approval and waits for an administrator.
@@ -94,16 +96,15 @@ pub(super) fn unaudited_change(audit: &CodedError, undo: &CodedError) -> CodedEr
 
 fn device_readers(
     credentials: &super::device_credentials::DeviceCredentials,
-    deployment_key_id: &str,
+    deployment_key_id: Option<&str>,
 ) -> Vec<String> {
-    credentials
-        .deployment_keys
-        .get(deployment_key_id)
+    deployment_key_id
+        .and_then(|id| credentials.deployment_keys.get(id))
         .map(|entry| entry.key.readers.clone())
         .unwrap_or_default()
 }
 
-fn wrong_state(message: &str) -> CodedError {
+pub(super) fn wrong_state(message: &str) -> CodedError {
     CodedError::new(
         CODE_ADMISSION_STATE,
         message,
@@ -217,32 +218,42 @@ impl AppState {
         let (org_id, admission, readers, left_from) = {
             let snapshot = self.credentials()?;
             let device = snapshot.devices.get(device_id).ok_or_else(not_enrolled)?;
-            if leaving && device.admission != DeviceAdmission::Released {
+            if leaving
+                && device.admission != DeviceAdmission::Released
+                && matches!(device.status, CredentialStatus::Active)
+            {
                 self.update_credentials(|credentials| {
                     let device = credentials
                         .devices
                         .get_mut(device_id)
                         .ok_or_else(not_enrolled)?;
-                    let left_from =
-                        (device.admission != DeviceAdmission::Released).then(|| LeftFrom {
-                            admission: device.admission,
-                            status: device.status.clone(),
-                        });
-                    if left_from.is_some() {
-                        device.admission = DeviceAdmission::Released;
-                        device.status = CredentialStatus::Retired {
+                    let left_from = (device.admission != DeviceAdmission::Released
+                        && matches!(device.status, CredentialStatus::Active))
+                    .then(|| {
+                        let written_status = CredentialStatus::Retired {
                             at: Timestamp::now(),
                             by: device_id.to_owned(),
+                            prior_status: RetiredPriorStatus::Active,
                         };
+                        LeftFrom {
+                            admission: device.admission,
+                            status: device.status.clone(),
+                            written_admission: DeviceAdmission::Released,
+                            written_status,
+                        }
+                    });
+                    if let Some(record) = &left_from {
+                        device.admission = record.written_admission;
+                        device.status = record.written_status.clone();
                     }
                     let org_id = device.org_id.clone();
                     let admission = device.admission;
-                    let key_id = device.deployment_key_id.clone();
-                    let readers = device_readers(credentials, &key_id);
+                    let key_id = device.deployment_key_id().map(str::to_owned);
+                    let readers = device_readers(credentials, key_id.as_deref());
                     Ok((org_id, admission, readers, left_from))
                 })?
             } else {
-                let readers = device_readers(&snapshot, &device.deployment_key_id);
+                let readers = device_readers(&snapshot, device.deployment_key_id());
                 (device.org_id.clone(), device.admission, readers, None)
             }
         };
@@ -263,14 +274,18 @@ impl AppState {
         })
     }
 
-    /// Puts back what a device had before it left, after a check-in that failed.
+    /// Puts back what a device had before it left, after a check-in that failed, only if no
+    /// newer state superseded what this call wrote.
     pub(super) fn restore_left(
         &self,
         device_id: &str,
         left_from: LeftFrom,
     ) -> Result<(), CodedError> {
         self.update_credentials(|credentials| {
-            if let Some(device) = credentials.devices.get_mut(device_id) {
+            if let Some(device) = credentials.devices.get_mut(device_id)
+                && device.admission == left_from.written_admission
+                && device.status == left_from.written_status
+            {
                 device.admission = left_from.admission;
                 device.status = left_from.status.clone();
             }
@@ -278,14 +293,18 @@ impl AppState {
         })
     }
 
-    /// Puts a device's admission back after a change whose audit record could not be written.
+    /// Puts a device's admission back after a change whose audit record could not be written,
+    /// only if its admission still matches what this call wrote.
     pub(super) fn restore_admission(
         &self,
         device_id: &str,
+        written: DeviceAdmission,
         admission: DeviceAdmission,
     ) -> Result<(), CodedError> {
         self.update_credentials(|credentials| {
-            if let Some(device) = credentials.devices.get_mut(device_id) {
+            if let Some(device) = credentials.devices.get_mut(device_id)
+                && device.admission == written
+            {
                 device.admission = admission;
             }
             Ok(())
@@ -300,7 +319,7 @@ impl AppState {
         use grdr_crypto::SigningKeypair;
         use grdr_model::{TrustedKeyInfo, error::CODE_STORE_IO};
 
-        use super::device_credentials::{CredentialStatus, DeviceCredential};
+        use super::device_credentials::{CredentialIssuer, CredentialStatus, DeviceCredential};
 
         self.update_credentials(|credentials| {
             for device in devices {
@@ -322,7 +341,9 @@ impl AppState {
                             pair.public_key_b64(),
                         ),
                         previous_keys: Vec::new(),
-                        deployment_key_id: "dk_demo".into(),
+                        issuer: CredentialIssuer::DeploymentKey {
+                            id: "dk_demo".into(),
+                        },
                         status: CredentialStatus::Active,
                         org_id: crate::auth::DEFAULT_TENANT.into(),
                         admission: DeviceAdmission::Admitted,
@@ -350,16 +371,17 @@ impl AppState {
             })
             .map(|(id, device)| {
                 let inventory = guard.devices.iter().find(|d| &d.id == id);
+                let deployment_key_id = device.deployment_key_id().unwrap_or_default().to_owned();
                 WaitingDevice {
                     device_id: id.clone(),
                     hostname: inventory.map(|d| d.hostname.clone()).unwrap_or_default(),
                     os: inventory.map(|d| d.os.clone()).unwrap_or_default(),
-                    deployment_key_id: device.deployment_key_id.clone(),
                     deployment_key_label: credentials
                         .deployment_keys
-                        .get(&device.deployment_key_id)
+                        .get(&deployment_key_id)
                         .map(|entry| entry.key.label.clone())
                         .unwrap_or_default(),
+                    deployment_key_id,
                 }
             })
             .collect();
@@ -525,7 +547,7 @@ impl AppState {
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
-            return Err(match self.restore_admission(device_id, previous) {
+            return Err(match self.restore_admission(device_id, to, previous) {
                 Ok(()) => err,
                 Err(undo) => unaudited_change(&err, &undo),
             });

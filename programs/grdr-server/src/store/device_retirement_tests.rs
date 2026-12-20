@@ -152,12 +152,28 @@ async fn a_silent_device_turns_stale_and_leaves_the_active_totals() {
     let fleet = Fleet::new();
     let (quiet, _) = enrol(&fleet, "gone-quiet").await;
     let (busy, _) = enrol(&fleet, "still-here").await;
-    assert_eq!(fleet.state.overview(DEFAULT_TENANT).await.total_devices, 2);
+    assert_eq!(
+        fleet
+            .state
+            .overview(DEFAULT_TENANT)
+            .await
+            .expect("overview")
+            .total_devices,
+        2
+    );
 
     age(&fleet, &quiet, 30).await;
     assert_eq!(lifecycle_of(&fleet, &quiet).await, "stale");
     assert_eq!(lifecycle_of(&fleet, &busy).await, "active");
-    assert_eq!(fleet.state.overview(DEFAULT_TENANT).await.total_devices, 1);
+    assert_eq!(
+        fleet
+            .state
+            .overview(DEFAULT_TENANT)
+            .await
+            .expect("overview")
+            .total_devices,
+        1
+    );
 
     let (status, body) = fleet
         .console("ListDevices", json!({ "filter": "lifecycle = stale" }))
@@ -252,5 +268,324 @@ fn silence_bounds_come_from_the_limits_file() {
             bounds
         )
         .is_err()
+    );
+}
+
+#[tokio::test]
+async fn revoked_and_reenrolling_devices_cannot_be_retired_or_counted_or_reenrolled_with_old_key() {
+    use super::super::device_credentials::{CredentialStatus, RetiredPriorStatus};
+
+    let fleet = Fleet::new();
+    let (revoked, token) = enrol(&fleet, "revoked-dev").await;
+    let (reenrol, _) = enrol(&fleet, "reenrol-dev").await;
+    let replacement = grdr_crypto::SigningKeypair::generate().expect("replacement");
+    let replacement_info = grdr_model::TrustedKeyInfo::device_key(
+        replacement.key_id().to_owned(),
+        replacement.public_key_b64(),
+    );
+    fleet
+        .state
+        .revoke_endpoint(DEFAULT_TENANT, &revoked.id)
+        .await
+        .expect("revoke");
+    fleet
+        .state
+        .revoke_endpoint(DEFAULT_TENANT, &reenrol.id)
+        .await
+        .expect("revoke second");
+    fleet
+        .state
+        .allow_endpoint_reenrolment(DEFAULT_TENANT, &reenrol.id, &replacement_info)
+        .await
+        .expect("allow reenrol");
+
+    assert_eq!(
+        fleet
+            .state
+            .overview(DEFAULT_TENANT)
+            .await
+            .expect("overview")
+            .total_devices,
+        0
+    );
+    age(&fleet, &revoked, 400).await;
+    age(&fleet, &reenrol, 400).await;
+    {
+        let mut guard = fleet.state.inner.write().await;
+        let mut defaults = (*guard.defaults).clone();
+        defaults.config.fleet.stale_after_days = 14;
+        defaults.config.fleet.retire_after_stale_days = 7;
+        guard.defaults = Arc::new(defaults);
+    }
+    assert_eq!(
+        fleet
+            .state
+            .retire_silent_devices(Timestamp::now())
+            .await
+            .expect("sweep"),
+        0
+    );
+    for dev in [&revoked, &reenrol] {
+        let (status, body) = fleet
+            .console("RetireDevice", json!({ "deviceIds": [dev.id] }))
+            .await;
+        assert_ne!(status, StatusCode::OK, "{body}");
+        assert!(body.to_string().contains("GRDR-ENROL-0010"), "{body}");
+        let (enrol_status, _) = fleet.device_call(dev, Some(&token), false).await;
+        assert_eq!(enrol_status, StatusCode::FORBIDDEN);
+    }
+    let creds = fleet.state.credentials().expect("creds");
+    assert!(matches!(
+        creds.devices[&revoked.id].status,
+        CredentialStatus::Revoked
+    ));
+    assert!(matches!(
+        creds.devices[&reenrol.id].status,
+        CredentialStatus::ReenrolmentAllowed(_)
+    ));
+    drop(creds);
+
+    // Even a Retired record whose prior_status is Other refuses same-key re-enrolment.
+    let (legacy_ret, legacy_token) = enrol(&fleet, "legacy-retired").await;
+    fleet
+        .state
+        .update_credentials(|creds| {
+            creds.devices.get_mut(&legacy_ret.id).expect("dev").status =
+                CredentialStatus::Retired {
+                    at: Timestamp::now(),
+                    by: "admin".into(),
+                    prior_status: RetiredPriorStatus::Other,
+                };
+            Ok(())
+        })
+        .expect("update");
+    let (status, _) = fleet
+        .device_call(&legacy_ret, Some(&legacy_token), false)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn retired_checkin_refusal_is_fleet_signed_with_reenrol_required() {
+    use tower::ServiceExt as _;
+
+    let fleet = Fleet::new();
+    let (device, _) = enrol(&fleet, "signed-refusal").await;
+    let (status, _) = fleet
+        .console("RetireDevice", json!({ "deviceIds": [device.id] }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let report = device.report("laptop-sig");
+    let response = fleet
+        .app
+        .clone()
+        .oneshot(device.request(CHECKIN_PATH, &report, None))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    for header in [
+        grdr_wire::fleet_response::HEADER_CONTENT_DIGEST,
+        grdr_wire::fleet_response::HEADER_SIGNATURE_INPUT,
+        grdr_wire::fleet_response::HEADER_SIGNATURE,
+    ] {
+        assert!(
+            response.headers().contains_key(header),
+            "missing fleet signature header {header}"
+        );
+    }
+    let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains(CODE_DEVICE_RETIRED), "{text}");
+    assert!(text.contains("REENROL_REQUIRED"), "{text}");
+}
+
+#[tokio::test]
+async fn cross_org_same_key_reenrol_and_invalid_instance_bindings_are_refused() {
+    let fleet = Fleet::new();
+    let (active, _) = enrol(&fleet, "bind-active").await;
+    let (retired, _) = enrol(&fleet, "bind-retired").await;
+    let (revoked, _) = enrol(&fleet, "bind-revoked").await;
+    let (released, _) = enrol(&fleet, "bind-released").await;
+    let pending_key = fleet.key(DEFAULT_TENANT, true, 1).await;
+    let pending = TestEndpoint::named(&fleet.state, "bind-pending");
+    let (st, _) = fleet.device_call(&pending, Some(&pending_key), false).await;
+    assert_eq!(st, StatusCode::OK);
+
+    fleet
+        .state
+        .retire_devices(
+            DEFAULT_TENANT,
+            std::slice::from_ref(&retired.id),
+            &super::Retirer::SilenceSweep,
+        )
+        .await
+        .expect("retire");
+    fleet
+        .state
+        .revoke_endpoint(DEFAULT_TENANT, &revoked.id)
+        .await
+        .expect("revoke");
+    fleet
+        .state
+        .release_device(DEFAULT_TENANT, &released.id, "admin")
+        .await
+        .expect("release");
+
+    // respond.device_orgs-only entry without a credential must never pass enrolment or assurance.
+    {
+        let mut guard = fleet.state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-fallback-only".into(), DEFAULT_TENANT.into());
+        let mut fake = guard
+            .devices
+            .iter()
+            .find(|d| d.id == active.id)
+            .expect("active")
+            .clone();
+        fake.id = "dev-fallback-only".into();
+        fake.install_profile = grdr_model::InstallProfile::Protected;
+        fake.hook_effective = true;
+        guard.devices.push(fake);
+    }
+
+    assert!(
+        fleet
+            .state
+            .is_device_enrolled_in(DEFAULT_TENANT, &active.id)
+            .expect("check")
+    );
+    for dev_id in [
+        retired.id.as_str(),
+        revoked.id.as_str(),
+        released.id.as_str(),
+        pending.id.as_str(),
+        "dev-fallback-only",
+    ] {
+        assert!(
+            !fleet
+                .state
+                .is_device_enrolled_in(DEFAULT_TENANT, dev_id)
+                .expect("check"),
+            "{dev_id} must not be bindable"
+        );
+    }
+    let guard = fleet.state.inner.read().await;
+    let assurance = fleet
+        .state
+        .measured_device_assurance(&guard, DEFAULT_TENANT)
+        .expect("assurance");
+    assert!(!assurance.contains_key("dev-fallback-only"));
+    drop(guard);
+
+    // Cross-org same-key re-enrolment of Retired or Released device must fail.
+    let other_token = fleet.key_in("org-other", false).await;
+    for dev in [&retired, &released] {
+        let (st, _) = fleet.device_call(dev, Some(&other_token), false).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
+async fn restore_helpers_do_not_clobber_concurrent_changes() {
+    use super::super::device_credentials::{CredentialStatus, RetiredPriorStatus};
+
+    let fleet = Fleet::new();
+    let (dev, _) = enrol(&fleet, "race-restore").await;
+    let written = CredentialStatus::Retired {
+        at: Timestamp::now(),
+        by: "replica-a".into(),
+        prior_status: RetiredPriorStatus::Active,
+    };
+    fleet
+        .state
+        .update_credentials(|creds| {
+            creds.devices.get_mut(&dev.id).expect("dev").status = CredentialStatus::Revoked;
+            Ok(())
+        })
+        .expect("concurrent revoke");
+    fleet
+        .state
+        .restore_statuses(std::collections::BTreeMap::from([(
+            dev.id.clone(),
+            super::StatusTransition {
+                before: CredentialStatus::Active,
+                after: written,
+            },
+        )]))
+        .expect("restore");
+    assert!(matches!(
+        fleet.state.credentials().expect("creds").devices[&dev.id].status,
+        CredentialStatus::Revoked
+    ));
+}
+
+#[test]
+fn retire_device_ids_are_trimmed_deduped_and_bounded() {
+    use crate::confirm::ConfirmRequestTarget as _;
+    use grdr_proto::api::inventory::RetireDeviceRequest;
+    use grdr_proto::common::find_method;
+
+    let limits = grdr_schema::limits::load_embedded_limits().expect("limits");
+    let ids = vec![" dev-1 ".to_owned(), "dev-1".to_owned(), "dev-2".to_owned()];
+    assert_eq!(
+        super::normalize_retire_device_ids(&ids, 2).expect("valid"),
+        vec!["dev-1", "dev-2"]
+    );
+    assert!(super::normalize_retire_device_ids(&[" ".to_owned()], 2).is_err());
+    assert!(
+        super::normalize_retire_device_ids(&["a".to_owned(), "b".to_owned(), "c".to_owned()], 2)
+            .is_err()
+    );
+
+    let req = RetireDeviceRequest {
+        device_ids: vec![" dev-1 ".to_owned(), "dev-1".to_owned()],
+    };
+    assert!(req.validate_target(&limits).is_ok());
+    let desc = find_method("/grdr.api.inventory.v1alpha1.InventoryService/RetireDevice")
+        .expect("descriptor");
+    assert_eq!(req.preview_summary(desc), "Retire enrolled device dev-1");
+    assert_eq!(req.expected_typed_name().as_deref(), Some("dev-1"));
+
+    let blank = RetireDeviceRequest {
+        device_ids: vec!["   ".to_owned()],
+    };
+    assert!(blank.validate_target(&limits).is_err());
+}
+
+#[tokio::test]
+async fn require_device_admin_for_prefers_credentials_over_device_orgs() {
+    let fleet = Fleet::new();
+    let other_token = fleet.key_in("org-other", false).await;
+    let dev = TestEndpoint::named(&fleet.state, "cred-wins");
+    let (st, _) = fleet.device_call(&dev, Some(&other_token), false).await;
+    assert_eq!(st, StatusCode::OK);
+    fleet
+        .state
+        .inner
+        .write()
+        .await
+        .respond
+        .device_orgs
+        .insert(dev.id.clone(), DEFAULT_TENANT.into());
+
+    let auth = crate::auth::AuthContext {
+        principal_id: "usr-admin".into(),
+        tenant_id: DEFAULT_TENANT.into(),
+        plane: crate::auth::AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: Vec::new(),
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::None,
+    };
+    assert!(
+        crate::device_auth::require_device_admin_for(&fleet.state, &auth, &dev.id)
+            .await
+            .is_err()
     );
 }

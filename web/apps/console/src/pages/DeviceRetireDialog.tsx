@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type ConfirmPreview } from "@grdr/api";
 import { Quoted } from "@grdr/kit";
 import {
@@ -18,8 +18,34 @@ import {
 type RetireDialogState =
   | { kind: "previewing" }
   | { kind: "unavailable"; message: string }
-  | { kind: "ready"; preview: ConfirmPreview; phrase: string; error?: string }
-  | { kind: "retiring"; preview: ConfirmPreview; phrase: string };
+  | {
+      kind: "ready";
+      deviceIds: string[];
+      idempotencyKey: string;
+      preview: ConfirmPreview;
+      phrase: string;
+      error?: string;
+    }
+  | {
+      kind: "retiring";
+      deviceIds: string[];
+      idempotencyKey: string;
+      preview: ConfirmPreview;
+      phrase: string;
+    };
+
+function sameDeviceIds(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+function newIdempotencyKey(): string {
+  if (typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 /** Retires machines after the person types what the server asks for. A retired machine's
  * credentials stop working. It comes back only by joining again with a deployment key. */
@@ -34,16 +60,24 @@ export function DeviceRetireDialog({
 }) {
   const [state, setState] = useState<RetireDialogState>({ kind: "previewing" });
   const open = deviceIds.length > 0;
-  const idsKey = deviceIds.join("\n");
+  const snapshotRef = useRef<string[]>([]);
+  if (!sameDeviceIds(snapshotRef.current, deviceIds)) {
+    snapshotRef.current = [...deviceIds];
+  }
+  const snapshot = snapshotRef.current;
 
   useEffect(() => {
-    if (!idsKey) return;
+    if (snapshot.length === 0) return;
     let cancelled = false;
+    const requestedIds = [...snapshot];
+    const idempotencyKey = newIdempotencyKey();
     setState({ kind: "previewing" });
     api
-      .previewRetireDevices(idsKey.split("\n"))
+      .previewRetireDevices(requestedIds)
       .then((preview) => {
-        if (!cancelled) setState({ kind: "ready", preview, phrase: "" });
+        if (!cancelled) {
+          setState({ kind: "ready", deviceIds: requestedIds, idempotencyKey, preview, phrase: "" });
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -56,16 +90,28 @@ export function DeviceRetireDialog({
     return () => {
       cancelled = true;
     };
-  }, [idsKey]);
+  }, [snapshot]);
 
-  async function retire(preview: ConfirmPreview, phrase: string) {
-    setState({ kind: "retiring", preview, phrase });
+  async function retire(
+    targetIds: string[],
+    idempotencyKey: string,
+    preview: ConfirmPreview,
+    phrase: string,
+  ) {
+    setState({ kind: "retiring", deviceIds: targetIds, idempotencyKey, preview, phrase });
     try {
-      const retired = await api.retireDevices(deviceIds, phrase.trim(), preview.nonce);
+      const retired = await api.retireDevices(
+        targetIds,
+        phrase.trim(),
+        preview.nonce,
+        idempotencyKey,
+      );
       onRetired(retired);
     } catch (err) {
       setState({
         kind: "ready",
+        deviceIds: targetIds,
+        idempotencyKey,
         preview,
         phrase,
         error: err instanceof Error ? err.message : "The machines were not retired.",
@@ -75,6 +121,7 @@ export function DeviceRetireDialog({
 
   const retiring = state.kind === "retiring";
   const typed = state.kind === "ready" || state.kind === "retiring" ? state : null;
+  const displayCount = typed?.deviceIds.length ?? snapshot.length;
   const expected = typed?.preview.expected_typed_name ?? "";
   const matches = typed !== null && typed.phrase.trim() === expected;
 
@@ -94,7 +141,7 @@ export function DeviceRetireDialog({
           <HStack gap={2} align="center">
             <GrdrIcon name="alert-triangle" size={18} color="var(--tone-block)" />
             <Heading level={2}>
-              {deviceIds.length === 1 ? "Retire machine" : `Retire ${deviceIds.length} machines`}
+              {displayCount === 1 ? "Retire machine" : `Retire ${displayCount} machines`}
             </Heading>
           </HStack>
           <Text size="sm" color="secondary">
@@ -117,7 +164,15 @@ export function DeviceRetireDialog({
                 label="Type to confirm"
                 value={typed.phrase}
                 isDisabled={retiring}
-                onChange={(next) => setState({ kind: "ready", preview: typed.preview, phrase: next })}
+                onChange={(next) =>
+                  setState({
+                    kind: "ready",
+                    deviceIds: typed.deviceIds,
+                    idempotencyKey: typed.idempotencyKey,
+                    preview: typed.preview,
+                    phrase: next,
+                  })
+                }
                 width="100%"
               />
             </>
@@ -129,7 +184,10 @@ export function DeviceRetireDialog({
               size="sm"
               label={retiring ? "Retiring..." : "Retire"}
               isDisabled={!typed || retiring || !matches}
-              onClick={() => typed && void retire(typed.preview, typed.phrase)}
+              onClick={() =>
+                typed &&
+                void retire(typed.deviceIds, typed.idempotencyKey, typed.preview, typed.phrase)
+              }
             />
           </HStack>
         </VStack>

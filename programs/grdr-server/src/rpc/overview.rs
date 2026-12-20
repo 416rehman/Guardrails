@@ -87,7 +87,7 @@ pub async fn get_overview(State(state): State<AppState>, request: Request<Body>)
         request,
         |state, auth, _req: GetOverviewRequest| async move {
             let rev = revision_for_ctx(&state, &auth, CollectionKind::Overview, "overview");
-            let overview = state.overview(&auth.tenant_id).await;
+            let overview = state.overview(&auth.tenant_id).await?;
             let proto = overview_to_proto(&overview, Some(rev.clone()));
             Ok((proto, Some(rev)))
         },
