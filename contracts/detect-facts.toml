@@ -56,7 +56,7 @@ elevate = ["CommandLine", "exec.argv"]
 
 # Value of `actor.lineage`: an action by a named agent or by anyone else.
 [actor_lineage]
-agent = "agent"
+named_agent = "agent"
 other = "non-agent"
 
 # Analyser risk tag to the field value the rules read.

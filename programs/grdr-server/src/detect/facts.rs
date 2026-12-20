@@ -52,7 +52,7 @@ pub(super) struct DetectEvent {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActorLineage {
-    agent: String,
+    named_agent: String,
     other: String,
 }
 
@@ -196,7 +196,7 @@ impl EventFacts {
         let actor = if attempt.agent_name.trim().is_empty() {
             &lineage.other
         } else {
-            &lineage.agent
+            &lineage.named_agent
         };
         fields.insert(FIELD_ACTOR_LINEAGE.to_owned(), actor.clone());
 
