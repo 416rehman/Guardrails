@@ -17,8 +17,7 @@ use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIde
 use crate::auth::AuthContext;
 
 use super::AppState;
-use super::connect_mdm::{CODE_CONNECT_INVALID, render_mdm_artifact};
-use super::connect_mdm_scripts::ScriptMaterial;
+use super::connect_mdm::{CODE_CONNECT_INVALID, JoinMaterial, render_mdm_artifact};
 
 pub(crate) const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -324,7 +323,7 @@ impl AppState {
         let enrol_file = self.render_enrolment_file(&origin, &token)?;
         render_mdm_artifact(
             &req,
-            &ScriptMaterial {
+            &JoinMaterial {
                 origin: &origin,
                 enrol_file: &enrol_file,
                 key_in_file: !token.is_empty(),

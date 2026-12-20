@@ -8,7 +8,6 @@
 
 use std::path::Path;
 
-use grdr_model::enrolment_join::JoinCommand;
 use grdr_model::{CodedError, InstallerSpec};
 use grdr_server_config::{BootFileKind, BootFileTrust, read_trusted_file};
 use serde::Deserialize;
@@ -181,18 +180,27 @@ impl Package {
             Shell::Posix => format!("'{}'", value.replace('\'', r"'\''")),
             Shell::Powershell => format!("'{}'", value.replace('\'', "''")),
         };
-        let join = JoinCommand {
-            program,
-            server_url: origin,
-            enrol_file: ENROL_FILE_NAME,
-        };
         let (join_line, program_word, separator) = match shell {
-            Shell::Posix => (join.posix(), quote_value(program), " && "),
-            Shell::Powershell => (
-                join.powershell(),
-                format!("\"{}\"", program.replace('`', "``").replace('"', "`\"")),
-                "; ",
-            ),
+            Shell::Posix => {
+                let program_word = quote_value(program);
+                let line = format!(
+                    "{program_word} 'join' {} '--enrol-file' {}",
+                    quote_value(origin),
+                    quote_value(ENROL_FILE_NAME),
+                );
+                (line, program_word, " && ")
+            }
+            Shell::Powershell => {
+                let expandable =
+                    |word: &str| format!("\"{}\"", word.replace('`', "``").replace('"', "`\""));
+                let program_word = expandable(program);
+                let line = format!(
+                    "& {program_word} 'join' {} '--enrol-file' {}",
+                    quote_value(origin),
+                    expandable(ENROL_FILE_NAME),
+                );
+                (line, program_word, "; ")
+            }
         };
         let values = [
             ("url", quote_value(&self.url)),
