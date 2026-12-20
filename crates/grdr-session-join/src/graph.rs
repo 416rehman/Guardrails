@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use grdr_crypto::{domain_hmac_sha256, encode_lower_hex};
 use grdr_model::{ApprovalGrade, CodedError, IdentityMode, sanitize_log_fragment};
-use grdr_schema::limits::EndpointSessionJoinLimits;
+use grdr_schema::cold_store::{ColdStore, ColdTable};
+use grdr_schema::limits::{EndpointSessionJoinLimits, EndpointSessionLimits};
 use serde::{Deserialize, Serialize};
 
 use super::lifecycle::LineageDepthConstraints;
 use super::outward::MIN_OUTWARD_HMAC_KEY_LEN;
+use super::spill::{RefuseSpill, cold_error, decode, encode_edge};
 
 const OUTWARD_PSEUDONYM_DOMAIN: &str = "grdr.session.outward.v1";
 
@@ -81,10 +83,20 @@ pub struct ChildSpawnRequest<'a> {
     pub observed_at_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// Recent lineage edges in memory, oldest first, with older ones in a cold store.
+#[derive(Debug)]
 pub struct LineageGraph {
     limits: EndpointSessionJoinLimits,
-    edges: Vec<LineageEdge>,
+    hot: Vec<LineageEdge>,
+    hot_limit: usize,
+    spill_batch: usize,
+    cold: Box<dyn ColdStore>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LineageDirection {
+    Ancestors,
+    Descendants,
 }
 
 impl LineageGraph {
@@ -93,11 +105,29 @@ impl LineageGraph {
     }
 
     #[must_use]
-    pub const fn with_limits(limits: EndpointSessionJoinLimits) -> Self {
+    pub fn with_limits(limits: EndpointSessionJoinLimits) -> Self {
+        let hot_limit = limits.max_graph_edges;
         Self {
             limits,
-            edges: Vec::new(),
+            hot: Vec::new(),
+            hot_limit,
+            spill_batch: 1,
+            cold: Box::new(RefuseSpill),
         }
+    }
+
+    pub fn with_cold_store(
+        session_limits: &EndpointSessionLimits,
+        cold: Box<dyn ColdStore>,
+    ) -> Result<Self, CodedError> {
+        let limits = grdr_model::session_join_limits()?;
+        Ok(Self {
+            limits,
+            hot: Vec::new(),
+            hot_limit: session_limits.hot_lineage_edges,
+            spill_batch: session_limits.spill_batch,
+            cold,
+        })
     }
 
     #[must_use]
@@ -105,9 +135,10 @@ impl LineageGraph {
         &self.limits
     }
 
+    /// The edges still in memory; older ones are in the cold store.
     #[must_use]
-    pub fn edges(&self) -> &[LineageEdge] {
-        &self.edges
+    pub fn hot_edges(&self) -> &[LineageEdge] {
+        &self.hot
     }
 
     pub fn add_edge(&mut self, edge: LineageEdge) -> Result<(), CodedError> {
@@ -125,15 +156,38 @@ impl LineageGraph {
                 "Ensure from_id/from_kind differs from to_id/to_kind.",
             ));
         }
-        if self.edges.len() >= self.limits.max_graph_edges {
-            return Err(CodedError::new(
-                "GRDR-SESS-0002",
-                "session lineage graph edge capacity limit reached",
-                "Prune archived session edges before appending new lineage.",
-            ));
+        if self.hot.len() >= self.hot_limit {
+            self.spill_oldest()?;
         }
-        self.edges.push(edge);
+        self.hot.push(edge);
         Ok(())
+    }
+
+    fn spill_oldest(&mut self) -> Result<(), CodedError> {
+        let count = self.spill_batch.min(self.hot.len());
+        let (oldest, _) = self.hot.split_at(count);
+        let rows = oldest
+            .iter()
+            .map(encode_edge)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.cold
+            .append(ColdTable::LineageEdges, &rows)
+            .map_err(cold_error)?;
+        self.hot.drain(..count);
+        Ok(())
+    }
+
+    fn spilled_adjacent(
+        &self,
+        node_id: &str,
+        direction: LineageDirection,
+    ) -> Result<Vec<LineageEdge>, CodedError> {
+        let payloads = match direction {
+            LineageDirection::Descendants => self.cold.by_key(ColdTable::LineageEdges, node_id),
+            LineageDirection::Ancestors => self.cold.by_link(ColdTable::LineageEdges, node_id),
+        }
+        .map_err(cold_error)?;
+        payloads.iter().map(|p| decode(p)).collect()
     }
 
     pub fn spawn_child_session(
@@ -176,26 +230,31 @@ impl LineageGraph {
         })
     }
 
-    #[must_use]
-    pub fn ancestors(&self, start_id: &str) -> Vec<String> {
+    pub fn ancestors(&self, start_id: &str) -> Result<Vec<String>, CodedError> {
         self.ancestors_bounded(start_id, self.limits.lineage_walk_max_hops)
     }
 
-    #[must_use]
-    pub fn descendants(&self, start_id: &str) -> Vec<String> {
+    pub fn descendants(&self, start_id: &str) -> Result<Vec<String>, CodedError> {
         self.descendants_bounded(start_id, self.limits.lineage_walk_max_hops)
     }
 
-    #[must_use]
-    pub fn ancestors_bounded(&self, start_id: &str, max_hops: usize) -> Vec<String> {
-        self.walk_bounded(start_id, max_hops, false)
+    pub fn ancestors_bounded(
+        &self,
+        start_id: &str,
+        max_hops: usize,
+    ) -> Result<Vec<String>, CodedError> {
+        self.walk_bounded(start_id, max_hops, LineageDirection::Ancestors)
     }
 
-    #[must_use]
-    pub fn descendants_bounded(&self, start_id: &str, max_hops: usize) -> Vec<String> {
-        self.walk_bounded(start_id, max_hops, true)
+    pub fn descendants_bounded(
+        &self,
+        start_id: &str,
+        max_hops: usize,
+    ) -> Result<Vec<String>, CodedError> {
+        self.walk_bounded(start_id, max_hops, LineageDirection::Descendants)
     }
 
+    /// Breaks among the edges in memory; an edge already spilled is not compared again.
     #[must_use]
     pub fn detect_lineage_breaks(
         &self,
@@ -204,7 +263,7 @@ impl LineageGraph {
         let mut breaks = Vec::new();
         let mut spawn_parents: BTreeMap<&str, (&str, u64)> = BTreeMap::new();
         let mut exec_times: BTreeMap<&str, u64> = BTreeMap::new();
-        for edge in &self.edges {
+        for edge in &self.hot {
             if matches!(edge.kind, EdgeKind::Fork | EdgeKind::Exec) {
                 exec_times
                     .entry(edge.to_id.as_str())
@@ -230,7 +289,7 @@ impl LineageGraph {
                 ));
             }
         }
-        for edge in &self.edges {
+        for edge in &self.hot {
             if matches!(
                 edge.kind,
                 EdgeKind::Fork | EdgeKind::Exec | EdgeKind::ChildSession
@@ -243,7 +302,12 @@ impl LineageGraph {
         breaks
     }
 
-    fn walk_bounded(&self, start_id: &str, max_hops: usize, forward: bool) -> Vec<String> {
+    fn walk_bounded(
+        &self,
+        start_id: &str,
+        max_hops: usize,
+        direction: LineageDirection,
+    ) -> Result<Vec<String>, CodedError> {
         let bounded_hops = max_hops.min(self.limits.lineage_walk_max_hops);
         let mut visited = BTreeSet::new();
         let mut out = Vec::new();
@@ -255,13 +319,12 @@ impl LineageGraph {
             if depth >= bounded_hops {
                 continue;
             }
-            for edge in &self.edges {
-                let next = if forward && edge.from_id == cur {
-                    Some(&edge.to_id)
-                } else if !forward && edge.to_id == cur {
-                    Some(&edge.from_id)
-                } else {
-                    None
+            let spilled = self.spilled_adjacent(&cur, direction)?;
+            for edge in self.hot.iter().chain(&spilled) {
+                let next = match direction {
+                    LineageDirection::Descendants if edge.from_id == cur => Some(&edge.to_id),
+                    LineageDirection::Ancestors if edge.to_id == cur => Some(&edge.from_id),
+                    _ => None,
                 };
                 if let Some(target) = next
                     && visited.insert(target.clone())
@@ -271,7 +334,7 @@ impl LineageGraph {
                 }
             }
         }
-        out
+        Ok(out)
     }
 }
 

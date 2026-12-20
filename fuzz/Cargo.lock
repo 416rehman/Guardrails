@@ -1483,6 +1483,7 @@ dependencies = [
  "grdr-model",
  "grdr-schema",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
