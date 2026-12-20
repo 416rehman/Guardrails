@@ -9,7 +9,9 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_S
 use crate::decode_limits::PayloadDecodeLimits;
 
 pub use crate::decode_layers::{
-    decode_payload_layers, decode_payload_layers_checked, decode_payload_layers_with_budget,
+    EmbeddedDecodedSpan, decode_embedded_tokens_checked, decode_payload_layers,
+    decode_payload_layers_checked, decode_payload_layers_with_budget,
+    decode_whole_payload_layers_checked,
 };
 
 pub const MAX_DECODE_LAYERS: u8 = 3;
