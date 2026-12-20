@@ -68,14 +68,18 @@ function engineOver(lens: LensExports): LensEngine {
 
   function call<T>(op: string, body: unknown): LensResult<T> {
     const request = encoder.encode(`${op}${OP_SEPARATOR}${JSON.stringify(body)}`);
-    lens.grdr_input_reset();
+    if (lens.grdr_input_reset() !== RUN_OK) {
+      throw new Error("GRDR-LENS-0006 The Lens module refused to reset the request.");
+    }
     for (let at = 0; at < request.length; at += WORD_BYTES) {
       const chunk = request.subarray(at, at + WORD_BYTES);
       let word = 0;
       chunk.forEach((byte, i) => {
         word |= byte << (8 * i);
       });
-      lens.grdr_input_push_word(word >>> 0, chunk.length);
+      if (lens.grdr_input_push_word(word >>> 0, chunk.length) !== RUN_OK) {
+        throw new Error("GRDR-LENS-0006 The Lens module refused the request data.");
+      }
     }
     if (lens.grdr_run() !== RUN_OK) {
       throw new Error("GRDR-LENS-0006 The Lens module refused the request.");

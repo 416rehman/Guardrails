@@ -687,3 +687,93 @@ fn the_schema_file_in_the_contracts_is_current() {
         "regenerate with {WRITE_SCHEMA_ENV}=1 cargo test -p grdr-ui-model --test lens_tests"
     );
 }
+
+#[test]
+fn lens_patch_rejects_injected_fields_and_control_characters() {
+    let base = Lens::new(org(), rules());
+    let injected = "agent = \"x\" OR verdict";
+    for patch in [
+        LensPatch::Add {
+            field: injected.into(),
+            value: "deny".into(),
+        },
+        LensPatch::Exclude {
+            field: injected.into(),
+            value: "deny".into(),
+        },
+        LensPatch::Only {
+            field: injected.into(),
+            value: "deny".into(),
+        },
+        LensPatch::Remove {
+            field: injected.into(),
+        },
+    ] {
+        let err = base
+            .apply(&patch, rules())
+            .expect_err("injected field must fail");
+        assert_eq!(err.code(), "GRDR-LENS-0002");
+    }
+
+    for bad_value in ["bad\nvalue", "bad\rvalue", "bad\0value"] {
+        let err = base
+            .apply(
+                &LensPatch::Add {
+                    field: "agent_name".into(),
+                    value: bad_value.into(),
+                },
+                rules(),
+            )
+            .expect_err("control char in value must fail");
+        assert_eq!(err.code(), "GRDR-LENS-0002");
+        let filter_err = base
+            .apply(
+                &LensPatch::Filter {
+                    filter: format!("agent_name = \"{bad_value}\""),
+                },
+                rules(),
+            )
+            .expect_err("control char in filter literal must fail");
+        assert_eq!(filter_err.code(), "GRDR-LENS-0001");
+    }
+}
+
+#[test]
+fn lens_and_focus_reject_invalid_or_oversized_ids() {
+    let over = "a".repeat(129);
+    for bad_scope in [
+        Scope::Organisation { id: String::new() },
+        Scope::Organisation {
+            id: "../escape".into(),
+        },
+        Scope::Organisation { id: over.clone() },
+        Scope::Provider {
+            id: "bad/id".into(),
+        },
+        Scope::Provider { id: over.clone() },
+    ] {
+        let lens = Lens::new(bad_scope, rules());
+        assert_eq!(
+            lens.canonicalise(rules()).expect_err("bad scope").code(),
+            "GRDR-LENS-0002"
+        );
+    }
+
+    let bad_session = format!("ses_{}", "a".repeat(125));
+    let focus = grdr_ui_model::Focus {
+        session: Some(bad_session),
+        turn: Some(1),
+        event: None,
+    };
+    assert_eq!(
+        focus.canonicalise(rules()).expect_err("bad session").code(),
+        "GRDR-LENS-0002"
+    );
+
+    let mut loc = ActivityLocation::new(org(), rules());
+    loc.detail = Some(over);
+    assert_eq!(
+        loc.canonicalise(rules()).expect_err("bad detail").code(),
+        "GRDR-LENS-0002"
+    );
+}

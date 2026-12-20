@@ -72,8 +72,11 @@ impl Scope {
 /// with a letter or digit.
 pub(crate) const ID_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9_.:-]*$";
 
-/// True when `raw` matches [`ID_PATTERN`].
-pub(crate) fn is_id(raw: &str) -> bool {
+/// True when `raw` matches [`ID_PATTERN`] and fits within `max_bytes`.
+pub(crate) fn is_id(raw: &str, max_bytes: usize) -> bool {
+    if raw.len() > max_bytes {
+        return false;
+    }
     let mut chars = raw.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
@@ -95,8 +98,19 @@ impl Lens {
     /// The same Lens with every part checked and written canonically. Fails when a part is
     /// invalid; never changes what the Lens selects.
     pub fn canonicalise(&self, rules: &LensRules) -> Result<Self, LensError> {
+        let scope = match &self.scope {
+            Scope::Local => Scope::Local,
+            Scope::Organisation { id } if is_id(id, rules.max_id_bytes) => {
+                Scope::Organisation { id: id.clone() }
+            }
+            Scope::Organisation { id } => return Err(LensError::value("organisation", id)),
+            Scope::Provider { id } if is_id(id, rules.max_id_bytes) => {
+                Scope::Provider { id: id.clone() }
+            }
+            Scope::Provider { id } => return Err(LensError::value("provider", id)),
+        };
         Ok(Self {
-            scope: self.scope.clone(),
+            scope,
             window: Window::parse(&self.window.param(rules), rules)?,
             filter: canonical_filter(&self.filter, rules)?,
             group: canonical_group(&self.group, rules)?,
@@ -111,8 +125,18 @@ impl Lens {
 impl Focus {
     /// The Focus with ids checked. A turn means nothing without its session, so it is dropped.
     pub fn canonicalise(&self, rules: &LensRules) -> Result<Self, LensError> {
-        let session = checked_id("session", self.session.as_deref(), &rules.session_prefix)?;
-        let event = checked_id("selected", self.event.as_deref(), &rules.event_prefix)?;
+        let session = checked_id(
+            "session",
+            self.session.as_deref(),
+            &rules.session_prefix,
+            rules.max_id_bytes,
+        )?;
+        let event = checked_id(
+            "selected",
+            self.event.as_deref(),
+            &rules.event_prefix,
+            rules.max_id_bytes,
+        )?;
         let turn = self.turn.filter(|turn| *turn > 0 && session.is_some());
         Ok(Self {
             session,
@@ -122,10 +146,15 @@ impl Focus {
     }
 }
 
-fn checked_id(key: &str, raw: Option<&str>, prefix: &str) -> Result<Option<String>, LensError> {
+fn checked_id(
+    key: &str,
+    raw: Option<&str>,
+    prefix: &str,
+    max_bytes: usize,
+) -> Result<Option<String>, LensError> {
     match raw {
         None => Ok(None),
-        Some(id) if is_id(id) && id.starts_with(prefix) => Ok(Some(id.to_owned())),
+        Some(id) if is_id(id, max_bytes) && id.starts_with(prefix) => Ok(Some(id.to_owned())),
         Some(id) => Err(LensError::value(key, id)),
     }
 }

@@ -59,14 +59,14 @@ impl Lens {
             LensPatch::Range { window } => next.window = *window,
             LensPatch::Filter { filter } => next.filter = filter.clone(),
             LensPatch::Add { field, value } => {
-                next.filter = and_term(&next.filter, term(field, value, false), rules)?;
+                next.filter = and_term(&next.filter, term(field, value, false, rules)?, rules)?;
             }
             LensPatch::Exclude { field, value } => {
-                next.filter = and_term(&next.filter, term(field, value, true), rules)?;
+                next.filter = and_term(&next.filter, term(field, value, true, rules)?, rules)?;
             }
             LensPatch::Only { field, value } => {
                 let rest = without_field(&next.filter, field, rules)?;
-                next.filter = and_term(&rest, term(field, value, false), rules)?;
+                next.filter = and_term(&rest, term(field, value, false, rules)?, rules)?;
             }
             LensPatch::Remove { field } => next.filter = without_field(&next.filter, field, rules)?,
             LensPatch::Group { fields } => next.group = fields.clone(),
@@ -77,10 +77,21 @@ impl Lens {
     }
 }
 
-fn term(field: &str, value: &str, negated: bool) -> String {
+fn ensure_known_field(field: &str, rules: &LensRules) -> Result<(), LensError> {
+    if rules.specs.iter().any(|spec| spec.name == field) {
+        return Ok(());
+    }
+    Err(LensError::value("field", field))
+}
+
+fn term(field: &str, value: &str, negated: bool, rules: &LensRules) -> Result<String, LensError> {
+    ensure_known_field(field, rules)?;
+    if value.chars().any(char::is_control) {
+        return Err(LensError::value(field, value));
+    }
     let value = value.replace('\\', "\\\\").replace('"', "\\\"");
     let not = if negated { "NOT " } else { "" };
-    format!("{not}{field} = \"{value}\"")
+    Ok(format!("{not}{field} = \"{value}\""))
 }
 
 fn and_term(filter: &str, term: String, rules: &LensRules) -> Result<String, LensError> {
@@ -93,6 +104,7 @@ fn and_term(filter: &str, term: String, rules: &LensRules) -> Result<String, Len
 /// The filter without its top-level terms on `field`; terms inside an `OR` stay, because
 /// removing one would widen what the rest of the `OR` selects.
 fn without_field(filter: &str, field: &str, rules: &LensRules) -> Result<String, LensError> {
+    ensure_known_field(field, rules)?;
     let Some(expr) = parse(filter, rules)? else {
         return Ok(String::new());
     };

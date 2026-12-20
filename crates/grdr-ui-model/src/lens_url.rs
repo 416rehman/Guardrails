@@ -49,9 +49,13 @@ impl ActivityLocation {
         Ok(Self {
             lens: self.lens.canonicalise(rules)?,
             focus: self.focus.canonicalise(rules)?,
-            detail: id_value(KEY_DETAIL, self.detail.as_deref())?,
+            detail: id_value(KEY_DETAIL, self.detail.as_deref(), rules.max_id_bytes)?,
             only: self.only,
-            saved_view: id_value(KEY_SAVED_VIEW, self.saved_view.as_deref())?,
+            saved_view: id_value(
+                KEY_SAVED_VIEW,
+                self.saved_view.as_deref(),
+                rules.max_id_bytes,
+            )?,
         })
     }
 
@@ -98,13 +102,13 @@ impl ActivityLocation {
             event: get(KEY_SELECTED).map(str::to_owned),
         }
         .canonicalise(rules)?;
-        location.detail = id_value(KEY_DETAIL, get(KEY_DETAIL))?;
+        location.detail = id_value(KEY_DETAIL, get(KEY_DETAIL), rules.max_id_bytes)?;
         location.only = match get(KEY_ONLY) {
             Some(ONLY_ON) => true,
             Some(raw) => return Err(LensError::value(KEY_ONLY, raw)),
             None => false,
         };
-        location.saved_view = id_value(KEY_SAVED_VIEW, get(KEY_SAVED_VIEW))?;
+        location.saved_view = id_value(KEY_SAVED_VIEW, get(KEY_SAVED_VIEW), rules.max_id_bytes)?;
         Ok(location)
     }
 
@@ -146,10 +150,10 @@ impl ActivityLocation {
     }
 }
 
-fn id_value(key: &str, raw: Option<&str>) -> Result<Option<String>, LensError> {
+fn id_value(key: &str, raw: Option<&str>, max_bytes: usize) -> Result<Option<String>, LensError> {
     match raw {
         None => Ok(None),
-        Some(id) if is_id(id) => Ok(Some(id.to_owned())),
+        Some(id) if is_id(id, max_bytes) => Ok(Some(id.to_owned())),
         Some(id) => Err(LensError::value(key, id)),
     }
 }

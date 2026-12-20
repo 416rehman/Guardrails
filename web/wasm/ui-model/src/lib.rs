@@ -12,6 +12,7 @@ use grdr_ui_model::handle_lens_request;
 
 const ABI_VERSION: u32 = 1;
 const WORD_BYTES: usize = 4;
+const MAX_REQUEST_BYTES: usize = 65_536;
 const OP_SEPARATOR: char = '\n';
 
 const RUN_OK: i32 = 0;
@@ -19,6 +20,7 @@ const ERR_LOCKED: i32 = -1;
 const ERR_WORD_SIZE: i32 = -2;
 const ERR_NOT_TEXT: i32 = -3;
 const ERR_NO_OPERATION: i32 = -4;
+const ERR_TOO_LARGE: i32 = -5;
 
 struct Buffers {
     input: Vec<u8>,
@@ -68,6 +70,10 @@ pub extern "C" fn grdr_input_push_word(word: u32, byte_count: u32) -> i32 {
     let Ok(mut buffers) = BUFFERS.lock() else {
         return ERR_LOCKED;
     };
+    if buffers.input.len().saturating_add(count) > MAX_REQUEST_BYTES {
+        buffers.input.clear();
+        return ERR_TOO_LARGE;
+    }
     let bytes = word.to_le_bytes();
     buffers.input.extend(bytes.iter().take(count).copied());
     RUN_OK
@@ -123,4 +129,20 @@ pub extern "C" fn grdr_output_word(index: u32) -> u32 {
         *slot = *byte;
     }
     u32::from_le_bytes(word)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pushing_beyond_max_request_bytes_fails_and_clears_buffer() {
+        assert_eq!(grdr_input_reset(), RUN_OK);
+        for _ in 0..(MAX_REQUEST_BYTES / WORD_BYTES) {
+            assert_eq!(grdr_input_push_word(0x4141_4141, 4), RUN_OK);
+        }
+        assert_eq!(grdr_input_push_word(0x42, 1), ERR_TOO_LARGE);
+        let len = BUFFERS.lock().map_or(usize::MAX, |b| b.input.len());
+        assert_eq!(len, 0);
+    }
 }

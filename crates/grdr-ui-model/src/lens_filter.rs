@@ -34,9 +34,27 @@ struct Rendered {
 
 /// Parses an AIP-160 filter with the one parser the server uses.
 pub(crate) fn parse(raw: &str, rules: &LensRules) -> Result<Option<FilterExpr>, LensError> {
-    parse_filter(raw, &rules.specs, &rules.filter_limits).map_err(|err| LensError::Filter {
-        issue: issue_of(&err, rules),
-    })
+    let expr =
+        parse_filter(raw, &rules.specs, &rules.filter_limits).map_err(|err| LensError::Filter {
+            issue: issue_of(&err, rules),
+        })?;
+    if expr.as_ref().is_some_and(contains_control) {
+        return Err(LensError::Filter {
+            issue: FilterIssue::Syntax,
+        });
+    }
+    Ok(expr)
+}
+
+fn contains_control(expr: &FilterExpr) -> bool {
+    match expr {
+        FilterExpr::And(a, b) | FilterExpr::Or(a, b) => contains_control(a) || contains_control(b),
+        FilterExpr::Not(inner) => contains_control(inner),
+        FilterExpr::Compare { value, .. } => match value {
+            FilterValue::Text(s) | FilterValue::Identifier(s) => s.chars().any(char::is_control),
+            _ => false,
+        },
+    }
 }
 
 /// The canonical text of a filter: terms sorted and deduplicated, `AND` and `OR` spelled out,
@@ -279,6 +297,9 @@ fn quote(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('"');
     for c in raw.chars() {
+        if c.is_control() {
+            continue;
+        }
         if c == '"' || c == '\\' {
             out.push('\\');
         }
