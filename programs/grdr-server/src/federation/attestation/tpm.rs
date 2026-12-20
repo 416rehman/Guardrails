@@ -59,7 +59,12 @@ pub(super) fn verify(input: &VerifyInput<'_>) -> Result<VerifiedHardware, Attest
     let quote = decode_b64(&evidence.quote_b64, "the quote is not base64")?;
     let signature = decode_b64(&evidence.signature_b64, "the signature is not base64")?;
 
-    let verified = verify_chain(&chain, input.roots, input.now_secs, input.max_chain)?;
+    let Some(spec) = super::vendor("tpm2") else {
+        return Err(AttestationError::Malformed(
+            "unsupported attestation vendor",
+        ));
+    };
+    let verified = verify_chain(&chain, input.roots, input.now_secs, input.max_chain, spec)?;
     check_quote_binding(&quote, &input.binding)?;
     let quote_signature = parse_signature(&signature)?;
     if !ak_signed(&verified.leaf_der, &quote, &quote_signature)? {
@@ -69,7 +74,7 @@ pub(super) fn verify(input: &VerifyInput<'_>) -> Result<VerifiedHardware, Attest
     }
     Ok(VerifiedHardware {
         root_id: verified.root_id,
-        model: tpm_model(&verified.leaf_der),
+        model: tpm_model(&verified.leaf_der)?,
     })
 }
 
@@ -215,18 +220,53 @@ fn der_integer(value: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The TPM model the certificate names in its subject alternative name (TCG EK credential
-/// profile), when it does.
-fn tpm_model(leaf_der: &[u8]) -> Option<String> {
-    let (_, cert) = X509Certificate::from_der(leaf_der).ok()?;
-    let san = cert.subject_alternative_name().ok()??;
-    san.value.general_names.iter().find_map(|name| match name {
-        GeneralName::DirectoryName(directory) => {
-            directory.iter_attributes().find_map(|attribute| {
-                (attribute.attr_type().to_id_string() == TPM_MODEL_OID)
-                    .then(|| attribute.as_str().ok().map(str::to_owned))
-                    .flatten()
-            })
+/// profile), when it does. Duplicate SAN or model attributes and control characters are refused.
+fn tpm_model(leaf_der: &[u8]) -> Result<Option<String>, AttestationError> {
+    let (remaining, cert) = X509Certificate::from_der(leaf_der)
+        .map_err(|_| AttestationError::Malformed("the attestation key certificate is invalid"))?;
+    if !remaining.is_empty() {
+        return Err(AttestationError::Malformed(
+            "the attestation key certificate has trailing bytes",
+        ));
+    }
+    let san_extensions: Vec<_> = cert
+        .extensions()
+        .iter()
+        .filter(|ext| ext.oid.to_id_string() == "2.5.29.17")
+        .collect();
+    if san_extensions.len() > 1 {
+        return Err(AttestationError::Malformed(
+            "the attestation key certificate has duplicate SAN extensions",
+        ));
+    }
+    let Some(san) = cert
+        .subject_alternative_name()
+        .map_err(|_| AttestationError::Malformed("the attestation key SAN is invalid"))?
+    else {
+        return Ok(None);
+    };
+    let mut models = Vec::new();
+    for name in &san.value.general_names {
+        if let GeneralName::DirectoryName(directory) = name {
+            for attribute in directory.iter_attributes() {
+                if attribute.attr_type().to_id_string() == TPM_MODEL_OID {
+                    let value = attribute
+                        .as_str()
+                        .map_err(|_| AttestationError::Malformed("the TPM model is not text"))?;
+                    if value.trim().is_empty() || value.chars().any(char::is_control) {
+                        return Err(AttestationError::Malformed(
+                            "the TPM model contains invalid characters",
+                        ));
+                    }
+                    models.push(value.to_owned());
+                }
+            }
         }
-        _ => None,
-    })
+    }
+    if models.len() > 1 {
+        return Err(AttestationError::Malformed(
+            "the attestation key certificate has duplicate TPM model attributes",
+        ));
+    }
+    Ok(models.into_iter().next())
 }

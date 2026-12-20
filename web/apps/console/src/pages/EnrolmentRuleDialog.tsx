@@ -20,7 +20,9 @@ import {
   type ClaimMatcher,
   type EnrolmentRulesView,
   type NewEnrolmentRule,
+  type WorkloadSource,
   vendorLabels,
+  workloadSourceOptions,
 } from "./EnrolmentRulesTypes";
 
 type Kind = "workload_oidc" | "attested_hardware";
@@ -41,6 +43,7 @@ export function CreateEnrolmentRuleDialog({
   const [kind, setKind] = useState<Kind>(hasIssuers || !hasRoots ? "workload_oidc" : "attested_hardware");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [source, setSource] = useState<WorkloadSource>("git_hub_actions_oidc");
   const [issuer, setIssuer] = useState(view.trusted_issuers[0] ?? "");
   const [claim, setClaim] = useState("repository");
   const [value, setValue] = useState("");
@@ -63,6 +66,7 @@ export function CreateEnrolmentRuleDialog({
           name: name.trim(),
           description: description.trim(),
           kind,
+          source,
           issuer,
           claim_matchers: [{ claim: claim.trim(), value: value.trim(), operator }],
         }
@@ -74,9 +78,12 @@ export function CreateEnrolmentRuleDialog({
           accepted_root_ids: root === ANY_ROOT ? [] : [root],
           accepted_models: models.split(",").map((model) => model.trim()).filter(Boolean),
         };
+  const prefixValid = operator !== "prefix" || (value.trim().endsWith("/") || value.trim().endsWith(":")) && value.trim().replace(/[/:]+$/, "") !== "";
   const ready =
     name.trim() !== "" &&
-    (kind === "workload_oidc" ? issuer !== "" && claim.trim() !== "" && value.trim() !== "" : vendor !== "");
+    (kind === "workload_oidc"
+      ? issuer !== "" && claim.trim() !== "" && value.trim() !== "" && prefixValid
+      : vendor !== "");
   const noTrust = kind === "workload_oidc" ? !hasIssuers : !hasRoots;
 
   return (
@@ -124,6 +131,13 @@ export function CreateEnrolmentRuleDialog({
           {kind === "workload_oidc" ? (
             <VStack gap={2}>
               <GrdrSelect
+                label="Workload source"
+                value={source}
+                options={workloadSourceOptions}
+                onChange={(next) => setSource(next as WorkloadSource)}
+                width="100%"
+              />
+              <GrdrSelect
                 label="Issuer"
                 value={issuer}
                 options={view.trusted_issuers.map((entry) => ({ value: entry, label: entry }))}
@@ -142,10 +156,17 @@ export function CreateEnrolmentRuleDialog({
                   onChange={(next) => setOperator(next as ClaimMatcher["operator"])}
                   width={140}
                 />
-                <TextInput label="Value" placeholder="my-org/my-repo" value={value} onChange={setValue} />
+                <TextInput
+                  label="Value"
+                  placeholder={operator === "prefix" ? "my-org/" : "my-org/my-repo"}
+                  value={value}
+                  onChange={setValue}
+                />
               </HStack>
               <Text size="sm" color="secondary">
-                A workload joins only when its signed token carries this claim. Use repository, ref, namespace or service_account.
+                {operator === "prefix"
+                  ? "Prefix matches must end with / or : at a segment boundary."
+                  : "A workload joins only when its signed token carries this claim. Use repository, ref, namespace or service_account."}
               </Text>
             </VStack>
           ) : (

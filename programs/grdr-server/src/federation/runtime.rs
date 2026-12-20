@@ -228,6 +228,7 @@ fn build_federation_state(
         runtime: Arc::new(RwLock::new(rt)),
         ledger,
         enrol_limiter,
+        trusted_proxies: Arc::default(),
         state_dir,
         load_error,
     }
@@ -244,8 +245,13 @@ fn empty_runtime(
     let dev_sig = app
         .signing_key
         .sign_bytes("grdr.fed.dev.v1", b"dev-hmac-key");
+    let challenge_sig = app
+        .signing_key
+        .sign_bytes("grdr.fed.enrol_challenge.v1", b"enrol-challenge-hmac-key");
     let org_hmac_key = Zeroizing::new(grdr_crypto::sha256_digest(org_sig.as_bytes()));
     let device_hmac_key = Zeroizing::new(grdr_crypto::sha256_digest(dev_sig.as_bytes()));
+    let enrol_challenge_hmac_key =
+        Zeroizing::new(grdr_crypto::sha256_digest(challenge_sig.as_bytes()));
     let snapshot_key = app.signing_key.derive_aead_key("grdr.fed.snapshot.v1");
     let key_ring = TokenKeyRing::from_active(Arc::new(app.signing_key.clone()));
     FederationRuntime {
@@ -253,6 +259,7 @@ fn empty_runtime(
         limits,
         org_hmac_key,
         device_hmac_key,
+        enrol_challenge_hmac_key,
         snapshot_key,
         key_ring,
         device_codes: BTreeMap::new(),
@@ -267,10 +274,16 @@ pub(super) fn tenant_for_trust_domain<'a>(
     trust_domain: &str,
 ) -> Option<&'a str> {
     let wanted = trust_domain.trim().to_ascii_lowercase();
-    rt.tenants
+    let mut matches = rt
+        .tenants
         .keys()
         .map(String::as_str)
-        .find(|tenant_id| tenant_trust_domain(tenant_id) == wanted)
+        .filter(|tenant_id| tenant_trust_domain(tenant_id) == wanted);
+    let only = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(only)
 }
 
 pub fn tenant_trust_domain(tenant_id: &str) -> String {

@@ -13,6 +13,7 @@ const RULE = {
   name: "Release pipelines",
   description: "Main branch builds",
   kind: "workload_oidc",
+  source: "git_hub_actions_oidc",
   issuer: "https://token.actions.githubusercontent.com",
   claim_matchers: [{ claim: "repository", value: "org/app", operator: "exact" }],
   created_at: "2026-12-18T10:00:00Z",
@@ -21,7 +22,8 @@ const RULE = {
     {
       device_id: "dev-gha-1",
       hostname: "gha-runner",
-      identity_summary: "repo:org/app as runner",
+      identity_summary: "https://token.actions.githubusercontent.com",
+      subject: "repo:org/app:ref:refs/heads/main",
       key_id: "wk_1",
       joined_at: "2026-12-18T11:00:00Z",
     },
@@ -84,6 +86,7 @@ describe("enrolment rules", () => {
     expect(screen.getByText(/repository is org\/app/)).toBeTruthy();
     expect(screen.getByText("2 joined")).toBeTruthy();
     expect(screen.getByText("gha-runner")).toBeTruthy();
+    expect(screen.getByText(/repo:org\/app:ref:refs\/heads\/main/)).toBeTruthy();
   });
 
   it("says plainly that nothing can join on its own yet", async () => {
@@ -107,8 +110,9 @@ describe("enrolment rules", () => {
     expect(created?.body).toMatchObject({
       name: "Release pipelines",
       kind: "workload_oidc",
+      source: "git_hub_actions_oidc",
       issuer: "https://token.actions.githubusercontent.com",
-      claim_matchers: [{ claim: "repository", value: "org/app", operator: "exact" }],
+      claim_matchers: [{ claim: "repository", value: "org/app", "operator": "exact" }],
     });
     await waitFor(() => expect(screen.getByText("Release pipelines")).toBeTruthy());
   });

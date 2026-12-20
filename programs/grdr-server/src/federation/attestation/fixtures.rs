@@ -5,8 +5,9 @@
 //! Managed Device Attestation chains are, signed by throwaway CAs and attestation keys.
 
 use rcgen::{
-    BasicConstraints, CertificateParams, CertifiedIssuer, CustomExtension, DnType, IsCa, KeyPair,
-    KeyUsagePurpose, PKCS_RSA_SHA256, RsaKeySize, SigningKey,
+    BasicConstraints, CertificateParams, CertifiedIssuer, CustomExtension, DnType,
+    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, PKCS_RSA_SHA256, RsaKeySize,
+    SigningKey,
 };
 
 use super::HardwareTrustRoot;
@@ -62,6 +63,7 @@ impl Ca {
             .distinguished_name
             .push(DnType::CommonName, "test attestation key");
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::Other(vec![2, 23, 133, 8, 3])];
         if let Some(model) = model {
             params
                 .custom_extensions

@@ -294,9 +294,17 @@ impl AppState {
         };
         let has_inventory = in_memory || in_storage;
         let credentials = self.credentials()?;
+        let token_digest = self.enrolment_key_digest(token);
+        let entry = find_active_deployment_key(
+            &credentials.deployment_keys,
+            &token_digest,
+            Timestamp::now(),
+        )
+        .ok_or_else(|| forbidden("Deployment key is unavailable for enrollment."))?;
         let max_devices = self.limits.server.enrolment.max_devices_default as usize;
         check_enrol_slot(
             &credentials,
+            &entry.org_id,
             &proof.device_id,
             key,
             has_inventory,

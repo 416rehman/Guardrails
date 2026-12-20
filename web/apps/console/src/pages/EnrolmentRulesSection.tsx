@@ -105,9 +105,10 @@ export function EnrolmentRulesSection({ onSelectDevice }: { onSelectDevice: (dev
             ) : (
               <VStack gap={0}>
                 {rule.last_joins.map((join) => (
-                  <HStack key={join.device_id} gap={2} style={{ flexWrap: "wrap" }}>
+                  <HStack key={join.device_id} gap={2} align="center" style={{ flexWrap: "wrap" }}>
                     <EntityLink kind="device" id={join.device_id} label={join.hostname} onSelect={() => onSelectDevice(join.device_id)} />
-                    <Text size="sm" color="secondary">{`${join.identity_summary} at ${joinedAt(join.joined_at)}`}</Text>
+                    <Quoted text={join.subject ? `${join.identity_summary} as ${join.subject}` : join.identity_summary} />
+                    <Text size="sm" color="secondary">{`at ${joinedAt(join.joined_at)}`}</Text>
                   </HStack>
                 ))}
               </VStack>

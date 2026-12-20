@@ -2,17 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Records a machine an enrolment rule admitted in every place a joined machine lives: the
-//! device credential, the device table, the federation record, the rule's join history and the
-//! audit log. Nothing stays behind when one step fails.
+//! device credential, the device table, the device org map, the federation record, the rule's
+//! join history and the audit log. Nothing stays behind when one step fails.
 
 use axum::Json;
 use grdr_identity::attest::BootKeyCertificate;
 use grdr_model::{AuditEntry, Device, InstallProfile, TrustedKeyInfo};
 use grdr_proto::common::CollectionKind;
+use grdr_wire::device_request::device_id_for_key;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use super::enrol::{EnrolmentDecisionResponse, revert_admitted_store};
+use super::enrol::{EnrolmentDecisionResponse, StoreUndo, revert_admitted_store};
 use super::enrol_rules::{EnrolmentRule, RuleJoin};
 use super::runtime::{api_bad_request, api_conflict, api_denied, api_internal};
 use super::types::{
@@ -33,6 +34,7 @@ pub(super) struct RuleJoinRequest<'a> {
     pub(super) boot_id: &'a str,
     pub(super) public_key_b64: &'a str,
     pub(super) identity_summary: &'a str,
+    pub(super) subject: Option<&'a str>,
     pub(super) audit_kind: &'static str,
 }
 
@@ -82,13 +84,14 @@ pub(super) async fn refuse_join(
     refusal
 }
 
-/// The identity fields every join names: a device id the fleet protocol accepts and plain
-/// hostname and boot id text within the length limit.
+/// Validates the identity fields every rule-based join names and ensures `device_id` matches the
+/// device public key.
 pub(super) fn validate_join_fields(
     st: &FederationState,
     device_id: &str,
     hostname: &str,
     boot_id: &str,
+    public_key_b64: &str,
 ) -> Result<(), FedError> {
     let max = st.app.limits.server.federation.max_rule_text_chars;
     let plain = |text: &str| {
@@ -103,6 +106,16 @@ pub(super) fn validate_join_fields(
     {
         return Err(api_bad_request(
             "device_id, hostname and boot_id must be plain, non-empty and within the length limit",
+        ));
+    }
+    if public_key_b64.trim() != public_key_b64
+        || grdr_crypto::validate_public_key_b64(public_key_b64).is_err()
+    {
+        return Err(api_bad_request("invalid device key"));
+    }
+    if device_id != device_id_for_key(public_key_b64) {
+        return Err(api_bad_request(
+            "device_id must match the device public key",
         ));
     }
     Ok(())
@@ -141,12 +154,14 @@ pub(super) async fn commit_rule_join(
             || store.devices.iter().any(|d| d.id == join.device_id)
             || inventoried
         {
-            return Err(api_conflict(&format!(
-                "device_id `{}` is already enrolled",
-                audit_text(join.device_id)
-            )));
+            return Err(api_conflict("Device cannot be enrolled."));
         }
-        if tenant.enrolled_devices.len() >= max_devices {
+        let active_count = tenant
+            .enrolled_devices
+            .values()
+            .filter(|device| device.state != ServerEnrolmentState::Rejected)
+            .count();
+        if active_count >= max_devices {
             return Err(api_denied("tenant enrolled device cap reached"));
         }
         current.clone()
@@ -158,7 +173,20 @@ pub(super) async fn commit_rule_join(
     let rollback = st
         .app
         .admit_rule_endpoint(join.tenant_id, &join.rule.id, join.device_id, &device_key)
-        .map_err(|err| api_denied(&err.message))?;
+        .map_err(|err| {
+            if err.message == "Device cannot be enrolled." {
+                api_conflict("Device cannot be enrolled.")
+            } else {
+                api_denied(&err.message)
+            }
+        })?;
+    let undo = StoreUndo {
+        prev_owner: store.device_owners.get(join.device_id).cloned(),
+        prev_org: store
+            .respond
+            .device_orgs
+            .insert(join.device_id.to_owned(), join.tenant_id.to_owned()),
+    };
     store.devices.push(Device {
         id: join.device_id.to_owned(),
         hostname: join.hostname.to_owned(),
@@ -178,8 +206,11 @@ pub(super) async fn commit_rule_join(
         last_refusal: None,
     });
     if let Err(err) = st.app.persist_store(&store) {
-        revert_admitted_store(st, &mut store, join.device_id, None, &rollback);
-        return Err(api_internal(&err.message));
+        let rb = revert_admitted_store(st, &mut store, join.device_id, undo, &rollback);
+        return Err(match rb {
+            None => api_internal(&err.message),
+            Some(rb_err) => api_internal(&format!("{}; rollback failed: {rb_err}", err.message)),
+        });
     }
 
     let record = EnrolledDeviceRecord {
@@ -198,6 +229,7 @@ pub(super) async fn commit_rule_join(
             device_id: join.device_id.to_owned(),
             hostname: join.hostname.to_owned(),
             identity_summary: audit_text(join.identity_summary),
+            subject: join.subject.map(audit_text),
             key_id: key_id.clone(),
             joined_at: now,
         },
@@ -219,27 +251,59 @@ pub(super) async fn commit_rule_join(
     };
     if let Err(err) = st.persist_runtime(&rt) {
         undo_runtime(&mut rt);
-        revert_admitted_store(st, &mut store, join.device_id, None, &rollback);
+        if let Some(rb_err) = revert_admitted_store(st, &mut store, join.device_id, undo, &rollback)
+        {
+            return Err(api_internal(&format!(
+                "{}; rollback failed: {rb_err}",
+                err.0.message()
+            )));
+        }
         return Err(err);
     }
+    let summary_text = match join.subject {
+        Some(subject) => format!(
+            "Enrolled `{}` through rule `{}` ({} as {})",
+            audit_text(join.device_id),
+            audit_text(&join.rule.name),
+            audit_text(join.identity_summary),
+            audit_text(subject),
+        ),
+        None => format!(
+            "Enrolled `{}` through rule `{}` ({})",
+            audit_text(join.device_id),
+            audit_text(&join.rule.name),
+            audit_text(join.identity_summary),
+        ),
+    };
     let entry = audit_entry(
         join.audit_kind,
         &format!("rule:{}", join.rule.id),
         join.device_id,
-        format!(
-            "Enrolled `{}` through rule `{}` ({})",
-            audit_text(join.device_id),
-            audit_text(&join.rule.name),
-            audit_text(join.identity_summary)
-        ),
+        summary_text,
         join.tenant_id,
         now,
     );
     if let Err(err) = st.app.append_endpoint_audit(&mut store, &[entry]) {
+        let mut rb_errors = Vec::new();
         undo_runtime(&mut rt);
-        let _ = st.persist_runtime(&rt);
-        revert_admitted_store(st, &mut store, join.device_id, None, &rollback);
-        return Err(api_internal(&err.message));
+        if let Err(rt_err) = st.persist_runtime(&rt) {
+            tracing::error!(error = %rt_err.0.message(), "failed to roll back runtime rule join");
+            rb_errors.push(rt_err.0.message().to_owned());
+        }
+        if let Some(store_rb) =
+            revert_admitted_store(st, &mut store, join.device_id, undo, &rollback)
+        {
+            rb_errors.push(store_rb);
+        }
+        return Err(if rb_errors.is_empty() {
+            api_internal(&err.message)
+        } else {
+            api_internal(&format!(
+                "{}; rollback failed: {}",
+                err.message,
+                rb_errors.join("; ")
+            ))
+        });
     }
     st.app.bump_revision(CollectionKind::Devices);
     st.app.bump_revision(CollectionKind::AuditEvents);

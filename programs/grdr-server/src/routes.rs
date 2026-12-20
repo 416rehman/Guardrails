@@ -84,6 +84,8 @@ pub(crate) fn try_build_console_router_with_federation(
     let origins = BrowserOrigins::new(&security.allowed_origins, &state.limits.server.rest)?;
     let gate = OriginGate::new(origins.clone(), fed_state.clone(), security.bff.clone());
     let auth_state = AuthLayerState::new(security.clone(), state.clone());
+    let mut fed_state = fed_state;
+    fed_state.trusted_proxies = auth_state.trusted_proxies.clone();
 
     let public_routes = Router::new().route(
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
@@ -121,6 +123,7 @@ pub(crate) fn try_build_console_router_with_federation(
         rate_per_min_per_ip: state.limits.server.enrolment.verify_rate_per_min_per_ip,
         window_secs: i64::try_from(state.limits.server.rest.rate_limit_window_secs)
             .unwrap_or(i64::MAX),
+        trusted_proxies: auth_state.trusted_proxies.clone(),
     };
     let enrolment_verify = Router::new()
         .route(

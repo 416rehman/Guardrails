@@ -12,6 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL};
 use grdr_crypto::SigningKeypair;
 use grdr_identity::jwt_keys::TokenKeyRing;
+use grdr_wire::device_request::device_id_for_key;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -79,6 +80,7 @@ impl Harness {
                 Some(json!({
                     "name": "CI pipelines",
                     "kind": "workload_oidc",
+                    "source": "git_hub_actions_oidc",
                     "issuer": GITHUB,
                     "claim_matchers": [{"claim": "repository", "value": repository, "operator": "exact"}],
                 })),
@@ -162,8 +164,9 @@ async fn a_workload_matching_a_rule_joins_with_no_console_credential() {
     let rule = h.create_repository_rule("org/app").await;
     let key = SigningKeypair::generate().expect("key");
 
+    let dev_id = device_id_for_key(&key.public_key_b64());
     let (status, body) = h
-        .enrol_workload("org/app", "jti-1", "dev-gha-1", &key, None)
+        .enrol_workload("org/app", "jti-1", &dev_id, &key, None)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["device"]["method"], "workload_oidc");
@@ -184,10 +187,9 @@ async fn a_workload_matching_a_rule_joins_with_no_console_credential() {
             Some(json!({})),
         )
         .await;
-    assert!(devices.to_string().contains("dev-gha-1"), "{devices}");
+    assert!(devices.to_string().contains(&dev_id), "{devices}");
 
-    let endpoint =
-        crate::device_auth_tests::TestEndpoint::with_key(&h.state, key, "dev-gha-1".to_owned());
+    let endpoint = crate::device_auth_tests::TestEndpoint::with_key(&h.state, key, dev_id.clone());
     let (checkin, reply) = crate::device_auth_tests::post(
         &h.app,
         endpoint.request(
@@ -208,14 +210,22 @@ async fn a_workload_matching_a_rule_joins_with_no_console_credential() {
         )
         .await;
     assert_eq!(listed["rules"][0]["total_joins"], 1);
-    assert_eq!(
-        listed["rules"][0]["last_joins"][0]["device_id"],
-        "dev-gha-1"
-    );
+    assert_eq!(listed["rules"][0]["last_joins"][0]["device_id"], dev_id);
     assert!(
         h.audit_kinds()
             .await
             .contains(&"connect.enrol.workload_oidc.admitted".to_owned())
+    );
+    assert_eq!(
+        h.state
+            .inner
+            .read()
+            .await
+            .respond
+            .device_orgs
+            .get(&dev_id)
+            .map(String::as_str),
+        Some("org-default")
     );
 }
 
@@ -226,8 +236,9 @@ async fn a_token_from_another_repository_is_refused_with_a_coded_error_and_an_au
     h.create_repository_rule("org/app").await;
     let key = SigningKeypair::generate().expect("key");
 
+    let dev_id = device_id_for_key(&key.public_key_b64());
     let (status, body) = h
-        .enrol_workload("evil/prod", "jti-evil", "dev-evil", &key, None)
+        .enrol_workload("evil/prod", "jti-evil", &dev_id, &key, None)
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(grdr_code(&body), "GRDR-ENROL-0011", "{body}");
@@ -244,7 +255,7 @@ async fn a_token_from_another_repository_is_refused_with_a_coded_error_and_an_au
             Some(json!({})),
         )
         .await;
-    assert!(!devices.to_string().contains("dev-evil"));
+    assert!(!devices.to_string().contains(&dev_id));
 }
 
 #[tokio::test]
@@ -253,19 +264,14 @@ async fn a_console_credential_sent_to_the_enrolment_route_does_not_authorise_it(
     h.register_github().await;
     let key = SigningKeypair::generate().expect("key");
 
+    let dev_id = device_id_for_key(&key.public_key_b64());
     for bearer in [
         Some("console-secret"),
         Some("operator-secret"),
         Some("not-a-token"),
     ] {
         let (status, body) = h
-            .enrol_workload(
-                "org/app",
-                &format!("jti-{bearer:?}"),
-                "dev-bearer",
-                &key,
-                bearer,
-            )
+            .enrol_workload("org/app", &format!("jti-{bearer:?}"), &dev_id, &key, bearer)
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{bearer:?} {body}");
         assert_eq!(grdr_code(&body), "GRDR-ENROL-0011", "{body}");
@@ -276,8 +282,9 @@ async fn a_console_credential_sent_to_the_enrolment_route_does_not_authorise_it(
 async fn an_organisation_without_the_issuer_or_with_another_trust_domain_admits_nothing() {
     let h = Harness::new().await;
     let key = SigningKeypair::generate().expect("key");
+    let dev_id = device_id_for_key(&key.public_key_b64());
     let (status, _) = h
-        .enrol_workload("org/app", "jti-none", "dev-none", &key, None)
+        .enrol_workload("org/app", "jti-none", &dev_id, &key, None)
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
@@ -297,7 +304,7 @@ async fn an_organisation_without_the_issuer_or_with_another_trust_domain_admits_
                     "cluster_or_repo": "org/app", "workload_ref": "main", "digest": null,
                     "expires_at": Timestamp::from_second(now.saturating_add(300)).expect("ts").to_string(),
                 },
-                "device_id": "dev-acme", "hostname": "h", "boot_id": "b",
+                "device_id": dev_id, "hostname": "h", "boot_id": "b",
                 "public_key_b64": key.public_key_b64(),
             })),
         )
@@ -311,19 +318,23 @@ async fn a_token_is_single_use_and_a_device_id_cannot_be_taken_twice() {
     h.register_github().await;
     h.create_repository_rule("org/app").await;
     let key = SigningKeypair::generate().expect("key");
+    let dev_id = device_id_for_key(&key.public_key_b64());
     let (status, _) = h
-        .enrol_workload("org/app", "jti-once", "dev-once", &key, None)
+        .enrol_workload("org/app", "jti-once", &dev_id, &key, None)
         .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, jwt_now) = h.token("org/app", "jti-once");
-    assert!(jwt_now > 0);
     let other = SigningKeypair::generate().expect("other key");
+    let other_id = device_id_for_key(&other.public_key_b64());
     let (replay, _) = h
-        .enrol_workload("org/app", "jti-once", "dev-twice", &other, None)
+        .enrol_workload("org/app", "jti-once", &other_id, &other, None)
         .await;
     assert_eq!(replay, StatusCode::FORBIDDEN);
+    let (mismatch, _) = h
+        .enrol_workload("org/app", "jti-mismatch", &dev_id, &other, None)
+        .await;
+    assert_eq!(mismatch, StatusCode::BAD_REQUEST);
     let (taken, _) = h
-        .enrol_workload("org/app", "jti-fresh", "dev-once", &other, None)
+        .enrol_workload("org/app", "jti-fresh", &dev_id, &key, None)
         .await;
     assert_eq!(taken, StatusCode::PRECONDITION_FAILED);
 }
@@ -331,7 +342,7 @@ async fn a_token_is_single_use_and_a_device_id_cannot_be_taken_twice() {
 #[tokio::test]
 async fn a_rule_needs_a_registered_issuer_a_matcher_and_the_console_permission() {
     let h = Harness::new().await;
-    let body = json!({"name": "CI", "kind": "workload_oidc", "issuer": GITHUB,
+    let body = json!({"name": "CI", "kind": "workload_oidc", "source": "git_hub_actions_oidc", "issuer": GITHUB,
         "claim_matchers": [{"claim": "repository", "value": "org/app", "operator": "exact"}]});
     let path = format!("{CONNECT}/CreateEnrolmentRule");
     let (status, _) = h.call("POST", &path, CONSOLE, Some(body.clone())).await;
@@ -339,7 +350,7 @@ async fn a_rule_needs_a_registered_issuer_a_matcher_and_the_console_permission()
 
     h.register_github().await;
     let (status, _) = h
-        .call("POST", &path, CONSOLE, Some(json!({"name": "all", "kind": "workload_oidc", "issuer": GITHUB, "claim_matchers": []})))
+        .call("POST", &path, CONSOLE, Some(json!({"name": "all", "kind": "workload_oidc", "source": "git_hub_actions_oidc", "issuer": GITHUB, "claim_matchers": []})))
         .await;
     assert_eq!(
         status,
@@ -370,7 +381,13 @@ async fn deleting_a_rule_stops_new_joins_and_is_audited() {
     assert_eq!(status, StatusCode::OK);
     let key = SigningKeypair::generate().expect("key");
     let (status, _) = h
-        .enrol_workload("org/app", "jti-gone", "dev-gone", &key, None)
+        .enrol_workload(
+            "org/app",
+            "jti-gone",
+            &device_id_for_key(&key.public_key_b64()),
+            &key,
+            None,
+        )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let kinds = h.audit_kinds().await;
@@ -404,7 +421,7 @@ impl Hardware {
                 "POST",
                 &format!("{CONNECT}/IssueEnrolmentChallenge"),
                 None,
-                Some(json!({"trust_domain": TRUST_DOMAIN})),
+                Some(json!({"trust_domain": TRUST_DOMAIN, "hardware_vendor": "tpm2"})),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -415,7 +432,12 @@ impl Hardware {
 
     fn tpm_evidence(&self, nonce: &[u8], device_key: &str, model: &str) -> String {
         let ak = self.ca.tpm_ak(self.kind, Some(model));
-        let quote_bytes = quote(&attestation_binding(nonce, device_key));
+        let quote_bytes = quote(&attestation_binding(
+            nonce,
+            TRUST_DOMAIN,
+            "tpm2",
+            device_key,
+        ));
         json!({
             "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
             "quote_b64": B64.encode(&quote_bytes),
@@ -472,10 +494,11 @@ async fn a_machine_with_a_tpm_quote_over_the_server_challenge_joins_and_appears_
     let root = hardware.pin(&h, "tpm2").await;
     create_hardware_rule(&h, &root, &["SLB9670"]).await;
     let key = SigningKeypair::generate().expect("key");
+    let dev_id = device_id_for_key(&key.public_key_b64());
     let (challenge, nonce) = hardware.challenge(&h).await;
 
     let evidence = hardware.tpm_evidence(&nonce, &key.public_key_b64(), "SLB9670");
-    let (status, body) = enrol_hardware(&h, "dev-hw-1", &key, &challenge, evidence.clone()).await;
+    let (status, body) = enrol_hardware(&h, &dev_id, &key, &challenge, evidence.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["device"]["method"], "attested_hardware");
 
@@ -487,12 +510,12 @@ async fn a_machine_with_a_tpm_quote_over_the_server_challenge_joins_and_appears_
             Some(json!({})),
         )
         .await;
-    assert!(devices.to_string().contains("dev-hw-1"), "{devices}");
+    assert!(devices.to_string().contains(&dev_id), "{devices}");
 
     let other = SigningKeypair::generate().expect("other");
     let (status, _) = enrol_hardware(
         &h,
-        "dev-hw-2",
+        &device_id_for_key(&other.public_key_b64()),
         &other,
         &challenge,
         hardware.tpm_evidence(&nonce, &other.public_key_b64(), "SLB9670"),
@@ -515,11 +538,12 @@ async fn a_tpm_join_is_refused_for_a_model_no_rule_accepts_a_stale_challenge_or_
     let root = hardware.pin(&h, "tpm2").await;
     create_hardware_rule(&h, &root, &["SLB9670"]).await;
     let key = SigningKeypair::generate().expect("key");
+    let dev_id = device_id_for_key(&key.public_key_b64());
     let (challenge, nonce) = hardware.challenge(&h).await;
 
     let (status, body) = enrol_hardware(
         &h,
-        "dev-model",
+        &dev_id,
         &key,
         &challenge,
         hardware.tpm_evidence(&nonce, &key.public_key_b64(), "OTHER"),
@@ -527,21 +551,27 @@ async fn a_tpm_join_is_refused_for_a_model_no_rule_accepts_a_stale_challenge_or_
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(grdr_code(&body), "GRDR-ENROL-0011", "{body}");
-
-    let (status, body) = enrol_hardware(&h, "dev-guess", &key, "AAAA", "{}".to_owned()).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(grdr_code(&body), "GRDR-ENROL-0013", "{body}");
-
-    let custom = json!({"device_id": "dev-custom", "boot_id": "b", "hardware_vendor": "tpm2",
-        "device_pubkey_b64": key.public_key_b64(), "nonce": "n", "iat": 1, "exp": 2})
-    .to_string();
-    let (status, body) = enrol_hardware(&h, "dev-custom", &key, &challenge, custom).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(grdr_code(&body), "GRDR-ENROL-0012", "{body}");
     assert!(
         h.audit_kinds()
             .await
             .contains(&"connect.enrol.hardware.refused".to_owned())
+    );
+
+    let audit_before = h.audit_kinds().await.len();
+    let (status, body) = enrol_hardware(&h, &dev_id, &key, "AAAA", "{}".to_owned()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(grdr_code(&body), "GRDR-ENROL-0013", "{body}");
+
+    let custom = json!({"device_id": dev_id, "boot_id": "b", "hardware_vendor": "tpm2",
+        "device_pubkey_b64": key.public_key_b64(), "nonce": "n", "iat": 1, "exp": 2})
+    .to_string();
+    let (status, body) = enrol_hardware(&h, &dev_id, &key, &challenge, custom).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(grdr_code(&body), "GRDR-ENROL-0012", "{body}");
+    assert_eq!(
+        h.audit_kinds().await.len(),
+        audit_before,
+        "unverified evidence must not flood the audit log"
     );
 }
 
@@ -590,5 +620,315 @@ async fn a_hardware_rule_needs_a_pinned_root_and_only_names_models_the_vendor_re
         status,
         StatusCode::BAD_REQUEST,
         "a hardware root is a certificate"
+    );
+}
+
+#[tokio::test]
+async fn rule_validation_source_binding_pseudonymisation_and_root_removal_hold() {
+    let h = Harness::new().await;
+    h.register_github().await;
+    let create = format!("{CONNECT}/CreateEnrolmentRule");
+    // B3: reserved claims and un-delimited prefixes rejected.
+    for bad_claim in ["iss", "aud", "iat", "exp", "nbf", "jti", "azp"] {
+        let (status, _) = h
+            .call(
+                "POST",
+                &create,
+                CONSOLE,
+                Some(json!({
+                    "name": "bad", "kind": "workload_oidc", "source": "git_hub_actions_oidc",
+                    "issuer": GITHUB,
+                    "claim_matchers": [{"claim": bad_claim, "value": "x", "operator": "exact"}],
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "must reject {bad_claim}");
+    }
+    let (status, _) = h
+        .call(
+            "POST",
+            &create,
+            CONSOLE,
+            Some(json!({
+                "name": "bad-prefix", "kind": "workload_oidc", "source": "git_hub_actions_oidc",
+                "issuer": GITHUB,
+                "claim_matchers": [{"claim": "repository", "value": "org/app", "operator": "prefix"}],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // H6: unknown fields rejected.
+    let (status, _) = h
+        .call(
+            "POST",
+            &create,
+            CONSOLE,
+            Some(json!({
+                "name": "extra", "kind": "workload_oidc", "source": "git_hub_actions_oidc",
+                "issuer": GITHUB, "unexpected": true,
+                "claim_matchers": [{"claim": "repository", "value": "org/app", "operator": "exact"}],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // B2: source mismatch refused at enrolment time.
+    let (status, body) = h
+        .call(
+            "POST",
+            &create,
+            CONSOLE,
+            Some(json!({
+                "name": "k8s-only", "kind": "workload_oidc", "source": "kubernetes_oidc",
+                "issuer": GITHUB,
+                "claim_matchers": [{"claim": "repository", "value": "org/app", "operator": "exact"}],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let key = SigningKeypair::generate().expect("key");
+    let dev_id = device_id_for_key(&key.public_key_b64());
+    let (status, body) = h
+        .enrol_workload("org/app", "jti-wrong-src", &dev_id, &key, None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(grdr_code(&body), "GRDR-ENROL-0011");
+
+    // H5: Pseudonymous hides raw identity_summary/subject/hostname in ListEnrolmentRules.
+    h.create_repository_rule("org/app").await;
+    let (status, body) = h
+        .enrol_workload("org/app", "jti-pseudo", &dev_id, &key, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    h.state.inner.write().await.privacy.identity_mode = grdr_model::IdentityMode::Pseudonymous;
+    let (status, listed) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/ListEnrolmentRules"),
+            CONSOLE,
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let rendered = listed["rules"][0]["last_joins"].to_string();
+    assert!(!rendered.contains("repo:org/app"), "{rendered}");
+    assert!(!rendered.contains("gha-runner"), "{rendered}");
+    h.state.inner.write().await.privacy.identity_mode = grdr_model::IdentityMode::Named;
+
+    // H1 & H2 & H3: bad challenge refused before root lookup; cross-vendor challenge refused;
+    // hardware root list/remove prunes dangling rules.
+    let (status, body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/EnrolAttestedHardware"),
+            None,
+            Some(json!({
+                "trust_domain": "org-unknown", "device_id": dev_id, "hostname": "h", "boot_id": "b",
+                "hardware_vendor": "tpm2", "public_key_b64": key.public_key_b64(),
+                "challenge": "AAAA", "attestation_evidence": "{}",
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(grdr_code(&body), "GRDR-ENROL-0013", "{body}");
+
+    let hardware = Hardware {
+        ca: Ca::new("TPM root"),
+        kind: AkKey::Ecdsa,
+    };
+    let root_id = hardware.pin(&h, "tpm2").await;
+    let (bad_root_st, bad_root_body) = h
+        .call(
+            "POST",
+            &create,
+            CONSOLE,
+            Some(json!({
+                "name": "bad-root", "kind": "attested_hardware", "hardware_vendor": "tpm2",
+                "accepted_root_ids": ["secret-unpinned-probe"]
+            })),
+        )
+        .await;
+    assert_eq!(bad_root_st, StatusCode::BAD_REQUEST);
+    assert!(!bad_root_body.to_string().contains("secret-unpinned-probe"));
+    create_hardware_rule(&h, &root_id, &[]).await;
+    let (_, anchors) = h
+        .call(
+            "POST",
+            &format!("{IDENTITY}/ListTrustAnchors"),
+            CONSOLE,
+            None,
+        )
+        .await;
+    assert!(anchors.to_string().contains(&root_id), "{anchors}");
+    let (challenge, _) = hardware.challenge(&h).await;
+    let apple = Hardware {
+        ca: Ca::new("Apple root"),
+        kind: AkKey::Ecdsa,
+    };
+    apple.pin(&h, "apple_mda").await;
+    let other_key = SigningKeypair::generate().expect("other key");
+    let (cross_vendor, cross_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/EnrolAttestedHardware"),
+            None,
+            Some(json!({
+                "trust_domain": TRUST_DOMAIN, "device_id": device_id_for_key(&other_key.public_key_b64()),
+                "hostname": "mac", "boot_id": "b", "hardware_vendor": "apple_mda",
+                "public_key_b64": other_key.public_key_b64(),
+                "challenge": challenge, "attestation_evidence": "{}",
+            })),
+        )
+        .await;
+    assert_eq!(cross_vendor, StatusCode::FORBIDDEN);
+    assert_eq!(grdr_code(&cross_body), "GRDR-ENROL-0013", "{cross_body}");
+
+    let (rm_st, _) = h
+        .call(
+            "POST",
+            &format!("{IDENTITY}/RemoveTrustAnchor"),
+            CONSOLE,
+            Some(json!({"kind": "hardware_ca", "hardware_vendor": "tpm2", "root_id": root_id})),
+        )
+        .await;
+    assert_eq!(rm_st, StatusCode::OK);
+    let (_, after_rules) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/ListEnrolmentRules"),
+            CONSOLE,
+            Some(json!({})),
+        )
+        .await;
+    assert!(
+        !after_rules["rules"].to_string().contains("Laptops"),
+        "removing pinned root must prune dangling rule: {after_rules}"
+    );
+}
+
+#[tokio::test]
+async fn cross_tenant_revoke_per_org_cap_agent_lineage_and_route_buckets_hold() {
+    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let mut limits = (*state.limits).clone();
+    limits.server.enrolment.max_devices_default = 1;
+    limits.server.enrolment.verify_rate_per_min_per_ip = 3;
+    state.limits = Arc::new(limits);
+    let mut security = test_security_config();
+    security.trusted_proxies = vec!["10.0.0.0/8".into()];
+    let fed = FederationState::from_app(state.clone());
+    let app = routes::build_console_router_with_federation(state.clone(), None, security, fed);
+    let ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("ring")));
+    let h = Harness { app, state, ring };
+
+    // B1 & H7: per-org cap allows org-acme even after org-default hits cap, and revoked devices
+    // free the cap.
+    h.register_github().await;
+    h.create_repository_rule("org/app").await;
+    let k1 = SigningKeypair::generate().expect("k1");
+    let d1 = device_id_for_key(&k1.public_key_b64());
+    let (st1, body1) = h
+        .enrol_workload("org/app", "jti-cap-1", &d1, &k1, None)
+        .await;
+    assert_eq!(st1, StatusCode::OK, "{body1}");
+    let acme_ctx = crate::auth::AuthContext {
+        principal_id: "usr_acme".into(),
+        tenant_id: "org-acme".into(),
+        plane: crate::auth::AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::ServiceAccount,
+        roles: vec!["owner".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::None,
+    };
+    let err = crate::device_auth::require_device_admin_for(&h.state, &acme_ctx, &d1)
+        .await
+        .expect_err("cross-tenant revoke must fail");
+    assert_eq!(err.code, grdr_model::error::CODE_NOT_FOUND);
+    let agent_ctx = crate::auth::AuthContext {
+        principal_id: "agent-1".into(),
+        tenant_id: "org-default".into(),
+        plane: crate::auth::AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::AgentSession,
+        roles: vec!["owner".into()],
+        token_scopes: None,
+        sponsor: Some("usr_owner".into()),
+        confirmation: crate::auth::ConfirmAssertion::None,
+    };
+    assert!(super::enrol_rules_api::require_human_console(&agent_ctx).is_err());
+    h.state
+        .revoke_endpoint("org-default", &d1)
+        .await
+        .expect("revoke");
+    let k2 = SigningKeypair::generate().expect("k2");
+    let d2 = device_id_for_key(&k2.public_key_b64());
+    let (st2, body2) = h
+        .enrol_workload("org/app", "jti-cap-2", &d2, &k2, None)
+        .await;
+    assert_eq!(st2, StatusCode::OK, "revoked device must free cap: {body2}");
+
+    // B5: exhausting the challenge bucket does not block the workload enrolment bucket.
+    for _ in 0..3 {
+        let _ = h
+            .call(
+                "POST",
+                &format!("{CONNECT}/IssueEnrolmentChallenge"),
+                None,
+                Some(json!({"trust_domain": TRUST_DOMAIN, "hardware_vendor": "tpm2"})),
+            )
+            .await;
+    }
+    let (st_ch_limited, _) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/IssueEnrolmentChallenge"),
+            None,
+            Some(json!({"trust_domain": TRUST_DOMAIN, "hardware_vendor": "tpm2"})),
+        )
+        .await;
+    assert_eq!(st_ch_limited, StatusCode::TOO_MANY_REQUESTS);
+    let k3 = SigningKeypair::generate().expect("k3");
+    let d3 = device_id_for_key(&k3.public_key_b64());
+    let (st_wl_after, wl_body) = h
+        .enrol_workload("org/app", "jti-bucket", &d3, &k3, None)
+        .await;
+    assert_ne!(
+        st_wl_after,
+        StatusCode::TOO_MANY_REQUESTS,
+        "challenge flood must not starve workload enrolment: {wl_body}"
+    );
+}
+
+#[tokio::test]
+async fn trusted_proxy_client_ip_and_prefix_boundary_hold() {
+    use super::enrol_rules::MatchOperator;
+    use crate::device_auth::{client_ip, parse_trusted_proxies};
+    use axum::http::HeaderMap;
+    use std::net::SocketAddr;
+
+    let trusted = parse_trusted_proxies(&["10.0.0.0/8".into()]).expect("cidrs");
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-forwarded-for",
+        "203.0.113.9, 10.1.2.3".parse().expect("header"),
+    );
+    let proxy: SocketAddr = "10.0.0.1:443".parse().expect("addr");
+    assert_eq!(client_ip(&headers, Some(proxy), &trusted), "203.0.113.9");
+    let direct: SocketAddr = "198.51.100.4:443".parse().expect("addr");
+    assert_eq!(client_ip(&headers, Some(direct), &trusted), "198.51.100.4");
+
+    assert!(MatchOperator::Prefix.holds("org/app/sub", "org/app/"));
+    assert!(!MatchOperator::Prefix.holds("org/app-evil", "org/app"));
+    assert!(MatchOperator::Prefix.holds("ns:prod:api", "ns:prod:"));
+
+    // H6: colliding tenant trust domains fail closed.
+    let state = AppState::init(StorageBackend::Memory, true).expect("state");
+    let fed = FederationState::from_app(state);
+    let mut rt = fed.runtime.write().await;
+    rt.tenant_mut("acme");
+    rt.tenant_mut("org-acme");
+    assert_eq!(
+        super::runtime::tenant_for_trust_domain(&rt, "org-acme"),
+        None
     );
 }

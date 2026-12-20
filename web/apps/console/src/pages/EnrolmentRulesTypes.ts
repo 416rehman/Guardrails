@@ -13,8 +13,26 @@ export interface EnrolmentRuleJoin {
   device_id: string;
   hostname: string;
   identity_summary: string;
+  subject?: string;
   joined_at: string;
 }
+
+export type WorkloadSource =
+  | "git_hub_actions_oidc"
+  | "git_lab_oidc"
+  | "kubernetes_oidc"
+  | "aws_irsa"
+  | "gcp_wif"
+  | "spire_federation";
+
+export const workloadSourceOptions: Array<{ value: WorkloadSource; label: string }> = [
+  { value: "git_hub_actions_oidc", label: "GitHub Actions" },
+  { value: "git_lab_oidc", label: "GitLab CI" },
+  { value: "kubernetes_oidc", label: "Kubernetes" },
+  { value: "aws_irsa", label: "AWS IRSA" },
+  { value: "gcp_wif", label: "Google Cloud Workload Identity" },
+  { value: "spire_federation", label: "SPIFFE / SPIRE" },
+];
 
 interface EnrolmentRuleBase {
   id: string;
@@ -26,7 +44,12 @@ interface EnrolmentRuleBase {
 }
 
 export type EnrolmentRule =
-  | (EnrolmentRuleBase & { kind: "workload_oidc"; issuer: string; claim_matchers: ClaimMatcher[] })
+  | (EnrolmentRuleBase & {
+      kind: "workload_oidc";
+      source: WorkloadSource;
+      issuer: string;
+      claim_matchers: ClaimMatcher[];
+    })
   | (EnrolmentRuleBase & {
       kind: "attested_hardware";
       hardware_vendor: string;
@@ -47,7 +70,14 @@ export interface EnrolmentRulesView {
 }
 
 export type NewEnrolmentRule =
-  | { name: string; description: string; kind: "workload_oidc"; issuer: string; claim_matchers: ClaimMatcher[] }
+  | {
+      name: string;
+      description: string;
+      kind: "workload_oidc";
+      source: WorkloadSource;
+      issuer: string;
+      claim_matchers: ClaimMatcher[];
+    }
   | {
       name: string;
       description: string;

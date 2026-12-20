@@ -43,6 +43,11 @@ pub struct EnrolmentDecisionResponse {
     pub matched_rule_id: Option<String>,
 }
 
+pub(super) struct StoreUndo {
+    pub(super) prev_owner: Option<crate::store::DeviceOwner>,
+    pub(super) prev_org: Option<String>,
+}
+
 pub async fn admit_deployment_key(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
@@ -81,12 +86,14 @@ pub async fn admit_deployment_key(
             || store_guard.devices.iter().any(|d| d.id == req.device_id)
             || existing_inventory
         {
-            return Err(api_conflict(&format!(
-                "device_id `{}` is already enrolled",
-                req.device_id
-            )));
+            return Err(api_conflict("Device cannot be enrolled."));
         }
-        if tenant.enrolled_devices.len() >= rt.limits.max_devices {
+        let active_count = tenant
+            .enrolled_devices
+            .values()
+            .filter(|device| device.state != ServerEnrolmentState::Rejected)
+            .count();
+        if active_count >= rt.limits.max_devices {
             return Err(api_denied("tenant enrolled device cap reached"));
         }
     }
@@ -130,7 +137,13 @@ pub async fn admit_deployment_key(
         public_key_b64: req.public_key_b64.clone(),
         issued_at: now,
     });
-    let prev_owner = store_guard.device_owners.get(&req.device_id).cloned();
+    let undo = StoreUndo {
+        prev_owner: store_guard.device_owners.get(&req.device_id).cloned(),
+        prev_org: store_guard
+            .respond
+            .device_orgs
+            .insert(req.device_id.clone(), ctx.tenant_id.clone()),
+    };
     store_guard.devices.push(Device {
         id: req.device_id.clone(),
         hostname: req.hostname.clone(),
@@ -151,8 +164,8 @@ pub async fn admit_deployment_key(
     });
     store_guard.bind_device_owner(&req.device_id, req.owner_user_id.as_deref(), now);
     if let Err(err) = st.app.persist_store(&store_guard) {
-        revert_admitted_store(&st, &mut store_guard, &req.device_id, prev_owner, &rollback);
-        return Err(api_internal(&err.message));
+        let rb_err = revert_admitted_store(&st, &mut store_guard, &req.device_id, undo, &rollback);
+        return Err(combine_store_err(&err.message, rb_err));
     }
 
     let dev = EnrolledDeviceRecord {
@@ -175,7 +188,14 @@ pub async fn admit_deployment_key(
         rt.tenant_mut(&ctx.tenant_id)
             .enrolled_devices
             .remove(&dev.device_id);
-        revert_admitted_store(&st, &mut store_guard, &dev.device_id, prev_owner, &rollback);
+        if let Some(rb_err) =
+            revert_admitted_store(&st, &mut store_guard, &dev.device_id, undo, &rollback)
+        {
+            return Err(api_internal(&format!(
+                "{}; rollback failed: {rb_err}",
+                err.0.message()
+            )));
+        }
         return Err(err);
     }
     let entry = AuditEntry {
@@ -192,12 +212,28 @@ pub async fn admit_deployment_key(
         policy_change: None,
     };
     if let Err(err) = st.app.append_endpoint_audit(&mut store_guard, &[entry]) {
+        let mut rb_errors = Vec::new();
         rt.tenant_mut(&ctx.tenant_id)
             .enrolled_devices
             .remove(&dev.device_id);
-        let _ = st.persist_runtime(&rt);
-        revert_admitted_store(&st, &mut store_guard, &dev.device_id, prev_owner, &rollback);
-        return Err(api_internal(&err.message));
+        if let Err(rt_err) = st.persist_runtime(&rt) {
+            tracing::error!(error = %rt_err.0.message(), "failed to roll back runtime enrolment");
+            rb_errors.push(rt_err.0.message().to_owned());
+        }
+        if let Some(store_rb) =
+            revert_admitted_store(&st, &mut store_guard, &dev.device_id, undo, &rollback)
+        {
+            rb_errors.push(store_rb);
+        }
+        return Err(if rb_errors.is_empty() {
+            api_internal(&err.message)
+        } else {
+            api_internal(&format!(
+                "{}; rollback failed: {}",
+                err.message,
+                rb_errors.join("; ")
+            ))
+        });
     }
 
     Ok(Json(EnrolmentDecisionResponse {
@@ -230,15 +266,23 @@ fn deployment_profile_from_str(raw: &str) -> Result<InstallProfile, CodedError> 
     }
 }
 
+fn combine_store_err(primary: &str, rollback: Option<String>) -> FedError {
+    match rollback {
+        None => api_internal(primary),
+        Some(rb) => api_internal(&format!("{primary}; rollback failed: {rb}")),
+    }
+}
+
 pub(super) fn revert_admitted_store(
     st: &FederationState,
     store_guard: &mut crate::store::StoreData,
     device_id: &str,
-    prev_owner: Option<crate::store::DeviceOwner>,
+    undo: StoreUndo,
     rollback: &crate::store::device_credentials::EnrolRollback,
-) {
+) -> Option<String> {
+    let mut errors = Vec::new();
     store_guard.devices.retain(|d| d.id != device_id);
-    match prev_owner {
+    match undo.prev_owner {
         Some(owner) => {
             store_guard
                 .device_owners
@@ -248,9 +292,30 @@ pub(super) fn revert_admitted_store(
             store_guard.device_owners.remove(device_id);
         }
     }
-    if let Some(storage) = &st.app.storage {
-        let _ = storage.delete_inventory_device(device_id);
+    match undo.prev_org {
+        Some(org) => {
+            store_guard
+                .respond
+                .device_orgs
+                .insert(device_id.to_owned(), org);
+        }
+        None => {
+            store_guard.respond.device_orgs.remove(device_id);
+        }
     }
-    let _ = st.app.persist_store(store_guard);
-    let _ = st.app.revert_endpoint_enrolment(device_id, rollback);
+    if let Some(storage) = &st.app.storage
+        && let Err(err) = storage.delete_inventory_device(device_id)
+    {
+        tracing::error!(code = %err.code, device_id, "failed to roll back inventory device");
+        errors.push(err.message);
+    }
+    if let Err(err) = st.app.persist_store(store_guard) {
+        tracing::error!(code = %err.code, device_id, "failed to persist store rollback");
+        errors.push(err.message);
+    }
+    if let Err(err) = st.app.revert_endpoint_enrolment(device_id, rollback) {
+        tracing::error!(code = %err.code, device_id, "failed to roll back device credential");
+        errors.push(err.message);
+    }
+    (!errors.is_empty()).then(|| errors.join("; "))
 }

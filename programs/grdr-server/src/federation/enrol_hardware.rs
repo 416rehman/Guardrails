@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 
 use axum::Json;
 use axum::extract::{ConnectInfo, Extension, State};
+use axum::http::HeaderMap;
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -18,7 +19,9 @@ use super::enrol::EnrolmentDecisionResponse;
 use super::enrol_commit::{
     RuleJoinRequest, audit_text, commit_rule_join, refuse_join, validate_join_fields,
 };
-use super::enrol_gate::{admit_peer, attestation_refused, no_rule_matched, open_challenge};
+use super::enrol_gate::{
+    RATE_BUCKET_HARDWARE, admit_peer, attestation_refused, no_rule_matched, open_challenge,
+};
 use super::enrol_json::has_forbidden_control_bytes;
 use super::enrol_rules::matching_hardware_rule;
 use super::runtime::{api_bad_request, api_denied, tenant_for_trust_domain};
@@ -45,14 +48,25 @@ pub struct AttestedEnrolRequest {
 
 pub async fn enrol_attested_hardware(
     State(st): State<FederationState>,
+    headers: HeaderMap,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(req): Json<AttestedEnrolRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
-    let peer_ip = admit_peer(&st, peer.as_ref().map(|Extension(info)| info)).await?;
-    validate_join_fields(&st, &req.device_id, &req.hostname, &req.boot_id)?;
-    grdr_crypto::validate_public_key_b64(&req.public_key_b64)
-        .map_err(|e| api_bad_request(&format!("invalid device key: {e}")))?;
+    let peer_ip = admit_peer(
+        &st,
+        RATE_BUCKET_HARDWARE,
+        &headers,
+        peer.as_ref().map(|Extension(info)| info),
+    )
+    .await?;
+    validate_join_fields(
+        &st,
+        &req.device_id,
+        &req.hostname,
+        &req.boot_id,
+        &req.public_key_b64,
+    )?;
     let max_evidence = st.app.limits.server.federation.max_attestation_bytes;
     if req.attestation_evidence.trim().is_empty()
         || req.attestation_evidence.len() > max_evidence
@@ -62,12 +76,23 @@ pub async fn enrol_attested_hardware(
             "attestation_evidence must be non-empty JSON within the size limit without control bytes",
         ));
     }
-    let vendor = attestation::vendor(&req.hardware_vendor)
+    if req.trust_domain.trim().is_empty() || req.trust_domain.chars().any(char::is_control) {
+        return Err(api_bad_request("trust_domain is required"));
+    }
+    let vendor = attestation::vendor(req.hardware_vendor.trim())
         .ok_or_else(|| api_bad_request("hardware_vendor is not a supported attestation vendor"))?;
 
     let now = Timestamp::now();
     let (tenant_id, roots, challenge, max_chain) = {
         let rt = st.runtime.read().await;
+        // Validate the server-issued challenge before disclosing whether the org pins roots.
+        let challenge = open_challenge(
+            &*rt.enrol_challenge_hmac_key,
+            &req.trust_domain,
+            vendor.id,
+            &req.challenge,
+            now.as_second(),
+        )?;
         let tenant_id = tenant_for_trust_domain(&rt, &req.trust_domain)
             .ok_or_else(|| api_denied(NO_ROOT))?
             .to_owned();
@@ -77,12 +102,6 @@ pub async fn enrol_attested_hardware(
             .filter(|roots| !roots.is_empty())
             .cloned()
             .ok_or_else(|| api_denied(NO_ROOT))?;
-        let challenge = open_challenge(
-            &*rt.device_hmac_key,
-            &req.trust_domain,
-            &req.challenge,
-            now.as_second(),
-        )?;
         (
             tenant_id,
             roots,
@@ -91,34 +110,21 @@ pub async fn enrol_attested_hardware(
         )
     };
 
+    let verified = vendor
+        .verify(&VerifyInput {
+            evidence: &req.attestation_evidence,
+            binding: attestation_binding(
+                &challenge.nonce,
+                &req.trust_domain,
+                vendor.id,
+                &req.public_key_b64,
+            ),
+            roots: &roots,
+            now_secs: now.as_second(),
+            max_chain,
+        })
+        .map_err(|error| attestation_refused(error.reason()))?;
     let actor = format!("device:{}", audit_text(&req.device_id));
-    let verified = vendor.verify(&VerifyInput {
-        evidence: &req.attestation_evidence,
-        binding: attestation_binding(&challenge.nonce, &req.public_key_b64),
-        roots: &roots,
-        now_secs: now.as_second(),
-        max_chain,
-    });
-    let verified = match verified {
-        Ok(verified) => verified,
-        Err(error) => {
-            return Err(refuse_join(
-                &st,
-                &tenant_id,
-                AUDIT_REFUSED,
-                &actor,
-                &req.device_id,
-                format!(
-                    "Refused hardware enrolment for `{}` ({}): {}",
-                    audit_text(&req.device_id),
-                    vendor.id,
-                    error.reason()
-                ),
-                attestation_refused(error.reason()),
-            )
-            .await);
-        }
-    };
     let Some(rule) = matched_rule(&st, &tenant_id, vendor.id, &verified).await else {
         return Err(refuse_join(
             &st,
@@ -141,7 +147,6 @@ pub async fn enrol_attested_hardware(
         .consume_hardware_nonce(
             &tenant_id,
             &peer_ip,
-            vendor.id,
             &challenge.nonce_b64,
             challenge.expires_at,
             now.as_second(),
@@ -165,6 +170,7 @@ pub async fn enrol_attested_hardware(
             boot_id: &req.boot_id,
             public_key_b64: &req.public_key_b64,
             identity_summary: &summary,
+            subject: None,
             audit_kind: AUDIT_ADMITTED,
         },
         |rt| root_still_pinned(rt, &tenant_id, vendor.id, &verified.root_id),

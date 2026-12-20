@@ -11,6 +11,7 @@ use grdr_model::{
     SigningKeypairExt as _,
 };
 use grdr_schema::scim::scim_contract;
+use grdr_wire::device_request::device_id_for_key;
 use tower::ServiceExt as _;
 
 use super::attestation::attestation_binding;
@@ -77,9 +78,9 @@ async fn send_scim(
 
 async fn enrol_acme_hardware(
     app: &axum::Router,
-    device_id: &str,
     key: &SigningKeypair,
-) -> (StatusCode, serde_json::Value) {
+) -> (StatusCode, serde_json::Value, String) {
+    let device_id = device_id_for_key(&key.public_key_b64());
     let ca = Ca::new("Acme TPM root");
     let (st_anchor, _, anchor) = send_scim_json(
         app,
@@ -115,7 +116,7 @@ async fn enrol_acme_hardware(
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/IssueEnrolmentChallenge",
         None,
-        Some(serde_json::json!({ "trust_domain": "org-acme" })),
+        Some(serde_json::json!({ "trust_domain": "org-acme", "hardware_vendor": "tpm2" })),
     )
     .await;
     assert_eq!(st_ch, StatusCode::OK, "{ch_body}");
@@ -123,7 +124,12 @@ async fn enrol_acme_hardware(
     let nonce = B64_URL.decode(challenge).expect("b64")[..16].to_vec();
     let kind = AkKey::Ecdsa;
     let ak = ca.tpm_ak(kind, Some("TP-SCIM"));
-    let quote_bytes = quote(&attestation_binding(&nonce, &key.public_key_b64()));
+    let quote_bytes = quote(&attestation_binding(
+        &nonce,
+        "org-acme",
+        "tpm2",
+        &key.public_key_b64(),
+    ));
     let evidence = serde_json::json!({
         "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
         "quote_b64": B64.encode(&quote_bytes),
@@ -147,7 +153,7 @@ async fn enrol_acme_hardware(
         })),
     )
     .await;
-    (st, body)
+    (st, body, device_id)
 }
 
 async fn send_scim_json(
@@ -699,8 +705,8 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
     }
 
     // Enroll a Protected device in another tenant (org-acme) via hardware attestation
-    let (st_acme_dev, acme_dev_body) =
-        enrol_acme_hardware(&app, "dev_acme_prot", &kp_other_tenant).await;
+    let (st_acme_dev, acme_dev_body, acme_dev_id) =
+        enrol_acme_hardware(&app, &kp_other_tenant).await;
     assert_eq!(st_acme_dev, StatusCode::OK, "{acme_dev_body}");
 
     // Check in dev_prot_ok with hook_effective = true
@@ -775,7 +781,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
             "local_agi_id": "agi_cross_dev",
             "org_id": "org-default",
             "sponsor_id": sponsor_id,
-            "device_id": "dev_acme_prot"
+            "device_id": acme_dev_id
         })),
     )
     .await;
@@ -1256,13 +1262,13 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
     .await;
     assert_eq!(st_def_admit, StatusCode::OK);
 
-    let (st_collide, collide_body) =
-        enrol_acme_hardware(&app, "dev_collision_guard", &kp_def).await;
+    let (st_collide, collide_body, _) = enrol_acme_hardware(&app, &kp_def).await;
     assert_eq!(
         st_collide,
         StatusCode::PRECONDITION_FAILED,
         "{collide_body}"
     );
+    assert!(!collide_body.to_string().contains("dev_collision_guard"));
 
     // 7. ReenrolmentAllowed drops AL3 -> AL1, and Pseudonymous masks Agent.sponsor_id & includes meta
     let ep_def = crate::device_auth_tests::TestEndpoint::with_key(

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use grdr_identity::attest::FederatedWorkloadSource;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,8 @@ use super::attestation::{self, HardwareTrustRoot};
 use super::enrol_claims::ClaimView;
 use super::runtime::api_bad_request;
 use super::types::{FedError, TenantFederationState};
+
+const RESERVED_OIDC_CLAIMS: &[&str] = &["iss", "aud", "iat", "exp", "nbf", "jti", "azp"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +37,7 @@ pub struct ClaimMatcher {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RuleSpec {
     WorkloadOidc {
+        source: FederatedWorkloadSource,
         issuer: String,
         claim_matchers: Vec<ClaimMatcher>,
     },
@@ -53,6 +57,8 @@ pub struct RuleJoin {
     pub device_id: String,
     pub hostname: String,
     pub identity_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
     pub key_id: String,
     pub joined_at: Timestamp,
 }
@@ -71,12 +77,26 @@ pub struct EnrolmentRule {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct CreateEnrolmentRuleRequest {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(flatten)]
-    pub spec: RuleSpec,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CreateEnrolmentRuleRequest {
+    WorkloadOidc {
+        name: String,
+        #[serde(default)]
+        description: String,
+        source: FederatedWorkloadSource,
+        issuer: String,
+        claim_matchers: Vec<ClaimMatcher>,
+    },
+    AttestedHardware {
+        name: String,
+        #[serde(default)]
+        description: String,
+        hardware_vendor: String,
+        #[serde(default)]
+        accepted_root_ids: Vec<String>,
+        #[serde(default)]
+        accepted_models: Vec<String>,
+    },
 }
 
 /// The bounds a rule is checked against, from `[server.federation]` limits.
@@ -87,10 +107,17 @@ pub(super) struct RuleBounds {
 }
 
 impl MatchOperator {
-    fn holds(self, actual: &str, expected: &str) -> bool {
+    pub(super) fn holds(self, actual: &str, expected: &str) -> bool {
         match self {
             Self::Exact => actual == expected,
-            Self::Prefix => actual.starts_with(expected),
+            Self::Prefix => {
+                actual.starts_with(expected)
+                    && (expected.ends_with(['/', ':'])
+                        || actual
+                            .as_bytes()
+                            .get(expected.len())
+                            .is_some_and(|b| matches!(b, b'/' | b':')))
+            }
         }
     }
 }
@@ -104,12 +131,22 @@ impl ClaimMatcher {
 }
 
 impl RuleSpec {
-    fn admits_oidc(&self, issuer: &str, claims: &ClaimView) -> bool {
+    fn admits_oidc(
+        &self,
+        source: FederatedWorkloadSource,
+        issuer: &str,
+        claims: &ClaimView,
+    ) -> bool {
         match self {
             Self::WorkloadOidc {
+                source: rule_source,
                 issuer: rule_issuer,
                 claim_matchers,
-            } => rule_issuer == issuer && claim_matchers.iter().all(|m| m.holds(claims)),
+            } => {
+                *rule_source == source
+                    && rule_issuer == issuer
+                    && claim_matchers.iter().all(|m| m.holds(claims))
+            }
             Self::AttestedHardware { .. } => false,
         }
     }
@@ -139,11 +176,43 @@ impl EnrolmentRule {
         created_by: &str,
         now: Timestamp,
     ) -> Self {
+        let (name, description, spec) = match request {
+            CreateEnrolmentRuleRequest::WorkloadOidc {
+                name,
+                description,
+                source,
+                issuer,
+                claim_matchers,
+            } => (
+                name,
+                description,
+                RuleSpec::WorkloadOidc {
+                    source,
+                    issuer,
+                    claim_matchers,
+                },
+            ),
+            CreateEnrolmentRuleRequest::AttestedHardware {
+                name,
+                description,
+                hardware_vendor,
+                accepted_root_ids,
+                accepted_models,
+            } => (
+                name,
+                description,
+                RuleSpec::AttestedHardware {
+                    hardware_vendor,
+                    accepted_root_ids,
+                    accepted_models,
+                },
+            ),
+        };
         Self {
             id,
-            name: request.name.trim().to_owned(),
-            description: request.description.trim().to_owned(),
-            spec: request.spec,
+            name: name.trim().to_owned(),
+            description: description.trim().to_owned(),
+            spec,
             created_at: now,
             created_by: created_by.to_owned(),
             total_joins: 0,
@@ -161,13 +230,13 @@ impl EnrolmentRule {
 
 pub(super) fn matching_oidc_rule<'a>(
     tenant: &'a TenantFederationState,
+    source: FederatedWorkloadSource,
     issuer: &str,
     claims: &ClaimView,
 ) -> Option<&'a EnrolmentRule> {
-    tenant
-        .enrolment_rules
-        .values()
-        .find(|rule| rule.spec.admits_oidc(issuer, claims))
+    rules_by_recency(&tenant.enrolment_rules)
+        .into_iter()
+        .find(|rule| rule.spec.admits_oidc(source, issuer, claims))
 }
 
 pub(super) fn matching_hardware_rule<'a>(
@@ -176,9 +245,8 @@ pub(super) fn matching_hardware_rule<'a>(
     root_id: &str,
     model: Option<&str>,
 ) -> Option<&'a EnrolmentRule> {
-    tenant
-        .enrolment_rules
-        .values()
+    rules_by_recency(&tenant.enrolment_rules)
+        .into_iter()
         .find(|rule| rule.spec.admits_hardware(vendor, root_id, model))
 }
 
@@ -198,6 +266,7 @@ pub(super) fn validate_rule(
     check_text("description", &rule.description, bounds, true)?;
     match &rule.spec {
         RuleSpec::WorkloadOidc {
+            source: _,
             issuer,
             claim_matchers,
         } => validate_oidc_spec(tenant, issuer, claim_matchers, bounds),
@@ -239,6 +308,11 @@ fn validate_oidc_spec(
     for matcher in matchers {
         check_text("claim", &matcher.claim, bounds, false)?;
         check_text("value", &matcher.value, bounds, false)?;
+        if RESERVED_OIDC_CLAIMS.contains(&matcher.claim.as_str()) {
+            return Err(api_bad_request(
+                "reserved JWT claims cannot be used in rule matchers",
+            ));
+        }
         if !matcher
             .claim
             .chars()
@@ -247,6 +321,14 @@ fn validate_oidc_spec(
             return Err(api_bad_request(
                 "a claim name holds letters, digits and _ - . :",
             ));
+        }
+        if matcher.operator == MatchOperator::Prefix {
+            let trimmed = matcher.value.trim_end_matches(['/', ':']);
+            if trimmed.is_empty() || !matcher.value.ends_with(['/', ':']) {
+                return Err(api_bad_request(
+                    "prefix match values must end with / or : at a segment boundary",
+                ));
+            }
         }
     }
     Ok(())
@@ -270,13 +352,13 @@ fn validate_hardware_spec(
             "pin an attestation root for the vendor before writing a rule for it",
         ));
     }
-    if let Some(unknown) = root_ids
+    if root_ids
         .iter()
-        .find(|id| !pinned.iter().any(|r| &r.id == *id))
+        .any(|id| !pinned.iter().any(|r| &r.id == id))
     {
-        return Err(api_bad_request(&format!(
-            "root `{unknown}` is not pinned for this vendor"
-        )));
+        return Err(api_bad_request(
+            "one or more accepted_root_ids are not pinned for this vendor",
+        ));
     }
     if !models.is_empty() && !vendor.reports_model {
         return Err(api_bad_request(

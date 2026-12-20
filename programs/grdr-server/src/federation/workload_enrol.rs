@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{ConnectInfo, Extension, State};
+use axum::http::HeaderMap;
 use grdr_identity::attest::{FederatedWorkloadClaim, verify_federated_workload_claim};
 use grdr_identity::jwt_keys::MAX_FEDERATION_TOKEN_TTL_SECS;
 use jiff::Timestamp;
@@ -21,9 +22,9 @@ use super::enrol_claims::WorkloadOidcClaims;
 use super::enrol_commit::{
     RuleJoinRequest, audit_text, commit_rule_join, refuse_join, validate_join_fields,
 };
-use super::enrol_gate::{admit_peer, no_rule_matched};
+use super::enrol_gate::{RATE_BUCKET_WORKLOAD_OIDC, admit_peer, no_rule_matched};
 use super::enrol_rules::matching_oidc_rule;
-use super::runtime::{api_bad_request, api_denied, tenant_for_trust_domain, tenant_trust_domain};
+use super::runtime::{api_denied, tenant_for_trust_domain, tenant_trust_domain};
 use super::trust_anchors::WorkloadTrustAnchor;
 use super::types::{EnrolmentOrigin, FedError, FederationRuntime, FederationState};
 
@@ -32,6 +33,7 @@ const AUDIT_REFUSED: &str = "connect.enrol.workload_oidc.refused";
 const UNREGISTERED_ISSUER: &str = "this organisation does not accept workloads from that issuer";
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkloadOidcEnrolRequest {
     pub id_token_jwt: String,
     pub claim: FederatedWorkloadClaim,
@@ -50,14 +52,25 @@ struct OrganisationTrust {
 
 pub async fn enrol_workload_oidc(
     State(st): State<FederationState>,
+    headers: HeaderMap,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     Json(req): Json<WorkloadOidcEnrolRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
-    admit_peer(&st, peer.as_ref().map(|Extension(info)| info)).await?;
-    validate_join_fields(&st, &req.device_id, &req.hostname, &req.boot_id)?;
-    grdr_crypto::validate_public_key_b64(&req.public_key_b64)
-        .map_err(|e| api_bad_request(&format!("invalid workload key: {e}")))?;
+    admit_peer(
+        &st,
+        RATE_BUCKET_WORKLOAD_OIDC,
+        &headers,
+        peer.as_ref().map(|Extension(info)| info),
+    )
+    .await?;
+    validate_join_fields(
+        &st,
+        &req.device_id,
+        &req.hostname,
+        &req.boot_id,
+        &req.public_key_b64,
+    )?;
     let trust = organisation_trust(&st, &req.claim).await?;
     let keys = trust.anchor.keys(&req.claim.issuer, trust.jwks_ttl).await?;
     let oidc_claims: WorkloadOidcClaims = keys
@@ -68,9 +81,11 @@ pub async fn enrol_workload_oidc(
     let actor = format!("workload:{}", audit_text(&oidc_claims.sub));
     let verified = {
         let rt = st.runtime.read().await;
-        verify_token_claims(&rt, &trust.tenant_id, &oidc_claims, &req.claim, now)
-            .and_then(|spiffe| {
-                let view = oidc_claims.claim_view(req.claim.source);
+        verify_token_claims(&rt, &trust.tenant_id, &oidc_claims, &req.claim, now).and_then(
+            |spiffe| {
+                let view = oidc_claims
+                    .claim_view(req.claim.source)
+                    .map_err(api_denied)?;
                 if !view.binds(req.claim.source, &req.claim) {
                     return Err(api_denied(
                         "the token's subject does not match the asserted workload_ref and cluster_or_repo",
@@ -78,10 +93,13 @@ pub async fn enrol_workload_oidc(
                 }
                 let rule = rt
                     .tenant(&trust.tenant_id)
-                    .and_then(|tenant| matching_oidc_rule(tenant, &oidc_claims.iss, &view))
+                    .and_then(|tenant| {
+                        matching_oidc_rule(tenant, req.claim.source, &oidc_claims.iss, &view)
+                    })
                     .cloned();
                 Ok((spiffe, rule))
-            })
+            },
+        )
     };
     let (spiffe, rule) = match verified {
         Ok(found) => found,
@@ -129,7 +147,6 @@ pub async fn enrol_workload_oidc(
         )
         .await?;
 
-    let summary = format!("{} as {}", oidc_claims.iss, oidc_claims.sub);
     let Json(mut decision) = commit_rule_join(
         &st,
         RuleJoinRequest {
@@ -142,7 +159,8 @@ pub async fn enrol_workload_oidc(
             hostname: req.hostname.trim(),
             boot_id: &req.boot_id,
             public_key_b64: &req.public_key_b64,
-            identity_summary: &summary,
+            identity_summary: &oidc_claims.iss,
+            subject: Some(&oidc_claims.sub),
             audit_kind: AUDIT_ADMITTED,
         },
         |rt| ensure_registration_unchanged(rt, &trust.tenant_id, &req.claim.issuer, &trust.anchor),

@@ -27,6 +27,7 @@ use grdr_ports::{
     JobStepRecord, LeaseAcquireOutcome, LeaseRecord, OrgId, SingleCtx, TenantCtx,
     TokenConsumeOutcome, TokenUseKind, TokenUseRepo,
 };
+use grdr_wire::device_request::device_id_for_key;
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -554,7 +555,7 @@ fn token_dpop(kp: &SigningKeypair, jti: &str) -> String {
     dpop_header(kp, "POST", &url, None, jti)
 }
 
-fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, device_id: &str) -> serde_json::Value {
+fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, _label: &str) -> serde_json::Value {
     let now_sec = Timestamp::now().as_second();
     let id_jwt = ring
         .sign_jwt(
@@ -571,6 +572,7 @@ fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, device_id: &str) -> serde
         )
         .expect("id jwt");
     let device_key = SigningKeypair::generate().expect("device key");
+    let device_id = device_id_for_key(&device_key.public_key_b64());
     serde_json::json!({
         "id_token_jwt": id_jwt,
         "claim": {
@@ -602,6 +604,7 @@ async fn create_workload_rule(app: &axum::Router) {
         Some(serde_json::json!({
             "name": "CI",
             "kind": "workload_oidc",
+            "source": "git_hub_actions_oidc",
             "issuer": WORKLOAD_ISSUER,
             "claim_matchers": [{"claim": "repository", "value": "org/app", "operator": "exact"}]
         })),
@@ -643,14 +646,14 @@ async fn pin_hardware_root_with_rule(app: &axum::Router, ca: &Ca) {
 }
 
 /// A join request answering a challenge the server issues now.
-async fn hardware_enrol_body(app: &axum::Router, ca: &Ca, device_id: &str) -> serde_json::Value {
+async fn hardware_enrol_body(app: &axum::Router, ca: &Ca, _label: &str) -> serde_json::Value {
     let (status, issued) = send_json(
         app,
         "POST",
         "/grdr.api.connect.v1alpha1.ConnectService/IssueEnrolmentChallenge",
         None,
         &[],
-        Some(serde_json::json!({ "trust_domain": "org-default" })),
+        Some(serde_json::json!({ "trust_domain": "org-default", "hardware_vendor": HARDWARE_VENDOR })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{issued}");
@@ -659,9 +662,12 @@ async fn hardware_enrol_body(app: &axum::Router, ca: &Ca, device_id: &str) -> se
         .decode(&challenge)
         .expect("challenge b64");
     let device_key = SigningKeypair::generate().expect("device key");
+    let device_id = device_id_for_key(&device_key.public_key_b64());
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
     let quote_bytes = quote(&attestation_binding(
         raw.get(..16).expect("nonce"),
+        "org-default",
+        HARDWARE_VENDOR,
         &device_key.public_key_b64(),
     ));
     let standard = base64::engine::general_purpose::STANDARD;
@@ -861,13 +867,18 @@ async fn workload_enrolment_refuses_an_anchor_removed_after_its_token_is_consume
     .await;
     assert_eq!(status, StatusCode::OK, "control enrolment: {body}");
 
+    let race_body = workload_enrol_body(&oidc_ring, "oidc-race", "dev_wl_race");
+    let race_device_id = race_body["device_id"]
+        .as_str()
+        .expect("device_id")
+        .to_owned();
     let status = h
         .race(
             HookedCall::Consume(TokenUseKind::WorkloadOidcEnrol),
             path,
             None,
             None,
-            workload_enrol_body(&oidc_ring, "oidc-race", "dev_wl_race"),
+            race_body,
             || async {
                 let (status, _) = send_json(
                     &h.app,
@@ -883,7 +894,7 @@ async fn workload_enrolment_refuses_an_anchor_removed_after_its_token_is_consume
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!h.enrolled("dev_wl_race").await);
+    assert!(!h.enrolled(&race_device_id).await);
 }
 
 #[tokio::test]
@@ -905,6 +916,10 @@ async fn hardware_enrolment_refuses_a_root_unpinned_after_its_challenge_is_consu
 
     // No API unpins a hardware root, so the test edits the runtime directly.
     let race_body = hardware_enrol_body(&h.app, &ca, "dev_hw_race").await;
+    let race_device_id = race_body["device_id"]
+        .as_str()
+        .expect("device_id")
+        .to_owned();
     let status = h
         .race(
             HookedCall::Consume(TokenUseKind::HardwareNonce),
@@ -924,7 +939,7 @@ async fn hardware_enrolment_refuses_a_root_unpinned_after_its_challenge_is_consu
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!h.enrolled("dev_hw_race").await);
+    assert!(!h.enrolled(&race_device_id).await);
 }
 
 #[tokio::test]

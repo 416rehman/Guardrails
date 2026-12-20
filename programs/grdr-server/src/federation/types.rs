@@ -248,6 +248,7 @@ pub struct FederationRuntime {
     pub limits: FederationLimits,
     pub org_hmac_key: Zeroizing<[u8; 32]>,
     pub device_hmac_key: Zeroizing<[u8; 32]>,
+    pub enrol_challenge_hmac_key: Zeroizing<[u8; 32]>,
     pub snapshot_key: AeadKey,
     pub key_ring: TokenKeyRing,
     pub device_codes: BTreeMap<String, DeviceCodeRecord>,
@@ -261,6 +262,7 @@ pub struct FederationState {
     pub runtime: Arc<RwLock<FederationRuntime>>,
     pub ledger: TokenUseLedger,
     pub enrol_limiter: TenantRateLimiter,
+    pub trusted_proxies: Arc<Vec<crate::device_auth::TrustedProxyCidr>>,
     pub state_dir: Option<PathBuf>,
     pub load_error: Option<CodedError>,
 }

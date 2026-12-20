@@ -5,11 +5,13 @@
 
 use axum::Json;
 use axum::extract::{Extension, State};
+use grdr_model::IdentityMode;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthContext;
+use crate::routes::gitops::GitopsStore;
 
 use super::attestation::{self, HardwareTrustRoot};
 use super::enrol_commit::{audit_entry, audit_text};
@@ -17,8 +19,9 @@ use super::enrol_rules::{
     CreateEnrolmentRuleRequest, EnrolmentRule, RuleBounds, rules_by_recency, validate_rule,
 };
 use super::runtime::{
-    api_internal, api_not_found, auth_actor, console_caller, update_tenant_persisted,
+    api_denied, api_internal, api_not_found, auth_actor, console_caller, update_tenant_persisted,
 };
+use super::scim_wire::WireView;
 use super::types::{FedError, FederationRuntime, FederationState};
 
 const AUDIT_CREATED: &str = "connect.enrol.rule.created";
@@ -77,21 +80,49 @@ impl RuleBounds {
     }
 }
 
+pub(super) fn require_human_console(ctx: &AuthContext) -> Result<(), FedError> {
+    if GitopsStore::is_agent_lineage(ctx) {
+        return Err(api_denied("Agent sessions cannot manage enrolment rules."));
+    }
+    Ok(())
+}
+
 pub async fn list_enrolment_rules(
     State(st): State<FederationState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<ListEnrolmentRulesResponse>, FedError> {
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
+    let mode = st
+        .app
+        .inner
+        .read()
+        .await
+        .effective_privacy_for(&ctx.tenant_id)
+        .identity_mode;
     let rt = st.runtime.read().await;
+    let view = WireView::new(mode, &rt);
     let tenant = rt.tenant(&ctx.tenant_id);
+    let rules = tenant
+        .map(|tenant| rules_by_recency(&tenant.enrolment_rules))
+        .unwrap_or_default()
+        .into_iter()
+        .cloned()
+        .map(|mut rule| {
+            if mode == IdentityMode::Pseudonymous {
+                for join in &mut rule.last_joins {
+                    join.identity_summary = view.pseudonymize(&join.identity_summary);
+                    if let Some(subject) = &mut join.subject {
+                        *subject = view.pseudonymize(subject);
+                    }
+                    join.hostname = view.pseudonymize(&join.hostname);
+                }
+            }
+            rule
+        })
+        .collect();
     Ok(Json(ListEnrolmentRulesResponse {
-        rules: tenant
-            .map(|tenant| rules_by_recency(&tenant.enrolment_rules))
-            .unwrap_or_default()
-            .into_iter()
-            .cloned()
-            .collect(),
+        rules,
         trusted_issuers: tenant
             .map(|tenant| tenant.workload_trust_anchors.keys().cloned().collect())
             .unwrap_or_default(),
@@ -131,32 +162,45 @@ pub async fn create_enrolment_rule(
 ) -> Result<Json<EnrolmentRuleResponse>, FedError> {
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
+    require_human_console(ctx)?;
     let now = Timestamp::now();
-    let rule = {
-        let mut rt = st.runtime.write().await;
-        let bounds = RuleBounds::from_runtime(&rt);
-        let rule = EnrolmentRule::from_request(
-            req,
-            format!("enr_{}", Uuid::now_v7().simple()),
-            auth_actor(auth.as_deref()),
-            now,
-        );
-        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
-            validate_rule(tenant, &rule, &bounds)?;
-            tenant.enrolment_rules.insert(rule.id.clone(), rule.clone());
-            Ok(())
-        })?;
-        rule
-    };
-    audit_rule_change(
+    let actor = auth_actor(auth.as_deref());
+    let mut store = st.app.inner.write().await;
+    let mut rt = st.runtime.write().await;
+    let tenant_existed = rt.tenants.contains_key(&ctx.tenant_id);
+    let bounds = RuleBounds::from_runtime(&rt);
+    let rule =
+        EnrolmentRule::from_request(req, format!("enr_{}", Uuid::now_v7().simple()), actor, now);
+    update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+        validate_rule(tenant, &rule, &bounds)?;
+        tenant.enrolment_rules.insert(rule.id.clone(), rule.clone());
+        Ok(())
+    })?;
+    if let Err(err) = append_rule_audit(
         &st,
+        &mut store,
         AUDIT_CREATED,
         &ctx.tenant_id,
-        auth_actor(auth.as_deref()),
+        actor,
         &rule,
         now,
-    )
-    .await?;
+    ) {
+        if tenant_existed {
+            rt.tenant_mut(&ctx.tenant_id)
+                .enrolment_rules
+                .remove(&rule.id);
+        } else {
+            rt.tenants.remove(&ctx.tenant_id);
+        }
+        return Err(match st.persist_runtime(&rt) {
+            Ok(()) => err,
+            Err(rb_err) => api_internal(&format!(
+                "{}; rollback failed: {}",
+                err.0.message(),
+                rb_err.0.message()
+            )),
+        });
+    }
     Ok(Json(EnrolmentRuleResponse { rule }))
 }
 
@@ -167,31 +211,46 @@ pub async fn delete_enrolment_rule(
 ) -> Result<Json<DeleteEnrolmentRuleResponse>, FedError> {
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
-    let removed = {
-        let mut rt = st.runtime.write().await;
-        update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
-            tenant
-                .enrolment_rules
-                .remove(&req.id)
-                .ok_or_else(|| api_not_found("enrolment rule not found"))
-        })?
-    };
-    audit_rule_change(
+    require_human_console(ctx)?;
+    let actor = auth_actor(auth.as_deref());
+    let now = Timestamp::now();
+    let mut store = st.app.inner.write().await;
+    let mut rt = st.runtime.write().await;
+    let removed = update_tenant_persisted(&st, &mut rt, &ctx.tenant_id, |tenant| {
+        tenant
+            .enrolment_rules
+            .remove(&req.id)
+            .ok_or_else(|| api_not_found("enrolment rule not found"))
+    })?;
+    if let Err(err) = append_rule_audit(
         &st,
+        &mut store,
         AUDIT_DELETED,
         &ctx.tenant_id,
-        auth_actor(auth.as_deref()),
+        actor,
         &removed,
-        Timestamp::now(),
-    )
-    .await?;
+        now,
+    ) {
+        rt.tenant_mut(&ctx.tenant_id)
+            .enrolment_rules
+            .insert(removed.id.clone(), removed);
+        return Err(match st.persist_runtime(&rt) {
+            Ok(()) => err,
+            Err(rb_err) => api_internal(&format!(
+                "{}; rollback failed: {}",
+                err.0.message(),
+                rb_err.0.message()
+            )),
+        });
+    }
     Ok(Json(DeleteEnrolmentRuleResponse {
         deleted_id: removed.id,
     }))
 }
 
-async fn audit_rule_change(
+fn append_rule_audit(
     st: &FederationState,
+    store: &mut crate::store::StoreData,
     kind: &str,
     tenant_id: &str,
     actor: &str,
@@ -206,8 +265,7 @@ async fn audit_rule_change(
         tenant_id,
         now,
     );
-    let mut store = st.app.inner.write().await;
     st.app
-        .append_endpoint_audit(&mut store, &[entry])
+        .append_endpoint_audit(store, &[entry])
         .map_err(|err| api_internal(&err.message))
 }

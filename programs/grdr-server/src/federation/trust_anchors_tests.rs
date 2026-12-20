@@ -91,6 +91,7 @@ async fn oidc_discovery_uses_cached_keys_until_rotation_refresh() {
     let anchor = WorkloadTrustAnchor {
         source: WorkloadKeySource::Discovery,
         cache: Arc::default(),
+        refresh_lock: Arc::default(),
     };
     let ttl = Duration::from_secs(300);
     let keys = anchor
@@ -141,6 +142,7 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
     let anchor = WorkloadTrustAnchor {
         source: WorkloadKeySource::Discovery,
         cache: Arc::default(),
+        refresh_lock: Arc::default(),
     };
     let fetch_mismatch = async |url: &str| {
         assert!(url.ends_with("/.well-known/openid-configuration"));
@@ -189,6 +191,7 @@ async fn discovery_requires_an_exact_issuer_and_egress_rejects_loopback() {
     let err_anchor = WorkloadTrustAnchor {
         source: WorkloadKeySource::Discovery,
         cache: Arc::default(),
+        refresh_lock: Arc::default(),
     };
     for bad_jwks in [
         "http://issuer.example.test/keys",
