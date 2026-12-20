@@ -132,11 +132,24 @@ pub struct PersistedDaemonSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredLocalApproval {
+    #[serde(serialize_with = "serialize_approval_without_owner_view")]
     pub approval: grdr_model::LocalApproval,
     /// Who queued the request, account and containment.
     pub owner: StoredPrincipal,
     pub policy_context: Option<String>,
     pub target_fingerprint: String,
+}
+
+/// Omit the view-only `requested_by` field so `owner.containment` remains the single stored fact.
+fn serialize_approval_without_owner_view<S: serde::Serializer>(
+    approval: &grdr_model::LocalApproval,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut value = serde_json::to_value(approval).map_err(serde::ser::Error::custom)?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("requested_by");
+    }
+    value.serialize(serializer)
 }
 
 #[derive(Debug, Clone)]
@@ -1430,6 +1443,7 @@ mod tests {
                 retry_token: "rty_1".into(),
                 binding_code: "abcdef".into(),
                 click_approval: grdr_model::LocalClickApproval::RequiresUserPresence,
+                requested_by: grdr_model::RequesterContainment::Standard,
             },
             owner: StoredPrincipal {
                 uid: Some(7),
@@ -1440,6 +1454,7 @@ mod tests {
             target_fingerprint: "fp".into(),
         };
         let mut json = serde_json::to_value(&entry).unwrap();
+        assert!(json["approval"].get("requested_by").is_none());
         assert_eq!(json["owner"]["containment"], "contained");
         assert_eq!(json["owner"]["uid"], 7);
         let decoded: StoredLocalApproval = serde_json::from_value(json.clone()).unwrap();

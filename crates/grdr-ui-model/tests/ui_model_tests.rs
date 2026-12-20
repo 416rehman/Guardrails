@@ -158,6 +158,7 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
         retry_token: "local-retry-token".to_owned(),
         binding_code: "64c0de".to_owned(),
         click_approval: grdr_model::LocalClickApproval::RequiresHigherGrade,
+        requested_by: grdr_model::RequesterContainment::Contained,
     });
     let _ = reduce(&mut vm, Intent::ApplyLiveSnapshot(Box::new(snapshot)));
     let approval = vm.home.pending_approvals.first().unwrap();
@@ -165,6 +166,10 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
     assert_eq!(approval.receipt_id, "rcpt-1");
     assert_eq!(approval.required_grade, "User presence");
     assert_eq!(approval.expires_at, Some(Timestamp::MAX));
+    assert_eq!(
+        approval.requested_by,
+        grdr_model::RequesterContainment::Contained
+    );
     assert_eq!(vm.tray_vm().pending_count, 1);
 }
 
