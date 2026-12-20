@@ -17,8 +17,8 @@ use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::WireVerdict;
 
 use grdr_hook::dialect::{
-    AgentSelection, BlockSignal, DecisionRenderExtras, HookDialect, PRE_ACTION_POINT,
-    bound_control_point, classify_action, is_shell_tool,
+    AgentSelection, DecisionRenderExtras, HookDialect, PRE_ACTION_POINT, bound_control_point,
+    classify_action, is_shell_tool, reply_block_supported,
 };
 use grdr_hook::floor_fallback::HookVerdictOutcome;
 use grdr_hook::ipc_client::{evaluate_against_daemon_or_floor, is_protected_profile_active};
@@ -31,7 +31,9 @@ use grdr_hook::offline_spool::{
 };
 use grdr_hook::provider_exec::read_native_messaging_frame_bounded;
 use grdr_hook::rehost::{apply_rehosted_providers, provider_deadline};
-use grdr_hook::respond::{emit_response, fail_no_hook_format_within, record_offline_within};
+use grdr_hook::respond::{
+    emit_response, emit_response_to, fail_no_hook_format_within, record_offline_within,
+};
 use grdr_hook::watchdog::{WatchdogWait, WorkerMessage, wait_for_worker};
 
 #[derive(Debug, Parser)]
@@ -246,14 +248,31 @@ fn main() -> ExitCode {
             &outcome,
             shim_deadline,
         ),
-        WatchdogWait::Done(WorkerResult::NoHookFormat) => fail_no_hook_format_within(
-            cli_native_msg,
-            protected,
-            &state_dir,
-            &cli_agent_label,
-            cli_session.as_deref(),
-            shim_deadline,
-        ),
+        WatchdogWait::Done(WorkerResult::NoHookFormat) => {
+            if let Some(dialect) = cli_dialect {
+                if !emit_response(
+                    cli_native_msg,
+                    Some(dialect),
+                    cli_event.as_deref(),
+                    WireVerdict::Block,
+                    &HookCodecError::NoHookFormat.to_string(),
+                    "HOOK-FAIL-CLOSED",
+                    DecisionRenderExtras::default(),
+                ) {
+                    eprintln!("failed writing no-hook-format response");
+                }
+                ExitCode::from(2)
+            } else {
+                fail_no_hook_format_within(
+                    cli_native_msg,
+                    protected,
+                    &state_dir,
+                    &cli_agent_label,
+                    cli_session.as_deref(),
+                    shim_deadline,
+                )
+            }
+        }
         WatchdogWait::Done(WorkerResult::InputRejected { dialect, message }) => {
             if !emit_response(
                 cli_native_msg,
@@ -344,7 +363,25 @@ fn emit_evaluated(
     input: &ScannedHookInput,
     outcome: &HookVerdictOutcome,
 ) -> ExitCode {
-    if !emit_response(
+    emit_evaluated_to(
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+        native_messaging,
+        input,
+        outcome,
+    )
+}
+
+fn emit_evaluated_to(
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+    native_messaging: bool,
+    input: &ScannedHookInput,
+    outcome: &HookVerdictOutcome,
+) -> ExitCode {
+    if !emit_response_to(
+        out,
+        err,
         native_messaging,
         Some(input.dialect),
         Some(&input.event_name),
@@ -361,12 +398,12 @@ fn emit_evaluated(
     ) {
         return ExitCode::from(2);
     }
-    match (outcome.verdict, input.dialect.block_signal()) {
-        (WireVerdict::Allow, _) | (_, BlockSignal::Reply) => ExitCode::SUCCESS,
-        (
-            WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified,
-            BlockSignal::ExitCode,
-        ) => ExitCode::from(2),
+    if outcome.verdict == WireVerdict::Allow
+        || reply_block_supported(input.dialect, &input.event_name)
+    {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
     }
 }
 
@@ -474,5 +511,56 @@ mod tests {
                 "{blocked} must be refused in Protected mode"
             );
         }
+    }
+
+    #[test]
+    fn emit_evaluated_falls_back_to_exit_two_on_write_failure_or_unconfirmed_event() {
+        struct FailWriter;
+        impl std::io::Write for FailWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "broken pipe",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let outcome = HookVerdictOutcome {
+            verdict: WireVerdict::Block,
+            rule_id: "R1".into(),
+            reason: "blocked".into(),
+            receipt_id: String::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            retry_token: None,
+            approval_request_id: None,
+            required_grade: None,
+            binding_code: None,
+            modified_target: None,
+            run_provider_ids: Vec::new(),
+        };
+        let mut input = scan_hook_json(
+            br#"{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Bash","tool_input":{"command":"id"}}"#,
+            "claude-code",
+        )
+        .expect("scan");
+        let mut err = Vec::new();
+        assert_eq!(
+            emit_evaluated_to(&mut FailWriter, &mut err, false, &input, &outcome),
+            ExitCode::from(2)
+        );
+        let mut ok_out = Vec::new();
+        assert_eq!(
+            emit_evaluated_to(&mut ok_out, &mut err, false, &input, &outcome),
+            ExitCode::SUCCESS
+        );
+        input.event_name = "PostToolUse".into();
+        ok_out.clear();
+        assert_eq!(
+            emit_evaluated_to(&mut ok_out, &mut err, false, &input, &outcome),
+            ExitCode::from(2)
+        );
     }
 }

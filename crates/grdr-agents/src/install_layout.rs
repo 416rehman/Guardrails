@@ -13,23 +13,30 @@ use crate::canary::HookHealthState;
 use crate::catalogue::{AgentManifest, HookInstallLayout, embedded_hook_script};
 use crate::install::{HookDryRunDiff, HookInstallReport, HookTargetKind, InstallOutcome};
 use crate::install_entries::{
-    MAX_CONFIG_BYTES, format_hook_command, hook_command_argv, safe_join_home, validate_hook_command,
+    MAX_CONFIG_BYTES, hook_command_argv, posix_shell_quote, safe_join_home, validate_hook_command,
 };
-use crate::install_journal::{PriorFile, read_journal_hook_command, write_journal_if_absent};
+use crate::install_journal::{
+    HookBackupJournal, LayoutFileRecord, PriorFile, content_sha256_hex, read_layout_journal,
+    write_layout_journal,
+};
 
-const COMMAND_PLACEHOLDER: &str = "{command}";
+const ARGV_SHELL_PLACEHOLDER: &str = "{argv_shell}";
 const ARGV_JSON_PLACEHOLDER: &str = "{argv_json}";
-#[cfg(unix)]
-const EXECUTABLE_MODE: u32 = 0o755;
+const EVENT_JSON_PLACEHOLDER: &str = "{event_json}";
+const TIMEOUT_MS_PLACEHOLDER: &str = "{timeout_ms}";
+const MANAGED_MARKER_SH: &str = "# grdr-managed-hook";
+const MANAGED_MARKER_JS: &str = "// grdr-managed-hook";
+/// Defensive ceiling above `grdr-hook`'s 2 s `shim_hang_max` (`docs/design/07` section 4).
+const DEFENSIVE_PLUGIN_TIMEOUT_MS: u32 = 5_000;
 
 /// How a file on disk compares with what the installer would write now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileState {
     Current,
     Missing,
-    /// Written by Guardrails with another hook command or event binding.
+    /// Written by Guardrails with another hook command, event binding, or mode.
     Stale,
-    /// Not written by Guardrails.
+    /// Not written by Guardrails, or modified since the journal recorded it.
     Foreign,
 }
 
@@ -37,15 +44,34 @@ struct OwnedFile {
     path: PathBuf,
     content: String,
     executable: bool,
-    /// Text that only a file written for this hook command holds.
+    /// Quoted hook command text that only a file written for this command holds.
     needle: String,
     state: FileState,
     existing: String,
+    is_executable: bool,
 }
 
-/// Whether a script says where the hook command goes, so the catalogue refuses one that cannot.
-pub(crate) fn script_places_command(text: &str) -> bool {
-    text.contains(COMMAND_PLACEHOLDER) || text.contains(ARGV_JSON_PLACEHOLDER)
+/// Whether a script carries the ownership marker and every placeholder its layout requires.
+pub(crate) fn script_valid_for_layout(layout: HookInstallLayout, text: &str) -> bool {
+    if !has_managed_marker(text) {
+        return false;
+    }
+    match layout {
+        HookInstallLayout::PerEventExecutable => {
+            text.contains(ARGV_SHELL_PLACEHOLDER) && !text.contains("{command}")
+        }
+        HookInstallLayout::PluginModule => {
+            text.contains(ARGV_JSON_PLACEHOLDER)
+                && text.contains(EVENT_JSON_PLACEHOLDER)
+                && text.contains(TIMEOUT_MS_PLACEHOLDER)
+        }
+        HookInstallLayout::JsonFile => false,
+    }
+}
+
+fn has_managed_marker(text: &str) -> bool {
+    text.lines()
+        .any(|line| matches!(line.trim(), MANAGED_MARKER_SH | MANAGED_MARKER_JS))
 }
 
 pub(crate) fn status_installed(
@@ -54,11 +80,12 @@ pub(crate) fn status_installed(
     hook_command: &str,
     fs: &dyn LocalFsPort,
 ) -> Result<bool, String> {
-    let files = plan_files(manifest, home_dir, hook_command, fs)?;
+    let files = plan_files(manifest, home_dir, hook_command, None, fs)?;
     Ok(!files.is_empty()
-        && files
-            .iter()
-            .all(|file| matches!(file.state, FileState::Current | FileState::Stale)))
+        && files.iter().all(|file| {
+            matches!(file.state, FileState::Current | FileState::Stale)
+                && (!file.executable || file.is_executable)
+        }))
 }
 
 pub(crate) fn dry_run_diff(
@@ -67,7 +94,7 @@ pub(crate) fn dry_run_diff(
     hook_command: &str,
     fs: &dyn LocalFsPort,
 ) -> Result<HookDryRunDiff, String> {
-    let files = refuse_foreign(plan_files(manifest, home_dir, hook_command, fs)?)?;
+    let files = refuse_foreign(plan_files(manifest, home_dir, hook_command, None, fs)?)?;
     let added_events = manifest
         .hook
         .events
@@ -96,16 +123,23 @@ pub(crate) fn install(
     fs: &dyn LocalFsPort,
 ) -> Result<HookInstallReport, String> {
     validate_hook_command(hook_command)?;
-    let files = refuse_foreign(plan_files(manifest, home_dir, hook_command, fs)?)?;
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
     let journal_path = HookTargetKind::from_manifest(manifest).journal_path(state_dir);
+    let journal = read_layout_journal(&journal_path, fs)?;
+    let files = refuse_foreign(plan_files(
+        manifest,
+        home_dir,
+        hook_command,
+        journal.as_ref(),
+        fs,
+    )?)?;
     let preview = render_files(&files, |file| file.content.as_str());
     let changed = files.iter().any(|file| file.state != FileState::Current);
     let outcome = match (changed, dry_run) {
         (false, _) => InstallOutcome::AlreadyInstalled,
         (true, true) => InstallOutcome::DryRunPreview,
         (true, false) => {
-            write_files(&files, &journal_path, hook_command, fs)?;
+            write_files(&files, &journal_path, journal.as_ref(), hook_command, fs)?;
             InstallOutcome::Applied
         }
     };
@@ -133,7 +167,11 @@ pub(crate) fn uninstall(
 ) -> Result<HookInstallReport, String> {
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
     let journal_path = HookTargetKind::from_manifest(manifest).journal_path(state_dir);
-    let recorded = read_journal_hook_command(&journal_path, fs)?;
+    let journal = read_layout_journal(&journal_path, fs)?;
+    let recorded = journal
+        .as_ref()
+        .and_then(|j| j.hook_command.clone())
+        .filter(|s| !s.trim().is_empty());
     let command = hook_command
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -144,9 +182,27 @@ pub(crate) fn uninstall(
                 .to_string()
         })?;
     validate_hook_command(&command)?;
+    let files = plan_files(manifest, home_dir, &command, journal.as_ref(), fs)?;
     let mut removed = false;
-    for file in plan_files(manifest, home_dir, &command, fs)? {
-        if matches!(file.state, FileState::Current | FileState::Stale) {
+    for file in files {
+        if file.state == FileState::Missing {
+            continue;
+        }
+        let rec = journal
+            .as_ref()
+            .and_then(|j| j.files.iter().find(|r| r.path == file.path));
+        if let Some(rec) = rec {
+            if content_sha256_hex(file.existing.as_bytes()) != rec.post_install_sha256 {
+                continue;
+            }
+            match &rec.prior {
+                PriorFile::Absent => fs.remove_regular_file_nofollow(&file.path)?,
+                PriorFile::Present(original) => {
+                    write_bytes(&file.path, original.as_bytes(), rec.prior_executable, fs)?;
+                }
+            }
+            removed = true;
+        } else if matches!(file.state, FileState::Current | FileState::Stale) {
             fs.remove_regular_file_nofollow(&file.path)?;
             removed = true;
         }
@@ -173,6 +229,7 @@ fn plan_files(
     manifest: &AgentManifest,
     home_dir: &Path,
     hook_command: &str,
+    journal: Option<&HookBackupJournal>,
     fs: &dyn LocalFsPort,
 ) -> Result<Vec<OwnedFile>, String> {
     let location = safe_join_home(home_dir, &manifest.hook.config_rel)?;
@@ -190,27 +247,42 @@ fn plan_files(
     let mut files = Vec::new();
     match manifest.hook.install_layout {
         HookInstallLayout::PerEventExecutable => {
+            let needle = posix_shell_quote(hook_command);
             for event in &manifest.hook.events {
-                let command = format_hook_command(manifest, hook_command, event);
+                let argv_shell = hook_command_argv(manifest, hook_command, event)
+                    .into_iter()
+                    .map(|arg| posix_shell_quote(&arg))
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 files.push(blank(
                     location.join(event),
-                    script.replace(COMMAND_PLACEHOLDER, &command),
+                    script.replace(ARGV_SHELL_PLACEHOLDER, &argv_shell),
                     true,
-                    hook_command.to_owned(),
+                    needle.clone(),
                 ));
             }
         }
         HookInstallLayout::PluginModule => {
-            let event =
-                manifest.hook.events.first().ok_or_else(|| {
-                    format!("GRDR-AGENTS-0001: `{}` registers no event", manifest.id)
-                })?;
+            let [event] = manifest.hook.events.as_slice() else {
+                return Err(format!(
+                    "GRDR-AGENTS-0001: plugin-module `{}` must register exactly one event, found {}",
+                    manifest.id,
+                    manifest.hook.events.len()
+                ));
+            };
             let argv = hook_command_argv(manifest, hook_command, event);
             let argv_json = serde_json::to_string(&argv)
                 .map_err(|e| format!("failed encoding hook command: {e}"))?;
+            let event_json = serde_json::to_string(event)
+                .map_err(|e| format!("failed encoding hook event: {e}"))?;
+            let timeout_ms = manifest.hook.timeout_ms.max(DEFENSIVE_PLUGIN_TIMEOUT_MS);
+            let content = script
+                .replace(ARGV_JSON_PLACEHOLDER, &argv_json)
+                .replace(EVENT_JSON_PLACEHOLDER, &event_json)
+                .replace(TIMEOUT_MS_PLACEHOLDER, &timeout_ms.to_string());
             files.push(blank(
                 location,
-                script.replace(ARGV_JSON_PLACEHOLDER, &argv_json),
+                content,
                 false,
                 json_string_body(hook_command)?,
             ));
@@ -223,7 +295,8 @@ fn plan_files(
         }
     }
     for file in &mut files {
-        (file.state, file.existing) = inspect(file, fs)?;
+        let record = journal.and_then(|j| j.files.iter().find(|r| r.path == file.path));
+        (file.state, file.existing, file.is_executable) = inspect(file, record, fs)?;
     }
     Ok(files)
 }
@@ -236,25 +309,43 @@ fn blank(path: PathBuf, content: String, executable: bool, needle: String) -> Ow
         needle,
         state: FileState::Missing,
         existing: String::new(),
+        is_executable: false,
     }
 }
 
-fn inspect(file: &OwnedFile, fs: &dyn LocalFsPort) -> Result<(FileState, String), String> {
+fn inspect(
+    file: &OwnedFile,
+    record: Option<&LayoutFileRecord>,
+    fs: &dyn LocalFsPort,
+) -> Result<(FileState, String, bool), String> {
     match fs.inspect_nofollow(&file.path)? {
         RegularEntryKind::Missing => {
             fs.check_no_ancestor_symlinks(&file.path)?;
-            Ok((FileState::Missing, String::new()))
+            Ok((FileState::Missing, String::new(), false))
         }
         RegularEntryKind::File => {
             let existing = fs.read_bounded_regular_string(&file.path, MAX_CONFIG_BYTES)?;
-            let state = if existing == file.content {
+            let is_exec = if file.executable {
+                fs.is_executable_nofollow(&file.path)?
+            } else {
+                true
+            };
+            let state = if existing == file.content && is_exec {
                 FileState::Current
-            } else if existing.contains(&file.needle) {
+            } else if existing == file.content {
+                FileState::Stale
+            } else if let Some(rec) = record {
+                if content_sha256_hex(existing.as_bytes()) == rec.post_install_sha256 {
+                    FileState::Stale
+                } else {
+                    FileState::Foreign
+                }
+            } else if has_managed_marker(&existing) && existing.contains(&file.needle) {
                 FileState::Stale
             } else {
                 FileState::Foreign
             };
-            Ok((state, existing))
+            Ok((state, existing, is_exec))
         }
         RegularEntryKind::Dir | RegularEntryKind::UnsafeOrOther => Err(format!(
             "GRDR-AGENTS-0002: refusing symlink or non-regular file at {}",
@@ -276,58 +367,70 @@ fn refuse_foreign(files: Vec<OwnedFile>) -> Result<Vec<OwnedFile>, String> {
 fn write_files(
     files: &[OwnedFile],
     journal_path: &Path,
+    existing_journal: Option<&HookBackupJournal>,
     hook_command: &str,
     fs: &dyn LocalFsPort,
 ) -> Result<(), String> {
-    let first = files.first().map_or("", |file| file.content.as_str());
-    let created_journal = write_journal_if_absent(
-        journal_path,
-        PriorFile::Absent,
-        first.as_bytes(),
-        hook_command,
-        fs,
-    )?;
-    let written = files
+    let mut records = existing_journal.map_or_else(Vec::new, |j| j.files.clone());
+    let pending: Vec<&OwnedFile> = files
         .iter()
         .filter(|file| file.state != FileState::Current)
-        .try_for_each(|file| write_file(file, fs));
-    if written.is_err() && created_journal {
-        let _ = fs.remove_regular_file_nofollow(journal_path);
+        .collect();
+    for file in &pending {
+        let new_sha = content_sha256_hex(file.content.as_bytes());
+        if let Some(rec) = records.iter_mut().find(|r| r.path == file.path) {
+            rec.post_install_sha256 = new_sha;
+        } else {
+            let prior = if file.state == FileState::Missing {
+                PriorFile::Absent
+            } else {
+                PriorFile::Present(file.existing.clone())
+            };
+            records.push(LayoutFileRecord {
+                path: file.path.clone(),
+                prior,
+                prior_executable: file.is_executable,
+                post_install_sha256: new_sha,
+            });
+        }
     }
-    written
-}
 
-fn write_file(file: &OwnedFile, fs: &dyn LocalFsPort) -> Result<(), String> {
-    fs.atomic_write_nofollow(&file.path, file.content.as_bytes(), false)?;
-    if file.executable {
-        make_executable(&file.path, fs)?;
+    let mut applied: Vec<&OwnedFile> = Vec::with_capacity(pending.len());
+    for file in pending {
+        if let Err(err) = write_bytes(&file.path, file.content.as_bytes(), file.executable, fs) {
+            rollback_written(&applied, fs);
+            return Err(err);
+        }
+        applied.push(file);
+    }
+    if let Err(err) = write_layout_journal(journal_path, records, hook_command, fs) {
+        rollback_written(&applied, fs);
+        return Err(err);
     }
     Ok(())
 }
 
-/// The port writes plain files, so the executable bit is set on the file just written. The path
-/// was checked with no symlink in it a moment earlier by the port's own write.
-#[cfg(unix)]
-fn make_executable(path: &Path, fs: &dyn LocalFsPort) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    if fs.inspect_nofollow(path)? != RegularEntryKind::File {
-        return Err(format!(
-            "GRDR-AGENTS-0002: refusing symlink or non-regular file at {}",
-            path.display()
-        ));
+fn rollback_written(applied: &[&OwnedFile], fs: &dyn LocalFsPort) {
+    for file in applied.iter().rev() {
+        let _ = if file.state == FileState::Missing {
+            fs.remove_regular_file_nofollow(&file.path)
+        } else {
+            write_bytes(&file.path, file.existing.as_bytes(), file.is_executable, fs)
+        };
     }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(EXECUTABLE_MODE)).map_err(|e| {
-        format!(
-            "GRDR-AGENTS-0002: cannot mark {} executable: {e}",
-            path.display()
-        )
-    })
 }
 
-#[cfg(not(unix))]
-fn make_executable(_path: &Path, _fs: &dyn LocalFsPort) -> Result<(), String> {
-    Ok(())
+fn write_bytes(
+    path: &Path,
+    bytes: &[u8],
+    executable: bool,
+    fs: &dyn LocalFsPort,
+) -> Result<(), String> {
+    if executable {
+        fs.atomic_write_executable_nofollow(path, bytes)
+    } else {
+        fs.atomic_write_nofollow(path, bytes, false)
+    }
 }
 
 fn render_files(files: &[OwnedFile], text: impl Fn(&OwnedFile) -> &str) -> String {

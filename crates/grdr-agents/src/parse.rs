@@ -3,6 +3,7 @@
 
 //! Safe regular-file JSON parsing, hook command matching, and MCP endpoint/command scrubbing.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use serde_json::Value;
@@ -38,7 +39,7 @@ pub(crate) fn json_contains_hook_command(val: &Value, root_key: &str, hook_comma
 }
 
 pub(crate) fn json_value_contains_hook_command(val: &Value, expected_cmd: &str) -> bool {
-    let expected_bin = command_basename_normalized(expected_cmd);
+    let expected_bin = expected_basename_normalized(expected_cmd);
     if expected_bin.is_empty() {
         return false;
     }
@@ -255,26 +256,39 @@ pub(crate) fn extract_toml_mcp_headers(
     flush_toml_mcp(current.take(), source_agent, config_path, out);
 }
 
-fn leading_exec_token(raw: &str) -> &str {
+fn leading_exec_token(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim();
-    if let Some(after_quote) = trimmed.strip_prefix('"') {
-        if let Some(end) = after_quote.find('"')
-            && let Some(slice) = after_quote.get(..end)
-        {
-            return slice;
-        }
-    } else if let Some(after_quote) = trimmed.strip_prefix('\'')
-        && let Some(end) = after_quote.find('\'')
+    if let Some(after_quote) = trimmed.strip_prefix('"')
+        && let Some(end) = after_quote.find('"')
         && let Some(slice) = after_quote.get(..end)
     {
-        return slice;
+        return Cow::Borrowed(slice);
     }
-    trimmed.split_whitespace().next().unwrap_or("")
+    if trimmed.starts_with('\'') {
+        let mut out = String::new();
+        let mut rest = trimmed;
+        while let Some(after_open) = rest.strip_prefix('\'') {
+            let Some(close) = after_open.find('\'') else {
+                break;
+            };
+            if let Some(seg) = after_open.get(..close) {
+                out.push_str(seg);
+            }
+            let tail = after_open.get(close.saturating_add(1)..).unwrap_or("");
+            if let Some(after_escaped) = tail.strip_prefix("\\'") {
+                out.push('\'');
+                rest = after_escaped;
+            } else {
+                return Cow::Owned(out);
+            }
+        }
+    }
+    Cow::Borrowed(trimmed.split_whitespace().next().unwrap_or(""))
 }
 
 /// Whether a hook entry's command value runs `hook_command`: the same program, not a URL.
 pub(crate) fn runs_hook_command(val: &Value, hook_command: &str) -> bool {
-    let expected_bin = command_basename_normalized(hook_command);
+    let expected_bin = expected_basename_normalized(hook_command);
     let text = match val {
         Value::String(text) => Some(text.as_str()),
         Value::Array(items) => items.first().and_then(Value::as_str),
@@ -283,6 +297,22 @@ pub(crate) fn runs_hook_command(val: &Value, hook_command: &str) -> bool {
     !expected_bin.is_empty()
         && text
             .is_some_and(|t| !t.contains("://") && command_basename_normalized(t) == expected_bin)
+}
+
+fn expected_basename_normalized(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let token = if trimmed.starts_with(['\'', '"']) {
+        leading_exec_token(trimmed)
+    } else {
+        Cow::Borrowed(trimmed)
+    };
+    let base = token
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(token.as_ref())
+        .to_ascii_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_owned()
 }
 
 fn command_basename_normalized(raw: &str) -> String {
@@ -299,7 +329,7 @@ pub(crate) fn command_basename(raw: &str) -> String {
         .rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
-        .unwrap_or(token)
+        .unwrap_or(token.as_ref())
         .to_string()
 }
 
@@ -328,4 +358,20 @@ pub(crate) fn strip_url_query(raw: &str) -> String {
 
 pub(crate) fn display_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn runs_hook_command_matches_posix_quoted_paths_with_spaces_and_quotes() {
+        let cmd = "/opt/My Hooks/grdr's; $(id)/grdr-hook";
+        let entry = json!({
+            "command": "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' --agent claude-code --event PreToolUse"
+        });
+        assert!(json_value_contains_hook_command(&entry, cmd));
+        assert!(runs_hook_command(&entry["command"], cmd));
+    }
 }

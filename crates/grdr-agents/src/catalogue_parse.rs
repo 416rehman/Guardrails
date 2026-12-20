@@ -270,7 +270,7 @@ pub(crate) fn parse_agent_map(
     let install_layout = parse_install_layout(hook_map, &id)?;
     let script = parse_hook_script(hook_map, install_layout, &id)?;
     let events = hook_event_list(hook_map, "events")?;
-    let format = parse_hook_format(hook_map, &id)?;
+    let format = parse_hook_format(hook_map, install_layout, &id)?;
     if format.is_some() && !supported {
         return Err(cat_err(
             "GRDR-AGENTS-0004",

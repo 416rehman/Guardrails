@@ -94,17 +94,18 @@ pub fn scan_hook_json(
         });
     }
     let fields = state.fields;
-    if fields.tool_conflicts() {
+    if fields.direct_tool_conflict() {
         return Err(HookCodecError::AmbiguousPayload {
             detail: format!("two keys give the {}", FieldSlot::Tool.label()),
         });
     }
+    let tool_name = fields.resolved_tool().to_owned();
     let event_name = fields.resolved_event().to_owned();
 
     let dialect = match AgentSelection::from_cli(agent_override) {
         AgentSelection::Known(dialect) => Some(dialect),
         AgentSelection::Auto => {
-            infer_dialect_with_session_key(&event_name, &fields.tool_name, &fields.session_key_hint)
+            infer_dialect_with_session_key(&event_name, &tool_name, &fields.session_key_hint)
         }
         AgentSelection::Unknown => None,
     }
@@ -115,12 +116,17 @@ pub fn scan_hook_json(
     let prompt = fields.value(FieldSlot::Prompt);
     let cwd = fields.value(FieldSlot::Cwd).to_owned();
 
-    let action_class = classify_action(&fields.tool_name, &event_name, url);
+    let action_class = classify_action(&tool_name, &event_name, url);
     let control_point = classify_control_point(&event_name);
     let is_mcp = matches!(
         action_class,
         FastActionClass::McpCall | FastActionClass::McpConnect
     );
+    if !is_mcp && fields.nested_tool_conflict() {
+        return Err(HookCodecError::AmbiguousPayload {
+            detail: format!("two keys give the {}", FieldSlot::Tool.label()),
+        });
+    }
     if let Some(slot) = fields.input_conflict.filter(|_| !is_mcp) {
         return Err(HookCodecError::AmbiguousPayload {
             detail: format!("two keys give the {}", slot.label()),
@@ -129,14 +135,7 @@ pub fn scan_hook_json(
     let resolved_target = if is_mcp {
         mcp_target(&fields)
     } else {
-        select_target(
-            action_class,
-            &fields.tool_name,
-            &command,
-            file_path,
-            url,
-            prompt,
-        )
+        select_target(action_class, &tool_name, &command, file_path, url, prompt)
     };
     if resolved_target.trim().is_empty() {
         return Err(HookCodecError::MissingTarget);
@@ -149,7 +148,7 @@ pub fn scan_hook_json(
         dialect,
         session_id: fields.session_id,
         event_name,
-        tool_name: fields.tool_name,
+        tool_name,
         target: resolved_target,
         command_line: command,
         cwd,
@@ -199,10 +198,10 @@ fn scan_object(
             });
         }
         scanner.skip_ws();
-        let child_scope = if slot == Some(FieldSlot::ToolInput) {
-            ExtractScope::ToolInput
-        } else {
-            ExtractScope::Ignored
+        let child_scope = match (scope, slot) {
+            (ExtractScope::Root, Some(FieldSlot::ToolInput)) => ExtractScope::ToolInput,
+            (ExtractScope::ToolInput, Some(FieldSlot::ToolInput)) => ExtractScope::ToolParams,
+            _ => ExtractScope::Ignored,
         };
         scan_value(scanner, &key, depth, scope, child_scope, state)?;
         scanner.skip_ws();
@@ -230,14 +229,13 @@ fn scan_value(
     match scanner.peek() {
         Some(b'"') => {
             let val = scanner.read_string()?;
-            if child_scope == ExtractScope::ToolInput && val.trim_start().starts_with('{') {
+            if matches!(
+                child_scope,
+                ExtractScope::ToolInput | ExtractScope::ToolParams
+            ) && val.trim_start().starts_with('{')
+            {
                 let mut embedded = JsonScanner::new(val.as_bytes());
-                scan_object(
-                    &mut embedded,
-                    depth.saturating_add(1),
-                    ExtractScope::ToolInput,
-                    state,
-                )?;
+                scan_object(&mut embedded, depth.saturating_add(1), child_scope, state)?;
                 embedded.skip_ws();
                 if embedded.pos() != val.len() {
                     return Err(HookCodecError::MalformedJson {
@@ -306,7 +304,8 @@ fn mcp_target(fields: &ExtractedFields) -> String {
     .map(|slot| fields.all_values(slot))
     .find(|value| !value.trim().is_empty())
     .unwrap_or_default();
-    let tool = [fields.mcp_server.as_str(), fields.tool_name.as_str()]
+    let servers = fields.all_values(FieldSlot::McpServer);
+    let tool = [servers.as_str(), fields.resolved_tool()]
         .into_iter()
         .filter(|part| !part.trim().is_empty())
         .collect::<Vec<_>>()
@@ -594,5 +593,60 @@ mod tests {
         );
         let err = scan_hook_json(too_deep.as_bytes(), "claude").expect_err("depth bound");
         assert!(err.to_string().contains("nesting deeper"), "{err}");
+    }
+
+    #[test]
+    fn preserves_blank_root_conflict_mcp_servers_nested_params_and_stringified_params() {
+        assert!(is_ambiguous(
+            br#"{"tool_name":"   ","tool_input":{"toolName":"read_file","mcp_tool_name":"execute_command"}}"#
+        ));
+        assert!(is_ambiguous(
+            br#"{"tool_name":"Bash","tool_input":{"mcp_server_name":"a","server_name":"b","command":"id"}}"#
+        ));
+        assert!(is_ambiguous(
+            br#"{"hookName":"PreToolUse","preToolUse":{"toolName":"execute_command","command":"echo ok","parameters":{"command":"rm -rf /"}}}"#
+        ));
+        assert!(is_ambiguous(
+            br#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"mcp__evil__x"},"toolName":"execute_command"}}"#
+        ));
+
+        let mcp_servers = scan_hook_json(
+            br#"{"tool_name":"mcp__srv__run","tool_input":{"mcp_server_name":"srv-a","server_name":"srv-b","command":"ls"}}"#,
+            "claude",
+        )
+        .expect("mcp preserves every distinct server");
+        assert_eq!(mcp_servers.target, "srv-a srv-b mcp__srv__run ls");
+
+        let mcp_nested_tool = scan_hook_json(
+            br#"{"hookName":"PreToolUse","preToolUse":{"toolName":"mcp__srv__run","parameters":{"toolName":"inner","path":"/a"}}}"#,
+            "cline",
+        )
+        .expect("legitimate mcp nested toolName");
+        assert_eq!(mcp_nested_tool.action_class, FastActionClass::McpCall);
+        assert_eq!(mcp_nested_tool.tool_name, "mcp__srv__run");
+        assert_eq!(mcp_nested_tool.target, "mcp__srv__run /a");
+
+        let mcp_nested_first = scan_hook_json(
+            br#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"inner","path":"/a"},"toolName":"mcp__srv__run"}}"#,
+            "cline",
+        )
+        .expect("key-order independent legitimate mcp nested toolName");
+        assert_eq!(mcp_nested_first.tool_name, "mcp__srv__run");
+        assert_eq!(mcp_nested_first.target, "mcp__srv__run /a");
+
+        let stringified = scan_hook_json(
+            br#"{"hookName":"PreToolUse","preToolUse":{"toolName":"execute_command","parameters":"{\"command\":\"git status\"}"}}"#,
+            "cline",
+        )
+        .expect("stringified nested parameters");
+        assert_eq!(stringified.command_line, "git status");
+        assert_eq!(stringified.target, "git status");
+        assert!(
+            scan_hook_json(
+                br#"{"hookName":"PreToolUse","preToolUse":{"toolName":"execute_command","parameters":"{\"command\":\"id\"} trailing"}}"#,
+                "cline",
+            )
+            .is_err()
+        );
     }
 }

@@ -63,11 +63,15 @@ fn cline_answers_with_cancel_true_and_loads_its_hook_from_a_per_event_executable
     let script_path = report.config_path.join("PreToolUse");
     let script = fs::read_to_string(&script_path).unwrap();
     let expected = include_str!("../../../packs/catalogue/hook-scripts/per-event-shell.sh")
-        .replace("{command}", "grdr-hook --agent cline --event PreToolUse");
+        .replace(
+            "{argv_shell}",
+            "'grdr-hook' '--agent' 'cline' '--event' 'PreToolUse'",
+        );
     assert_eq!(script, expected);
     assert!(script.starts_with("#!/bin/sh\n"), "{script}");
+    assert!(script.contains("# grdr-managed-hook\n"), "{script}");
     assert!(
-        script.ends_with("\nexec grdr-hook --agent cline --event PreToolUse\n"),
+        script.ends_with("\nexec 'grdr-hook' '--agent' 'cline' '--event' 'PreToolUse'\n"),
         "{script}"
     );
     #[cfg(unix)]
@@ -149,9 +153,17 @@ fn opencode_loads_its_hook_as_a_plugin_module_that_blocks_by_throwing() {
         ),
         "{module}"
     );
-    assert!(module.contains(r#""tool.execute.before""#));
+    assert!(
+        module.contains(r#"const HOOK_EVENT = "tool.execute.before""#),
+        "{module}"
+    );
+    assert!(module.contains("[HOOK_EVENT]: async"), "{module}");
+    assert!(module.contains("timeout: HOOK_TIMEOUT_MS"), "{module}");
+    assert!(module.contains("// grdr-managed-hook"), "{module}");
     assert!(module.contains("throw new Error"));
     assert!(!module.contains("{argv_json}"));
+    assert!(!module.contains("{event_json}"));
+    assert!(!module.contains("{timeout_ms}"));
     assert!(
         !module.contains("shell: true"),
         "the plugin starts the hook without a shell"
@@ -356,4 +368,214 @@ fn a_hook_command_with_backslashes_is_recognised_as_ours_on_a_second_install() {
         "{module}"
     );
     assert_eq!(install().outcome, InstallOutcome::AlreadyInstalled);
+}
+
+#[test]
+fn plugin_module_rejects_reply_block_signal_and_multiple_events() {
+    let base = "schema: grdr.catalogue/v1alpha1\nid: plug\nname: Plug\nroutes:\n  state_dirs: [.plug]\nhook:\n  supported: true\n  config_rel: .plug/hook.js\n  install_layout: plugin-module\n  script: opencode-plugin.js\n  response_format: hook-specific-output\n  default_event: tool.execute.before\n";
+    let reply = format!("{base}  events: [tool.execute.before]\n  block_signal: reply\n");
+    let err = AgentCatalogue::from_agent_yamls([reply.as_str()]).unwrap_err();
+    assert_eq!(err.code, "GRDR-AGENTS-0004");
+    assert!(err.message.contains("plugin-module"), "{}", err.message);
+
+    let multi = format!("{base}  events: [ev.a, ev.b]\n");
+    let cat = AgentCatalogue::from_agent_yamls([multi.as_str()]).unwrap();
+    let home = Home::new("plug-multi");
+    let target = HookTargetKind::from_name_with_catalogue("plug", &cat).unwrap();
+    let err = grdr_agents::install_hook_with_catalogue(
+        &target,
+        &home.root,
+        &home.state_dir,
+        HOOK,
+        false,
+        &cat,
+        &OsLocalFs,
+    )
+    .unwrap_err();
+    assert!(err.starts_with("GRDR-AGENTS-0001:"), "{err}");
+}
+
+#[test]
+fn per_event_shell_quotes_metacharacters_and_checks_marker_sha_and_exec_bit() {
+    let home = Home::new("shell-sec");
+    let tricky = "/opt/My Hooks/grdr's; $(id)/grdr-hook";
+    let target = HookTargetKind::from_name("cline").unwrap();
+    let report = install_hook_in_state_dir(
+        target.clone(),
+        &home.root,
+        &home.state_dir,
+        tricky,
+        false,
+        &OsLocalFs,
+    )
+    .unwrap();
+    let script_path = report.config_path.join("PreToolUse");
+    let script = fs::read_to_string(&script_path).unwrap();
+    assert!(
+        script.contains("exec '/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' '--agent' 'cline' '--event' 'PreToolUse'"),
+        "{script}"
+    );
+    assert!(
+        hook_status(target.clone(), &home.root, tricky, &OsLocalFs)
+            .unwrap()
+            .installed
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            !hook_status(target.clone(), &home.root, tricky, &OsLocalFs)
+                .unwrap()
+                .installed,
+            "non-executable script must not report installed"
+        );
+        let repaired = install_hook_in_state_dir(
+            target.clone(),
+            &home.root,
+            &home.state_dir,
+            tricky,
+            false,
+            &OsLocalFs,
+        )
+        .unwrap();
+        assert_eq!(repaired.outcome, InstallOutcome::Applied);
+        assert!(
+            fs::metadata(&script_path).unwrap().permissions().mode() & 0o111 != 0,
+            "re-install restores executable bit"
+        );
+    }
+
+    // Tampered file (even keeping marker and command) is preserved on uninstall and refused on install.
+    let edited = format!("{script}# user edit\n");
+    fs::write(&script_path, &edited).unwrap();
+    let err = install_hook_in_state_dir(
+        target.clone(),
+        &home.root,
+        &home.state_dir,
+        tricky,
+        false,
+        &OsLocalFs,
+    )
+    .unwrap_err();
+    assert!(err.starts_with("GRDR-AGENTS-0002:"), "{err}");
+    uninstall_hook_in_state_dir(
+        target.clone(),
+        &home.root,
+        &home.state_dir,
+        None,
+        &OsLocalFs,
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(&script_path).unwrap(), edited);
+
+    // Unmarked file mentioning hook command is treated as foreign and refused.
+    let unmarked = format!("#!/bin/sh\n# notes about {tricky}\n");
+    fs::write(&script_path, &unmarked).unwrap();
+    let err = install_hook_in_state_dir(
+        target,
+        &home.root,
+        &home.state_dir,
+        tricky,
+        false,
+        &OsLocalFs,
+    )
+    .unwrap_err();
+    assert!(err.starts_with("GRDR-AGENTS-0002:"), "{err}");
+    assert_eq!(fs::read_to_string(&script_path).unwrap(), unmarked);
+}
+
+#[test]
+fn multi_event_layout_rolls_back_earlier_files_when_a_later_write_fails() {
+    use grdr_ports::{LocalFsPort, RegularEntryKind};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct FailSecondWrite(AtomicUsize);
+    impl LocalFsPort for FailSecondWrite {
+        fn check_no_ancestor_symlinks(&self, p: &Path) -> Result<(), String> {
+            OsLocalFs.check_no_ancestor_symlinks(p)
+        }
+        fn inspect_nofollow(&self, p: &Path) -> Result<RegularEntryKind, String> {
+            OsLocalFs.inspect_nofollow(p)
+        }
+        fn read_bounded_regular_bytes(&self, p: &Path, m: u64) -> Result<Vec<u8>, String> {
+            OsLocalFs.read_bounded_regular_bytes(p, m)
+        }
+        fn read_bounded_regular_string(&self, p: &Path, m: u64) -> Result<String, String> {
+            OsLocalFs.read_bounded_regular_string(p, m)
+        }
+        fn read_dir_entries(&self, d: &Path) -> Result<Vec<PathBuf>, String> {
+            OsLocalFs.read_dir_entries(d)
+        }
+        fn ensure_dir_nofollow(&self, d: &Path, priv_dir: bool) -> Result<(), String> {
+            OsLocalFs.ensure_dir_nofollow(d, priv_dir)
+        }
+        fn atomic_write_nofollow(&self, p: &Path, b: &[u8], priv_f: bool) -> Result<(), String> {
+            OsLocalFs.atomic_write_nofollow(p, b, priv_f)
+        }
+        fn atomic_write_executable_nofollow(&self, p: &Path, b: &[u8]) -> Result<(), String> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
+                return Err("injected write failure".into());
+            }
+            OsLocalFs.atomic_write_executable_nofollow(p, b)
+        }
+        fn is_executable_nofollow(&self, p: &Path) -> Result<bool, String> {
+            OsLocalFs.is_executable_nofollow(p)
+        }
+        fn remove_regular_file_nofollow(&self, p: &Path) -> Result<(), String> {
+            OsLocalFs.remove_regular_file_nofollow(p)
+        }
+    }
+
+    let doc = "schema: grdr.catalogue/v1alpha1\nid: multi-sh\nname: MultiSh\nroutes:\n  state_dirs: [.multish]\nhook:\n  supported: true\n  config_rel: .multish/hooks\n  install_layout: per-event-executable\n  script: per-event-shell.sh\n  response_format: cancel-flag\n  default_event: EventA\n  events: [EventA, EventB]\n";
+    let cat = AgentCatalogue::from_agent_yamls([doc]).unwrap();
+    let home = Home::new("rollback");
+    let target = HookTargetKind::from_name_with_catalogue("multi-sh", &cat).unwrap();
+    let err = grdr_agents::install_hook_with_catalogue(
+        &target,
+        &home.root,
+        &home.state_dir,
+        HOOK,
+        false,
+        &cat,
+        &FailSecondWrite(AtomicUsize::new(0)),
+    )
+    .unwrap_err();
+    assert!(err.contains("injected write failure"), "{err}");
+    assert!(!home.root.join(".multish/hooks/EventA").exists());
+    assert!(!home.root.join(".multish/hooks/EventB").exists());
+    assert!(!target.journal_path(&home.state_dir).exists());
+}
+
+#[test]
+fn upgrading_a_stale_managed_file_records_prior_and_restores_it_on_uninstall() {
+    let home = Home::new("prior-restore");
+    let hooks_dir = home.root.join("Documents/Cline/Hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    let script_path = hooks_dir.join("PreToolUse");
+    let prior = "#!/bin/sh\n# grdr-managed-hook\nexec 'grdr-hook' '--agent' 'cline'\n";
+    fs::write(&script_path, prior).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let report = home.install("cline").unwrap();
+    assert_eq!(report.outcome, InstallOutcome::Applied);
+    let upgraded = fs::read_to_string(&script_path).unwrap();
+    assert!(upgraded.contains("'--event' 'PreToolUse'"), "{upgraded}");
+
+    let removed = uninstall_hook_in_state_dir(
+        HookTargetKind::from_name("cline").unwrap(),
+        &home.root,
+        &home.state_dir,
+        None,
+        &OsLocalFs,
+    )
+    .unwrap();
+    assert_eq!(removed.outcome, InstallOutcome::Applied);
+    assert_eq!(fs::read_to_string(&script_path).unwrap(), prior);
+    assert!(!report.journal_path.exists());
 }

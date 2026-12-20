@@ -1902,8 +1902,8 @@ fn hook_bound_pre_event_never_takes_the_post_action_offline_allow() {
         .expect("run grdr-hook");
         assert_eq!(
             out.status.code(),
-            Some(0),
-            "--event {bound} must answer with a deny, not the offline allow"
+            Some(2),
+            "--event {bound} with unconfirmed payload event PostToolUse must deny and exit 2"
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(

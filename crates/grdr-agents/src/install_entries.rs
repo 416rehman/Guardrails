@@ -337,14 +337,46 @@ pub(crate) fn remove_grdr_entries(
     changed
 }
 
+/// Wraps one argument in POSIX single quotes so `/bin/sh` never splits or interprets it.
+pub(crate) fn posix_shell_quote(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len().saturating_add(2));
+    out.push('\'');
+    for ch in arg.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn quote_if_needed(arg: &str) -> String {
+    let safe = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@'));
+    if safe {
+        arg.to_owned()
+    } else {
+        posix_shell_quote(arg)
+    }
+}
+
 /// The command one hook entry runs; `--event` binds the entry's phase so the shim never has to
-/// infer pre-action or post-action from the payload alone.
+/// infer pre-action or post-action from the payload alone. Elements with whitespace or shell
+/// metacharacters are POSIX-single-quoted.
 pub(crate) fn format_hook_command(
     manifest: &AgentManifest,
     hook_command: &str,
     event_key: &str,
 ) -> String {
-    hook_command_argv(manifest, hook_command, event_key).join(" ")
+    hook_command_argv(manifest, hook_command, event_key)
+        .into_iter()
+        .map(|arg| quote_if_needed(&arg))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The same command as separate arguments, for an agent that starts it without a shell.
@@ -487,5 +519,24 @@ mod tests {
             let (again, _, _) = compute_hook_preview(manifest, Some(&updated), path, HOOK).unwrap();
             assert_eq!(again, MergeOutcome::AlreadyPresent, "{id}");
         }
+    }
+
+    #[test]
+    fn format_hook_command_quotes_spaces_and_shell_metacharacters() {
+        let manifest = claude();
+        assert_eq!(
+            format_hook_command(&manifest, HOOK, "PreToolUse"),
+            "/opt/grdr/grdr-hook --agent claude-code --event PreToolUse"
+        );
+        let tricky = "/opt/My Hooks/grdr's; $(id)/grdr-hook";
+        let formatted = format_hook_command(&manifest, tricky, "PreToolUse");
+        assert_eq!(
+            formatted,
+            "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' --agent claude-code --event PreToolUse"
+        );
+        assert_eq!(
+            posix_shell_quote(tricky),
+            "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook'"
+        );
     }
 }

@@ -53,10 +53,12 @@ pub(crate) fn parse_hook_script(
             format!("agent `{id}` names unknown hook.script `{name}`"),
         )
     })?;
-    if !crate::install_layout::script_places_command(text) {
+    if !crate::install_layout::script_valid_for_layout(layout, text) {
         return Err(cat_err(
             "GRDR-AGENTS-0004",
-            format!("hook.script `{name}` of `{id}` has no place for the hook command"),
+            format!(
+                "hook.script `{name}` of `{id}` is missing the ownership marker or required placeholders"
+            ),
         ));
     }
     Ok(Some(name.clone()))
@@ -71,6 +73,7 @@ pub(crate) fn all_registered_events(installed: &[String], observed: Vec<String>)
 
 pub(crate) fn parse_hook_format(
     hook_map: &BTreeMap<String, YamlValue>,
+    layout: HookInstallLayout,
     id: &str,
 ) -> Result<Option<HookFormat>, CodedError> {
     let Some(raw) = opt_clean_str(hook_map, "response_format", "GRDR-AGENTS-0004")? else {
@@ -106,6 +109,14 @@ pub(crate) fn parse_hook_format(
             )
         })?,
     };
+    if layout == HookInstallLayout::PluginModule && block_signal == BlockSignal::Reply {
+        return Err(cat_err(
+            "GRDR-AGENTS-0004",
+            format!(
+                "agent `{id}` cannot use hook.block_signal `reply` with hook.install_layout `plugin-module`"
+            ),
+        ));
+    }
     let default_event =
         opt_clean_str(hook_map, "default_event", "GRDR-AGENTS-0004")?.ok_or_else(|| {
             cat_err(

@@ -62,6 +62,9 @@ fn script_paths(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
+        if !path.is_file() {
+            continue;
+        }
         println!("cargo:rerun-if-changed={}", path.display());
         paths.push(path);
     }

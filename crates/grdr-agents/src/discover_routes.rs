@@ -120,11 +120,16 @@ pub(crate) fn scan_manifest_filesystem_routes(
     {
         let hook_cfg = home_dir.join(&manifest.hook.config_rel);
         if manifest.hook.install_layout != HookInstallLayout::JsonFile {
-            if install_layout::status_installed(manifest, home_dir, hook_command, fs)
-                .is_ok_and(|installed| installed)
-            {
-                matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
-                *hook_installed = true;
+            match install_layout::status_installed(manifest, home_dir, hook_command, fs) {
+                Ok(true) => {
+                    matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
+                    *hook_installed = true;
+                }
+                Ok(false) => {}
+                Err(err) => warnings.push(format!(
+                    "Could not inspect hook layout at {} ({err})",
+                    hook_cfg.display()
+                )),
             }
         } else if fs.is_regular_file_nofollow(&hook_cfg) {
             matched_routes.push(format!("hook:{}", manifest.hook.config_rel));
@@ -344,5 +349,74 @@ pub(crate) fn empty_report(device_name: &str, profile: InstallProfile) -> Discov
         scanned_paths: Vec::new(),
         warnings: vec!["Failed loading embedded P14 agent catalogue.".into()],
         scanned_at: Timestamp::now(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalogue::AgentCatalogue;
+    use grdr_ports::RegularEntryKind;
+
+    struct ErrOnInspectFs;
+    impl LocalFsPort for ErrOnInspectFs {
+        fn check_no_ancestor_symlinks(&self, _: &Path) -> Result<(), String> {
+            Ok(())
+        }
+        fn inspect_nofollow(&self, _: &Path) -> Result<RegularEntryKind, String> {
+            Err("permission denied".into())
+        }
+        fn read_bounded_regular_bytes(&self, _: &Path, _: u64) -> Result<Vec<u8>, String> {
+            Err("permission denied".into())
+        }
+        fn read_bounded_regular_string(&self, _: &Path, _: u64) -> Result<String, String> {
+            Err("permission denied".into())
+        }
+        fn read_dir_entries(&self, _: &Path) -> Result<Vec<PathBuf>, String> {
+            Err("permission denied".into())
+        }
+        fn ensure_dir_nofollow(&self, _: &Path, _: bool) -> Result<(), String> {
+            Err("permission denied".into())
+        }
+        fn atomic_write_nofollow(&self, _: &Path, _: &[u8], _: bool) -> Result<(), String> {
+            Err("permission denied".into())
+        }
+        fn remove_regular_file_nofollow(&self, _: &Path) -> Result<(), String> {
+            Err("permission denied".into())
+        }
+    }
+
+    #[test]
+    fn layout_status_errors_are_recorded_in_warnings() {
+        let cat = AgentCatalogue::embedded().unwrap();
+        let cline = cat.resolve("cline").unwrap();
+        let mut matched = Vec::new();
+        let mut primary = None;
+        let mut installed = false;
+        let mut mcp = Vec::new();
+        let mut scanned = Vec::new();
+        let mut warnings = Vec::new();
+        scan_manifest_filesystem_routes(
+            cline,
+            Some(Path::new("/home/u")),
+            None,
+            None,
+            "grdr-hook",
+            &ErrOnInspectFs,
+            &mut matched,
+            &mut primary,
+            &mut installed,
+            &mut mcp,
+            &mut scanned,
+            &mut warnings,
+        );
+        assert!(!installed);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Could not inspect hook layout")
+                    && w.contains("permission denied")),
+            "{warnings:?}"
+        );
     }
 }

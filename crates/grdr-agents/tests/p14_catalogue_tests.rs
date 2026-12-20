@@ -456,12 +456,21 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
         &TestFs,
     )
     .unwrap();
-    let rounding = dry
-        .timeout_rounding
-        .expect("claude-code takes whole seconds");
+    assert!(dry.timeout_rounding.is_none());
+    assert!(dry.preview_json.contains("\"timeout\": 5"));
+    let auggie = install_hook_in_state_dir(
+        HookTargetKind::from_name("auggie").unwrap(),
+        &root,
+        &state_dir,
+        "grdr-hook",
+        true,
+        &TestFs,
+    )
+    .unwrap();
+    let rounding = auggie.timeout_rounding.expect("auggie takes whole seconds");
     assert_eq!(rounding.declared_ms, 250);
     assert_eq!(rounding.written_ms, 1000);
-    assert!(dry.preview_json.contains("\"timeout\": 1"));
+    assert!(auggie.preview_json.contains("\"timeout\": 1"));
     let cursor = install_hook_in_state_dir(
         HookTargetKind::Cursor,
         &root,
