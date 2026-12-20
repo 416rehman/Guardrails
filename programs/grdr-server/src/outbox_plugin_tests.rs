@@ -1328,12 +1328,13 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
         .expect("egress");
     let _cached = worker
         .plugin_hosts
-        .get_or_build_host(
+        .get_or_build_host_async(
             &org,
             &spec,
             &BTreeMap::from([("rot_secret".to_owned(), "v1".to_owned())]),
             &egress,
         )
+        .await
         .expect("build cached host with v1 secret");
     let before = worker.plugin_hosts.integration_snapshots_for_org(&org);
     assert_eq!(before.len(), 1);
@@ -1345,12 +1346,13 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
     assert!(blocked.host_constraints_blocked());
     let blocked_err = worker
         .plugin_hosts
-        .get_or_build_host(
+        .get_or_build_host_async(
             &org,
             &spec,
             &BTreeMap::from([("rot_secret".to_owned(), "v1".to_owned())]),
             &blocked,
         )
+        .await
         .err()
         .expect("blocked egress policy must fail closed");
     assert!(matches!(
@@ -1360,12 +1362,13 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
 
     let _cached_again = worker
         .plugin_hosts
-        .get_or_build_host(
+        .get_or_build_host_async(
             &org,
             &spec,
             &BTreeMap::from([("rot_secret".to_owned(), "v1".to_owned())]),
             &egress,
         )
+        .await
         .expect("rebuild cached host");
 
     // Probe when `rot_secret` is absent must evict stale entry and surface Degraded readiness.
@@ -1938,6 +1941,38 @@ fn security_regressions_b3_b5_h2_h3() {
         &eg_ca2,
     );
     assert_ne!(d1, d2, "rotating custom CA PEM must change cache digest");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_private_plugin_cwd_fails_closed_and_uses_random_leaf() {
+    assert!(super::plugin_sandbox::create_private_plugin_cwd_in(None).is_err());
+    assert!(
+        super::plugin_sandbox::create_private_plugin_cwd_in(Some(Path::new("relative\\dir")))
+            .is_err()
+    );
+    let base = crate::boot_config::private_test_base_dir()
+        .join(format!("plugin-cwd-test-{}", uuid::Uuid::now_v7().simple()));
+    crate::boot_config::create_private_scratch_dir(&base);
+    let cwd = super::plugin_sandbox::create_private_plugin_cwd_in(Some(&base))
+        .expect("private cwd created");
+    let leaf = cwd
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("utf8 leaf");
+    assert_eq!(leaf.len(), 32);
+    assert!(leaf.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert!(
+        std::fs::read_dir(&cwd.path)
+            .expect("read_dir")
+            .next()
+            .is_none()
+    );
+    let path = cwd.path.clone();
+    drop(cwd);
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 impl GrpcPluginManager {

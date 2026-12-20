@@ -4,25 +4,20 @@
 //! Out-of-process gRPC plugin supervisor registry and destination health mapping for `grdr-server`.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use grdr_egress::EgressPolicy;
 use grdr_integrations::adapter::{AdapterDeliverRequest, AdapterHealthStatus, IntegrationAdapter};
 use grdr_integrations::manifest::ConnectorHealth;
-use grdr_integrations::plugin_creds::{PluginCredentialKind, PluginRegistration};
-use grdr_integrations::plugin_host::{GrpcPluginConfig, GrpcPluginHost, PluginPlatform};
+use grdr_integrations::plugin_host::GrpcPluginHost;
 use grdr_ports::OrgId;
-use grdr_schema::limits::load_embedded_limits;
 use jiff::Timestamp;
 
 use super::deliver::DispatchError;
 use super::dispatch::{DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDispatchPayload};
 use super::plugin_creds::{DeclaredPluginEntry, map_plugin_dispatch_err, undeclared_host_status};
 pub use super::plugin_creds::{GrpcPluginCredentialSpec, GrpcPluginSpec};
-use super::plugin_payload::{build_delivery_items, build_host_cache_digest, sanitize_error_text};
-use super::plugin_platform::ServerOsPluginPlatform;
-use super::secrets::secret_refs;
+use super::plugin_payload::{build_delivery_items, sanitize_error_text};
 
 pub(super) struct ManagedPluginEntry {
     pub(super) cache_digest: String,
@@ -154,6 +149,12 @@ impl GrpcPluginManager {
     }
 
     pub fn evict_org_hosts(&self, org_id: &OrgId) {
+        for host in self.take_org_hosts(org_id) {
+            let _ = host.stop_sync();
+        }
+    }
+
+    pub(super) fn take_org_hosts(&self, org_id: &OrgId) -> Vec<Arc<GrpcPluginHost>> {
         let mut to_stop = Vec::new();
         if let Ok(mut entries) = self.entries.lock() {
             let existing = std::mem::take(&mut *entries);
@@ -165,9 +166,7 @@ impl GrpcPluginManager {
                 }
             }
         }
-        for host in to_stop {
-            let _ = host.stop_sync();
-        }
+        to_stop
     }
 
     /// Runs one supervision step on every host so idle crashed plugins are noticed and restarted.
@@ -265,189 +264,6 @@ impl GrpcPluginManager {
             .collect()
     }
 
-    pub(crate) fn get_or_build_host(
-        &self,
-        org_id: &OrgId,
-        dest: &OutboxDestinationSpec,
-        org_secrets: &BTreeMap<String, String>,
-        egress: &EgressPolicy,
-    ) -> Result<Arc<GrpcPluginHost>, DispatchError> {
-        let refs = secret_refs(dest);
-        let cache_digest = build_host_cache_digest(dest, &refs, org_secrets, egress);
-        let fp = dest.route_fingerprint();
-        let key = (org_id.clone(), dest.destination_id.clone());
-        if let Ok(guard) = self.entries.lock()
-            && let Some(existing) = guard.get(&key)
-        {
-            let hit = existing.cache_digest == cache_digest;
-            #[cfg(test)]
-            let hit = hit || (existing.test_override && existing.route_fingerprint == fp);
-            if hit {
-                return Ok(Arc::clone(&existing.host));
-            }
-        }
-
-        let Some(plugin) = &dest.sink_kind.settings.plugin else {
-            self.evict_stale_entry(&key, &cache_digest, &fp);
-            return Err(DispatchError::Permanent(
-                "destination is not a gRPC plugin sink".to_owned(),
-            ));
-        };
-        let plugin_id = &plugin.plugin_id;
-        let binary_path = &plugin.binary_path;
-        let binary_sha256 = &plugin.binary_sha256;
-        let signing_identity = &plugin.signing_identity;
-        let ipc_endpoint = &plugin.ipc_endpoint;
-        let pgp_keyring_path = &plugin.pgp_keyring_path;
-        let credential_flow = &plugin.credential_flow;
-        let settings = &plugin.settings;
-        let capture_ceiling = &plugin.capture_ceiling;
-
-        if egress.host_constraints_blocked() {
-            self.evict_stale_entry(&key, &cache_digest, &fp);
-            return Err(DispatchError::Permanent(
-                "plugin egress policy blocked all hosts after disjoint constraint intersection"
-                    .to_owned(),
-            ));
-        }
-
-        let default_ttl = match load_embedded_limits() {
-            Ok(l) => l.server.integrations.plugin_credential_max_ttl_secs,
-            Err(e) => {
-                self.evict_stale_entry(&key, &cache_digest, &fp);
-                return Err(DispatchError::Permanent(e.to_string()));
-            }
-        };
-        let (root_credential, ttl_secs, cred_kind) = match credential_flow {
-            Some(spec) => match spec.resolve(org_secrets) {
-                Ok((cred, ttl)) => (Some(cred), ttl, spec.credential_kind()),
-                Err(err) => {
-                    self.evict_stale_entry(&key, &cache_digest, &fp);
-                    return Err(err);
-                }
-            },
-            None => (None, default_ttl, PluginCredentialKind::OAuthAccessToken),
-        };
-        let cfg = GrpcPluginConfig {
-            instance_id: dest.destination_id.clone(),
-            organisation_id: org_id.as_str().to_owned(),
-            registration: PluginRegistration {
-                plugin_id: plugin_id.clone(),
-                unix_socket_path: ipc_endpoint.clone(),
-                binary_sha256: binary_sha256.clone(),
-                signing_identity: signing_identity.clone(),
-                credential_kind: cred_kind,
-                allowed_egress_hosts: dest.host_constraints.clone(),
-            },
-            binary_path: PathBuf::from(binary_path),
-            settings: settings.clone(),
-            capture_ceiling: *capture_ceiling,
-            root_credential,
-            credential_ttl_secs: ttl_secs,
-            egress: egress.clone(),
-        };
-        let platform: Arc<dyn PluginPlatform> = Arc::new(ServerOsPluginPlatform {
-            plugin_id: plugin_id.clone(),
-            pgp_keyring_path: pgp_keyring_path.as_deref().map(PathBuf::from),
-            allow_partial_containment: false,
-        });
-        let host = match GrpcPluginHost::new(cfg, platform) {
-            Ok(h) => Arc::new(h),
-            Err(e) => {
-                self.evict_stale_entry(&key, &cache_digest, &fp);
-                return Err(DispatchError::Permanent(e.to_string()));
-            }
-        };
-        let mut to_stop = None;
-        let selected = if let Ok(mut guard) = self.entries.lock() {
-            if let Some(existing) = guard.get(&key) {
-                let hit = existing.cache_digest == cache_digest;
-                #[cfg(test)]
-                let hit = hit || (existing.test_override && existing.route_fingerprint == fp);
-                if hit {
-                    to_stop = Some(Arc::clone(&host));
-                    Arc::clone(&existing.host)
-                } else {
-                    to_stop = guard
-                        .insert(
-                            key.clone(),
-                            ManagedPluginEntry {
-                                cache_digest,
-                                route_fingerprint: fp,
-                                plugin_id: plugin_id.clone(),
-                                host: Arc::clone(&host),
-                                #[cfg(test)]
-                                test_override: false,
-                            },
-                        )
-                        .map(|old| old.host);
-                    host
-                }
-            } else {
-                guard.insert(
-                    key.clone(),
-                    ManagedPluginEntry {
-                        cache_digest,
-                        route_fingerprint: fp,
-                        plugin_id: plugin_id.clone(),
-                        host: Arc::clone(&host),
-                        #[cfg(test)]
-                        test_override: false,
-                    },
-                );
-                host
-            }
-        } else {
-            host
-        };
-        if let Some(old_host) = to_stop {
-            let _ = old_host.stop_sync();
-        }
-        self.set_declared_probe_error(&key, None);
-        Ok(selected)
-    }
-
-    pub(crate) fn record_probe_error(
-        &self,
-        org_id: &OrgId,
-        dest_id: &str,
-        raw_err: &str,
-    ) -> String {
-        let key = (org_id.clone(), dest_id.to_owned());
-        let msg = sanitize_error_text(raw_err);
-        let removed = self
-            .entries
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(&key))
-            .map(|e| e.host);
-        if let Some(host) = removed {
-            let _ = host.stop_sync();
-        }
-        self.set_declared_probe_error(&key, Some(msg.clone()));
-        msg
-    }
-
-    fn evict_stale_entry(&self, key: &(OrgId, String), expected_digest: &str, expected_fp: &str) {
-        let removed = self.entries.lock().ok().and_then(|mut guard| {
-            let existing = guard.get(key)?;
-            let keep = existing.cache_digest == expected_digest;
-            #[cfg(test)]
-            let keep =
-                keep || (existing.test_override && existing.route_fingerprint == expected_fp);
-            #[cfg(not(test))]
-            let _ = expected_fp;
-            if keep {
-                None
-            } else {
-                guard.remove(key).map(|e| e.host)
-            }
-        });
-        if let Some(host) = removed {
-            let _ = host.stop_sync();
-        }
-    }
-
     pub(super) fn set_declared_probe_error(&self, key: &(OrgId, String), error: Option<String>) {
         if let Ok(mut declared) = self.declared.lock()
             && let Some(entry) = declared.get_mut(key)
@@ -467,7 +283,9 @@ pub async fn dispatch_grpc_plugin(
     now: Timestamp,
 ) -> Result<grdr_egress::DeliveryOutcome, DispatchError> {
     let items = build_delivery_items(dispatch, dest, now)?;
-    let host = hosts.get_or_build_host(org_id, dest, org_secrets, egress)?;
+    let host = hosts
+        .get_or_build_host_async(org_id, dest, org_secrets, egress)
+        .await?;
     let total_bytes: usize = items.iter().map(|i| i.payload_json.len()).sum();
     let req = AdapterDeliverRequest {
         instance_id: dest.destination_id.clone(),

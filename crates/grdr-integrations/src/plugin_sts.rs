@@ -127,6 +127,7 @@ pub(crate) fn parse_sts_credentials_xml(
     region: &str,
     role_session_name: &str,
 ) -> Result<MintedShortLivedCredential, IntegrationError> {
+    let xml = strip_optional_xml_prolog(xml)?;
     if xml.contains("<!") || xml.contains("<?") {
         return Err(IntegrationError::PluginCredentialExchange(
             "STS XML contains forbidden declaration, entity, CDATA, comment, or processing instruction"
@@ -312,6 +313,32 @@ fn extract_unique_element<'a>(
         )));
     }
     Ok(inner)
+}
+
+fn strip_optional_xml_prolog(xml: &str) -> Result<&str, IntegrationError> {
+    let trimmed = xml.trim_start();
+    let Some(rest) = trimmed.strip_prefix("<?xml") else {
+        return Ok(xml);
+    };
+    if !rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+        return Err(IntegrationError::PluginCredentialExchange(
+            "STS XML contains invalid processing instruction".into(),
+        ));
+    }
+    let Some(close_rel) = rest.find("?>") else {
+        return Err(IntegrationError::PluginCredentialExchange(
+            "STS XML declaration is missing closing ?>".into(),
+        ));
+    };
+    let attrs = rest.get(..close_rel).unwrap_or("");
+    if attrs.contains('<')
+        || (!attrs.contains("version=\"1.0\"") && !attrs.contains("version='1.0'"))
+    {
+        return Err(IntegrationError::PluginCredentialExchange(
+            "STS XML declaration must specify version 1.0 without nested markup".into(),
+        ));
+    }
+    Ok(rest.get(close_rel.saturating_add(2)..).unwrap_or(""))
 }
 
 fn has_ctrl(value: &str) -> bool {

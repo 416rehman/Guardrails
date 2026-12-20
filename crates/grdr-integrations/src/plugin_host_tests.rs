@@ -1688,12 +1688,21 @@ async fn security_regressions_h1_h2_h5_h6_h7() {
         );
     }
 
-    // H5: STS XML rejects newline attrs, DTD, PIs, and comments.
+    // H5: STS XML allows one leading <?xml version="1.0" ...?> prolog and rejects newline attrs, DTD, PIs, and extra declarations.
     let now = "2026-12-07T00:00:00Z".parse::<Timestamp>().expect("ts");
+    let valid_aws_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIAEXAMPLE</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>tok</SessionToken><Expiration>2026-12-07T01:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>";
+    let parsed_sts =
+        crate::plugin_sts::parse_sts_credentials_xml(valid_aws_xml, 300, now, "us-east-1", "s")
+            .expect("real AWS STS prolog must pass");
+    assert_eq!(parsed_sts.access_key_id.as_deref(), Some("ASIAEXAMPLE"));
     for bad_xml in [
         "<AssumeRoleResult\nid=\"1\"><Credentials><AccessKeyId>A</AccessKeyId><SecretAccessKey>S</SecretAccessKey><SessionToken>T</SessionToken><Expiration>2026-12-07T01:00:00Z</Expiration></Credentials></AssumeRoleResult>",
         "<AssumeRoleResult><Credentials\r\nx=\"1\"><AccessKeyId>A</AccessKeyId><SecretAccessKey>S</SecretAccessKey><SessionToken>T</SessionToken><Expiration>2026-12-07T01:00:00Z</Expiration></Credentials></AssumeRoleResult>",
         "<?xml-stylesheet type=\"text/xsl\" href=\"x\"?><AssumeRoleResult/>",
+        "<?xml version=\"1.0\"?><?xml-stylesheet href=\"x\"?><AssumeRoleResult/>",
+        "<?xml version=\"1.0\"?><!DOCTYPE foo><AssumeRoleResult/>",
+        "<?xml version=\"2.0\"?><AssumeRoleResult/>",
+        "<?xml version=\"1.0\"<AssumeRoleResult/>",
         "<!DOCTYPE foo><AssumeRoleResult/>",
     ] {
         assert!(

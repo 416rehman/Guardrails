@@ -554,7 +554,7 @@ async fn server_os_plugin_platform_end_to_end_host_and_manager() -> TestRes {
             "unexpected Linux manager failure",
         )?;
     }
-    manager.evict_org_hosts(&org);
+    manager.evict_org_hosts_async(&org).await;
     Ok(())
 }
 

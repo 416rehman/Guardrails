@@ -113,7 +113,30 @@ impl SpawnedChildGuard {
         Ok((child, job, cwd))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    fn disarm(
+        mut self,
+    ) -> Result<
+        (
+            Child,
+            Option<super::plugin_sandbox::PluginCgroup>,
+            super::plugin_sandbox::PrivatePluginCwd,
+        ),
+        IntegrationError,
+    > {
+        let child = self
+            .child
+            .take()
+            .ok_or_else(|| IntegrationError::PluginSupervisor("spawned child missing".into()))?;
+        let cgroup = self.cgroup.take();
+        let cwd = self
+            .cwd
+            .take()
+            .ok_or_else(|| IntegrationError::PluginSupervisor("plugin cwd missing".into()))?;
+        Ok((child, cgroup, cwd))
+    }
+
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     fn disarm(
         mut self,
     ) -> Result<(Child, super::plugin_sandbox::PrivatePluginCwd), IntegrationError> {
@@ -303,12 +326,10 @@ impl PluginPlatform for ServerOsPluginPlatform {
             let mut child_guard = SpawnedChildGuard::new(child);
             child_guard.cwd = Some(cwd);
             #[cfg(target_os = "linux")]
-            let cgroup = super::plugin_sandbox::confine_plugin_cgroup(pid, &limits, allow_partial)?;
-            #[cfg(target_os = "linux")]
-            let cgroup_keep = {
-                child_guard.cgroup = cgroup;
-                child_guard.cgroup.take()
-            };
+            {
+                child_guard.cgroup =
+                    super::plugin_sandbox::confine_plugin_cgroup(pid, &limits, allow_partial)?;
+            }
 
             #[cfg(windows)]
             {
@@ -337,7 +358,9 @@ impl PluginPlatform for ServerOsPluginPlatform {
             .await?;
             #[cfg(windows)]
             let (child, job, cwd) = child_guard.disarm()?;
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
+            let (child, cgroup_keep, cwd) = child_guard.disarm()?;
+            #[cfg(all(not(windows), not(target_os = "linux")))]
             let (child, cwd) = child_guard.disarm()?;
             Ok(SpawnedPluginProcess {
                 process: Box::new(ServerChildProcess {

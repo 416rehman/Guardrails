@@ -71,53 +71,53 @@ pub(crate) fn verify_plugin_ipc_dir_and_cwd(
 
 #[cfg(windows)]
 pub(crate) fn create_private_plugin_cwd(
-    plugin_id: &str,
+    _plugin_id: &str,
 ) -> Result<PrivatePluginCwd, IntegrationError> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    use std::os::windows::io::AsHandle as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    create_private_plugin_cwd_in(base.as_deref())
+}
 
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const GENERIC_READ: u32 = 0x8000_0000;
-    const READ_CONTROL: u32 = 0x0002_0000;
-    const WRITE_DAC: u32 = 0x0004_0000;
-    static CWD_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(std::env::temp_dir)
-        .join("grdr")
-        .join("plugin-cwd");
-    let safe_id: String = plugin_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .take(32)
-        .collect();
-    let seq = CWD_SEQ.fetch_add(1, Ordering::Relaxed);
-    let leaf = format!(
-        "{}-{}-{seq}",
-        if safe_id.is_empty() {
-            "plugin"
-        } else {
-            &safe_id
-        },
-        std::process::id()
-    );
-    let dir = base.join(leaf);
-    std::fs::create_dir_all(&dir).map_err(|e| {
+#[cfg(windows)]
+pub(crate) fn create_private_plugin_cwd_in(
+    local_app_data: Option<&Path>,
+) -> Result<PrivatePluginCwd, IntegrationError> {
+    let Some(base_root) = local_app_data.filter(|p| p.is_absolute()) else {
+        return Err(IntegrationError::PluginSupervisor(
+            "LOCALAPPDATA must be set to an absolute path for private plugin cwd".into(),
+        ));
+    };
+    let rand = grdr_crypto::random_bytes_16()
+        .map_err(|e| IntegrationError::PluginSupervisor(format!("plugin cwd entropy: {e}")))?;
+    let leaf = grdr_crypto::encode_lower_hex(&rand);
+    let dir = base_root.join("grdr").join("plugin-cwd").join(leaf);
+    if std::fs::symlink_metadata(&dir).is_ok() {
+        return Err(IntegrationError::PluginSupervisor(
+            "generated private plugin cwd path already exists".into(),
+        ));
+    }
+    let handle = grdr_peer_os::fs_open::create_private_dir_all(&dir).map_err(|e| {
         IntegrationError::PluginSupervisor(format!("create private plugin cwd: {e}"))
     })?;
-    let opened = std::fs::OpenOptions::new()
-        .access_mode(GENERIC_READ | READ_CONTROL | WRITE_DAC)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&dir)
-        .map_err(|e| IntegrationError::PluginSupervisor(format!("open private plugin cwd: {e}")))?;
-    grdr_peer_os::win_peer::restrict_windows_dir_handle_dacl(opened.as_handle()).map_err(|e| {
+    let meta = handle.metadata().map_err(|e| {
         let _ = std::fs::remove_dir_all(&dir);
-        IntegrationError::PluginSupervisor(format!("restrict private plugin cwd DACL: {e}"))
+        IntegrationError::PluginSupervisor(format!("stat private plugin cwd: {e}"))
     })?;
+    if !meta.is_dir() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(IntegrationError::PluginSupervisor(
+            "private plugin cwd handle is not a directory".into(),
+        ));
+    }
+    let mut entries = std::fs::read_dir(&dir).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&dir);
+        IntegrationError::PluginSupervisor(format!("read private plugin cwd: {e}"))
+    })?;
+    if entries.next().is_some() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(IntegrationError::PluginSupervisor(
+            "private plugin cwd must start empty".into(),
+        ));
+    }
     Ok(PrivatePluginCwd {
         path: dir,
         remove_on_drop: true,
