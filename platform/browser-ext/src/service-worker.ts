@@ -264,6 +264,10 @@ export class ExtensionRuntimeController {
     return this.outbox.length;
   }
 
+  getDroppedEvents(): number {
+    return this.outbox.droppedEvents;
+  }
+
   async enqueueOrSendEvent(event: NativeEventMessage): Promise<void> {
     await this.outbox.enqueue(event);
     void this.flushEventOutbox();

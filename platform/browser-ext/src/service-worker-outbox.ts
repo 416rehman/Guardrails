@@ -21,6 +21,7 @@ export interface EventOutboxEntry {
 
 export class NativeOutboxAndReconnect {
   private entries: EventOutboxEntry[] = [];
+  private droppedCount = 0;
   private reconnectAttempt = 0;
   private storageWrite = Promise.resolve();
   private delivery: Promise<void> | null = null;
@@ -36,19 +37,25 @@ export class NativeOutboxAndReconnect {
     return this.entries.length;
   }
 
+  get droppedEvents(): number {
+    return this.droppedCount;
+  }
+
   async load(): Promise<void> {
     this.entries = await loadEventOutbox(this.api, this.maxEntries);
   }
 
   async enqueue(event: NativeEventMessage): Promise<void> {
-    if (this.entries.length < this.maxEntries) {
-      this.entries.push({
-        id: crypto.randomUUID(),
-        queuedAtMs: Date.now(),
-        event,
-      });
-      await this.persist();
+    if (this.entries.length >= this.maxEntries) {
+      this.droppedCount += 1;
+      return;
     }
+    this.entries.push({
+      id: crypto.randomUUID(),
+      queuedAtMs: Date.now(),
+      event,
+    });
+    await this.persist();
   }
 
   flush(
@@ -109,10 +116,19 @@ export class NativeOutboxAndReconnect {
   }
 }
 
+// Refuse unverified true -> false downgrades until floor.pub is pinned for WebCrypto Ed25519 checks.
 export function mergeSyncedOrgPolicy(
   prev: SyncedOrgPolicy | null,
   ack: NativeHelloAckMessage,
+  options?: { signatureVerified?: boolean },
 ): SyncedOrgPolicy {
+  const blockedDowngrade =
+    prev?.failClosedOnDegraded === true &&
+    ack.fail_closed_on_degraded === false &&
+    options?.signatureVerified !== true;
+  if (blockedDowngrade) {
+    return { ...prev, updatedAtMs: Date.now() };
+  }
   return {
     failClosedOnDegraded:
       typeof ack.fail_closed_on_degraded === "boolean"

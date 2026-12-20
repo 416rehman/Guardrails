@@ -144,9 +144,9 @@ export function renderBrowserMdmTemplate(format) {
 }
 
 function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
-  const chromeId = String(options.chromeExtensionId || DEFAULT_CHROME_EXTENSION_ID).trim();
-  const edgeId = String(options.edgeExtensionId || DEFAULT_EDGE_EXTENSION_ID).trim();
-  const firefoxId = String(options.firefoxExtensionId || DEFAULT_FIREFOX_EXTENSION_ID).trim();
+  const chromeId = String(options.chromeExtensionId ?? DEFAULT_CHROME_EXTENSION_ID ?? "").trim();
+  const edgeId = String(options.edgeExtensionId ?? DEFAULT_EDGE_EXTENSION_ID ?? "").trim();
+  const firefoxId = String(options.firefoxExtensionId ?? DEFAULT_FIREFOX_EXTENSION_ID ?? "").trim();
   const version = String(options.extensionVersion || PACKAGE_VERSION).trim();
   const crxUpdateUrl = `${mirrorOrigin}/extensions/chrome-update.xml`;
   const crxDownloadUrl = `${mirrorOrigin}/extensions/guardrails-chrome-${version}.crx`;

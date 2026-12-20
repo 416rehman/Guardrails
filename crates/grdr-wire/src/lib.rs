@@ -6,7 +6,7 @@
 pub mod approval;
 pub mod approval_frames;
 pub mod browser_allowlist;
-mod browser_frames;
+pub mod browser_frames;
 #[cfg(feature = "browser-native")]
 pub mod browser_native;
 #[cfg(feature = "json-envelope")]

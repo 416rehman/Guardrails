@@ -70,6 +70,14 @@ offline_write_max_attempts = 8
 offline_lock_timeout_ms = 50
 # Polling interval (milliseconds) while waiting for the offline hook spool file lock.
 offline_lock_poll_ms = 5
+# Maximum byte length of a browser native host string field (hostname, transport, tool_name, server_id, organization_id, list items).
+browser_field_max_bytes = 512
+# Maximum byte length of url_path sent by the browser native host on decide requests.
+browser_url_path_max_bytes = 4096
+# Maximum entries allowed in browser native host secret_rule_ids and file_extensions lists.
+browser_list_max_items = 64
+# Maximum recent (session_id, event_id) browser events retained by the daemon for replay deduplication.
+browser_event_dedup_max = 4096
 
 [endpoint.ipc]
 max_frame_bytes = 1048576

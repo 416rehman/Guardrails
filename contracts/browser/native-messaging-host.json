@@ -3,12 +3,8 @@
   "host_name": "grdr.browser",
   "description": "Local policy host for the browser extension",
   "allowed_extensions": {
-    "chrome": [
-      "grdrkjhmpfghijklmno"
-    ],
-    "edge": [
-      "grdrkjhmpfghijklmno"
-    ],
+    "chrome": [],
+    "edge": [],
     "firefox": [
       "adr@guardrails.dev"
     ]

@@ -120,7 +120,7 @@ fn an_unlisted_extension_is_refused_with_a_code_before_any_daemon_call() {
         (
             "unlisted Chromium origin with a parent window",
             &[
-                "chrome-extension://zzcdefghijklmnopabcdefghijklmnop/",
+                "chrome-extension://pppppppppppppppppppppppppppppppp/",
                 "--parent-window=12345",
             ],
         ),
@@ -133,7 +133,7 @@ fn an_unlisted_extension_is_refused_with_a_code_before_any_daemon_call() {
             &[
                 "--native-messaging",
                 "--extension-origin",
-                "chrome-extension://zzcdefghijklmnopabcdefghijklmnop/",
+                "chrome-extension://pppppppppppppppppppppppppppppppp/",
             ],
         ),
         ("origin that is not an origin", &["https://example.test/"]),
@@ -160,7 +160,7 @@ fn a_listed_extension_is_refused_when_the_allowlist_is_tampered_with_or_missing(
         .expect("read the allow-list")
         .replace(
             &format!("chrome\t{LISTED_CHROMIUM_ID}"),
-            "chrome\tzzcdefghijklmnopabcdefghijklmnop",
+            "chrome\tpppppppppppppppppppppppppppppppp",
         );
     fs::write(&allowlist_path, widened).expect("rewrite the allow-list");
     assert_refused(

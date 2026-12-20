@@ -31,10 +31,18 @@ pub enum HookLaunchMode {
 /// when it starts a native host; `--extension-origin` lets a launcher pass the same value.
 #[must_use]
 pub fn classify_launch_mode(
+    protected: bool,
     parent_window: Option<&str>,
     extension_origin: Option<&str>,
     positional: &[String],
 ) -> HookLaunchMode {
+    if protected && extension_origin.is_some() {
+        return HookLaunchMode::RefusedBrowserCaller {
+            detail: format!(
+                "{CODE_HOOK_UNLISTED_EXTENSION}: a protected profile does not accept --extension-origin"
+            ),
+        };
+    }
     if positional.is_empty() && parent_window.is_none() && extension_origin.is_none() {
         return HookLaunchMode::SingleShotHook;
     }
@@ -107,7 +115,7 @@ mod tests {
     #[test]
     fn a_hook_call_without_browser_arguments_stays_a_single_shot_hook() {
         assert_eq!(
-            classify_launch_mode(None, None, &[]),
+            classify_launch_mode(false, None, None, &[]),
             HookLaunchMode::SingleShotHook
         );
     }
@@ -115,14 +123,14 @@ mod tests {
     #[test]
     fn a_chromium_origin_with_a_parent_window_starts_the_host() {
         let positional = args(&["chrome-extension://abcdefghijklmnopabcdefghijklmnop/"]);
-        let mode = classify_launch_mode(Some("1234"), None, &positional);
+        let mode = classify_launch_mode(false, Some("1234"), None, &positional);
         assert!(matches!(mode, HookLaunchMode::BrowserNativeHost { .. }));
     }
 
     #[test]
     fn an_invalid_origin_is_refused_with_the_code() {
         let positional = args(&["https://example.test/"]);
-        let mode = classify_launch_mode(None, None, &positional);
+        let mode = classify_launch_mode(false, None, None, &positional);
         let HookLaunchMode::RefusedBrowserCaller { detail } = mode else {
             panic!("expected a refusal, got {mode:?}");
         };
@@ -131,7 +139,21 @@ mod tests {
 
     #[test]
     fn a_parent_window_without_an_origin_is_refused() {
-        let mode = classify_launch_mode(Some("1234"), None, &[]);
+        let mode = classify_launch_mode(false, Some("1234"), None, &[]);
         assert!(matches!(mode, HookLaunchMode::RefusedBrowserCaller { .. }));
+    }
+
+    #[test]
+    fn a_protected_profile_refuses_explicit_extension_origin() {
+        let mode = classify_launch_mode(
+            true,
+            None,
+            Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop/"),
+            &[],
+        );
+        let HookLaunchMode::RefusedBrowserCaller { detail } = mode else {
+            panic!("expected a refusal, got {mode:?}");
+        };
+        assert!(detail.contains("--extension-origin"), "{detail}");
     }
 }

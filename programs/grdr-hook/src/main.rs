@@ -122,6 +122,7 @@ fn main() -> ExitCode {
     let has_cli_action = args.action.is_some() && args.target.is_some();
 
     match classify_launch_mode(
+        protected,
         args.parent_window.as_deref(),
         args.extension_origin.as_deref(),
         &args.browser_args,

@@ -145,6 +145,67 @@ impl WireBrowser {
     }
 }
 
+/// Validates browser host string and list fields against `contracts/limits.toml` bounds.
+pub struct BrowserFieldCheck<'a> {
+    pub hostname: &'a str,
+    pub transport: &'a str,
+    pub tool_name: &'a str,
+    pub server_id: &'a str,
+    pub organization_id: &'a str,
+    pub secret_rule_ids: &'a [String],
+    pub file_extensions: &'a [String],
+    pub max_field_bytes: usize,
+    pub max_list_items: usize,
+}
+
+pub fn validate_browser_fields(check: BrowserFieldCheck<'_>) -> Result<(), &'static str> {
+    if check.hostname.trim().is_empty() {
+        return Err("browser hostname cannot be empty");
+    }
+    for (value, label) in [
+        (
+            check.hostname,
+            "browser hostname exceeds limit or contains control characters",
+        ),
+        (
+            check.transport,
+            "browser transport exceeds limit or contains control characters",
+        ),
+        (
+            check.tool_name,
+            "browser tool_name exceeds limit or contains control characters",
+        ),
+        (
+            check.server_id,
+            "browser server_id exceeds limit or contains control characters",
+        ),
+        (
+            check.organization_id,
+            "browser organization_id exceeds limit or contains control characters",
+        ),
+    ] {
+        if value.len() > check.max_field_bytes || value.chars().any(char::is_control) {
+            return Err(label);
+        }
+    }
+    if check.secret_rule_ids.len() > check.max_list_items {
+        return Err("browser secret_rule_ids exceeds list limit");
+    }
+    if check.file_extensions.len() > check.max_list_items {
+        return Err("browser file_extensions exceeds list limit");
+    }
+    for item in check
+        .secret_rule_ids
+        .iter()
+        .chain(check.file_extensions.iter())
+    {
+        if item.len() > check.max_field_bytes || item.chars().any(char::is_control) {
+            return Err("browser list entry exceeds limit or contains control characters");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

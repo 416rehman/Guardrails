@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -12,6 +12,20 @@ export const PACKAGING_OUT_ROOT = resolve(REPO_ROOT, "deploy/packaging/browser-n
 
 const OS_KEYS = ["windows", "macos", "linux"];
 const BROWSER_KEYS = ["chrome", "edge", "firefox"];
+const CHROMIUM_ID_RE = /^[a-p]{32}$/;
+
+function validateBrowserIds(format, browserKey, ids) {
+  if (!Array.isArray(ids) || ids.length === 0) {
+    throw new Error(`No allowed extension IDs declared for ${browserKey}`);
+  }
+  if (format !== "firefox") {
+    for (const id of ids) {
+      if (typeof id !== "string" || !CHROMIUM_ID_RE.test(id)) {
+        throw new Error(`Invalid Chromium extension ID for ${browserKey}: ${id}`);
+      }
+    }
+  }
+}
 
 export function loadNativeHostDeclaration(root = REPO_ROOT) {
   const path = resolve(root, "contracts/browser/native-messaging-host.json");
@@ -28,9 +42,7 @@ export function renderHostManifestObject(decl, osKey, browserKey, binaryOverride
     throw new Error(`Unknown browser key: ${browserKey} for ${osKey}`);
   }
   const ids = decl.allowed_extensions[browserKey];
-  if (!Array.isArray(ids) || ids.length === 0) {
-    throw new Error(`No allowed extension IDs declared for ${browserKey}`);
-  }
+  validateBrowserIds(browserTarget.format, browserKey, ids);
   const base = {
     name: decl.host_name,
     description: decl.description,
@@ -50,6 +62,10 @@ export function expectedPackagedManifests(decl) {
   const entries = [];
   for (const osKey of OS_KEYS) {
     for (const browserKey of BROWSER_KEYS) {
+      const ids = decl.allowed_extensions[browserKey];
+      if (!Array.isArray(ids) || ids.length === 0) {
+        continue;
+      }
       const content = `${JSON.stringify(renderHostManifestObject(decl, osKey, browserKey), null, 2)}\n`;
       entries.push({
         os: osKey,
@@ -65,6 +81,7 @@ export function expectedPackagedManifests(decl) {
 export function syncPackagedManifests({ root = REPO_ROOT, write = false } = {}) {
   const decl = loadNativeHostDeclaration(root);
   const expected = expectedPackagedManifests(decl);
+  const expectedPaths = new Set(expected.map((item) => item.relPath));
   const drifted = [];
   for (const item of expected) {
     const abs = resolve(root, item.relPath);
@@ -74,6 +91,19 @@ export function syncPackagedManifests({ root = REPO_ROOT, write = false } = {}) 
       if (write) {
         mkdirSync(dirname(abs), { recursive: true });
         writeFileSync(abs, item.content, "utf8");
+      }
+    }
+  }
+  for (const osKey of OS_KEYS) {
+    for (const browserKey of BROWSER_KEYS) {
+      const relPath = `deploy/packaging/browser-native-hosts/${osKey}/${decl.host_name}.${browserKey}.json`;
+      if (expectedPaths.has(relPath)) continue;
+      const abs = resolve(root, relPath);
+      if (existsSync(abs)) {
+        drifted.push(relPath);
+        if (write) {
+          unlinkSync(abs);
+        }
       }
     }
   }

@@ -145,15 +145,7 @@
       </Component>
 
       <Component Id="BrowserNativeMessaging" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560D">
-        <File Id="BrowserNativeHostChromeJson" Source="deploy\packaging\browser-native-hosts\windows\grdr.browser.chrome.json" KeyPath="yes" />
-        <File Id="BrowserNativeHostEdgeJson" Source="deploy\packaging\browser-native-hosts\windows\grdr.browser.edge.json" />
-        <File Id="BrowserNativeHostFirefoxJson" Source="deploy\packaging\browser-native-hosts\windows\grdr.browser.firefox.json" />
-        <RegistryKey Root="HKLM" Key="SOFTWARE\Google\Chrome\NativeMessagingHosts\grdr.browser">
-          <RegistryValue Type="string" Value="[BinDir]grdr.browser.chrome.json" />
-        </RegistryKey>
-        <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\Edge\NativeMessagingHosts\grdr.browser">
-          <RegistryValue Type="string" Value="[BinDir]grdr.browser.edge.json" />
-        </RegistryKey>
+        <File Id="BrowserNativeHostFirefoxJson" Source="deploy\packaging\browser-native-hosts\windows\grdr.browser.firefox.json" KeyPath="yes" />
         <RegistryKey Root="HKLM" Key="SOFTWARE\Mozilla\NativeMessagingHosts\grdr.browser">
           <RegistryValue Type="string" Value="[BinDir]grdr.browser.firefox.json" />
         </RegistryKey>

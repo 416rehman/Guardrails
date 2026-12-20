@@ -6,6 +6,7 @@
 //! host accepts, the signed policy summary a `hello` reply carries, and browser events as claimed
 //! attempts in the decision lane (`docs/design/17` section 4).
 
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
 use grdr_crypto::{SigningKeypair, sha256_hex};
@@ -13,9 +14,12 @@ use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource};
 use grdr_store_local::daemon_codecs::encode_attempt_json;
 use grdr_store_local::spool_io::SpoolLane;
 use grdr_wire::browser_allowlist::{
-    BROWSER_ALLOWLIST_FILENAME, ExtensionAllowlist, FloorSyncFields,
+    BROWSER_ALLOWLIST_FILENAME, ExtensionAllowlist, FloorSyncFields, is_valid_firefox_extension_id,
+    parse_chromium_origin,
 };
+use grdr_wire::browser_frames::{BrowserFieldCheck, validate_browser_fields};
 use grdr_wire::browser_native::NATIVE_PROTOCOL_VERSION;
+use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
     BrowserEventAckFrame, BrowserEventFrame, BrowserHelloRequestFrame, BrowserHelloResponseFrame,
     WireBrowser, WireBrowserEventKind,
@@ -48,9 +52,74 @@ struct AllowedExtensions {
     firefox: Vec<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct BrowserEventDedup {
+    order: VecDeque<(String, uuid::Uuid)>,
+    seen: HashSet<(String, uuid::Uuid)>,
+}
+
+impl BrowserEventDedup {
+    fn contains(&self, session_id: &str, event_id: uuid::Uuid) -> bool {
+        self.seen.contains(&(session_id.to_owned(), event_id))
+    }
+
+    fn record(&mut self, session_id: String, event_id: uuid::Uuid, cap: usize) {
+        if cap == 0 {
+            return;
+        }
+        let key = (session_id, event_id);
+        if !self.seen.insert(key.clone()) {
+            return;
+        }
+        self.order.push_back(key);
+        while self.order.len() > cap {
+            if let Some(evicted) = self.order.pop_front() {
+                self.seen.remove(&evicted);
+            }
+        }
+    }
+}
+
+fn validate_declared_extensions(allowed: &AllowedExtensions) -> Result<(), String> {
+    for id in allowed.chrome.iter().chain(allowed.edge.iter()) {
+        if parse_chromium_origin(&format!("chrome-extension://{id}/")).is_none() {
+            return Err(format!(
+                "invalid Chromium extension ID in declaration: {id}"
+            ));
+        }
+    }
+    for id in &allowed.firefox {
+        if !is_valid_firefox_extension_id(id) {
+            return Err(format!("invalid Firefox extension ID in declaration: {id}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_org_id_matches(
+    enrolled_org_id: Option<&str>,
+    requested_org_id: &str,
+    max_field_bytes: usize,
+) -> Result<(), String> {
+    if requested_org_id.len() > max_field_bytes || requested_org_id.chars().any(char::is_control) {
+        return Err(
+            "browser organization_id exceeds limit or contains control characters".to_owned(),
+        );
+    }
+    if let Some(enrolled) = enrolled_org_id
+        && !requested_org_id.is_empty()
+        && requested_org_id != enrolled
+    {
+        return Err("browser organization_id does not match enrolled device".to_owned());
+    }
+    Ok(())
+}
+
 fn declaration() -> Result<HostDeclaration, String> {
-    serde_json::from_str(EMBEDDED_DECLARATION)
-        .map_err(|err| format!("the browser host declaration is invalid: {err}"))
+    let decl: HostDeclaration = serde_json::from_str(EMBEDDED_DECLARATION)
+        .map_err(|err| format!("the browser host declaration is invalid: {err}"))?;
+    validate_declared_extensions(&decl.allowed_extensions)?;
+    Ok(decl)
 }
 
 /// Writes the extension allow-list the hook checks its caller against, signed with the key behind
@@ -75,15 +144,24 @@ pub(crate) fn write_signed_browser_allowlist(
 
 pub(crate) fn handle_browser_hello(
     state: &DaemonState,
-    _req: &BrowserHelloRequestFrame,
+    req: &BrowserHelloRequestFrame,
     caller: &CallerPrincipal,
 ) -> Result<BrowserHelloResponseFrame, String> {
+    let limits = embedded_limits().map_err(|err| err.to_string())?;
     let rule_ids = declaration()?.degraded_policy_rule_ids;
     let guard = state
         .inner
         .lock()
         .map_err(|_| "daemon state lock poisoned".to_owned())?;
     verify_sibling_caller(&guard, caller, &BROWSER_HOST_EXE_STEMS)?;
+    check_org_id_matches(
+        guard
+            .enrolled_org_id
+            .as_deref()
+            .or_else(|| guard.server_enrolment.org_id()),
+        &req.organization_id,
+        limits.browser_field_max_bytes,
+    )?;
     let fail_closed = fail_closed_on_degraded(&guard.packs, &rule_ids);
     let summary = summarise(
         &guard.packs,
@@ -122,21 +200,54 @@ pub(crate) fn handle_browser_event(
     caller: &CallerPrincipal,
 ) -> Result<BrowserEventAckFrame, String> {
     let now = now_wall_checked()?;
+    let limits = embedded_limits().map_err(|err| err.to_string())?;
     let event_id =
         uuid::Uuid::parse_str(&req.event_id).map_err(|_| "invalid browser event id".to_owned())?;
-    let browser = WireBrowser::try_from(req.browser).unwrap_or(WireBrowser::Unspecified);
-    let kind =
-        WireBrowserEventKind::try_from(req.kind).unwrap_or(WireBrowserEventKind::Unspecified);
+    let browser = WireBrowser::try_from(req.browser)
+        .ok()
+        .filter(|b| *b != WireBrowser::Unspecified)
+        .ok_or_else(|| "invalid browser target".to_owned())?;
+    let kind = WireBrowserEventKind::try_from(req.kind)
+        .ok()
+        .filter(|k| *k != WireBrowserEventKind::Unspecified)
+        .ok_or_else(|| "invalid browser event kind".to_owned())?;
+    validate_browser_fields(BrowserFieldCheck {
+        hostname: &req.hostname,
+        transport: &req.transport,
+        tool_name: &req.tool_name,
+        server_id: &req.server_id,
+        organization_id: &req.organization_id,
+        secret_rule_ids: &req.secret_rule_ids,
+        file_extensions: &req.file_extensions,
+        max_field_bytes: limits.browser_field_max_bytes,
+        max_list_items: limits.browser_list_max_items,
+    })
+    .map_err(str::to_owned)?;
     let mut guard = state
         .inner
         .lock()
         .map_err(|_| "daemon state lock poisoned".to_owned())?;
     verify_sibling_caller(&guard, caller, &BROWSER_HOST_EXE_STEMS)?;
+    check_org_id_matches(
+        guard
+            .enrolled_org_id
+            .as_deref()
+            .or_else(|| guard.server_enrolment.org_id()),
+        &req.organization_id,
+        limits.browser_field_max_bytes,
+    )?;
     let session_id = browser.session_id(&guard.device_id);
     let attempt_id = format!(
         "att-browser-{}",
         sha256_hex(format!("{session_id}:{event_id}").as_bytes())
     );
+    if guard.seen_browser_events.contains(&session_id, event_id) {
+        return Ok(BrowserEventAckFrame {
+            event_id: req.event_id.clone(),
+            accepted: true,
+            attempt_id,
+        });
+    }
     let hostname = scrub_p8_text(&req.hostname);
     let tool = scrub_p8_text(&req.tool_name);
     let target = if tool.is_empty() {
@@ -169,6 +280,9 @@ pub(crate) fn handle_browser_event(
         .spool
         .append(SpoolLane::Decision, &bytes, false)
         .map_err(|err| format!("append browser event: {err}"))?;
+    guard
+        .seen_browser_events
+        .record(session_id.clone(), event_id, limits.browser_event_dedup_max);
     let recorder_key = session_recorder_key(&guard.device_id, &session_id);
     let head_seq = match guard.recorder.append_event(
         now.as_second(),
@@ -213,12 +327,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_embedded_declaration_lists_extensions_for_every_browser() {
+    fn the_embedded_declaration_validates_declared_extensions() {
         let decl = declaration().expect("embedded declaration parses");
-        assert!(!decl.allowed_extensions.chrome.is_empty());
-        assert!(!decl.allowed_extensions.edge.is_empty());
         assert!(!decl.allowed_extensions.firefox.is_empty());
         assert!(!decl.degraded_policy_rule_ids.is_empty());
+        assert!(
+            validate_declared_extensions(&AllowedExtensions {
+                chrome: vec!["grdrkjhmpfghijklmno".to_owned()],
+                edge: Vec::new(),
+                firefox: Vec::new(),
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn event_dedup_evicts_oldest_and_org_mismatch_is_refused() {
+        let mut dedup = BrowserEventDedup::default();
+        let e1 = uuid::Uuid::from_u128(1);
+        let e2 = uuid::Uuid::from_u128(2);
+        let e3 = uuid::Uuid::from_u128(3);
+        dedup.record("s1".to_owned(), e1, 2);
+        dedup.record("s1".to_owned(), e2, 2);
+        assert!(dedup.contains("s1", e1));
+        assert!(dedup.contains("s1", e2));
+        dedup.record("s1".to_owned(), e3, 2);
+        assert!(!dedup.contains("s1", e1));
+        assert!(dedup.contains("s1", e2));
+        assert!(dedup.contains("s1", e3));
+
+        assert!(check_org_id_matches(Some("org-a"), "org-a", 64).is_ok());
+        assert!(check_org_id_matches(Some("org-a"), "", 64).is_ok());
+        assert!(check_org_id_matches(Some("org-a"), "org-b", 64).is_err());
+        assert!(check_org_id_matches(None, "org-b", 64).is_ok());
+        assert!(check_org_id_matches(None, "bad\norg", 64).is_err());
     }
 
     #[test]

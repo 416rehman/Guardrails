@@ -7,7 +7,7 @@
 //! `Decide` IPC, and writes the answers to stdout (`docs/design/17` section 4).
 
 use std::borrow::Cow;
-use std::io::{self, BufReader, BufWriter, ErrorKind, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -15,12 +15,13 @@ use std::time::Instant;
 use grdr_crypto::sha256_hex;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::browser_allowlist::BrowserCallerIdentity;
+use grdr_wire::browser_frames::{BrowserFieldCheck, validate_browser_fields};
 use grdr_wire::browser_native::{
-    MAX_NATIVE_MESSAGE_BYTES, NATIVE_FRAME_HEADER_LEN, NATIVE_PROTOCOL_VERSION,
-    NativeBrowserTarget, NativeClientMessage, NativeDecideRequest, NativeEventAckReply,
-    NativeEventMessage, NativeHelloReply, NativeHelloRequest, NativeHostMessage, NativeVerdict,
-    NativeVerdictReply, decode_native_payload, encode_native_frame,
+    NATIVE_PROTOCOL_VERSION, NativeBrowserTarget, NativeClientMessage, NativeDecideRequest,
+    NativeEventAckReply, NativeEventMessage, NativeHelloReply, NativeHelloRequest,
+    NativeHostMessage, NativeVerdict, NativeVerdictReply, decode_native_payload,
 };
+use grdr_wire::limits::embedded_limits;
 use grdr_wire::messages::{
     BrowserEventFrame, BrowserHelloRequestFrame, DecideRequestFrame, WireActionClass,
     WireControlPoint, WireVerdict,
@@ -35,14 +36,17 @@ use crate::native_allowlist::{
 };
 pub use crate::native_allowlist::{HookLaunchMode, classify_launch_mode};
 use crate::native_ipc::{BrowserDaemonSession, NativeTimeouts};
+pub use crate::native_messaging_io::CODE_HOOK_NATIVE_PROTOCOL;
+use crate::native_messaging_io::{
+    Incoming, deny_before_reply, offline_target_label, protocol_error, read_frame, refuse,
+    sanitize_startup_error, user_locale, validate_decide_request, write_frame,
+};
 use crate::offline_spool::{
     OfflineSpoolEntry, enqueue_offline_entry_within, resolve_offline_spool_dir, shim_deadline_from,
 };
 
-pub const CODE_HOOK_NATIVE_PROTOCOL: &str = "GRDR-HOOK-0011";
-/// A BCP 47 tag with script and region subtags is well under this length.
-const MAX_LOCALE_TAG_LEN: usize = 35;
 const RULE_NO_HELLO: &str = "HOOK-BROWSER-NO-HELLO";
+const RULE_INVALID_FIELDS: &str = "HOOK-BROWSER-INVALID-FIELDS";
 
 pub struct NativeHostOptions<'a> {
     pub state_dir: &'a Path,
@@ -67,11 +71,6 @@ struct HostSession {
     caller_origin: String,
     greeting: Greeting,
     hook_seq: u64,
-}
-
-enum Incoming {
-    Message(Vec<u8>),
-    EndOfInput,
 }
 
 struct Host<'a> {
@@ -138,6 +137,9 @@ impl Host<'_> {
     }
 
     fn hello(&mut self, req: NativeHelloRequest) -> Result<NativeHostMessage, String> {
+        if matches!(self.session.greeting, Greeting::Received { .. }) {
+            return Err(protocol_error("duplicate hello on an active session"));
+        }
         let consistent = matches!(
             (&self.opts.caller, req.browser),
             (
@@ -159,6 +161,12 @@ impl Host<'_> {
                 req.protocol_version
             )));
         }
+        let limits = embedded_limits().map_err(|err| protocol_error(&err.to_string()))?;
+        if req.organization_id.len() > limits.browser_field_max_bytes
+            || req.organization_id.chars().any(char::is_control)
+        {
+            return Err(protocol_error("invalid organization_id in hello"));
+        }
         self.session.browser = req.browser;
         self.session
             .organization_id
@@ -173,6 +181,12 @@ impl Host<'_> {
                 caller_origin: self.session.caller_origin.clone(),
             })
             .map_err(|err| protocol_error(&format!("daemon hello failed: {err}")))?;
+        if reply.protocol_version != NATIVE_PROTOCOL_VERSION {
+            return Err(protocol_error(&format!(
+                "daemon answered with protocol {}, expected {NATIVE_PROTOCOL_VERSION}",
+                reply.protocol_version
+            )));
+        }
         let ui_locale = user_locale();
         self.session.greeting = Greeting::Received {
             device_id: reply.device_id.clone(),
@@ -196,15 +210,11 @@ impl Host<'_> {
 
     fn decide(&mut self, req: NativeDecideRequest) -> NativeHostMessage {
         let Some(session_id) = self.session.session_id() else {
-            return NativeHostMessage::Verdict(NativeVerdictReply {
-                request_id: req.request_id,
-                verdict: NativeVerdict::Deny,
-                rule_id: RULE_NO_HELLO.to_owned(),
-                reason: protocol_error("decide before hello"),
-                ui_locale: None,
-                host_version: None,
-            });
+            return deny_before_reply(req.request_id, RULE_NO_HELLO, "decide before hello");
         };
+        if let Err(detail) = validate_decide_request(&req, &self.session.organization_id) {
+            return deny_before_reply(req.request_id, RULE_INVALID_FIELDS, &detail);
+        }
         self.session.hook_seq = self.session.hook_seq.saturating_add(1);
         let started = Instant::now();
         let target = decision_target(&req);
@@ -245,9 +255,10 @@ impl Host<'_> {
                     self.opts.protected,
                     &daemon_error,
                 );
+                let offline_target = offline_target_label(&req);
                 self.record_offline(
                     &session_id,
-                    &target,
+                    &offline_target,
                     outcome.verdict,
                     &outcome.reason,
                     started,
@@ -274,6 +285,39 @@ impl Host<'_> {
     }
 
     fn event(&mut self, req: NativeEventMessage) -> NativeHostMessage {
+        if self.session.session_id().is_none() {
+            return NativeHostMessage::EventAck(NativeEventAckReply {
+                event_id: req.event_id,
+                accepted: false,
+                attempt_id: None,
+            });
+        }
+        let Ok(limits) = embedded_limits() else {
+            return NativeHostMessage::EventAck(NativeEventAckReply {
+                event_id: req.event_id,
+                accepted: false,
+                attempt_id: None,
+            });
+        };
+        if validate_browser_fields(BrowserFieldCheck {
+            hostname: &req.hostname,
+            transport: &req.transport,
+            tool_name: req.tool_name.as_deref().unwrap_or_default(),
+            server_id: req.server_id.as_deref().unwrap_or_default(),
+            organization_id: &self.session.organization_id,
+            secret_rule_ids: &req.secret_rule_ids,
+            file_extensions: &req.file_extensions,
+            max_field_bytes: limits.browser_field_max_bytes,
+            max_list_items: limits.browser_list_max_items,
+        })
+        .is_err()
+        {
+            return NativeHostMessage::EventAck(NativeEventAckReply {
+                event_id: req.event_id,
+                accepted: false,
+                attempt_id: None,
+            });
+        }
         let frame = BrowserEventFrame {
             event_id: req.event_id.clone(),
             kind: req.kind.to_wire() as i32,
@@ -344,10 +388,18 @@ pub fn run_browser_native_host(opts: NativeHostOptions<'_>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let Ok(daemon) = BrowserDaemonSession::new(opts.protected, opts.socket_override, timeouts)
-    else {
-        eprintln!("{}", protocol_error("operational limits unavailable"));
-        return ExitCode::from(2);
+    let daemon = match BrowserDaemonSession::new(opts.protected, opts.socket_override, timeouts) {
+        Ok(daemon) => daemon,
+        Err(err) => {
+            eprintln!(
+                "{}",
+                protocol_error(&format!(
+                    "browser daemon session unavailable: {}",
+                    sanitize_startup_error(&err)
+                ))
+            );
+            return ExitCode::from(2);
+        }
     };
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -361,62 +413,6 @@ pub fn run_browser_native_host(opts: NativeHostOptions<'_>) -> ExitCode {
         &mut BufReader::new(stdin.lock()),
         &mut BufWriter::new(stdout.lock()),
     )
-}
-
-fn protocol_error(detail: &str) -> String {
-    format!("{CODE_HOOK_NATIVE_PROTOCOL}: {detail}")
-}
-
-fn refuse(message: &str) -> ExitCode {
-    eprintln!("{message}");
-    ExitCode::from(2)
-}
-
-fn read_frame<R: Read>(reader: &mut R) -> Result<Incoming, String> {
-    let mut header = [0u8; NATIVE_FRAME_HEADER_LEN];
-    let mut filled = 0usize;
-    while let Some(rest) = header.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-        match reader.read(rest) {
-            Ok(0) if filled == 0 => return Ok(Incoming::EndOfInput),
-            Ok(0) => return Err("truncated length header".to_owned()),
-            Ok(read) => filled = filled.saturating_add(read),
-            Err(err) if err.kind() == ErrorKind::Interrupted => {}
-            Err(err) => return Err(format!("length header unreadable: {err}")),
-        }
-    }
-    let len = usize::try_from(u32::from_le_bytes(header)).unwrap_or(usize::MAX);
-    if len == 0 || len > MAX_NATIVE_MESSAGE_BYTES {
-        return Err(format!("message length {len} is outside the allowed range"));
-    }
-    let mut payload = vec![0u8; len];
-    reader
-        .read_exact(&mut payload)
-        .map_err(|err| format!("truncated message: {err}"))?;
-    Ok(Incoming::Message(payload))
-}
-
-fn write_frame<W: Write>(writer: &mut W, message: &NativeHostMessage) -> Result<(), String> {
-    let framed = encode_native_frame(message).map_err(|err| err.to_string())?;
-    writer.write_all(&framed).map_err(|err| err.to_string())?;
-    writer.flush().map_err(|err| err.to_string())
-}
-
-/// The person's language tag from the environment the host runs in (`en_GB.UTF-8` is `en-GB`).
-fn user_locale() -> Option<String> {
-    ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find_map(|raw| locale_tag(&raw))
-}
-
-fn locale_tag(raw: &str) -> Option<String> {
-    let language = raw.split(['.', '@']).next()?.replace('_', "-");
-    let plain = !language.is_empty()
-        && language.len() <= MAX_LOCALE_TAG_LEN
-        && language
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    (plain && language != "C" && language != "POSIX").then_some(language)
 }
 
 fn decision_target(req: &NativeDecideRequest) -> String {
@@ -488,37 +484,52 @@ mod tests {
     }
 
     #[test]
-    fn a_posix_locale_becomes_a_language_tag() {
-        assert_eq!(locale_tag("en_GB.UTF-8").as_deref(), Some("en-GB"));
-        assert_eq!(locale_tag("de_DE@euro").as_deref(), Some("de-DE"));
-        assert_eq!(locale_tag("C"), None);
-        assert_eq!(locale_tag("POSIX"), None);
-        assert_eq!(locale_tag(""), None);
-        assert_eq!(locale_tag("../etc"), None);
-    }
-
-    #[test]
-    fn frames_read_back_what_was_written_and_end_cleanly() {
-        let msg = NativeHostMessage::EventAck(NativeEventAckReply {
+    fn event_and_duplicate_hello_enforce_greeting_state() {
+        let opts = NativeHostOptions {
+            state_dir: Path::new("."),
+            socket_override: None,
+            protected: false,
+            caller: BrowserCallerIdentity::FirefoxExtension {
+                extension_id: "adr@guardrails.dev".into(),
+            },
+        };
+        let timeouts = NativeTimeouts::from_embedded_limits().expect("limits");
+        let daemon = BrowserDaemonSession::new(false, None, timeouts).expect("daemon session");
+        let mut host = Host {
+            opts: &opts,
+            timeouts,
+            daemon,
+            session: HostSession::for_caller(&opts.caller),
+        };
+        let ack = host.event(NativeEventMessage {
             event_id: "e1".into(),
-            accepted: true,
-            attempt_id: None,
+            kind: grdr_wire::browser_native::NativeEventKind::Upload,
+            hostname: "chat.example.test".into(),
+            transport: "fetch".into(),
+            tool_name: None,
+            server_id: None,
+            secret_rule_ids: Vec::new(),
+            file_extensions: Vec::new(),
         });
-        let mut wire = Vec::new();
-        write_frame(&mut wire, &msg).expect("write");
-        let mut reader = io::Cursor::new(wire);
-        assert!(matches!(read_frame(&mut reader), Ok(Incoming::Message(_))));
-        assert!(matches!(read_frame(&mut reader), Ok(Incoming::EndOfInput)));
-    }
-
-    #[test]
-    fn a_truncated_header_and_an_oversized_length_are_refused() {
-        assert!(read_frame(&mut io::Cursor::new(vec![1u8, 0])).is_err());
-        let huge = u32::try_from(MAX_NATIVE_MESSAGE_BYTES.saturating_add(1))
-            .unwrap_or(u32::MAX)
-            .to_le_bytes()
-            .to_vec();
-        assert!(read_frame(&mut io::Cursor::new(huge)).is_err());
-        assert!(read_frame(&mut io::Cursor::new(vec![0u8; 4])).is_err());
+        assert!(matches!(
+            ack,
+            NativeHostMessage::EventAck(NativeEventAckReply {
+                accepted: false,
+                ..
+            })
+        ));
+        host.session.greeting = Greeting::Received {
+            device_id: "dev-1".into(),
+            ui_locale: None,
+            host_version: "0.1.0".into(),
+        };
+        let dup = host.hello(NativeHelloRequest {
+            protocol_version: NATIVE_PROTOCOL_VERSION,
+            extension_version: "0.1.0".into(),
+            browser: NativeBrowserTarget::Firefox,
+            organization_id: String::new(),
+        });
+        assert!(dup.is_err());
+        assert!(dup.unwrap_err().contains("duplicate hello"));
     }
 }

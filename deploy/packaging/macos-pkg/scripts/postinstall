@@ -67,8 +67,6 @@ install_native_host_manifest() {
 }
 
 NATIVE_HOST_SRC="/Library/Application Support/grdr/browser-native-hosts"
-install_native_host_manifest "${NATIVE_HOST_SRC}/grdr.browser.chrome.json" "/Library/Google/Chrome/NativeMessagingHosts"
-install_native_host_manifest "${NATIVE_HOST_SRC}/grdr.browser.edge.json" "/Library/Application Support/Microsoft/Edge/NativeMessagingHosts"
 install_native_host_manifest "${NATIVE_HOST_SRC}/grdr.browser.firefox.json" "/Library/Application Support/Mozilla/NativeMessagingHosts"
 
 PROJECT_ROOT="/Library/Application Support/grdr/project-root.json"

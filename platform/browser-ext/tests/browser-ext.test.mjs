@@ -1718,6 +1718,7 @@ test("Event outbox queues events while host is down, caps size, persists in stor
     });
   }
   assert.equal(controller1.getOutboxLength(), 4);
+  assert.equal(controller1.getDroppedEvents(), 2);
   const persisted = localStore.get("eventOutbox");
   assert.equal(persisted.length, 4);
   assert.deepEqual(
@@ -1998,6 +1999,50 @@ test("Native hello syncs daemon identity, policy digest, and org-policy failClos
   assert.equal(snap4.nativeStatus.kind, "connected");
   assert.equal(snap4.managedConfig.failClosedOnDegraded, false);
   assert.equal(snap4.managedConfig.failClosedSource, "managed");
+
+  // Unverified hello ack must not downgrade failClosedOnDegraded from true -> false.
+  managedSetting = {};
+  orgFailClosed = false;
+  const downgradeAttempt = new ExtensionRuntimeController(fakeApi);
+  await downgradeAttempt.initialize(wasmBytes);
+  await new Promise((r) => setTimeout(r, 20));
+  const snap5 = downgradeAttempt.getSnapshot();
+  assert.equal(snap5.managedConfig.failClosedOnDegraded, true);
+  assert.equal(localStore.get("syncedOrgPolicy")?.failClosedOnDegraded, true);
+});
+
+test("NativeHostBridge rejects mismatched hello protocol version and bare verdicts before hello", () => {
+  for (const inbound of [
+    { type: "hello", protocol_version: 2, host_version: "0.9.0" },
+    { type: "verdict", request_id: "r1", verdict: "allow", rule_id: "r", reason: "ok" },
+  ]) {
+    let listener = null;
+    const bridge = new NativeHostBridge();
+    bridge.connect(
+      () => ({
+        postMessage() {},
+        onMessage: { addListener: (fn) => (listener = fn) },
+        onDisconnect: { addListener() {} },
+        disconnect() {},
+      }),
+      PACKAGE_VERSION,
+      "chrome",
+      {
+        kind: "unconfigured",
+        organizationDomain: "",
+        profileScope: "all",
+        failClosedOnDegraded: false,
+        failClosedSource: "default",
+        blockAnonymousSessions: false,
+        tenantRestrictions: {},
+        appModes: {},
+      },
+    );
+    assert.equal(bridge.getStatus().kind, "connecting");
+    listener?.(inbound);
+    assert.equal(bridge.getStatus().kind, "degraded");
+    assert.equal(bridge.getStatus().reason, "protocol_error");
+  }
 });
 
 test("startExtension holds snapshot and coverage responses until preload and overlapping reloads settle", async (t) => {

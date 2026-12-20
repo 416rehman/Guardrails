@@ -468,11 +468,20 @@ export class NativeHostBridge {
 
     const helloAck = validateNativeHelloAck(raw);
     if (helloAck) {
+      if (helloAck.protocol_version !== NATIVE_PROTOCOL_VERSION) {
+        this.disconnect();
+        this.markDegraded(
+          "protocol_error",
+          "GRDR-EXT-0106",
+          `Native host answered with unsupported protocol version ${String(helloAck.protocol_version)}.`,
+        );
+        return;
+      }
       this.clearHelloTimer();
       this.status = {
         kind: "connected",
         hostVersion: helloAck.host_version ?? null,
-        protocolVersion: helloAck.protocol_version ?? NATIVE_PROTOCOL_VERSION,
+        protocolVersion: helloAck.protocol_version,
         uiLocale: helloAck.ui_locale ?? "en",
         connectedAtMs: Date.now(),
         deviceId: helloAck.device_id ?? null,
@@ -490,16 +499,16 @@ export class NativeHostBridge {
     if (!verdict) {
       return;
     }
-    this.clearHelloTimer();
     if (this.status.kind === "connecting") {
-      this.status = {
-        kind: "connected",
-        hostVersion: verdict.host_version ?? null,
-        protocolVersion: NATIVE_PROTOCOL_VERSION,
-        uiLocale: verdict.ui_locale ?? "en",
-        connectedAtMs: Date.now(),
-      };
-    } else if (this.status.kind === "connected") {
+      this.disconnect();
+      this.markDegraded(
+        "protocol_error",
+        "GRDR-EXT-0106",
+        "Native host sent a verdict before completing the hello handshake.",
+      );
+      return;
+    }
+    if (this.status.kind === "connected") {
       this.status = {
         ...this.status,
         uiLocale: verdict.ui_locale ?? this.status.uiLocale,

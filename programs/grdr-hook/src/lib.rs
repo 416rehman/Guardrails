@@ -13,6 +13,7 @@ mod ipc_transport;
 mod native_allowlist;
 mod native_ipc;
 pub mod native_messaging;
+mod native_messaging_io;
 pub mod offline_spool;
 mod offline_spool_bucket;
 mod offline_spool_rotate;

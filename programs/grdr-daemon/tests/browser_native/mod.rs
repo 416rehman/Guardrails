@@ -38,21 +38,14 @@ const DEGRADED_RULE_ID: &str = "browser.degraded.fail-closed";
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const REFUSAL_CODE: &str = "GRDR-HOOK-0010";
 
-/// The extension identities the host declaration allows: the Chromium origin and the Firefox ID.
-fn declared_identities() -> Result<(String, String), Box<dyn Error>> {
+/// The declared Firefox extension identity shipped by `native-messaging-host.json`.
+fn declared_firefox_id() -> Result<String, Box<dyn Error>> {
     let decl: serde_json::Value = serde_json::from_str(DECLARATION)?;
-    let chrome_id = decl
-        .pointer("/allowed_extensions/chrome/0")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("no declared Chromium extension")?;
     let firefox_id = decl
         .pointer("/allowed_extensions/firefox/0")
         .and_then(serde_json::Value::as_str)
         .ok_or("no declared Firefox extension")?;
-    Ok((
-        format!("chrome-extension://{chrome_id}/"),
-        firefox_id.to_owned(),
-    ))
+    Ok(firefox_id.to_owned())
 }
 
 struct LiveHost {
@@ -306,16 +299,17 @@ fn upload_decision(request_id: &str, browser_budget_ms: u32) -> NativeClientMess
 }
 
 #[test]
-fn a_chromium_and_a_firefox_session_get_a_signed_hello_a_decision_and_a_recorded_event() {
-    let (chrome_origin, firefox_id) = declared_identities().expect("declared identities");
+fn a_firefox_session_gets_a_signed_hello_a_decision_and_a_recorded_event() {
+    let firefox_id = declared_firefox_id().expect("declared Firefox identity");
     let mut host = LiveHost::start("dev-live-browser-01", Mode::Block).expect("start live host");
 
-    let chromium = host
+    let manifest_path = "/usr/lib/mozilla/native-messaging-hosts/grdr.browser.json";
+    let firefox = host
         .session(
-            &[chrome_origin.as_str(), "--parent-window=12345"],
+            &[manifest_path, firefox_id.as_str()],
             &[
-                hello(NativeBrowserTarget::Chrome),
-                upload_decision("live-chrome-decide-1", 2_000),
+                hello(NativeBrowserTarget::Firefox),
+                upload_decision("live-firefox-decide-1", 2_000),
                 NativeClientMessage::Event(NativeEventMessage {
                     event_id: "083c80a9-8a5f-43c6-932a-4191b9630584".to_owned(),
                     kind: NativeEventKind::Upload,
@@ -328,40 +322,20 @@ fn a_chromium_and_a_firefox_session_get_a_signed_hello_a_decision_and_a_recorded
                 }),
             ],
         )
-        .expect("Chromium session");
-    let [
-        NativeHostMessage::Hello(chrome_hello),
-        NativeHostMessage::Verdict(verdict),
-        NativeHostMessage::EventAck(ack),
-    ] = chromium.as_slice()
-    else {
-        panic!("unexpected Chromium replies: {chromium:?}");
-    };
-    host.assert_hello_is_signed(chrome_hello, true);
-    assert_eq!(verdict.request_id, "live-chrome-decide-1");
-    assert!(!verdict.rule_id.is_empty(), "{verdict:?}");
-    assert!(ack.accepted);
-    let attempt_id = ack.attempt_id.clone().expect("the ack names the attempt");
-
-    let manifest_path = "/usr/lib/mozilla/native-messaging-hosts/grdr.browser.json";
-    let firefox = host
-        .session(
-            &[manifest_path, firefox_id.as_str()],
-            &[
-                hello(NativeBrowserTarget::Firefox),
-                upload_decision("live-firefox-decide-1", 2_000),
-            ],
-        )
         .expect("Firefox session");
     let [
         NativeHostMessage::Hello(firefox_hello),
         NativeHostMessage::Verdict(firefox_verdict),
+        NativeHostMessage::EventAck(ack),
     ] = firefox.as_slice()
     else {
         panic!("unexpected Firefox replies: {firefox:?}");
     };
     host.assert_hello_is_signed(firefox_hello, true);
     assert_eq!(firefox_verdict.request_id, "live-firefox-decide-1");
+    assert!(!firefox_verdict.rule_id.is_empty(), "{firefox_verdict:?}");
+    assert!(ack.accepted);
+    let attempt_id = ack.attempt_id.clone().expect("the ack names the attempt");
 
     host.stop_daemon();
     let spool = SegmentedSpool::open(
@@ -377,7 +351,7 @@ fn a_chromium_and_a_firefox_session_get_a_signed_hello_a_decision_and_a_recorded
         .find(|attempt| attempt.id == attempt_id)
         .expect("the daemon recorded an attempt for the browser event");
     assert_eq!(recorded.control_point, ControlPoint::Browser);
-    assert_eq!(recorded.agent_name, "browser-chrome");
+    assert_eq!(recorded.agent_name, "browser-firefox");
     assert_eq!(recorded.target, "chatgpt.com");
 }
 
@@ -385,7 +359,7 @@ fn a_chromium_and_a_firefox_session_get_a_signed_hello_a_decision_and_a_recorded
 fn an_extension_outside_the_signed_list_is_refused_before_the_daemon_is_asked() {
     let host = LiveHost::start("dev-live-browser-02", Mode::Watch).expect("start live host");
     for args in [
-        &["chrome-extension://zzcdefghijklmnopabcdefghijklmnop/"][..],
+        &["chrome-extension://abcdefghijklmnopabcdefghijklmnop/"][..],
         &["/native/grdr.browser.json", "intruder@example.test"][..],
     ] {
         let out = host
@@ -402,7 +376,8 @@ fn an_extension_outside_the_signed_list_is_refused_before_the_daemon_is_asked() 
 
 #[test]
 fn the_hello_follows_the_organisation_rule_that_makes_a_degraded_extension_fail_closed() {
-    let (chrome_origin, _) = declared_identities().expect("declared identities");
+    let firefox_id = declared_firefox_id().expect("declared Firefox identity");
+    let manifest_path = "/usr/lib/mozilla/native-messaging-hosts/grdr.browser.json";
     let mut digests = Vec::new();
     for (device_id, mode, fail_closed) in [
         ("dev-live-block", Mode::Block, true),
@@ -412,8 +387,8 @@ fn the_hello_follows_the_organisation_rule_that_makes_a_degraded_extension_fail_
         let host = LiveHost::start(device_id, mode).expect("start live host");
         let replies = host
             .session(
-                &[chrome_origin.as_str()],
-                &[hello(NativeBrowserTarget::Chrome)],
+                &[manifest_path, firefox_id.as_str()],
+                &[hello(NativeBrowserTarget::Firefox)],
             )
             .expect("hello session");
         let [NativeHostMessage::Hello(reply)] = replies.as_slice() else {

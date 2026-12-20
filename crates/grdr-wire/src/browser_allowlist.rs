@@ -14,6 +14,7 @@ pub const DOMAIN_BROWSER_ALLOWLIST: &str = "grdr.browser-allowlist.v1";
 pub const BROWSER_ALLOWLIST_FILENAME: &str = "browser-extensions.allowlist";
 
 const CHROMIUM_ORIGIN_PREFIX: &str = "chrome-extension://";
+const CHROMIUM_EXTENSION_ID_LEN: usize = 32;
 const SIGNATURE_FOOTER: &str = "# sig_v1:";
 /// Longer than any extension ID a browser issues.
 const MAX_EXTENSION_ID_LEN: usize = 256;
@@ -252,12 +253,9 @@ impl FloorSyncFields<'_> {
 pub fn parse_chromium_origin(raw: &str) -> Option<String> {
     let rest = raw.trim().strip_prefix(CHROMIUM_ORIGIN_PREFIX)?;
     let id = rest.strip_suffix('/').unwrap_or(rest);
-    let plain = !id.is_empty()
-        && id.len() <= MAX_EXTENSION_ID_LEN
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    plain.then(|| id.to_owned())
+    let valid =
+        id.len() == CHROMIUM_EXTENSION_ID_LEN && id.bytes().all(|b| (b'a'..=b'p').contains(&b));
+    valid.then(|| id.to_owned())
 }
 
 #[must_use]
@@ -369,6 +367,12 @@ mod tests {
             vec![],
             vec!["https://example.test/".to_owned()],
             vec!["chrome-extension:///".to_owned()],
+            vec!["chrome-extension://grdrkjhmpfghijklmno/".to_owned()],
+            vec!["chrome-extension://abcdefghijklmnopabcdefghijklmno/".to_owned()],
+            vec!["chrome-extension://abcdefghijklmnopabcdefghijklmnopa/".to_owned()],
+            vec!["chrome-extension://zzcdefghijklmnopabcdefghijklmnop/".to_owned()],
+            vec!["chrome-extension://ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP/".to_owned()],
+            vec!["chrome-extension://01234567890123456789012345678901/".to_owned()],
             vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
             vec!["/m.json".to_owned(), "not an id".to_owned()],
         ] {
@@ -383,7 +387,7 @@ mod tests {
             extension_id: "bbcdefghijklmnopabcdefghijklmnop".into(),
         };
         let unlisted = BrowserCallerIdentity::ChromiumOrigin {
-            extension_id: "zzcdefghijklmnopabcdefghijklmnop".into(),
+            extension_id: "pppppppppppppppppppppppppppppppp".into(),
         };
         let firefox_unlisted = BrowserCallerIdentity::FirefoxExtension {
             extension_id: "other@example.test".into(),
