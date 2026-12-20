@@ -286,9 +286,20 @@ fn first_pass_protected_batch_with_missing_or_corrupt_owner_fails_closed() {
         .expect("protect pending");
 
     let missing = ingest_hook_offline_spool(&fx.state, &fx.state_dir).expect("missing owner");
-    assert_eq!(missing.rejected, Some(claim::Rejection::Untrusted));
-    assert!(fx.of_type(RECORD_TYPE).is_empty());
+    #[cfg(unix)]
+    {
+        assert_eq!(missing.rejected, None);
+        assert_eq!(missing.sealed, 1);
+        let expected = current_spool_principal_key().expect("principal");
+        assert_eq!(fx.of_type(RECORD_TYPE)[0]["account"], expected.as_str());
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(missing.rejected, Some(claim::Rejection::Untrusted));
+        assert!(fx.of_type(RECORD_TYPE).is_empty());
+    }
 
+    let sealed_before = fx.of_type(RECORD_TYPE).len();
     std::fs::write(&pending, format!("{}\n", shim_line(2, "block"))).expect("seed pending 2");
     grdr_peer_os::fs_open::open_nofollow_file(&pending, OpenNofollowAccess::ReadWriteCreate, 0o600)
         .and_then(|f| set_offline_spool_file_mode(&f, true, None))
@@ -305,11 +316,22 @@ fn first_pass_protected_batch_with_missing_or_corrupt_owner_fails_closed() {
 
     let corrupt = ingest_hook_offline_spool(&fx.state, &fx.state_dir).expect("corrupt owner");
     assert_eq!(corrupt.rejected, Some(claim::Rejection::Untrusted));
-    assert!(fx.of_type(RECORD_TYPE).is_empty());
+    assert_eq!(fx.of_type(RECORD_TYPE).len(), sealed_before);
     assert_eq!(
         owner::read(&fx.state_dir, true).expect("owner cleared"),
         OwnerRead::Missing
     );
+    let _ = std::fs::remove_dir_all(&fx.base);
+}
+
+#[test]
+fn claim_error_aborts_sweep_when_pending_batch_exists_on_disk() {
+    let fx = new_protected_fixture();
+    assert!(!claim::should_abort_claim_error(true, &fx.state_dir));
+    assert!(claim::should_abort_claim_error(false, &fx.state_dir));
+    let pending = claim::pending_path(&fx.state_dir, HOOK_OFFLINE_SPOOL_FILE);
+    std::fs::write(&pending, format!("{}\n", shim_line(1, "block"))).expect("seed pending");
+    assert!(claim::should_abort_claim_error(true, &fx.state_dir));
     let _ = std::fs::remove_dir_all(&fx.base);
 }
 

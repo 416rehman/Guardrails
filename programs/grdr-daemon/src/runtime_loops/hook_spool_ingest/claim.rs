@@ -83,6 +83,10 @@ impl Rejection {
     }
 }
 
+pub(super) fn should_abort_claim_error(protected: bool, state_dir: &Path) -> bool {
+    !protected || has_pending_batch(state_dir)
+}
+
 pub(super) fn has_pending_batch(state_dir: &Path) -> bool {
     entry_exists(&pending_path(state_dir, HOOK_OFFLINE_SPOOL_FILE))
 }
@@ -226,7 +230,7 @@ fn claim_spool(
             Ok(Some(_)) => return Ok(true),
             Ok(None) => {}
             Err(err) => {
-                if !protected {
+                if should_abort_claim_error(protected, state_dir) {
                     return Err(err);
                 }
                 tracing::warn!(%err, "skipping protected hook spool bucket during claim scan");

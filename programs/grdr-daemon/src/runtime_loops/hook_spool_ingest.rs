@@ -164,7 +164,7 @@ pub(crate) fn ingest_hook_offline_sweep_with_budget_and_cursor(
             Ok(None) => continue,
             Ok(Some(_)) => {}
             Err(err) => {
-                if !protected {
+                if claim::should_abort_claim_error(protected, state_dir) {
                     return Err(err);
                 }
                 tracing::warn!(%err, "skipping protected hook spool bucket during sweep");
@@ -281,22 +281,28 @@ fn seal_batch(
                     "offline hook owner file disagrees with opening record; keeping opening record owner"
                 );
             }
+            if protected && !owner::unix_spool_uid_matches(batch, &resumed.account) {
+                tracing::warn!(
+                    batch = resumed.batch,
+                    "quarantining resumed batch whose spool uid disagrees with owner"
+                );
+                return reject_batch(state, state_dir, &resumed.account, Rejection::Untrusted);
+            }
             resumed
         }
         None => {
             let Ok(account) = owner::resolve_first_pass_account(batch, protected) else {
                 return reject_batch(state, state_dir, "", Rejection::Untrusted);
             };
+            if protected && !owner::unix_spool_uid_matches(batch, &account) {
+                tracing::warn!(
+                    "quarantining batch whose spool uid disagrees with owner before opening"
+                );
+                return reject_batch(state, state_dir, &account, Rejection::Untrusted);
+            }
             open_batch(state, state_dir, &batch_sha, &account, batch)?
         }
     };
-    if protected && !owner::unix_spool_uid_matches(batch, &open.account) {
-        tracing::warn!(
-            batch = open.batch,
-            "quarantining batch whose spool uid disagrees with owner"
-        );
-        return reject_batch(state, state_dir, &open.account, Rejection::Untrusted);
-    }
     if open.closed {
         return Ok(IngestReport::default());
     }

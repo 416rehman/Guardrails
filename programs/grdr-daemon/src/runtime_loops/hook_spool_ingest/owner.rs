@@ -105,9 +105,17 @@ pub(super) fn resolve_first_pass_account(
     match batch.account.as_deref() {
         Some(acct) if !protected || !acct.is_empty() => Ok(acct.to_owned()),
         None if !protected => Ok(String::new()),
-        _ => {
+        None => {
+            #[cfg(unix)]
+            if let Some(uid) = batch.spool_uid {
+                return Ok(format!("u-{uid}"));
+            }
             tracing::warn!("quarantining protected batch missing offline hook owner file");
             Err("missing owner file")
+        }
+        _ => {
+            tracing::warn!("quarantining protected batch with empty offline hook owner file");
+            Err("empty owner file")
         }
     }
 }
