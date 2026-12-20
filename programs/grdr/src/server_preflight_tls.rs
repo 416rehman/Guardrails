@@ -8,7 +8,7 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::{CertificateDer, TrustAnchor};
-use rustls_platform_verifier::ConfigVerifierExt;
+use rustls_platform_verifier::BuilderVerifierExt;
 use webpki::EndEntityCert;
 
 use crate::server_preflight::ca_bundles::{
@@ -133,24 +133,24 @@ pub(crate) fn build_rustls_client_config_with_ssl(
     ssl_cert_file: Option<&Path>,
     thresholds: &PreflightThresholds,
 ) -> Result<ClientConfig, String> {
-    let provider = Arc::new(default_provider());
+    let provider = grdr_blob::fips_rustls_provider().map_err(|err| err.message)?;
     let has_ssl = ssl_cert_file.is_some_and(|p| !p.to_string_lossy().trim().is_empty());
     let has_custom = !cert_files.is_empty() || has_ssl;
 
+    let builder = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("Failed setting TLS protocol versions: {e}"))?;
     if !has_custom {
-        ClientConfig::with_platform_verifier()
+        builder
+            .with_platform_verifier()
+            .map(|b| b.with_no_client_auth())
             .map_err(|e| format!("Failed initializing platform TLS verifier: {e}"))
     } else {
         let store = collect_root_certs_with_ssl(cert_files, ssl_cert_file, thresholds)?;
-        let verifier =
-            WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider.clone())
-                .build()
-                .map_err(|e| format!("Failed building webpki TLS verifier: {e}"))?;
-        Ok(ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| format!("Failed setting TLS protocol versions: {e}"))?
-            .with_webpki_verifier(verifier)
-            .with_no_client_auth())
+        let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(store), provider)
+            .build()
+            .map_err(|e| format!("Failed building webpki TLS verifier: {e}"))?;
+        Ok(builder.with_webpki_verifier(verifier).with_no_client_auth())
     }
 }
 

@@ -43,7 +43,7 @@ pub fn build_s3_tls_config(ca_cert_pem: Option<&str>) -> Result<ClientConfig, Co
         .map(|builder| builder.with_webpki_verifier(verifier).with_no_client_auth())
 }
 
-fn fips_rustls_provider() -> Result<Arc<CryptoProvider>, CodedError> {
+pub fn fips_rustls_provider() -> Result<Arc<CryptoProvider>, CodedError> {
     let mode = startup_fips_mode_from_env()
         .map_err(|e| tls_err(format!("Invalid FIPS startup mode for S3 TLS: {e}")))?;
     let policy = FipsTlsPolicy::validated_for_mode(mode)

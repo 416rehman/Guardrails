@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use grdr_blob::{FilesystemBlobStore, S3AddressingStyle, S3BlobConfig, S3BlobStore, S3Credentials};
-use grdr_model::CodedError;
+use grdr_model::{CodedError, error::CODE_STORE_IO};
 use grdr_ports::{
     BlobMetadata, BlobObject, BlobPort, BlobVersionCondition, ByteRange, SingleCtx, TenantCtx,
     TenantPath, TenantRelPath,
@@ -38,14 +38,18 @@ impl LakeBlobs {
     /// uploads never holds the lake. Runs once per start (includes a 5 MiB multipart upload
     /// and deletes only its own versions; noncurrent versions expire via bucket lifecycle).
     fn open_s3(lake: &S3Lake) -> Result<Self, CodedError> {
-        let mut config = s3_blob_config(lake);
-        if let Ok(limits) = grdr_schema::limits::load_embedded_limits() {
-            let pf = &limits.server.preflight;
-            config = config.with_timeouts_ms(
-                pf.probe_http_timeout_s.saturating_mul(MS_PER_S),
-                pf.s3_data_probe_timeout_s.saturating_mul(MS_PER_S),
-            );
-        }
+        let limits = grdr_schema::limits::load_embedded_limits().map_err(|e| {
+            CodedError::new(
+                CODE_STORE_IO,
+                format!("Embedded operational limits failed to load: {e}"),
+                "Rebuild the server from a tree with a valid contracts/limits.toml.",
+            )
+        })?;
+        let pf = &limits.server.preflight;
+        let config = s3_blob_config(lake).with_timeouts_ms(
+            pf.probe_http_timeout_s.saturating_mul(MS_PER_S),
+            pf.s3_data_probe_timeout_s.saturating_mul(MS_PER_S),
+        );
         let store = S3BlobStore::connect(config)?;
         let report = store.run_data_plane_probes();
         if !report.is_conformant() {

@@ -356,7 +356,8 @@ fn validate_key_prefix(prefix: &str) -> Result<(), CodedError> {
 }
 
 fn is_forbidden_ipv4(ip: std::net::Ipv4Addr) -> bool {
-    ip.is_link_local() || ip.is_unspecified()
+    let [first, ..] = ip.octets();
+    first == 0 || ip.is_link_local()
 }
 
 fn is_forbidden_ipv6(ip: std::net::Ipv6Addr) -> bool {
@@ -414,6 +415,7 @@ mod tests {
             "https://[fd00:ec2::254]",
             "https://[::ffff:169.254.169.254]",
             "https://0.0.0.0:9000",
+            "https://0.1.2.3:9000",
             "https://[::]:9000",
         ] {
             assert!(cfg(bad).validate().is_err(), "{bad} must be refused");

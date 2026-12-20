@@ -20,7 +20,7 @@ pub use s3_config::{
 };
 pub use s3_http::MAX_S3_RESPONSE_BYTES;
 pub use s3_probe::{S3DataPlaneReport, S3Probe, S3ProbeOutcome, S3ProbeResult};
-pub use s3_tls::build_s3_tls_config;
+pub use s3_tls::{build_s3_tls_config, fips_rustls_provider};
 
 #[cfg(test)]
 mod tests {
