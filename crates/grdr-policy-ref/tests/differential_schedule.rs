@@ -181,6 +181,7 @@ mod suite {
         }],
         key_id: None,
         signature: None,
+        declared_reads: std::collections::BTreeSet::from(["context.schedule".into()]),
     }
     }
 
