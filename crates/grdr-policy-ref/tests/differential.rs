@@ -124,7 +124,7 @@ fn differential_vectors_match_core_policy_across_classes_paths_chains_and_cedar(
                 cedar: None,
             },
         ],
-        declared_reads: Default::default(),
+        declared_reads: std::collections::BTreeSet::from(["resource.classes".into()]),
         key_id: None,
         signature: None,
     };
@@ -306,7 +306,7 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
                 cedar: None,
             },
         ],
-        declared_reads: Default::default(),
+        declared_reads: std::collections::BTreeSet::from(["resource.classes".into()]),
         key_id: None,
         signature: None,
     };
@@ -549,7 +549,7 @@ fn differential_grants_final_annotation_grades_and_session_taint_match_core_poli
                 cedar: None,
             },
         ],
-        declared_reads: Default::default(),
+        declared_reads: std::collections::BTreeSet::from(["resource.classes".into()]),
         key_id: None,
         signature: None,
     };
