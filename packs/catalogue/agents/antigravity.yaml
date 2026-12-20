@@ -53,6 +53,9 @@ hook:
   all_events: [PreToolUse, PostToolUse]
   payload_session_keys: [session_id]
   response_format: decision-reason
+  observe_response:
+    stdout: ""
+    exit_code: 0
   modify_field: overwrite
   default_event: PreToolUse
   tool_hints: [write_to_file, run_command, view_file, replace_file_content]

@@ -38,6 +38,9 @@ hook:
   entry_style: matcher-hooks
   events: [PreTool]
   response_format: decision-reason
+  observe_response:
+    stdout: \"\"
+    exit_code: 0
   default_event: PreTool
 ";
 const INPUTS: [&str; 3] = [

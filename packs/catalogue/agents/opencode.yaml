@@ -49,6 +49,9 @@ hook:
   all_events: [PreToolUse, PostToolUse]
   payload_session_keys: [session_id]
   response_format: hook-specific-output
+  observe_response:
+    stdout: ""
+    exit_code: 0
   modify_field: updatedInput
   default_event: PreToolUse
   event_hints: [tool.execute.before]

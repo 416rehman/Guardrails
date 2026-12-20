@@ -18,6 +18,7 @@ mod canary_exec;
 pub mod catalogue;
 mod catalogue_keys;
 mod catalogue_parse;
+mod catalogue_parse_hook;
 mod catalogue_routes;
 pub mod cred_inventory;
 pub mod derived_lists;
@@ -76,8 +77,9 @@ pub use catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
     AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode, BuildingBlockCatalogue,
     BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox,
-    MdmIds, NativeSandbox, SandboxDelegation, TimeoutUnit,
+    MdmIds, NativeSandbox, ObserveResponse, SandboxDelegation, TimeoutUnit,
 };
+pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
     detect_hostname, discover_four_pass, discover_from_roots, discover_from_roots_with_workspace,

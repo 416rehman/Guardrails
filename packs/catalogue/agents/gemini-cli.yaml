@@ -53,6 +53,9 @@ hook:
   all_events: [BeforeTool, AfterTool, SessionStart, SessionEnd]
   payload_session_keys: [session_id]
   response_format: decision-reason
+  observe_response:
+    stdout: "{}"
+    exit_code: 0
   modify_field: overwrite
   default_event: BeforeTool
   event_hints: [BeforeTool, BeforeAgent, BeforeModel, AfterTool]

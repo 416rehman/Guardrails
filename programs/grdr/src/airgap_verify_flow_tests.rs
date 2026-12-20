@@ -14,6 +14,7 @@ use crate::airgap::airgap_bundle_sign::{AssembleSigning, BuildSigning, sign_mani
 use crate::airgap::airgap_ceremony::{
     CeremonyKindCli, CeremonyPhase, KeysCeremonyArgs, run_keys_ceremony,
 };
+use crate::airgap::airgap_custody::KeyHolder;
 use crate::airgap::airgap_import::{
     CommonImportOptions, ImportOptions, ServerAirgapImportArgs, run_server_airgap_import,
 };
@@ -335,6 +336,7 @@ fn one_custodian_signature_and_shared_key_directory_are_refused() {
             Path::new(&staged.manifest_path),
             &staged.manifest_sha256,
             &shared_dir.join("release-signer.key"),
+            &KeyHolder::File,
             &base.join("shared-sig.json"),
             &|_| {},
         )
