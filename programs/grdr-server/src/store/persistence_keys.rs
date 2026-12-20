@@ -18,6 +18,16 @@ use grdr_server_config::state_layout::{EMBEDDED_ORG_ID, ROOT_KEY_FILE};
 
 use super::ServerRelational;
 
+const SNAPSHOT_BINDING_ORG: &str = "grdr:server:runtime-settings";
+const SNAPSHOT_KEY_VERSION: u32 = 1;
+
+fn snapshot_binding() -> RootBinding<'static> {
+    RootBinding {
+        organisation: SNAPSHOT_BINDING_ORG,
+        kek_version: SNAPSHOT_KEY_VERSION,
+    }
+}
+
 /// What the cluster's replicas share: the fleet signing key and the key the lake's data keys
 /// derive from.
 pub(super) struct ClusterSecrets {
@@ -78,7 +88,20 @@ impl SnapshotKey {
         Ok(port)
     }
 
+    pub(in crate::store) fn seal(&self, payload: &[u8]) -> Result<WrappedRootSecret, CodedError> {
+        self.seal_inner(&snapshot_binding(), payload)
+    }
+
+    #[cfg(test)]
     pub(in crate::store) fn seal_with_binding(
+        &self,
+        binding: &RootBinding<'_>,
+        payload: &[u8],
+    ) -> Result<WrappedRootSecret, CodedError> {
+        self.seal_inner(binding, payload)
+    }
+
+    fn seal_inner(
         &self,
         binding: &RootBinding<'_>,
         payload: &[u8],
@@ -89,7 +112,6 @@ impl SnapshotKey {
 
     pub(in crate::store) fn open_json<T: serde::de::DeserializeOwned>(
         &self,
-        binding: &RootBinding<'_>,
         wrapped: &WrappedRootSecret,
     ) -> Result<T, SnapshotOpenError> {
         // Fail closed when the root key is absent instead of creating a fresh local root key.
@@ -98,7 +120,7 @@ impl SnapshotKey {
             return Err(SnapshotOpenError::Corrupt);
         }
         let plaintext = port
-            .root_unwrap(binding, wrapped)
+            .root_unwrap(&snapshot_binding(), wrapped)
             .map_err(|err| match err.failure {
                 KeyFailure::Integrity | KeyFailure::Invalid => SnapshotOpenError::Corrupt,
                 KeyFailure::Unavailable | KeyFailure::Denied => SnapshotOpenError::Other(err.error),

@@ -248,6 +248,27 @@ fn a_missing_root_key_stops_the_start_without_creating_one() {
 }
 
 #[test]
+fn retry_skips_snapshot_and_key_port_while_store_is_unreachable() {
+    let site = Site::new("retry-skips-keys");
+    site.save(&narrowed_governance());
+    let degraded = site.start().expect("initial boot falls back to snapshot");
+    assert!(degraded.snapshot_only_revision().is_some());
+    std::fs::remove_file(&site.root_key).unwrap();
+    let err = AppState::retry_init_with_boot_trust(
+        ProfileKind::Ha,
+        site.backend.clone(),
+        SeedMode::Empty,
+        site.trust(),
+    )
+    .err()
+    .expect("retry reports unreachable store without touching keys");
+    assert_eq!(err.code, CODE_PG_UNREACHABLE);
+    assert!(!site.root_key.exists());
+    site.assert_no_local_secret_files();
+    remove(&site.root);
+}
+
+#[test]
 fn a_tls_refusal_stops_the_start_instead_of_using_the_snapshot() {
     use std::io::{Read as _, Write as _};
     let site = Site::new("tls-refused");

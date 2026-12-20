@@ -30,12 +30,12 @@ pub(crate) async fn open_state(
     seed: SeedMode,
     trust: BackendTrust<'_>,
 ) -> Result<Option<AppState>, CodedError> {
-    let reopen = || AppState::init_with_boot_trust(profile, backend.clone(), seed, trust);
-    let first = reopen()?;
+    let first = AppState::init_with_boot_trust(profile, backend.clone(), seed, trust)?;
     if first.snapshot_only_revision().is_none() {
         return Ok(Some(first));
     }
     let interval = Duration::from_millis(first.limits.server.relational.schema_health_interval_ms);
+    let reopen = || AppState::retry_init_with_boot_trust(profile, backend.clone(), seed, trust);
     hold_until_store_returns(boot, first, interval, reopen).await
 }
 

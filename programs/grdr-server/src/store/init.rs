@@ -6,6 +6,11 @@
 
 use super::*;
 
+enum SnapshotFallback {
+    Allow,
+    Refuse,
+}
+
 impl AppState {
     #[cfg(test)]
     pub fn init(backend: StorageBackend, demo_seed: bool) -> Result<Self, CodedError> {
@@ -32,15 +37,52 @@ impl AppState {
         seed: SeedMode,
         trust: BackendTrust<'_>,
     ) -> Result<Self, CodedError> {
-        Self::init_with_boot_defaults(profile, backend, seed, trust, None)
+        Self::init_with_options(profile, backend, seed, trust, None, SnapshotFallback::Allow)
     }
 
+    /// Retries opening the store without reading `runtime-settings.json` or re-opening the Keys
+    /// back end while PostgreSQL is unreachable.
+    pub(crate) fn retry_init_with_boot_trust(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
+    ) -> Result<Self, CodedError> {
+        Self::init_with_options(
+            profile,
+            backend,
+            seed,
+            trust,
+            None,
+            SnapshotFallback::Refuse,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn init_with_boot_defaults(
         profile: ProfileKind,
         backend: StorageBackend,
         seed: SeedMode,
         trust: BackendTrust<'_>,
         defaults_override: Option<grdr_wire::defaults::ResolvedDefaults>,
+    ) -> Result<Self, CodedError> {
+        Self::init_with_options(
+            profile,
+            backend,
+            seed,
+            trust,
+            defaults_override,
+            SnapshotFallback::Allow,
+        )
+    }
+
+    fn init_with_options(
+        profile: ProfileKind,
+        backend: StorageBackend,
+        seed: SeedMode,
+        trust: BackendTrust<'_>,
+        defaults_override: Option<grdr_wire::defaults::ResolvedDefaults>,
+        snapshot_fallback: SnapshotFallback,
     ) -> Result<Self, CodedError> {
         validate_backend_endpoints(profile, &backend, trust)?;
         let policy = backend.transport_policy()?;
@@ -65,6 +107,9 @@ impl AppState {
                 (opened.signing_key, opened.storage, snapshots, None)
             }
             Err(err) => {
+                if matches!(snapshot_fallback, SnapshotFallback::Refuse) {
+                    return Err(err);
+                }
                 let snapshots = RuntimeSnapshots::for_backend(
                     &backend,
                     trust.keys_config,

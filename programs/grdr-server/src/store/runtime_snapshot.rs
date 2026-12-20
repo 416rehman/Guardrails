@@ -17,7 +17,7 @@ use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
 use grdr_peer_os::PeerError;
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
 use grdr_peer_os::local_fs::atomic_write_private_in_verified_dir;
-use grdr_ports::{RootBinding, WrappedRootSecret};
+use grdr_ports::WrappedRootSecret;
 use grdr_rel_postgres::CODE_PG_UNREACHABLE;
 use serde::{Deserialize, Serialize};
 
@@ -27,16 +27,9 @@ use super::surfaces_types::{ConfigRevLifecycle, OperatorConfigSnapshot, Operator
 use super::{AppState, StorageBackend};
 
 pub(crate) const RUNTIME_SETTINGS_FILE: &str = "runtime-settings.json";
-const SNAPSHOT_BINDING_ORG: &str = "grdr:server:runtime-settings";
-const SNAPSHOT_KEY_VERSION: u32 = 1;
 const FORMAT_VERSION: u8 = 1;
-
-fn snapshot_binding() -> RootBinding<'static> {
-    RootBinding {
-        organisation: SNAPSHOT_BINDING_ORG,
-        kek_version: SNAPSHOT_KEY_VERSION,
-    }
-}
+/// AWS KMS rejects direct `Encrypt` plaintexts over 4,096 bytes.
+const MAX_SNAPSHOT_PLAINTEXT_BYTES: usize = 4_096;
 
 /// The revision an operator last applied: what a restart without the relational store runs on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,7 +210,7 @@ impl RuntimeSnapshotFile {
         }
         let applied: AppliedRuntimeSettings = self
             .snapshot_key
-            .open_json(&snapshot_binding(), &envelope.wrapped)
+            .open_json(&envelope.wrapped)
             .map_err(|err| match err {
                 SnapshotOpenError::Corrupt => self.corrupt(),
                 SnapshotOpenError::Other(coded) => coded,
@@ -240,14 +233,25 @@ impl RuntimeSnapshotFile {
             return Ok(());
         }
         let payload = serde_json::to_vec(applied).map_err(|err| self.io(&err.to_string()))?;
-        let wrapped = self
-            .snapshot_key
-            .seal_with_binding(&snapshot_binding(), &payload)?;
+        if payload.len() > MAX_SNAPSHOT_PLAINTEXT_BYTES {
+            return Err(self.io(&format!(
+                "snapshot payload ({} bytes) exceeds {MAX_SNAPSHOT_PLAINTEXT_BYTES}-byte limit",
+                payload.len()
+            )));
+        }
+        let wrapped = self.snapshot_key.seal(&payload)?;
         let envelope = Envelope {
             format: FORMAT_VERSION,
             wrapped,
         };
         let bytes = serde_json::to_vec(&envelope).map_err(|err| self.io(&err.to_string()))?;
+        if u64::try_from(bytes.len()).is_ok_and(|len| len > self.max_bytes) {
+            return Err(self.io(&format!(
+                "snapshot envelope ({} bytes) exceeds {}-byte limit",
+                bytes.len(),
+                self.max_bytes
+            )));
+        }
         atomic_write_private_in_verified_dir(&self.path, &bytes).map_err(|err| self.io(&err))?;
         *written = Some(applied.clone());
         Ok(())
@@ -443,7 +447,7 @@ mod tests {
         let key = SnapshotKey::for_backend(&dir, Some(&config));
         let applied = AppliedRuntimeSettings::of(&governance(2)).unwrap();
         let payload = serde_json::to_vec(&applied).unwrap();
-        let wrong_binding = RootBinding {
+        let wrong_binding = grdr_ports::RootBinding {
             organisation: "grdr:server:signing-key",
             kek_version: 1,
         };
@@ -574,6 +578,26 @@ mod tests {
         bad_ts.applied_at = "not-a-timestamp".to_owned();
         snapshot.record(&bad_ts).unwrap();
         assert_eq!(snapshot.load().unwrap_err().code, CODE_STORE_CORRUPT);
+    }
+
+    #[test]
+    fn an_oversized_payload_or_envelope_is_refused_before_writing() {
+        let dir = scratch("oversized-write");
+        let snapshot = file(&dir, "root.key");
+        let mut big = AppliedRuntimeSettings::of(&governance(2)).unwrap();
+        big.config.summary = "x".repeat(MAX_SNAPSHOT_PLAINTEXT_BYTES);
+        let err = snapshot.record(&big).unwrap_err();
+        assert_eq!(err.code, CODE_STORE_IO);
+        assert!(!dir.join(RUNTIME_SETTINGS_FILE).exists());
+        assert!(!dir.join("root.key").exists());
+
+        let config = keys_config(&dir, "root.key");
+        let small =
+            RuntimeSnapshotFile::new(&dir, SnapshotKey::for_backend(&dir, Some(&config)), 16);
+        let normal = AppliedRuntimeSettings::of(&governance(2)).unwrap();
+        let err = small.record(&normal).unwrap_err();
+        assert_eq!(err.code, CODE_STORE_IO);
+        assert!(!dir.join(RUNTIME_SETTINGS_FILE).exists());
     }
 
     #[test]
