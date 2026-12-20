@@ -550,3 +550,126 @@ fn a_query_that_outgrows_the_memory_pool_fails_instead_of_spilling() {
     assert_eq!(err.code, grdr_ports::CODE_LAKE_IO);
     assert!(err.message.contains("query engine"), "{}", err.message);
 }
+
+#[test]
+fn lookup_filters_unflushed_tail_rows_by_observable() {
+    let lake = lake();
+    let mut with_obs = record(1, "s", BASE_MS, &[]);
+    with_obs.observables = vec![LakeObservable {
+        observable_type: "host".into(),
+        value: "wanted.example.test".into(),
+    }];
+    let without_obs = record(2, "s", BASE_MS + 1, &[]);
+    lake.append(
+        &ctx(),
+        FencingToken::new(1),
+        &LakeBatch {
+            partition: 0,
+            bus_offset: 1,
+            lane: "activity".into(),
+            records: vec![without_obs, with_obs],
+            archive_bytes: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let answer = run(
+        &lake,
+        &LakeQueryIr::Lookup {
+            observable_type: Some("host".into()),
+            value: "wanted.example.test".into(),
+            limit: 10,
+        },
+    );
+    assert_eq!(answer.rows.len(), 1);
+    assert_eq!(answer.rows[0].event_id.as_deref(), Some("evt-s-1"));
+}
+
+#[test]
+fn map_values_honors_sliced_record_batch_offsets() {
+    use arrow::array::Array as _;
+    let columns = crate::lake_columns::LakeColumns::get().unwrap();
+    let rows = vec![
+        record(0, "s", BASE_MS, &[("k", "v0".into())]),
+        record(1, "s", BASE_MS + 1, &[("k", "v1".into())]),
+        record(2, "s", BASE_MS + 2, &[("k", "v2".into())]),
+    ];
+    let batch = crate::record_batch::records_to_batch(columns, &rows).unwrap();
+    let sliced = batch.slice(1, 2);
+    let array =
+        crate::query_scan::map_values(&sliced, crate::lake_columns::COL_FIELDS, "k").unwrap();
+    let values = array
+        .as_any()
+        .downcast_ref::<arrow::array::StringArray>()
+        .unwrap();
+    assert_eq!(values.len(), 2);
+    assert_eq!(values.value(0), "v1");
+    assert_eq!(values.value(1), "v2");
+}
+
+#[test]
+fn query_bounds_reject_deep_export_cursor_and_excess_group_by_and_default_hunt_limit() {
+    let bounds = SegmentBounds::new(1_000, u64::MAX);
+    let export_err = crate::query_shape::QueryShape::for_query(
+        &LakeQueryIr::Export {
+            retention_class: Some(RetentionClass::Activity),
+            cursor: Some((bounds.query_max_rows() + 1).to_string()),
+            include_content: false,
+            limit: 10,
+        },
+        &bounds,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(export_err.code, grdr_ports::CODE_LAKE_INVALID_QUERY);
+
+    let group_err = crate::query_shape::QueryShape::for_query(
+        &LakeQueryIr::Aggregate {
+            retention_class: RetentionClass::Activity,
+            time_window: None,
+            group_by: (0..=bounds.query_max_group_by_keys())
+                .map(|i| format!("field_{i}"))
+                .collect(),
+            aggregations: vec![LakeAggSpec {
+                alias: "c".into(),
+                op: LakeAggOp::Count,
+                field: None,
+            }],
+            predicates: Vec::new(),
+        },
+        &bounds,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(group_err.code, grdr_ports::CODE_LAKE_INVALID_QUERY);
+
+    let hunt_shape = crate::query_shape::QueryShape::for_query(
+        &LakeQueryIr::Hunt {
+            sql_select: "SELECT event_id FROM activity".into(),
+            time_window: None,
+            include_content: false,
+            limit: 0,
+        },
+        &bounds,
+    )
+    .unwrap();
+    assert!(matches!(
+        hunt_shape.plan,
+        crate::query_shape::PlanSpec::Rows { fetch, .. } if fetch == bounds.query_default_rows()
+    ));
+}
+
+#[test]
+fn content_policy_check_is_case_insensitive() {
+    let err = crate::query_policy::validate_query_content_policy(&LakeQueryIr::Scan {
+        retention_class: RetentionClass::Activity,
+        category: None,
+        time_window: None,
+        predicates: Vec::new(),
+        projection: vec!["CONTENT.prompt_body".into()],
+        include_content: false,
+        limit: 10,
+    })
+    .unwrap_err();
+    assert_eq!(err.code, grdr_ports::CODE_LAKE_INVALID_QUERY);
+}

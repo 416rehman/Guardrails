@@ -23,6 +23,7 @@ pub(crate) struct SegmentBounds {
     read_merge_gap_bytes: u64,
     query_default_rows: usize,
     query_max_rows: usize,
+    query_max_group_by_keys: usize,
     compaction_merge_buffer_rows: usize,
 }
 
@@ -80,6 +81,10 @@ impl SegmentBounds {
             read_merge_gap_bytes: u64::from(lake.read_merge_gap_bytes),
             query_default_rows: size(u64::from(lake.query_default_rows), "query_default_rows")?,
             query_max_rows: size(u64::from(lake.query_max_rows), "query_max_rows")?,
+            query_max_group_by_keys: size(
+                u64::from(lake.query_max_group_by_keys),
+                "query_max_group_by_keys",
+            )?,
             compaction_merge_buffer_rows: size(
                 u64::from(lake.compaction_merge_buffer_rows),
                 "compaction_merge_buffer_rows",
@@ -101,6 +106,7 @@ impl SegmentBounds {
             read_merge_gap_bytes: 65_536,
             query_default_rows: 1_000,
             query_max_rows: 100_000,
+            query_max_group_by_keys: 8,
             compaction_merge_buffer_rows: 262_144,
         });
         Self {
@@ -173,6 +179,10 @@ impl SegmentBounds {
 
     pub(crate) fn query_max_rows(&self) -> usize {
         self.query_max_rows
+    }
+
+    pub(crate) fn query_max_group_by_keys(&self) -> usize {
+        self.query_max_group_by_keys
     }
 
     pub(crate) fn compaction_merge_buffer_rows(&self) -> usize {

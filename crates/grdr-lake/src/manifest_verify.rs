@@ -16,6 +16,7 @@ use grdr_ports::{
 use crate::crypto::{derive_segment_dek, sha256_hex};
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
+use crate::segment_check::verify_blob_digest;
 use crate::segment_crypto::ObjectKeys;
 use crate::segment_file::encode_plain_export;
 use crate::segment_read::decode_segment;
@@ -74,16 +75,16 @@ pub(crate) fn export_segment_as_par1_conn<B: BlobPort>(
             "Provide a TenantCtx authorized for the segment's organisation.",
         ));
     }
-    let row: Option<(String, String, i64)> = conn
+    let row: Option<(String, String, i64, String)> = conn
         .query_row(
-            "SELECT retention_class, day, row_count FROM lake_segments
+            "SELECT retention_class, day, row_count, digest_sha256 FROM lake_segments
              WHERE organisation_id = ?1 AND object_key = ?2",
             rusqlite::params![org_id.as_str(), object_key],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(lake_sql_err)?;
-    let Some((class_str, day, row_count)) = row else {
+    let Some((class_str, day, row_count, digest_sha256)) = row else {
         return Err(CodedError::new(
             CODE_LAKE_NOT_FOUND,
             format!("Lake segment `{object_key}` not found."),
@@ -105,6 +106,7 @@ pub(crate) fn export_segment_as_par1_conn<B: BlobPort>(
             "Restore missing object from backup or rebuild manifest.",
         ));
     };
+    verify_blob_digest(&blob.bytes, &digest_sha256, object_key)?;
     let (data_key_id, day_dek) = derive_segment_dek(org_kek, org_id, &class_str, &day);
     let keys = ObjectKeys {
         org_id,

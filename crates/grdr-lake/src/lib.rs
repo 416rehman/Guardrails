@@ -7,6 +7,7 @@ mod archive;
 mod compaction;
 mod crypto;
 mod erasure;
+mod erasure_archive;
 mod errors;
 mod export_scan;
 mod fence;
@@ -28,6 +29,7 @@ mod retention;
 mod schema;
 mod segment_bounds;
 mod segment_catalogue;
+mod segment_check;
 mod segment_crypto;
 mod segment_file;
 mod segment_filter;
@@ -323,10 +325,7 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert!(after[0].payload.is_none());
         assert_eq!(after[0].payload_sha256, before[0].payload_sha256);
-        let reduced_records: Vec<LakeRecord> =
-            serde_json::from_slice(after[0].records_json.as_deref().unwrap()).unwrap();
-        assert_eq!(reduced_records.len(), 1);
-        assert!(reduced_records[0].content_fields.is_empty());
+        assert!(after[0].records_json.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

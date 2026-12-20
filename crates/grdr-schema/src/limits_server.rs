@@ -63,6 +63,7 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             read_merge_gap_bytes: req_u32(sections, l, "read_merge_gap_bytes")?,
             query_default_rows: req_u32(sections, l, "query_default_rows")?,
             query_max_rows: req_u32(sections, l, "query_max_rows")?,
+            query_max_group_by_keys: req_u32(sections, l, "query_max_group_by_keys")?,
             compaction_merge_buffer_rows: req_u32(sections, l, "compaction_merge_buffer_rows")?,
         },
         relational: ServerRelationalLimits {

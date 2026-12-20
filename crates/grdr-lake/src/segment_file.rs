@@ -34,6 +34,7 @@ const DELTA_COLUMNS: &[&str] = &[
     COL_RECEIVED_AT_MS,
 ];
 const FOOTER_TRAILER_BYTES: usize = 8;
+const PARE_MAGIC: &[u8; 4] = b"PARE";
 
 pub(crate) struct EncodedSegment {
     pub(crate) bytes: Vec<u8>,
@@ -132,7 +133,10 @@ pub(crate) fn footer_length(bytes: &[u8]) -> Result<u64, CodedError> {
         .checked_sub(FOOTER_TRAILER_BYTES)
         .and_then(|start| bytes.get(start..))
         .ok_or_else(|| segment_err("file is shorter than the Parquet trailer"))?;
-    let (len, _magic) = trailer.split_at(4);
+    let (len, magic) = trailer.split_at(4);
+    if magic != PARE_MAGIC {
+        return Err(segment_err("file trailer magic is not PARE"));
+    }
     let len: [u8; 4] = len
         .try_into()
         .map_err(|_| segment_err("unreadable footer length"))?;

@@ -169,3 +169,218 @@ fn the_object_is_encrypted_footer_parquet_without_readable_values() {
         );
     }
 }
+
+#[test]
+fn hostile_page_ciphertext_lengths_are_rejected_without_oom_or_panic() {
+    let f = fixture();
+    let own = keys(&f.org, &f.key_id, &f.dek, REL_KEY);
+    let footer_len = crate::segment_file::footer_length(&f.bytes).unwrap();
+    let options = parquet::arrow::arrow_reader::ArrowReaderOptions::new()
+        .with_file_decryption_properties(own.decryption().unwrap());
+    let reader = bytes::Bytes::from(f.bytes.clone());
+    let meta = parquet::arrow::arrow_reader::ArrowReaderMetadata::load(&reader, options).unwrap();
+    let col = meta
+        .metadata()
+        .row_group(0)
+        .columns()
+        .iter()
+        .find(|c| c.column_path().string() == "event_id")
+        .unwrap();
+    let page_off = usize::try_from(
+        col.dictionary_page_offset()
+            .unwrap_or_else(|| col.data_page_offset()),
+    )
+    .unwrap();
+    let path =
+        grdr_ports::TenantPath::parse(&grdr_ports::SingleCtx::new(f.org.clone()), REL_KEY).unwrap();
+    let read_ctx = grdr_ports::TenantCtx::Single(grdr_ports::SingleCtx::new(f.org.clone()));
+    let tuning = SegmentBounds::new(1_000, u64::MAX).read_tuning();
+
+    for bad_len in [0u32, 27u32, u32::MAX] {
+        let mut damaged = f.bytes.clone();
+        damaged[page_off..page_off + 4].copy_from_slice(&bad_len.to_le_bytes());
+        let blobs = grdr_ports_testkit::MemoryBlobStore::default();
+        grdr_ports::BlobPort::put(
+            &blobs,
+            &grdr_ports::SingleCtx::new(f.org.clone()),
+            &path,
+            &damaged,
+        )
+        .unwrap();
+        let source = crate::segment_read::SegmentSource {
+            blobs: &blobs,
+            ctx: &read_ctx,
+            path: &path,
+            size: u64::try_from(damaged.len()).unwrap(),
+        };
+        let opened =
+            crate::segment_read::OpenedSegment::open(&source, &own, footer_len, 50, u64::MAX)
+                .unwrap();
+        let err = opened
+            .read_row_group(&source, 0, &["event_id"], tuning, u64::MAX)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, CODE_LAKE_IO, "bad_len={bad_len}");
+    }
+}
+
+#[test]
+fn non_pare_trailer_magic_is_rejected() {
+    let f = fixture();
+    let mut bad = f.bytes.clone();
+    let last = bad.len() - 1;
+    bad[last] ^= 0x01;
+    assert_eq!(
+        crate::segment_file::footer_length(&bad).unwrap_err().code,
+        CODE_LAKE_IO
+    );
+    let own = keys(&f.org, &f.key_id, &f.dek, REL_KEY);
+    let ctx = grdr_ports::SingleCtx::new(f.org.clone());
+    let path = grdr_ports::TenantPath::parse(&ctx, REL_KEY).unwrap();
+    let blobs = grdr_ports_testkit::MemoryBlobStore::default();
+    grdr_ports::BlobPort::put(&blobs, &ctx, &path, &bad).unwrap();
+    let source = crate::segment_read::SegmentSource {
+        blobs: &blobs,
+        ctx: &grdr_ports::TenantCtx::Single(ctx),
+        path: &path,
+        size: u64::try_from(bad.len()).unwrap(),
+    };
+    let footer_len = crate::segment_file::footer_length(&f.bytes).unwrap();
+    let err = crate::segment_read::OpenedSegment::open(&source, &own, footer_len, 50, u64::MAX)
+        .err()
+        .unwrap();
+    assert_eq!(err.code, CODE_LAKE_IO);
+}
+
+#[test]
+fn residual_fields_cannot_overwrite_envelope_columns() {
+    let mut rec = record(1);
+    rec.fields.insert("event_id".into(), "spoofed-id".into());
+    rec.fields.insert("device_id".into(), "spoofed-dev".into());
+    let org = OrgId::new("org-env").unwrap();
+    let row = crate::query_rows::record_to_row(&org, &rec, &[], false, false);
+    assert_eq!(
+        row.columns.get("event_id").map(String::as_str),
+        Some("evt-1")
+    );
+    assert_eq!(
+        row.columns.get("device_id").map(String::as_str),
+        Some("dev-1")
+    );
+}
+
+#[test]
+fn archive_reduction_strips_all_fields_of_erased_session_and_keeps_sibling() {
+    let mut a = record(1);
+    a.root_session_id = "sess-a".into();
+    a.session_id = "sess-a".into();
+    let mut b = record(2);
+    b.root_session_id = "sess-b".into();
+    b.session_id = "sess-b".into();
+    let records_json = serde_json::to_vec(&vec![a, b]).unwrap();
+    let entry = crate::archive::ArchiveEntry::received(
+        1,
+        vec!["sess-a".into(), "sess-b".into()],
+        b"wire".to_vec(),
+        records_json,
+    );
+    let (after_a, changed_a) = entry.reduced_for_session("sess-a").unwrap();
+    assert!(changed_a);
+    assert!(after_a.payload.is_none());
+    let text = String::from_utf8(after_a.records_json.clone().unwrap()).unwrap();
+    assert!(!text.contains("sess-a"));
+    assert!(!text.contains("evt-1"));
+    assert!(text.contains("sess-b"));
+    assert!(text.contains("evt-2"));
+
+    let (repeat, changed_repeat) = after_a.reduced_for_session("sess-a").unwrap();
+    assert!(!changed_repeat);
+    let (after_b, changed_b) = repeat.reduced_for_session("sess-b").unwrap();
+    assert!(changed_b);
+    assert!(after_b.records_json.is_none());
+}
+
+#[test]
+fn tampering_a_projected_column_fails_timeline_and_rebuilds_from_archive() {
+    use grdr_ports::{
+        BlobPort, EventsPort, FencingToken, LakeBatch, LakeQueryIr, SingleCtx, TenantCtx,
+        TenantPath,
+    };
+
+    let kek = AeadKey::generate().unwrap();
+    let blobs = grdr_ports_testkit::MemoryBlobStore::default();
+    let lake = crate::LakeStore::open_in_memory(blobs, kek.clone()).unwrap();
+    let org = OrgId::new("org-proj-tamper").unwrap();
+    let ctx = SingleCtx::new(org.clone());
+    let read_ctx = TenantCtx::Single(ctx.clone());
+    let fence = FencingToken::new(1);
+    let records: Vec<LakeRecord> = (0..10).map(record).collect();
+    lake.append(
+        &ctx,
+        fence,
+        &LakeBatch {
+            partition: 0,
+            bus_offset: 1,
+            lane: "activity".into(),
+            records,
+            archive_bytes: b"wire-backup".to_vec(),
+        },
+    )
+    .unwrap();
+    lake.flush(&ctx, fence, 1_700_000_001_000, 1_700_000_000_000)
+        .unwrap();
+
+    let rel_key: String = lake
+        .catalogue()
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT object_key FROM lake_segments WHERE logical_deleted_at_ms IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let path = TenantPath::parse(&ctx, &rel_key).unwrap();
+    let mut seg_bytes = lake.blobs().get(&read_ctx, &path).unwrap().unwrap().bytes;
+    let (key_id, dek) = derive_segment_dek(&kek, &org, "activity", DAY);
+    let seg_keys = keys(&org, &key_id, &dek, &rel_key);
+    let options = parquet::arrow::arrow_reader::ArrowReaderOptions::new()
+        .with_file_decryption_properties(seg_keys.decryption().unwrap());
+    let meta = parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
+        &bytes::Bytes::from(seg_bytes.clone()),
+        options,
+    )
+    .unwrap();
+    let event_id_col = meta
+        .metadata()
+        .row_group(0)
+        .columns()
+        .iter()
+        .find(|c| c.column_path().string() == "event_id")
+        .unwrap();
+    let page_off = usize::try_from(
+        event_id_col
+            .dictionary_page_offset()
+            .unwrap_or_else(|| event_id_col.data_page_offset()),
+    )
+    .unwrap();
+    seg_bytes[page_off + 16] ^= 0x01;
+    lake.blobs().put(&ctx, &path, &seg_bytes).unwrap();
+
+    let query = LakeQueryIr::Timeline {
+        root_session_id: "sess-1".into(),
+        time_window: None,
+        include_content: false,
+        limit: 100,
+    };
+    assert!(lake.execute_query_ir(&read_ctx, &query).is_err());
+
+    let rebuilt = lake
+        .rebuild_oversized_segments(&ctx, fence, 1_700_000_002_000)
+        .unwrap();
+    assert_eq!(rebuilt.segments_recovered, 1);
+    assert_eq!(
+        lake.execute_query_ir(&read_ctx, &query).unwrap().rows.len(),
+        10
+    );
+}

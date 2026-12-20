@@ -184,7 +184,7 @@ fn text_column(batch: &RecordBatch, name: &str) -> Result<StringArray, CodedErro
         .ok_or_else(|| segment_err(format!("result column `{name}` is not text")))
 }
 
-fn record_to_row(
+pub(crate) fn record_to_row(
     org: &OrgId,
     rec: &LakeRecord,
     projection: &[String],
@@ -192,6 +192,9 @@ fn record_to_row(
     shredded: bool,
 ) -> LakeQueryRow {
     let mut cols = BTreeMap::new();
+    for (k, v) in &rec.fields {
+        cols.insert(k.clone(), v.clone());
+    }
     cols.insert("event_id".into(), rec.event_id.clone());
     cols.insert("device_id".into(), rec.device_id.clone());
     cols.insert("category".into(), rec.category.clone());
@@ -199,9 +202,6 @@ fn record_to_row(
     cols.insert("root_session_id".into(), rec.root_session_id.clone());
     cols.insert("lane".into(), rec.lane.clone());
     cols.insert("seq".into(), rec.seq.to_string());
-    for (k, v) in &rec.fields {
-        cols.insert(k.clone(), v.clone());
-    }
     let mut content_redacted = false;
     if include_content {
         if shredded {

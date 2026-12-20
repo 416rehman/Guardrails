@@ -15,7 +15,7 @@ pub(crate) fn validate_query_content_policy(query: &LakeQueryIr) -> Result<(), C
             "Set include_content = true or remove `content.*` fields from the query.",
         )
     };
-    let is_content = |field: &str| field.starts_with(CONTENT_PREFIX);
+    let is_content = |field: &str| field.to_ascii_lowercase().starts_with(CONTENT_PREFIX);
     match query {
         LakeQueryIr::Scan {
             predicates,

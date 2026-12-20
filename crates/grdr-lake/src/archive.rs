@@ -33,7 +33,8 @@ const DIGEST_BYTES: usize = 32;
 
 /// One received batch exactly as the bus delivered it. `payload` is `None` once reduction has
 /// stripped the bytes; the digest stays so the reduced batch still verifies. `records_json` holds
-/// the parsed records so a missing or damaged segment blob can be rebuilt from the archive.
+/// the clamped records so a missing or damaged segment blob can be rebuilt from the archive;
+/// reduction removes every record belonging to the erased session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ArchiveEntry {
     pub(crate) bus_offset: u64,
@@ -63,20 +64,26 @@ impl ArchiveEntry {
         self.root_session_ids.iter().any(|id| id == root_session_id)
     }
 
-    /// Strips the raw batch bytes and clears content fields for the erased session while keeping
-    /// the digest and non-content metadata of other records in the batch.
-    pub(crate) fn reduced_for_session(mut self, root_session_id: &str) -> Result<Self, CodedError> {
-        self.payload = None;
+    /// Strips the raw batch bytes and removes all records belonging to `root_session_id`
+    /// (including their fields, content fields, observables, and IDs) while keeping the digest
+    /// and any other sessions' records. Returns whether anything was removed.
+    pub(crate) fn reduced_for_session(
+        mut self,
+        root_session_id: &str,
+    ) -> Result<(Self, bool), CodedError> {
+        let mut changed = self.payload.take().is_some();
         if let Some(raw) = self.records_json.take() {
             let mut records: Vec<LakeRecord> = serde_json::from_slice(&raw).map_err(json_io_err)?;
-            for rec in &mut records {
-                if rec.root_session_id == root_session_id {
-                    rec.content_fields.clear();
-                }
+            let before = records.len();
+            records.retain(|rec| rec.root_session_id != root_session_id);
+            if records.len() != before {
+                changed = true;
             }
-            self.records_json = Some(serde_json::to_vec(&records).map_err(json_io_err)?);
+            if !records.is_empty() {
+                self.records_json = Some(serde_json::to_vec(&records).map_err(json_io_err)?);
+            }
         }
-        Ok(self)
+        Ok((self, changed))
     }
 }
 

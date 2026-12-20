@@ -21,7 +21,11 @@ use crate::errors::{parquet_err, segment_err};
 use crate::lake_columns::{COL_OBSERVED_TIME_MS, LakeColumns};
 use crate::record_batch::batch_to_records;
 use crate::segment_bounds::ReadTuning;
+use crate::segment_check::validate_page_ciphertext_headers;
 use crate::segment_crypto::ObjectKeys;
+
+const FOOTER_TRAILER_BYTES: u64 = 8;
+const PARE_MAGIC: &[u8; 4] = b"PARE";
 
 /// One stored segment: where its bytes are and how large they are.
 pub(crate) struct SegmentSource<'a, B: BlobPort + Sync> {
@@ -61,7 +65,7 @@ struct FooterReader<'a, B: BlobPort + Sync> {
 }
 
 /// The byte ranges of one row group fetched ahead of decoding, so the decoder owns its input.
-struct FetchedRanges {
+pub(crate) struct FetchedRanges {
     file_len: u64,
     parts: Vec<(u64, Bytes)>,
 }
@@ -105,13 +109,20 @@ impl OpenedSegment {
         keys: &ObjectKeys<'_>,
         footer_len: u64,
         expected_rows: u64,
+        max_segment_bytes: u64,
     ) -> Result<Self, CodedError> {
+        if source.size > max_segment_bytes {
+            return Err(segment_err("segment size exceeds the configured bound"));
+        }
         let block_len = footer_len
-            .checked_add(8)
+            .checked_add(FOOTER_TRAILER_BYTES)
             .filter(|len| *len <= source.size)
             .ok_or_else(|| segment_err("footer length exceeds the segment size"))?;
         let footer_start = source.size.saturating_sub(block_len);
         let footer = Bytes::from(source.fetch(footer_start, block_len)?);
+        if !footer.ends_with(PARE_MAGIC) {
+            return Err(segment_err("segment trailer magic is not PARE"));
+        }
         let reader = FooterReader {
             source,
             footer_start,
@@ -148,24 +159,6 @@ impl OpenedSegment {
             .all(|condition| condition_may_match(group, condition))
     }
 
-    /// Decodes the named root columns of every row group into records.
-    pub(crate) fn read_records<B: BlobPort + Sync>(
-        &self,
-        source: &SegmentSource<'_, B>,
-        columns: &[&str],
-        tuning: ReadTuning,
-    ) -> Result<Vec<LakeRecord>, CodedError> {
-        let lake_columns = LakeColumns::get()?;
-        let mut records = Vec::new();
-        for index in 0..self.row_group_count() {
-            for batch in self.read_row_group(source, index, columns, tuning)? {
-                let batch = batch.map_err(|e| segment_err(format!("column decode failed: {e}")))?;
-                records.extend(batch_to_records(lake_columns, &batch)?);
-            }
-        }
-        Ok(records)
-    }
-
     /// Fetches the named root columns of one row group and returns a reader that decodes them in
     /// batches of `tuning.batch_rows`.
     pub(crate) fn read_row_group<B: BlobPort + Sync>(
@@ -174,6 +167,7 @@ impl OpenedSegment {
         index: usize,
         columns: &[&str],
         tuning: ReadTuning,
+        max_segment_bytes: u64,
     ) -> Result<ParquetRecordBatchReader, CodedError> {
         let metadata = self.metadata.metadata();
         let group = metadata
@@ -192,7 +186,14 @@ impl OpenedSegment {
         let leaves: Vec<usize> = (0..schema.num_columns())
             .filter(|leaf| roots.contains(&schema.get_column_root_idx(*leaf)))
             .collect();
-        let fetched = FetchedRanges::fetch(source, group, &leaves, tuning.merge_gap_bytes)?;
+        let fetched = FetchedRanges::fetch(
+            source,
+            group,
+            &leaves,
+            tuning.merge_gap_bytes,
+            max_segment_bytes,
+        )?;
+        validate_page_ciphertext_headers(&fetched, metadata, index, &leaves, max_segment_bytes)?;
         ParquetRecordBatchReaderBuilder::new_with_metadata(fetched, self.metadata.clone())
             .with_row_groups(vec![index])
             .with_projection(ProjectionMask::roots(schema, roots))
@@ -208,6 +209,7 @@ impl FetchedRanges {
         group: &RowGroupMetaData,
         leaves: &[usize],
         merge_gap_bytes: u64,
+        max_segment_bytes: u64,
     ) -> Result<Self, CodedError> {
         let mut wanted = Vec::with_capacity(leaves.len());
         for leaf in leaves {
@@ -221,6 +223,13 @@ impl FetchedRanges {
             let start = u64::try_from(start).map_err(|_| segment_err("negative column offset"))?;
             let length = u64::try_from(column.compressed_size())
                 .map_err(|_| segment_err("negative column size"))?;
+            if length > max_segment_bytes
+                || start
+                    .checked_add(length)
+                    .is_none_or(|end| end > source.size)
+            {
+                return Err(segment_err("column range exceeds segment bounds"));
+            }
             wanted.push((start, length));
         }
         wanted.sort_unstable();
@@ -250,6 +259,10 @@ impl FetchedRanges {
         })
     }
 
+    pub(crate) fn slice_from(&self, start: u64) -> ParquetResult<Bytes> {
+        self.slice(start, None)
+    }
+
     fn slice(&self, start: u64, length: Option<usize>) -> ParquetResult<Bytes> {
         for (part_start, bytes) in &self.parts {
             let part_len = u64::try_from(bytes.len()).unwrap_or(0);
@@ -258,7 +271,9 @@ impl FetchedRanges {
             };
             let offset = usize::try_from(offset).unwrap_or(usize::MAX);
             let end = match length {
-                Some(length) => offset.saturating_add(length),
+                Some(length) => offset
+                    .checked_add(length)
+                    .ok_or_else(|| ParquetError::General("fetched range offset overflow".into()))?,
                 None => bytes.len(),
             };
             if end <= bytes.len() {
@@ -288,16 +303,21 @@ impl<B: BlobPort + Sync> ChunkReader for FooterReader<'_, B> {
 
     fn get_bytes(&self, start: u64, length: usize) -> ParquetResult<Bytes> {
         let wanted = u64::try_from(length).unwrap_or(u64::MAX);
-        let end = start.saturating_add(wanted);
+        let end = start
+            .checked_add(wanted)
+            .ok_or_else(|| ParquetError::General("footer range overflow".into()))?;
         if start >= self.footer_start && end <= self.source.size {
             let offset = usize::try_from(start.saturating_sub(self.footer_start))
                 .map_err(|_| ParquetError::General("footer offset overflow".into()))?;
-            return Ok(self.footer.slice(offset..offset.saturating_add(length)));
+            let slice_end = offset
+                .checked_add(length)
+                .filter(|s_end| *s_end <= self.footer.len())
+                .ok_or_else(|| ParquetError::General("footer slice out of bounds".into()))?;
+            return Ok(self.footer.slice(offset..slice_end));
         }
-        self.source
-            .fetch(start, wanted)
-            .map(Bytes::from)
-            .map_err(|e| ParquetError::General(e.to_string()))
+        Err(ParquetError::General(
+            "footer read outside the cached footer block".into(),
+        ))
     }
 }
 
@@ -368,7 +388,18 @@ pub(crate) fn decode_segment(
     bytes: Vec<u8>,
     expected_rows: u64,
 ) -> Result<Vec<LakeRecord>, CodedError> {
-    let columns = LakeColumns::get()?;
+    decode_projected_segment(keys, bytes, expected_rows, None)
+}
+
+/// Decodes selected root columns (or all columns when `columns` is `None`) of a segment held in
+/// memory and checks it against the catalogue row count.
+pub(crate) fn decode_projected_segment(
+    keys: &ObjectKeys<'_>,
+    bytes: Vec<u8>,
+    expected_rows: u64,
+    columns: Option<&[&str]>,
+) -> Result<Vec<LakeRecord>, CodedError> {
+    let lake_columns = LakeColumns::get()?;
     let options = ArrowReaderOptions::new().with_file_decryption_properties(keys.decryption()?);
     let builder =
         ParquetRecordBatchReaderBuilder::try_new_with_options(Bytes::from(bytes), options)
@@ -377,6 +408,22 @@ pub(crate) fn decode_segment(
     if rows != expected_rows {
         return Err(segment_err("row count differs from its catalogue row"));
     }
+    let builder = match columns {
+        Some(names) => {
+            let schema = builder.metadata().file_metadata().schema_descr_ptr();
+            let roots: Vec<usize> = schema
+                .root_schema()
+                .get_fields()
+                .iter()
+                .enumerate()
+                .filter(|(_, field)| names.contains(&field.name()))
+                .map(|(root, _)| root)
+                .collect();
+            let mask = ProjectionMask::roots(&schema, roots);
+            builder.with_projection(mask)
+        }
+        None => builder,
+    };
     let reader = builder
         .with_batch_size(usize::try_from(rows).unwrap_or(usize::MAX).max(1))
         .build()
@@ -384,7 +431,7 @@ pub(crate) fn decode_segment(
     let mut records = Vec::new();
     for batch in reader {
         let batch = batch.map_err(|e| segment_err(format!("column decode failed: {e}")))?;
-        records.extend(batch_to_records(columns, &batch)?);
+        records.extend(batch_to_records(lake_columns, &batch)?);
     }
     Ok(records)
 }

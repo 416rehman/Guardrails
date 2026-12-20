@@ -16,4 +16,4 @@ reason = "Informational unmaintained notice for paste; build-time proc-macro dep
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0555"
 ignoreUntil = 2027-06-01
-reason = "Informational unmaintained notice for chrono-tz; transitive dep of arrow-array for time zone parsing; the lake stores UTC milliseconds only and upstream has no replacement yet."
+reason = "Informational unmaintained notice for chrono-tz; transitive dep of arrow and datafusion for time zone parsing; the lake stores UTC milliseconds only and upstream has no replacement yet."

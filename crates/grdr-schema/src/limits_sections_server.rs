@@ -48,6 +48,7 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "read_merge_gap_bytes",
             "query_default_rows",
             "query_max_rows",
+            "query_max_group_by_keys",
             "compaction_merge_buffer_rows",
         ],
     ),

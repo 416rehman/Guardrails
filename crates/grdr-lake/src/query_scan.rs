@@ -100,11 +100,15 @@ impl<B: BlobPort + Sync> Scan<'_, B> {
         tx: &BatchSender,
     ) -> Result<Flow, CodedError> {
         let columns = LakeColumns::get()?;
+        let empty = HashSet::new();
         for batch in &org.tail {
-            let mut records = batch.records.clone();
-            counters.tail_rows = counters.tail_rows.saturating_add(records.len());
-            let shredded = self.open_content(&org.org_id, &mut records)?;
-            let source = records_to_batch(columns, &records)?;
+            counters.tail_rows = counters.tail_rows.saturating_add(batch.records.len());
+            let source = records_to_batch(columns, &batch.records)?;
+            let source = self.prune_rows(source, &empty)?;
+            if source.num_rows() == 0 {
+                continue;
+            }
+            let (source, shredded) = self.reopen_for_content(&org.org_id, source)?;
             if matches!(
                 self.send(&source, &org.org_id, shredded.as_deref(), tx)?,
                 Flow::Stop
@@ -145,7 +149,13 @@ impl<B: BlobPort + Sync> Scan<'_, B> {
             path: &path,
             size: seg.size_bytes,
         };
-        let opened = OpenedSegment::open(&source, &keys, seg.footer_len, seg.row_count)?;
+        let opened = OpenedSegment::open(
+            &source,
+            &keys,
+            seg.footer_len,
+            seg.row_count,
+            self.bounds.segment_max_bytes(),
+        )?;
         counters.segments = counters.segments.saturating_add(1);
         let mut stored = self.shape.needs.stored_columns();
         if !tail_keys.is_empty() {
@@ -156,8 +166,13 @@ impl<B: BlobPort + Sync> Scan<'_, B> {
                 continue;
             }
             counters.row_groups = counters.row_groups.saturating_add(1);
-            let reader =
-                opened.read_row_group(&source, group, &stored, self.bounds.read_tuning())?;
+            let reader = opened.read_row_group(
+                &source,
+                group,
+                &stored,
+                self.bounds.read_tuning(),
+                self.bounds.segment_max_bytes(),
+            )?;
             for batch in reader {
                 let batch = batch.map_err(|e| segment_err(format!("column decode failed: {e}")))?;
                 let batch = self.prune_rows(batch, tail_keys)?;
@@ -347,7 +362,11 @@ fn utf8(array: &ArrayRef) -> Result<StringArray, CodedError> {
 }
 
 /// The value of `key` in each row's map, or null where the row has no such key.
-fn map_values(source: &RecordBatch, column: &str, key: &str) -> Result<ArrayRef, CodedError> {
+pub(crate) fn map_values(
+    source: &RecordBatch,
+    column: &str,
+    key: &str,
+) -> Result<ArrayRef, CodedError> {
     let mut out = StringBuilder::with_capacity(source.num_rows(), 0);
     let Some(map) = source
         .column_by_name(column)
@@ -360,7 +379,12 @@ fn map_values(source: &RecordBatch, column: &str, key: &str) -> Result<ArrayRef,
     };
     let keys = utf8(map.keys())?;
     let values = utf8(map.values())?;
-    for bounds in map.value_offsets().windows(2).take(source.num_rows()) {
+    for bounds in map
+        .value_offsets()
+        .windows(2)
+        .skip(map.offset())
+        .take(source.num_rows())
+    {
         let [start, end] = bounds else {
             continue;
         };

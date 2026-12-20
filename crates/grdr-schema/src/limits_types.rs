@@ -455,5 +455,6 @@ pub struct ServerLakeLimits {
     pub read_merge_gap_bytes: u32,
     pub query_default_rows: u32,
     pub query_max_rows: u32,
+    pub query_max_group_by_keys: u32,
     pub compaction_merge_buffer_rows: u32,
 }

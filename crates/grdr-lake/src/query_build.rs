@@ -95,6 +95,7 @@ impl QueryShape {
                 group_by,
                 aggregations,
                 predicates,
+                bounds.query_max_group_by_keys(),
             ),
             LakeQueryIr::Lookup {
                 observable_type,
@@ -117,6 +118,7 @@ impl QueryShape {
                 cursor.as_deref(),
                 *include_content,
                 caps.rows(*limit),
+                caps.max_rows,
             ),
         }
     }
@@ -189,7 +191,18 @@ fn aggregate(
     group_by: &[String],
     aggregations: &[grdr_ports::LakeAggSpec],
     predicates: &[LakePredicate],
+    max_group_by_keys: usize,
 ) -> Result<QueryShape, CodedError> {
+    if group_by.len() > max_group_by_keys {
+        return Err(CodedError::new(
+            CODE_LAKE_INVALID_QUERY,
+            format!(
+                "Aggregate query groups by {} keys, exceeding limit of {max_group_by_keys}.",
+                group_by.len()
+            ),
+            "Reduce the number of group_by keys.",
+        ));
+    }
     let mut shape = empty_shape(ContentMode::Absent);
     shape.class = Some(class);
     shape.window = window;
@@ -256,7 +269,7 @@ fn hunt(
     caps: RowCaps,
 ) -> Result<QueryShape, CodedError> {
     let parsed = parse_hunt_sql(sql_select, include_content)?;
-    let requested = caps.of(limit, caps.max_rows);
+    let requested = caps.rows(limit);
     let cap = parsed.sql_limit.map_or(requested, |sql_limit| {
         if sql_limit == 0 {
             requested
@@ -297,6 +310,7 @@ fn export(
     cursor: Option<&str>,
     include_content: bool,
     limit: usize,
+    max_skip: usize,
 ) -> Result<QueryShape, CodedError> {
     let start = match cursor {
         Some(raw) => raw.trim().parse::<usize>().map_err(|_| {
@@ -308,6 +322,13 @@ fn export(
         })?,
         None => 0,
     };
+    if start > max_skip {
+        return Err(CodedError::new(
+            CODE_LAKE_INVALID_QUERY,
+            format!("Export cursor `{start}` exceeds maximum offset {max_skip}."),
+            "Narrow the query with a time window or use cursor-based scan_export_range.",
+        ));
+    }
     let mut shape = rows_shape(include_content, &[])?;
     shape.class = class;
     if let Some(class) = class {

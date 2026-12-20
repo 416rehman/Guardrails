@@ -89,7 +89,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         committed_through =
             Some(committed_through.map_or(batch.bus_offset, |cur| cur.max(batch.bus_offset)));
         let mut session_ids = BTreeSet::new();
-        let mut archive_day = day_from_ms(flush_ctx.now_ms)?;
+        let mut archive_day: Option<String> = None;
         let keep_archive = !batch.archive_bytes.is_empty();
         let mut batch_records = if keep_archive {
             Vec::with_capacity(batch.records.len())
@@ -100,7 +100,10 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
             let mut rec = source.clone();
             rec.observed_time_ms = clamp_observed_ms(rec.observed_time_ms, rec.received_at_ms);
             let day = day_from_ms(rec.observed_time_ms)?;
-            archive_day = day.clone();
+            archive_day = Some(match archive_day {
+                Some(cur) if cur >= day => cur,
+                _ => day.clone(),
+            });
             session_ids.insert(rec.root_session_id.clone());
             rows_flushed = rows_flushed.saturating_add(1);
             if keep_archive {
@@ -112,6 +115,11 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
                 .push(rec);
         }
         if keep_archive {
+            let archive_day = match archive_day {
+                Some(day) => day,
+                None => day_from_ms(flush_ctx.now_ms)?,
+            };
+            // Store both raw batch bytes and clamped records so lost segments can be rebuilt.
             let records_json = serde_json::to_vec(&batch_records).map_err(json_io_err)?;
             let group = archive_groups
                 .entry((batch.lane.clone(), archive_day))

@@ -248,6 +248,7 @@ query_batch_rows = 8192
 read_merge_gap_bytes = 65536
 query_default_rows = 1000
 query_max_rows = 100000
+query_max_group_by_keys = 8
 compaction_merge_buffer_rows = 262144
 
 [server.relational]

@@ -105,7 +105,9 @@ pub(crate) fn run_plan(
             };
             let table = StreamingTable::try_new(schema, vec![Arc::new(partition)])?;
             let frame = session.read_table(Arc::new(table))?;
-            plan_frame(frame, shape)?.collect().await
+            plan_frame(frame, shape, bounds.query_max_rows())?
+                .collect()
+                .await
         })
         .map_err(|error| match error {
             DataFusionError::External(inner) => match inner.downcast::<CodedError>() {
@@ -116,7 +118,11 @@ pub(crate) fn run_plan(
         })
 }
 
-fn plan_frame(frame: DataFrame, shape: &QueryShape) -> Result<DataFrame, DataFusionError> {
+fn plan_frame(
+    frame: DataFrame,
+    shape: &QueryShape,
+    max_rows: usize,
+) -> Result<DataFrame, DataFusionError> {
     let frame = match filter_expression(&shape.filters) {
         Some(predicate) => frame.filter(predicate)?,
         None => frame,
@@ -136,7 +142,9 @@ fn plan_frame(frame: DataFrame, shape: &QueryShape) -> Result<DataFrame, DataFus
             };
             frame.limit(*skip, Some(*fetch))
         }
-        PlanSpec::Aggregate { group_by, items } => aggregate_frame(frame, group_by, items),
+        PlanSpec::Aggregate { group_by, items } => {
+            aggregate_frame(frame, group_by, items, max_rows)
+        }
     }
 }
 
@@ -198,6 +206,7 @@ fn aggregate_frame(
     frame: DataFrame,
     group_by: &[(String, NeededColumn)],
     items: &[AggregateItem],
+    max_rows: usize,
 ) -> Result<DataFrame, DataFusionError> {
     let mut keys = vec![ident(COL_ORGANISATION)];
     let mut key_names = vec![COL_ORGANISATION.to_string()];
@@ -222,7 +231,8 @@ fn aggregate_frame(
     frame
         .aggregate(keys, aggregates)?
         .sort(order.collect())?
-        .select(shown)
+        .select(shown)?
+        .limit(0, Some(max_rows))
 }
 
 fn aggregate_expression(item: &AggregateItem) -> Result<Expr, DataFusionError> {

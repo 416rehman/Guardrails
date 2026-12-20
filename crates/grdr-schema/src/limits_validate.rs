@@ -162,12 +162,26 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::from(s.lake.query_max_rows),
         ),
         (
+            "server.lake.query_max_group_by_keys",
+            u64::from(s.lake.query_max_group_by_keys),
+        ),
+        (
             "server.lake.compaction_merge_buffer_rows",
             u64::from(s.lake.compaction_merge_buffer_rows),
         ),
     ] {
         ensure_positive_u64(k, v)?;
     }
+    ensure_le(
+        "server.lake.query_default_rows",
+        u64::from(s.lake.query_default_rows),
+        u64::from(s.lake.query_max_rows),
+    )?;
+    ensure_le(
+        "server.lake.row_group_max_rows",
+        u64::from(s.lake.row_group_max_rows),
+        u64::from(s.lake.segment_max_rows),
+    )?;
     ensure_le(
         "server.lake.agg_30d_low_s",
         u64::from(s.lake.agg_30d_low_s),
