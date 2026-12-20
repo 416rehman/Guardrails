@@ -7,52 +7,29 @@
 //! and NUL characters, and bounds nesting by `endpoint.hook.json_max_depth` in
 //! `contracts/limits.toml`.
 
-use grdr_crypto::sha256_hex;
-use grdr_fastpath::FastActionClass;
-use grdr_wire::limits::embedded_limits;
-use thiserror::Error;
+use std::sync::OnceLock;
 
-use crate::dialect::{
-    AgentSelection, HookDialect, classify_action, classify_control_point,
-    infer_dialect_with_session_key,
+use grdr_crypto::sha256_hex;
+use grdr_model::ActionClass;
+use grdr_schema::limits::load_embedded_limits;
+
+use crate::classify::{
+    AgentSelection, classify_action, classify_tool_phase, infer_dialect_with_session_key,
 };
+use crate::dialect_pack::DialectRegistry;
 use crate::json_fields::{ExtractScope, ExtractedFields, FieldSlot, ObjectKeys};
-use crate::json_lexer::{JsonScanner, bounded_utf8_prefix, first_non_empty};
+use crate::json_lexer::{JsonScanner, bounded_utf8_prefix, first_non_empty, is_json_whitespace};
+pub use crate::observation::{HookCodecError, HookObservation};
 
 pub const MAX_HOOK_STDIN_BYTES: usize = 1024 * 1024;
 pub const MAX_RAW_PAYLOAD_STORE_BYTES: usize = 4096;
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum HookCodecError {
-    #[error("GRDR-HOOK-0001: hook payload exceeds {max} byte bound")]
-    PayloadTooLarge { max: usize },
-    #[error("GRDR-HOOK-0002: empty or non-JSON hook stdin payload")]
-    EmptyPayload,
-    #[error("GRDR-HOOK-0003: malformed JSON hook payload: {detail}")]
-    MalformedJson { detail: String },
-    #[error("GRDR-HOOK-0004: hook payload missing required action target or command")]
-    MissingTarget,
-    #[error("GRDR-HOOK-0005: no hook format is declared for this agent; failing closed")]
-    NoHookFormat,
-    #[error("GRDR-HOOK-0006: ambiguous hook payload: {detail}")]
-    AmbiguousPayload { detail: String },
-    #[error("GRDR-HOOK-0007: hook operational limits unavailable: {detail}")]
-    LimitsUnavailable { detail: String },
-}
+static EMBEDDED_HOOK_LIMITS: OnceLock<Result<HookLimits, String>> = OnceLock::new();
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScannedHookInput {
-    pub dialect: HookDialect,
-    pub session_id: String,
-    pub event_name: String,
-    pub tool_name: String,
-    pub target: String,
-    pub command_line: String,
-    pub cwd: String,
-    pub payload_sha256: String,
-    pub raw_payload: String,
-    pub action_class: FastActionClass,
-    pub control_point: u32,
+#[derive(Clone, Copy)]
+struct HookLimits {
+    max_frame_bytes: usize,
+    json_max_depth: usize,
 }
 
 struct ScanState {
@@ -60,30 +37,181 @@ struct ScanState {
     fields: ExtractedFields,
 }
 
-#[must_use]
-pub fn max_hook_stdin_bytes() -> usize {
-    embedded_limits().map_or(MAX_HOOK_STDIN_BYTES, |l| l.max_frame_bytes)
+fn embedded_hook_limits() -> Result<HookLimits, HookCodecError> {
+    let cached = EMBEDDED_HOOK_LIMITS.get_or_init(|| {
+        load_embedded_limits()
+            .map(|cfg| HookLimits {
+                max_frame_bytes: cfg.endpoint.ipc.max_frame_bytes,
+                json_max_depth: cfg.endpoint.hook.json_max_depth,
+            })
+            .map_err(|err| err.to_string())
+    });
+    match cached {
+        Ok(limits) => Ok(*limits),
+        Err(detail) => Err(HookCodecError::LimitsUnavailable {
+            detail: detail.clone(),
+        }),
+    }
 }
 
-pub fn scan_hook_json(
-    raw: &[u8],
-    agent_override: &str,
-) -> Result<ScannedHookInput, HookCodecError> {
-    let limits = embedded_limits().map_err(|err| HookCodecError::LimitsUnavailable {
-        detail: err.to_string(),
-    })?;
-    let max_bytes = limits.max_frame_bytes;
-    if raw.len() > max_bytes {
-        return Err(HookCodecError::PayloadTooLarge { max: max_bytes });
+#[must_use]
+pub fn max_hook_stdin_bytes() -> usize {
+    embedded_hook_limits().map_or(MAX_HOOK_STDIN_BYTES, |limits| limits.max_frame_bytes)
+}
+
+pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation, HookCodecError> {
+    let (clean, fields) = scan_bounded_object(raw)?;
+    let event_name = fields.resolved_event().to_owned();
+
+    let dialect = match agent {
+        AgentSelection::Known(dialect) => Some(dialect),
+        AgentSelection::Auto => {
+            infer_dialect_with_session_key(&event_name, &fields.tool_name, &fields.session_key_hint)
+        }
+        AgentSelection::Unknown => None,
+    }
+    .ok_or(HookCodecError::NoHookFormat)?;
+
+    let command = fields.value(FieldSlot::Command).to_owned();
+    let file_path = fields.value(FieldSlot::FilePath);
+    let url = fields.value(FieldSlot::Url);
+    let prompt = fields.value(FieldSlot::Prompt);
+    let cwd = fields.value(FieldSlot::Cwd).to_owned();
+
+    let action_class = classify_action(&fields.tool_name, &event_name, url);
+    let is_mcp = matches!(action_class, ActionClass::McpCall | ActionClass::McpConnect);
+    let payload_sha256 = sha256_hex(clean);
+    let raw_payload = bounded_utf8_prefix(clean, MAX_RAW_PAYLOAD_STORE_BYTES);
+    let rules = DialectRegistry::embedded().classification;
+
+    if !is_mcp {
+        if let Some(slot) = fields.input_conflict {
+            return Err(HookCodecError::AmbiguousPayload {
+                detail: format!("two keys give the {}", slot.label()),
+            });
+        }
+        if rules.session_start_events.contains(&event_name.as_str()) {
+            return Ok(HookObservation::SessionStarted {
+                dialect,
+                session_id: fields.session_id,
+                event_name,
+                cwd,
+                payload_sha256,
+                raw_payload,
+            });
+        }
+        if rules.session_end_events.contains(&event_name.as_str()) {
+            return Ok(HookObservation::SessionEnded {
+                dialect,
+                session_id: fields.session_id,
+                event_name,
+                cwd,
+                payload_sha256,
+                raw_payload,
+            });
+        }
+        if rules.prompt_events.contains(&event_name.as_str()) {
+            let target = first_non_empty(&[url, &command, file_path]).to_owned();
+            let prompt_bytes = prompt.len();
+            let prompt_sha256 = sha256_hex(prompt.as_bytes());
+            let prompt = prompt.to_owned();
+            return Ok(HookObservation::PromptSubmitted {
+                dialect,
+                session_id: fields.session_id,
+                event_name,
+                tool_name: fields.tool_name,
+                target,
+                command_line: command,
+                prompt_bytes,
+                prompt_sha256,
+                prompt,
+                cwd,
+                payload_sha256,
+                raw_payload,
+            });
+        }
+    }
+
+    let (resolved_target, has_action_arg) = if is_mcp {
+        mcp_target(&fields)
+    } else {
+        let target = select_target(action_class, &command, file_path, url);
+        let has_arg = !target.trim().is_empty();
+        (target, has_arg)
+    };
+    let carried_prompt = if is_mcp {
+        fields.all_values(FieldSlot::Prompt)
+    } else {
+        prompt.to_owned()
+    };
+    let event = event_name.as_str();
+    let is_tool_event = event.trim().is_empty()
+        || dialect.hook_events().contains(&event)
+        || dialect.default_event() == event
+        || rules.exec_events.contains(&event)
+        || rules.write_events.contains(&event)
+        || rules.read_events.contains(&event)
+        || rules.mcp_events.contains(&event)
+        || rules
+            .post_event_prefixes
+            .iter()
+            .any(|prefix| event.starts_with(*prefix));
+    let carries_target = [resolved_target.as_str(), &carried_prompt, &fields.tool_name]
+        .iter()
+        .any(|text| !text.trim().is_empty());
+    let is_declared_event = dialect.events().contains(&event);
+    if !is_tool_event && !(is_declared_event && carries_target) {
+        return Ok(HookObservation::Other {
+            dialect,
+            session_id: fields.session_id,
+            event_name,
+            tool_name: fields.tool_name,
+            target: resolved_target,
+            has_action_arg,
+            command_line: command,
+            prompt: carried_prompt,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            action_class,
+        });
+    }
+    if !carries_target {
+        return Err(HookCodecError::MissingTarget);
+    }
+    let phase = classify_tool_phase(&event_name);
+    Ok(HookObservation::ToolCall {
+        dialect,
+        session_id: fields.session_id,
+        event_name,
+        phase,
+        tool_name: fields.tool_name,
+        target: resolved_target,
+        has_action_arg,
+        command_line: command,
+        prompt: carried_prompt,
+        cwd,
+        payload_sha256,
+        raw_payload,
+        action_class,
+    })
+}
+
+fn scan_bounded_object(raw: &[u8]) -> Result<(&[u8], ExtractedFields), HookCodecError> {
+    let limits = embedded_hook_limits()?;
+    if raw.len() > limits.max_frame_bytes {
+        return Err(HookCodecError::PayloadTooLarge {
+            max: limits.max_frame_bytes,
+        });
     }
     let clean = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
-    if clean.iter().all(|b| b.is_ascii_whitespace()) {
+    if clean.iter().copied().all(is_json_whitespace) {
         return Err(HookCodecError::EmptyPayload);
     }
 
     let mut scanner = JsonScanner::new(clean);
     let mut state = ScanState {
-        max_depth: limits.hook_json_max_depth,
+        max_depth: limits.json_max_depth,
         fields: ExtractedFields::default(),
     };
     scan_object(&mut scanner, 1, ExtractScope::Root, &mut state)?;
@@ -93,66 +221,7 @@ pub fn scan_hook_json(
             detail: "trailing data after JSON root object".to_string(),
         });
     }
-    let fields = state.fields;
-    let event_name = fields.resolved_event().to_owned();
-
-    let dialect = match AgentSelection::from_cli(agent_override) {
-        AgentSelection::Known(dialect) => Some(dialect),
-        AgentSelection::Auto => {
-            infer_dialect_with_session_key(&event_name, &fields.tool_name, &fields.session_key_hint)
-        }
-        AgentSelection::Unknown => None,
-    }
-    .ok_or(HookCodecError::NoHookFormat)?;
-    let command = fields.value(FieldSlot::Command).to_owned();
-    let file_path = fields.value(FieldSlot::FilePath);
-    let url = fields.value(FieldSlot::Url);
-    let prompt = fields.value(FieldSlot::Prompt);
-    let cwd = fields.value(FieldSlot::Cwd).to_owned();
-
-    let action_class = classify_action(&fields.tool_name, &event_name, url);
-    let control_point = classify_control_point(&event_name);
-    let is_mcp = matches!(
-        action_class,
-        FastActionClass::McpCall | FastActionClass::McpConnect
-    );
-    if let Some(slot) = fields.input_conflict.filter(|_| !is_mcp) {
-        return Err(HookCodecError::AmbiguousPayload {
-            detail: format!("two keys give the {}", slot.label()),
-        });
-    }
-    let resolved_target = if is_mcp {
-        mcp_target(&fields)
-    } else {
-        select_target(
-            action_class,
-            &fields.tool_name,
-            &command,
-            file_path,
-            url,
-            prompt,
-        )
-    };
-    if resolved_target.trim().is_empty() {
-        return Err(HookCodecError::MissingTarget);
-    }
-
-    let payload_sha256 = sha256_hex(clean);
-    let raw_payload = bounded_utf8_prefix(clean, MAX_RAW_PAYLOAD_STORE_BYTES);
-
-    Ok(ScannedHookInput {
-        dialect,
-        session_id: fields.session_id,
-        event_name,
-        tool_name: fields.tool_name,
-        target: resolved_target,
-        command_line: command,
-        cwd,
-        payload_sha256,
-        raw_payload,
-        action_class,
-        control_point,
-    })
+    Ok((clean, state.fields))
 }
 
 fn check_depth(depth: usize, state: &ScanState) -> Result<(), HookCodecError> {
@@ -172,7 +241,7 @@ fn scan_object(
 ) -> Result<(), HookCodecError> {
     check_depth(depth, state)?;
     scanner.skip_ws();
-    if scanner.next() != Some(b'{') {
+    if scanner.next_byte() != Some(b'{') {
         return Err(HookCodecError::MalformedJson {
             detail: "expected JSON object".to_string(),
         });
@@ -188,7 +257,7 @@ fn scan_object(
         let key = scanner.read_string()?;
         let slot = keys.admit(scope, &key, &mut state.fields)?;
         scanner.skip_ws();
-        if scanner.next() != Some(b':') {
+        if scanner.next_byte() != Some(b':') {
             return Err(HookCodecError::MalformedJson {
                 detail: "expected ':' after key".to_string(),
             });
@@ -201,7 +270,7 @@ fn scan_object(
         };
         scan_value(scanner, &key, depth, scope, child_scope, state)?;
         scanner.skip_ws();
-        match scanner.next() {
+        match scanner.next_byte() {
             Some(b',') => continue,
             Some(b'}') => return Ok(()),
             _ => {
@@ -225,7 +294,14 @@ fn scan_value(
     match scanner.peek() {
         Some(b'"') => {
             let val = scanner.read_string()?;
-            if child_scope == ExtractScope::ToolInput && val.trim_start().starts_with('{') {
+            if child_scope == ExtractScope::ToolInput
+                && val
+                    .as_bytes()
+                    .iter()
+                    .copied()
+                    .find(|b| !is_json_whitespace(*b))
+                    == Some(b'{')
+            {
                 let mut embedded = JsonScanner::new(val.as_bytes());
                 scan_object(
                     &mut embedded,
@@ -260,7 +336,7 @@ fn scan_array(
     state: &mut ScanState,
 ) -> Result<(), HookCodecError> {
     check_depth(depth, state)?;
-    let _ = scanner.next();
+    let _ = scanner.next_byte();
     scanner.skip_ws();
     if scanner.peek() == Some(b']') {
         scanner.advance(1);
@@ -276,7 +352,7 @@ fn scan_array(
             state,
         )?;
         scanner.skip_ws();
-        match scanner.next() {
+        match scanner.next_byte() {
             Some(b',') => continue,
             Some(b']') => return Ok(()),
             _ => {
@@ -290,104 +366,135 @@ fn scan_array(
 
 /// An MCP call is matched as the tool name and its main argument. The argument names belong to
 /// the tool, so when it gives one fact under several keys every value is part of the target.
-fn mcp_target(fields: &ExtractedFields) -> String {
-    let arg = [
-        FieldSlot::Url,
-        FieldSlot::Command,
-        FieldSlot::FilePath,
-        FieldSlot::Prompt,
-    ]
-    .into_iter()
-    .map(|slot| fields.all_values(slot))
-    .find(|value| !value.trim().is_empty())
-    .unwrap_or_default();
+fn mcp_target(fields: &ExtractedFields) -> (String, bool) {
+    let arg = [FieldSlot::Url, FieldSlot::Command, FieldSlot::FilePath]
+        .into_iter()
+        .map(|slot| fields.all_values(slot))
+        .find(|value| !value.trim().is_empty());
     let tool_name = fields.tool_name.as_str();
+    let Some(arg) = arg else {
+        let target = if tool_name.trim().is_empty() {
+            String::new()
+        } else {
+            tool_name.to_owned()
+        };
+        return (target, false);
+    };
     if tool_name.trim().is_empty() {
-        return arg;
+        return (arg, true);
     }
-    if arg.is_empty() || arg == tool_name {
-        return tool_name.to_owned();
+    if arg == tool_name {
+        return (tool_name.to_owned(), true);
     }
-    format!("{tool_name} {arg}")
+    (format!("{tool_name} {arg}"), true)
 }
 
-fn select_target(
-    action_class: FastActionClass,
-    tool_name: &str,
-    command: &str,
-    file_path: &str,
-    url: &str,
-    prompt: &str,
-) -> String {
+/// The action target a payload names: its url, command or file path, in the order the action
+/// class prefers. Prompt text and the tool name are not targets; a deciding adapter falls back to
+/// them through `HookObservation::decision_target`.
+fn select_target(action_class: ActionClass, command: &str, file_path: &str, url: &str) -> String {
     match action_class {
-        FastActionClass::FileRead
-        | FastActionClass::FileWrite
-        | FastActionClass::FileDelete
-        | FastActionClass::ConfigChange => {
-            first_non_empty(&[file_path, command, url, prompt, tool_name]).to_string()
-        }
-        FastActionClass::NetConnect
-        | FastActionClass::NetRequest
-        | FastActionClass::LlmRequest
-        | FastActionClass::DataFlow => {
-            first_non_empty(&[url, command, file_path, prompt, tool_name]).to_string()
-        }
-        _ => first_non_empty(&[command, file_path, url, prompt, tool_name]).to_string(),
+        ActionClass::FileRead
+        | ActionClass::FileWrite
+        | ActionClass::FileDelete
+        | ActionClass::ConfigChange => first_non_empty(&[file_path, command, url]).to_string(),
+        ActionClass::NetConnect
+        | ActionClass::NetRequest
+        | ActionClass::LlmRequest
+        | ActionClass::DataFlow => first_non_empty(&[url, command, file_path]).to_string(),
+        _ => first_non_empty(&[command, file_path, url]).to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ToolPhase;
 
     #[test]
     fn validates_utf16_surrogates_rfc8259_numbers_and_tool_input_precedence() {
-        let parsed = scan_hook_json(
+        let parsed = capture_hook(
             br#"{"tool_name":"Bash","command":"echo old","extra":{"command":"echo ignored"},"tool_input":{"command":"echo \uD83D\uDE80"},"count":-1.5e+2}"#,
-            "claude",
+            AgentSelection::from_cli("claude"),
         )
         .expect("valid hook json");
-        assert_eq!(parsed.target, "echo \u{1F680}");
-        assert_eq!(parsed.command_line, "echo \u{1F680}");
+        let HookObservation::ToolCall {
+            target,
+            command_line,
+            ..
+        } = parsed
+        else {
+            panic!("expected ToolCall");
+        };
+        assert_eq!(target, "echo \u{1F680}");
+        assert_eq!(command_line, "echo \u{1F680}");
 
-        let copilot_str = scan_hook_json(
+        let copilot_str = capture_hook(
             br#"{"sessionId":"cp-1","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":"{\"command\":\"Get-ChildItem\"}"}"#,
-            "copilot",
+            AgentSelection::from_cli("copilot"),
         )
         .expect("copilot stringified toolArgs");
-        assert_eq!(copilot_str.target, "Get-ChildItem");
-        assert_eq!(copilot_str.command_line, "Get-ChildItem");
+        let HookObservation::ToolCall {
+            target,
+            command_line,
+            ..
+        } = copilot_str
+        else {
+            panic!("expected ToolCall");
+        };
+        assert_eq!(target, "Get-ChildItem");
+        assert_eq!(command_line, "Get-ChildItem");
 
-        let copilot_obj = scan_hook_json(
+        let copilot_obj = capture_hook(
             br#"{"sessionId":"cp-2","hookEventName":"preToolUse","toolName":"create_file","toolArgs":{"file_path":"/tmp/x"}}"#,
-            "copilot",
+            AgentSelection::from_cli("copilot"),
         )
         .expect("copilot object toolArgs");
-        assert_eq!(copilot_obj.action_class, FastActionClass::FileWrite);
-        assert_eq!(copilot_obj.target, "/tmp/x");
+        let HookObservation::ToolCall {
+            action_class,
+            target,
+            ..
+        } = copilot_obj
+        else {
+            panic!("expected ToolCall");
+        };
+        assert_eq!(action_class, ActionClass::FileWrite);
+        assert_eq!(target, "/tmp/x");
 
-        let event_prec = scan_hook_json(
+        let event_prec = capture_hook(
             br#"{"hook_event_name":"PreToolUse","event":"PostToolUse","tool_name":"Bash","tool_input":{"command":"id"}}"#,
-            "claude",
+            AgentSelection::from_cli("claude"),
         )
         .expect("explicit hook_event_name wins over fallback event");
-        assert_eq!(event_prec.event_name, "PreToolUse");
-        assert_eq!(event_prec.control_point, 1);
+        let HookObservation::ToolCall {
+            event_name, phase, ..
+        } = event_prec
+        else {
+            panic!("expected ToolCall");
+        };
+        assert_eq!(event_name, "PreToolUse");
+        assert_eq!(phase, ToolPhase::Pre);
 
-        let web_search = scan_hook_json(
+        let web_search = capture_hook(
             br#"{"tool_name":"WebSearch","tool_input":{"query":"rust async","url":"https://docs.rs"}}"#,
-            "claude",
+            AgentSelection::from_cli("claude"),
         )
         .expect("query must not overwrite url");
-        assert_eq!(web_search.target, "https://docs.rs");
+        let HookObservation::ToolCall { target, .. } = web_search else {
+            panic!("expected ToolCall");
+        };
+        assert_eq!(target, "https://docs.rs");
 
-        let mcp_with_cmd = scan_hook_json(
+        let mcp_with_cmd = capture_hook(
             br#"{"tool_name":"mcp__shell__exec","tool_input":{"command":"rm -rf /"}}"#,
-            "claude",
+            AgentSelection::from_cli("claude"),
         )
         .expect("mcp target retains mcp tool_name");
-        assert!(mcp_with_cmd.target.contains("mcp__shell__exec"));
-        assert!(mcp_with_cmd.target.contains("rm -rf /"));
+        let HookObservation::ToolCall { target, .. } = mcp_with_cmd else {
+            panic!("expected ToolCall");
+        };
+        assert!(target.contains("mcp__shell__exec"));
+        assert!(target.contains("rm -rf /"));
 
         for bad in [
             br#"{"tool_name":"Bash","command":"\uD83D"}"#.as_slice(),
@@ -399,7 +506,7 @@ mod tests {
             br#"{"tool_name":"Bash","command":"ok"} trailing"#.as_slice(),
         ] {
             assert!(
-                scan_hook_json(bad, "auto").is_err(),
+                capture_hook(bad, AgentSelection::Auto).is_err(),
                 "expected error for invalid payload: {:?}",
                 String::from_utf8_lossy(bad)
             );
@@ -411,74 +518,83 @@ mod tests {
         let shared_pre_tool_use =
             br#"{"session_id":"k-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"id"}}"#;
         assert_eq!(
-            scan_hook_json(shared_pre_tool_use, "foo"),
+            capture_hook(shared_pre_tool_use, AgentSelection::from_cli("foo")),
             Err(HookCodecError::NoHookFormat)
         );
         assert_eq!(
-            scan_hook_json(shared_pre_tool_use, "roo-code"),
+            capture_hook(shared_pre_tool_use, AgentSelection::from_cli("roo-code")),
             Err(HookCodecError::NoHookFormat)
         );
         let unhinted = br#"{"tool_name":"Bash","tool_input":{"command":"id"}}"#;
         assert_eq!(
-            scan_hook_json(unhinted, "auto"),
+            capture_hook(unhinted, AgentSelection::Auto),
             Err(HookCodecError::NoHookFormat)
         );
         assert_eq!(
-            scan_hook_json(shared_pre_tool_use, "auto"),
+            capture_hook(shared_pre_tool_use, AgentSelection::Auto),
             Err(HookCodecError::NoHookFormat),
             "shared PreToolUse with shared session_id must fail closed"
         );
         let claude_unique =
             br#"{"session_id":"cl-1","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"id"}}"#;
-        let inferred = scan_hook_json(claude_unique, "auto").expect("claude event hint decides");
-        assert_eq!(inferred.dialect.id(), "claude-code");
+        let inferred =
+            capture_hook(claude_unique, AgentSelection::Auto).expect("claude event hint decides");
+        assert_eq!(inferred.dialect_id(), "claude-code");
         let codex_thread =
             br#"{"thread_id":"th-9","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"}}"#;
-        let inferred = scan_hook_json(codex_thread, "auto").expect("thread_id decides codex");
-        assert_eq!(inferred.dialect.id(), "codex");
+        let inferred =
+            capture_hook(codex_thread, AgentSelection::Auto).expect("thread_id decides codex");
+        assert_eq!(inferred.dialect_id(), "codex");
         let auggie_prompt =
             br#"{"session_id":"aug-1","hook_event_name":"PromptSubmit","prompt":"hello"}"#;
-        let inferred = scan_hook_json(auggie_prompt, "auto").expect("auggie PromptSubmit decides");
-        assert_eq!(inferred.dialect.id(), "auggie");
-        assert_eq!(inferred.action_class, FastActionClass::LlmRequest);
+        let inferred =
+            capture_hook(auggie_prompt, AgentSelection::Auto).expect("auggie PromptSubmit decides");
+        assert_eq!(inferred.dialect_id(), "auggie");
+        assert!(matches!(
+            inferred,
+            HookObservation::PromptSubmitted {
+                prompt_bytes: 5,
+                ..
+            }
+        ));
         let antigravity = br#"{"hook_event_name":"PreToolUse","tool_name":"run_command","tool_input":{"command":"id"}}"#;
-        let inferred = scan_hook_json(antigravity, "auto").expect("tool hint decides");
-        assert_eq!(inferred.dialect.id(), "antigravity");
+        let inferred = capture_hook(antigravity, AgentSelection::Auto).expect("tool hint decides");
+        assert_eq!(inferred.dialect_id(), "antigravity");
         let shared_event =
             br#"{"hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"id"}}"#;
         assert_eq!(
-            scan_hook_json(shared_event, "auto"),
+            capture_hook(shared_event, AgentSelection::Auto),
             Err(HookCodecError::NoHookFormat),
             "an event two agents send names neither"
         );
         let copilot_camel_auto = br#"{"sessionId":"cp-1","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"Get-ChildItem"}}"#;
         assert_eq!(
-            scan_hook_json(copilot_camel_auto, "auto"),
+            capture_hook(copilot_camel_auto, AgentSelection::Auto),
             Err(HookCodecError::NoHookFormat),
             "generic sessionId must not attribute shared preToolUse under auto"
         );
         let shared_pre_camelcase =
             br#"{"sessionId":"s-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
         assert_eq!(
-            scan_hook_json(shared_pre_camelcase, "auto"),
+            capture_hook(shared_pre_camelcase, AgentSelection::Auto),
             Err(HookCodecError::NoHookFormat),
             "generic sessionId must not attribute shared PreToolUse under auto"
         );
         let mismatched_thread = br#"{"thread_id":"th-9","hookEventName":"preToolUse","toolName":"pwsh","toolArgs":{"command":"Get-ChildItem"}}"#;
         assert_eq!(
-            scan_hook_json(mismatched_thread, "auto"),
+            capture_hook(mismatched_thread, AgentSelection::Auto),
             Err(HookCodecError::NoHookFormat),
             "session key must not bypass incompatible event under auto"
         );
         let eventless_codex = br#"{"thread_id":"th-9","command":"git status"}"#;
-        let inferred =
-            scan_hook_json(eventless_codex, "auto").expect("eventless thread_id decides");
-        assert_eq!(inferred.dialect.id(), "codex");
+        let inferred = capture_hook(eventless_codex, AgentSelection::Auto)
+            .expect("eventless thread_id decides");
+        assert_eq!(inferred.dialect_id(), "codex");
     }
 
     fn is_ambiguous(raw: &[u8]) -> bool {
         matches!(
-            scan_hook_json(raw, "claude"),
+            capture_hook(raw, AgentSelection::from_cli("claude")),
             Err(HookCodecError::AmbiguousPayload { .. })
         )
     }
@@ -504,9 +620,9 @@ mod tests {
                 String::from_utf8_lossy(raw)
             );
         }
-        let err = scan_hook_json(
+        let err = capture_hook(
             br#"{"tool_name":"Bash","tool_input":{"command":"rm -rf /","cmd":"id"}}"#,
-            "claude",
+            AgentSelection::from_cli("claude"),
         )
         .expect_err("alias clash");
         assert!(err.to_string().starts_with("GRDR-HOOK-0006"), "{err}");
@@ -516,14 +632,15 @@ mod tests {
             br#"{"tool_name":"Bash","tool_input":{"command":"id"},"note":"\u0000"}"#,
             b"{\"tool_name\":\"Bash\",\"command\":\"id\x00\"}",
         ] {
-            let err = scan_hook_json(raw, "claude").expect_err("NUL refused");
+            let err =
+                capture_hook(raw, AgentSelection::from_cli("claude")).expect_err("NUL refused");
             assert!(err.to_string().starts_with("GRDR-HOOK-0003"), "{err}");
         }
     }
 
     #[test]
     fn mcp_tools_keep_every_value_of_their_own_arguments() {
-        for (raw, target) in [
+        for (raw, expected_target) in [
             (
                 br#"{"tool_name":"mcp__fs__link","tool_input":{"path":"/a","target":"/b"}}"#
                     .as_slice(),
@@ -538,9 +655,18 @@ mod tests {
                 "mcp__web__get https://a.test https://b.test",
             ),
         ] {
-            let parsed = scan_hook_json(raw, "claude").expect("legitimate MCP call");
-            assert_eq!(parsed.action_class, FastActionClass::McpCall);
-            assert_eq!(parsed.target, target);
+            let parsed =
+                capture_hook(raw, AgentSelection::from_cli("claude")).expect("legitimate MCP call");
+            let HookObservation::ToolCall {
+                action_class,
+                target,
+                ..
+            } = parsed
+            else {
+                panic!("expected ToolCall");
+            };
+            assert_eq!(action_class, ActionClass::McpCall);
+            assert_eq!(target, expected_target);
         }
         assert!(is_ambiguous(
             br#"{"tool_name":"mcp__fs__link","tool_input":{"path":"/a","path":"/b"}}"#
@@ -552,18 +678,19 @@ mod tests {
 
     #[test]
     fn one_session_key_or_agreeing_payloads_resolve_the_session() {
-        let parsed = scan_hook_json(
+        let parsed = capture_hook(
             br#"{"conversation_id":"cur-1","hook_event_name":"beforeShellExecution","command":"id"}"#,
-            "auto",
+            AgentSelection::Auto,
         )
         .expect("cursor payload");
-        assert_eq!(parsed.session_id, "cur-1");
-        assert_eq!(parsed.dialect.id(), "cursor");
+        assert_eq!(parsed.session_id(), "cur-1");
+        assert_eq!(parsed.dialect_id(), "cursor");
     }
 
     #[test]
     fn parses_deep_mcp_parameters_within_the_contract_depth() {
-        let max_depth = embedded_limits().expect("limits").hook_json_max_depth;
+        let limits = load_embedded_limits().expect("limits");
+        let max_depth = limits.endpoint.hook.json_max_depth;
         let nest = |levels: usize| {
             let mut inner = String::from("1");
             for _ in 0..levels {
@@ -575,15 +702,25 @@ mod tests {
             r#"{{"tool_name":"mcp__db__query","tool_input":{{"url":"db://main","params":{}}}}}"#,
             nest(8)
         );
-        let parsed = scan_hook_json(ten_deep.as_bytes(), "claude").expect("10-level MCP JSON");
-        assert_eq!(parsed.action_class, FastActionClass::McpCall);
-        assert_eq!(parsed.target, "mcp__db__query db://main");
+        let parsed = capture_hook(ten_deep.as_bytes(), AgentSelection::from_cli("claude"))
+            .expect("10-level MCP JSON");
+        let HookObservation::ToolCall {
+            action_class,
+            target,
+            ..
+        } = parsed
+        else {
+            panic!("expected ToolCall");
+        };
+        assert_eq!(action_class, ActionClass::McpCall);
+        assert_eq!(target, "mcp__db__query db://main");
 
         let too_deep = format!(
             r#"{{"tool_name":"Bash","command":"id","x":{}}}"#,
             nest(max_depth)
         );
-        let err = scan_hook_json(too_deep.as_bytes(), "claude").expect_err("depth bound");
+        let err = capture_hook(too_deep.as_bytes(), AgentSelection::from_cli("claude"))
+            .expect_err("depth bound");
         assert!(err.to_string().contains("nesting deeper"), "{err}");
     }
 }

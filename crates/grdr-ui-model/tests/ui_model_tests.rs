@@ -46,6 +46,7 @@ fn live_hydration_projects_agents_receipts_grants_and_view_states() {
         kill_switch_active: false,
         daemon_degraded_reason: None,
         stale_bundle: Some(false),
+        active_pack_ids: vec!["grdr.essentials".to_owned()],
         spool_backlog: 0,
         receipts_total: 2,
         cluster_cap: 25,

@@ -25,6 +25,7 @@ use grdr_wire::messages::{
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, Profile, open};
 
+use crate::dialect::ScannedHookInput;
 use crate::floor_fallback::{
     HookVerdictOutcome, evaluate_signed_floor_fallback, fail_closed_outcome,
 };
@@ -34,7 +35,6 @@ use crate::ipc_transport::{
     probe_product_services, remaining_dur, resolve_decide_address, verify_unix_server_path_post,
     verify_unix_server_path_pre,
 };
-use crate::json_scan::ScannedHookInput;
 
 pub const DEFAULT_ACK_TIMEOUT_MS: u64 = 250;
 const CODE_HOOK_REQUEST_TOO_LARGE: &str = "GRDR-HOOK-0008";
@@ -485,7 +485,7 @@ pub(crate) fn recv_non_credit_frame<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json_scan::scan_hook_json;
+    use crate::dialect::scan_hook_json;
 
     const FRAME_CAP: usize = 1_048_576;
 
