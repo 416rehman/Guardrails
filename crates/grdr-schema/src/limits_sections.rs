@@ -129,6 +129,9 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "intel_base_max_mb",
             "intel_daily_segment_max_kb",
             "max_pack_bundle_mb",
+            "schedule_windows_per_layer_max",
+            "schedule_ranges_per_window_max",
+            "schedule_windows_per_bundle_max",
         ],
     ),
     (

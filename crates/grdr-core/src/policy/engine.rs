@@ -32,6 +32,7 @@ pub(crate) const MAX_SPENT_TOMBSTONES: usize = 4096;
 #[derive(Debug, Clone)]
 pub(crate) struct CachedVerdictEntry {
     pub(crate) scope: CacheScope,
+    pub(crate) valid_from: Timestamp,
     pub(crate) expires_at: Timestamp,
     pub(crate) last_used_seq: u64,
     pub(crate) verdict: Verdict,

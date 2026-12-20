@@ -38,17 +38,34 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
 
 fn validate_packs(p: &PackLimits) -> Result<(), LimitsError> {
     for (k, v) in [
-        ("packs.essentials_max_kb", p.essentials_max_kb),
-        ("packs.detections_max_mb", p.detections_max_mb),
-        ("packs.intel_base_max_mb", p.intel_base_max_mb),
+        ("packs.essentials_max_kb", u64::from(p.essentials_max_kb)),
+        ("packs.detections_max_mb", u64::from(p.detections_max_mb)),
+        ("packs.intel_base_max_mb", u64::from(p.intel_base_max_mb)),
         (
             "packs.intel_daily_segment_max_kb",
-            p.intel_daily_segment_max_kb,
+            u64::from(p.intel_daily_segment_max_kb),
         ),
-        ("packs.max_pack_bundle_mb", p.max_pack_bundle_mb),
+        ("packs.max_pack_bundle_mb", u64::from(p.max_pack_bundle_mb)),
+        (
+            "packs.schedule_windows_per_layer_max",
+            u64::try_from(p.schedule_windows_per_layer_max).unwrap_or(u64::MAX),
+        ),
+        (
+            "packs.schedule_ranges_per_window_max",
+            u64::try_from(p.schedule_ranges_per_window_max).unwrap_or(u64::MAX),
+        ),
+        (
+            "packs.schedule_windows_per_bundle_max",
+            u64::try_from(p.schedule_windows_per_bundle_max).unwrap_or(u64::MAX),
+        ),
     ] {
-        ensure_positive_u64(k, u64::from(v))?;
+        ensure_positive_u64(k, v)?;
     }
+    ensure_le(
+        "packs.schedule_windows_per_layer_max",
+        u64::try_from(p.schedule_windows_per_layer_max).unwrap_or(u64::MAX),
+        u64::try_from(p.schedule_windows_per_bundle_max).unwrap_or(u64::MAX),
+    )?;
     Ok(())
 }
 

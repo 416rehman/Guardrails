@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Named schedule windows and the Cedar `ScheduleContext` derived from a recorded timestamp
 //! (`D-05`, `P14`, `docs/design/12-policy-engine.md` section 2).
+//!
+//! `jiff` uses platform defaults: Windows and `wasm32` targets bundle tzdb, while Linux and macOS
+//! read system `/usr/share/zoneinfo`. IANA zone names can therefore resolve differently across
+//! hosts with different tzdata versions; `UTC` and fixed offsets are identical everywhere.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -12,6 +16,8 @@ use jiff::civil::Weekday;
 use jiff::tz::TimeZone;
 
 use super::PolicyError;
+use super::caps::cached_limits;
+use super::engine_types::push_len;
 use super::layers::{PolicyLayerSpec, layer_kind_label};
 use super::schedule_yaml::parse_catalog;
 
@@ -54,6 +60,18 @@ pub(crate) enum WindowShape {
     Maintenance(Vec<MaintenanceRange>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowOwner {
+    ShippedBaseline,
+    Layer(LayerKind),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OwnedScheduleWindow {
+    owner: WindowOwner,
+    window: ScheduleWindow,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduleWindow {
     name: String,
@@ -62,7 +80,23 @@ pub struct ScheduleWindow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ScheduleWindowCatalog {
-    windows: BTreeMap<String, ScheduleWindow>,
+    windows: BTreeMap<String, OwnedScheduleWindow>,
+}
+
+impl WindowOwner {
+    fn may_set_maintenance(self) -> bool {
+        matches!(
+            self,
+            Self::ShippedBaseline | Self::Layer(LayerKind::Provider | LayerKind::Org)
+        )
+    }
+
+    fn canonical_label(self) -> String {
+        match self {
+            Self::ShippedBaseline => "baseline".into(),
+            Self::Layer(kind) => format!("layer:{}", layer_kind_label(kind)),
+        }
+    }
 }
 
 impl WeeklyHours {
@@ -98,6 +132,13 @@ impl ScheduleWindow {
         matches!(self.shape, WindowShape::Maintenance(_))
     }
 
+    pub(crate) fn range_count(&self) -> usize {
+        match &self.shape {
+            WindowShape::Weekly(_) => 0,
+            WindowShape::Maintenance(ranges) => ranges.len(),
+        }
+    }
+
     pub fn is_active_at(&self, at: Timestamp) -> bool {
         match &self.shape {
             WindowShape::Weekly(hours) => hours.is_active_at(at),
@@ -105,21 +146,35 @@ impl ScheduleWindow {
         }
     }
 
-    /// Stable text of every field that affects a decision, hashed into the bundle.
+    /// Stable length-prefixed encoding of every field that affects a decision, hashed into the bundle.
     pub(crate) fn canonical(&self) -> String {
+        let mut buf = String::new();
         match &self.shape {
-            WindowShape::Weekly(hours) => format!(
-                "weekly:{}:{}:{:?}:{}-{}",
-                self.name, hours.zone_label, hours.days, hours.start_minute, hours.end_minute
-            ),
-            WindowShape::Maintenance(ranges) => {
-                let spans: Vec<String> = ranges
+            WindowShape::Weekly(hours) => {
+                push_len(&mut buf, "weekly");
+                push_len(&mut buf, &self.name);
+                push_len(&mut buf, &hours.zone_label);
+                let days = hours
+                    .days
                     .iter()
-                    .map(|range| format!("{}/{}", range.from, range.to))
-                    .collect();
-                format!("maintenance:{}:{}", self.name, spans.join(","))
+                    .map(u8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                push_len(&mut buf, &days);
+                push_len(&mut buf, &hours.start_minute.to_string());
+                push_len(&mut buf, &hours.end_minute.to_string());
+            }
+            WindowShape::Maintenance(ranges) => {
+                push_len(&mut buf, "maintenance");
+                push_len(&mut buf, &self.name);
+                push_len(&mut buf, &ranges.len().to_string());
+                for range in ranges {
+                    push_len(&mut buf, &range.from.to_string());
+                    push_len(&mut buf, &range.to.to_string());
+                }
             }
         }
+        buf
     }
 }
 
@@ -132,7 +187,11 @@ impl ScheduleWindowCatalog {
         let mut by_name = BTreeMap::new();
         for window in windows {
             let name = window.name.clone();
-            if by_name.insert(name.clone(), window).is_some() {
+            let entry = OwnedScheduleWindow {
+                owner: WindowOwner::ShippedBaseline,
+                window,
+            };
+            if by_name.insert(name.clone(), entry).is_some() {
                 return Err(PolicyError::ScheduleInvalid {
                     window: name,
                     detail: "window name is defined more than once".into(),
@@ -142,26 +201,37 @@ impl ScheduleWindowCatalog {
         Ok(Self { windows: by_name })
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_with_owner(&mut self, owner: WindowOwner, window: ScheduleWindow) {
+        self.windows
+            .insert(window.name.clone(), OwnedScheduleWindow { owner, window });
+    }
+
     pub fn into_windows(self) -> Vec<ScheduleWindow> {
-        self.windows.into_values().collect()
+        self.windows.into_values().map(|e| e.window).collect()
     }
 
     pub fn windows(&self) -> impl Iterator<Item = &ScheduleWindow> {
-        self.windows.values()
+        self.windows.values().map(|e| &e.window)
     }
 
     pub fn context_at(&self, at: Timestamp) -> ScheduleContext {
         let utc = TimeZone::UTC.to_datetime(at);
-        let active: Vec<&ScheduleWindow> = self
-            .windows
-            .values()
-            .filter(|window| window.is_active_at(at))
-            .collect();
+        let mut window_tags = BTreeSet::new();
+        let mut in_maintenance = false;
+        for entry in self.windows.values() {
+            if entry.window.is_active_at(at) {
+                window_tags.insert(entry.window.name.clone());
+                if entry.window.is_maintenance() && entry.owner.may_set_maintenance() {
+                    in_maintenance = true;
+                }
+            }
+        }
         ScheduleContext {
-            window_tags: active.iter().map(|window| window.name.clone()).collect(),
+            window_tags,
             utc_hour: utc.hour().unsigned_abs(),
             utc_weekday: iso_weekday(utc.weekday()),
-            in_maintenance: active.iter().any(|window| window.is_maintenance()),
+            in_maintenance,
         }
     }
 
@@ -189,11 +259,13 @@ impl ScheduleWindowCatalog {
     }
 
     pub(crate) fn canonical(&self) -> String {
-        self.windows
-            .values()
-            .map(ScheduleWindow::canonical)
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut buf = String::new();
+        push_len(&mut buf, &self.windows.len().to_string());
+        for entry in self.windows.values() {
+            push_len(&mut buf, &entry.owner.canonical_label());
+            push_len(&mut buf, &entry.window.canonical());
+        }
+        buf
     }
 
     fn maintenance_bounds_in(
@@ -203,7 +275,7 @@ impl ScheduleWindowCatalog {
     ) -> impl Iterator<Item = Timestamp> {
         self.windows
             .values()
-            .filter_map(|window| match &window.shape {
+            .filter_map(|entry| match &entry.window.shape {
                 WindowShape::Maintenance(ranges) => Some(ranges),
                 WindowShape::Weekly(_) => None,
             })
@@ -211,6 +283,51 @@ impl ScheduleWindowCatalog {
             .flat_map(|range| [range.from, range.to])
             .filter(move |bound| *bound > from && *bound <= until)
     }
+}
+
+/// Validates per-layer, per-window, and total schedule window counts against `contracts/limits.toml`.
+pub(crate) fn validate_bundle_schedule_windows(
+    bundle_id: &str,
+    layers: &[PolicyLayerSpec],
+) -> Result<(), PolicyError> {
+    let packs = &cached_limits()?.packs;
+    let mut total_windows: usize = 0;
+    for layer in layers {
+        if layer.schedule_windows.len() > packs.schedule_windows_per_layer_max {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: bundle_id.to_owned(),
+                detail: format!(
+                    "layer `{}` defines {} schedule windows, exceeding limit {}",
+                    layer_kind_label(layer.layer),
+                    layer.schedule_windows.len(),
+                    packs.schedule_windows_per_layer_max
+                ),
+            });
+        }
+        total_windows = total_windows.saturating_add(layer.schedule_windows.len());
+        for window in &layer.schedule_windows {
+            if window.range_count() > packs.schedule_ranges_per_window_max {
+                return Err(PolicyError::ValidationFailed {
+                    rule_id: window.name.clone(),
+                    detail: format!(
+                        "schedule window defines {} ranges, exceeding limit {}",
+                        window.range_count(),
+                        packs.schedule_ranges_per_window_max
+                    ),
+                });
+            }
+        }
+    }
+    if total_windows > packs.schedule_windows_per_bundle_max {
+        return Err(PolicyError::ValidationFailed {
+            rule_id: bundle_id.to_owned(),
+            detail: format!(
+                "bundle defines {total_windows} schedule windows, exceeding limit {}",
+                packs.schedule_windows_per_bundle_max
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// The catalogue shipped in `packs/lists/schedule-windows.yaml`, used when no layer overrides it.
@@ -222,41 +339,76 @@ pub fn default_schedule_window_catalog() -> Result<&'static ScheduleWindowCatalo
         .map_err(Clone::clone)
 }
 
-/// Layers add windows to the shipped baseline. Only the organisation layer may replace a baseline
-/// window (its working hours); no layer may redefine a window an earlier layer already owns, so a
-/// narrower layer cannot move a window that a rule above it relies on.
+/// Layers add windows to the shipped baseline. Only the organisation layer may replace a shipped
+/// baseline window (preserving its kind), no layer may redefine a window owned by any layer, and
+/// only provider and organisation layers may define maintenance windows.
 pub(crate) fn merge_layer_windows(
     baseline: &ScheduleWindowCatalog,
     layers: &[PolicyLayerSpec],
 ) -> Result<ScheduleWindowCatalog, PolicyError> {
-    let mut owned: BTreeMap<String, (LayerKind, ScheduleWindow)> = baseline
+    let packs = &cached_limits()?.packs;
+    let mut owned: BTreeMap<String, OwnedScheduleWindow> = baseline
         .windows
         .iter()
-        .map(|(name, window)| (name.clone(), (LayerKind::Provider, window.clone())))
+        .map(|(name, entry)| {
+            (
+                name.clone(),
+                OwnedScheduleWindow {
+                    owner: WindowOwner::ShippedBaseline,
+                    window: entry.window.clone(),
+                },
+            )
+        })
         .collect();
     let mut ordered: Vec<&PolicyLayerSpec> = layers.iter().collect();
     ordered.sort_by_key(|spec| spec.layer);
     for spec in ordered {
+        let layer = layer_kind_label(spec.layer);
         for window in &spec.schedule_windows {
-            let may_define = owned.get(&window.name).is_none_or(|(owner, _)| {
-                *owner == LayerKind::Provider && spec.layer <= LayerKind::Org
-            });
-            if !may_define {
+            if window.is_maintenance() && spec.layer > LayerKind::Org {
                 return Err(PolicyError::LayerViolation {
-                    layer: layer_kind_label(spec.layer).into(),
+                    layer: layer.into(),
                     rule_id: window.name.clone(),
-                    detail: "schedule window is already defined by an earlier layer".into(),
+                    detail: "only provider and organisation layers may define maintenance windows"
+                        .into(),
                 });
             }
-            owned.insert(window.name.clone(), (spec.layer, window.clone()));
+            if let Some(existing) = owned.get(&window.name) {
+                if existing.owner != WindowOwner::ShippedBaseline || spec.layer != LayerKind::Org {
+                    return Err(PolicyError::LayerViolation {
+                        layer: layer.into(),
+                        rule_id: window.name.clone(),
+                        detail: "schedule window is already defined by an earlier layer".into(),
+                    });
+                }
+                if existing.window.is_maintenance() != window.is_maintenance() {
+                    return Err(PolicyError::LayerViolation {
+                        layer: layer.into(),
+                        rule_id: window.name.clone(),
+                        detail: "cannot change the kind of a shipped schedule window".into(),
+                    });
+                }
+            }
+            owned.insert(
+                window.name.clone(),
+                OwnedScheduleWindow {
+                    owner: WindowOwner::Layer(spec.layer),
+                    window: window.clone(),
+                },
+            );
         }
     }
-    Ok(ScheduleWindowCatalog {
-        windows: owned
-            .into_iter()
-            .map(|(name, (_, window))| (name, window))
-            .collect(),
-    })
+    if owned.len() > packs.schedule_windows_per_bundle_max {
+        return Err(PolicyError::ValidationFailed {
+            rule_id: "schedule-windows".into(),
+            detail: format!(
+                "merged schedule catalog has {} windows, exceeding limit {}",
+                owned.len(),
+                packs.schedule_windows_per_bundle_max
+            ),
+        });
+    }
+    Ok(ScheduleWindowCatalog { windows: owned })
 }
 
 fn iso_weekday(day: Weekday) -> u8 {

@@ -69,10 +69,15 @@ impl Engine {
         };
         let session_has_active_state =
             self.prepare_session_cache_and_labels(&attempt, &mut options);
+        let schedule_ctx = self
+            .compiled
+            .reads_schedule
+            .then(|| self.schedule_windows.context_at(now));
         let cache_key = verdict_cache_key(
             &self.compiled.effective_hash,
             label_epoch,
             session_event_seq,
+            schedule_ctx.as_ref(),
             &attempt,
             &options,
         );
@@ -91,7 +96,8 @@ impl Engine {
             && !session_frozen
             && !session_has_active_state
             && let Some(cached) = self.verdict_cache.get(&cache_key).cloned()
-            && cached.expires_at > now
+            && cached.valid_from <= now
+            && now < cached.expires_at
             && cached.scope != CacheScope::None
         {
             self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);

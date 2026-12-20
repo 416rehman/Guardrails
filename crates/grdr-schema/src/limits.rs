@@ -182,6 +182,9 @@ fn parse_packs(sections: &SectionMap<'_>) -> Result<PackLimits, LimitsError> {
         intel_base_max_mb: req_u32(sections, s, "intel_base_max_mb")?,
         intel_daily_segment_max_kb: req_u32(sections, s, "intel_daily_segment_max_kb")?,
         max_pack_bundle_mb: req_u32(sections, s, "max_pack_bundle_mb")?,
+        schedule_windows_per_layer_max: req_usize(sections, s, "schedule_windows_per_layer_max")?,
+        schedule_ranges_per_window_max: req_usize(sections, s, "schedule_ranges_per_window_max")?,
+        schedule_windows_per_bundle_max: req_usize(sections, s, "schedule_windows_per_bundle_max")?,
     })
 }
 

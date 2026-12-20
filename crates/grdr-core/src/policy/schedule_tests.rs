@@ -411,3 +411,205 @@ fn two_layers_defining_the_same_new_window_are_refused() {
         Err(PolicyError::LayerViolation { .. })
     ));
 }
+
+#[test]
+fn narrower_layers_cannot_escalate_in_maintenance() {
+    let shipped = default_schedule_window_catalog().expect("shipped catalogue");
+    let forever = "format: grdr.schedule-windows.v1\nwindows:\n  - name: always-maint\n    kind: maintenance\n    ranges:\n      - from: \"1970-01-01T00:00:00Z\"\n        to: \"9999-12-30T00:00:00Z\"\n";
+    for kind in [LayerKind::Group, LayerKind::Device, LayerKind::User] {
+        let err = merge_layer_windows(shipped, &[layer(kind, forever)])
+            .expect_err("narrower layer maintenance window must be refused");
+        assert!(matches!(err, PolicyError::LayerViolation { .. }), "{err:?}");
+        assert!(!err.to_string().contains("violated locked ceiling"));
+    }
+
+    let mut direct = ScheduleWindowCatalog::default();
+    let window = catalog(forever)
+        .into_windows()
+        .into_iter()
+        .next()
+        .expect("maintenance window");
+    direct.insert_with_owner(
+        super::schedule::WindowOwner::Layer(LayerKind::Group),
+        window,
+    );
+    let ctx = direct.context_at(at("2023-11-13T10:00:00Z"));
+    assert!(ctx.window_tags.contains("always-maint"));
+    assert!(!ctx.in_maintenance);
+}
+
+#[test]
+fn provider_window_ownership_and_shipped_kind_cannot_be_overridden() {
+    let shipped = default_schedule_window_catalog().expect("shipped catalogue");
+    let provider_a = layer(
+        LayerKind::Provider,
+        &weekly("vendor-window", "UTC", "mon", "08:00", "12:00"),
+    );
+    let provider_b = layer(
+        LayerKind::Provider,
+        &weekly("vendor-window", "UTC", "tue", "08:00", "12:00"),
+    );
+    assert!(matches!(
+        merge_layer_windows(shipped, &[provider_a.clone(), provider_b]),
+        Err(PolicyError::LayerViolation { .. })
+    ));
+
+    let org_override_provider = layer(
+        LayerKind::Org,
+        &weekly("vendor-window", "UTC", "mon", "00:00", "24:00"),
+    );
+    assert!(matches!(
+        merge_layer_windows(shipped, &[provider_a, org_override_provider]),
+        Err(PolicyError::LayerViolation { .. })
+    ));
+
+    let provider_override_baseline = layer(
+        LayerKind::Provider,
+        &weekly("business-hours", "UTC", "mon", "00:00", "24:00"),
+    );
+    assert!(matches!(
+        merge_layer_windows(shipped, &[provider_override_baseline]),
+        Err(PolicyError::LayerViolation { .. })
+    ));
+
+    let flip_to_maint = layer(
+        LayerKind::Org,
+        "format: grdr.schedule-windows.v1\nwindows:\n  - name: business-hours\n    kind: maintenance\n    ranges: []\n",
+    );
+    assert!(matches!(
+        merge_layer_windows(shipped, &[flip_to_maint]),
+        Err(PolicyError::LayerViolation { .. })
+    ));
+
+    let flip_to_recurring = layer(
+        LayerKind::Org,
+        &weekly("change-freeze", "UTC", "mon", "09:00", "17:00"),
+    );
+    assert!(matches!(
+        merge_layer_windows(shipped, &[flip_to_recurring]),
+        Err(PolicyError::LayerViolation { .. })
+    ));
+}
+
+#[test]
+fn strict_parser_rejects_top_level_scalar_days_and_non_rfc3339_instants() {
+    let header = "format: grdr.schedule-windows.v1\nwindows:\n";
+    let cases = [
+        ("- not-a-map\n".to_owned(), "mapping"),
+        (
+            "format: grdr.schedule-windows.v1\nextra: true\nwindows: []\n".to_owned(),
+            "unknown key `extra`",
+        ),
+        (
+            "format: grdr.schedule-windows.v1\npack_id: 42\nwindows: []\n".to_owned(),
+            "must be a string",
+        ),
+        (
+            format!(
+                "{header}  - name: w\n    days: mon\n    start: \"09:00\"\n    end: \"17:00\"\n"
+            ),
+            "`days` must be a list",
+        ),
+        (
+            format!(
+                "{header}  - name: w\n    days: [123]\n    start: \"09:00\"\n    end: \"17:00\"\n"
+            ),
+            "must be strings",
+        ),
+        (
+            format!(
+                "{header}  - name: m\n    kind: maintenance\n    ranges:\n      - from: \"2024-01-01 00:00:00Z\"\n        to: \"2024-01-02T00:00:00Z\"\n"
+            ),
+            "RFC 3339",
+        ),
+        (
+            format!(
+                "{header}  - name: m\n    kind: maintenance\n    ranges:\n      - from: \"2024-01-01T00:00:00Z[America/New_York]\"\n        to: \"2024-01-02T00:00:00Z\"\n"
+            ),
+            "RFC 3339",
+        ),
+        (
+            format!(
+                "{header}  - name: m\n    kind: maintenance\n    ranges:\n      - from: \"2024-01-01T00:00:00.Z\"\n        to: \"2024-01-02T00:00:00Z\"\n"
+            ),
+            "RFC 3339",
+        ),
+        (
+            format!(
+                "{header}  - name: m\n    kind: maintenance\n    ranges:\n      - from: \"2024-01-01T00:00:00+0000\"\n        to: \"2024-01-02T00:00:00Z\"\n"
+            ),
+            "RFC 3339",
+        ),
+    ];
+    for (yaml, needle) in cases {
+        let err = ScheduleWindowCatalog::from_yaml(&yaml)
+            .expect_err(&format!("expected failure for {yaml}"));
+        assert!(
+            err.to_string().contains(needle),
+            "expected `{needle}` in `{err}` for {yaml}"
+        );
+    }
+}
+
+#[test]
+fn canonical_encoding_normalizes_zones_and_enforces_limits() {
+    let utc_upper = catalog(&weekly("w", "UTC", "mon", "09:00", "17:00"));
+    let utc_lower = catalog(&weekly("w", "utc", "mon", "09:00", "17:00"));
+    let utc_plus = catalog(&weekly("w", "+00:00", "mon", "09:00", "17:00"));
+    let utc_minus = catalog(&weekly("w", "-00:00", "mon", "09:00", "17:00"));
+    assert_eq!(utc_upper.canonical(), utc_lower.canonical());
+    assert_eq!(utc_upper.canonical(), utc_plus.canonical());
+    assert_eq!(utc_upper.canonical(), utc_minus.canonical());
+
+    let ny_canon = catalog(&weekly("w", "America/New_York", "mon", "09:00", "17:00"));
+    let ny_lower = catalog(&weekly("w", "america/new_york", "mon", "09:00", "17:00"));
+    assert_eq!(ny_canon.canonical(), ny_lower.canonical());
+
+    let limits = grdr_schema::limits::load_embedded_limits().expect("limits");
+    let mut too_many = String::from("format: grdr.schedule-windows.v1\nwindows:\n");
+    for i in 0..=limits.packs.schedule_windows_per_layer_max {
+        too_many.push_str(&format!(
+            "  - name: w-{i}\n    days: [mon]\n    start: \"09:00\"\n    end: \"17:00\"\n"
+        ));
+    }
+    assert!(matches!(
+        ScheduleWindowCatalog::from_yaml(&too_many),
+        Err(PolicyError::ScheduleInvalid { .. })
+    ));
+
+    let mut too_many_ranges = String::from(
+        "format: grdr.schedule-windows.v1\nwindows:\n  - name: m\n    kind: maintenance\n    ranges:\n",
+    );
+    for i in 0..=limits.packs.schedule_ranges_per_window_max {
+        let from = Timestamp::from_second(1_700_000_000 + i64::try_from(i).unwrap_or(0) * 60)
+            .expect("from");
+        let to = Timestamp::from_second(from.as_second() + 30).expect("to");
+        too_many_ranges.push_str(&format!("      - from: \"{from}\"\n        to: \"{to}\"\n"));
+    }
+    assert!(matches!(
+        ScheduleWindowCatalog::from_yaml(&too_many_ranges),
+        Err(PolicyError::ScheduleInvalid { .. })
+    ));
+}
+
+#[test]
+fn compute_cedar_reads_ignores_strings_and_detects_bracket_and_has_forms() {
+    use super::lint::compute_cedar_reads;
+    use super::request::ContextField;
+
+    let in_string = r#"forbid (principal, action, resource) when { resource.classes.contains("context.schedule") };"#;
+    assert!(!compute_cedar_reads(in_string).contains(&ContextField::Schedule));
+
+    let has_in_string = r#"forbid (principal, action, resource) when { resource.classes.contains("context has schedule") };"#;
+    assert!(!compute_cedar_reads(has_in_string).contains(&ContextField::Schedule));
+
+    let bracket =
+        r#"forbid (principal, action, resource) when { context["schedule"]["in_maintenance"] };"#;
+    assert!(compute_cedar_reads(bracket).contains(&ContextField::Schedule));
+
+    let has_bare = r#"forbid (principal, action, resource) when { context has schedule };"#;
+    assert!(compute_cedar_reads(has_bare).contains(&ContextField::Schedule));
+
+    let has_quoted = r#"forbid (principal, action, resource) when { context has "schedule" };"#;
+    assert!(compute_cedar_reads(has_quoted).contains(&ContextField::Schedule));
+}

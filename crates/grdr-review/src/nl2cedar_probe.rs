@@ -4,6 +4,7 @@
 //! Strict Cedar schema validation and populated `Entities`/`Context` `ALLOW` invariance
 //! probes for Watch-only `nl2cedar` policy drafts (`docs/design/19`, `AI-13`).
 
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use cedar_policy::{Authorizer, Context, Decision, Entities, EntityUid, Request};
@@ -14,6 +15,35 @@ use grdr_schema::cedar::{CedarPlane, parse_schema, validate_policy_source};
 
 use crate::inert::is_disallowed_display_char;
 use crate::nl2cedar::CODE_REV_NL2CEDAR_FORBIDDEN;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ScheduleProbeState {
+    window_tags: BTreeSet<String>,
+    utc_hour: u8,
+    utc_weekday: u8,
+    in_maintenance: bool,
+}
+
+impl ScheduleProbeState {
+    fn new(tags: &[&str], utc_hour: u8, utc_weekday: u8, in_maintenance: bool) -> Self {
+        Self {
+            window_tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+            utc_hour,
+            utc_weekday,
+            in_maintenance,
+        }
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        let tags: Vec<&str> = self.window_tags.iter().map(String::as_str).collect();
+        serde_json::json!({
+            "window_tags": tags,
+            "utc_hour": self.utc_hour,
+            "utc_weekday": self.utc_weekday,
+            "in_maintenance": self.in_maintenance,
+        })
+    }
+}
 
 pub(crate) struct InvarianceProbe<'a> {
     pub baseline_src: &'a str,
@@ -134,29 +164,120 @@ pub(crate) fn verify_no_new_allows(probe: &InvarianceProbe<'_>) -> Result<(), Co
         label_variants.push((refs, true));
     }
 
-    for (labels, recursive) in label_variants {
-        let ctx_json =
-            build_probe_context_json(probe.action_name, probe.resource_class, &labels, recursive);
-        let ctx = Context::from_json_value(ctx_json, Some((&schema, &action)))
-            .map_err(|e| probe_err(format!("probe context error: {e}"), "Retry."))?;
-        let req = Request::new(
-            principal.clone(),
-            action.clone(),
-            resource.clone(),
-            ctx,
-            Some(&schema),
-        )
-        .map_err(|e| probe_err(format!("probe request error: {e}"), "Retry."))?;
-        let before = authorizer.is_authorized(&req, &baseline_set, &entities);
-        let after = authorizer.is_authorized(&req, &combined, &entities);
-        if after.decision() == Decision::Allow && before.decision() != Decision::Allow {
-            return Err(probe_err(
-                "draft policy would turn a baseline non-Allow into Allow",
-                "Authoring rules must never widen baseline policy.",
-            ));
+    let schedule_states = build_schedule_probe_states(probe.baseline_src, probe.draft_src);
+    for (labels, recursive) in &label_variants {
+        for schedule in &schedule_states {
+            let ctx_json = build_probe_context_json(
+                probe.action_name,
+                probe.resource_class,
+                labels,
+                *recursive,
+                schedule,
+            );
+            let ctx = Context::from_json_value(ctx_json, Some((&schema, &action)))
+                .map_err(|e| probe_err(format!("probe context error: {e}"), "Retry."))?;
+            let req = Request::new(
+                principal.clone(),
+                action.clone(),
+                resource.clone(),
+                ctx,
+                Some(&schema),
+            )
+            .map_err(|e| probe_err(format!("probe request error: {e}"), "Retry."))?;
+            let before = authorizer.is_authorized(&req, &baseline_set, &entities);
+            let after = authorizer.is_authorized(&req, &combined, &entities);
+            if after.decision() == Decision::Allow && before.decision() != Decision::Allow {
+                return Err(probe_err(
+                    "draft policy would turn a baseline non-Allow into Allow",
+                    "Authoring rules must never widen baseline policy.",
+                ));
+            }
         }
     }
     Ok(())
+}
+
+fn build_schedule_probe_states(baseline_src: &str, draft_src: &str) -> Vec<ScheduleProbeState> {
+    let mut states = BTreeSet::from([
+        ScheduleProbeState::new(&[], 0, 1, false),
+        ScheduleProbeState::new(&["business-hours"], 9, 1, false),
+        ScheduleProbeState::new(&["business-hours"], 10, 1, false),
+        ScheduleProbeState::new(&["business-hours"], 17, 5, false),
+        ScheduleProbeState::new(&[], 12, 6, false),
+        ScheduleProbeState::new(&["change-freeze"], 10, 2, true),
+        ScheduleProbeState::new(&["business-hours", "change-freeze"], 14, 3, true),
+        ScheduleProbeState::new(&[], 22, 6, true),
+    ]);
+    for src in [baseline_src, draft_src] {
+        for tag in extract_referenced_window_tags(src) {
+            if tag == "business-hours" || tag == "change-freeze" {
+                continue;
+            }
+            states.insert(ScheduleProbeState::new(&[tag.as_str()], 10, 1, false));
+            states.insert(ScheduleProbeState::new(&[tag.as_str()], 10, 1, true));
+        }
+        for hour in extract_schedule_int_literals(src, "utc_hour", 0, 23) {
+            for h in [hour.saturating_sub(1), hour, hour.saturating_add(1).min(23)] {
+                states.insert(ScheduleProbeState::new(&[], h, 1, false));
+                states.insert(ScheduleProbeState::new(&[], h, 6, false));
+            }
+        }
+        for day in extract_schedule_int_literals(src, "utc_weekday", 1, 7) {
+            for d in [
+                day.saturating_sub(1).max(1),
+                day,
+                day.saturating_add(1).min(7),
+            ] {
+                states.insert(ScheduleProbeState::new(&[], 12, d, false));
+            }
+        }
+    }
+    states.into_iter().collect()
+}
+
+fn extract_referenced_window_tags(src: &str) -> BTreeSet<String> {
+    let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut tags = BTreeSet::new();
+    let needle = "window_tags.contains(\"";
+    let mut search = compact.as_str();
+    while let Some(pos) = search.find(needle) {
+        let rest = search.get(pos.saturating_add(needle.len())..).unwrap_or("");
+        let Some((tag, after)) = rest.split_once('"') else {
+            break;
+        };
+        if !tag.is_empty() && !tag.contains('\\') {
+            tags.insert(tag.to_owned());
+        }
+        search = after;
+    }
+    tags
+}
+
+fn extract_schedule_int_literals(src: &str, field: &str, min: u8, max: u8) -> BTreeSet<u8> {
+    let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut out = BTreeSet::new();
+    let needle = format!("schedule.{field}");
+    let mut search = compact.as_str();
+    while let Some(pos) = search.find(&needle) {
+        let after_field = search.get(pos.saturating_add(needle.len())..).unwrap_or("");
+        let after_op = after_field
+            .strip_prefix(">=")
+            .or_else(|| after_field.strip_prefix("<="))
+            .or_else(|| after_field.strip_prefix("=="))
+            .or_else(|| after_field.strip_prefix("!="))
+            .or_else(|| after_field.strip_prefix('>'))
+            .or_else(|| after_field.strip_prefix('<'));
+        if let Some(rest) = after_op {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(value) = digits.parse::<u8>()
+                && (min..=max).contains(&value)
+            {
+                out.insert(value);
+            }
+        }
+        search = after_field;
+    }
+    out
 }
 
 fn build_probe_entities_json(resource_type: &str, resource_class: &str) -> serde_json::Value {
@@ -193,6 +314,7 @@ fn build_probe_context_json(
     resource_class: &str,
     labels: &[&str],
     recursive: bool,
+    schedule: &ScheduleProbeState,
 ) -> serde_json::Value {
     let mut map = serde_json::Map::from_iter([
         (
@@ -210,15 +332,7 @@ fn build_probe_context_json(
         ),
         ("facts".into(), serde_json::json!([])),
         ("control_point".into(), serde_json::json!("hook")),
-        (
-            "schedule".into(),
-            serde_json::json!({
-                "window_tags": [],
-                "utc_hour": 0,
-                "utc_weekday": 1,
-                "in_maintenance": false
-            }),
-        ),
+        ("schedule".into(), schedule.to_json()),
     ]);
     match action_name {
         "exec" => {
@@ -272,4 +386,33 @@ fn build_probe_context_json(
         _ => {}
     }
     serde_json::Value::Object(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invariance_probe_catches_schedule_gated_widening_drafts() {
+        let widening_drafts = [
+            r#"@id("draft.maint") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.in_maintenance };"#,
+            r#"@id("draft.tag") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.window_tags.contains("custom-window") };"#,
+            r#"@id("draft.hour") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.utc_hour >= 18 };"#,
+            r#"@id("draft.weekend") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.utc_weekday >= 6 };"#,
+        ];
+        for draft in widening_drafts {
+            let probe = InvarianceProbe {
+                baseline_src: "",
+                draft_src: draft,
+                action_name: "exec",
+                resource_type: "Grdr::Executable",
+                resource_class: "shell",
+                probe_labels: &[],
+            };
+            assert!(
+                verify_no_new_allows(&probe).is_err(),
+                "expected widening draft to be rejected: {draft}"
+            );
+        }
+    }
 }

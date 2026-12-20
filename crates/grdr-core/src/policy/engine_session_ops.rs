@@ -362,6 +362,7 @@ impl Engine {
             cache_key,
             CachedVerdictEntry {
                 scope: CacheScope::Session,
+                valid_from: now,
                 expires_at,
                 last_used_seq: self.cache_lru_counter,
                 verdict: receipt.verdict,

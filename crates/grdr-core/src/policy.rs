@@ -86,7 +86,7 @@ pub use pack_meta::{load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pa
 pub use render::{render_rule_cedar, validate_cedar_rule};
 pub use replay::{
     FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket,
-    replay_pack_4bucket_with_windows, replay_rule,
+    replay_pack_4bucket_with_windows, replay_rule, replay_rule_with_windows,
 };
 pub use request::{
     ActorKind, AssuranceHints, CedarRequest, ContextField, CredUseMode, McpRequestHints,
@@ -122,7 +122,7 @@ pub enum PolicyError {
     ValidationFailed { rule_id: String, detail: String },
     #[error("GRDR-POL-0005: failed to build Cedar request: {detail}")]
     RequestBuildFailed { detail: String },
-    #[error("GRDR-POL-0006: layer `{layer}` violated locked ceiling on `{rule_id}`: {detail}")]
+    #[error("GRDR-POL-0006: layer `{layer}` violated policy hierarchy on `{rule_id}`: {detail}")]
     LayerViolation {
         layer: String,
         rule_id: String,

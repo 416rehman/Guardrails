@@ -18,6 +18,7 @@ use super::caps::Obligation;
 use super::engine_bundle::{compute_bundle_hash_parts, verify_bundle_contents};
 use super::layers::PolicyLayerSpec;
 use super::request::{ActorKind, CredUseMode, RequestBuildOptions, SessionFreezeState};
+use super::schedule::ScheduleContext;
 use crate::analyze::path::{OsKind, VolumeCase};
 use crate::session::baseline::{
     MassChangeBreakerState, WorkspaceBaselineFile, WorkspaceBaselineTracker,
@@ -300,6 +301,7 @@ pub(crate) fn verdict_cache_key(
     effective_hash: &str,
     session_epoch: u64,
     session_event_seq: u64,
+    schedule_ctx: Option<&ScheduleContext>,
     attempt: &ActionAttempt,
     options: &RequestBuildOptions,
 ) -> String {
@@ -307,6 +309,19 @@ pub(crate) fn verdict_cache_key(
     push_len(&mut buf, effective_hash);
     push_len(&mut buf, &session_epoch.to_string());
     push_len(&mut buf, &session_event_seq.to_string());
+    match schedule_ctx {
+        Some(sc) => {
+            buf.push('1');
+            push_len(&mut buf, &sc.window_tags.len().to_string());
+            for tag in &sc.window_tags {
+                push_len(&mut buf, tag);
+            }
+            push_len(&mut buf, &sc.utc_hour.to_string());
+            push_len(&mut buf, &sc.utc_weekday.to_string());
+            buf.push(if sc.in_maintenance { '1' } else { '0' });
+        }
+        None => buf.push('0'),
+    }
     push_len(&mut buf, &attempt.id);
     push_len(&mut buf, &attempt.device_id);
     push_len(&mut buf, &attempt.session_id);

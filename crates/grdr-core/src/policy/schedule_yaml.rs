@@ -9,6 +9,7 @@ use jiff::Timestamp;
 use jiff::tz::{Offset, TimeZone};
 
 use super::PolicyError;
+use super::caps::cached_limits;
 use super::schedule::{
     MaintenanceRange, ScheduleWindow, ScheduleWindowCatalog, WeeklyHours, WindowShape,
 };
@@ -16,6 +17,7 @@ use crate::analyze::pack_io::pack_list_max_bytes;
 
 const SCHEDULE_FORMAT: &str = "grdr.schedule-windows.v1";
 const CATALOG_LABEL: &str = "schedule-windows";
+const CATALOG_KEYS: &[&str] = &["format", "pack_id", "windows"];
 const KIND_RECURRING: &str = "recurring";
 const KIND_MAINTENANCE: &str = "maintenance";
 const DEFAULT_ZONE: &str = "UTC";
@@ -30,6 +32,7 @@ const SECONDS_PER_MINUTE: i32 = 60;
 const SECONDS_PER_HOUR: i32 = 3_600;
 
 pub(super) fn parse_catalog(yaml: &str) -> Result<ScheduleWindowCatalog, PolicyError> {
+    let limits = cached_limits()?;
     let max_bytes = pack_list_max_bytes().map_err(|detail| invalid(CATALOG_LABEL, detail))?;
     if u64::try_from(yaml.len()).unwrap_or(u64::MAX) > max_bytes {
         return Err(invalid(
@@ -38,19 +41,35 @@ pub(super) fn parse_catalog(yaml: &str) -> Result<ScheduleWindowCatalog, PolicyE
         ));
     }
     let doc = parse_yaml(yaml).map_err(|err| invalid(CATALOG_LABEL, err.to_string()))?;
-    if doc.get("format").and_then(YamlValue::as_str) != Some(SCHEDULE_FORMAT) {
+    let root = doc
+        .as_map()
+        .ok_or_else(|| invalid(CATALOG_LABEL, "schedule catalogue must be a mapping"))?;
+    reject_unknown_keys(CATALOG_LABEL, root, CATALOG_KEYS)?;
+    if text_field(CATALOG_LABEL, root, "format")? != Some(SCHEDULE_FORMAT) {
         return Err(invalid(
             CATALOG_LABEL,
             format!("`format` must be `{SCHEDULE_FORMAT}`"),
         ));
     }
-    let entries = doc
+    let _pack_id = text_field(CATALOG_LABEL, root, "pack_id")?;
+    let entries = root
         .get("windows")
         .and_then(YamlValue::as_seq)
         .ok_or_else(|| invalid(CATALOG_LABEL, "`windows` must be a list"))?;
+    let max_windows = limits.packs.schedule_windows_per_layer_max;
+    if entries.len() > max_windows {
+        return Err(invalid(
+            CATALOG_LABEL,
+            format!(
+                "catalogue defines {} windows, exceeding limit {max_windows}",
+                entries.len()
+            ),
+        ));
+    }
+    let max_ranges = limits.packs.schedule_ranges_per_window_max;
     let windows = entries
         .iter()
-        .map(parse_window)
+        .map(|entry| parse_window(entry, max_ranges))
         .collect::<Result<Vec<_>, _>>()?;
     ScheduleWindowCatalog::from_windows(windows)
 }
@@ -62,7 +81,7 @@ fn invalid(window: &str, detail: impl Into<String>) -> PolicyError {
     }
 }
 
-fn parse_window(entry: &YamlValue) -> Result<ScheduleWindow, PolicyError> {
+fn parse_window(entry: &YamlValue, max_ranges: usize) -> Result<ScheduleWindow, PolicyError> {
     let fields = entry
         .as_map()
         .ok_or_else(|| invalid(CATALOG_LABEL, "each window must be a mapping"))?;
@@ -84,7 +103,7 @@ fn parse_window(entry: &YamlValue) -> Result<ScheduleWindow, PolicyError> {
         }
         KIND_MAINTENANCE => {
             reject_unknown_keys(name, fields, MAINTENANCE_KEYS)?;
-            WindowShape::Maintenance(parse_ranges(name, fields)?)
+            WindowShape::Maintenance(parse_ranges(name, fields, max_ranges)?)
         }
         other => {
             return Err(invalid(
@@ -143,17 +162,21 @@ fn parse_weekly(
     window: &str,
     fields: &BTreeMap<String, YamlValue>,
 ) -> Result<WeeklyHours, PolicyError> {
-    let zone_label = text_field(window, fields, "timezone")?.unwrap_or(DEFAULT_ZONE);
-    let zone = parse_zone(zone_label)
-        .map_err(|detail| invalid(window, format!("timezone `{zone_label}`: {detail}")))?;
-    let day_names = fields
+    let raw_zone = text_field(window, fields, "timezone")?.unwrap_or(DEFAULT_ZONE);
+    let (zone, zone_label) = parse_zone(raw_zone)
+        .map_err(|detail| invalid(window, format!("timezone `{raw_zone}`: {detail}")))?;
+    let day_entries = fields
         .get("days")
-        .ok_or_else(|| invalid(window, "`days` is required"))?
-        .try_to_string_list()
-        .map_err(|detail| invalid(window, format!("`days`: {detail}")))?;
-    let days = day_names
+        .and_then(YamlValue::as_seq)
+        .ok_or_else(|| invalid(window, "`days` must be a list of day names"))?;
+    let days = day_entries
         .iter()
-        .map(|day| parse_day(day).ok_or_else(|| invalid(window, format!("unknown day `{day}`"))))
+        .map(|entry| {
+            let day = entry
+                .as_str()
+                .ok_or_else(|| invalid(window, "`days` entries must be strings"))?;
+            parse_day(day).ok_or_else(|| invalid(window, format!("unknown day `{day}`")))
+        })
         .collect::<Result<BTreeSet<u8>, _>>()?;
     if days.is_empty() {
         return Err(invalid(window, "`days` must name at least one day"));
@@ -168,7 +191,7 @@ fn parse_weekly(
     }
     Ok(WeeklyHours {
         zone,
-        zone_label: zone_label.into(),
+        zone_label,
         days,
         start_minute,
         end_minute,
@@ -196,18 +219,24 @@ fn two_digits(text: &str) -> Option<u16> {
         .flatten()
 }
 
-fn parse_zone(label: &str) -> Result<TimeZone, String> {
+fn parse_zone(label: &str) -> Result<(TimeZone, String), String> {
     if label.eq_ignore_ascii_case(DEFAULT_ZONE) {
-        return Ok(TimeZone::UTC);
+        return Ok((TimeZone::UTC, DEFAULT_ZONE.into()));
     }
     if label.starts_with(['+', '-']) {
         let seconds = parse_fixed_offset(label)
             .ok_or("a fixed offset is `+HH:MM` or `-HH:MM` below 24:00")?;
-        return Offset::from_seconds(seconds)
+        if seconds == 0 {
+            return Ok((TimeZone::UTC, DEFAULT_ZONE.into()));
+        }
+        let zone = Offset::from_seconds(seconds)
             .map(TimeZone::fixed)
-            .map_err(|err| err.to_string());
+            .map_err(|err| err.to_string())?;
+        return Ok((zone, label.into()));
     }
-    TimeZone::get(label).map_err(|err| err.to_string())
+    let zone = TimeZone::get(label).map_err(|err| err.to_string())?;
+    let canonical = zone.iana_name().unwrap_or(label).into();
+    Ok((zone, canonical))
 }
 
 /// `+HH:MM` or `-HH:MM`, in seconds east of UTC.
@@ -229,11 +258,21 @@ fn parse_fixed_offset(label: &str) -> Option<i32> {
 fn parse_ranges(
     window: &str,
     fields: &BTreeMap<String, YamlValue>,
+    max_ranges: usize,
 ) -> Result<Vec<MaintenanceRange>, PolicyError> {
     let entries = fields
         .get("ranges")
         .and_then(YamlValue::as_seq)
         .ok_or_else(|| invalid(window, "`ranges` must be a list"))?;
+    if entries.len() > max_ranges {
+        return Err(invalid(
+            window,
+            format!(
+                "window defines {} ranges, exceeding limit {max_ranges}",
+                entries.len()
+            ),
+        ));
+    }
     entries
         .iter()
         .map(|entry| {
@@ -256,7 +295,54 @@ fn parse_instant(
     range: &BTreeMap<String, YamlValue>,
     key: &str,
 ) -> Result<Timestamp, PolicyError> {
-    required_text(window, range, key)?
-        .parse()
+    let raw = required_text(window, range, key)?;
+    if !is_strict_rfc3339(raw) {
+        return Err(invalid(
+            window,
+            format!("`{key}` must be an RFC 3339 timestamp"),
+        ));
+    }
+    raw.parse()
         .map_err(|_| invalid(window, format!("`{key}` must be an RFC 3339 timestamp")))
+}
+
+fn is_strict_rfc3339(raw: &str) -> bool {
+    let Some((date, time_and_offset)) = raw.split_once(['T', 't']) else {
+        return false;
+    };
+    let date_bytes = date.as_bytes();
+    if date_bytes.len() != 10
+        || date_bytes.get(4) != Some(&b'-')
+        || date_bytes.get(7) != Some(&b'-')
+        || !date_bytes
+            .iter()
+            .enumerate()
+            .all(|(idx, b)| idx == 4 || idx == 7 || b.is_ascii_digit())
+    {
+        return false;
+    }
+    let Some(body) = time_and_offset.as_bytes().get(..8) else {
+        return false;
+    };
+    if body.get(2) != Some(&b':')
+        || body.get(5) != Some(&b':')
+        || !body
+            .iter()
+            .enumerate()
+            .all(|(idx, b)| idx == 2 || idx == 5 || b.is_ascii_digit())
+    {
+        return false;
+    }
+    let mut rest = time_and_offset.get(8..).unwrap_or("");
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return false;
+        }
+        rest = after_dot.get(digits..).unwrap_or("");
+    }
+    if rest == "Z" || rest == "z" {
+        return true;
+    }
+    parse_fixed_offset(rest).is_some()
 }

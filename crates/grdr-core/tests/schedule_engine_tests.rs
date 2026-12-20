@@ -12,6 +12,7 @@ mod suite {
         DeterministicEntropy, Engine, EngineInput, EngineOutput, LayerRuleEntry, PolicyError,
         PolicyLayerSpec, ReplayAttemptRecord, RequestBuildOptions, ScheduleWindowCatalog,
         VerifiedBundle, essentials_pack, replay_pack_4bucket, replay_pack_4bucket_with_windows,
+        replay_rule_with_windows,
     };
     use grdr_model::eval::ReplayBucket;
     use grdr_model::{
@@ -257,6 +258,22 @@ mod suite {
     }
 
     #[test]
+    fn stepping_now_backwards_across_a_window_boundary_never_reuses_cached_allow() {
+        let mut gate = engine(
+            vec![schedule_pack("sched.after-hours", OUTSIDE_HOURS_OR_FROZEN)],
+            Vec::new(),
+        );
+        assert_eq!(
+            step(&mut gate, "back", "2023-11-13T09:00:10Z"),
+            (Verdict::Allow, false)
+        );
+        assert_eq!(
+            step(&mut gate, "back", "2023-11-13T08:59:50Z"),
+            (Verdict::StepUp, false)
+        );
+    }
+
+    #[test]
     fn a_verdict_that_ignores_the_schedule_keeps_its_full_cache_time() {
         let mut plain = engine(Vec::new(), Vec::new());
         assert_eq!(
@@ -401,5 +418,72 @@ mod suite {
             shifted.bucket_by_attempt_id["replay-2"],
             ReplayBucket::NotMatched
         );
+
+        let attempts = vec![
+            exec_attempt("r-1", at(MONDAY_10)),
+            exec_attempt("r-2", at(MONDAY_20)),
+        ];
+        let shifted_rule = replay_rule_with_windows(
+            &attempts,
+            &rule,
+            Mode::Ask,
+            Some(Arc::new(
+                ScheduleWindowCatalog::from_yaml(&hours_yaml("19:00", "23:00"))
+                    .expect("test catalogue"),
+            )),
+        );
+        assert_eq!(shifted_rule.total_scanned, 2);
+        assert_eq!(shifted_rule.matched, 1);
+        assert_eq!(shifted_rule.would_ask, 1);
+        assert_eq!(shifted_rule.not_matched, 1);
+    }
+
+    #[test]
+    fn bundle_verification_rejects_excess_schedule_windows() {
+        let limits = grdr_schema::limits::load_embedded_limits().expect("limits");
+        let per_layer = limits.packs.schedule_windows_per_layer_max;
+        let per_bundle = limits.packs.schedule_windows_per_bundle_max;
+        let make_window = |name: String| {
+            ScheduleWindowCatalog::from_yaml(&format!(
+                "format: grdr.schedule-windows.v1\nwindows:\n  - name: {name}\n    days: [mon]\n    start: \"09:00\"\n    end: \"17:00\"\n"
+            ))
+            .expect("single window")
+            .into_windows()
+            .into_iter()
+            .next()
+            .expect("one window")
+        };
+
+        let too_many_in_layer = PolicyLayerSpec {
+            layer: LayerKind::Org,
+            entries: Vec::new(),
+            schedule_windows: (0..=per_layer)
+                .map(|i| make_window(format!("l-{i}")))
+                .collect(),
+        };
+        assert!(matches!(
+            bundle(Vec::new(), vec![too_many_in_layer]),
+            Err(PolicyError::ValidationFailed { .. })
+        ));
+
+        let mut layers = Vec::new();
+        let mut remaining = per_bundle.saturating_add(1);
+        let mut layer_idx: usize = 0;
+        while remaining > 0 {
+            let take = remaining.min(per_layer);
+            layers.push(PolicyLayerSpec {
+                layer: LayerKind::Org,
+                entries: Vec::new(),
+                schedule_windows: (0..take)
+                    .map(|i| make_window(format!("b-{layer_idx}-{i}")))
+                    .collect(),
+            });
+            remaining = remaining.saturating_sub(take);
+            layer_idx = layer_idx.saturating_add(1);
+        }
+        assert!(matches!(
+            bundle(Vec::new(), layers),
+            Err(PolicyError::ValidationFailed { .. })
+        ));
     }
 }

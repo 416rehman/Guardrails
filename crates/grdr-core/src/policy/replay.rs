@@ -48,10 +48,22 @@ pub struct FourBucketReplayResult {
     pub samples: Vec<ReplaySample>,
 }
 
+/// Replays a single rule against the shipped schedule windows.
 pub fn replay_rule(
     attempts: &[ActionAttempt],
     rule: &PolicyRule,
     candidate_mode: Mode,
+) -> ReplaySummary {
+    replay_rule_with_windows(attempts, rule, candidate_mode, None)
+}
+
+/// Replays a single rule with each attempt's schedule context rebuilt from its own recorded
+/// timestamp and the given windows.
+pub fn replay_rule_with_windows(
+    attempts: &[ActionAttempt],
+    rule: &PolicyRule,
+    candidate_mode: Mode,
+    schedule_windows: Option<Arc<ScheduleWindowCatalog>>,
 ) -> ReplaySummary {
     let current_compiled = compile_single_rule_for_replay(rule, rule.mode);
     let candidate_compiled = compile_single_rule_for_replay(rule, candidate_mode);
@@ -69,6 +81,10 @@ pub fn replay_rule(
     let mut samples = Vec::new();
     let replay_pack = single_rule_replay_pack(rule, candidate_mode);
     let empty_reads = BTreeSet::new();
+    let opts = RequestBuildOptions {
+        schedule_windows,
+        ..Default::default()
+    };
 
     for attempt in attempts {
         total_scanned = total_scanned.saturating_add(1);
@@ -84,7 +100,7 @@ pub fn replay_rule(
                     &replay_pack,
                     &empty_reads,
                     None,
-                    &RequestBuildOptions::default(),
+                    &opts,
                 )
                 .map_or(true, |o| o.matched)
             })
@@ -100,7 +116,7 @@ pub fn replay_rule(
                     &replay_pack,
                     &empty_reads,
                     None,
-                    &RequestBuildOptions::default(),
+                    &opts,
                 )
                 .map_or(true, |o| o.matched)
             })
