@@ -41,6 +41,24 @@ vectors:
     tool_pinned: true
     args_extracted: true
     read_only_hint: true
+  - id: vec.mcp.readonly-unextracted.negative
+    expect_verdict: Allow
+    action: mcp.call
+    target: "docs.search"
+    server_pinned: true
+    server_approved: true
+    tool_pinned: true
+    args_extracted: false
+    read_only_hint: true
+  - id: vec.mcp.unclassified-unextracted.positive
+    expect_verdict: StepUp
+    expect_rule: mcp.unextracted-args
+    action: mcp.call
+    target: "custom/do_magic"
+    server_pinned: true
+    server_approved: true
+    tool_pinned: true
+    args_extracted: false
   - id: vec.mcp.read-and-send.positive
     expect_verdict: StepUp
     expect_rule: mcp.unpinned-write-tool

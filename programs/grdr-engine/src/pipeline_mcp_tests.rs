@@ -27,12 +27,10 @@ fn now() -> Timestamp {
 }
 
 /// Compiles the shipped pack with only `target_rule` set to `mode`.
-/// `mcp.unextracted-args` is omitted until argument extraction lands (#1315).
 fn mcp_pack_with_rule_at(target_rule: &str, mode: Mode) -> PolicyPack {
     let rules = MCP_RULES.replace(SHIPPED_MODE, "@mode(\"Watch\")");
     let mut pack =
         compile_cedar_pack_from_sources(MCP_PACK_TOML, &rules).expect("mcp pack compiles");
-    pack.rules.retain(|rule| rule.id != "mcp.unextracted-args");
     for rule in &mut pack.rules {
         if rule.id == target_rule {
             rule.mode = mode;
@@ -235,4 +233,35 @@ fn the_shipped_mcp_pack_only_watches() {
         watched.rule_id,
         watched.reason
     );
+}
+
+#[test]
+fn unextracted_args_skips_read_only_calls_and_asks_on_write_or_unknown_tools() {
+    let mut engine = engine();
+    load_bundle(
+        &mut engine,
+        &[mcp_pack_with_rule_at(ALLOW_LIST_RULE, Mode::Watch)],
+    );
+
+    let read_only = engine
+        .evaluate_forward(&mcp_call(&engine, "ro", "github", true, true, true), now())
+        .expect("evaluates");
+    assert_eq!(read_only.verdict, WireVerdict::Allow as i32);
+    assert!(read_only.rule_id.is_empty());
+
+    let mut write_frame = mcp_call(&engine, "wr", "github", true, true, true);
+    write_frame.target = "github/create_issue".into();
+    let write_res = engine
+        .evaluate_forward(&write_frame, now())
+        .expect("evaluates");
+    assert_eq!(write_res.verdict, WireVerdict::Ask as i32);
+    assert_eq!(write_res.rule_id, "mcp.unextracted-args");
+
+    let mut unknown_frame = mcp_call(&engine, "unk", "github", true, true, true);
+    unknown_frame.target = "github/do_magic".into();
+    let unknown_res = engine
+        .evaluate_forward(&unknown_frame, now())
+        .expect("evaluates");
+    assert_eq!(unknown_res.verdict, WireVerdict::Ask as i32);
+    assert_eq!(unknown_res.rule_id, "mcp.unextracted-args");
 }
