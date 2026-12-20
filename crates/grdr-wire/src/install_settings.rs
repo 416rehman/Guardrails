@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use grdr_model::{InstallProfile, UpdateAuthority};
+use serde::{Deserialize, Serialize};
 
 use crate::data_dirs::{DirEnv, brand_data_dirs, current_platform, protected_data_dir_for};
 use crate::endpoint::PlatformKind;
@@ -22,15 +23,30 @@ const MAX_INSTALL_CONFIG_BYTES: usize = 65_536;
 const PROJECT_ROOT_FILENAME: &str = "project-root.json";
 const DEPLOYMENT_ROOT_FILENAME: &str = "deployment-root.json";
 const INSTALL_TOML_FILENAME: &str = "install.toml";
+const CONFIG_DROPIN_DIR: &str = "config.d";
+const CONFIG_DROPIN_EXTENSION: &str = "toml";
 const RELEASE_SIGNING_KEYRING_FILENAME: &str = "release-signing.asc";
 const LINUX_CONF_DIR: &str = "/etc";
 const MACOS_CONF_DIR: &str = "/Library/Application Support";
 
 /// Local egress policy mode configured in `install.toml`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum InstallNetworkMode {
     Standard,
     Isolated,
+}
+
+impl InstallNetworkMode {
+    /// The mode a settings value names (`standard` or `isolated`, any case).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard" => Some(Self::Standard),
+            "isolated" => Some(Self::Isolated),
+            _ => None,
+        }
+    }
 }
 
 /// Parsed endpoint `install.toml` settings (`docs/design/24` section 4).
@@ -52,6 +68,32 @@ pub struct InstallSettings {
     pub project_root_path: Option<PathBuf>,
     pub pgp_keyring_path: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
+}
+
+impl InstallSettings {
+    /// `higher` wins field by field: a value it sets replaces this one, an unset one keeps it.
+    /// A list replaces the whole list when `higher` names any entry.
+    #[must_use]
+    pub fn overlaid_with(self, higher: Self) -> Self {
+        let list = |lower: Vec<String>, upper: Vec<String>| {
+            if upper.is_empty() { lower } else { upper }
+        };
+        Self {
+            profile: higher.profile.or(self.profile),
+            update_authority: higher.update_authority.or(self.update_authority),
+            updates_enabled: higher.updates_enabled.or(self.updates_enabled),
+            channel: higher.channel.or(self.channel),
+            pin_version: higher.pin_version.or(self.pin_version),
+            paused: higher.paused.or(self.paused),
+            consistent_snapshots: higher.consistent_snapshots.or(self.consistent_snapshots),
+            update_sources: list(self.update_sources, higher.update_sources),
+            network_mode: higher.network_mode.or(self.network_mode),
+            network_allow: list(self.network_allow, higher.network_allow),
+            project_root_path: higher.project_root_path.or(self.project_root_path),
+            pgp_keyring_path: higher.pgp_keyring_path.or(self.pgp_keyring_path),
+            config_path: self.config_path.or(higher.config_path),
+        }
+    }
 }
 
 /// Resolved update paths and effective authority for the current daemon/updater/CLI invocation.
@@ -209,14 +251,45 @@ pub fn load_install_settings(
     data_dir: &Path,
     state_dir: Option<&Path>,
 ) -> InstallSettings {
+    let mut settings = InstallSettings::default();
     for path in install_config_candidates(profile, platform, data_dir, state_dir) {
         if let Some(raw) = read_regular_bounded_utf8(&path, MAX_INSTALL_CONFIG_BYTES) {
-            let mut parsed = parse_install_toml(&raw);
-            parsed.config_path = Some(path);
-            return parsed;
+            settings = parse_install_toml(&raw);
+            settings.config_path = Some(path);
+            break;
         }
     }
-    InstallSettings::default()
+    if !is_custom_data_dir(profile, platform, data_dir)
+        && let Some(cfg_dir) = os_config_dir(profile, platform, &DirEnv::from_process())
+    {
+        settings = merge_config_dropins(settings, &cfg_dir.join(CONFIG_DROPIN_DIR));
+    }
+    settings
+}
+
+/// Overlays the `*.toml` drop-in files of `dir` on `base`, in file-name order, so a later file
+/// wins over an earlier one and every drop-in wins over `install.toml`. A missing folder, a
+/// symlink, an oversized file or one that is not UTF-8 is skipped.
+#[must_use]
+pub fn merge_config_dropins(base: InstallSettings, dir: &Path) -> InstallSettings {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return base;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(CONFIG_DROPIN_EXTENSION))
+        })
+        .collect();
+    files.sort();
+    files.into_iter().fold(base, |settings, path| {
+        match read_regular_bounded_utf8(&path, MAX_INSTALL_CONFIG_BYTES) {
+            Some(raw) => settings.overlaid_with(parse_install_toml(&raw)),
+            None => settings,
+        }
+    })
 }
 
 /// Resolve the effective `UpdateAuthority` using install settings, OS/MSI overrides, `env`, and OS default.
@@ -402,6 +475,51 @@ mod tests {
             ),
             UpdateAuthority::Image
         );
+    }
+
+    #[test]
+    fn drop_ins_override_install_toml_in_file_name_order() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-wire-dropins-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        fs::create_dir_all(&dir).expect("create drop-in dir");
+        fs::write(
+            dir.join("20-late.toml"),
+            "[updates]\nchannel = \"canary\"\n",
+        )
+        .expect("write");
+        fs::write(
+            dir.join("10-early.toml"),
+            "[updates]\nchannel = \"beta\"\npin = \"1.2.3\"\n[network]\nmode = \"isolated\"\n",
+        )
+        .expect("write");
+        fs::write(dir.join("README"), "[updates]\nchannel = \"ignored\"\n").expect("write");
+        fs::write(dir.join("30-bad.toml"), [0xFF, 0xFE]).expect("write");
+
+        let base = parse_install_toml(
+            "update_authority = \"self\"\n[updates]\nchannel = \"stable\"\nenabled = true\n",
+        );
+        let merged = merge_config_dropins(base, &dir);
+        assert_eq!(
+            merged.channel.as_deref(),
+            Some("canary"),
+            "the later drop-in wins"
+        );
+        assert_eq!(merged.pin_version.as_deref(), Some("1.2.3"));
+        assert_eq!(merged.network_mode, Some(InstallNetworkMode::Isolated));
+        assert_eq!(
+            merged.update_authority,
+            Some(UpdateAuthority::SelfManaged),
+            "unset keys keep install.toml"
+        );
+        assert_eq!(merged.updates_enabled, Some(true));
+
+        let missing = merge_config_dropins(InstallSettings::default(), &dir.join("absent"));
+        assert_eq!(missing, InstallSettings::default());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

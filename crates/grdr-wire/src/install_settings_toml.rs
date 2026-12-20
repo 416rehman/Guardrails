@@ -166,11 +166,7 @@ fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &s
         }
         ("network", "mode") | ("" | "install", "network.mode") => {
             if let Some(s) = unquote_toml(val) {
-                cfg.network_mode = match s.trim().to_ascii_lowercase().as_str() {
-                    "isolated" => Some(InstallNetworkMode::Isolated),
-                    "standard" => Some(InstallNetworkMode::Standard),
-                    _ => cfg.network_mode,
-                };
+                cfg.network_mode = InstallNetworkMode::parse(&s).or(cfg.network_mode);
             }
         }
         ("discovery", "scan_interval_s") | ("" | "install", "discovery.scan_interval_s") => {
