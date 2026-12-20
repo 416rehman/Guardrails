@@ -164,6 +164,7 @@ pub struct SetupStep {
     pub label: String,
     pub done: bool,
     pub detail: String,
+    pub action: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +282,9 @@ pub struct DeviceCheckinResponse {
     pub tls_pins: Vec<String>,
     #[serde(default)]
     pub enrolment: Option<DeviceEnrolment>,
+    /// Signed organisation threat-intelligence packs distributed at check-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub org_intel_packs: Vec<crate::org_intel::SignedOrgIntelPack>,
     /// A successor to the fleet key that vouches for check-in replies, signed by that key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_key_rotation: Option<FleetKeyRotation>,

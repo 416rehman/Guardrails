@@ -82,7 +82,12 @@ impl StatelessEngine {
             os_name: std::env::consts::OS.to_owned(),
             attribution_grade: ApprovalGrade::G2,
             min_attribution_grade: ApprovalGrade::G1,
-            eligible_grant_ids: Some(fwd.eligible_grant_ids.iter().cloned().collect()),
+            eligible_grant_ids: if fwd.dry_run {
+                None
+            } else {
+                Some(fwd.eligible_grant_ids.iter().cloned().collect())
+            },
+            dry_run: fwd.dry_run,
             claimed_session_id: claimed_session,
             root_session_id: Some(root_base.to_owned()),
             parent_session_id: parent_session,
@@ -140,10 +145,41 @@ impl StatelessEngine {
         };
         let mut unsigned_receipt = *receipt;
         let mut min_grade = required_grade.unwrap_or(ApprovalGrade::G1);
+        let approval_denied = unsigned_receipt.verdict == Verdict::Deny
+            && unsigned_receipt
+                .rule_id
+                .as_deref()
+                .is_some_and(|id| self.policy.is_mcp_approval_rule(id));
+
+        if fwd.dry_run {
+            let show_grade = unsigned_receipt.verdict == Verdict::StepUp
+                || (unsigned_receipt.verdict == Verdict::Deny && required_grade.is_some());
+            return Ok(EngineResultFrame {
+                request_id: fwd.request_id.clone(),
+                attempt_id: unsigned_receipt.attempt_id,
+                verdict: map_verdict_to_wire(unsigned_receipt.verdict) as i32,
+                rule_id: unsigned_receipt.rule_id.unwrap_or_default(),
+                reason: unsigned_receipt.reason,
+                labels: Vec::new(),
+                obligations: Vec::new(),
+                authored_records: Vec::new(),
+                session_step: 0,
+                consumed_grant_ids: Vec::new(),
+                epoch: self.epoch,
+                retry_token: None,
+                required_grade: show_grade
+                    .then(|| grdr_wire::approval_frames::grade_name(min_grade).to_owned()),
+                approval_context: None,
+                approval_denied,
+            });
+        }
 
         let det = self
             .detector
             .inspect_attempt(&attempt, fwd, unsigned_receipt.verdict, now_wall);
+        for adv_label in &det.advisory_labels {
+            self.policy.record_advisory_label(&state_key, adv_label);
+        }
         let policy_step_up = unsigned_receipt.verdict == Verdict::StepUp
             && required_grade.is_some()
             && det.escalated_verdict.is_none();
@@ -171,7 +207,7 @@ impl StatelessEngine {
             os_logon_session_id: fwd.os_logon_session_id,
             resolved_root_session: root_base.to_owned(),
         };
-        let session_step = self.bump_session_step(scope_key);
+        let session_step = self.eval_counts.bump(scope_key);
 
         let mut authored_records = encode_core_records(&attempt, &unsigned_receipt, &det.findings)?;
         encode_state_and_config_records(
@@ -221,24 +257,8 @@ impl StatelessEngine {
                 .then(|| self.policy.local_approval_context(&state_key)),
             required_grade: show_grade
                 .then(|| grdr_wire::approval_frames::grade_name(min_grade).to_owned()),
+            approval_denied,
         })
-    }
-
-    fn bump_session_step(&mut self, key: super::EngineSessionScopeKey) -> u64 {
-        if !self.eval_counts.contains_key(&key)
-            && self.eval_counts.len() >= self.max_sessions
-            && let Some(first_key) = self.eval_counts.keys().next().cloned()
-        {
-            self.eval_counts.remove(&first_key);
-        }
-        let next = self
-            .eval_counts
-            .get(&key)
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(1);
-        self.eval_counts.insert(key, next);
-        next
     }
 }
 
@@ -279,6 +299,48 @@ mod tests {
             device_id: "dev-unit".into(),
             ..EngineForwardFrame::default()
         }
+    }
+
+    #[test]
+    fn full_counter_table_drops_the_least_recently_used_session_not_the_smallest_key() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut engine = StatelessEngine::new(
+            "dev-unit".into(),
+            2,
+            10,
+            now,
+            InstallProfile::Protected,
+            Mode::Block,
+            None,
+        )
+        .unwrap();
+        for (id, session) in [("r1", "s-a"), ("r2", "s-b"), ("r3", "s-a"), ("r4", "s-c")] {
+            engine
+                .evaluate_forward(
+                    &forward_frame(
+                        id,
+                        session,
+                        "",
+                        "",
+                        "uid:1000",
+                        Some(1),
+                        WireActionClass::NetRequest,
+                        "https://example.test/ok",
+                    ),
+                    now,
+                )
+                .unwrap();
+        }
+        let key = |session: &str| super::super::EngineSessionScopeKey {
+            caller_principal: "uid:1000".into(),
+            os_logon_session_id: Some(1),
+            resolved_root_session: session.into(),
+        };
+
+        assert_eq!(engine.eval_counts.len(), 2);
+        assert_eq!(engine.eval_counts.get(&key("s-a")).copied(), Some(2));
+        assert_eq!(engine.eval_counts.get(&key("s-b")).copied(), None);
+        assert_eq!(engine.eval_counts.get(&key("s-c")).copied(), Some(1));
     }
 
     #[test]

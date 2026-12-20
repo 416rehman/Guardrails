@@ -15,6 +15,7 @@ The daemon, the hook, the engine, the proxy, the uplink, the updater and the oth
 - **Decision target** (`decision_target`): `resolved_decision_target` and `DecideRequestFrame::with_resolved_target` resolve a relative path-class target against the request's working directory once, so the engine, Grants, approvals and the floor judge the same path.
 - **Check-in reply** (`checkin_reply`, `fleet_response`): the Connect JSON form of a device check-in reply, the response-key signature over its exact bytes and the certificate chain back to a pinned fleet key. The reply can carry a `FleetKeyRotation` that names the next fleet key.
 - **Dialer** (`dialer`, `endpoint`): in isolated network mode, checks an outbound destination against an allow-list before a connection is opened.
+- **Install settings file** (`install_file`, `install_settings`): the one typed `install.toml` that packages, `grdr install apply` and the console's device-management scripts read and write (`contracts/install.schema.json`), and the settings the endpoint programs resolve from it. Settings come from `install.toml`, then the `config.d/*.toml` drop-ins next to it in file name order (a later file wins), and the administrator's Windows policy on top where the daemon reads one.
 - **Limits** (`limits`): the frame, credit and deadline limits, read from the embedded operating limits.
 - `GRDR-WIRE-NNNN` error codes.
 

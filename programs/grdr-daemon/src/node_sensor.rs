@@ -165,6 +165,7 @@ mod tests {
                 )],
                 tls_pins: Vec::new(),
                 enrolment: None,
+                org_intel_packs: Vec::new(),
                 fleet_key_rotation: None,
             };
             let bytes =

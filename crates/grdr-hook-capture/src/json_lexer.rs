@@ -7,41 +7,46 @@
 
 use crate::json_scan::HookCodecError;
 
-pub(crate) struct JsonScanner<'a> {
+pub struct JsonScanner<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> JsonScanner<'a> {
-    pub(crate) const fn new(bytes: &'a [u8]) -> Self {
+    #[must_use]
+    pub const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, pos: 0 }
     }
 
-    pub(crate) const fn pos(&self) -> usize {
+    #[must_use]
+    pub const fn pos(&self) -> usize {
         self.pos
     }
 
-    pub(crate) fn slice_bytes(&self, start: usize, end: usize) -> Option<&[u8]> {
+    #[must_use]
+    pub fn slice_bytes(&self, start: usize, end: usize) -> Option<&[u8]> {
         self.bytes.get(start..end)
     }
 
-    pub(crate) fn peek(&self) -> Option<u8> {
+    #[must_use]
+    pub fn peek(&self) -> Option<u8> {
         self.bytes.get(self.pos).copied()
     }
 
-    pub(crate) fn next(&mut self) -> Option<u8> {
+    #[must_use]
+    pub fn next_byte(&mut self) -> Option<u8> {
         let ch = self.peek()?;
         self.pos = self.pos.saturating_add(1);
         Some(ch)
     }
 
-    pub(crate) fn advance(&mut self, n: usize) {
+    pub fn advance(&mut self, n: usize) {
         self.pos = self.pos.saturating_add(n);
     }
 
-    pub(crate) fn skip_ws(&mut self) {
+    pub fn skip_ws(&mut self) {
         while let Some(b) = self.peek() {
-            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            if is_json_whitespace(b) {
                 self.pos = self.pos.saturating_add(1);
             } else {
                 break;
@@ -49,14 +54,14 @@ impl<'a> JsonScanner<'a> {
         }
     }
 
-    pub(crate) fn read_string(&mut self) -> Result<String, HookCodecError> {
-        if self.next() != Some(b'"') {
+    pub fn read_string(&mut self) -> Result<String, HookCodecError> {
+        if self.next_byte() != Some(b'"') {
             return Err(HookCodecError::MalformedJson {
                 detail: "expected opening quote".to_string(),
             });
         }
         let mut out = String::new();
-        while let Some(b) = self.next() {
+        while let Some(b) = self.next_byte() {
             match b {
                 b'"' => return Ok(out),
                 b'\\' => self.read_escaped_char(&mut out)?,
@@ -83,9 +88,11 @@ impl<'a> JsonScanner<'a> {
     }
 
     fn read_escaped_char(&mut self, out: &mut String) -> Result<(), HookCodecError> {
-        let esc = self.next().ok_or_else(|| HookCodecError::MalformedJson {
-            detail: "unterminated escape sequence".to_string(),
-        })?;
+        let esc = self
+            .next_byte()
+            .ok_or_else(|| HookCodecError::MalformedJson {
+                detail: "unterminated escape sequence".to_string(),
+            })?;
         match esc {
             b'"' => out.push('"'),
             b'\\' => out.push('\\'),
@@ -98,7 +105,7 @@ impl<'a> JsonScanner<'a> {
             b'u' => {
                 let code = self.read_hex4()?;
                 if (0xD800..=0xDBFF).contains(&code) {
-                    if self.next() != Some(b'\\') || self.next() != Some(b'u') {
+                    if self.next_byte() != Some(b'\\') || self.next_byte() != Some(b'u') {
                         return Err(HookCodecError::MalformedJson {
                             detail: "unpaired UTF-16 high surrogate".to_string(),
                         });
@@ -140,9 +147,11 @@ impl<'a> JsonScanner<'a> {
     fn read_hex4(&mut self) -> Result<u16, HookCodecError> {
         let mut val: u16 = 0;
         for _ in 0..4 {
-            let b = self.next().ok_or_else(|| HookCodecError::MalformedJson {
-                detail: "truncated \\uXXXX escape".to_string(),
-            })?;
+            let b = self
+                .next_byte()
+                .ok_or_else(|| HookCodecError::MalformedJson {
+                    detail: "truncated \\uXXXX escape".to_string(),
+                })?;
             let nib: u16 = match b {
                 b'0'..=b'9' => u16::from(b.saturating_sub(b'0')),
                 b'a'..=b'f' => u16::from(b.saturating_sub(b'a').saturating_add(10)),
@@ -158,7 +167,7 @@ impl<'a> JsonScanner<'a> {
         Ok(val)
     }
 
-    pub(crate) fn skip_keyword(&mut self) -> Result<(), HookCodecError> {
+    pub fn skip_keyword(&mut self) -> Result<(), HookCodecError> {
         let rest = self.bytes.get(self.pos..).unwrap_or(&[]);
         if rest.starts_with(b"true") || rest.starts_with(b"null") {
             self.pos = self.pos.saturating_add(4);
@@ -173,11 +182,11 @@ impl<'a> JsonScanner<'a> {
         }
     }
 
-    pub(crate) fn skip_number(&mut self) -> Result<(), HookCodecError> {
+    pub fn skip_number(&mut self) -> Result<(), HookCodecError> {
         if self.peek() == Some(b'-') {
-            let _ = self.next();
+            let _ = self.next_byte();
         }
-        match self.next() {
+        match self.next_byte() {
             Some(b'0') => {
                 if matches!(self.peek(), Some(b'0'..=b'9')) {
                     return Err(HookCodecError::MalformedJson {
@@ -187,7 +196,7 @@ impl<'a> JsonScanner<'a> {
             }
             Some(b'1'..=b'9') => {
                 while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    let _ = self.next();
+                    let _ = self.next_byte();
                 }
             }
             _ => {
@@ -197,32 +206,36 @@ impl<'a> JsonScanner<'a> {
             }
         }
         if self.peek() == Some(b'.') {
-            let _ = self.next();
-            if !matches!(self.next(), Some(b'0'..=b'9')) {
+            let _ = self.next_byte();
+            if !matches!(self.next_byte(), Some(b'0'..=b'9')) {
                 return Err(HookCodecError::MalformedJson {
                     detail: "expected fraction digit in JSON number".to_string(),
                 });
             }
             while matches!(self.peek(), Some(b'0'..=b'9')) {
-                let _ = self.next();
+                let _ = self.next_byte();
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
-            let _ = self.next();
+            let _ = self.next_byte();
             if matches!(self.peek(), Some(b'+' | b'-')) {
-                let _ = self.next();
+                let _ = self.next_byte();
             }
-            if !matches!(self.next(), Some(b'0'..=b'9')) {
+            if !matches!(self.next_byte(), Some(b'0'..=b'9')) {
                 return Err(HookCodecError::MalformedJson {
                     detail: "expected exponent digit in JSON number".to_string(),
                 });
             }
             while matches!(self.peek(), Some(b'0'..=b'9')) {
-                let _ = self.next();
+                let _ = self.next_byte();
             }
         }
         Ok(())
     }
+}
+
+pub(crate) const fn is_json_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
 }
 
 pub(crate) fn decode_utf8_prefix(bytes: &[u8]) -> Option<char> {

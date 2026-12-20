@@ -404,7 +404,10 @@ pub struct DeviceCheckinResponse {
     pub tls_pins: Vec<String>,
     #[prost(message, optional, tag = "8")]
     pub enrolment: Option<DeviceEnrolment>,
-    #[prost(message, optional, tag = "9")]
+    #[prost(message, repeated, tag = "9")]
+    #[serde(alias = "org_intel_packs")]
+    pub org_intel_packs: Vec<crate::common::SignedOrgIntelPack>,
+    #[prost(message, optional, tag = "10")]
     #[serde(alias = "fleet_key_rotation")]
     pub fleet_key_rotation: Option<FleetKeyRotation>,
 }

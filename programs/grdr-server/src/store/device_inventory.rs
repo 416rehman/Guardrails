@@ -22,10 +22,8 @@ use crate::device_auth::EndpointRequest;
 use crate::rpc::check_filter_privacy;
 
 use super::device_admission::unaudited_change;
-use super::device_credentials::{
-    CredentialStatus, DeviceCredentials, EnrolRollback, forbidden, invalid_proof,
-};
-use super::users::{collect_sorted_artifacts, mask_devices};
+use super::device_credentials::{CredentialStatus, EnrolRollback, forbidden, invalid_proof};
+use super::users::{collect_enrolled_devices, collect_sorted_artifacts};
 use super::{AppState, StoreData};
 
 const ERROR_CODE_PREFIX: &str = "GRDR-";
@@ -263,6 +261,9 @@ impl AppState {
         };
 
         drop(guard);
+        let org_intel_packs = self
+            .checkin_org_intel_packs(admitted, &device_org, &device.id, now)
+            .await;
         if let Err(err) = self.record_device_tls_pins(&device.id, server_tls.as_ref()) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
@@ -287,6 +288,7 @@ impl AppState {
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),
             enrolment: Some(enrolment),
+            org_intel_packs,
             fleet_key_rotation: None,
         })
     }
@@ -414,8 +416,8 @@ impl AppState {
         let _ = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
         report.reported_at = report.reported_at.min(now);
 
+        let device_org = self.org_for_device_or_credential(&device_id).await?;
         let mut guard = self.inner.write().await;
-        let device_org = guard.org_for_device(&device_id).to_owned();
         let audit = AuditEntry {
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
@@ -514,25 +516,4 @@ impl AppState {
             .map(|device| (device.id.clone(), device.hook_effective))
             .collect())
     }
-}
-
-fn collect_enrolled_devices(
-    credentials: &DeviceCredentials,
-    data: &StoreData,
-    org_id: &str,
-) -> (Vec<Device>, IdentityMode) {
-    let identity_mode = data.effective_privacy_for(org_id).identity_mode;
-    let mut devices: Vec<Device> = data
-        .devices
-        .iter()
-        .filter(|device| {
-            credentials
-                .devices
-                .get(&device.id)
-                .is_some_and(|enrolled| enrolled.org_id == org_id)
-        })
-        .cloned()
-        .collect();
-    mask_devices(&mut devices, data, org_id);
-    (devices, identity_mode)
 }

@@ -5,19 +5,22 @@ use std::path::{Path, PathBuf};
 
 use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
-use grdr_server_config::BootSettings;
 use grdr_server_config::state_layout::same_dir;
+use grdr_server_config::{BootFileKind, BootFileTrust, BootSettings, read_trusted_file};
 use zeroize::Zeroizing;
 
 use crate::server_migrate::CODE_MIGRATE_INVALID_TARGET;
-use crate::server_preflight::boot::verify_boot_file_trust;
+use crate::server_preflight::boot::{SecretDsn, verify_boot_file_trust};
+
+const KEYS_CONFIG_ENV: &str = "GRDR_KEYS_CONFIG_FILE";
 
 /// What the operator passed on the command line for the target cluster.
 pub(crate) struct TargetFlags {
     pub(crate) to: Option<String>,
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) object_store_dir: Option<PathBuf>,
-    pub(crate) postgres_dsn: Option<String>,
+    pub(crate) postgres_dsn: Option<SecretDsn>,
+    pub(crate) operator_postgres_dsn: Option<SecretDsn>,
     pub(crate) nats_url: Option<String>,
     pub(crate) outbox_key_file: Option<PathBuf>,
 }
@@ -29,33 +32,53 @@ pub(crate) struct TargetSettings {
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) object_store_dir: Option<PathBuf>,
     pub(crate) postgres_dsn: Option<Zeroizing<String>>,
+    pub(crate) operator_postgres_dsn: Option<Zeroizing<String>>,
     pub(crate) bus_url: Option<String>,
     pub(crate) bus_credentials: Option<Zeroizing<String>>,
     pub(crate) ca_pem: Option<String>,
     pub(crate) outbox_key_file: Option<PathBuf>,
+    /// The target's Keys back end settings, from its boot configuration or `GRDR_KEYS_CONFIG_FILE`.
+    pub(crate) keys_config: Option<String>,
 }
 
 pub(crate) fn resolve_target(
     config: Option<&Path>,
     flags: TargetFlags,
 ) -> Result<TargetSettings, CodedError> {
-    let dsn = flags.postgres_dsn.map(Zeroizing::new);
+    let env = |name: &str| std::env::var(name).ok();
+    resolve_target_with_env(config, flags, &env, &verify_boot_file_trust)
+}
+
+fn resolve_target_with_env(
+    config: Option<&Path>,
+    flags: TargetFlags,
+    env: &dyn Fn(&str) -> Option<String>,
+    trust: BootFileTrust<'_>,
+) -> Result<TargetSettings, CodedError> {
+    let dsn = flags.postgres_dsn.map(SecretDsn::into_zeroizing);
+    let operator_dsn = flags.operator_postgres_dsn.map(SecretDsn::into_zeroizing);
     let Some(config) = config else {
+        let keys_config = env(KEYS_CONFIG_ENV)
+            .map(|raw| raw.trim().to_string())
+            .filter(|trimmed| !trimmed.is_empty())
+            .map(|path| read_trusted_file(Path::new(&path), BootFileKind::BootConfig, trust))
+            .transpose()?;
         return Ok(TargetSettings {
             profile: flags.to,
             data_dir: flags.data_dir,
             object_store_dir: flags.object_store_dir,
             postgres_dsn: dsn,
+            operator_postgres_dsn: operator_dsn,
             bus_url: flags.nats_url,
             bus_credentials: None,
             ca_pem: None,
             outbox_key_file: flags.outbox_key_file,
+            keys_config,
         });
     };
-    let env = |name: &str| std::env::var(name).ok();
-    let boot =
-        BootSettings::load_installed(Some(config), &env, &verify_boot_file_trust)?.resolve()?;
-    let refs = boot.resolve_references(dsn, None, None, None, &verify_boot_file_trust)?;
+    let boot = BootSettings::load_installed(Some(config), env, trust)?.resolve()?;
+    let refs =
+        boot.resolve_references(dsn, operator_dsn, None, None, None, &verify_boot_file_trust)?;
     if boot.profile == ProfileKind::Embedded {
         return Err(CodedError::new(
             CODE_MIGRATE_INVALID_TARGET,
@@ -101,10 +124,12 @@ pub(crate) fn resolve_target(
         data_dir,
         object_store_dir,
         postgres_dsn: refs.database_dsn,
+        operator_postgres_dsn: refs.operator_database_dsn,
         bus_url,
         bus_credentials: refs.bus_credentials,
         ca_pem: refs.ca_pem,
         outbox_key_file,
+        keys_config: boot.read_keys_config(trust)?,
     })
 }
 
@@ -153,20 +178,71 @@ mod tests {
 
     #[test]
     fn without_a_configuration_the_flags_describe_the_target() {
-        let target = resolve_target(
+        let no_env = |_: &str| None;
+        let allow = |_: &std::fs::File, _: &Path, _: BootFileKind| Ok(());
+        let target = resolve_target_with_env(
             None,
             TargetFlags {
                 to: Some("ha".into()),
                 data_dir: None,
                 object_store_dir: Some(PathBuf::from("objects")),
-                postgres_dsn: Some("postgres://grdr@db/grdr".into()),
+                postgres_dsn: Some(SecretDsn::from("postgres://grdr@db/grdr".to_owned())),
+                operator_postgres_dsn: None,
                 nats_url: None,
                 outbox_key_file: None,
             },
+            &no_env,
+            &allow,
         )
         .unwrap();
         assert_eq!(target.profile.as_deref(), Some("ha"));
         assert_eq!(target.object_store_dir, Some(PathBuf::from("objects")));
         assert!(target.bus_credentials.is_none());
+        assert!(target.keys_config.is_none());
+    }
+
+    #[test]
+    fn without_a_configuration_keys_config_env_is_read_and_trust_checked() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-migrate-trust-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("keys.json");
+        let body = r#"{"backend":"local"}"#;
+        grdr_crypto::write_private_key_bytes(
+            &file,
+            body.as_bytes(),
+            grdr_crypto::KeyFileScope::User,
+            true,
+        )
+        .unwrap();
+        let path_str = file.to_string_lossy().to_string();
+        let env = |name: &str| (name == KEYS_CONFIG_ENV).then(|| path_str.clone());
+        let allow = |_: &std::fs::File, _: &Path, _: BootFileKind| Ok(());
+        let flags = || TargetFlags {
+            to: Some("ha".into()),
+            data_dir: None,
+            object_store_dir: Some(PathBuf::from("objects")),
+            postgres_dsn: Some(SecretDsn::from("postgres://grdr@db/grdr".to_owned())),
+            operator_postgres_dsn: None,
+            nats_url: None,
+            outbox_key_file: None,
+        };
+        let target = resolve_target_with_env(None, flags(), &env, &allow).unwrap();
+        assert_eq!(target.keys_config.as_deref(), Some(body));
+
+        let blank_env = |name: &str| (name == KEYS_CONFIG_ENV).then(|| "   ".to_string());
+        let blank = resolve_target_with_env(None, flags(), &blank_env, &allow).unwrap();
+        assert!(blank.keys_config.is_none());
+
+        let reject = |_: &std::fs::File, _: &Path, _: BootFileKind| {
+            Err(CodedError::new("GRDR-CFG-0030", "untrusted", "fix owner"))
+        };
+        let Err(err) = resolve_target_with_env(None, flags(), &env, &reject) else {
+            panic!("expected trust error");
+        };
+        assert_eq!(err.code, "GRDR-CFG-0030");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

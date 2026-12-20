@@ -4,7 +4,7 @@
 //! Security state for `McpRelay` HTTP routes: bearer token reuse detection,
 //! descriptor pinning, tool poisoning/NFKC shadowing filtering, and OAuth step-up pinning.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use axum::http::HeaderMap;
 use serde_json::Value;
@@ -12,11 +12,12 @@ use unicode_normalization::UnicodeNormalization;
 use url::Url;
 use zeroize::Zeroizing;
 
-use grdr_crypto::{domain_hmac_sha256, encode_lower_hex, fill_random};
+use grdr_crypto::{domain_hmac_sha256, encode_lower_hex, fill_random, sha256_hex};
 use grdr_mcp_proto::{
     McpMethod, McpRequest, PinVerification, ToolDescriptor, ToolPin, canonical_tool_digest,
     detect_tool_poisoning, parse_wire_tools_strict, verify_tool_pin,
 };
+use grdr_model::{McpAttemptFacts, McpTransport, canonicalize_mcp_server_id};
 
 use crate::ProxyError;
 
@@ -29,6 +30,7 @@ pub struct McpRelayState {
     token_owners: BTreeMap<String, String>,
     token_order: VecDeque<String>,
     approved_tools: BTreeMap<(String, String), ToolPin>,
+    org_approved_routes: BTreeSet<String>,
     first_seen_digests: BTreeMap<(String, String), String>,
     canonical_owners: BTreeMap<String, (String, String)>,
     descriptors: BTreeMap<(String, String), ToolDescriptor>,
@@ -54,6 +56,7 @@ impl McpRelayState {
             token_owners: BTreeMap::new(),
             token_order: VecDeque::new(),
             approved_tools: BTreeMap::new(),
+            org_approved_routes: BTreeSet::new(),
             first_seen_digests: BTreeMap::new(),
             canonical_owners: BTreeMap::new(),
             descriptors: BTreeMap::new(),
@@ -61,21 +64,76 @@ impl McpRelayState {
         }
     }
 
-    pub fn approve_route_tool(&mut self, route_id: &str, desc: ToolDescriptor) {
-        let key = (route_id.to_owned(), desc.name.clone());
+    pub fn approve_route_server(&mut self, route_id: &str) -> Result<(), ProxyError> {
+        let canon = canonicalize_mcp_server_id(route_id)
+            .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP route id: {e}")))?;
+        self.org_approved_routes.insert(canon);
+        Ok(())
+    }
+
+    pub fn route_facts(
+        &self,
+        route_id: &str,
+        tool_name: Option<&str>,
+    ) -> Result<McpAttemptFacts, ProxyError> {
+        let canon = canonicalize_mcp_server_id(route_id)
+            .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP route id: {e}")))?;
+        let mut pinned_digests: Vec<(&str, &str)> = self
+            .approved_tools
+            .iter()
+            .filter(|((r, _), _)| r == &canon)
+            .map(|((_, tool), pin)| (tool.as_str(), pin.digest_sha256.as_str()))
+            .collect();
+        pinned_digests.sort();
+        let server_pinned = !pinned_digests.is_empty();
+        let manifest_hash = if server_pinned {
+            let mut buf = String::from("grdr.mcp.relay.manifest.v1|");
+            for (tool, digest) in pinned_digests {
+                buf.push_str(tool);
+                buf.push('=');
+                buf.push_str(digest);
+                buf.push(';');
+            }
+            Some(sha256_hex(buf.as_bytes()))
+        } else {
+            None
+        };
+        let tool_approved = tool_name.is_some_and(|tool| {
+            self.approved_tools
+                .contains_key(&(canon.clone(), tool.to_owned()))
+        });
+        Ok(McpAttemptFacts {
+            server_id: canon.clone(),
+            transport: McpTransport::Http,
+            server_pinned,
+            server_approved: self.org_approved_routes.contains(&canon),
+            tool_approved,
+            manifest_hash,
+        })
+    }
+
+    pub fn approve_route_tool(
+        &mut self,
+        route_id: &str,
+        desc: ToolDescriptor,
+    ) -> Result<(), ProxyError> {
+        let canon = canonicalize_mcp_server_id(route_id)
+            .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP route id: {e}")))?;
+        let key = (canon.clone(), desc.name.clone());
         let digest = canonical_tool_digest(&desc);
         self.canonical_owners
             .insert(canonical_shadow_key(&desc.name), key.clone());
         self.approved_tools.insert(
             key.clone(),
             ToolPin {
-                server_name: route_id.to_owned(),
+                server_name: canon,
                 tool_name: desc.name.clone(),
                 digest_sha256: digest,
                 schema_version: 1,
             },
         );
         self.descriptors.insert(key, desc);
+        Ok(())
     }
 
     pub fn check_and_record_bearer(

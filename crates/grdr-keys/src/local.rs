@@ -233,9 +233,8 @@ impl KeyPort for LocalRootKeys {
         if let Some(res) = self.open_with(version, binding, token) {
             return res.map(|s| SecretBytes::new(s.to_vec()));
         }
-        if self.reload_if_changed()?
-            && let Some(res) = self.open_with(version, binding, token)
-        {
+        let _ = self.reload_if_changed()?;
+        if let Some(res) = self.open_with(version, binding, token) {
             return res.map(|s| SecretBytes::new(s.to_vec()));
         }
         Err(KeyError::invalid(

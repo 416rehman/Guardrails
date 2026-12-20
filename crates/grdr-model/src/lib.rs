@@ -15,6 +15,7 @@ mod catalogue_generated;
 pub mod connect;
 pub mod content_recognisers;
 pub mod decode;
+mod decode_embedded;
 pub mod decode_layers;
 pub mod decode_limits;
 pub mod deflate;
@@ -32,6 +33,8 @@ pub mod install_profile;
 pub mod inventory_summary;
 pub mod key_purpose;
 pub mod log_safe;
+pub mod mcp_facts;
+pub mod org_intel;
 pub mod policy;
 mod policy_audit;
 mod policy_floor;
@@ -74,6 +77,11 @@ pub use install_profile::UnknownInstallProfile;
 pub use inventory_summary::{AgentKindCount, AgentProtection, InventorySummary};
 pub use key_purpose::*;
 pub use log_safe::*;
+pub use mcp_facts::{
+    MAX_MCP_ATTR_BYTES, McpAttemptFacts, McpFactsError, McpServerIdError, McpTransport,
+    canonicalize_mcp_server_id, has_url_userinfo, target_matches_server_id,
+};
+pub use org_intel::*;
 pub use policy::*;
 pub use policy_floor::FloorPattern;
 pub use query_catalog::*;

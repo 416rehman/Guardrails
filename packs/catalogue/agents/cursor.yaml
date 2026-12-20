@@ -54,6 +54,9 @@ hook:
   all_events: [beforeShellExecution, preToolUse, afterShellExecution, stop]
   payload_session_keys: [conversation_id]
   response_format: continue-permission
+  observe_response:
+    stdout: "{}"
+    exit_code: 0
   modify_field: updated_input
   default_event: preToolUse
   event_hints: [beforeShellExecution, beforeReadFile, afterFileEdit, beforeMCPExecution, beforeSubmitPrompt, preToolUse]

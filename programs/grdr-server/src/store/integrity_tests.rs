@@ -363,6 +363,277 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
 }
 
 #[tokio::test]
+async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
+    let dir = StateDir::new();
+    let state = dir.open();
+    let sample =
+        include_str!("../../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap();
+    let org_id = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
+
+    state
+        .upsert_org_intel_pack(
+            crate::auth::DEFAULT_TENANT,
+            "acc-admin",
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                id: "org.quarantine.test".into(),
+                version: 1,
+                expires_at: exp,
+                mode: Mode::Ask,
+                pack: sample.to_owned(),
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+
+    // Tamper the persisted pack payload in tenant_kv behind the server's back.
+    let storage = state.storage.as_ref().unwrap();
+    let row_key = super::org_intel_store::org_pack_key(&org_id, "org.quarantine.test");
+    let raw = storage
+        .kv_get_for_org(&org_id, "org_intel", &row_key)
+        .unwrap()
+        .unwrap();
+    let mut ver: super::kv::Versioned<grdr_intel::SignedOrgIntelPack> =
+        serde_json::from_str(&raw).unwrap();
+    ver.value.version = 99;
+    let tampered = serde_json::to_string(&ver).unwrap();
+    assert!(
+        storage
+            .kv_put_if_unchanged_for_org(&org_id, "org_intel", &row_key, Some(&raw), &tampered)
+            .unwrap()
+    );
+
+    // Also tamper the sealed watermarks row for a second org so Hardening 4 watermark quarantine is covered.
+    let org_b = grdr_ports::OrgId::new("org-watermark-tamper").unwrap();
+    state
+        .upsert_org_intel_pack(
+            org_b.as_str(),
+            "acc-b",
+            crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                id: "org.b.pack".into(),
+                version: 1,
+                expires_at: exp,
+                mode: Mode::Watch,
+                pack: sample.to_owned(),
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    let wm_key = super::org_intel_store::org_watermarks_key(&org_b);
+    let wm_raw = storage
+        .kv_get_for_org(&org_b, "org_intel", &wm_key)
+        .unwrap()
+        .unwrap();
+    let mut wm_ver: super::kv::Versioned<String> = serde_json::from_str(&wm_raw).unwrap();
+    wm_ver.value = "corrupt-seal".to_owned();
+    let wm_tampered = serde_json::to_string(&wm_ver).unwrap();
+    assert!(
+        storage
+            .kv_put_if_unchanged_for_org(&org_b, "org_intel", &wm_key, Some(&wm_raw), &wm_tampered)
+            .unwrap()
+    );
+    drop(state);
+
+    let reopened = dir.open();
+    assert!(
+        reopened
+            .list_org_intel_packs(crate::auth::DEFAULT_TENANT)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let data = reopened.inner.read().await;
+    assert!(
+        data.findings.iter().any(|f| {
+            f.class == FindingClass::Tamper
+                && f.title.contains("Organisation intel pack")
+                && f.summary.contains(CODE_STORE_CORRUPT)
+        }),
+        "expected quarantine finding for tampered pack: {:?}",
+        data.findings
+    );
+    assert!(
+        data.findings.iter().any(|f| {
+            f.class == FindingClass::Tamper
+                && f.title.contains("Organisation intel watermark")
+                && f.summary.contains(CODE_STORE_CORRUPT)
+        }),
+        "expected quarantine finding for tampered watermark: {:?}",
+        data.findings
+    );
+    let quarantine = reopened
+        .storage
+        .as_ref()
+        .unwrap()
+        .kv_list_for_org(&org_id, "store_quarantine")
+        .unwrap();
+    assert!(
+        quarantine
+            .iter()
+            .any(|(_, row)| row.contains("org_intel_pack") && row.contains(&row_key)),
+        "expected org_intel_pack record in org quarantine: {quarantine:?}"
+    );
+    let quarantine_b = reopened
+        .storage
+        .as_ref()
+        .unwrap()
+        .kv_list_for_org(&org_b, "store_quarantine")
+        .unwrap();
+    assert!(
+        quarantine_b
+            .iter()
+            .any(|(_, row)| row.contains("org_intel_watermark") && row.contains(&wm_key)),
+        "expected org_intel_watermark record in org_b quarantine: {quarantine_b:?}"
+    );
+    assert!(
+        quarantine_b.iter().all(|(_, row)| !row.contains(&row_key)),
+        "org_b quarantine must stay isolated from org_id: {quarantine_b:?}"
+    );
+}
+
+#[tokio::test]
+async fn list_org_intel_packs_withholds_tombstoned_and_equivocating_watermarks() {
+    let dir = StateDir::new();
+    let state = dir.open();
+    let sample_a =
+        include_str!("../../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
+    let sample_b = sample_a.replace("\"1.0.0\"", "\"1.0.1\"");
+    let exp = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(3600))
+        .unwrap();
+    let now = jiff::Timestamp::now();
+    let tenant = crate::auth::DEFAULT_TENANT;
+    let org_id = grdr_ports::OrgId::new(tenant).unwrap();
+
+    for id in ["org.keep", "org.tomb", "org.superseded", "org.eq"] {
+        state
+            .upsert_org_intel_pack(
+                tenant,
+                "acc-admin",
+                super::org_intel_ops::UpsertOrgIntelPackInput::Draft {
+                    id: id.into(),
+                    version: 1,
+                    expires_at: exp,
+                    mode: Mode::Ask,
+                    pack: sample_a.to_owned(),
+                },
+                now,
+            )
+            .await
+            .unwrap();
+    }
+
+    // Simulate watermark CAS committing before the pack row write or delete completes.
+    let newer_sup = grdr_intel::sign_org_intel_pack(
+        &state.signing_key,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.superseded",
+            version: 2,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+            pack: &sample_b,
+        },
+    )
+    .unwrap();
+    let eq_alt = grdr_intel::sign_org_intel_pack(
+        &state.signing_key,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.eq",
+            version: 1,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+            pack: &sample_b,
+        },
+    )
+    .unwrap();
+
+    let org_kv = state.kv.for_org(&org_id).unwrap();
+    let (wm_version, mut watermarks) = super::org_intel_store::load_sealed_watermarks_for_org(
+        &org_kv,
+        &state.signing_key,
+        &org_id,
+    )
+    .unwrap();
+    let tomb = watermarks["org.tomb"].clone().into_deleted();
+    watermarks.insert("org.tomb".into(), tomb);
+    watermarks.insert(
+        "org.superseded".into(),
+        grdr_intel::OrgIntelWatermark::active(&newer_sup),
+    );
+    watermarks.insert(
+        "org.eq".into(),
+        grdr_intel::OrgIntelWatermark::active(&eq_alt),
+    );
+    let wm_key = super::org_intel_store::org_watermarks_key(&org_id);
+    let sealed_wm = super::org_intel_store::seal_json(
+        &state.signing_key,
+        super::org_intel_store::SEAL_DOMAIN_WATERMARKS,
+        wm_key.as_bytes(),
+        &watermarks,
+    )
+    .unwrap();
+    org_kv
+        .put(
+            super::org_intel_store::KV_NAMESPACE_ORG_INTEL,
+            &wm_key,
+            super::org_intel_store::expect_from_version(wm_version),
+            &sealed_wm,
+        )
+        .unwrap();
+
+    let listed: Vec<String> = state
+        .list_org_intel_packs(tenant)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    let active: Vec<String> = state
+        .active_org_intel_packs(tenant, now)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(listed, vec!["org.keep"]);
+    assert_eq!(active, vec!["org.keep"]);
+
+    let app = crate::routes::build_router(state.clone(), None);
+    let resp = tower::ServiceExt::oneshot(
+        app,
+        axum::http::Request::post("/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks")
+            .header(
+                axum::http::header::AUTHORIZATION,
+                "Bearer test-console-token",
+            )
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header("connect-protocol-version", "1")
+            .body(axum::body::Body::from("{}"))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+    let rpc_ids: Vec<&str> = body["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    assert_eq!(rpc_ids, vec!["org.keep"]);
+}
+
+#[tokio::test]
 async fn startup_quarantines_unverified_packs_by_org_once() {
     let dir = StateDir::new();
     let state = dir.open();

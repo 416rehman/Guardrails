@@ -597,6 +597,7 @@ mod tests {
             )],
             tls_pins: Vec::new(),
             enrolment: None,
+            org_intel_packs: Vec::new(),
             fleet_key_rotation: None,
         };
         let checkin_bytes =
@@ -935,6 +936,7 @@ mod tests {
                 server_time: now_ts,
                 trusted_keys: Vec::new(),
                 tls_pins: Vec::new(),
+                org_intel_packs: Vec::new(),
                 enrolment: Some(DeviceEnrolment {
                     org_id: "org-alpha".to_owned(),
                     admission,
@@ -1273,6 +1275,7 @@ mod tests {
                     server_time: now_ts,
                     trusted_keys: Vec::new(),
                     tls_pins: Vec::new(),
+                    org_intel_packs: Vec::new(),
                     enrolment: Some(DeviceEnrolment {
                         org_id: "org-alpha".to_owned(),
                         admission: DeviceAdmission::Admitted,

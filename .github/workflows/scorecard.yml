@@ -33,8 +33,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          EVENT_VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
-          visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
+          visibility="$EVENT_VISIBILITY"
+          if [ -z "$visibility" ]; then
+            visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
+          fi
           echo "public=$([ "$visibility" = public ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   analysis:
