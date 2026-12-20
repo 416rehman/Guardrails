@@ -27,6 +27,7 @@ pub mod seal;
 pub mod server_boot;
 pub mod tenant;
 pub mod transport;
+pub mod workspace_capture;
 
 use serde::{Deserialize, Serialize};
 
@@ -78,6 +79,7 @@ pub use jobs::{
     JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
     cancellation_refusal,
 };
+pub use workspace_capture::WorkspaceCapturePort;
 mod token_use;
 
 pub use keys::{

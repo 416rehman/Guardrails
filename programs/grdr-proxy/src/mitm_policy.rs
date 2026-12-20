@@ -225,11 +225,13 @@ pub(crate) async fn evaluate_and_prepare_mitm_request<C: ProxyDecisionClient + '
     if final_verdict == Verdict::Allow
         && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
             || receipt.reason.contains("obligation:snapshot"))
-        && let Err((rule_code, detail)) = state
-            .controls
-            .lock()
-            .await
-            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
+        && let Err((rule_code, detail)) =
+            state.controls.lock().await.enforce_cow_snapshot_obligation(
+                &[ObligationKind::Snapshot],
+                Verdict::Allow,
+                &live_reg.session_id,
+                &[],
+            )
     {
         return Err(ProxyError::PolicyDenied(format!("{rule_code}: {detail}")));
     }

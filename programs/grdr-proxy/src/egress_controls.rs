@@ -14,6 +14,7 @@ use grdr_llm_proto::egress_controls::{
 };
 use grdr_model::eval::ObligationKind;
 use grdr_model::{ControlPointCaps, ObligationSupport, SessionLabel, Verdict};
+use grdr_ports::WorkspaceCapturePort;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -22,6 +23,8 @@ use crate::honeytoken::{HoneytokenMatcher, new_honeytoken_matcher, register_hone
 
 const MAX_RETAINED_FINDINGS: usize = 1_024;
 const CLIPBOARD_HMAC_DOMAIN: &str = "grdr.clipboard.ui_act.v1";
+const SNAPSHOT_UNMET_REASON: &str =
+    "GRDR-PROXY-0003: policy requires CoW snapshot obligation that control point cannot enforce";
 
 #[derive(Clone)]
 struct ZeroizedHmacKey(Zeroizing<[u8; 32]>);
@@ -50,6 +53,7 @@ pub struct ProxyRuntimeControls {
     honeytokens: Arc<HoneytokenMatcher>,
     clipboard_hmac_key: ZeroizedHmacKey,
     egress: EgressControls,
+    snapshot_capture: Option<Arc<dyn WorkspaceCapturePort>>,
     pub control_point_caps: ControlPointCaps,
     pub findings: Vec<ThreatFindingEvent>,
 }
@@ -74,6 +78,7 @@ impl ProxyRuntimeControls {
             honeytokens: Arc::new(new_honeytoken_matcher()?),
             clipboard_hmac_key: ZeroizedHmacKey(raw_key),
             egress,
+            snapshot_capture: None,
             control_point_caps,
             findings: Vec::new(),
         })
@@ -176,17 +181,40 @@ impl ProxyRuntimeControls {
         self.control_point_caps.snapshot = support;
     }
 
+    /// Makes the `snapshot` obligation satisfiable: from now on it is met only after `capture`
+    /// has copied the files the action is about to change (an empty target list needs only a
+    /// recording snapshot for the session).
+    pub fn attach_snapshot_capture(&mut self, capture: Arc<dyn WorkspaceCapturePort>) {
+        self.control_point_caps.snapshot = ObligationSupport::Supported;
+        self.snapshot_capture = Some(capture);
+    }
+
     pub fn enforce_cow_snapshot_obligation(
         &self,
         obligations: &[ObligationKind],
         verdict: Verdict,
+        session_id: &str,
+        targets: &[String],
     ) -> Result<Verdict, (&'static str, String)> {
-        enforce_snapshot_obligation(
+        let verdict = enforce_snapshot_obligation(
             self.control_point_caps.snapshot,
             obligations,
             verdict,
-            "GRDR-PROXY-0003: policy requires CoW snapshot obligation that control point cannot enforce",
-        )
+            SNAPSHOT_UNMET_REASON,
+        )?;
+        if let Some(capture) = &self.snapshot_capture
+            && obligations.contains(&ObligationKind::Snapshot)
+        {
+            capture
+                .capture_before_write(session_id, targets)
+                .map_err(|err| {
+                    (
+                        "policy.obligation-unmet",
+                        format!("{SNAPSHOT_UNMET_REASON} ({})", err.code),
+                    )
+                })?;
+        }
+        Ok(verdict)
     }
 
     pub fn record_phantom_misuse(

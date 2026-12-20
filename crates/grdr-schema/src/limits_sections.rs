@@ -12,6 +12,7 @@ use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_sections_server::SERVER_SECTIONS;
 use crate::limits_session_join::{SESSION_JOIN_KEYS, SESSION_JOIN_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
+use crate::limits_workspace_baseline::{WORKSPACE_BASELINE_KEYS, WORKSPACE_BASELINE_SECTION};
 
 const RETRY_KEYS: &[&str] = &[
     "max_attempts",
@@ -169,6 +170,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("cli", &["lineage_query_timeout_ms"]),
     (ACTIVITY_SECTION, ACTIVITY_KEYS),
     (FILTER_SECTION, FILTER_KEYS),
+    (WORKSPACE_BASELINE_SECTION, WORKSPACE_BASELINE_KEYS),
     ("broker", &["max_worker_threads"]),
     (
         "broker.circuit_breaker",

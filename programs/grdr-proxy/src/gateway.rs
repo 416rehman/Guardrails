@@ -274,8 +274,12 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
             );
         }
         if req.requires_cow_snapshot
-            && let Err((rule_code, detail)) =
-                ctrl.enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
+            && let Err((rule_code, detail)) = ctrl.enforce_cow_snapshot_obligation(
+                &[ObligationKind::Snapshot],
+                Verdict::Allow,
+                &req.session_id,
+                std::slice::from_ref(&req.target),
+            )
         {
             drop(ctrl);
             record_assurance(&state, &adapter_id, on_failure, true, false).await;
@@ -380,11 +384,13 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
             if final_verdict == Verdict::Allow
                 && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
                     || receipt.reason.contains("obligation:snapshot"))
-                && let Err((rule_code, detail)) = state
-                    .controls
-                    .lock()
-                    .await
-                    .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
+                && let Err((rule_code, detail)) =
+                    state.controls.lock().await.enforce_cow_snapshot_obligation(
+                        &[ObligationKind::Snapshot],
+                        Verdict::Allow,
+                        &attempt.session_id,
+                        std::slice::from_ref(&attempt.target),
+                    )
             {
                 final_verdict = Verdict::Deny;
                 reason = format!("{rule_code}: {detail}");
