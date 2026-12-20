@@ -80,6 +80,8 @@ pub struct MigrateOptions<'a> {
     /// The cluster's lake bucket (`storage.object_store.bucket` and its settings).
     pub target_s3_lake: Option<&'a S3Lake>,
     pub postgres_dsn: Option<&'a str>,
+    /// The cluster's operator realm DSN, which logs in as the only role granted `operator_kv`.
+    pub operator_postgres_dsn: Option<&'a str>,
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
     pub ca_pem: Option<&'a str>,
@@ -385,7 +387,7 @@ fn admit(
     // A cluster server cannot start while an import lease is held, so operator rows under a
     // lease this run inherited were written by its own earlier attempt.
     if !(opts.resume && !lease.fresh) {
-        copy::ensure_target_operator_empty(&t.relational, rel_path)?;
+        copy::ensure_target_operator_empty(t.operator.as_ref(), rel_path)?;
     }
     for org in orgs {
         let marker = target::read_marker(&t.relational, org)?;
@@ -427,7 +429,8 @@ fn copy_everything(
     for org in orgs {
         copy::copy_org(&src_rel, dst_rel, rel_path, org, &mut ledger)?;
     }
-    copy::copy_operator(&src_rel, dst_rel, rel_path, &mut ledger)?;
+    let dst_operator = targets.map(|t| t.operator.as_ref());
+    copy::copy_operator(&src_rel, dst_operator, rel_path, &mut ledger)?;
     let mut verification = ledger.records(dst_rel.is_some());
     let lake_dir = staged.and_then(StagedPair::lake_staging);
     let state = staged.map(|s| s.state.staging.as_path());
@@ -543,8 +546,10 @@ fn offline_targets(
         Some(port) => Arc::clone(port) as Arc<dyn grdr_ports::OutboxRowCount>,
         None => Arc::new(grdr_ports_testkit::MemoryOutboxImport::default()),
     };
+    let relational = Arc::new(relational);
     Targets {
-        relational: Arc::new(relational),
+        operator: relational.clone(),
+        relational,
         leases,
         bus,
         outbox,

@@ -8,7 +8,7 @@ use grdr_bus_nats::NatsConfig;
 use grdr_model::{CodedError, StorageMode};
 use grdr_ports::ProfileKind;
 use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, s3_endpoint_verification};
-use grdr_rel_postgres::{PostgresConfig, PostgresTransport};
+use grdr_rel_postgres::{PostgresConfig, PostgresOperatorStore, PostgresTransport};
 use grdr_server_config::ClusterLake;
 use grdr_server_config::state_layout::{self, resolve_cluster_dirs};
 use zeroize::Zeroizing;
@@ -53,11 +53,14 @@ pub enum StorageBackend {
     Disk(PathBuf),
     Ha {
         postgres_dsn: Zeroizing<String>,
+        /// The operator realm's own database role, the only one granted `operator_kv`.
+        operator_postgres_dsn: Zeroizing<String>,
         lake: ClusterLake,
         state_dir: PathBuf,
     },
     Distributed {
         postgres_dsn: Zeroizing<String>,
+        operator_postgres_dsn: Zeroizing<String>,
         nats_url: String,
         lake: ClusterLake,
         state_dir: PathBuf,
@@ -152,19 +155,33 @@ pub fn validate_backend_endpoints(
         StorageBackend::Memory | StorageBackend::Disk(_) => {}
         StorageBackend::Ha {
             postgres_dsn,
+            operator_postgres_dsn,
             lake,
             state_dir,
         } => {
             PostgresConfig::parse_dsn_for_policy(postgres_dsn, policy, trust.ca_pem)?;
+            PostgresOperatorStore::config_for(
+                postgres_dsn,
+                operator_postgres_dsn,
+                policy,
+                trust.ca_pem,
+            )?;
             validate_lake(lake, state_dir, "HA", policy)?;
         }
         StorageBackend::Distributed {
             postgres_dsn,
+            operator_postgres_dsn,
             nats_url,
             lake,
             state_dir,
         } => {
             PostgresConfig::parse_dsn_for_policy(postgres_dsn, policy, trust.ca_pem)?;
+            PostgresOperatorStore::config_for(
+                postgres_dsn,
+                operator_postgres_dsn,
+                policy,
+                trust.ca_pem,
+            )?;
             NatsConfig::for_policy(nats_url, trust.ca_pem, trust.bus_credentials, policy)?;
             validate_lake(lake, state_dir, "Distributed", policy)?;
         }
@@ -256,15 +273,20 @@ impl StorageBackend {
         memory: bool,
         data_dir: Option<PathBuf>,
         postgres_dsn: Option<Zeroizing<String>>,
+        operator_postgres_dsn: Option<Zeroizing<String>>,
         nats_url: Option<String>,
         lake: Option<ClusterLake>,
     ) -> Result<Self, CodedError> {
         match profile {
             ProfileKind::Embedded => {
-                if postgres_dsn.is_some() || nats_url.is_some() || lake.is_some() {
+                if postgres_dsn.is_some()
+                    || operator_postgres_dsn.is_some()
+                    || nats_url.is_some()
+                    || lake.is_some()
+                {
                     return Err(CodedError::new(
                         CODE_STORE_PROFILE_MISMATCH,
-                        "Embedded profile does not accept --postgres-dsn, --nats-url, or --object-store-dir.",
+                        "Embedded profile does not accept --postgres-dsn, --operator-postgres-dsn, --nats-url, or --object-store-dir.",
                         "Use --profile ha or --profile distributed for external adapters.",
                     ));
                 }
@@ -292,9 +314,11 @@ impl StorageBackend {
                         "Pass --postgres-dsn postgres://... or use --profile embedded.",
                     )
                 })?;
+                let operator_dsn = operator_postgres_dsn.ok_or_else(missing_operator_dsn)?;
                 let (lake, state_dir) = resolve_cluster_lake(data_dir, lake, "HA")?;
                 Ok(Self::Ha {
                     postgres_dsn: dsn,
+                    operator_postgres_dsn: operator_dsn,
                     lake,
                     state_dir,
                 })
@@ -321,9 +345,11 @@ impl StorageBackend {
                         "Pass --nats-url tls://... or use --profile ha.",
                     )
                 })?;
+                let operator_dsn = operator_postgres_dsn.ok_or_else(missing_operator_dsn)?;
                 let (lake, state_dir) = resolve_cluster_lake(data_dir, lake, "Distributed")?;
                 Ok(Self::Distributed {
                     postgres_dsn: dsn,
+                    operator_postgres_dsn: operator_dsn,
                     nats_url: nats,
                     lake,
                     state_dir,
@@ -351,28 +377,46 @@ impl fmt::Debug for StorageBackend {
             Self::Disk(dir) => f.debug_tuple("Disk").field(dir).finish(),
             Self::Ha {
                 postgres_dsn,
+                operator_postgres_dsn,
                 lake,
                 state_dir,
             } => f
                 .debug_struct("Ha")
                 .field("postgres_dsn", &redact_pg_dsn_for_debug(postgres_dsn))
+                .field(
+                    "operator_postgres_dsn",
+                    &redact_pg_dsn_for_debug(operator_postgres_dsn),
+                )
                 .field("lake", lake)
                 .field("state_dir", state_dir)
                 .finish(),
             Self::Distributed {
                 postgres_dsn,
+                operator_postgres_dsn,
                 nats_url,
                 lake,
                 state_dir,
             } => f
                 .debug_struct("Distributed")
                 .field("postgres_dsn", &redact_pg_dsn_for_debug(postgres_dsn))
+                .field(
+                    "operator_postgres_dsn",
+                    &redact_pg_dsn_for_debug(operator_postgres_dsn),
+                )
                 .field("nats_url", &redact_url_for_debug(nats_url))
                 .field("lake", lake)
                 .field("state_dir", state_dir)
                 .finish(),
         }
     }
+}
+
+fn missing_operator_dsn() -> CodedError {
+    CodedError::new(
+        CODE_STORE_PROFILE_MISMATCH,
+        "HA and distributed profiles require --operator-postgres-dsn (GRDR_OPERATOR_POSTGRES_DSN).",
+        "Pass the DSN of the grdr_operator role, the only database role granted operator_kv.",
+    )
 }
 
 fn redact_pg_dsn_for_debug(dsn: &str) -> String {
@@ -442,6 +486,14 @@ mod tests {
         )
     }
 
+    fn op_dsn() -> Option<Zeroizing<String>> {
+        Some(
+            "postgres://grdr_operator@db.example.invalid:5432/grdr"
+                .to_owned()
+                .into(),
+        )
+    }
+
     #[test]
     fn a_bucket_lake_keeps_state_where_a_data_directory_alone_puts_it() {
         let backend = StorageBackend::from_profile_flags(
@@ -449,6 +501,7 @@ mod tests {
             false,
             Some(PathBuf::from("/var/lib/grdr")),
             dsn(),
+            op_dsn(),
             None,
             Some(bucket_lake()),
         )
@@ -479,6 +532,7 @@ mod tests {
                 false,
                 None,
                 dsn(),
+                op_dsn(),
                 nats_url,
                 Some(bucket_lake()),
             )
@@ -499,6 +553,7 @@ mod tests {
             false,
             Some(PathBuf::from("/var/lib/grdr")),
             dsn(),
+            op_dsn(),
             None,
             Some(ClusterLake::S3(s3)),
         )
@@ -515,6 +570,7 @@ mod tests {
         let err = StorageBackend::from_profile_flags(
             ProfileKind::Embedded,
             false,
+            None,
             None,
             None,
             None,

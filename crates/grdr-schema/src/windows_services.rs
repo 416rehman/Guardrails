@@ -14,9 +14,6 @@ pub const WINDOWS_SERVICES_MANIFEST_RAW: &str =
 #[serde(rename_all = "snake_case")]
 pub enum WindowsServiceRole {
     Daemon,
-    Engine,
-    Uplink,
-    Proxy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -186,9 +183,6 @@ impl WindowsServiceModel {
 fn service_name_for_key<'a>(os: &'a BrandOsIdentity, brand_key: &str) -> Option<&'a str> {
     match brand_key {
         "windows_daemon_service" => Some(os.windows_daemon_service.as_str()),
-        "windows_engine_service" => Some(os.windows_engine_service.as_str()),
-        "windows_uplink_service" => Some(os.windows_uplink_service.as_str()),
-        "windows_proxy_service" => Some(os.windows_proxy_service.as_str()),
         _ => None,
     }
 }
@@ -207,20 +201,6 @@ mod tests {
         assert_eq!(daemon.start_type, WindowsServiceStartType::Auto);
         assert_eq!(daemon.sid_type, WindowsServiceSidType::Unrestricted);
         assert_eq!(daemon.network, WindowsNetworkRule::None);
-        assert_eq!(model.services.len(), 4);
-        for role in [
-            WindowsServiceRole::Engine,
-            WindowsServiceRole::Uplink,
-            WindowsServiceRole::Proxy,
-        ] {
-            let worker = model
-                .services
-                .iter()
-                .find(|s| s.role == role)
-                .expect("worker role");
-            assert_eq!(worker.account_kind, WindowsAccountKind::VirtualService);
-            assert_eq!(worker.start_type, WindowsServiceStartType::Demand);
-            assert_eq!(worker.sid_type, WindowsServiceSidType::Restricted);
-        }
+        assert_eq!(model.services, vec![daemon.clone()]);
     }
 }

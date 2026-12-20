@@ -273,7 +273,8 @@
           "properties": {
             "existingSecret": { "type": "string" },
             "urlKey": { "type": "string", "minLength": 1 },
-            "migrationUrlKey": { "type": "string" }
+            "migrationUrlKey": { "type": "string" },
+            "operatorUrlKey": { "type": "string" }
           }
         },
         "objectStore": {

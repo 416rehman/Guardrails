@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use grdr_crypto::AeadKey;
@@ -16,7 +16,7 @@ use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_server_config::dir_lock::DirLock;
 use grdr_server_config::state_layout::EMBEDDED_ORG_ID;
 
-use super::adapters::{ServerBus, ServerRelational};
+use super::adapters::{ServerBus, ServerOperatorKv, ServerRelational};
 use super::lake_blobs::LakeBlobs;
 
 #[path = "persistence_keys.rs"]
@@ -50,9 +50,11 @@ const STORE_CONSUMER_GROUP: &str = "store";
 pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
     pub(super) relational: ServerRelational,
+    operator_kv: ServerOperatorKv,
     bus: Arc<ServerBus>,
     jobs: Arc<dyn JobPort + Send + Sync>,
     lake: LakeStore<LakeBlobs>,
+    blobs_dir: Option<PathBuf>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
     _dir_lock: DirLock,
@@ -61,6 +63,7 @@ pub(crate) struct EmbeddedStorage {
 /// The adapters one profile runs the store on.
 struct StoreAdapters {
     relational: ServerRelational,
+    operator_kv: ServerOperatorKv,
     bus: ServerBus,
     jobs: Arc<dyn JobPort + Send + Sync>,
 }
@@ -121,6 +124,11 @@ impl EmbeddedStorage {
         }
     }
 
+    /// The local folder event lake blobs live in, or `None` when backed by an S3 bucket.
+    pub(crate) fn blobs_dir(&self) -> Option<&Path> {
+        self.blobs_dir.as_deref()
+    }
+
     pub(crate) fn jobs_port(&self) -> Arc<dyn JobPort + Send + Sync> {
         Arc::clone(&self.jobs)
     }
@@ -135,12 +143,14 @@ impl EmbeddedStorage {
     ) -> Result<Self, CodedError> {
         let StoreAdapters {
             relational,
+            operator_kv,
             bus,
             jobs,
         } = adapters;
         let org = OrgId::new(EMBEDDED_ORG_ID)?;
         let org_ctx = SingleCtx::new(org);
 
+        let blobs_dir = lake_blobs.root_dir().map(Path::to_path_buf);
         let lake = LakeStore::open(
             &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
             lake_blobs,
@@ -152,9 +162,11 @@ impl EmbeddedStorage {
         Ok(Self {
             org_ctx,
             relational,
+            operator_kv,
             bus,
             jobs,
             lake,
+            blobs_dir,
             lease,
             _dir_lock: dir_lock,
         })
@@ -191,8 +203,21 @@ impl EmbeddedStorage {
         self.lease.set_for_test(lease::StoreWriter::Standby);
     }
 
+    pub(super) fn embedded_org_id(&self) -> &OrgId {
+        self.org_ctx.organisation_id()
+    }
+
     pub(crate) fn kv_get(&self, namespace: &str, key: &str) -> Result<Option<String>, CodedError> {
-        let ctx = TenantCtx::Single(self.org_ctx.clone());
+        self.kv_get_for_org(self.org_ctx.organisation_id(), namespace, key)
+    }
+
+    pub(crate) fn kv_get_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<String>, CodedError> {
+        let ctx = TenantCtx::Single(SingleCtx::new(org_id.clone()));
         self.relational.get_kv(&ctx, namespace, key)
     }
 
@@ -203,9 +228,27 @@ impl EmbeddedStorage {
         expected: Option<&str>,
         value: &str,
     ) -> Result<bool, CodedError> {
+        self.kv_put_if_unchanged_for_org(
+            self.org_ctx.organisation_id(),
+            namespace,
+            key,
+            expected,
+            value,
+        )
+    }
+
+    pub(crate) fn kv_put_if_unchanged_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+        key: &str,
+        expected: Option<&str>,
+        value: &str,
+    ) -> Result<bool, CodedError> {
         self.claim_store_writer()?;
+        let ctx = SingleCtx::new(org_id.clone());
         self.relational
-            .put_kv_if_unchanged(&self.org_ctx, namespace, key, expected, value)
+            .put_kv_if_unchanged(&ctx, namespace, key, expected, value)
     }
 
     /// Adds a record under a key nobody has used, on any replica. An insert that only succeeds
@@ -217,17 +260,46 @@ impl EmbeddedStorage {
         key: &str,
         value: &str,
     ) -> Result<bool, CodedError> {
+        self.kv_insert_for_org(self.org_ctx.organisation_id(), namespace, key, value)
+    }
+
+    pub(crate) fn kv_insert_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<bool, CodedError> {
+        let ctx = SingleCtx::new(org_id.clone());
         self.relational
-            .put_kv_if_unchanged(&self.org_ctx, namespace, key, None, value)
+            .put_kv_if_unchanged(&ctx, namespace, key, None, value)
     }
 
     pub(crate) fn kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
+        self.kv_delete_for_org(self.org_ctx.organisation_id(), namespace, key)
+    }
+
+    pub(crate) fn kv_delete_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+        key: &str,
+    ) -> Result<(), CodedError> {
         self.claim_store_writer()?;
-        self.relational.delete_kv(&self.org_ctx, namespace, key)
+        let ctx = SingleCtx::new(org_id.clone());
+        self.relational.delete_kv(&ctx, namespace, key)
     }
 
     pub(crate) fn kv_list(&self, namespace: &str) -> Result<Vec<(String, String)>, CodedError> {
-        let ctx = TenantCtx::Single(self.org_ctx.clone());
+        self.kv_list_for_org(self.org_ctx.organisation_id(), namespace)
+    }
+
+    pub(crate) fn kv_list_for_org(
+        &self,
+        org_id: &OrgId,
+        namespace: &str,
+    ) -> Result<Vec<(String, String)>, CodedError> {
+        let ctx = TenantCtx::Single(SingleCtx::new(org_id.clone()));
         self.relational.list_kv(&ctx, namespace)
     }
 
@@ -236,7 +308,7 @@ impl EmbeddedStorage {
         namespace: &str,
         key: &str,
     ) -> Result<Option<String>, CodedError> {
-        self.relational.get_operator_kv(namespace, key)
+        self.operator_kv.get(namespace, key)
     }
 
     pub(crate) fn operator_kv_put_if_unchanged(
@@ -247,13 +319,13 @@ impl EmbeddedStorage {
         value: &str,
     ) -> Result<bool, CodedError> {
         self.claim_store_writer()?;
-        self.relational
-            .put_operator_kv_if_unchanged(namespace, key, expected, value)
+        self.operator_kv
+            .put_if_unchanged(namespace, key, expected, value)
     }
 
     pub(crate) fn operator_kv_delete(&self, namespace: &str, key: &str) -> Result<(), CodedError> {
         self.claim_store_writer()?;
-        self.relational.delete_operator_kv(namespace, key)
+        self.operator_kv.delete(namespace, key)
     }
 
     pub(crate) fn operator_kv_delete_if_unchanged(
@@ -263,15 +335,15 @@ impl EmbeddedStorage {
         expected: &str,
     ) -> Result<bool, CodedError> {
         self.claim_store_writer()?;
-        self.relational
-            .delete_operator_kv_if_unchanged(namespace, key, expected)
+        self.operator_kv
+            .delete_if_unchanged(namespace, key, expected)
     }
 
     pub(crate) fn operator_kv_list(
         &self,
         namespace: &str,
     ) -> Result<Vec<(String, String)>, CodedError> {
-        self.relational.list_operator_kv(namespace)
+        self.operator_kv.list(namespace)
     }
 
     pub(crate) fn trusted_clock_ms(&self) -> Result<Option<i64>, CodedError> {
@@ -290,7 +362,11 @@ impl EmbeddedStorage {
 
     pub(crate) fn check_schema_health(&self) -> Result<u32, CodedError> {
         match &self.relational {
-            ServerRelational::Postgres(store) => store.check_runtime_schema_health(),
+            ServerRelational::Postgres(store) => {
+                let version = store.check_runtime_schema_health()?;
+                self.operator_kv.check_role()?;
+                Ok(version)
+            }
             ServerRelational::Sqlite(store) => {
                 let status = store.schema_status()?;
                 status.ensure_ready()?;

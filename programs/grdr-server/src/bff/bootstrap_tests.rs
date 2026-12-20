@@ -376,6 +376,7 @@ fn only_a_loopback_listener_without_a_state_directory_prints_the_token() {
     let disk = StorageBackend::Disk(state.clone());
     let shared = StorageBackend::Ha {
         postgres_dsn: Zeroizing::new(String::new()),
+        operator_postgres_dsn: Zeroizing::new(String::new()),
         lake: grdr_server_config::ClusterLake::Dir(PathBuf::from("grdr-blobs")),
         state_dir: state.clone(),
     };

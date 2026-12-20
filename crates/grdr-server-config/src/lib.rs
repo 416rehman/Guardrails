@@ -35,7 +35,7 @@ pub use object_store::{ClusterLake, ObjectStoreCredentials, S3Lake};
 pub use schema::{
     BootConfig, ListenerConfig, ObjectStoreConfig, OperatorConfig, ServerTlsConfig, TlsConfig,
 };
-pub use validate::{check_distinct_tls_hosts, tls_server_name};
+pub use validate::{DatabaseReferences, check_distinct_tls_hosts, tls_server_name};
 pub use validate_fields::check_listeners_distinct;
 
 use schema::{BOOT_KEYS, BootFile};

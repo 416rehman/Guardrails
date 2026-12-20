@@ -33,6 +33,13 @@ impl LakeBlobs {
         }
     }
 
+    pub(super) fn root_dir(&self) -> Option<&Path> {
+        match self {
+            Self::Filesystem(store) => Some(store.root_dir()),
+            Self::S3(_) => None,
+        }
+    }
+
     /// Connects to the bucket and refuses it unless it passes the data-plane probe, so a
     /// store that cannot give read-after-write, listing, ranges, versions and multipart
     /// uploads never holds the lake. Runs once per start (includes a 5 MiB multipart upload

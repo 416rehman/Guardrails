@@ -87,6 +87,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if or (not $migrationKey) (eq $migrationKey (trim .Values.storage.database.urlKey)) -}}
 {{- fail "storage.database.migrationUrlKey must name a separate Secret key for the migration role" -}}
 {{- end -}}
+{{- $operatorKey := trim .Values.storage.database.operatorUrlKey -}}
+{{- if or (not $operatorKey) (eq $operatorKey (trim .Values.storage.database.urlKey)) (eq $operatorKey $migrationKey) -}}
+{{- fail "storage.database.operatorUrlKey must name a separate Secret key for the grdr_operator role" -}}
+{{- end -}}
 {{- end -}}
 {{- $natsUrl := trim .Values.storage.nats.url -}}
 {{- if eq .Values.profile "distributed" -}}

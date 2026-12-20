@@ -313,6 +313,11 @@ volumes:
     secretKeyRef:
       name: {{ trim .Values.storage.database.existingSecret }}
       key: {{ .Values.storage.database.urlKey }}
+- name: GRDR_OPERATOR_POSTGRES_DSN
+  valueFrom:
+    secretKeyRef:
+      name: {{ trim .Values.storage.database.existingSecret }}
+      key: {{ trim .Values.storage.database.operatorUrlKey }}
 {{- end }}
 {{- if (trim .Values.storage.objectStore.existingSecret) }}
 - name: AWS_ACCESS_KEY_ID

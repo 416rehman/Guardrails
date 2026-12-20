@@ -229,10 +229,10 @@ when { context.command.classes.contains("infra-teardown") };
 forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource)
 when { context.facts.contains("exec.opaque") && context.assurance.control < 2 };
 
-// 7. MCP default-deny with an allow-list.
+// 7. MCP default-deny with an allow-list (local digest pin is checked separately by mcp.unpinned-server).
 @id("mcp.server-allow-list") @class("out-of-boundary")
-forbid (principal, action == Grdr::Action::"mcp.connect", resource is Grdr::McpServer)
-unless { resource.identity_pinned && resource.classes.contains("org.mcp-approved") };
+forbid (principal, action in [Grdr::Action::"mcp.connect", Grdr::Action::"mcp.call"], resource)
+unless { resource.classes.contains("org.mcp-approved") };
 
 // 8. MCP tool pinning.
 @id("mcp.tool-pin") @class("out-of-boundary")

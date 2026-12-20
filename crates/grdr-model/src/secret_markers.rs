@@ -12,7 +12,7 @@ use crate::content_recognisers::{
     default_content_recognisers, scan_layer_recogniser_matches,
 };
 use crate::decode::DecodeStatus;
-use crate::decode_layers::decode_payload_layers_fail_closed;
+use crate::decode_layers::decode_payload_layers_checked;
 use crate::secret_spans::{
     append_auth_scheme_spans, append_key_separator_spans, merge_spans, url_userinfo_spans,
 };
@@ -148,7 +148,7 @@ impl SecretMarkerPack {
         self.append_text_marker_spans(text, &mut spans);
 
         let (_layers, decoded_variants, decode_err) =
-            decode_payload_layers_fail_closed(text.as_bytes());
+            decode_payload_layers_checked(text.as_bytes());
         if matches!(
             decode_err,
             Some(DecodeStatus::LimitExceeded | DecodeStatus::Malformed)

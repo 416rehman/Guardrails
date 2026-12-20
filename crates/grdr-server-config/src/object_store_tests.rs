@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
+const BOTH_DB: DatabaseReferences = DatabaseReferences {
+    runtime: true,
+    operator: true,
+};
 const CLUSTER: &str = "[server]\nprofile = \"ha\"\ndata_dir = \"/var/lib/grdr\"\n\n[storage.outbox]\nkey_file = \"/etc/grdr/outbox-key\"\n\n";
 const LAKE: &str = "[storage.object_store]\nendpoint = \"https://s3.example.invalid\"\nbucket = \"grdr-lake\"\nregion = \"eu-west-1\"\n";
 
@@ -55,7 +59,7 @@ fn the_lake_keys_load_from_the_file_and_the_environment() {
     assert_eq!(cfg.object_store.bucket.as_deref(), Some("grdr-lake"));
     assert_eq!(cfg.object_store.prefix.as_deref(), Some("lake"));
     assert!(cfg.object_store.path_style);
-    assert!(cfg.validate_storage(true).is_ok());
+    assert!(cfg.validate_storage(BOTH_DB).is_ok());
 
     let path = write("env", &format!("{CLUSTER}{LAKE}"));
     let env = [
@@ -77,7 +81,7 @@ fn the_lake_keys_load_from_the_file_and_the_environment() {
 #[test]
 fn a_directory_and_a_bucket_are_alternatives() {
     let both = boot("both", &format!("{LAKE}dir = \"/objects\"\n"));
-    let err = both.validate_storage(true).unwrap_err();
+    let err = both.validate_storage(BOTH_DB).unwrap_err();
     assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
     assert!(err.message.contains("alternatives"), "{}", err.message);
 }
@@ -90,7 +94,7 @@ fn a_bucket_needs_its_endpoint_region_and_state_directory() {
     );
     assert!(
         no_endpoint
-            .validate_storage(true)
+            .validate_storage(BOTH_DB)
             .unwrap_err()
             .message
             .contains("endpoint")
@@ -101,7 +105,7 @@ fn a_bucket_needs_its_endpoint_region_and_state_directory() {
     );
     assert!(
         no_region
-            .validate_storage(true)
+            .validate_storage(BOTH_DB)
             .unwrap_err()
             .message
             .contains("region")
@@ -116,7 +120,7 @@ fn a_bucket_needs_its_endpoint_region_and_state_directory() {
         .unwrap()
         .resolve()
         .unwrap();
-    let err = cfg.validate_storage(true).unwrap_err();
+    let err = cfg.validate_storage(BOTH_DB).unwrap_err();
     assert!(err.message.contains("server.data_dir"), "{}", err.message);
 }
 
@@ -124,7 +128,7 @@ fn a_bucket_needs_its_endpoint_region_and_state_directory() {
 fn a_prefix_or_credentials_file_without_a_bucket_is_refused() {
     for key in ["prefix = \"lake\"", "credentials_file = \"/run/s3.toml\""] {
         let cfg = boot("no-bucket", &format!("[storage.object_store]\n{key}\n"));
-        let err = cfg.validate_storage(true).unwrap_err();
+        let err = cfg.validate_storage(BOTH_DB).unwrap_err();
         assert!(err.message.contains("bucket"), "{}", err.message);
     }
 }
@@ -139,7 +143,7 @@ fn an_embedded_server_cannot_name_an_s3_lake() {
         .unwrap()
         .resolve()
         .unwrap();
-    let err = cfg.validate_storage(false).unwrap_err();
+    let err = cfg.validate_storage(DatabaseReferences::NONE).unwrap_err();
     assert_eq!(err.code, CODE_BOOT_CONFIG_INVALID);
     assert!(err.message.contains("S3 lake"), "{}", err.message);
 }

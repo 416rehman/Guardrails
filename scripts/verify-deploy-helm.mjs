@@ -324,6 +324,14 @@ export function checkHelmCharts(ctx, errors) {
     ...validHa,
     "--set", "storage.database.migrationUrlKey=database-url",
   ], "shared ha database secret key", errors, "storage.database.migrationUrlKey must name a separate Secret key");
+  assertCommandFails("helm", [
+    ...validHa,
+    "--set", "storage.database.operatorUrlKey=database-url",
+  ], "operator role sharing the runtime secret key", errors, "storage.database.operatorUrlKey must name a separate Secret key");
+  assertCommandFails("helm", [
+    ...validHa,
+    "--set", "storage.database.operatorUrlKey=migration-url",
+  ], "operator role sharing the migration secret key", errors, "storage.database.operatorUrlKey must name a separate Secret key");
   assertCommandFails("helm", [...validEmbedded, "--set", "upgrade.strategy=Recreate"], "embedded Recreate", errors);
   assertCommandFails("helm", [...validHa, "--set", "storage.database.sslMode=require"], "sslMode=require", errors);
   assertCommandFails("helm", [...validHa, "--set", "extraEnv[0].name=GRDR_API_TOKEN", "--set", "extraEnv[0].value=x"], "extraEnv secret override", errors);

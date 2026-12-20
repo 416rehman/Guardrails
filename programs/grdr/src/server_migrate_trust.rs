@@ -10,7 +10,7 @@ use grdr_server_config::{BootFileKind, BootFileTrust, BootSettings, S3Lake, read
 use zeroize::Zeroizing;
 
 use crate::server_migrate::CODE_MIGRATE_INVALID_TARGET;
-use crate::server_preflight::boot::verify_boot_file_trust;
+use crate::server_preflight::boot::{SecretDsn, verify_boot_file_trust};
 
 const KEYS_CONFIG_ENV: &str = "GRDR_KEYS_CONFIG_FILE";
 
@@ -19,7 +19,8 @@ pub(crate) struct TargetFlags {
     pub(crate) to: Option<String>,
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) object_store_dir: Option<PathBuf>,
-    pub(crate) postgres_dsn: Option<String>,
+    pub(crate) postgres_dsn: Option<SecretDsn>,
+    pub(crate) operator_postgres_dsn: Option<SecretDsn>,
     pub(crate) nats_url: Option<String>,
     pub(crate) outbox_key_file: Option<PathBuf>,
 }
@@ -31,6 +32,7 @@ pub(crate) struct TargetSettings {
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) object_store_dir: Option<PathBuf>,
     pub(crate) postgres_dsn: Option<Zeroizing<String>>,
+    pub(crate) operator_postgres_dsn: Option<Zeroizing<String>>,
     pub(crate) bus_url: Option<String>,
     pub(crate) bus_credentials: Option<Zeroizing<String>>,
     pub(crate) ca_pem: Option<String>,
@@ -55,7 +57,8 @@ fn resolve_target_with_env(
     env: &dyn Fn(&str) -> Option<String>,
     trust: BootFileTrust<'_>,
 ) -> Result<TargetSettings, CodedError> {
-    let dsn = flags.postgres_dsn.map(Zeroizing::new);
+    let dsn = flags.postgres_dsn.map(SecretDsn::into_zeroizing);
+    let operator_dsn = flags.operator_postgres_dsn.map(SecretDsn::into_zeroizing);
     let Some(config) = config else {
         let keys_config = env(KEYS_CONFIG_ENV)
             .map(|raw| raw.trim().to_string())
@@ -67,6 +70,7 @@ fn resolve_target_with_env(
             data_dir: flags.data_dir,
             object_store_dir: flags.object_store_dir,
             postgres_dsn: dsn,
+            operator_postgres_dsn: operator_dsn,
             bus_url: flags.nats_url,
             bus_credentials: None,
             ca_pem: None,
@@ -76,7 +80,7 @@ fn resolve_target_with_env(
         });
     };
     let boot = BootSettings::load_installed(Some(config), env, trust)?.resolve()?;
-    let refs = boot.resolve_references(dsn, None, None, None, trust)?;
+    let refs = boot.resolve_references(dsn, operator_dsn, None, None, None, trust)?;
     if boot.profile == ProfileKind::Embedded {
         return Err(CodedError::new(
             CODE_MIGRATE_INVALID_TARGET,
@@ -87,7 +91,10 @@ fn resolve_target_with_env(
             "Pass the boot configuration of the ha or distributed server you are migrating to.",
         ));
     }
-    boot.validate_storage(refs.database_dsn.is_some())?;
+    boot.validate_storage(grdr_server_config::DatabaseReferences {
+        runtime: refs.database_dsn.is_some(),
+        operator: refs.operator_database_dsn.is_some(),
+    })?;
     let s3_lake = boot.resolve_s3_lake(env, refs.ca_pem.as_deref(), trust)?;
     let profile = agree(
         "--to",
@@ -124,6 +131,7 @@ fn resolve_target_with_env(
         data_dir,
         object_store_dir,
         postgres_dsn: refs.database_dsn,
+        operator_postgres_dsn: refs.operator_database_dsn,
         bus_url,
         bus_credentials: refs.bus_credentials,
         ca_pem: refs.ca_pem,
@@ -186,7 +194,8 @@ mod tests {
                 to: Some("ha".into()),
                 data_dir: None,
                 object_store_dir: Some(PathBuf::from("objects")),
-                postgres_dsn: Some("postgres://grdr@db/grdr".into()),
+                postgres_dsn: Some(SecretDsn::from("postgres://grdr@db/grdr".to_owned())),
+                operator_postgres_dsn: None,
                 nats_url: None,
                 outbox_key_file: None,
             },
@@ -223,7 +232,8 @@ mod tests {
             to: Some("ha".into()),
             data_dir: None,
             object_store_dir: Some(PathBuf::from("objects")),
-            postgres_dsn: Some("postgres://grdr@db/grdr".into()),
+            postgres_dsn: Some(SecretDsn::from("postgres://grdr@db/grdr".to_owned())),
+            operator_postgres_dsn: None,
             nats_url: None,
             outbox_key_file: None,
         };
@@ -262,7 +272,8 @@ mod tests {
                 to: None,
                 data_dir: None,
                 object_store_dir: None,
-                postgres_dsn: Some("postgres://grdr@db.example.invalid/grdr".into()),
+                postgres_dsn: Some("postgres://grdr@db.example.invalid/grdr".to_owned().into()),
+                operator_postgres_dsn: None,
                 nats_url: None,
                 outbox_key_file: None,
             },

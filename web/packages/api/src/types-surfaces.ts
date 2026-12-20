@@ -321,7 +321,7 @@ export interface TargetHealthEntry {
   name: string;
   tier: number;
   kind: string;
-  status: "healthy" | "degraded" | "open_circuit";
+  status: "unchecked" | "healthy" | "degraded" | "open_circuit";
   circuit_state: string;
   failure_count: number;
   latency_ms: number;
