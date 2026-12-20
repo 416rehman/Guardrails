@@ -35,6 +35,7 @@ More commands (run each with `--help`):
 | `support-bundle` | Build a redacted support bundle on the device |
 | `comply` | Evidence, exports, notices and deadlines for audits |
 | `airgap build` and `airgap verify` | Package and verify content for offline sites |
+| `release tuf build`, `sign`, `check`, `plan` and `confirm` | For release engineers: build the unsigned TUF metadata of a release's self-updatable files, add one custodian key's signature (read from standard input), check the signed tree the way the updater verifies it, list its files in publication order, and wait until an origin serves a stage; `.github/workflows/release.yml` runs them (see [`deploy/release`](../../deploy/release/)) |
 | `join <server>`, `leave`, `protect` | Enrol with a server, return to standalone, or move to the Protected profile |
 | `uninstall [--keep-data]`, `uninstall --authorisation <file>` | Put every agent setting back, remove the services, accounts and data, then remove the package |
 | `server preflight` and `server migrate` | Check that PostgreSQL, NATS JetStream and S3 storage are ready (add `--check-object-store-data` to exercise the bucket); move a stopped embedded install, export destinations and dead letters included, into the cluster its `--config` describes, with verified counts and digests and `--resume` after a failure |

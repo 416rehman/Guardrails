@@ -53,12 +53,19 @@ impl WorkerLookupContext {
                 .is_some_and(|descriptor| descriptor.install_method == InstallMethod::Msix)
     }
 
-    /// Trusts the package descriptor only when the process runs with verified brand MSIX identity,
-    /// from an admin/OS-protected directory, or when the descriptor is invalid (failing closed).
+    /// Trusts an MSIX descriptor only with verified brand package identity, other descriptors
+    /// only from an admin/OS-protected directory, and invalid descriptors (failing closed).
     pub(crate) fn updater_authority(&self) -> UpdaterAuthority {
         match self.descriptor {
             DescriptorState::Invalid => UpdaterAuthority::Package(UpdateAuthorityKind::Managed),
-            DescriptorState::Present(_) if self.is_msix_package() || self.admin_protected_exe => {
+            DescriptorState::Present(d) if d.install_method == InstallMethod::Msix => {
+                if self.verified_msix {
+                    UpdaterAuthority::Package(self.authority)
+                } else {
+                    UpdaterAuthority::Settings(self.authority)
+                }
+            }
+            DescriptorState::Present(_) if self.admin_protected_exe => {
                 UpdaterAuthority::Package(self.authority)
             }
             DescriptorState::Absent | DescriptorState::Present(_) => {
@@ -116,12 +123,12 @@ pub(crate) fn resolve_worker_lookup_context_for_exe_with_identity(
         );
     }
     let verified_msix = has_verified_brand_package_identity(package_full_name);
-    let trusts_msix = verified_msix
-        && descriptor
-            .descriptor()
-            .is_some_and(|d| d.install_method == InstallMethod::Msix);
-    let trust_descriptor =
-        descriptor == DescriptorState::Invalid || trusts_msix || admin_protected_exe;
+    let trust_descriptor = match descriptor {
+        DescriptorState::Invalid => true,
+        DescriptorState::Present(d) if d.install_method == InstallMethod::Msix => verified_msix,
+        DescriptorState::Present(_) => admin_protected_exe,
+        DescriptorState::Absent => false,
+    };
     let authority = resolve_update_authority_with_descriptor(
         &layout,
         user_data_dir,

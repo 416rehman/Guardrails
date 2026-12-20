@@ -40,7 +40,7 @@ pub fn kill_process_group(pgid: u32) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::ErrorKind;
+    use std::io::{BufRead as _, BufReader, ErrorKind};
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
 
@@ -58,17 +58,27 @@ mod tests {
     fn kills_spawned_process_group_and_ignores_exited_group() {
         let mut cmd = Command::new("/bin/sh");
         cmd.env_clear()
-            .args(["-c", "/bin/sh -c 'read _' & wait"])
+            .args([
+                "-c",
+                "exec 3<&0; /bin/sh -c 'echo ready; read _ <&3' & wait",
+            ])
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .process_group(0);
         let mut child = cmd.spawn().expect("spawn sh in own process group");
-        let _stdin = child.stdin.take();
+        let stdin = child.stdin.take().expect("capture stdin pipe");
+        let stdout = child.stdout.take().expect("capture stdout pipe");
+        let mut ready = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut ready)
+            .expect("read child ready line");
+        assert_eq!(ready, "ready\n");
         let pid = child.id();
         kill_process_group(pid).expect("signal spawned process group");
         let status = child.wait().expect("wait for killed group leader");
         assert!(!status.success());
+        drop(stdin);
         kill_process_group(pid).expect("ESRCH after reap is a no-op");
     }
 }

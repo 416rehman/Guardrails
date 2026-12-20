@@ -917,3 +917,13 @@ enum BackupDrillStatus {
   // Backup drill failed verification.
   BACKUP_DRILL_STATUS_FAILED = 3 [(wire_name) = "failed"];
 }
+
+// Authorised signer role for an organisation intel pack.
+enum OrgIntelSignerRole {
+  // Unspecified signer role.
+  ORG_INTEL_SIGNER_ROLE_UNSPECIFIED = 0;
+  // Signed by the deployment or fleet key (capped at Ask).
+  ORG_INTEL_SIGNER_ROLE_DEPLOYMENT = 1 [(wire_name) = "deployment"];
+  // Signed by the organisation authority key (up to Block).
+  ORG_INTEL_SIGNER_ROLE_ORGANISATION = 2 [(wire_name) = "organisation"];
+}

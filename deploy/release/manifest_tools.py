@@ -17,6 +17,7 @@ _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+from asset_kind_tools import binaries_target_component
 from component_tools import (
     REPO_SLUG_RE,
     ROOT,
@@ -134,6 +135,18 @@ def compute_upgrade_hops(
     return hops
 
 
+def mark_binaries_target(
+    artefact: dict[str, Any], components_cfg: dict[str, Any]
+) -> dict[str, Any]:
+    """Adds the release component file's answer: may a self-updating install install this asset."""
+    component = binaries_target_component(components_cfg, str(artefact["kind"]))
+    marked = {key: value for key, value in artefact.items() if key not in ("binaries_target", "component")}
+    marked["binaries_target"] = component is not None
+    if component is not None:
+        marked["component"] = component
+    return marked
+
+
 def build_release_manifest(
     bundle_version: str,
     commit_sha: str,
@@ -151,6 +164,8 @@ def build_release_manifest(
         raise ValueError("release manifest requires at least one artefact")
 
     support = load_support_contract(root)
+    components_cfg = load_components_config(root)
+    artefacts = [mark_binaries_target(a, components_cfg) for a in artefacts]
     dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
     fips = load_fips_policy(root)
     tuf_path = _confine_repo_path(root, dist["trust"]["initial_root_path"])
@@ -300,7 +315,7 @@ def collect_release_artefacts(
         label = unsigned_install_label(cfg, kind)
         if label and not entry["platform_signature_present"]:
             entry["install_label"] = label
-        items.append(entry)
+        items.append(mark_binaries_target(entry, cfg))
 
     if out_file is not None:
         out_file.parent.mkdir(parents=True, exist_ok=True)

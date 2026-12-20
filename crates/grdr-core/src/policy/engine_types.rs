@@ -92,6 +92,10 @@ pub enum EngineInput {
     IssueDeclassificationGrant {
         grant: DigestDeclassificationGrant,
     },
+    RecordSessionLabels {
+        session_id: String,
+        labels: BTreeSet<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +150,8 @@ pub struct SessionSnapshotEntry {
     pub root_session_id: Option<String>,
     #[serde(default)]
     pub extra_labels: BTreeSet<String>,
+    #[serde(default)]
+    pub advisory_labels: BTreeSet<String>,
     #[serde(default)]
     pub taint: TwoAxisTaintState,
     #[serde(default)]

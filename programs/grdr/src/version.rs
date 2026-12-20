@@ -422,7 +422,7 @@ fn apply_descriptor_authority(
         }
         DescriptorState::Present(declared)
             if (declared.install_method == InstallMethod::Msix && verified_msix)
-                || admin_protected_exe =>
+                || (declared.install_method != InstallMethod::Msix && admin_protected_exe) =>
         {
             install_cfg.update_authority =
                 Some(from_wire_install_authority(declared.update_authority));
@@ -712,6 +712,19 @@ mod tests {
         assert_eq!(
             user_cfg.update_authority,
             Some(UpdateAuthorityKind::Managed)
+        );
+
+        apply_descriptor_authority(
+            InstallProfile::User,
+            &mut user_cfg,
+            Some(UpdateAuthority::SelfManaged),
+            spoofed_msix,
+            false,
+            true,
+        );
+        assert_eq!(
+            user_cfg.update_authority,
+            Some(UpdateAuthorityKind::SelfManaged)
         );
 
         apply_descriptor_authority(

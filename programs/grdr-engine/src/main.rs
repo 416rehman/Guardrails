@@ -13,6 +13,7 @@ mod infer_client;
 mod intel_match;
 mod pipeline;
 mod reply_fit;
+mod step_counters;
 mod types;
 
 use std::path::PathBuf;
@@ -41,10 +42,12 @@ use crate::reply_fit::fit_engine_result;
 use crate::types::{
     Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS,
     ERROR_CODE_INVALID_BUNDLE, EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE,
-    LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT, LOCAL_CMD_SNAPSHOT_EXPORT,
-    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC,
-    RECORD_TYPE_COMPILED_DOWN, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
+    LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT,
+    LOCAL_CMD_RECORD_MCP_OBSERVATION, LOCAL_CMD_SNAPSHOT_EXPORT, LOCAL_CMD_SNAPSHOT_SYNC,
+    LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
+    RecordMcpObservationEnvelope, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
     TrustKeysSyncEnvelope, parse_install_profile, resolve_default_detect_mode,
+    resolve_max_sessions,
 };
 
 fn main() -> ExitCode {
@@ -52,6 +55,13 @@ fn main() -> ExitCode {
         eprintln!("grdr-engine: cannot set the process name: {err}");
     }
     let args = Args::parse();
+    let max_sessions = match resolve_max_sessions(args.max_sessions) {
+        Ok(cap) => cap,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let defaults = match grdr_wire::defaults::load_effective_defaults() {
         Ok(d) => d,
         Err(err) => {
@@ -78,7 +88,7 @@ fn main() -> ExitCode {
     if args.self_test {
         return match run_self_test(
             &args.device_id,
-            args.max_sessions,
+            max_sessions,
             profile,
             detect_mode,
             args.infer_bin,
@@ -93,7 +103,7 @@ fn main() -> ExitCode {
 
     match run_inherited_loop(
         &args.device_id,
-        args.max_sessions,
+        max_sessions,
         profile,
         detect_mode,
         args.infer_bin,
@@ -381,6 +391,24 @@ fn handle_control_request(
                 })?;
             Ok((
                 engine.issue_declassification_grant(grant, now_wall)?,
+                Vec::new(),
+            ))
+        }
+        LOCAL_CMD_RECORD_MCP_OBSERVATION => {
+            let env: RecordMcpObservationEnvelope =
+                serde_json::from_slice(&req.payload).map_err(|e| {
+                    EngineError::InvalidBundle(format!(
+                        "decode control record_mcp_observation: {e}"
+                    ))
+                })?;
+            Ok((
+                engine.record_mcp_observation(
+                    env.session_id,
+                    env.caller_principal,
+                    env.os_logon_session_id,
+                    env.labels,
+                    now_wall,
+                )?,
                 Vec::new(),
             ))
         }

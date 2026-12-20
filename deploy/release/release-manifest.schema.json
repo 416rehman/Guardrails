@@ -161,7 +161,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "kind", "os", "arch", "uri", "sha256", "size_bytes", "platform_signature_present"],
+        "required": ["name", "kind", "os", "arch", "uri", "sha256", "size_bytes", "platform_signature_present", "binaries_target"],
         "properties": {
           "name": { "type": "string" },
           "kind": {
@@ -195,7 +195,9 @@
           "size_bytes": { "type": "integer", "minimum": 1 },
           "sigstore_bundle": { "type": "string" },
           "platform_signature_present": { "type": "boolean" },
-          "install_label": { "type": "string", "enum": ["not-installable-without-developer-mode"] }
+          "install_label": { "type": "string", "enum": ["not-installable-without-developer-mode"] },
+          "binaries_target": { "type": "boolean" },
+          "component": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
         }
       }
     },
