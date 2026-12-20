@@ -23,6 +23,8 @@ use super::{AppState, BackendTrust, CODE_OPERATOR_STORE_UNAVAILABLE, SeedMode, S
 
 const SNAPSHOT_MAX_BYTES: u64 = 65_536;
 const UNREACHABLE_DSN: &str = "postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-full";
+const UNREACHABLE_OPERATOR_DSN: &str =
+    "postgres://grdr_operator@127.0.0.1:1/grdr?sslmode=verify-full";
 
 struct Site {
     root: PathBuf,
@@ -42,6 +44,7 @@ impl Site {
         let keys_config = keys_config_for(&root_key);
         let backend = StorageBackend::Ha {
             postgres_dsn: UNREACHABLE_DSN.to_owned().into(),
+            operator_postgres_dsn: UNREACHABLE_OPERATOR_DSN.to_owned().into(),
             object_store_dir: root.join("objects"),
             state_dir,
         };
@@ -283,6 +286,8 @@ fn a_tls_refusal_stops_the_start_instead_of_using_the_snapshot() {
     });
     let backend = StorageBackend::Ha {
         postgres_dsn: format!("postgres://grdr@{addr}/grdr?sslmode=verify-full").into(),
+        operator_postgres_dsn: format!("postgres://grdr_operator@{addr}/grdr?sslmode=verify-full")
+            .into(),
         object_store_dir: site.root.join("objects"),
         state_dir: site.state_dir(),
     };
@@ -301,6 +306,7 @@ fn only_an_unreachable_store_is_covered_by_the_snapshot() {
     site.save(&narrowed_governance());
     let backend = StorageBackend::Ha {
         postgres_dsn: "not a dsn".to_owned().into(),
+        operator_postgres_dsn: UNREACHABLE_OPERATOR_DSN.to_owned().into(),
         object_store_dir: site.root.join("objects"),
         state_dir: site.state_dir(),
     };

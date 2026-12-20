@@ -82,6 +82,15 @@ impl BackendTransportCase {
     }
 }
 
+impl BackendTransportCase {
+    /// The operator realm's DSN for the same database and transport, logging in as its own role.
+    pub fn operator_postgres_dsn_in(&self, dir: &Path) -> std::io::Result<String> {
+        Ok(self
+            .postgres_dsn_in(dir)?
+            .replacen("postgres://grdr@", "postgres://grdr_operator@", 1))
+    }
+}
+
 const PG_VERIFY_FULL: &str = "postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-full";
 const NATS_TLS: Option<&str> = Some("tls://127.0.0.1:1");
 const ACCEPTED: &[&str] = &[];

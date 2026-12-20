@@ -18,7 +18,8 @@ use grdr_rel_sqlite::SqliteRelationalStore;
 
 use super::keys::{self, ClusterSecrets, SnapshotKey};
 use super::{
-    EmbeddedStorage, LAKE_KEK_DOMAIN, LeaseConfig, ServerBus, ServerRelational, StoreAdapters,
+    EmbeddedStorage, LAKE_KEK_DOMAIN, LeaseConfig, ServerBus, ServerOperatorKv, ServerRelational,
+    StoreAdapters,
 };
 use crate::store::{BackendTrust, StorageBackend};
 use grdr_server_config::dir_lock::DirLock;
@@ -92,9 +93,11 @@ impl EmbeddedStorage {
     /// only process on `dir`.
     pub(super) fn open_embedded(dir: &Path, lease: LeaseConfig) -> Result<Self, CodedError> {
         let dir_lock = DirLock::acquire(dir)?;
-        let relational = ServerRelational::Sqlite(Arc::new(SqliteRelationalStore::open(
+        let sqlite = Arc::new(SqliteRelationalStore::open(
             &dir.join(grdr_server_config::state_layout::RELATIONAL_FILE),
-        )?));
+        )?);
+        let relational = ServerRelational::Sqlite(sqlite.clone());
+        let operator_kv = ServerOperatorKv::Sqlite(sqlite);
         let bus = ServerBus::Log(SqliteLogBus::open(
             &dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
@@ -107,6 +110,7 @@ impl EmbeddedStorage {
             &dir.join(grdr_server_config::state_layout::BLOBS_DIR),
             StoreAdapters {
                 relational,
+                operator_kv,
                 bus,
                 jobs,
             },
@@ -119,11 +123,13 @@ impl EmbeddedStorage {
         state_dir: &Path,
         object_store_dir: &Path,
         postgres_dsn: &str,
+        operator_postgres_dsn: &str,
         policy: BackendTransportPolicy,
         trust: BackendTrust<'_>,
     ) -> Result<ClusterStore, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
-        let (relational, jobs) = connect_cluster_database(postgres_dsn, policy, trust.ca_pem)?;
+        let (relational, operator_kv, jobs) =
+            connect_cluster_database(postgres_dsn, operator_postgres_dsn, policy, trust.ca_pem)?;
         let (secrets, key_port) = cluster_secrets(&relational, state_dir, trust)?;
         let bus = ServerBus::Log(SqliteLogBus::open(
             &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
@@ -134,6 +140,7 @@ impl EmbeddedStorage {
             object_store_dir,
             StoreAdapters {
                 relational,
+                operator_kv,
                 bus,
                 jobs,
             },
@@ -147,12 +154,14 @@ impl EmbeddedStorage {
         state_dir: &Path,
         object_store_dir: &Path,
         postgres_dsn: &str,
+        operator_postgres_dsn: &str,
         nats_url: &str,
         policy: BackendTransportPolicy,
         trust: BackendTrust<'_>,
     ) -> Result<ClusterStore, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
-        let (relational, jobs) = connect_cluster_database(postgres_dsn, policy, trust.ca_pem)?;
+        let (relational, operator_kv, jobs) =
+            connect_cluster_database(postgres_dsn, operator_postgres_dsn, policy, trust.ca_pem)?;
         let (secrets, key_port) = cluster_secrets(&relational, state_dir, trust)?;
         let nats_cfg =
             NatsConfig::for_policy(nats_url, trust.ca_pem, trust.bus_credentials, policy)?;
@@ -163,6 +172,7 @@ impl EmbeddedStorage {
             object_store_dir,
             StoreAdapters {
                 relational,
+                operator_kv,
                 bus,
                 jobs,
             },
@@ -204,9 +214,11 @@ impl EmbeddedStorage {
         lease: LeaseConfig,
     ) -> Result<Self, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
-        let relational = ServerRelational::Sqlite(Arc::new(SqliteRelationalStore::open(
+        let sqlite = Arc::new(SqliteRelationalStore::open(
             &state_dir.join(grdr_server_config::state_layout::RELATIONAL_FILE),
-        )?));
+        )?);
+        let relational = ServerRelational::Sqlite(sqlite.clone());
+        let operator_kv = ServerOperatorKv::Sqlite(sqlite);
         let bus = ServerBus::Log(SqliteLogBus::open(
             &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
         )?);
@@ -216,6 +228,7 @@ impl EmbeddedStorage {
             &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
             StoreAdapters {
                 relational,
+                operator_kv,
                 bus,
                 jobs,
             },
@@ -235,7 +248,9 @@ impl EmbeddedStorage {
         trust: BackendTrust<'_>,
     ) -> Result<ClusterStore, CodedError> {
         let dir_lock = lock_state_dir(state_dir)?;
-        let relational = ServerRelational::Sqlite(Arc::new(SqliteRelationalStore::open(database)?));
+        let sqlite = Arc::new(SqliteRelationalStore::open(database)?);
+        let relational = ServerRelational::Sqlite(sqlite.clone());
+        let operator_kv = ServerOperatorKv::Sqlite(sqlite);
         let (secrets, key_port) = cluster_secrets(&relational, state_dir, trust)?;
         let bus = ServerBus::Log(SqliteLogBus::open(
             &state_dir.join(grdr_server_config::state_layout::BUS_FILE),
@@ -246,6 +261,7 @@ impl EmbeddedStorage {
             &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
             StoreAdapters {
                 relational,
+                operator_kv,
                 bus,
                 jobs,
             },
@@ -289,11 +305,18 @@ pub(crate) fn open_signing_key_and_storage(
         }
         StorageBackend::Ha {
             postgres_dsn,
+            operator_postgres_dsn,
             object_store_dir,
             state_dir,
         } => {
-            let cluster =
-                EmbeddedStorage::open_ha(state_dir, object_store_dir, postgres_dsn, policy, trust)?;
+            let cluster = EmbeddedStorage::open_ha(
+                state_dir,
+                object_store_dir,
+                postgres_dsn,
+                operator_postgres_dsn,
+                policy,
+                trust,
+            )?;
             Ok(OpenedStore {
                 signing_key: cluster.signing_key,
                 storage: Some(Arc::new(cluster.storage)),
@@ -306,6 +329,7 @@ pub(crate) fn open_signing_key_and_storage(
         }
         StorageBackend::Distributed {
             postgres_dsn,
+            operator_postgres_dsn,
             nats_url,
             object_store_dir,
             state_dir,
@@ -314,6 +338,7 @@ pub(crate) fn open_signing_key_and_storage(
                 state_dir,
                 object_store_dir,
                 postgres_dsn,
+                operator_postgres_dsn,
                 nats_url,
                 policy,
                 trust,
@@ -366,12 +391,20 @@ fn cluster_secrets(
 }
 
 /// The cluster profiles keep jobs and leases in the shared database, so every replica sees
-/// the same writer lease.
+/// the same writer lease. The operator realm connects as its own database role.
 fn connect_cluster_database(
     postgres_dsn: &str,
+    operator_postgres_dsn: &str,
     policy: BackendTransportPolicy,
     ca_pem: Option<&str>,
-) -> Result<(ServerRelational, Arc<dyn JobPort + Send + Sync>), CodedError> {
+) -> Result<
+    (
+        ServerRelational,
+        ServerOperatorKv,
+        Arc<dyn JobPort + Send + Sync>,
+    ),
+    CodedError,
+> {
     let token_use_timeout_ms = limits()?.server.federation.token_use_timeout_ms;
     let store = ServerRelational::connect_postgres_store(
         postgres_dsn,
@@ -379,8 +412,15 @@ fn connect_cluster_database(
         ca_pem,
         token_use_timeout_ms,
     )?;
+    let operator_kv = ServerOperatorKv::connect_postgres(
+        &store,
+        postgres_dsn,
+        operator_postgres_dsn,
+        policy,
+        ca_pem,
+    )?;
     let jobs: Arc<dyn JobPort + Send + Sync> = store.clone();
-    Ok((ServerRelational::Postgres(store), jobs))
+    Ok((ServerRelational::Postgres(store), operator_kv, jobs))
 }
 
 fn lock_state_dir(state_dir: &Path) -> Result<DirLock, CodedError> {

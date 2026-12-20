@@ -74,6 +74,9 @@ impl Fixture {
             target_data_dir: None,
             target_object_store_dir: Some(&self.bucket),
             postgres_dsn: Some("postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-full"),
+            operator_postgres_dsn: Some(
+                "postgres://grdr_operator@127.0.0.1:1/grdr?sslmode=verify-full",
+            ),
             nats_url: Some("tls://127.0.0.1:1"),
             nats_credentials: None,
             ca_pem: None,
@@ -368,6 +371,20 @@ fn migrate_refuses_missing_or_unsupported_targets_before_touching_anything() {
     assert_eq!(
         migrate_embedded(&fx.opts("embedded")).unwrap_err().code,
         CODE_MIGRATE_INVALID_TARGET
+    );
+    let mut no_operator = fx.opts("ha");
+    no_operator.operator_postgres_dsn = None;
+    let refused = migrate_embedded(&no_operator).unwrap_err();
+    assert_eq!(refused.code, CODE_MIGRATE_INVALID_TARGET);
+    assert!(refused.message.contains("--operator-postgres-dsn"));
+    let mut shared_role = fx.opts("ha");
+    shared_role.operator_postgres_dsn = shared_role.postgres_dsn;
+    let unready = migrate_embedded(&shared_role).unwrap_err();
+    assert_eq!(unready.code, CODE_MIGRATE_TARGET_UNREADY);
+    assert!(
+        unready.message.contains("postgres_operator_dsn"),
+        "preflight refuses an operator DSN that logs in as the application role: {}",
+        unready.message
     );
     let mut no_profile = fx.opts("ha");
     no_profile.to_profile = None;
@@ -1100,7 +1117,14 @@ fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
         .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
     let pg = Arc::new(PostgresRelationalStore::connect(config).unwrap());
     pg.check_runtime_schema().unwrap();
+    let operator_dsn = std::env::var("GRDR_TEST_POSTGRES_OPERATOR_DSN").unwrap();
+    let operator_config = grdr_rel_postgres::PostgresConfig::parse_dsn(&operator_dsn)
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
     let targets = Targets {
+        operator: Arc::new(
+            grdr_rel_postgres::PostgresOperatorStore::connect(operator_config).unwrap(),
+        ),
         leases: pg.clone(),
         outbox_rows: pg.clone(),
         relational: pg,

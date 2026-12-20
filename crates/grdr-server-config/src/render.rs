@@ -144,6 +144,7 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
         None | Some("127.0.0.1:44444" | "0.0.0.0:44444")
     );
     let storage_empty = parsed.storage.database.dsn_file.is_none()
+        && parsed.storage.database.operator_dsn_file.is_none()
         && parsed.storage.bus.url.is_none()
         && parsed.storage.bus.credentials_file.is_none()
         && parsed.storage.outbox.key_file.is_none()

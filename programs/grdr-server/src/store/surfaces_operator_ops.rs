@@ -7,7 +7,9 @@ use std::time::Instant;
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_compat::{SemVer, UpgradePreflightStatus, evaluate_upgrade_preflight};
+use grdr_compat::{
+    CompatError, ReleaseCatalogue, SemVer, UpgradePreflightStatus, evaluate_release_upgrade,
+};
 use grdr_crypto::{domain_sha256_hex, sha256_hex};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
@@ -72,10 +74,12 @@ impl AppState {
             if_match,
         });
 
+        let inputs = self.preflight_inputs().await?;
+
         let mutated = self
             .operator_realm
             .mutate_with_audit(&self.operator_kv, precondition, |op| {
-                let (matrix, overall) = compute_compat_matrix(op, &trimmed)?;
+                let (matrix, overall) = compute_compat_matrix(op, &trimmed, &inputs)?;
                 op.target_upgrade_version = trimmed.clone();
                 let spec = OperatorAuditSpec {
                     actor: auth.principal_id.clone(),
@@ -182,6 +186,7 @@ impl AppState {
                 .await
                 .map(|history| format!("{} audit entries verified", history.len()))
                 .map_err(|e| e.message),
+            TargetProbe::ObjectStore => self.probe_object_store(),
             TargetProbe::EventLake => match &self.storage {
                 None => Ok("No event lake: this server keeps data in memory only".to_owned()),
                 Some(_) => {
@@ -232,6 +237,21 @@ impl AppState {
             Ok(_) => Err("The operator store returned a different value".to_owned()),
             Err(_) => Err("The operator store refused a read".to_owned()),
         }
+    }
+
+    /// Writes and removes a scratch file in the object store folder, so a missing, read-only or
+    /// full folder shows as degraded.
+    fn probe_object_store(&self) -> Result<String, String> {
+        let Some(storage) = &self.storage else {
+            return Ok("No object store: this server keeps data in memory only".to_owned());
+        };
+        let dir = storage.blobs_dir();
+        let scratch = dir.join(format!(".probe-{}", Uuid::now_v7().simple()));
+        std::fs::write(&scratch, KEY_HEALTH_PROBE)
+            .map_err(|err| format!("The object store folder is not writable: {err}"))?;
+        std::fs::remove_file(&scratch)
+            .map_err(|err| format!("The object store folder refused a delete: {err}"))?;
+        Ok("Write and delete in the object store folder succeeded".to_owned())
     }
 
     /// Checks backup metadata: the operator records serialise and parse, the operator audit
@@ -380,15 +400,30 @@ fn restore_drill_unavailable() -> ApiError {
     })
 }
 
+/// What the server read about itself and its fleet before judging an upgrade.
+pub(crate) struct PreflightInputs {
+    pub catalogue: ReleaseCatalogue,
+    pub fleet_versions: Vec<String>,
+    pub database_schema: Result<u32, CodedError>,
+}
+
 pub(crate) fn compute_compat_matrix(
     op: &OperatorGovernanceState,
     target_version: &str,
+    inputs: &PreflightInputs,
 ) -> Result<(Vec<CompatCheckEntry>, bool), CodedError> {
-    let parsed_target = SemVer::parse(target_version.trim()).map_err(|err| {
+    let target = SemVer::parse(target_version.trim()).map_err(|err| {
         CodedError::new(
             CODE_INVALID_INPUT,
             err.to_string(),
             "Provide a valid semantic version like 0.3.0.",
+        )
+    })?;
+    let running = SemVer::parse(env!("CARGO_PKG_VERSION")).map_err(|err| {
+        CodedError::new(
+            CODE_INVALID_INPUT,
+            err.to_string(),
+            "Reinstall a server build with a valid version.",
         )
     })?;
     let core_targets_healthy = op
@@ -396,16 +431,27 @@ pub(crate) fn compute_compat_matrix(
         .iter()
         .filter(|t| t.tier <= 1)
         .all(|t| t.status != TargetHealthLifecycle::OpenCircuit);
-    let current_ver = SemVer::parse(env!("CARGO_PKG_VERSION")).ok();
-    let eval = evaluate_upgrade_preflight(current_ver, parsed_target, None, core_targets_healthy)
-        .map_err(|err| {
-        CodedError::new(
+    let daemon_versions: Vec<&str> = inputs.fleet_versions.iter().map(String::as_str).collect();
+    let eval = evaluate_release_upgrade(
+        &inputs.catalogue,
+        running,
+        target,
+        &daemon_versions,
+        core_targets_healthy,
+    )
+    .map_err(|err| match err {
+        CompatError::UnknownRelease(version) => CodedError::new(
+            CODE_NOT_FOUND,
+            format!("Release {version} is not in the release catalogue."),
+            "Sync the release mirror or import an offline bundle, then pick a release it lists.",
+        ),
+        other => CodedError::new(
             CODE_INVALID_INPUT,
-            err.to_string(),
+            other.to_string(),
             "Verify lifecycle.toml, contracts/support.toml, and contracts/upgrade-path.json.",
-        )
+        ),
     })?;
-    let entries = eval
+    let mut entries: Vec<CompatCheckEntry> = eval
         .checks
         .into_iter()
         .map(|row| CompatCheckEntry {
@@ -425,7 +471,56 @@ pub(crate) fn compute_compat_matrix(
             remediation: row.remediation,
         })
         .collect();
-    Ok((entries, eval.overall_compatible))
+    let schema_row = database_schema_row(&inputs.database_schema, running, target);
+    let schema_blocks = schema_row.status == CompatOutcomeKind::Incompatible as i32;
+    entries.push(schema_row);
+    Ok((entries, eval.overall_compatible && !schema_blocks))
+}
+
+fn database_schema_row(
+    schema: &Result<u32, CodedError>,
+    running: SemVer,
+    target: SemVer,
+) -> CompatCheckEntry {
+    let (status, agreed, warnings, remediation) = match schema {
+        Ok(revision) => (
+            CompatOutcomeKind::Compatible,
+            vec![format!("schema revision {revision}")],
+            Vec::new(),
+            "The database schema is at a revision this server can migrate from".to_owned(),
+        ),
+        Err(err) => (
+            CompatOutcomeKind::Incompatible,
+            Vec::new(),
+            vec![err.message.clone()],
+            err.next_step.clone(),
+        ),
+    };
+    CompatCheckEntry {
+        component: "database-schema".to_owned(),
+        current_version: running.to_string(),
+        target_version: target.to_string(),
+        supported_range: "live schema_migrations".to_owned(),
+        status: status as i32,
+        agreed_capabilities: agreed,
+        warnings,
+        remediation,
+    }
+}
+
+/// The one blocker row shown when a stored target can no longer be judged, for example after
+/// its release left the catalogue.
+pub(crate) fn refused_target_row(target_version: &str, err: &CodedError) -> CompatCheckEntry {
+    CompatCheckEntry {
+        component: "release-catalogue".to_owned(),
+        current_version: env!("CARGO_PKG_VERSION").to_owned(),
+        target_version: target_version.to_owned(),
+        supported_range: String::new(),
+        status: CompatOutcomeKind::Incompatible as i32,
+        agreed_capabilities: Vec::new(),
+        warnings: vec![err.message.clone()],
+        remediation: err.next_step.clone(),
+    }
 }
 
 /// Stores what one probe found on the target's health record.
