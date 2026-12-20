@@ -7,6 +7,7 @@ import {
   CONNECT_PATHS,
   fetchBffSession,
   fetchLiveEventsUrl,
+  fetchOperatorLiveEventsUrl,
   getApiToken,
   setApiToken,
   setPendingCsrfToken,
@@ -570,6 +571,38 @@ describe("Milestone 15b Web Console & Operator Surfaces", () => {
     expect(fetchSpy.mock.calls.map((c) => String(c[0]).split("?")[0])).toEqual([
       "/bff/session",
       CONNECT_PATHS.issueLiveTicket,
+    ]);
+  });
+
+  it("selects /bff/live for Operator BFF sessions and IssueLiveTicket otherwise", async () => {
+    setApiToken("");
+    installSurfacesMock();
+    expect(await fetchOperatorLiveEventsUrl()).toBe("/bff/live");
+
+    vi.restoreAllMocks();
+    installSurfacesMock({ bffUnauthenticated: true });
+    expect(await fetchOperatorLiveEventsUrl()).toBe("/bff/live");
+
+    vi.restoreAllMocks();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = (typeof input === "string" ? input : input.toString()).split("?")[0];
+      if (path === "/bff/session") {
+        return new Response("<html></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      if (path === CONNECT_PATHS.issueOperatorLiveTicket) {
+        return jsonResp({ ticket: "operator-live-ticket" });
+      }
+      return jsonResp({}, 404);
+    });
+    expect(await fetchOperatorLiveEventsUrl()).toBe(
+      `${CONNECT_PATHS.operatorLiveEvents}?ticket=operator-live-ticket`,
+    );
+    expect(fetchSpy.mock.calls.map((c) => String(c[0]).split("?")[0])).toEqual([
+      "/bff/session",
+      CONNECT_PATHS.issueOperatorLiveTicket,
     ]);
   });
 

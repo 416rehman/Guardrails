@@ -302,11 +302,9 @@ pub async fn require_console_auth(
     if let Some(bff) = auth_state.security.bff.as_deref() {
         match bff.auth(&mut request, AuthPlane::Console).await {
             Ok(Some(ctx)) => {
-                if matches!(
-                    request.uri().path(),
-                    "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket"
-                        | "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents"
-                ) {
+                if request.uri().path() == CONSOLE_LIVE_PATH
+                    || crate::rpc::contract::is_live_ticket_rpc(request.uri().path())
+                {
                     return crate::bff::Error::Forbidden.into_response();
                 }
                 let extensions = request.extensions_mut();
@@ -367,12 +365,14 @@ pub async fn require_dedicated_operator_auth(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if request.uri().path() == OPERATOR_LIVE_PATH {
-        return run_ticketed_stream(&auth_state, request, next, AuthPlane::Operator).await;
-    }
     if let Some(bff) = auth_state.security.bff.as_deref() {
         match bff.auth(&mut request, AuthPlane::Operator).await {
             Ok(Some(ctx)) => {
+                if request.uri().path() == OPERATOR_LIVE_PATH
+                    || crate::rpc::contract::is_live_ticket_rpc(request.uri().path())
+                {
+                    return crate::bff::Error::Forbidden.into_response();
+                }
                 let extensions = request.extensions_mut();
                 extensions.insert(ctx);
                 extensions.insert(crate::bff::OperatorBrowser);
@@ -381,6 +381,9 @@ pub async fn require_dedicated_operator_auth(
             Ok(None) => {}
             Err(error) => return error.into_response(),
         }
+    }
+    if request.uri().path() == OPERATOR_LIVE_PATH {
+        return run_ticketed_stream(&auth_state, request, next, AuthPlane::Operator).await;
     }
     let security = &auth_state.security;
     let Some(token) = bearer_token(request.headers()) else {

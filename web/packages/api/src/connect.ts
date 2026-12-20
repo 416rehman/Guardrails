@@ -218,7 +218,12 @@ async function probeBffSession(signal?: AbortSignal): Promise<SessionProbeResult
   }
 }
 
-export async function fetchLiveEventsUrl(signal?: AbortSignal): Promise<string> {
+async function fetchScopedLiveEventsUrl(
+  issuePath: string,
+  streamPath: string,
+  requireTicket: boolean,
+  signal?: AbortSignal,
+): Promise<string> {
   let skipBffCsrf = false;
   if (!getApiToken()) {
     const probe = await probeBffSession(signal);
@@ -235,27 +240,35 @@ export async function fetchLiveEventsUrl(signal?: AbortSignal): Promise<string> 
     skipBffCsrf = true;
   }
   const res = await postJson<{ ticket?: string }>(
-    CONNECT_PATHS.issueLiveTicket,
+    issuePath,
     "{}",
     {},
     { skipBffCsrf, signal },
   );
-  return res.ticket
-    ? `${CONNECT_PATHS.liveEvents}?ticket=${encodeURIComponent(res.ticket)}`
-    : CONNECT_PATHS.liveEvents;
-}
-
-export async function fetchOperatorLiveEventsUrl(signal?: AbortSignal): Promise<string> {
-  const res = await postJson<{ ticket?: string }>(
-    CONNECT_PATHS.issueOperatorLiveTicket,
-    "{}",
-    {},
-    signal ? { signal } : undefined,
-  );
-  if (!res.ticket) {
+  if (!res.ticket && requireTicket) {
     throw new Error("The server issued no live ticket.");
   }
-  return `${CONNECT_PATHS.operatorLiveEvents}?ticket=${encodeURIComponent(res.ticket)}`;
+  return res.ticket
+    ? `${streamPath}?ticket=${encodeURIComponent(res.ticket)}`
+    : streamPath;
+}
+
+export function fetchLiveEventsUrl(signal?: AbortSignal): Promise<string> {
+  return fetchScopedLiveEventsUrl(
+    CONNECT_PATHS.issueLiveTicket,
+    CONNECT_PATHS.liveEvents,
+    false,
+    signal,
+  );
+}
+
+export function fetchOperatorLiveEventsUrl(signal?: AbortSignal): Promise<string> {
+  return fetchScopedLiveEventsUrl(
+    CONNECT_PATHS.issueOperatorLiveTicket,
+    CONNECT_PATHS.operatorLiveEvents,
+    true,
+    signal,
+  );
 }
 
 async function readCsrfToken(): Promise<string> {

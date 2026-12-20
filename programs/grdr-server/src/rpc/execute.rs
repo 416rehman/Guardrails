@@ -303,7 +303,7 @@ impl Execution {
         let abort_replay = outcome
             .as_ref()
             .is_err_and(ExecuteFailure::should_abort_replay);
-        let response = match outcome {
+        let mut response = match outcome {
             Ok((resp_msg, rev)) => encode_connect_response(
                 enc,
                 &parts.method,
@@ -314,6 +314,12 @@ impl Execution {
             ),
             Err(failure) => encode_connect_error(enc, &call.request_id, &failure.into_error()),
         };
+        if contract::is_live_ticket_rpc(call.desc.path) {
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+        }
         match replay {
             Replay::Record { composite, request } => {
                 call.rpc_contract

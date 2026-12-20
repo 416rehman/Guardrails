@@ -246,10 +246,40 @@ async fn invalid_realm_origin_and_csrf_are_denied_before_the_console_handler() {
         send(&operator_routes, denied, Body::empty()).await.status(),
         StatusCode::NOT_FOUND
     );
-    let denied = request(Method::GET, OPERATOR, "/bff/live", operator_cookie);
+    let operator_live = request(Method::GET, OPERATOR, "/bff/live", operator_cookie);
+    let operator_live = send(&operator_routes, operator_live, Body::empty()).await;
+    assert_eq!(operator_live.status(), StatusCode::OK);
+    assert_eq!(operator_live.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(operator_live.headers()["x-accel-buffering"], "no");
+    let unauth_operator_live = request(Method::GET, OPERATOR, "/bff/live", "unrelated=cookie");
     assert_eq!(
-        send(&operator_routes, denied, Body::empty()).await.status(),
-        StatusCode::NOT_FOUND
+        send(&operator_routes, unauth_operator_live, Body::empty())
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let refused_ticket = request(
+        Method::POST,
+        OPERATOR,
+        crate::rpc::contract::OPERATOR_ISSUE_LIVE_TICKET_PATH,
+        operator_cookie,
+    )
+    .header(CSRF_HEADER, info["csrf_token"].as_str().unwrap());
+    assert_eq!(
+        send(&operator_routes, refused_ticket, "{}").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let refused_stream = request(
+        Method::GET,
+        OPERATOR,
+        "/grdr.operator.v1alpha1.OperatorService/LiveEvents",
+        operator_cookie,
+    );
+    assert_eq!(
+        send(&operator_routes, refused_stream, Body::empty())
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
     );
     let mut denied = console_account("acc_foreign");
     denied.tenant = "org_other".into();
@@ -709,6 +739,106 @@ async fn live_events_apply_tenant_and_scope_before_serializing() {
     let frame = std::str::from_utf8(&frame).unwrap();
     assert!(frame.contains("allowed-event"));
     assert!(!frame.contains("other-tenant") && !frame.contains("outside-scope"));
+}
+
+#[tokio::test]
+async fn operator_bff_live_stream_enforces_plane_permission_and_revocation() {
+    use futures_util::StreamExt as _;
+
+    let app = app();
+    let operator = realm(&app, AuthPlane::Operator, OPERATOR);
+    let cookie = operator
+        .issue(Account {
+            id: "opr_observer".into(),
+            tenant: OPERATOR_TENANT.into(),
+            roles: vec!["platform-observer".into()],
+        })
+        .unwrap();
+    let cookie_str = cookie_value(&cookie);
+    let response = send(
+        &operator.clone().router(AuthPlane::Operator),
+        request(Method::GET, OPERATOR, "/bff/live", cookie_str),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
+
+    let mut stream = response.into_body().into_data_stream();
+    app.emit_live(
+        DEFAULT_TENANT,
+        "overview.read",
+        LiveTopic::PolicyChanged,
+        "tenant-event".into(),
+        None,
+    );
+    app.live.publish(
+        crate::store::live::LiveScope::Operator,
+        "no.such.permission",
+        LiveTopic::OperatorStateUpdated,
+        "forbidden-operator-event".into(),
+        None,
+    );
+    app.emit_operator_live(
+        LiveTopic::OperatorStateUpdated,
+        "allowed-operator-event".into(),
+    );
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let frame = std::str::from_utf8(&frame).unwrap();
+    assert!(frame.contains("allowed-operator-event"), "{frame}");
+    assert!(!frame.contains("tenant-event") && !frame.contains("forbidden-operator-event"));
+
+    app.role_bindings.rebind(
+        OPERATOR_TENANT,
+        "opr_observer",
+        crate::access::Binding {
+            kind: PrincipalKind::Person,
+            roles: vec![],
+        },
+    );
+    app.emit_operator_live(LiveTopic::OperatorStateUpdated, "after-role-revoked".into());
+    let next = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+        .await
+        .unwrap();
+    assert!(next.is_none(), "expected stream closure after role change");
+
+    let renewed = operator
+        .issue(Account {
+            id: "opr_revoked".into(),
+            tenant: OPERATOR_TENANT.into(),
+            roles: vec!["platform-observer".into()],
+        })
+        .unwrap();
+    let renewed_str = cookie_value(&renewed);
+    let response = send(
+        &operator.clone().router(AuthPlane::Operator),
+        request(Method::GET, OPERATOR, "/bff/live", renewed_str),
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    let (_, token) = renewed_str.split_once('=').unwrap();
+    operator
+        .revoke(
+            token,
+            &Account {
+                id: "opr_revoked".into(),
+                tenant: OPERATOR_TENANT.into(),
+                roles: vec!["platform-observer".into()],
+            },
+            false,
+        )
+        .unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+        .await
+        .unwrap();
+    assert!(ended.is_none(), "expected stream closure after logout");
 }
 
 #[tokio::test]

@@ -31,8 +31,20 @@ use super::quota::RpcQuota;
 
 pub(crate) const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 pub(crate) const VALIDATE_ONLY_HEADER: &str = "grdr-validate-only";
+pub(crate) const CONSOLE_ISSUE_LIVE_TICKET_PATH: &str =
+    "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket";
+pub(crate) const OPERATOR_ISSUE_LIVE_TICKET_PATH: &str =
+    "/grdr.operator.v1alpha1.OperatorService/IssueLiveTicket";
 const IDEMPOTENT_METHOD: &str = "POST";
 const UNRECORDED_HEADER: &str = "idempotency-record-failed";
+
+/// Single-use live tickets must never be stored in `IdempotencyCache` or HTTP caches.
+pub(crate) fn is_live_ticket_rpc(path: &str) -> bool {
+    matches!(
+        path,
+        CONSOLE_ISSUE_LIVE_TICKET_PATH | OPERATOR_ISSUE_LIVE_TICKET_PATH
+    )
+}
 
 /// The Connect contract's state for one listener: its quotas and the durable replay store.
 #[derive(Clone)]
@@ -101,7 +113,7 @@ impl RpcContract {
             return Ok(Replay::Untracked);
         };
         let key = valid_key(raw, limits.server.rpc.idempotency_key_max_chars)?;
-        if desc.audit == AuditClass::SensitiveRead {
+        if desc.audit == AuditClass::SensitiveRead || is_live_ticket_rpc(desc.path) {
             return Ok(Replay::Untracked);
         }
         let composite = IdempotencyCache::composite_key(

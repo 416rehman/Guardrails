@@ -252,6 +252,27 @@ describe("a change made while the console was disconnected", () => {
     expect(result.current.status.kind).toBe("live");
     expect(result.current.list.data).toEqual(["apr-1", "apr-2"]);
   });
+
+  it("resets status to connecting when disabled", async () => {
+    fetchLiveEventsUrl.mockResolvedValue("/live?ticket=t1");
+    vi.stubGlobal("EventSource", FakeSource);
+    const handlers = {
+      openUrl: fetchLiveEventsUrl,
+      knownTopics: KNOWN,
+      onTopic: vi.fn(),
+      onCatchUp: vi.fn(),
+    };
+    const { result, rerender } = renderHook(
+      ({ enabled }) => useLiveStream(handlers, 0, enabled),
+      { initialProps: { enabled: true } },
+    );
+    await settle();
+    act(() => FakeSource.all[0].open());
+    expect(result.current.kind).toBe("live");
+
+    rerender({ enabled: false });
+    expect(result.current).toEqual({ kind: "connecting" });
+  });
 });
 
 describe("live topics and the queries they refresh", () => {

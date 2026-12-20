@@ -22,7 +22,10 @@ export function useLiveStream(
   const { openUrl, knownTopics, onTopic, onCatchUp } = handlers;
 
   useEffect(() => {
-    if (!enabled) return undefined;
+    if (!enabled) {
+      setStatus({ kind: "connecting" });
+      return undefined;
+    }
     return startLiveStream({
       openUrl,
       knownTopics,

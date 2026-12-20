@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{HeaderName, HeaderValue, Request, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::Stream;
@@ -70,9 +70,16 @@ pub(crate) fn sse_response(
     stream: impl Stream<Item = Result<Event, Infallible>> + Send + 'static,
 ) -> Response {
     let keepalive = Duration::from_secs(state.live.limits().keepalive_secs);
-    Sse::new(stream)
+    let mut response = Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(keepalive).text("keepalive"))
-        .into_response()
+        .into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    response
 }
 
 pub(crate) fn last_event_id(request: &Request<Body>) -> Option<String> {
@@ -138,13 +145,8 @@ fn may_read(
     envelope: &LiveEnvelope,
 ) -> bool {
     envelope.scope == *scope
-        && match scope {
-            LiveScope::Operator => true,
-            LiveScope::Organisation(_) => {
-                envelope.event.topic == LiveTopic::Resync.wire_name()
-                    || crate::access::permits(state, auth, envelope.permission)
-            }
-        }
+        && (envelope.event.topic == LiveTopic::Resync.wire_name()
+            || crate::access::permits(state, auth, envelope.permission))
 }
 
 /// A subscriber that cannot be replayed to is told to refetch everything; its cursor moves to

@@ -8,6 +8,7 @@
 
 pub(crate) const ACCESS_EVALUATE_ANY: &str = "access.evaluate.any";
 pub(crate) const ACCOUNT_READ: &str = "account.read";
+pub(crate) const DEPLOYMENT_READ: &str = "deployment.read";
 pub(crate) const DEVICE_SELF_PENDING_COMMANDS: &str = "device.self.pending_commands";
 pub(crate) const DEVICE_SELF_REPORT_UPDATE: &str = "device.self.report_update";
 pub(crate) const EXCEPTION_APPROVE: &str = "exception.approve";
@@ -34,6 +35,7 @@ pub(crate) const SUPPORT_APPROVE: &str = "support.approve";
 pub(crate) const ALL: &[&str] = &[
     ACCESS_EVALUATE_ANY,
     ACCOUNT_READ,
+    DEPLOYMENT_READ,
     DEVICE_SELF_PENDING_COMMANDS,
     DEVICE_SELF_REPORT_UPDATE,
     EXCEPTION_APPROVE,

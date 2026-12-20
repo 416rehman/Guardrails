@@ -358,7 +358,7 @@ impl AppState {
         }
 
         let page_key = signing_key.derive_aead_key("aip158.page_token");
-        let live = Arc::new(live::LiveHub::new(limits.server.live_stream));
+        let live = Arc::new(live::LiveHub::new(limits.server.live_stream)?);
         let kv = kv::DurableKv::new(storage.clone())?;
         let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
         let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
@@ -498,7 +498,12 @@ impl AppState {
     }
 
     pub(crate) fn emit_operator_live(&self, topic: LiveTopic, summary: String) {
-        self.live
-            .publish(live::LiveScope::Operator, "", topic, summary, None);
+        self.live.publish(
+            live::LiveScope::Operator,
+            crate::access::perm::DEPLOYMENT_READ,
+            topic,
+            summary,
+            None,
+        );
     }
 }

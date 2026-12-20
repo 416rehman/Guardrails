@@ -27,17 +27,21 @@ fn state_with(channel_capacity: usize, retention_window: usize) -> AppState {
     let mut limits = state.limits.server.live_stream;
     limits.channel_capacity = channel_capacity;
     limits.retention_window = retention_window;
-    state.live = Arc::new(LiveHub::new(limits));
+    state.live = Arc::new(LiveHub::new(limits).expect("live hub"));
     state
 }
 
 fn principal(org: &str, plane: AuthPlane) -> AuthContext {
+    let roles = match plane {
+        AuthPlane::Operator => vec!["platform-operator".into()],
+        AuthPlane::Console | AuthPlane::Device => vec!["owner".into()],
+    };
     AuthContext {
         principal_id: format!("acc_{org}"),
         tenant_id: org.into(),
         plane,
         kind: PrincipalKind::Person,
-        roles: vec!["owner".into()],
+        roles,
         token_scopes: None,
         sponsor: None,
         confirmation: ConfirmAssertion::None,
@@ -298,4 +302,224 @@ async fn the_stream_endpoint_refuses_a_request_without_a_valid_ticket_before_sub
         .await
         .expect("response");
     assert_eq!(reused.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn operator_principal_without_deployment_read_receives_no_operator_events() {
+    let state = state_with(64, 64);
+    let mut unauthorized = principal("operator-realm", AuthPlane::Operator);
+    unauthorized.roles = vec!["owner".into()];
+    let mut stream = sse_response(
+        &state,
+        live_event_stream(state.clone(), unauthorized, LiveScope::Operator, None),
+    )
+    .into_body()
+    .into_data_stream();
+    state.emit_operator_live(LiveTopic::OperatorStateUpdated, "secret-op-state".into());
+    nothing_more(&mut stream).await;
+}
+
+#[test]
+fn ticket_caps_and_eviction_are_isolated_per_org_and_plane() {
+    let state = state_with(64, 64);
+    let mut limits = state.limits.server.live_stream;
+    limits.max_outstanding_tickets = 2;
+    let hub = LiveHub::new(limits).expect("live hub");
+
+    let a1 = hub
+        .issue_ticket(principal(ORG_A, AuthPlane::Console))
+        .expect("a1");
+    let a2 = hub
+        .issue_ticket(principal(ORG_A, AuthPlane::Console))
+        .expect("a2");
+    let op1 = hub
+        .issue_ticket(principal("operator-realm", AuthPlane::Operator))
+        .expect("op1");
+    let b1 = hub
+        .issue_ticket(principal(ORG_B, AuthPlane::Console))
+        .expect("b1");
+    let b2 = hub
+        .issue_ticket(principal(ORG_B, AuthPlane::Console))
+        .expect("b2");
+    let b3 = hub
+        .issue_ticket(principal(ORG_B, AuthPlane::Console))
+        .expect("b3");
+    let b4 = hub
+        .issue_ticket(principal(ORG_B, AuthPlane::Console))
+        .expect("b4");
+
+    assert!(
+        hub.consume_ticket(&a1.ticket, AuthPlane::Operator)
+            .is_none()
+    );
+    assert!(
+        hub.consume_ticket(&op1.ticket, AuthPlane::Console)
+            .is_none()
+    );
+    assert!(hub.consume_ticket(&b1.ticket, AuthPlane::Console).is_none());
+    assert!(hub.consume_ticket(&b2.ticket, AuthPlane::Console).is_none());
+    assert!(hub.consume_ticket(&b3.ticket, AuthPlane::Console).is_some());
+    assert!(hub.consume_ticket(&b4.ticket, AuthPlane::Console).is_some());
+    assert!(hub.consume_ticket(&a1.ticket, AuthPlane::Console).is_some());
+    assert!(hub.consume_ticket(&a2.ticket, AuthPlane::Console).is_some());
+    assert!(
+        hub.consume_ticket(&op1.ticket, AuthPlane::Operator)
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn bursting_one_org_does_not_lag_another_org_or_operator() {
+    let state = state_with(4, 4);
+    let mut live_a = org_stream(&state, ORG_A, None);
+    let mut live_b = org_stream(&state, ORG_B, None);
+    let mut operator = sse_response(
+        &state,
+        live_event_stream(
+            state.clone(),
+            principal("operator-realm", AuthPlane::Operator),
+            LiveScope::Operator,
+            None,
+        ),
+    )
+    .into_body()
+    .into_data_stream();
+
+    for n in 1..=20 {
+        policy_event(&state, ORG_A, &format!("burst {n}"));
+    }
+    policy_event(&state, ORG_B, "steady b");
+    state.emit_operator_live(LiveTopic::OperatorStateUpdated, "steady operator".into());
+
+    assert!(frame(&mut live_a).await.contains("\"topic\":\"resync\""));
+    let b_frame = frame(&mut live_b).await;
+    assert!(
+        b_frame.contains("steady b") && !b_frame.contains("resync"),
+        "{b_frame}"
+    );
+    let op_frame = frame(&mut operator).await;
+    assert!(
+        op_frame.contains("steady operator") && !op_frame.contains("resync"),
+        "{op_frame}"
+    );
+}
+
+#[test]
+fn dead_org_channels_are_cleaned_up_on_publish() {
+    let state = state_with(16, 16);
+    let sub_a = state
+        .live
+        .subscribe(&LiveScope::Organisation(ORG_A.into()), None);
+    assert_eq!(state.live.org_channel_count(), 1);
+    assert_eq!(state.live.subscriber_count(), 1);
+    drop(sub_a);
+    policy_event(&state, ORG_A, "after close");
+    assert_eq!(state.live.org_channel_count(), 0);
+    assert_eq!(state.live.subscriber_count(), 0);
+
+    let sub_b = state
+        .live
+        .subscribe(&LiveScope::Organisation(ORG_B.into()), None);
+    drop(sub_b);
+    let _sub_a = state
+        .live
+        .subscribe(&LiveScope::Organisation(ORG_A.into()), None);
+    assert_eq!(state.live.org_channel_count(), 1);
+    assert_eq!(state.live.subscriber_count(), 1);
+}
+
+#[test]
+fn epoch_is_random_hex_and_tickets_are_stored_hashed() {
+    let state = state_with(16, 16);
+    let other = LiveHub::new(state.limits.server.live_stream).expect("other hub");
+    assert_eq!(state.live.epoch().len(), 32);
+    assert!(state.live.epoch().bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(state.live.epoch(), other.epoch());
+
+    let console_ticket = state
+        .live
+        .issue_ticket(principal(ORG_A, AuthPlane::Console))
+        .expect("console ticket");
+    let operator_ticket = state
+        .live
+        .issue_ticket(principal("operator-realm", AuthPlane::Operator))
+        .expect("operator ticket");
+    for raw in [&console_ticket.ticket, &operator_ticket.ticket] {
+        assert!(!state.live.has_raw_ticket(raw));
+        assert!(state.live.has_hashed_ticket(raw));
+    }
+}
+
+#[tokio::test]
+async fn sse_and_issue_live_ticket_prevent_caching_and_idempotency_replay() {
+    let state = state_with(16, 16);
+    let sse = sse_response(
+        &state,
+        live_event_stream(
+            state.clone(),
+            principal(ORG_A, AuthPlane::Console),
+            LiveScope::Organisation(ORG_A.into()),
+            None,
+        ),
+    );
+    assert_eq!(sse.headers()[axum::http::header::CACHE_CONTROL], "no-store");
+    assert_eq!(sse.headers()["x-accel-buffering"], "no");
+
+    let console_router = crate::routes::build_console_router_with_security(
+        state.clone(),
+        None,
+        crate::auth::ServerSecurityConfig {
+            api_token: Some("console-tok-test-value-123456".into()),
+            ..Default::default()
+        },
+    );
+    let operator_router = crate::routes::build_operator_router_with_security(
+        state,
+        None,
+        crate::auth::ServerSecurityConfig {
+            operator_token: Some("operator-tok-test-value-123456".into()),
+            ..Default::default()
+        },
+    );
+
+    for (router, path, token) in [
+        (
+            console_router,
+            crate::rpc::contract::CONSOLE_ISSUE_LIVE_TICKET_PATH,
+            "console-tok-test-value-123456",
+        ),
+        (
+            operator_router,
+            crate::rpc::contract::OPERATOR_ISSUE_LIVE_TICKET_PATH,
+            "operator-tok-test-value-123456",
+        ),
+    ] {
+        let mut issued = Vec::new();
+        for _ in 0..2 {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::post(path)
+                        .header(axum::http::header::CONTENT_TYPE, "application/json")
+                        .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header(crate::rpc::contract::IDEMPOTENCY_KEY_HEADER, "same-key-1")
+                        .body(Body::from("{}"))
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[axum::http::header::CACHE_CONTROL],
+                "no-store",
+                "{path}"
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .expect("body");
+            let json: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+            issued.push(json["ticket"].as_str().expect("ticket").to_owned());
+        }
+        assert_ne!(issued[0], issued[1], "{path} must not replay tickets");
+    }
 }

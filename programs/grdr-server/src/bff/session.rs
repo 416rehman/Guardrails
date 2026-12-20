@@ -230,32 +230,57 @@ pub(super) fn add_duration(epoch: i64, seconds: u64) -> i64 {
     epoch.saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
 }
 
+fn session_live_valid(
+    bff: &Bff,
+    key: &str,
+    tenant: &str,
+    principal: &str,
+    roles: &[String],
+) -> bool {
+    bff.read_session(key).is_ok() && bff.app.role_bindings.roles(tenant, principal) == roles
+}
+
 pub(super) async fn live(State(bff): State<Arc<Bff>>, request: Request) -> Result<Response, Error> {
     let session = bff.require_session(&request, false)?.value;
     let key = bff.open_session_key(bff.session_token(request.headers())?)?;
-    let roles = bff
-        .app
-        .role_bindings
-        .roles(&session.account.tenant, &session.account.id);
+    let plane = bff.plane.as_auth_plane();
+    let tenant = session.account.tenant;
+    let principal = session.account.id;
+    let roles = bff.app.role_bindings.roles(&tenant, &principal);
     let auth = AuthContext {
-        principal_id: session.account.id,
-        tenant_id: session.account.tenant,
-        plane: AuthPlane::Console,
+        principal_id: principal.clone(),
+        tenant_id: tenant.clone(),
+        plane,
         kind: PrincipalKind::Person,
-        roles,
+        roles: roles.clone(),
         token_scopes: None,
         sponsor: None,
         confirmation: ConfirmAssertion::None,
     };
-    let scope = LiveScope::Organisation(auth.tenant_id.clone());
+    let scope = match plane {
+        AuthPlane::Console => LiveScope::Organisation(auth.tenant_id.clone()),
+        AuthPlane::Operator => LiveScope::Operator,
+        AuthPlane::Device => return Err(Error::Forbidden),
+    };
     let last_seen = last_event_id(&request);
     let active = Arc::clone(&bff);
     let active_key = key.clone();
+    let active_tenant = tenant.clone();
+    let active_principal = principal.clone();
+    let active_roles = roles.clone();
     let app = bff.app.clone();
     let stream = live_event_stream(app.clone(), auth, scope, last_seen)
-        .filter(move |_| std::future::ready(active.read_session(&active_key).is_ok()))
+        .filter(move |_| {
+            std::future::ready(session_live_valid(
+                &active,
+                &active_key,
+                &active_tenant,
+                &active_principal,
+                &active_roles,
+            ))
+        })
         .take_until(async move {
-            while bff.read_session(&key).is_ok() {
+            while session_live_valid(&bff, &key, &tenant, &principal, &roles) {
                 tokio::time::sleep(LIVE_RECHECK).await;
             }
         });
