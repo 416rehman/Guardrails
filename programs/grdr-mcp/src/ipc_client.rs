@@ -133,6 +133,7 @@ impl AsyncDecisionSource for IpcDaemonDecisionSource {
                     src.profile,
                     src.endpoint_override.as_deref(),
                     src.timeout_ms,
+                    false,
                 ) {
                     Ok(frame) => Ok(verdict_to_receipt(&owned, frame, now)),
                     Err(RoundError::Unreachable(err)) => {
@@ -143,6 +144,31 @@ impl AsyncDecisionSource for IpcDaemonDecisionSource {
                         }
                         Err(McpBrokerError::Transport(err))
                     }
+                    Err(RoundError::FailClosed(err)) => Err(McpBrokerError::FailClosed(err)),
+                }
+            })
+            .await
+            .map_err(|e| McpBrokerError::Transport(format!("blocking IPC task failed: {e}")))?
+        })
+    }
+
+    fn check_mcp_listing_approval<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+    ) -> crate::decision::ApprovalProbeFuture<'a> {
+        let src = self.clone();
+        let owned = attempt.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                match call_daemon_decide(
+                    &owned,
+                    src.profile,
+                    src.endpoint_override.as_deref(),
+                    src.timeout_ms,
+                    true,
+                ) {
+                    Ok(frame) => Ok(frame.approval_denied),
+                    Err(RoundError::Unreachable(err)) => Err(McpBrokerError::Transport(err)),
                     Err(RoundError::FailClosed(err)) => Err(McpBrokerError::FailClosed(err)),
                 }
             })
@@ -228,6 +254,7 @@ fn call_daemon_decide(
     profile: Profile,
     endpoint_override: Option<&str>,
     timeout_ms: u64,
+    dry_run: bool,
 ) -> Result<DecideVerdictFrame, RoundError> {
     let max_frame_bytes = embedded_max_frame_bytes().unwrap_or(1_048_576);
     let addr = resolve_service_address(EndpointServiceKind::Decide, profile, endpoint_override)
@@ -243,7 +270,7 @@ fn call_daemon_decide(
         max_frame_bytes,
     )?;
     let req_id = attempt.id.clone();
-    let frame = build_decide_request_frame(attempt, max_frame_bytes)?;
+    let frame = build_decide_request_frame(attempt, max_frame_bytes, dry_run)?;
     chan.send_frame(frame)
         .map_err(|err| RoundError::FailClosed(format!("post-auth send DecideRequest: {err}")))?;
     await_verdict(&mut chan, &req_id, ack_deadline, verdict_deadline)
@@ -477,6 +504,7 @@ fn validate_verdict_id(
 fn build_decide_request_frame(
     attempt: &ActionAttempt,
     frame_cap: usize,
+    dry_run: bool,
 ) -> Result<WireFrame, RoundError> {
     let raw_payload = serde_json::to_vec(attempt)
         .map_err(|e| RoundError::FailClosed(format!("serialize ActionAttempt: {e}")))?;
@@ -499,6 +527,7 @@ fn build_decide_request_frame(
             emitted_mono_ms,
             tool_name: attempt.skill_used.clone().unwrap_or_default(),
             raw_payload,
+            dry_run,
             ..Default::default()
         }),
     );

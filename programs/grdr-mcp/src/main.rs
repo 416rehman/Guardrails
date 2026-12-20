@@ -87,6 +87,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cli = Cli::parse();
+    let server_name = grdr_model::canonicalize_mcp_server_id(&cli.server_name)
+        .map_err(|e| format!("GRDR-MCP-0007: invalid --server-name: {e}"))?;
     let profile = if cli.protected {
         Profile::Protected
     } else {
@@ -107,7 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         org_policy.org_remotes = cli.org_remotes;
     }
     let mut service =
-        McpBrokerService::try_new(source, cli.server_name, cli.agent_name, cli.session_id)?
+        McpBrokerService::try_new(source, server_name, cli.agent_name, cli.session_id)?
             .with_progressive_tools(cli.progressive_tools)
             .with_org_content_policy(org_policy);
 
