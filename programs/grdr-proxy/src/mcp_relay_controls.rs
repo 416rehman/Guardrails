@@ -193,7 +193,9 @@ pub(crate) fn build_mcp_relay_attempt(
         };
         let mut attempt = mcp_call_to_attempt(parsed, &ctx)
             .map_err(|e| ProxyError::Sr39Rejected(format!("MCP attempt conversion failed: {e}")))?;
-        facts.stamp(&mut attempt);
+        facts
+            .stamp(&mut attempt)
+            .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP server id: {e}")))?;
         attempt.summary = sanitize_untrusted_text(&attempt.summary);
         return Ok(attempt);
     }
@@ -216,7 +218,9 @@ pub(crate) fn build_mcp_relay_attempt(
         provenance: ProvenanceSource::Mediated,
         ..Default::default()
     };
-    facts.stamp(&mut attempt);
+    facts
+        .stamp(&mut attempt)
+        .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP server id: {e}")))?;
     Ok(attempt)
 }
 

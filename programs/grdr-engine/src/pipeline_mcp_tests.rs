@@ -94,7 +94,8 @@ fn mcp_call(
         tool_approved,
         manifest_hash: server_pinned.then(|| "a".repeat(64)),
     }
-    .stamp(&mut stamped);
+    .stamp(&mut stamped)
+    .expect("valid mcp facts");
     EngineForwardFrame {
         request_id: id.into(),
         attempt_id: id.into(),
@@ -183,6 +184,35 @@ fn tool_pin_rule_blocks_unapproved_tool_independently_of_server_allow_list() {
         .expect("evaluates");
     assert_eq!(allowed.verdict, WireVerdict::Allow as i32);
     assert!(allowed.rule_id.is_empty());
+}
+
+#[test]
+fn dry_run_sets_approval_denied_without_mutating_engine_state() {
+    let mut engine = engine();
+    load_bundle(
+        &mut engine,
+        &[mcp_pack_with_rule_at(ALLOW_LIST_RULE, Mode::Block)],
+    );
+    let mut probe = mcp_call(&engine, "probe-rogue", "rogue", true, false, true);
+    probe.dry_run = true;
+    let (seq_before, _, _) = engine.test_policy_state_counts();
+    let res = engine.evaluate_forward(&probe, now()).expect("dry run");
+    assert_eq!(res.verdict, WireVerdict::Block as i32);
+    assert_eq!(res.rule_id, ALLOW_LIST_RULE);
+    assert!(res.approval_denied, "active bundle marks approval denial");
+    assert!(res.authored_records.is_empty());
+    assert!(res.consumed_grant_ids.is_empty());
+    assert_eq!(res.session_step, 0);
+    assert_eq!(engine.test_policy_state_counts(), (seq_before, 0, 0));
+
+    let mut allow_probe = mcp_call(&engine, "probe-ok", "github", true, true, true);
+    allow_probe.dry_run = true;
+    let ok_res = engine
+        .evaluate_forward(&allow_probe, now())
+        .expect("allow dry run");
+    assert_eq!(ok_res.verdict, WireVerdict::Allow as i32);
+    assert!(!ok_res.approval_denied);
+    assert_eq!(engine.test_policy_state_counts(), (seq_before, 0, 0));
 }
 
 #[test]

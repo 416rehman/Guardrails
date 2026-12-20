@@ -225,6 +225,7 @@ impl DaemonState {
                 epoch,
                 device_id,
                 eligible_grant_ids,
+                dry_run,
             );
             forward_to_engine_slot(&self.engine, fwd)
         };
@@ -266,7 +267,7 @@ impl DaemonState {
             {
                 return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
             }
-            if origin == DecisionOrigin::Interactive {
+            if origin == DecisionOrigin::Interactive && !dry_run {
                 crate::approval_streaks::refresh_expired(&mut guard, now)?;
             }
             let frozen = pre_frozen
@@ -307,6 +308,7 @@ impl DaemonState {
                     binding_code: None,
                     claimed_session_id: resolved.claimed_session_id,
                     root_session_id: Some(resolved.root_session_id),
+                    approval_denied: out.approval_denied,
                 });
             }
             commit_outcome_and_queue_with_trust(
@@ -521,6 +523,7 @@ pub(crate) fn build_engine_forward_frame_with_lineage(
     epoch: u64,
     device_id: String,
     eligible_grant_ids: Vec<String>,
+    dry_run: bool,
 ) -> EngineForwardFrame {
     build_engine_forward_frame_with_trust(
         request_id,
@@ -534,6 +537,7 @@ pub(crate) fn build_engine_forward_frame_with_lineage(
         epoch,
         device_id,
         eligible_grant_ids,
+        dry_run,
     )
 }
 
@@ -550,6 +554,7 @@ pub(crate) fn build_engine_forward_frame_with_trust(
     epoch: u64,
     device_id: String,
     eligible_grant_ids: Vec<String>,
+    dry_run: bool,
 ) -> EngineForwardFrame {
     let claimed = claimed_session_for_payload(origin, resolved);
     let effective_cp = effective_control_point_with_trust(origin, mcp_trust, req, claimed);
@@ -601,6 +606,7 @@ pub(crate) fn build_engine_forward_frame_with_trust(
         peer_started_at_ticks: principal.process_key.map(|k| k.started_at_ticks),
         peer_boot_id: resolved.map(|r| r.peer_boot_id.clone()).unwrap_or_default(),
         session_claim_mismatch: resolved.is_some_and(|r| r.claim_mismatch),
+        dry_run,
     }
 }
 
@@ -698,6 +704,7 @@ mod tests {
             epoch,
             device_id,
             eligible_grant_ids,
+            false,
         )
     }
 
@@ -894,6 +901,7 @@ mod tests {
                 retry_token: None,
                 policy_context: Some("a".repeat(64)),
             }),
+            approval_denied: false,
         };
         {
             let mut guard = state.inner.lock().unwrap();
@@ -936,6 +944,7 @@ mod tests {
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             commit_outcome_and_queue(
                 &mut guard,
@@ -1015,6 +1024,7 @@ mod tests {
                     retry_token: None,
                     policy_context: Some("d".repeat(64)),
                 }),
+                approval_denied: false,
             };
             let err = commit_outcome_and_queue(
                 &mut guard,
@@ -1076,6 +1086,7 @@ mod tests {
                     retry_token: None,
                     policy_context: None,
                 }),
+                approval_denied: false,
             };
             commit_outcome_and_queue(
                 &mut guard,
@@ -1108,6 +1119,7 @@ mod tests {
                     retry_token: None,
                     policy_context: None,
                 }),
+                approval_denied: false,
             };
             assert!(
                 commit_outcome_and_queue(
@@ -1200,6 +1212,7 @@ mod tests {
                 payload,
             }],
             approval: None,
+            approval_denied: false,
         };
         let out_with_wl = make_outcome(attempt_payload.clone());
         let out_without_wl = make_outcome(attempt_payload);
@@ -1345,7 +1358,7 @@ mod tests {
             timestamp: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
             ..Default::default()
         };
-        facts.stamp(&mut attempt);
+        facts.stamp(&mut attempt).unwrap();
         attempt
             .attributes
             .insert("cloud.verified".into(), "true".into());
@@ -1707,6 +1720,7 @@ mod tests {
                 consumed_grant_ids: vec![once_id.clone(), fleet_id.clone()],
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             let (_frame, spent_claimed) = commit_outcome_and_queue(
                 &mut guard,
@@ -1750,6 +1764,7 @@ mod tests {
                 consumed_grant_ids: vec![once_id.clone()],
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             let (_frame2, spent_mediated) = commit_outcome_and_queue(
                 &mut guard,
@@ -1885,6 +1900,7 @@ mod tests {
                     consumed_grant_ids: Vec::new(),
                     authored_records: Vec::new(),
                     approval: None,
+                    approval_denied: false,
                 };
                 let (verdict, _spent) = commit_outcome_and_queue(
                     &mut guard,

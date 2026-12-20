@@ -1085,6 +1085,7 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                     labels: Vec::new(),
                     claimed_session_id: None,
                     root_session_id: None,
+                    approval_denied: false,
                 }),
             ))
             .map_err(|e| e.to_string())?;
@@ -1204,6 +1205,7 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                     labels: Vec::new(),
                     claimed_session_id: None,
                     root_session_id: None,
+                    approval_denied: false,
                 }),
             ))
             .map_err(|e| e.to_string())?;

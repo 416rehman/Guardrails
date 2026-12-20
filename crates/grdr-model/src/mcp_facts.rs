@@ -137,9 +137,8 @@ impl McpAttemptFacts {
     ];
 
     /// Marks the attempt as mediated by the broker and attaches canonicalized facts.
-    pub fn stamp(&self, attempt: &mut ActionAttempt) {
-        let server_id = canonicalize_mcp_server_id(&self.server_id)
-            .unwrap_or_else(|_| self.server_id.to_ascii_lowercase());
+    pub fn stamp(&self, attempt: &mut ActionAttempt) -> Result<(), McpServerIdError> {
+        let server_id = canonicalize_mcp_server_id(&self.server_id)?;
         attempt.provenance = ProvenanceSource::Mediated;
         attempt.attributes.insert(KEY_SERVER_ID.into(), server_id);
         attempt
@@ -161,6 +160,7 @@ impl McpAttemptFacts {
         } else {
             attempt.attributes.remove(KEY_MANIFEST_HASH);
         }
+        Ok(())
     }
 
     /// Returns `Ok(None)` when no MCP fact keys are present; otherwise validates every key
@@ -255,16 +255,25 @@ pub fn target_matches_server_id(target: &str, canonical_server_id: &str) -> bool
     canonicalize_mcp_server_id(prefix).ok().as_deref() == Some(canonical_server_id)
 }
 
-fn has_url_userinfo(raw: &str) -> bool {
-    let Some((_, after_scheme)) = raw.split_once("://") else {
-        return false;
+/// True when `raw` carries URL userinfo (`user:pass@host` or `user@host`) before the path.
+/// Allows scoped path segments such as `https://host/@scope/pkg` and `@scope/server`.
+#[must_use]
+pub fn has_url_userinfo(raw: &str) -> bool {
+    let authority = match raw.split_once("://") {
+        Some((_, after_scheme)) => {
+            let end = after_scheme
+                .find(['/', '?', '#'])
+                .unwrap_or(after_scheme.len());
+            after_scheme.get(..end)
+        }
+        None => {
+            let end = raw.find(['/', '?', '#']).unwrap_or(raw.len());
+            raw.get(..end)
+        }
     };
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    after_scheme
-        .get(..authority_end)
-        .is_some_and(|authority| authority.contains('@'))
+    authority
+        .and_then(|segment| segment.split_once('@'))
+        .is_some_and(|(before_at, _)| !before_at.is_empty())
 }
 
 fn required_attr<'a>(
@@ -318,7 +327,7 @@ mod tests {
     #[test]
     fn stamped_facts_read_back_and_mark_the_attempt_mediated() {
         let mut attempt = ActionAttempt::default();
-        facts().stamp(&mut attempt);
+        facts().stamp(&mut attempt).unwrap();
         assert_eq!(attempt.provenance, ProvenanceSource::Mediated);
         assert_eq!(McpAttemptFacts::read(&attempt.attributes), Some(facts()));
         assert_eq!(
@@ -335,7 +344,7 @@ mod tests {
         assert_eq!(McpAttemptFacts::read_strict(&BTreeMap::new()), Ok(None));
 
         let mut attempt = ActionAttempt::default();
-        facts().stamp(&mut attempt);
+        facts().stamp(&mut attempt).unwrap();
         for key in McpAttemptFacts::ATTRIBUTE_KEYS {
             let mut partial = attempt.attributes.clone();
             partial.remove(key);
@@ -401,6 +410,33 @@ mod tests {
         );
         assert_eq!(
             canonicalize_mcp_server_id("https://user:pass@example.test/mcp"),
+            Err(McpServerIdError::UserInfoRejected)
+        );
+        assert_eq!(
+            canonicalize_mcp_server_id("HTTPS://user:pass@example.test/mcp"),
+            Err(McpServerIdError::UserInfoRejected)
+        );
+        assert_eq!(
+            canonicalize_mcp_server_id("user:pass@host/mcp"),
+            Err(McpServerIdError::UserInfoRejected)
+        );
+        assert_eq!(
+            canonicalize_mcp_server_id("https://example.test/@scope/mcp"),
+            Ok("https://example.test/@scope/mcp".into())
+        );
+        assert_eq!(
+            canonicalize_mcp_server_id("@modelcontextprotocol/server-github"),
+            Ok("@modelcontextprotocol/server-github".into())
+        );
+        assert!(has_url_userinfo("user:pass@host/mcp"));
+        assert!(!has_url_userinfo("https://example.test/@scope/mcp"));
+        assert!(!has_url_userinfo("@modelcontextprotocol/server-github"));
+        let bad_facts = McpAttemptFacts {
+            server_id: "user:pass@host/mcp".into(),
+            ..facts()
+        };
+        assert_eq!(
+            bad_facts.stamp(&mut ActionAttempt::default()),
             Err(McpServerIdError::UserInfoRejected)
         );
         assert_eq!(

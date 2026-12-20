@@ -151,6 +151,17 @@ impl Engine {
         self.session_state_seq
     }
 
+    #[must_use]
+    pub fn is_mcp_approval_rule(&self, rule_id: &str) -> bool {
+        use super::request::ContextField;
+        self.compiled.active_rules.iter().any(|meta| {
+            meta.rule_id == rule_id
+                && meta.mode == Mode::Block
+                && (meta.reads.contains(&ContextField::McpServerApproval)
+                    || meta.reads.contains(&ContextField::McpToolPin))
+        })
+    }
+
     pub fn step(
         &mut self,
         input: EngineInput,

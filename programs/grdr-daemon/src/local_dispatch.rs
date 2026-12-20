@@ -204,6 +204,7 @@ pub(crate) fn handle_decide_frame<S: FrameStream>(
             claimed_session_id: (!req.session_id.trim().is_empty())
                 .then(|| req.session_id.trim().to_owned()),
             root_session_id: None,
+            approval_denied: false,
         },
     };
     if let Err(err) = chan.send_frame(WireFrame::with_payload(

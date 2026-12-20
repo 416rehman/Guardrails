@@ -93,7 +93,8 @@ fn pinning_keeps_unpinned_false_rejects_drift_poisoning_and_shadowing() {
     ));
 
     // Explicit approval pins the manifest, and drift or undeclared tool fails closed.
-    pins.approve_manifest("srv-a", std::slice::from_ref(&t1));
+    pins.approve_manifest("srv-a", std::slice::from_ref(&t1))
+        .unwrap();
     assert!(pins.is_manifest_pinned("srv-a"));
     assert!(matches!(
         pins.verify_tool_call(

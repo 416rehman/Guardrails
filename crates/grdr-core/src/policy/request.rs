@@ -130,6 +130,8 @@ pub struct RequestBuildOptions {
     pub content_sha256: Option<String>,
     /// Additional deterministic enforcing labels resolved outside `session_state` (for example shared written files).
     pub extra_session_labels: BTreeSet<String>,
+    /// When true, evaluate without mutating session state, grants, lineage, or verdict cache.
+    pub dry_run: bool,
 }
 
 #[derive(Debug)]
@@ -223,6 +225,7 @@ impl Default for RequestBuildOptions {
             egress_payload: None,
             content_sha256: None,
             extra_session_labels: BTreeSet::new(),
+            dry_run: false,
         }
     }
 }

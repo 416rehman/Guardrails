@@ -118,7 +118,7 @@ pub fn lint_cedar_source_extended(
 
     if let Some(declared) = declared_reads {
         for req_path in read_field_names(&reads) {
-            if !declared.contains(req_path) && !declared.contains("*") {
+            if !declared.contains(req_path) {
                 return Err(PolicyError::ValidationFailed {
                     rule_id: rule_id.into(),
                     detail: format!("rule accesses `{req_path}` missing from pack.toml [[reads]]"),
@@ -297,7 +297,7 @@ pub(crate) fn extract_policy_actions(policy_text: &str) -> Vec<ActionClass> {
     actions
 }
 
-fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
+pub(crate) fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
     reads
         .iter()
         .map(|f| match f {

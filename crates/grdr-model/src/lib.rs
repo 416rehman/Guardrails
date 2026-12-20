@@ -76,7 +76,7 @@ pub use key_purpose::*;
 pub use log_safe::*;
 pub use mcp_facts::{
     MAX_MCP_ATTR_BYTES, McpAttemptFacts, McpFactsError, McpServerIdError, McpTransport,
-    canonicalize_mcp_server_id, target_matches_server_id,
+    canonicalize_mcp_server_id, has_url_userinfo, target_matches_server_id,
 };
 pub use org_intel::*;
 pub use policy::*;

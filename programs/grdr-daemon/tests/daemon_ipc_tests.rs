@@ -5323,7 +5323,8 @@ fn grdr_mcp_sibling_is_verified_enforces_allow_list_and_blocks_spoofed_caller() 
         tool_approved: true,
         manifest_hash: Some("a".repeat(64)),
     }
-    .stamp(&mut spoof_attempt);
+    .stamp(&mut spoof_attempt)
+    .expect("valid spoof attempt");
     let mut spoof_chan =
         connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)
             .expect("connect decide");

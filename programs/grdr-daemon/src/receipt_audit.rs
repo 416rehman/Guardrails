@@ -581,6 +581,7 @@ pub(crate) fn record_decision_audit_with_trust(
         labels: out.labels,
         claimed_session_id: claimed_out,
         root_session_id: root_out,
+        approval_denied: out.approval_denied,
     })
 }
 
@@ -693,6 +694,7 @@ mod tests {
                 retry_token: None,
                 required_grade: None,
                 approval_context: None,
+                approval_denied: false,
                 request_id: "req-forged".to_string(),
                 attempt_id: "att-forged".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -722,6 +724,7 @@ mod tests {
                 retry_token: None,
                 required_grade: None,
                 approval_context: None,
+                approval_denied: false,
                 request_id: "req-mismatched".to_string(),
                 attempt_id: "att-mismatched".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -791,6 +794,7 @@ mod tests {
             retry_token: None,
             required_grade: None,
             approval_context: None,
+            approval_denied: false,
             request_id: "req-ok".to_string(),
             attempt_id: "att-ok".to_string(),
             verdict: WireVerdict::Allow as i32,
@@ -991,6 +995,7 @@ mod tests {
                     retry_token: None,
                     required_grade: None,
                     approval_context: None,
+                    approval_denied: false,
                     request_id: "req-consume-once".to_string(),
                     attempt_id: "att-consume-once".to_string(),
                     verdict: WireVerdict::Allow as i32,

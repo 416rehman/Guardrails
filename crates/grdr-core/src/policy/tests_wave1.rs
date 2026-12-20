@@ -1404,6 +1404,11 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             return pack;
         }
         let cedar_src = std::fs::read_to_string(cedar_path).unwrap();
+        let reads = crate::policy::lint::compute_cedar_reads(&cedar_src);
+        let declared_reads = crate::policy::lint::read_field_names(&reads)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         PolicyPack {
             id: pack_id.into(),
             name: pack_id.into(),
@@ -1430,7 +1435,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 reason_template: "pack".into(),
                 cedar: Some(cedar_src),
             }],
-            declared_reads: BTreeSet::from(["*".into()]),
+            declared_reads,
             key_id: None,
             signature: None,
         }
@@ -1599,7 +1604,8 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                             .filter(|p| *p)
                             .map(|_| "a".repeat(64)),
                     }
-                    .stamp(&mut att);
+                    .stamp(&mut att)
+                    .unwrap();
                 }
                 let mut run_opts = opts.clone();
                 if parse_verdict_str(v) == Verdict::Modify {
@@ -2315,7 +2321,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     "@id(\"custom.b1-absent-forbid\")\n@on_loss(\"allow\")\n@final(\"true\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"net.request\", resource is Grdr::Endpoint) when { resource.classes.contains(\"egress-exfil\") || !context.cloud.verified };".into(),
                 ),
             }],
-            declared_reads: Default::default(),
+            declared_reads: BTreeSet::from(["resource.classes".into(), "context.cloud".into()]),
             key_id: None,
             signature: None,
         };
@@ -3029,7 +3035,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![ep_rule],
-            declared_reads: Default::default(),
+            declared_reads: BTreeSet::from(["context.session.labels".into()]),
             key_id: None,
             signature: None,
         };

@@ -81,7 +81,7 @@ impl McpRelayState {
         let mut pinned_digests: Vec<(&str, &str)> = self
             .approved_tools
             .iter()
-            .filter(|((r, _), _)| r == &canon || r == route_id)
+            .filter(|((r, _), _)| r == &canon)
             .map(|((_, tool), pin)| (tool.as_str(), pin.digest_sha256.as_str()))
             .collect();
         pinned_digests.sort();
@@ -101,9 +101,6 @@ impl McpRelayState {
         let tool_approved = tool_name.is_some_and(|tool| {
             self.approved_tools
                 .contains_key(&(canon.clone(), tool.to_owned()))
-                || self
-                    .approved_tools
-                    .contains_key(&(route_id.to_owned(), tool.to_owned()))
         });
         Ok(McpAttemptFacts {
             server_id: canon.clone(),
@@ -115,21 +112,28 @@ impl McpRelayState {
         })
     }
 
-    pub fn approve_route_tool(&mut self, route_id: &str, desc: ToolDescriptor) {
-        let key = (route_id.to_owned(), desc.name.clone());
+    pub fn approve_route_tool(
+        &mut self,
+        route_id: &str,
+        desc: ToolDescriptor,
+    ) -> Result<(), ProxyError> {
+        let canon = canonicalize_mcp_server_id(route_id)
+            .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP route id: {e}")))?;
+        let key = (canon.clone(), desc.name.clone());
         let digest = canonical_tool_digest(&desc);
         self.canonical_owners
             .insert(canonical_shadow_key(&desc.name), key.clone());
         self.approved_tools.insert(
             key.clone(),
             ToolPin {
-                server_name: route_id.to_owned(),
+                server_name: canon,
                 tool_name: desc.name.clone(),
                 digest_sha256: digest,
                 schema_version: 1,
             },
         );
         self.descriptors.insert(key, desc);
+        Ok(())
     }
 
     pub fn check_and_record_bearer(

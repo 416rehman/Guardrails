@@ -85,7 +85,7 @@ fn broker_attempt(
         user_id: Some("alice".into()),
         ..Default::default()
     };
-    facts.stamp(&mut attempt);
+    facts.stamp(&mut attempt).expect("valid facts");
     attempt
 }
 
@@ -375,4 +375,102 @@ fn verdict_cache_key_distinguishes_provenance_and_attributes() {
     let k_claimed = verdict_cache_key("h", 1, 1, &claimed, &opts);
     assert_ne!(k_approved, k_unapproved);
     assert_ne!(k_approved, k_claimed);
+}
+
+#[test]
+fn signed_pack_with_declared_reads_survives_proto_round_trip_and_compiles() {
+    use grdr_crypto::SigningKeypair;
+    use grdr_model::proto_conv::{pack_to_proto, proto_to_pack};
+    use grdr_model::{SignatureStatus, SigningKeypairExt, verify_pack};
+
+    let kp = SigningKeypair::generate().expect("keypair");
+    let mut pack = repo_pack("mcp", "mcp");
+    kp.sign_pack(&mut pack).expect("sign pack");
+
+    let wire = pack_to_proto(&pack);
+    let decoded = proto_to_pack(wire).expect("proto decode");
+    assert_eq!(decoded.declared_reads, pack.declared_reads);
+    assert_eq!(
+        verify_pack(&decoded, &[kp.public_info()]),
+        SignatureStatus::Verified
+    );
+    crate::policy::compile_packs_with_options(
+        std::slice::from_ref(&decoded),
+        &grdr_model::KillSwitchState::Inactive,
+        "sess-rt",
+        "dev-rt",
+        &crate::policy::CompileOptions::default(),
+        now(),
+    )
+    .expect("compiled signed pack after proto round-trip");
+
+    let mut tampered = decoded;
+    tampered.declared_reads.insert("resource.extra".into());
+    assert_ne!(
+        verify_pack(&tampered, &[kp.public_info()]),
+        SignatureStatus::Verified
+    );
+}
+
+#[test]
+fn wildcard_declared_reads_is_rejected_by_lint_and_compiler() {
+    let mut wildcard_pack = repo_pack("mcp", "mcp");
+    wildcard_pack.declared_reads = std::collections::BTreeSet::from(["*".into()]);
+    let err = crate::policy::compile_packs_with_options(
+        &[wildcard_pack],
+        &grdr_model::KillSwitchState::Inactive,
+        "sess-wc",
+        "dev-wc",
+        &crate::policy::CompileOptions::default(),
+        now(),
+    )
+    .expect_err("compiler must reject wildcard declared_reads");
+    assert!(err.to_string().contains('*'), "{err}");
+
+    let cedar = r#"forbid (principal, action == Grdr::Action::"mcp.connect", resource is Grdr::McpServer) when { resource.identity_pinned };"#;
+    let wildcard_set = std::collections::BTreeSet::from(["*".into()]);
+    let lint_err = crate::policy::lint::lint_cedar_source_extended(
+        "grdr.mcp",
+        "mcp.test",
+        cedar,
+        Some(&wildcard_set),
+        grdr_model::IdentityMode::Named,
+    )
+    .expect_err("lint must not accept wildcard declared_reads");
+    assert!(
+        lint_err.to_string().contains("missing from pack.toml"),
+        "{lint_err}"
+    );
+}
+
+#[test]
+fn dry_run_skips_verdict_cache_and_session_state_updates() {
+    let pack = repo_pack("mcp", "mcp");
+    let mut eng = Engine::load(bundle(vec![pack], Vec::new()), SNAP_KEY, now()).expect("load");
+    let mut entropy = crate::policy::CryptoEntropy;
+    let attempt = broker_attempt(
+        "att-dry",
+        ActionClass::McpCall,
+        "github/docs.search",
+        &facts("github", true, true, true),
+    );
+    let opts = RequestBuildOptions {
+        dry_run: true,
+        ..RequestBuildOptions::default()
+    };
+    let out = eng
+        .step(
+            crate::policy::EngineInput::Evaluate {
+                attempt,
+                options: Box::new(opts),
+                host_deadline_ms: None,
+            },
+            &mut entropy,
+            now(),
+        )
+        .expect("dry run step");
+    assert!(matches!(out, crate::policy::EngineOutput::Evaluated { .. }));
+    assert!(eng.verdict_cache.is_empty());
+    assert!(eng.sessions.is_empty());
+    assert_eq!(eng.session_state_seq(), 0);
 }

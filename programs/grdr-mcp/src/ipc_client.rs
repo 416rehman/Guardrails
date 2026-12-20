@@ -151,14 +151,14 @@ impl AsyncDecisionSource for IpcDaemonDecisionSource {
         })
     }
 
-    fn check_mcp_listing_approval<'a>(&'a self, attempt: &'a ActionAttempt) -> DecideFuture<'a> {
+    fn check_mcp_listing_approval<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+    ) -> crate::decision::ApprovalProbeFuture<'a> {
         let src = self.clone();
         let owned = attempt.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let now = SystemClock::new()
-                    .now_wall()
-                    .map_err(|e| McpBrokerError::FailClosed(format!("wall clock error: {e}")))?;
                 match call_daemon_decide(
                     &owned,
                     src.profile,
@@ -166,7 +166,7 @@ impl AsyncDecisionSource for IpcDaemonDecisionSource {
                     src.timeout_ms,
                     true,
                 ) {
-                    Ok(frame) => Ok(verdict_to_receipt(&owned, frame, now)),
+                    Ok(frame) => Ok(frame.approval_denied),
                     Err(RoundError::Unreachable(err)) => Err(McpBrokerError::Transport(err)),
                     Err(RoundError::FailClosed(err)) => Err(McpBrokerError::FailClosed(err)),
                 }

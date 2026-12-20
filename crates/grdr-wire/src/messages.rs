@@ -253,6 +253,8 @@ pub struct DecideVerdictFrame {
     pub claimed_session_id: Option<String>,
     #[prost(string, optional, tag = "15")]
     pub root_session_id: Option<String>,
+    #[prost(bool, tag = "16")]
+    pub approval_denied: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

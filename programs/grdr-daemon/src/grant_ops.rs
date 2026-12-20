@@ -1114,6 +1114,7 @@ mod tests {
             consumed_grant_ids: vec![once_broker.grant_id.clone()],
             authored_records: Vec::new(),
             approval: None,
+            approval_denied: false,
         };
         let (verdict, spent) = crate::decision::commit_outcome_and_queue(
             &mut guard,
@@ -1176,6 +1177,7 @@ mod tests {
             consumed_grant_ids: vec![once_interactive.grant_id],
             authored_records: Vec::new(),
             approval: None,
+            approval_denied: false,
         };
         let (int_verdict, int_spent) = crate::decision::commit_outcome_and_queue(
             &mut guard,

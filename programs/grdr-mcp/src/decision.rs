@@ -37,12 +37,27 @@ pub const DEFAULT_DECIDE_TIMEOUT_MS: u64 = 1_500;
 pub type DecideFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DecisionReceipt, McpBrokerError>> + Send + 'a>>;
 
+pub type ApprovalProbeFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<bool, McpBrokerError>> + Send + 'a>>;
+
 pub trait AsyncDecisionSource: Send + Sync {
     fn evaluate_attempt<'a>(&'a self, attempt: &'a ActionAttempt) -> DecideFuture<'a>;
 
     /// Dry-run approval probe used for `tools/list` filtering without recording call receipts.
-    fn check_mcp_listing_approval<'a>(&'a self, attempt: &'a ActionAttempt) -> DecideFuture<'a> {
-        self.evaluate_attempt(attempt)
+    /// Returns `true` when denied by an active MCP approval rule.
+    fn check_mcp_listing_approval<'a>(
+        &'a self,
+        attempt: &'a ActionAttempt,
+    ) -> ApprovalProbeFuture<'a> {
+        Box::pin(async move {
+            let receipt = self.evaluate_attempt(attempt).await?;
+            let approval_rules = default_mcp_approval_rule_ids();
+            Ok(receipt.verdict == Verdict::Deny
+                && receipt
+                    .rule_id
+                    .as_deref()
+                    .is_some_and(|rule| approval_rules.contains(rule)))
+        })
     }
 }
 
@@ -122,8 +137,9 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
         ctx,
         transport,
         pin_state == PinApprovalState::ApprovedMatched,
-    )
-    .stamp(&mut attempt);
+    )?
+    .stamp(&mut attempt)
+    .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
 
     let arg_text = format!(
         "{} {} {}",
@@ -306,17 +322,17 @@ fn attempt_facts(
     ctx: &McpAttemptContext,
     transport: McpTransport,
     tool_approved: bool,
-) -> McpAttemptFacts {
+) -> Result<McpAttemptFacts, McpBrokerError> {
     let server_id = canonicalize_mcp_server_id(&ctx.server_name)
-        .unwrap_or_else(|_| ctx.server_name.to_ascii_lowercase());
-    McpAttemptFacts {
+        .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
+    Ok(McpAttemptFacts {
         server_id,
         transport,
         server_pinned: pins.is_manifest_pinned(&ctx.server_name),
         server_approved: pins.is_server_approved(&ctx.server_name),
         tool_approved,
         manifest_hash: pins.manifest_hash(&ctx.server_name).map(str::to_owned),
-    }
+    })
 }
 
 const fn verdict_rank(verdict: Verdict) -> u8 {
@@ -348,7 +364,12 @@ pub async fn denies_unapproved_server<S: AsyncDecisionSource>(
         return true;
     };
     attempt.summary = "MCP tools/list server approval check".to_owned();
-    attempt_facts(pins, ctx, transport, false).stamp(&mut attempt);
+    let Ok(facts) = attempt_facts(pins, ctx, transport, false) else {
+        return true;
+    };
+    if facts.stamp(&mut attempt).is_err() {
+        return true;
+    }
     is_denied_by_approval_rule(source, &attempt).await
 }
 
@@ -372,7 +393,12 @@ pub async fn denies_unapproved_tool<S: AsyncDecisionSource>(
         return true;
     };
     attempt.summary = "MCP tools/list approval check".to_owned();
-    attempt_facts(pins, ctx, transport, false).stamp(&mut attempt);
+    let Ok(facts) = attempt_facts(pins, ctx, transport, false) else {
+        return true;
+    };
+    if facts.stamp(&mut attempt).is_err() {
+        return true;
+    }
     is_denied_by_approval_rule(source, &attempt).await
 }
 
@@ -380,15 +406,8 @@ async fn is_denied_by_approval_rule<S: AsyncDecisionSource>(
     source: &S,
     attempt: &ActionAttempt,
 ) -> bool {
-    let approval_rules = default_mcp_approval_rule_ids();
     match source.check_mcp_listing_approval(attempt).await {
-        Ok(receipt) => {
-            receipt.verdict == Verdict::Deny
-                && receipt
-                    .rule_id
-                    .as_deref()
-                    .is_some_and(|rule| approval_rules.contains(rule))
-        }
+        Ok(denied) => denied,
         Err(err) => {
             tracing::warn!(
                 code = "GRDR-MCP-0007",

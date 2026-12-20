@@ -836,6 +836,7 @@ mod tests {
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             let ask_err = crate::decision::commit_outcome_and_queue(
                 &mut guard,

@@ -856,6 +856,7 @@ device_agents = 128
 device_mcp_servers = 512
 device_artifacts = 2048
 pack_rules = 2048
+pack_declared_reads = 64
 rule_match_items = 512
 attempt_secondary_actions = 256
 artifact_risk_flags = 64

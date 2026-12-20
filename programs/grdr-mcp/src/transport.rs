@@ -25,16 +25,16 @@ use grdr_mcp_relay::{
     ServerResponseOutcome, run_stdio_relay,
 };
 use grdr_model::{
-    ActionAttempt, ActionClass, CompiledFloorTable, ControlPoint, McpTransport, ProvenanceSource,
-    TrustedKeyInfo, Verdict, canonicalize_mcp_server_id,
+    CompiledFloorTable, ControlPoint, McpTransport, TrustedKeyInfo, Verdict,
+    canonicalize_mcp_server_id,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
 
 use crate::McpBrokerError;
 use crate::decision::{
-    AsyncDecisionSource, MediationEnv, build_mcp_receipt, denies_unapproved_server,
-    denies_unapproved_tool, mediate_mcp_request_with_controls, synthetic_floor_receipt,
+    AsyncDecisionSource, MediationEnv, denies_unapproved_server, denies_unapproved_tool,
+    mediate_mcp_request_with_controls, synthetic_floor_receipt,
 };
 use crate::egress_controls::McpRuntimeControls;
 use crate::http_upstream::{
@@ -164,36 +164,9 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         ]);
         if hidden > 0 {
             let after_digest = compute_manifest_hash(&inspected.allowed_tools);
-            let ctx = self.attempt_context()?;
-            let attempt = ActionAttempt {
-                id: ctx.attempt_id,
-                session_id: ctx.session_id,
-                device_id: ctx.device_id,
-                device_name: ctx.device_name,
-                agent_name: ctx.agent_name,
-                action_class: ActionClass::McpConnect,
-                control_point: ControlPoint::McpBroker,
-                target: format!("{}/tools/list", ctx.server_name),
-                summary: format!("MCP tools/list filtered ({hidden} unapproved tool(s) hidden)"),
-                timestamp: ctx.timestamp,
-                provenance: ProvenanceSource::Mediated,
-                ..Default::default()
-            };
-            let receipt = build_mcp_receipt(
-                &attempt,
-                Verdict::Modify,
-                Some("mcp.tools-list-filter"),
-                &format!(
-                    "filtered {hidden} unapproved tool(s) from tools/list (before={before_digest}, after={after_digest})"
-                ),
-                "Approve the server or tool manifest to expose hidden tools.",
-                None,
-                ctx.timestamp,
-            );
             meta.insert("grdr/unapproved_hidden_count".into(), hidden.into());
             meta.insert("grdr/before_manifest_hash".into(), before_digest.into());
             meta.insert("grdr/after_manifest_hash".into(), after_digest.into());
-            meta.insert("grdr/modify_receipt_id".into(), receipt.receipt_id.into());
         }
         Ok(serde_json::json!({
             "tools": inspected.allowed_tools,

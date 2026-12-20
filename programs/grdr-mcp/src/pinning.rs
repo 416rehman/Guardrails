@@ -49,8 +49,13 @@ impl PinRegistry {
     }
 
     /// Locally pins `server_name`'s manifest digest without granting org allow-list approval.
-    pub fn pin_manifest(&mut self, server_name: &str, tools: &[ToolDescriptor]) -> String {
-        let server = canonical_key_or_raw(server_name);
+    pub fn pin_manifest(
+        &mut self,
+        server_name: &str,
+        tools: &[ToolDescriptor],
+    ) -> Result<String, McpBrokerError> {
+        let server = canonicalize_mcp_server_id(server_name)
+            .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
         let hash = compute_manifest_hash(tools);
         self.approved_manifests.insert(server.clone(), hash.clone());
         for desc in tools {
@@ -66,21 +71,26 @@ impl PinRegistry {
                 },
             );
         }
-        hash
+        Ok(hash)
     }
 
     /// Marks `server_name` as org-approved (`org.mcp-approved`) separately from local pinning.
-    pub fn approve_org_server(&mut self, server_name: &str) {
-        if let Ok(canon) = canonicalize_mcp_server_id(server_name) {
-            self.org_approved_servers.insert(canon);
-        }
+    pub fn approve_org_server(&mut self, server_name: &str) -> Result<(), McpBrokerError> {
+        let canon = canonicalize_mcp_server_id(server_name)
+            .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
+        self.org_approved_servers.insert(canon);
+        Ok(())
     }
 
     /// Pins `server_name`'s manifest locally and records org approval for the server.
-    pub fn approve_manifest(&mut self, server_name: &str, tools: &[ToolDescriptor]) -> String {
-        let hash = self.pin_manifest(server_name, tools);
-        self.approve_org_server(server_name);
-        hash
+    pub fn approve_manifest(
+        &mut self,
+        server_name: &str,
+        tools: &[ToolDescriptor],
+    ) -> Result<String, McpBrokerError> {
+        let hash = self.pin_manifest(server_name, tools)?;
+        self.approve_org_server(server_name)?;
+        Ok(hash)
     }
 
     #[must_use]
@@ -301,10 +311,6 @@ impl PinRegistry {
         }
         Ok(PinApprovalState::UnpinnedFirstSight)
     }
-}
-
-fn canonical_key_or_raw(server_name: &str) -> String {
-    canonicalize_mcp_server_id(server_name).unwrap_or_else(|_| server_name.to_ascii_lowercase())
 }
 
 #[must_use]

@@ -12,7 +12,9 @@ mod approval {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     use grdr_mcp::McpBrokerError;
-    use grdr_mcp::decision::{AsyncDecisionSource, DecideFuture, synthetic_floor_receipt};
+    use grdr_mcp::decision::{
+        ApprovalProbeFuture, AsyncDecisionSource, DecideFuture, synthetic_floor_receipt,
+    };
     use grdr_mcp::http_upstream::HttpUpstreamConfig;
     use grdr_mcp::revisions::McpProtocolRevision;
     use grdr_mcp::transport::{McpBrokerService, mediate_stdio_lines};
@@ -127,13 +129,18 @@ mod approval {
         fn check_mcp_listing_approval<'a>(
             &'a self,
             attempt: &'a ActionAttempt,
-        ) -> DecideFuture<'a> {
+        ) -> ApprovalProbeFuture<'a> {
             Box::pin(async move {
                 self.listing_probes.lock().unwrap().push(attempt.clone());
                 if self.fail_listing_probe {
                     return Err(McpBrokerError::Transport("daemon unreachable".into()));
                 }
-                self.eval_inner(attempt)
+                let receipt = self.eval_inner(attempt)?;
+                Ok(receipt.verdict == Verdict::Deny
+                    && matches!(
+                        receipt.rule_id.as_deref(),
+                        Some("mcp.server-allow-list" | "mcp.tool-pin")
+                    ))
             })
         }
     }
@@ -156,7 +163,7 @@ mod approval {
 
         let source = ApprovalSource::new(false);
         let mut approved = service(source.clone(), "GitHub/");
-        let hash = approved.pins.approve_manifest("GitHub/", &tools);
+        let hash = approved.pins.approve_manifest("GitHub/", &tools).unwrap();
         approved.record_tools_list(&tools).unwrap();
         approved
             .handle_jsonrpc_request(CALL_READ_DOC, McpProtocolRevision::Rev2025_11_25)
@@ -176,7 +183,7 @@ mod approval {
 
         let source = ApprovalSource::new(false);
         let mut pinned_only = service(source.clone(), "local");
-        pinned_only.pins.pin_manifest("local", &tools);
+        pinned_only.pins.pin_manifest("local", &tools).unwrap();
         pinned_only.record_tools_list(&tools).unwrap();
         pinned_only
             .handle_jsonrpc_request(CALL_READ_DOC, McpProtocolRevision::Rev2025_11_25)
@@ -240,7 +247,7 @@ mod approval {
         let allow_source = ApprovalSource::server_allow_list_block();
         let mut approved = service(allow_source.clone(), "github");
         let tools = [tool("deploy")];
-        approved.pins.approve_manifest("github", &tools);
+        approved.pins.approve_manifest("github", &tools).unwrap();
         approved.record_tools_list(&tools).unwrap();
         let reply = approved
             .handle_jsonrpc_request(prod_call, McpProtocolRevision::Rev2025_11_25)
@@ -297,7 +304,7 @@ mod approval {
         let broker = tokio::spawn(async move {
             let mut svc = service(source, "github").with_progressive_tools(progressive);
             if !approved.is_empty() {
-                svc.pins.approve_manifest("github", &approved);
+                svc.pins.approve_manifest("github", &approved).unwrap();
             }
             mediate_stdio_lines(
                 &mut svc,
@@ -384,7 +391,7 @@ mod approval {
         );
         assert!(meta.get("grdr/before_manifest_hash").is_some());
         assert!(meta.get("grdr/after_manifest_hash").is_some());
-        assert!(meta.get("grdr/modify_receipt_id").is_some());
+        assert!(meta.get("grdr/modify_receipt_id").is_none());
 
         let fail_src = ApprovalSource::failing_probe();
         let (_, failed_names, leaked_fail) = list_response(fail_src, &[], false).await;
