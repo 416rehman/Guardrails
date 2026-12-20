@@ -1008,6 +1008,9 @@ mod tests {
                 .contains("matches")
         );
         assert!(!same_dir.join("server.toml").exists());
+        assert!(same_dir.join(DEPLOYMENT_KEYS_FILE).exists());
+        assert!(same_dir.join(ROOT_KEY_FILE).exists());
+        assert!(same_dir.join(SIGNING_KEY_FILE).exists());
         let _ = fs::remove_dir_all(same_dir);
 
         let (tampered_dir, _) = make_preplaced("tampered");
@@ -1057,12 +1060,28 @@ mod tests {
             None,
         )
         .expect("fresh material");
+        let keys_lock =
+            cleanup_dir.join(grdr_server_config::state_layout::DEPLOYMENT_KEYS_LOCK_FILE);
+        let root_lock = cleanup_dir.join(grdr_server_config::state_layout::ROOT_KEY_LOCK_FILE);
         assert!(cleanup_dir.join(DEPLOYMENT_KEYS_FILE).exists());
         assert!(cleanup_dir.join(SIGNING_KEY_FILE).exists());
+        assert!(keys_lock.exists());
+        assert!(root_lock.exists());
+        assert!(!enrol::is_not_found(Path::new("invalid\0path")));
+        assert!(!enrol::is_not_found(
+            &cleanup_dir.join(DEPLOYMENT_KEYS_FILE)
+        ));
         mat.cleanup_created();
         assert!(!cleanup_dir.join(DEPLOYMENT_KEYS_FILE).exists());
         assert!(!cleanup_dir.join(ROOT_KEY_FILE).exists());
         assert!(!cleanup_dir.join(SIGNING_KEY_FILE).exists());
+        assert!(
+            !cleanup_dir
+                .join(grdr_server_config::state_layout::DEPLOYMENT_ID_FILE)
+                .exists()
+        );
+        assert!(keys_lock.exists(), "lock files must never be unlinked");
+        assert!(root_lock.exists(), "lock files must never be unlinked");
         let _ = fs::remove_dir_all(cleanup_dir);
     }
 }

@@ -249,7 +249,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn claim_endpoint_nonce(
+    pub(crate) fn claim_endpoint_nonce(
         &self,
         proof: &DeviceRequestProof,
     ) -> Result<(), CodedError> {
@@ -533,6 +533,7 @@ impl AppState {
         Ok((device.key.clone(), keys))
     }
 
+    #[cfg(test)]
     pub(crate) fn authenticate_endpoint_with_history(
         &self,
         proof: &DeviceRequestProof,

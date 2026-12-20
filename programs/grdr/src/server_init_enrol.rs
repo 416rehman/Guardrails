@@ -2,13 +2,15 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use grdr_model::{KeyPurpose, SigningKeypairExt as _};
-use grdr_server_config::state_layout::{
-    DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, DEPLOYMENT_KEYS_LOCK_FILE, ROOT_KEY_FILE,
-    ROOT_KEY_LOCK_FILE, SIGNING_KEY_FILE,
+use grdr_crypto::{
+    KeyFileScope, SigningKeypair, read_existing_keypair_with_scope,
+    write_private_key_bytes_no_clobber,
 };
+use grdr_model::{KeyPurpose, SigningKeypairExt as _};
+use grdr_server_config::state_layout::{DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE, SIGNING_KEY_FILE};
 use grdr_wire::enrolment_file::{
     ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity, key_fingerprint,
 };
@@ -17,25 +19,20 @@ use zeroize::Zeroizing;
 use crate::airgap::server_keys::{KeysBackendArgs, ServerProfileArg};
 
 const SERVER_INIT_CEREMONY_ID: &str = "server-init";
-const TRACKED_KEY_FILES: [&str; 6] = [
-    DEPLOYMENT_KEYS_FILE,
-    DEPLOYMENT_KEYS_LOCK_FILE,
-    ROOT_KEY_FILE,
-    ROOT_KEY_LOCK_FILE,
-    DEPLOYMENT_ID_FILE,
-    SIGNING_KEY_FILE,
-];
 
 pub(super) struct CreatedKeyFiles(Vec<PathBuf>);
 
 impl CreatedKeyFiles {
-    fn record_missing(data: &Path) -> Self {
-        let missing = TRACKED_KEY_FILES
-            .iter()
-            .map(|name| data.join(name))
-            .filter(|path| fs::symlink_metadata(path).is_err())
-            .collect();
-        Self(missing)
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn push(&mut self, path: PathBuf) {
+        self.0.push(path);
+    }
+
+    fn extend(&mut self, paths: Vec<PathBuf>) {
+        self.0.extend(paths);
     }
 
     pub(super) fn remove(&self) {
@@ -43,6 +40,13 @@ impl CreatedKeyFiles {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+pub(super) fn is_not_found(path: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(path),
+        Err(err) if err.kind() == ErrorKind::NotFound
+    )
 }
 
 pub(super) struct EnrolmentMaterial {
@@ -68,8 +72,8 @@ pub(super) fn signed_enrolment_file(
     token: Zeroizing<String>,
     tls_anchors: Option<String>,
 ) -> Result<EnrolmentMaterial, String> {
-    let created = CreatedKeyFiles::record_missing(data);
-    match build_enrolment_material(data, public_url, token, tls_anchors) {
+    let mut created = CreatedKeyFiles::new();
+    match build_enrolment_material(data, public_url, token, tls_anchors, &mut created) {
         Ok(mut material) => {
             material.created = created;
             Ok(material)
@@ -81,11 +85,34 @@ pub(super) fn signed_enrolment_file(
     }
 }
 
+fn load_or_create_signing_key(
+    path: &Path,
+    created: &mut CreatedKeyFiles,
+) -> Result<SigningKeypair, String> {
+    if let Some(key) = read_existing_keypair_with_scope(path, KeyFileScope::User)
+        .map_err(|_| "cannot read the server signing key")?
+    {
+        return Ok(key);
+    }
+    let key = SigningKeypair::generate().map_err(|_| "cannot create the server signing key")?;
+    let seed = Zeroizing::new(key.seed_b64());
+    let wrote = write_private_key_bytes_no_clobber(path, seed.as_bytes(), KeyFileScope::User)
+        .map_err(|_| "cannot create the server signing key")?;
+    if wrote {
+        created.push(path.to_owned());
+        return Ok(key);
+    }
+    read_existing_keypair_with_scope(path, KeyFileScope::User)
+        .map_err(|_| "cannot read the server signing key")?
+        .ok_or_else(|| "cannot read the server signing key".to_owned())
+}
+
 fn build_enrolment_material(
     data: &Path,
     public_url: &str,
     mut token: Zeroizing<String>,
     tls_anchors: Option<String>,
+    created: &mut CreatedKeyFiles,
 ) -> Result<EnrolmentMaterial, String> {
     let backend = KeysBackendArgs {
         profile: ServerProfileArg::Embedded,
@@ -93,15 +120,23 @@ fn build_enrolment_material(
         object_store_dir: None,
         keys_config: None,
     };
+    let root_path = data.join(ROOT_KEY_FILE);
+    let root_absent = is_not_found(&root_path);
     let store = backend
         .open_for_place(SERVER_INIT_CEREMONY_ID, None)
         .map_err(|err| err.to_string())?;
-    store
-        .place(SERVER_INIT_CEREMONY_ID, None)
+    let (_, placed_created) = store
+        .place_tracking_created(SERVER_INIT_CEREMONY_ID, None)
         .map_err(|err| err.to_string())?;
+    let created_key_set = placed_created
+        .iter()
+        .any(|path| path.file_name() == Some(std::ffi::OsStr::new(DEPLOYMENT_KEYS_FILE)));
+    created.extend(placed_created);
+    if root_absent && created_key_set {
+        created.push(root_path);
+    }
     let (deployment_id, fleet_key) = store.fleet_signer().map_err(|err| err.to_string())?;
-    let server_key = grdr_crypto::load_or_create_keypair(&data.join(SIGNING_KEY_FILE))
-        .map_err(|_| "cannot create the server signing key")?;
+    let server_key = load_or_create_signing_key(&data.join(SIGNING_KEY_FILE), created)?;
     if fleet_key.key_id() == server_key.key_id() {
         return Err("the placed fleet key matches the server signing key".into());
     }
@@ -141,6 +176,6 @@ fn build_enrolment_material(
         server_key_fingerprint,
         fleet_pinned_key,
         server_pinned_key,
-        created: CreatedKeyFiles(Vec::new()),
+        created: CreatedKeyFiles::new(),
     })
 }

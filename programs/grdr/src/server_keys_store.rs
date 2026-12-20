@@ -17,7 +17,9 @@ use grdr_schema::limits::ServerKeysLimits;
 use grdr_server_config::identity::{
     adopt_or_create_deployment_id, new_deployment_id, read_deployment_id,
 };
-use grdr_server_config::state_layout::{DEPLOYMENT_KEYS_FILE, DEPLOYMENT_KEYS_LOCK_FILE};
+use grdr_server_config::state_layout::{
+    DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, DEPLOYMENT_KEYS_LOCK_FILE,
+};
 use grdr_update::{
     KeyCustody, OnlineKeyContribution, SignatureAlgorithm, TufRole, tuf_role_name,
     validate_deployment_id,
@@ -107,6 +109,17 @@ impl KeyStore {
         ceremony_id: &str,
         requested: Option<&str>,
     ) -> Result<PlacedKeys, AirgapCliError> {
+        Ok(self.place_tracking_created(ceremony_id, requested)?.0)
+    }
+
+    /// Same as [`Self::place`], also returning paths this call newly created under the placement
+    /// lock (never lock files) so callers can roll back without deleting a concurrent writer's
+    /// keys.
+    pub(crate) fn place_tracking_created(
+        &self,
+        ceremony_id: &str,
+        requested: Option<&str>,
+    ) -> Result<(PlacedKeys, Vec<PathBuf>), AirgapCliError> {
         check_ceremony_id(ceremony_id)?;
         if let Some(id) = requested {
             validate_deployment_id(id)?;
@@ -135,11 +148,16 @@ impl KeyStore {
                 let adopted = self.adopt_deployment_id(&set.deployment_id)?;
                 self.check_pinned(&set, Some(&adopted))?;
             }
-            return self.export(&set, &roles, ceremony_id);
+            return Ok((self.export(&set, &roles, ceremony_id)?, Vec::new()));
         }
         let candidate = self.candidate_deployment_id(requested)?;
         let set = OnlineKeySet::place(self.port.as_ref(), &candidate, &names, Timestamp::now())?;
         let bytes = serde_json::to_vec_pretty(&set).map_err(|e| refused(e.to_string()))?;
+        let id_path = self.dir.join(DEPLOYMENT_ID_FILE);
+        let id_absent = matches!(
+            std::fs::symlink_metadata(&id_path),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+        );
         let adopted = self.adopt_deployment_id(&candidate)?;
         if adopted != candidate {
             return Err(other_deployment(&adopted));
@@ -153,7 +171,11 @@ impl KeyStore {
                 path.display()
             )));
         }
-        self.export(&set, &roles, ceremony_id)
+        let mut created = vec![path];
+        if id_absent {
+            created.push(id_path);
+        }
+        Ok((self.export(&set, &roles, ceremony_id)?, created))
     }
 
     fn check_existing_set_metadata(

@@ -462,13 +462,8 @@ async fn verify_request(
                 ConnectCode::FailedPrecondition,
             )));
         }
-        if let Err(error) = state.app.authenticate_endpoint_with_history(&proof) {
-            let checkin_binding = (uri.path() == CHECKIN_PATH && error.code == DEVICE_NOT_ENROLLED)
-                .then_some(proof.binding);
-            return Err(ProofFailure::Auth {
-                error,
-                checkin_binding,
-            });
+        if let Err(error) = state.app.claim_endpoint_nonce(&proof) {
+            return Err(auth_err(error));
         }
     }
     Ok((
