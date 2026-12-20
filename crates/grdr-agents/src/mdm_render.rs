@@ -7,7 +7,7 @@ use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::catalogue::AgentManifest;
+use crate::catalogue::{AgentManifest, HookInstallLayout};
 use crate::install_entries::{build_entry_for_manifest, format_hook_command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,12 @@ pub fn render_mdm_snippet(
     if !manifest.hook.supported {
         return Err(mdm_err(format!(
             "agent `{}` does not declare native hook control support",
+            manifest.id
+        )));
+    }
+    if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+        return Err(mdm_err(format!(
+            "agent `{}` loads its hook from a script, which a policy template cannot carry",
             manifest.id
         )));
     }

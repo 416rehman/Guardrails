@@ -708,6 +708,7 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
             reason_template: "local block".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -738,6 +739,7 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
             reason_template: "org block".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -819,6 +821,23 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
     guard.grants = vec![org_grant, local_owned_grant, local_queued_grant];
     guard.kill_switch = kill_switch;
     guard.fleet = crate::state::FleetEnrollment::Enrolled;
+    let intel_pack = grdr_intel::sign_org_intel_pack(
+        &fleet,
+        grdr_intel::OrgIntelPackDraft {
+            id: "org.intel.kept-out",
+            version: 7,
+            expires_at: exp,
+            mode: Mode::Ask,
+            signer_role: grdr_intel::OrgIntelSignerRole::Deployment,
+            pack: include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json"),
+        },
+    )
+    .expect("sign org intel pack");
+    guard.org_intel_watermarks.insert(
+        intel_pack.id.clone(),
+        grdr_intel::OrgIntelWatermark::active(&intel_pack),
+    );
+    guard.org_intel_packs = vec![intel_pack];
     fixture
         .state
         .prepare_engine_bundle_from_data(&mut guard)
@@ -841,6 +860,8 @@ fn assert_org_policy_and_floor_shed(fixture: &Fixture) {
         let guard = fixture.state.inner.lock().expect("lock");
         assert_eq!(guard.fleet, crate::state::FleetEnrollment::Unenrolled);
         assert_eq!(guard.kill_switch, KillSwitchState::Inactive);
+        assert!(guard.org_intel_packs.is_empty());
+        assert!(guard.org_intel_watermarks.is_empty());
         let pack_ids: Vec<&str> = guard.packs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(pack_ids, ["pack-local-custom"]);
         let grant_ids: Vec<&str> = guard.grants.iter().map(|g| g.grant_id.as_str()).collect();
@@ -1175,7 +1196,7 @@ fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
         };
     }
     assert!(
-        crate::enrol_settle::has_non_local_policy_for_standalone(&fixture.state),
+        crate::enrol_shed::has_non_local_policy_for_standalone(&fixture.state),
         "device-scoped freeze must be treated as non-local policy"
     );
     let forced = fixture.leave(true);
@@ -1184,7 +1205,7 @@ fn device_scoped_freeze_is_detected_and_shed_when_standalone() {
         fixture.state.inner.lock().expect("lock").kill_switch,
         grdr_model::KillSwitchState::Inactive
     );
-    assert!(!crate::enrol_settle::has_non_local_policy_for_standalone(
+    assert!(!crate::enrol_shed::has_non_local_policy_for_standalone(
         &fixture.state
     ));
 }
@@ -1313,7 +1334,7 @@ fn apply_server_terms_released_during_enrolling_rolls_back_and_retries_shed_fail
         fixture.state.inner.lock().expect("lock").server_enrolment,
         ServerEnrolment::Applied(_)
     ));
-    assert!(!crate::enrol_settle::has_non_local_policy_for_standalone(
+    assert!(!crate::enrol_shed::has_non_local_policy_for_standalone(
         &fixture.state
     ));
 }

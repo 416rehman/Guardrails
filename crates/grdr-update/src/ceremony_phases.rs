@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 use crate::ceremony::{CeremonyParticipant, RootCeremonyBundle, build_transcript};
+use crate::ceremony_custody::KeyCustody;
 use crate::ceremony_online::{
     OnlineKeyContribution, certify_online_keys, check_online_keys, online_participants,
     verify_draft_online_keys,
@@ -37,6 +38,8 @@ pub struct CeremonyContribution {
     pub root_kind: TufRootKind,
     pub role: String,
     pub environment: String,
+    /// How the custodian holds the private key, as its tooling states it.
+    pub custody: KeyCustody,
     pub key_id: String,
     pub public_key_b64: String,
     pub algorithm: SignatureAlgorithm,
@@ -69,6 +72,8 @@ pub struct SignDraftRequest<'a> {
     pub expected: &'a RootDraft,
     pub role: &'a str,
     pub environment: &'a str,
+    /// How this signer holds `keypair`; the draft must name the same custody for the role.
+    pub custody: KeyCustody,
     pub keypair: &'a SigningKeypair,
     pub now: Timestamp,
     pub expires_days: u32,
@@ -82,6 +87,7 @@ impl CeremonyContribution {
             root_kind: self.root_kind,
             role: self.role.trim().to_owned(),
             environment: self.environment.trim().to_owned(),
+            custody: self.custody,
             key_id: self.key_id.trim().to_owned(),
             public_key_b64: self.public_key_b64.trim().to_owned(),
             algorithm: self.algorithm,
@@ -103,12 +109,32 @@ impl RootDraft {
     }
 }
 
+/// A contribution of a key held in a file.
 pub fn contribute(
     ceremony_id: &str,
     root_kind: TufRootKind,
     role: &str,
     environment: &str,
     keypair: &SigningKeypair,
+) -> Result<CeremonyContribution, UpdateError> {
+    contribute_with_custody(
+        ceremony_id,
+        root_kind,
+        role,
+        environment,
+        keypair,
+        KeyCustody::File,
+    )
+}
+
+/// A contribution of `keypair`, held the way `custody` says.
+pub fn contribute_with_custody(
+    ceremony_id: &str,
+    root_kind: TufRootKind,
+    role: &str,
+    environment: &str,
+    keypair: &SigningKeypair,
+    custody: KeyCustody,
 ) -> Result<CeremonyContribution, UpdateError> {
     for (label, value) in [
         ("ceremony_id", ceremony_id),
@@ -126,6 +152,7 @@ pub fn contribute(
         root_kind,
         role: role.trim().to_owned(),
         environment: environment.trim().to_owned(),
+        custody,
         key_id: keypair.key_id().to_owned(),
         public_key_b64: keypair.public_key_b64(),
         algorithm: SignatureAlgorithm::Ed25519,
@@ -236,12 +263,13 @@ pub fn draft_deployment_root(
 /// draft's clock skew, lifetime, identity against `req.expected`, and every contribution of its
 /// own environment against verified digests before signing.
 pub fn sign_draft(req: &SignDraftRequest<'_>) -> Result<DraftSignature, UpdateError> {
-    let own_contribution = contribute(
+    let own_contribution = contribute_with_custody(
         &req.expected.ceremony_id,
         req.expected.root.root_kind,
         req.role,
         req.environment,
         req.keypair,
+        req.custody,
     )?;
     verify_sign_request(req, &own_contribution)?;
     let raw_draft = canonical_json(req.draft)?;
@@ -357,6 +385,7 @@ pub fn combine_draft(
             participant_id: format!("{}@{}", c.role, c.environment),
             role: c.role.clone(),
             environment: c.environment.clone(),
+            custody: c.custody,
             key_id: c.key_id.clone(),
             public_key_b64: c.public_key_b64.clone(),
             algorithm: c.algorithm,

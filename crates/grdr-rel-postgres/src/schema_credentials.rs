@@ -36,8 +36,23 @@ impl PostgresRelationalStore {
         let report = migration.apply_schema(apply)?;
         if apply != SchemaApply::Inspect {
             runtime.check_runtime_schema()?;
+            migration.check_provisioned_operator_role()?;
         }
         Ok(report)
+    }
+
+    pub(crate) fn check_provisioned_operator_role(&self) -> Result<(), CodedError> {
+        let pool = self.pool.as_ref().ok_or_else(|| {
+            CodedError::new(
+                CODE_PG_CONFIG,
+                "Validating the PostgreSQL operator role requires a migration database connection.",
+                "Provide the migration owner postgres:// DSN.",
+            )
+        })?;
+        let timeout = self.config.statement_timeout_ms;
+        crate::role_checks::verify_provisioned_operator_role(|sql| {
+            pool.execute_simple(sql, timeout)
+        })
     }
 }
 
@@ -63,7 +78,10 @@ fn invalid_migration_target() -> CodedError {
     )
 }
 
-fn same_database_separate_role(runtime: &PostgresTransport, migration: &PostgresTransport) -> bool {
+pub(crate) fn same_database_separate_role(
+    runtime: &PostgresTransport,
+    migration: &PostgresTransport,
+) -> bool {
     matches!(
         (runtime, migration),
         (

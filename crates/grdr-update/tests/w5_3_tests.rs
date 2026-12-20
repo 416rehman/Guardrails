@@ -12,9 +12,9 @@ use grdr_update::{
     AdmissionDecision, CeremonyContribution, CohortTelemetrySnapshot, DraftSignature,
     DualSignedPayload, FailClosedPqBackend, FipsMode, FipsSelfTestState, FreshnessVouchRequest,
     HaltReason, HandshakeContractOffer, HandshakePolicy, HandshakeResolution, HostOsProfile,
-    KatOutcome, LatencyDdSketch, ML_DSA_65_PUBKEY_BYTES, ML_DSA_65_SIG_BYTES, MirrorExportKind,
-    OperatorResumeStatement, PROJECT_ROOT_KEYS, PackKind, PqPolicyActivation, PqPublicKeyRecord,
-    PqSignatureEntry, PqVerifierBackend, ProjectCustodian, ReleasePublishStatus,
+    KatOutcome, KeyCustody, LatencyDdSketch, ML_DSA_65_PUBKEY_BYTES, ML_DSA_65_SIG_BYTES,
+    MirrorExportKind, OperatorResumeStatement, PROJECT_ROOT_KEYS, PackKind, PqPolicyActivation,
+    PqPublicKeyRecord, PqSignatureEntry, PqVerifierBackend, ProjectCustodian, ReleasePublishStatus,
     ResumeAuthorization, RollbackTargetKind, RolloutCoordinator, RolloutGatePolicy, RolloutPhase,
     RolloutScope, RootCeremonyBundle, RootDraft, RootKeyRole, RootMetadata, SignDraftRequest,
     SignatureAlgorithm, SignerClass, SnapshotMetadata, SnapshotTargetRef, TargetDescriptor,
@@ -321,6 +321,7 @@ fn deployment_root(
                 .sha256()?;
             let digests = BTreeMap::from([(role.clone(), digest)]);
             Ok::<_, Box<dyn Error>>(sign_draft(&SignDraftRequest {
+                custody: KeyCustody::File,
                 draft: &draft,
                 expected: &draft,
                 role: &role,
@@ -412,6 +413,7 @@ fn sign_as(
 ) -> Result<DraftSignature, Box<dyn Error>> {
     let digests = env_digests(draft, env, keys)?;
     Ok(sign_draft(&SignDraftRequest {
+        custody: KeyCustody::File,
         draft,
         expected: draft,
         role,
@@ -448,6 +450,7 @@ fn check_sign_time_and_keys(
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &future_draft,
             expected: &future_draft,
             role: "release-signer-root",
@@ -467,6 +470,7 @@ fn check_sign_time_and_keys(
         draft_project_root("ceremony-2026", contributions, stale_expires, stale_created)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &stale_draft,
             expected: &stale_draft,
             role: "release-signer-root",
@@ -484,6 +488,7 @@ fn check_sign_time_and_keys(
     let over_draft = draft_project_root("ceremony-2026", contributions, over_request, now)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &over_draft,
             expected: &over_draft,
             role: "release-signer-root",
@@ -507,6 +512,7 @@ fn check_sign_time_and_keys(
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &within_skew_draft,
             expected: &within_skew_draft,
             role: "release-signer-root",
@@ -530,6 +536,7 @@ fn check_sign_time_and_keys(
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &lagged_draft,
             expected: &lagged_draft,
             role: "release-signer-root",
@@ -551,6 +558,7 @@ fn check_sign_time_and_keys(
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &max_days_draft,
             expected: &max_days_draft,
             role: "release-signer-root",
@@ -582,6 +590,7 @@ fn check_sign_time_and_keys(
         draft_project_root("ceremony-2026", &sub_contributions, draft.root.expires, now)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &sub_draft,
             expected: &sub_draft,
             role: "release-signer-root",
@@ -599,6 +608,7 @@ fn check_sign_time_and_keys(
     partial_digests.remove("release-signer-content");
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft,
             expected: draft,
             role: "release-signer-root",
@@ -688,6 +698,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     let rebuilder_digests = env_digests(&draft, "rebuilder", &keys)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &draft,
             expected: &draft,
             role: "release-signer-root",
@@ -710,6 +721,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     )?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &draft,
             expected: &draft,
             role: "rebuilder-root",
@@ -729,6 +741,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     check(
         matches!(
             sign_draft(&SignDraftRequest {
+                custody: KeyCustody::File,
                 draft: &weakened,
                 expected: &draft,
                 role: "release-signer-root",
@@ -745,6 +758,7 @@ fn run_ceremony_mirror_test() -> Result<(), Box<dyn Error>> {
     let longer = draft_project_root("ceremony-2026", &contributions, ts(1_790_000_000), now)?;
     check(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &longer,
             expected: &draft,
             role: "release-signer-root",

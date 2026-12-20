@@ -51,7 +51,13 @@ pub fn compute_scoped_dedup_key(
     compute_dedup_key(organisation_id, rule_id, group_key, window_start_sec)
 }
 
-pub(super) fn correlation_container_key(corr: &CorrelationSpec, ev: &EventView<'_>) -> String {
+/// Names the window container an event of `rule_id` belongs to. Organisation-scope windows get one
+/// container per `(organisation, rule)`, so one rule's keys never evict another's (`docs/design/13` s.4).
+pub(super) fn correlation_container_key(
+    corr: &CorrelationSpec,
+    rule_id: &str,
+    ev: &EventView<'_>,
+) -> String {
     let has_session_key = corr.group_by.is_empty()
         || corr.group_by.iter().any(|g| {
             matches!(
@@ -63,7 +69,13 @@ pub(super) fn correlation_container_key(corr: &CorrelationSpec, ev: &EventView<'
     let is_org_scope =
         corr.scope == Some(DeploymentScope::Server) || (!has_session_key && !has_device_key);
     if is_org_scope {
-        format!("org:{}", ev.organisation_id)
+        format!(
+            "org:{}:{}:{}:{}",
+            ev.organisation_id.len(),
+            ev.organisation_id,
+            rule_id.len(),
+            rule_id
+        )
     } else if has_session_key {
         format!(
             "lin:{}:{}:{}",
@@ -394,4 +406,70 @@ pub(super) fn check_correlation_satisfied(
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use jiff::Timestamp;
+
+    use super::*;
+    use grdr_model::ActionClass;
+
+    fn org_scope() -> CorrelationSpec {
+        CorrelationSpec {
+            kind: CorrelationKind::EventCount,
+            group_by: vec!["destination.prefix".to_owned()],
+            timespan_secs: 60,
+            threshold: 2,
+            count_field: None,
+            distinct_field: None,
+            distinct_threshold: 0,
+            rules: Vec::new(),
+            scope: Some(DeploymentScope::Server),
+        }
+    }
+
+    fn event(org: &'static str) -> EventView<'static> {
+        EventView {
+            event_id: "e1",
+            session_id: "s1",
+            root_session_id: "s1",
+            organisation_id: org,
+            device_id: "d1",
+            device_name: "h1",
+            agent_name: "agent",
+            observed_at: Timestamp::UNIX_EPOCH,
+            action_class: ActionClass::NetRequest,
+            category: "net",
+            service: "proxy",
+            target: "t",
+            provenance_grade: 2,
+            fields: BTreeMap::new(),
+            list_fields: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn organisation_windows_are_partitioned_by_organisation_and_rule() {
+        let corr = org_scope();
+        let a_r1 = correlation_container_key(&corr, "rule.one", &event("org-a"));
+        let a_r2 = correlation_container_key(&corr, "rule.two", &event("org-a"));
+        let b_r1 = correlation_container_key(&corr, "rule.one", &event("org-b"));
+        assert_ne!(a_r1, a_r2);
+        assert_ne!(a_r1, b_r1);
+        assert_eq!(
+            a_r1,
+            correlation_container_key(&corr, "rule.one", &event("org-a"))
+        );
+    }
+
+    #[test]
+    fn length_prefixes_keep_organisation_and_rule_apart() {
+        let corr = org_scope();
+        let joined = correlation_container_key(&corr, "b:c", &event("a"));
+        let shifted = correlation_container_key(&corr, "c", &event("a:b"));
+        assert_ne!(joined, shifted);
+    }
 }

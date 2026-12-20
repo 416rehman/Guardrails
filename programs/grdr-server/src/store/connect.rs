@@ -17,8 +17,9 @@ use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIde
 use crate::auth::AuthContext;
 
 use super::AppState;
-use super::connect_mdm::{CODE_CONNECT_INVALID, default_installers, render_mdm_artifact};
-use super::connect_mdm_scripts::ScriptMaterial;
+use super::connect_mdm::{
+    CODE_CONNECT_INVALID, JoinMaterial, default_installers, render_mdm_artifact,
+};
 
 pub(crate) const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -321,7 +322,7 @@ impl AppState {
         let enrol_file = self.render_enrolment_file(&origin, &token)?;
         render_mdm_artifact(
             &req,
-            &ScriptMaterial {
+            &JoinMaterial {
                 origin: &origin,
                 enrol_file: &enrol_file,
                 key_in_file: !token.is_empty(),
@@ -366,7 +367,7 @@ impl AppState {
             server_origin: origin.to_owned(),
             deployment_id: self.fleet_replies.deployment_id().to_owned(),
             fleet_key: self
-                .signing_key
+                .fleet_signer()
                 .public_info_for(&KeyPurpose::fleet_delegable()),
             server_tls_anchors: self.device_endpoint.tls_anchors.clone(),
             server_spki_pins: Vec::new(),
@@ -376,7 +377,7 @@ impl AppState {
         let file = EnrolmentFile {
             version: ENROLMENT_FILE_VERSION,
             token: token.to_owned(),
-            signature: server.sign(&self.signing_key).map_err(|_| failed())?,
+            signature: server.sign(self.fleet_signer()).map_err(|_| failed())?,
             server,
         };
         toml::to_string(&file)
