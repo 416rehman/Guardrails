@@ -116,8 +116,8 @@ pub(crate) fn save_state(path: &Path, state: &LocalIntelState) -> Result<(), Int
 }
 
 pub(crate) fn derive_misp_record_id(raw_json: &str) -> Result<GrdrIntelId, IntelCliError> {
-    let digest = sha256_digest(raw_json.as_bytes());
-    let num = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 100_000;
+    let [b0, b1, b2, b3, ..] = sha256_digest(raw_json.as_bytes());
+    let num = u32::from_be_bytes([b0, b1, b2, b3]) % 100_000;
     let candidate = format!("GRDRI-2026-{num:05}");
     GrdrIntelId::parse(&candidate).map_err(|e| IntelCliError::Usage(e.to_string()))
 }

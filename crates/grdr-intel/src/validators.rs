@@ -264,20 +264,20 @@ pub(crate) fn is_valid_rfc3339(raw: &str) -> bool {
     if !date_ok {
         return false;
     }
-    let parse_digits = |start: usize, end: usize| -> Option<u32> {
-        let slice = raw.get(start..end)?;
+    let parse_digits = |input: &str, start: usize, end: usize| -> Option<u32> {
+        let slice = input.get(start..end)?;
         if !slice.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         slice.parse::<u32>().ok()
     };
     let (Some(year), Some(month), Some(day), Some(hour), Some(min), Some(sec)) = (
-        parse_digits(0, 4),
-        parse_digits(5, 7),
-        parse_digits(8, 10),
-        parse_digits(11, 13),
-        parse_digits(14, 16),
-        parse_digits(17, 19),
+        parse_digits(raw, 0, 4),
+        parse_digits(raw, 5, 7),
+        parse_digits(raw, 8, 10),
+        parse_digits(raw, 11, 13),
+        parse_digits(raw, 14, 16),
+        parse_digits(raw, 17, 19),
     ) else {
         return false;
     };
@@ -311,10 +311,7 @@ pub(crate) fn is_valid_rfc3339(raw: &str) -> bool {
     if rest.len() == 6
         && matches!(rest.as_bytes().first(), Some(&b'+' | &b'-'))
         && rest.as_bytes().get(3) == Some(&b':')
-        && let (Some(oh), Some(om)) = (
-            rest.get(1..3).and_then(|s| s.parse::<u32>().ok()),
-            rest.get(4..6).and_then(|s| s.parse::<u32>().ok()),
-        )
+        && let (Some(oh), Some(om)) = (parse_digits(rest, 1, 3), parse_digits(rest, 4, 6))
     {
         return oh <= 23 && om <= 59;
     }

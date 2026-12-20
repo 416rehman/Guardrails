@@ -1027,6 +1027,20 @@ mod tests {
             )
             .is_err()
         );
+        for bad_offset in ["2026-12-20T00:00:00++1:00", "2026-12-20T00:00:00-+1:+0"] {
+            let bad_off_ts = WithdrawalTombstone {
+                withdrawn_at: bad_offset.into(),
+                ..valid_tombstone.clone()
+            };
+            assert!(
+                verify_and_apply_withdrawal(
+                    &mut rec,
+                    bad_off_ts,
+                    &[("LabOne", &issuer_key.public_key_b64())]
+                )
+                .is_err()
+            );
+        }
         let non_author = WithdrawalTombstone {
             issuer_organisation: "LabTwo".into(),
             ..valid_tombstone.clone()
