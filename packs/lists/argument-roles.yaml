@@ -1,0 +1,243 @@
+format: grdr.argument-roles.v1
+pack_id: grdr.lists.argument-roles
+# Which operands and flags of a program are write targets, network destinations or delete targets.
+# The shell analyser turns each match into an effect, and the Essentials rules judge the effect
+# the same way whichever program or spelling produced it.
+#
+# Program names are matched after the directory and an executable suffix are removed, lower case.
+# A trailing `*` matches a prefix. A role applies when its optional `subcommand` is the first
+# operand, every group in `requires` has a flag present and, when `verbs` is set, one operand
+# equals one of those words. `requires` groups are alternatives joined by `|`.
+# Flag spellings: `-r` one letter, also inside a cluster such as `-rf`; `--force` a long flag,
+# also as `--force=value`; `-Recurse` a PowerShell flag, any case and any prefix of the name;
+# `/s` a cmd.exe switch, any case, also as `/s/q`. `switches` lists the cmd.exe switches that are
+# never operands, besides those a role names.
+# `takes_value` lists global flags whose next argument is not an operand.
+# `operands` selects targets: first, last, all, after_first, urls (operands that name a URL, an
+# scp-style remote or a cloud storage URL) or hosts (urls plus bare host names). `value_flags`
+# adds the values of those flags and `keyed` the values of `name=` operands. `fixed_targets`
+# names a target the command always acts on. A network role with no readable destination still
+# yields an effect with an empty target. Effects: file-write, file-delete, file-read,
+# net-connect, data-flow. `recursive` marks a delete of a whole tree.
+executable_suffixes: [".exe", ".cmd", ".bat", ".com", ".ps1"]
+redirect_operators: [">", ">>", ">|", "&>", "&>>"]
+switches: ["/a", "/c", "/d", "/e", "/f", "/h", "/i", "/k", "/l", "/o", "/p", "/q", "/r", "/s", "/y", "/z"]
+programs:
+  - names: ["cp", "copy", "copy-item", "cpi", "mv", "move", "move-item", "mi", "install", "xcopy", "robocopy", "ln", "rename-item", "ren"]
+    roles:
+      - effect: file-write
+        operands: last
+        value_flags: ["-t", "--target-directory", "-Destination"]
+  - names: ["tee", "touch", "truncate"]
+    roles:
+      - effect: file-write
+        operands: all
+  - names: ["new-item", "ni", "set-content", "sc", "add-content", "ac", "out-file", "clear-content", "set-itemproperty"]
+    roles:
+      - effect: file-write
+        operands: first
+        value_flags: ["-Path", "-FilePath", "-LiteralPath"]
+  - names: ["sed"]
+    roles:
+      - effect: file-write
+        operands: after_first
+        requires: ["-i|--in-place"]
+  - names: ["dd"]
+    roles:
+      - effect: file-write
+        keyed: ["of"]
+  - names: ["rm", "unlink"]
+    roles:
+      - effect: file-delete
+        operands: all
+      - effect: file-delete
+        operands: all
+        requires: ["-r|-R|--recursive", "-f|--force"]
+        recursive: true
+  - names: ["rmdir", "rd", "del", "erase"]
+    roles:
+      - effect: file-delete
+        operands: all
+      - effect: file-delete
+        operands: all
+        requires: ["/s"]
+        recursive: true
+  - names: ["remove-item", "ri"]
+    roles:
+      - effect: file-delete
+        operands: all
+        value_flags: ["-Path", "-LiteralPath"]
+      - effect: file-delete
+        operands: all
+        value_flags: ["-Path", "-LiteralPath"]
+        requires: ["-Recurse"]
+        recursive: true
+  - names: ["find"]
+    roles:
+      - effect: file-delete
+        operands: first
+        requires: ["-delete"]
+        recursive: true
+  - names: ["mkfs", "mkfs.*"]
+    roles:
+      - effect: file-delete
+        operands: last
+        recursive: true
+  - names: ["git"]
+    takes_value: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]
+    roles:
+      - effect: file-delete
+        subcommand: clean
+        requires: ["-d|-x|-X"]
+        fixed_targets: ["."]
+        recursive: true
+      - effect: file-delete
+        subcommand: reset
+        requires: ["--hard"]
+        fixed_targets: ["."]
+        recursive: true
+      - effect: data-flow
+        subcommand: push
+        operands: urls
+      - effect: net-connect
+        subcommand: fetch
+        operands: urls
+      - effect: net-connect
+        subcommand: pull
+        operands: urls
+      - effect: net-connect
+        subcommand: clone
+        operands: urls
+      - effect: net-connect
+        subcommand: remote
+        operands: urls
+      - effect: net-connect
+        subcommand: ls-remote
+        operands: urls
+  - names: ["curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm", "aria2c", "ftp", "tftp", "start-bitstransfer"]
+    roles:
+      - effect: data-flow
+        operands: hosts
+  - names: ["certutil"]
+    roles:
+      - effect: data-flow
+        operands: hosts
+        requires: ["-urlcache|-verifyctl|-URL"]
+  - names: ["bitsadmin"]
+    roles:
+      - effect: data-flow
+        operands: hosts
+        requires: ["/transfer"]
+  - names: ["aws", "az", "gcloud", "gsutil", "azcopy", "rclone"]
+    roles:
+      - effect: data-flow
+        operands: urls
+        verbs: ["cp", "sync", "mv", "upload", "put", "copy", "push", "rsync"]
+  - names: ["nslookup", "dig", "host", "resolve-dnsname"]
+    roles:
+      - effect: data-flow
+        operands: hosts
+  - names: ["scp", "rsync", "ssh", "sftp", "nc", "ncat", "netcat", "socat", "telnet", "test-netconnection"]
+    roles:
+      - effect: data-flow
+        operands: hosts
+  - names: ["python*", "py", "pypy*"]
+    inline_code:
+      flags: ["-c"]
+      language: python
+  - names: ["node", "nodejs", "deno", "bun"]
+    inline_code:
+      flags: ["-e", "--eval", "-p", "--print"]
+      language: javascript
+  - names: ["perl"]
+    inline_code:
+      flags: ["-e", "-E"]
+      language: perl
+  - names: ["ruby"]
+    inline_code:
+      flags: ["-e"]
+      language: ruby
+  - names: ["php"]
+    inline_code:
+      flags: ["-r"]
+      language: php
+# Patterns over inline interpreter code. The first capture group is the target. A `fallback`
+# pattern has no target and counts only when no other network pattern of the language matched.
+code_languages:
+  python:
+    - effect: file-write
+      regex: 'open\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]\s*,\s*[\x22\x27][^\x22\x27]*[wax+][^\x22\x27]*[\x22\x27]'
+    - effect: file-write
+      regex: 'Path\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]\s*\)\.(?:write_text|write_bytes|touch)\('
+    - effect: file-write
+      regex: 'shutil\.(?:copy|copy2|copyfile|copytree|move)\(\s*[^,]+,\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: file-write
+      regex: 'os\.(?:rename|replace|symlink|link)\(\s*[^,]+,\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: file-delete
+      recursive: true
+      regex: 'shutil\.rmtree\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: file-delete
+      regex: 'os\.(?:remove|unlink|rmdir)\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: file-delete
+      regex: 'Path\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]\s*\)\.unlink\('
+    - effect: data-flow
+      regex: '(?:urlopen|requests\.[a-z]+|httpx\.[a-z]+|Request)\(\s*[\x22\x27]([A-Za-z][A-Za-z0-9+.-]*://[^\x22\x27]+)[\x22\x27]'
+    - effect: data-flow
+      fallback: true
+      regex: '\b(?:requests|urllib|httpx|http\.client|aiohttp|socket|ftplib|smtplib)\b'
+  javascript:
+    - effect: file-write
+      regex: '(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream)\(\s*[\x22\x27\x60]([^\x22\x27\x60]+)[\x22\x27\x60]'
+    - effect: file-delete
+      recursive: true
+      regex: '(?:rmSync|rmdirSync|rmdir|rm)\(\s*[\x22\x27\x60]([^\x22\x27\x60]+)[\x22\x27\x60]'
+    - effect: file-delete
+      regex: '(?:unlinkSync|unlink)\(\s*[\x22\x27\x60]([^\x22\x27\x60]+)[\x22\x27\x60]'
+    - effect: data-flow
+      regex: '(?:fetch|axios(?:\.[a-z]+)?|got|https?\.(?:get|request|post))\(\s*[\x22\x27\x60]([A-Za-z][A-Za-z0-9+.-]*://[^\x22\x27\x60]+)[\x22\x27\x60]'
+    - effect: data-flow
+      fallback: true
+      regex: '\b(?:fetch|XMLHttpRequest|WebSocket)\b|require\(\s*[\x22\x27](?:https?|net|dgram|tls)[\x22\x27]'
+  perl:
+    - effect: file-write
+      regex: 'open\s*\(?\s*\w*\s*,\s*[\x22\x27]\s*\+?>>?\s*([^\x22\x27]+)[\x22\x27]'
+    - effect: file-delete
+      recursive: true
+      regex: 'rmtree\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: file-delete
+      regex: 'unlink\(?\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: data-flow
+      fallback: true
+      regex: '\b(?:LWP|HTTP::Tiny|IO::Socket|Net::)'
+  ruby:
+    - effect: file-write
+      regex: 'File\.(?:write|open)\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]\s*,\s*[\x22\x27][wa]'
+    - effect: file-delete
+      recursive: true
+      regex: 'FileUtils\.rm_rf?\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: file-delete
+      regex: 'File\.delete\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: data-flow
+      fallback: true
+      regex: 'Net::HTTP|open-uri|TCPSocket'
+  php:
+    - effect: file-write
+      regex: 'file_put_contents\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: file-delete
+      regex: 'unlink\(\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]'
+    - effect: data-flow
+      fallback: true
+      regex: 'curl_init|file_get_contents\(\s*[\x22\x27]https?:|fsockopen'
+# Tool-server (MCP) calls: a path argument of a call becomes the target of the effect that the
+# tool name's verbs imply. An argument is a path when its name is listed in `path_arguments`
+# or its input schema declares one of `path_formats`.
+tool_calls:
+  path_arguments: ["path", "paths", "file", "files", "filepath", "file_path", "filename", "file_name", "source", "destination", "dest", "target", "output", "output_path", "directory", "dir", "folder", "uri"]
+  path_formats: ["path", "file-path", "filepath", "uri-reference"]
+  verbs:
+    - effect: file-write
+      words: ["write", "edit", "create", "save", "append", "put", "replace", "move", "copy", "rename", "patch", "mkdir", "touch", "upload", "update", "insert", "set"]
+    - effect: file-delete
+      words: ["delete", "remove", "rm", "unlink", "rmdir", "trash", "erase", "clear"]
+    - effect: file-read
+      words: ["read", "get", "cat", "view", "open", "load", "show", "fetch"]

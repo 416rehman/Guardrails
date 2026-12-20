@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "smtp_smart_host"
+transport = "smtp_smart_host"
+feed_preferences = "email"
+streams = ["finding", "approval"]
+settings = ["config"]
+required_settings = ["config"]
+
+[auth]
+schemes = ["none"]

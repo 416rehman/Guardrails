@@ -2040,7 +2040,7 @@ mod tests {
                 .remedy
                 .as_deref()
                 .is_some_and(|r| r.contains("RB-07") && !r.contains("RB-11"))),
-            "{explicit_checks:?}"
+            "expected near-expiry certificate check remedy to reference RB-07 instead of RB-11"
         );
 
         let leaf_only_pki = make_test_pki(now_s, 60, [127, 0, 0, 1], "localhost", true);

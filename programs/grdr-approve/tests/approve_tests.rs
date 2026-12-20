@@ -508,6 +508,34 @@ fn a_cancelled_time_lock_submits_nothing() {
 }
 
 #[test]
+fn a_finished_decision_is_reported_in_the_prompts_language() {
+    let surface = ScriptedSurface {
+        time_lock: grdr_approve::os_surface::TimeLockOutcome::Cancelled,
+        presented: std::cell::Cell::new(false),
+    };
+    let mut prompt = device_prompt(ApprovalKind::ConfirmWidening).expect("prompt");
+    let mut report = grdr_approve::decision::execute_approval_decision(
+        &decision_env(),
+        &surface,
+        &prompt,
+        ActionClass::ConfigChange,
+    )
+    .expect("cancel is a denial, not an error");
+    assert_eq!(report.summary_line(), "Decision: Denied");
+
+    report.status = grdr_approve::prompt::DecisionStatus::Approved;
+    report.choice = ApprovalChoice::AllowOneHour;
+    assert_eq!(report.summary_line(), "Decision: Allowed for one hour");
+
+    report.status = grdr_approve::prompt::DecisionStatus::ProposalSubmitted;
+    assert_eq!(report.summary_line(), "Decision: Proposal submitted");
+
+    prompt.locale = Locale::EnXa;
+    report.prompt = prompt;
+    assert_ne!(report.summary_line(), "Decision: Proposal submitted");
+}
+
+#[test]
 fn freezing_is_exempt_from_the_time_lock_but_resuming_is_locked() {
     let rule_id = rule_id_for_class(SpecialActionClass::KillSwitch).expect("manifest rule");
     let mut input = device_input(ApprovalKind::ConfirmWidening, rule_id);

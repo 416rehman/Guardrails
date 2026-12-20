@@ -56,7 +56,8 @@ cargo run -p grdr-server --features demo-seed -- `
   --operator-bind 127.0.0.1:8788 `
   --web-dir web/dist `
   --operator-web-dir web/dist-operator `
-  --cors-origins 'http://localhost:5173,http://127.0.0.1:5173' `
+  --allowed-origin http://localhost:5173 `
+  --allowed-origin http://127.0.0.1:5173 `
   --operator-cors-origins 'http://localhost:5174,http://127.0.0.1:5174' `
   --demo-seed `
   --data-dir ./grdr-data
