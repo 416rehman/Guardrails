@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 mod generated;
 
 pub use generated::{GENERATED_BRAND_NAME, PresentedValue, present_enum};
