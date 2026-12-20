@@ -22,7 +22,6 @@ resource "tls_self_signed_cert" "ca" {
     "cert_signing",
     "crl_signing",
     "digital_signature",
-    "key_encipherment",
   ]
 }
 
@@ -65,7 +64,6 @@ resource "tls_locally_signed_cert" "console" {
 
   allowed_uses = [
     "digital_signature",
-    "key_encipherment",
     "server_auth",
   ]
 }
@@ -111,7 +109,6 @@ resource "tls_locally_signed_cert" "operator" {
 
   allowed_uses = [
     "digital_signature",
-    "key_encipherment",
     "server_auth",
   ]
 }

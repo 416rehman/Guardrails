@@ -23,7 +23,7 @@ output "backup_container_name" {
 
 output "backup_storage_account_endpoint" {
   value       = coalesce(var.backup_storage_account_endpoint, azurerm_storage_account.this.primary_blob_endpoint)
-  description = "Blob endpoint hosting the backup container."
+  description = "Blob endpoint hosting the backup container (exported only; not passed into helm_release.grdr_server)."
 }
 
 output "key_vault_uri" {

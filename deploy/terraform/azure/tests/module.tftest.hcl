@@ -142,7 +142,7 @@ run "reject_same_operator_host_d70" {
     server_image_digest              = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
   }
 
-  expect_failures = [module.server.helm_release.grdr_server]
+  expect_failures = [var.operator_host]
 }
 
 run "reject_empty_server_secret" {
@@ -171,7 +171,7 @@ run "reject_case_normalized_operator_host_d70" {
     server_image_digest              = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
   }
 
-  expect_failures = [module.server.helm_release.grdr_server]
+  expect_failures = [var.operator_host]
 }
 
 run "reject_loopback_operator_cidr" {

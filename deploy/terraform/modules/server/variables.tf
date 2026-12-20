@@ -40,7 +40,7 @@ variable "chart_repository" {
 
 variable "chart_version" {
   type        = string
-  description = "Published chart version. Null installs the newest published chart; pin it for repeatable applies."
+  description = "Published chart version. Null installs the newest published chart; pin it for repeatable applies (OCI publishing tracked in #1361)."
   default     = null
 }
 
@@ -120,12 +120,12 @@ variable "database_runtime_username" {
 
 variable "database_operator_username" {
   type        = string
-  description = "Isolated operator-realm role (D-70) granted only operator_kv by migrations."
+  description = "Isolated operator-realm role (D-70) granted only operator_kv by migrations; must be grdr_operator."
   default     = "grdr_operator"
 
   validation {
-    condition     = can(regex("^[a-z_][a-z0-9_]{0,62}$", var.database_operator_username))
-    error_message = "database_operator_username must be a valid lowercase PostgreSQL identifier."
+    condition     = var.database_operator_username == "grdr_operator"
+    error_message = "database_operator_username must be grdr_operator to match crates/grdr-rel-postgres/src/migrations.rs."
   }
 }
 

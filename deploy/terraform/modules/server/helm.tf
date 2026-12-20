@@ -77,6 +77,11 @@ resource "helm_release" "grdr_server" {
       condition     = local.normalized_operator_host != local.normalized_ingress_host
       error_message = "D-70 requires operator_host to differ from ingress_host."
     }
+
+    precondition {
+      condition     = var.operator_client_ca_existing_secret == "" || (var.operator_proxy_tls_secret_name != null && length(trimspace(var.operator_proxy_tls_secret_name)) > 0)
+      error_message = "Supply operator_proxy_tls_secret_name whenever operator_client_ca_existing_secret is configured so ingress verifies the Operator backend CA explicitly."
+    }
   }
 
   depends_on = [

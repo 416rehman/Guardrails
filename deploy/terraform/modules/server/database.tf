@@ -5,7 +5,7 @@ locals {
   database_url_key           = "database-url"
   database_migration_url_key = "migration-url"
   database_operator_url_key  = "operator-url"
-  database_authority         = "${var.database.host}:${var.database.port}/${var.database.name}"
+  database_authority         = "${strcontains(var.database.host, ":") ? "[${var.database.host}]" : var.database.host}:${var.database.port}/${var.database.name}"
   database_dsn_query         = "?sslmode=verify-full"
 
   database_roles_distinct = (
@@ -123,7 +123,8 @@ resource "kubernetes_job_v1" "database_roles" {
   }
 
   spec {
-    backoff_limit = 6
+    backoff_limit              = 6
+    ttl_seconds_after_finished = 300
 
     template {
       metadata {
@@ -131,7 +132,8 @@ resource "kubernetes_job_v1" "database_roles" {
       }
 
       spec {
-        restart_policy = "OnFailure"
+        automount_service_account_token = false
+        restart_policy                  = "OnFailure"
 
         security_context {
           run_as_non_root = true

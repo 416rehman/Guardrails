@@ -85,6 +85,11 @@ variable "geo_backup_user_assigned_identity_id" {
   type        = string
   description = "Optional user-assigned managed identity ID authorized for geo_backup_key_vault_key_id. Defaults to the primary CMK identity."
   default     = null
+
+  validation {
+    condition     = var.geo_backup_user_assigned_identity_id == null || length(trimspace(var.geo_backup_user_assigned_identity_id)) > 0
+    error_message = "geo_backup_user_assigned_identity_id must be null or non-empty."
+  }
 }
 
 variable "backup_container_name" {
@@ -106,7 +111,7 @@ variable "backup_container_resource_id" {
 
 variable "backup_storage_account_endpoint" {
   type        = string
-  description = "Optional blob endpoint of an external backup storage account (for reference and outputs)."
+  description = "Optional blob endpoint of an external backup storage account (exported as an output only; not wired into helm_release.grdr_server)."
   default     = null
 }
 
@@ -149,8 +154,11 @@ variable "operator_host" {
   description = "Distinct hostname for D-70 operator plane ingress."
 
   validation {
-    condition     = length(trimspace(var.operator_host)) > 0
-    error_message = "operator_host must be configured separately from ingress_host (D-70)."
+    condition = (
+      length(trimspace(var.operator_host)) > 0 &&
+      trimsuffix(lower(trimspace(var.operator_host)), ".") != trimsuffix(lower(trimspace(var.ingress_host)), ".")
+    )
+    error_message = "operator_host must be non-empty and differ from ingress_host (D-70)."
   }
 }
 
@@ -243,7 +251,7 @@ variable "database_existing_secret" {
 
 variable "database_owner_password" {
   type        = string
-  description = "Optional PostgreSQL owner password used only when password authentication is enabled externally. Azure Flexible Server stays Entra-only by default."
+  description = "Optional PostgreSQL owner password used only when password authentication is enabled externally. Azure Flexible Server stays Entra-only (password_auth_enabled = false), so leave this null unless password auth is enabled."
   default     = null
   sensitive   = true
 }
@@ -256,8 +264,13 @@ variable "database_runtime_username" {
 
 variable "database_operator_username" {
   type        = string
-  description = "Isolated operator-realm PostgreSQL role (D-70)."
+  description = "Isolated operator-realm PostgreSQL role (D-70); must stay grdr_operator to match migrations."
   default     = "grdr_operator"
+
+  validation {
+    condition     = var.database_operator_username == "grdr_operator"
+    error_message = "database_operator_username must be grdr_operator to match server migrations."
+  }
 }
 
 variable "database_ca_cert_pem" {
@@ -280,7 +293,7 @@ variable "chart_repository" {
 
 variable "chart_version" {
   type        = string
-  description = "Published grdr-server chart version. Null selects the latest published version."
+  description = "Published grdr-server chart version (pin for repeatable applies; see #1361 for OCI chart publishing)."
   default     = null
 }
 

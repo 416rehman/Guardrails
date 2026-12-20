@@ -158,8 +158,11 @@ variable "operator_host" {
   description = "Distinct hostname for D-70 operator plane ingress."
 
   validation {
-    condition     = length(trimspace(var.operator_host)) > 0
-    error_message = "operator_host must be configured separately from ingress_host (D-70)."
+    condition = (
+      length(trimspace(var.operator_host)) > 0 &&
+      trimsuffix(lower(trimspace(var.operator_host)), ".") != trimsuffix(lower(trimspace(var.ingress_host)), ".")
+    )
+    error_message = "operator_host must be non-empty and differ from ingress_host (D-70)."
   }
 }
 
@@ -260,8 +263,13 @@ variable "database_runtime_username" {
 
 variable "database_operator_username" {
   type        = string
-  description = "Isolated operator-realm PostgreSQL role (D-70)."
+  description = "Isolated operator-realm PostgreSQL role (D-70); must stay grdr_operator to match migrations."
   default     = "grdr_operator"
+
+  validation {
+    condition     = var.database_operator_username == "grdr_operator"
+    error_message = "database_operator_username must be grdr_operator to match server migrations."
+  }
 }
 
 variable "database_ca_cert_pem" {
@@ -284,7 +292,7 @@ variable "chart_repository" {
 
 variable "chart_version" {
   type        = string
-  description = "Published grdr-server chart version. Null selects the latest published version."
+  description = "Published grdr-server chart version (pin for repeatable applies; see #1361 for OCI chart publishing)."
   default     = null
 }
 

@@ -97,10 +97,13 @@ resource "google_kms_crypto_key_iam_member" "gcs_cmek" {
 }
 
 resource "google_kms_crypto_key_iam_member" "backup_gcs_cmek" {
-  count         = local.create_backup_bucket && var.backup_project_id != null && var.backup_project_id != var.project_id ? 1 : 0
+  count = local.create_backup_bucket && (
+    (var.backup_kms_key_id != null && var.backup_kms_key_id != google_kms_crypto_key.this.id) ||
+    (var.backup_project_id != null && var.backup_project_id != var.project_id)
+  ) ? 1 : 0
   crypto_key_id = local.backup_kms_key_id
   role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
-  member        = "serviceAccount:${data.google_storage_project_service_account.backup_gcs[0].email_address}"
+  member        = var.backup_project_id != null && var.backup_project_id != var.project_id ? "serviceAccount:${data.google_storage_project_service_account.backup_gcs[0].email_address}" : "serviceAccount:${data.google_storage_project_service_account.gcs.email_address}"
 }
 
 resource "google_kms_crypto_key_iam_member" "cloudsql_cmek" {
