@@ -335,17 +335,29 @@ impl Bff {
         let is_preview = crate::confirm::is_preview_request(request.headers());
         let passkey_header = single_header(request.headers(), "x-grdr-passkey-proof")
             .map(|id| format!("passkey:{id}"));
-        let proof_age = if is_preview {
+        let proof = if is_preview {
             None
         } else {
             self.spend_passkey_proof(request, &session.value).await?
         };
-        if let Some(age_s) = proof_age {
-            request.extensions_mut().insert(PasskeyProof { age_s });
+        let proof_age = proof.as_ref().map(|spent| spent.age_s);
+        if let Some(spent) = &proof {
+            request
+                .extensions_mut()
+                .insert(PasskeyProof { age_s: spent.age_s });
         }
         let base_confirm = parse_confirm_assertion(request.headers(), ConfirmAssertion::None);
-        let confirmation = if proof_age.is_some() {
-            base_confirm.with_step_up_proof(passkey_header.unwrap_or_else(|| "passkey".to_owned()))
+        let confirmation = if let Some(spent) = proof {
+            let proven_grade = if spent.backup_eligible {
+                grdr_model::ApprovalGrade::G1
+            } else {
+                grdr_model::ApprovalGrade::G3
+            };
+            base_confirm.with_step_up_proof(crate::auth::ApprovalProofMeta {
+                proof_ref: passkey_header.unwrap_or_else(|| "passkey".to_owned()),
+                proven_grade,
+                backup_eligible: spent.backup_eligible,
+            })
         } else {
             base_confirm
         };

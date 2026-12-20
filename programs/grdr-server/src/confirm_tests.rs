@@ -622,6 +622,7 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
             nonce: reid_nonce.clone(),
             typed_name: None,
             step_up_ref: None,
+            step_up_meta: None,
             approval_key_registered: false,
         },
     };
@@ -2028,7 +2029,12 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
 #[tokio::test]
 async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_audit_entries() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let (console, _) = routers(state.clone(), confirm_security());
+    let mut sec = confirm_security();
+    sec.step_up_public_keys.insert(
+        "alice@acme.example".to_owned(),
+        signing_key("alice").public_key_b64(),
+    );
+    let (console, _) = routers(state.clone(), sec);
     let auth = format!("Bearer {ADMIN_TOK}");
 
     // Seed a pending approval via VerdictService/Evaluate.
@@ -2097,6 +2103,15 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
     .unwrap();
     let preview = rpc_preview(&console, ADMIN_TOK, decide_path, &decide_bytes).await;
     let nonce = preview.nonce.unwrap();
+    let (chal, sig) = cli_step_up_headers(
+        &console,
+        ADMIN_TOK,
+        "alice",
+        "alice@acme.example",
+        decide_path,
+        &decide_bytes,
+    )
+    .await;
     let (st_dec, _, dec_val) = send_raw(
         &console,
         Method::POST,
@@ -2106,6 +2121,8 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
             ("content-type", "application/json"),
             ("connect-protocol-version", "1"),
             (NONCE_HEADER, &nonce),
+            (CHALLENGE_HEADER, &chal),
+            (PROOF_HEADER, &sig),
         ],
         decide_bytes,
     )

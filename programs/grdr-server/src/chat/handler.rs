@@ -10,8 +10,7 @@ use grdr_integrations::{
     chat_callback_json, verify_chat_callback_action, verify_chat_callback_signature,
 };
 use grdr_model::{
-    ApprovalGrade, ApprovalRequest, ApprovalState, DecideApprovalInput, FindingClass, GrantScope,
-    KillSwitchState, PolicyPack,
+    ApprovalGrade, ApprovalRequest, ApprovalState, FindingClass, KillSwitchState, PolicyPack,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -202,14 +201,13 @@ pub(super) async fn callback(
         tracing::warn!(error = %err, "chat callback refused");
         return refused();
     }
-    let input = DecideApprovalInput {
-        approve: true,
-        scope: Some(GrantScope::Once),
-        note: Some(APPROVAL_NOTE.to_owned()),
-        actor: Some(principal.clone()),
-    };
     match state
-        .decide_approval(&spec.organisation_id, &approval.id, input)
+        .decide_approval_from_chat(
+            &spec.organisation_id,
+            &approval.id,
+            principal,
+            APPROVAL_NOTE,
+        )
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),

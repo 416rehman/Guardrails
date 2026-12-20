@@ -4,19 +4,23 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput, Finding, Grant,
-    GrantScope, KillAction, KillScope, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
-    UpdateFindingInput,
+    ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput,
+    Finding, Grant, GrantScope, KillAction, KillScope, KillSwitchInput, KillSwitchState,
+    SigningKeypairExt as _, UpdateFindingInput,
 };
 use grdr_proto::common::CollectionKind;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::AuthContext;
+use crate::auth::{ApprovalProofMeta, AuthContext};
 
 use super::AppState;
+use super::approval_decision::{
+    check_self_approval, evaluate_quorum_vote, rule_approval_policy, sign_grant_with,
+    validate_approval_proof,
+};
 use super::kv::{Expect, tenant_key, tenant_prefix};
 use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, owns_unassigned};
 
@@ -142,40 +146,75 @@ impl AppState {
         Some(ApprovalRequester { session_id, person })
     }
 
-    pub async fn decide_approval(
+    pub(crate) async fn decide_approval_from_chat(
         &self,
         org_id: &str,
         approval_id: &str,
-        input: DecideApprovalInput,
+        principal: &str,
+        note: &str,
     ) -> Result<ApprovalRequest, CodedError> {
-        self.decide_approval_with_auth(org_id, approval_id, input, None)
-            .await
+        let proof = ApprovalProofMeta {
+            proof_ref: format!("chat:{principal}"),
+            proven_grade: ApprovalGrade::G0,
+            backup_eligible: false,
+        };
+        self.decide_approval_inner(
+            org_id,
+            approval_id,
+            DecideApprovalInput {
+                approve: true,
+                scope: Some(GrantScope::Once),
+                note: Some(note.to_owned()),
+                actor: None,
+            },
+            principal,
+            Some(proof),
+            None,
+            |grant| self.signing_key.sign_grant(grant),
+        )
+        .await
     }
 
     pub(crate) async fn decide_approval_as(
         &self,
         approval_id: &str,
-        mut input: DecideApprovalInput,
+        input: DecideApprovalInput,
         auth: &AuthContext,
     ) -> Result<ApprovalRequest, CodedError> {
-        input.actor = Some(auth.principal_id.clone());
-        self.decide_approval_with_auth(&auth.tenant_id, approval_id, input, Some(auth))
-            .await
+        let proof = auth.confirmation.approval_proof();
+        self.decide_approval_inner(
+            &auth.tenant_id,
+            approval_id,
+            input,
+            &auth.principal_id,
+            proof,
+            Some(auth),
+            |grant| self.signing_key.sign_grant(grant),
+        )
+        .await
     }
 
-    async fn decide_approval_with_auth(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn decide_approval_inner(
         &self,
         org_id: &str,
         approval_id: &str,
         input: DecideApprovalInput,
+        actor: &str,
+        proof: Option<ApprovalProofMeta>,
         auth: Option<&AuthContext>,
+        sign_fn: impl FnOnce(&mut Grant) -> Result<(), grdr_crypto::CryptoError>,
     ) -> Result<ApprovalRequest, CodedError> {
+        let actor = actor.trim();
+        if actor.is_empty() {
+            return Err(CodedError::new(
+                CODE_POLICY_DENIED,
+                "An authenticated approver principal is required.",
+                "Sign in and retry.",
+            ));
+        }
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
-        let actor = auth
-            .map(|a| a.principal_id.clone())
-            .or(input.actor)
-            .unwrap_or_else(|| "console-operator".into());
         let note = input.note.unwrap_or_default();
         let scope = input.scope.unwrap_or(GrantScope::Session);
 
@@ -207,6 +246,7 @@ impl AppState {
                         if let Some(slot) = guard.approvals.get_mut(idx) {
                             slot.state = ApprovalState::Expired { expired_at: now };
                         }
+                        guard.approval_quorum.remove(&req.id);
                         self.persist_store(&guard)?;
                         return Err(CodedError::new(
                             CODE_CONFLICT,
@@ -224,58 +264,114 @@ impl AppState {
                     }
                 }
 
-                let new_state = if input.approve {
-                    let grant_id = format!("grn_{}", Uuid::now_v7().simple());
-                    let (expires_at, remaining_uses) = match scope {
-                        GrantScope::Once => (Some(add_seconds(now, 300)), Some(1)),
-                        GrantScope::Session => (Some(add_seconds(now, 14_400)), None),
-                        GrantScope::OneHour => (Some(add_seconds(now, 3_600)), None),
+                let (new_state, audit_kind, base_summary, pending_quorum, final_grant) =
+                    if input.approve {
+                        let rule_policy =
+                            rule_approval_policy(guard.packs_for(org_id), &req.rule_id, now);
+                        let required_grade = req.required_grade.max(rule_policy.min_grade);
+                        let device_owner = guard
+                            .device_owners
+                            .get(&req.device_id)
+                            .filter(|owner| owner.bound_at <= req.requested_at)
+                            .map(|owner| owner.user_id.clone());
+                        let requester_person = self
+                            .session_sponsor(org_id, &req.session_id)
+                            .or(device_owner);
+                        check_self_approval(
+                            &guard,
+                            &req,
+                            actor,
+                            requester_person.as_deref(),
+                            required_grade,
+                            &rule_policy,
+                        )?;
+                        let proven_grade = validate_approval_proof(required_grade, proof.as_ref())?;
+                        let (quorum_votes, final_grade) = if rule_policy.requires_quorum() {
+                            let (votes, resolved) =
+                                evaluate_quorum_vote(&guard, org_id, &req.id, actor, proven_grade)?;
+                            (Some(votes), resolved)
+                        } else {
+                            (None, Some(proven_grade))
+                        };
+                        if let Some(grant_grade) = final_grade {
+                            let grant_id = format!("grn_{}", Uuid::now_v7().simple());
+                            let (expires_at, remaining_uses) = match scope {
+                                GrantScope::Once => (Some(add_seconds(now, 300)), Some(1)),
+                                GrantScope::Session => (Some(add_seconds(now, 14_400)), None),
+                                GrantScope::OneHour => (Some(add_seconds(now, 3_600)), None),
+                            };
+                            let mut grant = Grant {
+                                grant_id: grant_id.clone(),
+                                rule_id: req.rule_id.clone(),
+                                session_id: req.session_id.clone(),
+                                device_id: req.device_id.clone(),
+                                action_class: req.action_class,
+                                target_pattern: req.target.clone(),
+                                scope,
+                                grade: grant_grade,
+                                granted_at: now,
+                                expires_at,
+                                remaining_uses,
+                                note: note.clone(),
+                                key_id: None,
+                                signature: None,
+                            };
+                            sign_grant_with(&mut grant, sign_fn)?;
+                            (
+                                Some(ApprovalState::Approved {
+                                    grant_id,
+                                    scope,
+                                    decided_at: now,
+                                    note: note.clone(),
+                                }),
+                                "approval.granted",
+                                format!("Approved `{}` for {}", req.target, req.agent_name),
+                                None,
+                                Some(grant),
+                            )
+                        } else {
+                            (
+                                None,
+                                "approval.quorum_recorded",
+                                format!(
+                                    "Recorded quorum approval 1/2 for `{}` ({})",
+                                    req.target, req.agent_name
+                                ),
+                                quorum_votes,
+                                None,
+                            )
+                        }
+                    } else {
+                        (
+                            Some(ApprovalState::Denied {
+                                decided_at: now,
+                                note: note.clone(),
+                            }),
+                            "approval.denied",
+                            format!("Denied `{}` for {}", req.target, req.agent_name),
+                            None,
+                            None,
+                        )
                     };
-                    let mut grant = Grant {
-                        grant_id: grant_id.clone(),
-                        rule_id: req.rule_id.clone(),
-                        session_id: req.session_id.clone(),
-                        device_id: req.device_id.clone(),
-                        action_class: req.action_class,
-                        target_pattern: req.target.clone(),
-                        scope,
-                        grade: req.required_grade,
-                        granted_at: now,
-                        expires_at,
-                        remaining_uses,
-                        note: note.clone(),
-                        key_id: None,
-                        signature: None,
-                    };
-                    let _ = self.signing_key.sign_grant(&mut grant);
-                    guard.grants.insert(0, grant);
-                    ApprovalState::Approved {
-                        grant_id,
-                        scope,
-                        decided_at: now,
-                        note: note.clone(),
-                    }
-                } else {
-                    ApprovalState::Denied {
-                        decided_at: now,
-                        note: note.clone(),
-                    }
-                };
 
-                if let Some(slot) = guard.approvals.get_mut(idx) {
-                    slot.state = new_state;
+                if let Some(grant) = final_grant {
+                    guard.grants.insert(0, grant);
+                    guard.approval_quorum.remove(&req.id);
+                } else if let Some(votes) = pending_quorum {
+                    guard.approval_quorum.insert(req.id.clone(), votes);
+                } else {
+                    guard.approval_quorum.remove(&req.id);
+                }
+                if let Some(state) = new_state
+                    && let Some(slot) = guard.approvals.get_mut(idx)
+                {
+                    slot.state = state;
                 }
                 let decided =
                     guard.approvals.get(idx).cloned().ok_or_else(|| {
                         CodedError::new(CODE_NOT_FOUND, "Approval missing", "Retry.")
                     })?;
 
-                let base_summary = format!(
-                    "{} `{}` for {}",
-                    if input.approve { "Approved" } else { "Denied" },
-                    decided.target,
-                    decided.agent_name
-                );
                 let summary = match auth {
                     Some(ctx) => ctx.with_confirm_note(base_summary),
                     None => base_summary,
@@ -286,12 +382,8 @@ impl AppState {
                         policy_change: None,
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
-                        kind: if input.approve {
-                            "approval.granted".into()
-                        } else {
-                            "approval.denied".into()
-                        },
-                        actor,
+                        kind: audit_kind.into(),
+                        actor: actor.to_owned(),
                         summary,
                         target: decided.id.clone(),
                         org_id: Some(org_id.to_owned()),
