@@ -537,7 +537,15 @@ class ReleaseToolsTests(unittest.TestCase):
             # Cargo.lock rusqlite version drift must fail.
             sup_path = fake / "contracts" / "support.toml"
             orig_sup = sup_path.read_text("utf-8")
-            sup_path.write_text(orig_sup.replace("rusqlite-0.43.0", "rusqlite-0.31.0"), "utf-8")
+            sup_path.write_text(
+                re.sub(
+                    r'sqlite_embedded_via = "rusqlite-[^"]+"',
+                    'sqlite_embedded_via = "rusqlite-0.31.0"',
+                    orig_sup,
+                    count=1,
+                ),
+                "utf-8",
+            )
             with self.assertRaises(ValueError):
                 rt.check_lifecycle_and_support_drift(fake)
             sup_path.write_text(orig_sup, "utf-8")
