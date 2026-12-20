@@ -6,20 +6,30 @@
 //! seals and the deployment root certifies. With no set placed, device enrolment and check-in
 //! replies are refused with `CODE_KEYS_CONFIG` and `signing.key` never stands in.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use grdr_crypto::SigningKeypair;
 use grdr_keys::{KeyBackendConfig, OnlineKeySet, open_existing_key_port};
 use grdr_model::{CodedError, KeyPurpose, SigningKeypairExt as _, TrustedKeyInfo};
 use grdr_ports::KeyError;
+use grdr_proto::common::ErrorClass;
 use grdr_schema::limits::ServerKeysLimits;
 use grdr_server_config::identity::{adopt_or_create_deployment_id, read_deployment_id};
 use grdr_server_config::state_layout::{DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE};
 use grdr_update::{TufRole, tuf_role_name};
 use tracing::{info, warn};
 
+use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::fleet_reply::load_or_create_deployment_id;
 use crate::store::AppState;
+
+const MISSING_FLEET_KEY_MESSAGE: &str =
+    "No online deployment keys are placed, so device enrolment and check-in replies are refused.";
+const PUBLIC_FLEET_KEY_MESSAGE: &str =
+    "This server is not ready to accept device enrolment or check-in requests.";
+const PUBLIC_FLEET_KEY_FIX: &str =
+    "Ask your server administrator to complete deployment key setup and try again.";
 
 /// Where the fleet key comes from.
 #[derive(Clone)]
@@ -32,10 +42,26 @@ pub(crate) enum FleetKey {
 
 pub(crate) fn missing_fleet_key() -> CodedError {
     KeyError::invalid(
-        "No online deployment keys are placed, so device enrolment and check-in replies are refused.",
+        MISSING_FLEET_KEY_MESSAGE,
         "Run `grdr server init` or `grdr server keys init --ceremony --phase place`, then restart the server.",
     )
     .error
+}
+
+pub(crate) fn is_missing_fleet_key(err: &CodedError) -> bool {
+    err.code == grdr_ports::CODE_KEYS_CONFIG && err.message == MISSING_FLEET_KEY_MESSAGE
+}
+
+pub(crate) fn public_fleet_key_error(code: ConnectCode) -> ApiError {
+    ApiError::new(ApiErrorInner {
+        code,
+        grdr_code: grdr_ports::CODE_KEYS_CONFIG.into(),
+        reason: "FLEET_KEY_MISSING".into(),
+        class: ErrorClass::Internal,
+        message: PUBLIC_FLEET_KEY_MESSAGE.into(),
+        fix: PUBLIC_FLEET_KEY_FIX.into(),
+        metadata: BTreeMap::new(),
+    })
 }
 
 impl FleetKey {
@@ -107,11 +133,7 @@ impl FleetKey {
     /// own key never carries `checkin-reply`.
     pub(crate) fn pinned_keys(&self, local: &SigningKeypair) -> Vec<TrustedKeyInfo> {
         let delegable = KeyPurpose::fleet_delegable();
-        let content: Vec<KeyPurpose> = delegable
-            .iter()
-            .copied()
-            .filter(|purpose| *purpose != KeyPurpose::CheckinReply)
-            .collect();
+        let content = KeyPurpose::fleet_delegated_content();
         let local_info = local.public_info_for(&content);
         match self {
             Self::Unplaced => vec![local_info],

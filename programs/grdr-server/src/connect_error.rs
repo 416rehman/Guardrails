@@ -283,7 +283,7 @@ impl ApiError {
                 "OPERATOR_AUDIT_TAMPERED",
                 ErrorClass::Internal,
             )
-        } else if err.code == grdr_ports::CODE_KEYS_CONFIG {
+        } else if crate::fleet_key::is_missing_fleet_key(&err) {
             (
                 ConnectCode::FailedPrecondition,
                 "FLEET_KEY_MISSING",

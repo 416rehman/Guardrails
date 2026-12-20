@@ -115,8 +115,8 @@ impl AppState {
         &self,
         token: &str,
     ) -> Result<SignedEnrolmentOffer, CodedError> {
-        let fleet_signer = self.fleet_signer()?;
         let entry = self.active_deployment_key(token, Timestamp::now())?;
+        let fleet_signer = self.fleet_signer()?;
         let trusted = self.trusted_keys();
         let (capture_level, locked_rules) = {
             let guard = self.inner.read().await;

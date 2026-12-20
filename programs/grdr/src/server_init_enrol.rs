@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
-use grdr_server_config::state_layout::SIGNING_KEY_FILE;
+use grdr_server_config::state_layout::{
+    DEPLOYMENT_ID_FILE, DEPLOYMENT_KEYS_FILE, DEPLOYMENT_KEYS_LOCK_FILE, ROOT_KEY_FILE,
+    ROOT_KEY_LOCK_FILE, SIGNING_KEY_FILE,
+};
 use grdr_wire::enrolment_file::{
     ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity, key_fingerprint,
 };
@@ -13,6 +17,33 @@ use zeroize::Zeroizing;
 use crate::airgap::server_keys::{KeysBackendArgs, ServerProfileArg};
 
 const SERVER_INIT_CEREMONY_ID: &str = "server-init";
+const TRACKED_KEY_FILES: [&str; 6] = [
+    DEPLOYMENT_KEYS_FILE,
+    DEPLOYMENT_KEYS_LOCK_FILE,
+    ROOT_KEY_FILE,
+    ROOT_KEY_LOCK_FILE,
+    DEPLOYMENT_ID_FILE,
+    SIGNING_KEY_FILE,
+];
+
+pub(super) struct CreatedKeyFiles(Vec<PathBuf>);
+
+impl CreatedKeyFiles {
+    fn record_missing(data: &Path) -> Self {
+        let missing = TRACKED_KEY_FILES
+            .iter()
+            .map(|name| data.join(name))
+            .filter(|path| fs::symlink_metadata(path).is_err())
+            .collect();
+        Self(missing)
+    }
+
+    pub(super) fn remove(&self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 
 pub(super) struct EnrolmentMaterial {
     pub(super) bytes: Zeroizing<String>,
@@ -20,6 +51,13 @@ pub(super) struct EnrolmentMaterial {
     pub(super) server_key_fingerprint: String,
     pub(super) fleet_pinned_key: String,
     pub(super) server_pinned_key: String,
+    created: CreatedKeyFiles,
+}
+
+impl EnrolmentMaterial {
+    pub(super) fn cleanup_created(&self) {
+        self.created.remove();
+    }
 }
 
 /// `enrol.toml`: the enrolment key and the server's identity, signed with the placed `fleet`
@@ -27,7 +65,26 @@ pub(super) struct EnrolmentMaterial {
 pub(super) fn signed_enrolment_file(
     data: &Path,
     public_url: &str,
-    token: &str,
+    token: Zeroizing<String>,
+    tls_anchors: Option<String>,
+) -> Result<EnrolmentMaterial, String> {
+    let created = CreatedKeyFiles::record_missing(data);
+    match build_enrolment_material(data, public_url, token, tls_anchors) {
+        Ok(mut material) => {
+            material.created = created;
+            Ok(material)
+        }
+        Err(err) => {
+            created.remove();
+            Err(err)
+        }
+    }
+}
+
+fn build_enrolment_material(
+    data: &Path,
+    public_url: &str,
+    mut token: Zeroizing<String>,
     tls_anchors: Option<String>,
 ) -> Result<EnrolmentMaterial, String> {
     let backend = KeysBackendArgs {
@@ -49,11 +106,7 @@ pub(super) fn signed_enrolment_file(
         return Err("the placed fleet key matches the server signing key".into());
     }
     let delegable = KeyPurpose::fleet_delegable();
-    let content: Vec<KeyPurpose> = delegable
-        .iter()
-        .copied()
-        .filter(|purpose| *purpose != KeyPurpose::CheckinReply)
-        .collect();
+    let content = KeyPurpose::fleet_delegated_content();
     let fleet_info = fleet_key.public_info_for(&delegable);
     let server_info = server_key.public_info_for(&content);
     let fleet_key_fingerprint = key_fingerprint(&fleet_info.public_key_b64)
@@ -73,7 +126,7 @@ pub(super) fn signed_enrolment_file(
     };
     let file = EnrolmentFile {
         version: ENROLMENT_FILE_VERSION,
-        token: token.to_owned(),
+        token: std::mem::take(&mut *token),
         signature: server
             .sign(&fleet_key)
             .map_err(|_| "cannot sign the enrolment file")?,
@@ -88,5 +141,6 @@ pub(super) fn signed_enrolment_file(
         server_key_fingerprint,
         fleet_pinned_key,
         server_pinned_key,
+        created: CreatedKeyFiles(Vec::new()),
     })
 }

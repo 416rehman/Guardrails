@@ -214,6 +214,311 @@ async fn a_server_with_no_placed_set_refuses_enrolment_and_check_in_replies() {
     let body = to_bytes(reply.into_body(), usize::MAX).await.unwrap();
     let text = String::from_utf8_lossy(&body);
     assert!(text.contains(CODE_KEYS_CONFIG), "{text}");
+    assert!(!text.contains("grdr server init"), "{text}");
+    assert!(!text.contains("--phase place"), "{text}");
+
+    let unrelated = crate::connect_error::ApiError::from_coded(grdr_model::CodedError::new(
+        CODE_KEYS_CONFIG,
+        "Unrelated key backend configuration error.",
+        "Fix the config.",
+    ));
+    assert_ne!(unrelated.reason(), "FLEET_KEY_MISSING");
+}
+
+#[tokio::test]
+async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_uses() {
+    use grdr_model::enrolment::DeviceAdmission;
+    use grdr_wire::device_request::{
+        CHECKIN_PATH, NEXT_DEVICE_KEY_DOMAIN, next_device_key_payload,
+    };
+
+    let dir = StateDir::new();
+    dir.place(DEPLOYMENT, &online_roles());
+    let placed_state = dir.open().unwrap();
+    let created = placed_state
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            grdr_model::CreateDeploymentKeyRequest {
+                label: "Wave".into(),
+                wave: String::new(),
+                install_profile: "protected".into(),
+                max_uses: 5,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let token = created.plaintext_token.clone();
+    let key_id = created.key.id.clone();
+
+    let enrolled = crate::device_auth_tests::TestEndpoint::named(&placed_state, "dev-enrolled");
+    let enrol_key = TrustedKeyInfo::device_key(
+        enrolled.key.key_id().to_owned(),
+        enrolled.key.public_key_b64(),
+    );
+    let enrol_req = grdr_model::DeviceCheckinRequest {
+        device_id: Some(enrolled.id.clone()),
+        device_public_key: Some(enrol_key.clone()),
+        hostname: "host-a".into(),
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        install_profile: grdr_model::InstallProfile::Protected,
+        daemon_version: "0.1.0".into(),
+        hook_effective: true,
+        agents: Vec::new(),
+        mcp_servers: Vec::new(),
+        artifacts: Vec::new(),
+        user_id: None,
+        user_display: None,
+        last_refusal: None,
+        leaving: false,
+        server_tls: None,
+    };
+    let join_endpoint = enrolled.endpoint_request_with_token(&placed_state, &token);
+    placed_state
+        .checkin_device(&join_endpoint, enrol_req.clone(), Timestamp::now())
+        .await
+        .unwrap();
+    drop(placed_state);
+
+    std::fs::remove_file(dir.path().join(DEPLOYMENT_KEYS_FILE)).unwrap();
+    std::fs::remove_file(dir.path().join(ROOT_KEY_FILE)).unwrap();
+    let unplaced = dir.open().unwrap();
+    let used_before = unplaced
+        .deployment_keys(crate::auth::DEFAULT_TENANT)
+        .unwrap()
+        .into_iter()
+        .find(|k| k.id == key_id)
+        .unwrap()
+        .used_count;
+    assert_eq!(used_before, 1);
+
+    let enrol_err = unplaced
+        .enrolment_offer("wrong-enrolment-token")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        enrol_err.code,
+        crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
+    );
+
+    let newcomer = crate::device_auth_tests::TestEndpoint::named(&unplaced, "dev-new");
+    let newcomer_key = TrustedKeyInfo::device_key(
+        newcomer.key.key_id().to_owned(),
+        newcomer.key.public_key_b64(),
+    );
+    let newcomer_join = newcomer.endpoint_request_with_token(&unplaced, &token);
+    let wrong_join = newcomer.endpoint_request_with_token(&unplaced, "wrong-enrolment-token");
+    assert_eq!(
+        unplaced
+            .preauth_enrol_endpoint(
+                &wrong_join.proof,
+                "wrong-enrolment-token",
+                Some(&newcomer.id),
+                Some(&newcomer_key),
+            )
+            .await
+            .unwrap_err()
+            .code,
+        crate::store::device_credentials::CODE_DEVICE_FORBIDDEN
+    );
+    assert_eq!(
+        unplaced
+            .preauth_enrol_endpoint(
+                &newcomer_join.proof,
+                &token,
+                Some(&newcomer.id),
+                Some(&newcomer_key),
+            )
+            .await
+            .unwrap_err()
+            .code,
+        CODE_KEYS_CONFIG
+    );
+    assert_eq!(
+        unplaced
+            .enrol_endpoint(&newcomer_join.proof, &newcomer_key, &token, false)
+            .err()
+            .expect("enrol refused")
+            .code,
+        CODE_KEYS_CONFIG
+    );
+    assert_eq!(
+        unplaced
+            .admit_endpoint(
+                crate::auth::DEFAULT_TENANT,
+                &key_id,
+                &newcomer.id,
+                &newcomer_key,
+                |_| Ok(DeviceAdmission::Admitted),
+            )
+            .err()
+            .expect("admit refused")
+            .code,
+        CODE_KEYS_CONFIG
+    );
+    let used_after = unplaced
+        .deployment_keys(crate::auth::DEFAULT_TENANT)
+        .unwrap()
+        .into_iter()
+        .find(|k| k.id == key_id)
+        .unwrap()
+        .used_count;
+    assert_eq!(used_after, used_before);
+
+    let enrolled_req = enrolled.endpoint_request(&unplaced, CHECKIN_PATH, b"{}");
+    let leaving_req = grdr_model::DeviceCheckinRequest {
+        leaving: true,
+        ..enrol_req
+    };
+    assert_eq!(
+        unplaced
+            .checkin_device(&enrolled_req, leaving_req, Timestamp::now())
+            .await
+            .unwrap_err()
+            .code,
+        CODE_KEYS_CONFIG
+    );
+
+    let next_kp = grdr_crypto::SigningKeypair::generate().unwrap();
+    let next_key =
+        TrustedKeyInfo::device_key(next_kp.key_id().to_owned(), next_kp.public_key_b64());
+    let payload = next_device_key_payload(
+        unplaced.fleet_replies.deployment_id(),
+        &enrolled.id,
+        enrol_key.key_id.as_str(),
+        &next_key,
+    )
+    .unwrap();
+    let old_sig = enrolled.key.sign_bytes(NEXT_DEVICE_KEY_DOMAIN, &payload);
+    let new_sig = next_kp.sign_bytes(NEXT_DEVICE_KEY_DOMAIN, &payload);
+    assert_eq!(
+        unplaced
+            .rotate_endpoint_key(&enrolled_req.proof, &next_key, &old_sig, &new_sig)
+            .await
+            .unwrap_err()
+            .code,
+        CODE_KEYS_CONFIG
+    );
+
+    let report = grdr_model::UpdateReport {
+        report_id: "upd-1".into(),
+        device_id: enrolled.id.clone(),
+        channel: "stable".into(),
+        from_version: "0.1.0".into(),
+        target_version: "0.2.0".into(),
+        active_slot: "a".into(),
+        outcome: grdr_model::UpdateAttemptOutcome::Applied,
+        authority: grdr_model::UpdateAuthority::SelfManaged,
+        reason_code: String::new(),
+        reason: String::new(),
+        reported_at: Timestamp::now(),
+    };
+    assert_eq!(
+        unplaced
+            .record_update_report(&enrolled_req, report, Timestamp::now())
+            .await
+            .unwrap_err()
+            .code,
+        CODE_KEYS_CONFIG
+    );
+    assert!(unplaced.inner.read().await.update_reports.is_empty());
+
+    assert_eq!(
+        unplaced
+            .ingest_batch(
+                &enrolled_req,
+                grdr_model::BatchEventsInput {
+                    device_id: enrolled.id.clone(),
+                    attempts: Vec::new(),
+                    receipts: Vec::new(),
+                },
+            )
+            .await
+            .unwrap_err()
+            .code,
+        CODE_KEYS_CONFIG
+    );
+
+    unplaced
+        .require_admission_for(&enrolled.id, grdr_wire::device_request::INGEST_PATH)
+        .expect("leaving: true must not release device when fleet key is unplaced");
+    let (active_key, _) = unplaced
+        .verify_enrolled_endpoint_no_nonce(&enrolled_req.proof)
+        .expect("rotation must not alter device key when fleet key is unplaced");
+    assert_eq!(active_key.key_id, enrol_key.key_id);
+    assert!(unplaced.inner.read().await.attempts.is_empty());
+
+    let app = crate::routes::build_router_with_security(
+        unplaced.clone(),
+        None,
+        crate::auth::ServerSecurityConfig::default(),
+    );
+    let body = serde_json::to_vec(&enrolled.report("host-a")).unwrap();
+    let hdrs = enrolled.headers(CHECKIN_PATH, &body);
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!(
+            "https://{}{CHECKIN_PATH}",
+            crate::device_auth_tests::HOST
+        ))
+        .header("content-type", "application/json")
+        .header("grdr-device", &hdrs.grdr_device)
+        .header("grdr-cert", &hdrs.grdr_cert_b64)
+        .header(
+            grdr_wire::fleet_response::HEADER_CONTENT_DIGEST,
+            &hdrs.content_digest,
+        )
+        .header(
+            grdr_wire::fleet_response::HEADER_SIGNATURE_INPUT,
+            &hdrs.signature_input,
+        )
+        .header(grdr_wire::fleet_response::HEADER_SIGNATURE, &hdrs.signature)
+        .body(Body::from(body.clone()))
+        .unwrap();
+    let (status, resp_body) = crate::device_auth_tests::post(&app, req).await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::PRECONDITION_FAILED,
+        "{resp_body}"
+    );
+    let resp_text = resp_body.to_string();
+    assert!(resp_text.contains("FLEET_KEY_MISSING"), "{resp_text}");
+    assert!(!resp_text.contains("grdr server init"), "{resp_text}");
+    assert!(!resp_text.contains("--phase place"), "{resp_text}");
+    assert!(
+        unplaced
+            .inner
+            .read()
+            .await
+            .audit
+            .iter()
+            .all(|entry| entry.kind != "device.checkin_denied")
+    );
+    let replay_same_nonce = grdr_wire::device_request::SignedDeviceRequest {
+        target: grdr_wire::device_request::DeviceRequestTarget {
+            method: "POST",
+            uri: &format!("https://{}{CHECKIN_PATH}", crate::device_auth_tests::HOST),
+            content_type: "application/json",
+            enrol_token: None,
+        },
+        body: &body,
+        device_id: &hdrs.grdr_device,
+        certificate: &hdrs.grdr_cert_b64,
+        content_digest: &hdrs.content_digest,
+        signature_input: &hdrs.signature_input,
+        signature: &hdrs.signature,
+    }
+    .verify(
+        unplaced.fleet_replies.deployment_id(),
+        Timestamp::now().as_second(),
+    )
+    .unwrap();
+    unplaced
+        .authenticate_endpoint_with_history(&replay_same_nonce)
+        .expect("middleware must not have claimed the nonce when fleet key is unplaced");
 }
 
 #[test]

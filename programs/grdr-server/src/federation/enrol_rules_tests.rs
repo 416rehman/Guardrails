@@ -38,17 +38,38 @@ fn grdr_code(body: &Value) -> &str {
 struct Harness {
     app: Router,
     state: AppState,
+    fed: FederationState,
     ring: TokenKeyRing,
 }
 
 impl Harness {
     async fn new() -> Self {
-        let state = AppState::init(StorageBackend::Memory, true)
-            .expect("state")
-            .with_placed_fleet_key();
-        let app = routes::build_router_with_security(state.clone(), None, test_security_config());
+        Self::build(true).await
+    }
+
+    async fn new_unplaced() -> Self {
+        Self::build(false).await
+    }
+
+    async fn build(place_fleet_key: bool) -> Self {
+        let mut state = AppState::init(StorageBackend::Memory, true).expect("state");
+        if place_fleet_key {
+            state = state.with_placed_fleet_key();
+        }
+        let fed = FederationState::from_app(state.clone());
+        let app = routes::build_console_router_with_federation(
+            state.clone(),
+            None,
+            test_security_config(),
+            fed.clone(),
+        );
         let ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("ring")));
-        Self { app, state, ring }
+        Self {
+            app,
+            state,
+            fed,
+            ring,
+        }
     }
 
     async fn call(
@@ -870,9 +891,15 @@ async fn cross_tenant_revoke_per_org_cap_agent_lineage_and_route_buckets_hold() 
     let mut security = test_security_config();
     security.trusted_proxies = vec!["10.0.0.0/8".into()];
     let fed = FederationState::from_app(state.clone());
-    let app = routes::build_console_router_with_federation(state.clone(), None, security, fed);
+    let app =
+        routes::build_console_router_with_federation(state.clone(), None, security, fed.clone());
     let ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("ring")));
-    let h = Harness { app, state, ring };
+    let h = Harness {
+        app,
+        state,
+        fed,
+        ring,
+    };
 
     // B1 & H7: per-org cap allows org-acme even after org-default hits cap, and revoked devices
     // free the cap.
@@ -983,5 +1010,195 @@ async fn trusted_proxy_client_ip_and_prefix_boundary_hold() {
     assert_eq!(
         super::runtime::tenant_for_trust_domain(&rt, "org-acme"),
         None
+    );
+}
+
+#[tokio::test]
+async fn unplaced_server_checks_auth_first_and_preserves_tokens_challenges_and_keys() {
+    let h = Harness::new_unplaced().await;
+    h.register_github().await;
+    h.create_repository_rule("org/app").await;
+
+    let dep_key = h
+        .state
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            grdr_model::CreateDeploymentKeyRequest {
+                label: "Wave".into(),
+                wave: String::new(),
+                install_profile: "protected".into(),
+                max_uses: 5,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
+        .await
+        .expect("deployment key");
+    let dev_key = SigningKeypair::generate().expect("device key");
+    let dev_id = device_id_for_key(&dev_key.public_key_b64());
+    let admit_body = json!({
+        "deployment_key_id": dep_key.key.id,
+        "device_id": dev_id,
+        "hostname": "laptop",
+        "boot_id": "boot-1",
+        "public_key_b64": dev_key.public_key_b64(),
+    });
+    let (unauth_status, unauth_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/AdmitDeploymentKey"),
+            None,
+            Some(admit_body.clone()),
+        )
+        .await;
+    assert_eq!(unauth_status, StatusCode::UNAUTHORIZED, "{unauth_body}");
+    let (admin_status, admin_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/AdmitDeploymentKey"),
+            CONSOLE,
+            Some(admit_body),
+        )
+        .await;
+    assert_eq!(
+        admin_status,
+        StatusCode::PRECONDITION_FAILED,
+        "{admin_body}"
+    );
+    assert_eq!(grdr_code(&admin_body), grdr_ports::CODE_KEYS_CONFIG);
+    assert_eq!(
+        h.state
+            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .expect("keys")[0]
+            .used_count,
+        0
+    );
+
+    let (bad_wl_status, bad_wl_body) = h
+        .call(
+            "POST",
+            &format!("{CONNECT}/EnrolWorkloadOidc"),
+            None,
+            Some(json!({
+                "id_token_jwt": "not-a-valid-jwt",
+                "claim": {
+                    "source": "git_hub_actions_oidc",
+                    "issuer": GITHUB,
+                    "subject": "repo:org/app:ref:refs/heads/main",
+                    "trust_domain": TRUST_DOMAIN,
+                    "cluster_or_repo": "org/app",
+                    "workload_ref": "main",
+                    "digest": null,
+                    "expires_at": Timestamp::from_second(Timestamp::now().as_second().saturating_add(300)).expect("ts").to_string(),
+                },
+                "device_id": dev_id,
+                "hostname": "gha-runner",
+                "boot_id": "boot-1",
+                "public_key_b64": dev_key.public_key_b64(),
+            })),
+        )
+        .await;
+    assert_eq!(bad_wl_status, StatusCode::FORBIDDEN, "{bad_wl_body}");
+
+    let (wl_status, wl_body) = h
+        .enrol_workload("org/app", "jti-unplaced", &dev_id, &dev_key, None)
+        .await;
+    assert_eq!(wl_status, StatusCode::PRECONDITION_FAILED, "{wl_body}");
+    let wl_text = wl_body.to_string();
+    assert!(wl_text.contains("FLEET_KEY_MISSING"), "{wl_text}");
+    assert!(!wl_text.contains("grdr server init"), "{wl_text}");
+    assert!(!wl_text.contains("--phase place"), "{wl_text}");
+
+    let hw = Hardware {
+        ca: Ca::new("TPM Test CA"),
+        kind: AkKey::Ecdsa,
+    };
+    let root_id = hw.pin(&h, "tpm2").await;
+    create_hardware_rule(&h, &root_id, &["Model-A"]).await;
+    let (challenge, nonce) = hw.challenge(&h).await;
+    let evidence = hw.tpm_evidence(&nonce, &dev_key.public_key_b64(), "Model-A");
+    let (bad_hw_status, bad_hw_body) =
+        enrol_hardware(&h, &dev_id, &dev_key, "invalid-challenge", evidence.clone()).await;
+    assert_eq!(bad_hw_status, StatusCode::FORBIDDEN, "{bad_hw_body}");
+
+    let (hw_status, hw_body) =
+        enrol_hardware(&h, &dev_id, &dev_key, &challenge, evidence.clone()).await;
+    assert_eq!(hw_status, StatusCode::PRECONDITION_FAILED, "{hw_body}");
+    let hw_text = hw_body.to_string();
+    assert!(hw_text.contains("FLEET_KEY_MISSING"), "{hw_text}");
+    assert!(!hw_text.contains("grdr server init"), "{hw_text}");
+    assert!(!hw_text.contains("--phase place"), "{hw_text}");
+
+    let placed_state = h.state.clone().with_placed_fleet_key();
+    let placed_fed = FederationState {
+        app: placed_state.clone(),
+        ..h.fed.clone()
+    };
+    let placed_app = routes::build_console_router_with_federation(
+        placed_state,
+        None,
+        test_security_config(),
+        placed_fed,
+    );
+    let (wl_retry, wl_retry_body) = {
+        let (jwt, now) = h.token("org/app", "jti-unplaced");
+        send_json(
+            &placed_app,
+            "POST",
+            &format!("{CONNECT}/EnrolWorkloadOidc"),
+            None,
+            &[],
+            Some(json!({
+                "id_token_jwt": jwt,
+                "claim": {
+                    "source": "git_hub_actions_oidc",
+                    "issuer": GITHUB,
+                    "subject": "repo:org/app:ref:refs/heads/main",
+                    "trust_domain": TRUST_DOMAIN,
+                    "cluster_or_repo": "org/app",
+                    "workload_ref": "main",
+                    "digest": null,
+                    "expires_at": Timestamp::from_second(now.saturating_add(300)).expect("ts").to_string(),
+                },
+                "device_id": dev_id,
+                "hostname": "gha-runner",
+                "boot_id": "boot-1",
+                "public_key_b64": dev_key.public_key_b64(),
+            })),
+        )
+        .await
+    };
+    assert_eq!(
+        wl_retry,
+        StatusCode::OK,
+        "jti must not have been consumed when unplaced: {wl_retry_body}"
+    );
+
+    let hw_key2 = SigningKeypair::generate().expect("device key 2");
+    let hw_id2 = device_id_for_key(&hw_key2.public_key_b64());
+    let evidence2 = hw.tpm_evidence(&nonce, &hw_key2.public_key_b64(), "Model-A");
+    let (hw_retry, hw_retry_body) = send_json(
+        &placed_app,
+        "POST",
+        &format!("{CONNECT}/EnrolAttestedHardware"),
+        None,
+        &[],
+        Some(json!({
+            "trust_domain": TRUST_DOMAIN,
+            "device_id": hw_id2,
+            "hostname": "laptop",
+            "boot_id": "boot-hw",
+            "hardware_vendor": "tpm2",
+            "public_key_b64": hw_key2.public_key_b64(),
+            "challenge": challenge,
+            "attestation_evidence": evidence2,
+        })),
+    )
+    .await;
+    assert_eq!(
+        hw_retry,
+        StatusCode::OK,
+        "challenge nonce must not have been consumed when unplaced: {hw_retry_body}"
     );
 }

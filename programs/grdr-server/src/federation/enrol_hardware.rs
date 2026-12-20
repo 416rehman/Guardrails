@@ -25,7 +25,9 @@ use super::enrol_gate::{
 use super::enrol_json::has_forbidden_control_bytes;
 use super::enrol_rules::matching_hardware_rule;
 use super::runtime::{api_bad_request, api_denied, tenant_for_trust_domain};
-use super::types::{EnrolmentOrigin, FedError, FederationRuntime, FederationState};
+use super::types::{
+    EnrolmentOrigin, FedError, FederationRuntime, FederationState, public_fleet_key_error,
+};
 
 const AUDIT_ADMITTED: &str = "connect.enrol.hardware.admitted";
 const AUDIT_REFUSED: &str = "connect.enrol.hardware.refused";
@@ -53,9 +55,6 @@ pub async fn enrol_attested_hardware(
     Json(req): Json<AttestedEnrolRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
-    st.app
-        .fleet_signer()
-        .map_err(|err| FedError(crate::connect_error::ApiError::from_coded(err)))?;
     let peer_ip = admit_peer(
         &st,
         RATE_BUCKET_HARDWARE,
@@ -127,6 +126,9 @@ pub async fn enrol_attested_hardware(
             max_chain,
         })
         .map_err(|error| attestation_refused(error.reason()))?;
+    st.app
+        .fleet_signer()
+        .map_err(|_| public_fleet_key_error())?;
     let actor = format!("device:{}", audit_text(&req.device_id));
     let Some(rule) = matched_rule(&st, &tenant_id, vendor.id, &verified).await else {
         return Err(refuse_join(

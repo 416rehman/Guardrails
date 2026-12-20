@@ -9,7 +9,9 @@ use std::sync::Arc;
 use grdr_crypto::{
     KeyFileScope, SigningKeypair, write_private_key_bytes, write_private_key_bytes_no_clobber,
 };
-use grdr_keys::{OnlineKeyRecord, OnlineKeySet, OnlineSigners};
+#[cfg(test)]
+use grdr_keys::OnlineSigners;
+use grdr_keys::{OnlineKeyRecord, OnlineKeySet};
 use grdr_ports::{KeyError, KeyPort};
 use grdr_schema::limits::ServerKeysLimits;
 use grdr_server_config::identity::{
@@ -220,6 +222,7 @@ impl KeyStore {
 
     /// Opens the online keys this server holds, for signing; refuses keys bound to another
     /// deployment than the one the server pins.
+    #[cfg(test)]
     pub fn open_signers(&self) -> Result<(String, OnlineSigners), AirgapCliError> {
         if !has_key_set_or_lock(&self.dir)? {
             return Err(missing_online_keys(&self.dir));
@@ -237,14 +240,17 @@ impl KeyStore {
         check_pinned_in(&self.dir, set, pinned)
     }
 
-    /// The fleet key and the deployment id it signs for.
+    /// The fleet key and the deployment id it signs for, opening only the `fleet` role.
     pub fn fleet_signer(&self) -> Result<(String, SigningKeypair), AirgapCliError> {
-        let (deployment_id, signers) = self.open_signers()?;
-        let fleet = signers
-            .signer(&tuf_role_name(TufRole::Fleet)?)
-            .cloned()
-            .ok_or_else(|| refused("this server holds no fleet key".into()))?;
-        Ok((deployment_id, fleet))
+        if !has_key_set_or_lock(&self.dir)? {
+            return Err(missing_online_keys(&self.dir));
+        }
+        let _lock = self.lock_deployment_keys_shared()?;
+        let set = self.load()?.ok_or_else(|| missing_online_keys(&self.dir))?;
+        self.check_pinned(&set, self.stored_deployment_id()?.as_deref())?;
+        let fleet_role = tuf_role_name(TufRole::Fleet)?;
+        let fleet = set.open_role(self.port.as_ref(), &fleet_role)?;
+        Ok((set.deployment_id, fleet))
     }
 
     fn verify_loaded_set(&self, set: &OnlineKeySet, names: &[&str]) -> Result<(), AirgapCliError> {

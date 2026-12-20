@@ -279,6 +279,16 @@ impl IntoResponse for FedError {
     }
 }
 
+pub(super) fn fleet_key_error(err: CodedError) -> FedError {
+    FedError(ApiError::from_coded(err))
+}
+
+pub(super) fn public_fleet_key_error() -> FedError {
+    FedError(crate::fleet_key::public_fleet_key_error(
+        crate::connect_error::ConnectCode::FailedPrecondition,
+    ))
+}
+
 pub(crate) fn default_status_list() -> TokenStatusList {
     TokenStatusList::with_capacity_bits(4096)
 }

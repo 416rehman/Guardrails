@@ -232,11 +232,12 @@ pub(crate) async fn sign_checkin_response(
     let fleet_signer = match state.fleet_signer() {
         Ok(key) => key,
         Err(err) => {
-            return encode_connect_error(
-                WireEncoding::Json,
-                &request_id,
-                &ApiError::from_coded(err),
-            );
+            let api_err = if crate::fleet_key::is_missing_fleet_key(&err) {
+                crate::fleet_key::public_fleet_key_error(ConnectCode::FailedPrecondition)
+            } else {
+                ApiError::from_coded(err)
+            };
+            return encode_connect_error(WireEncoding::Json, &request_id, &api_err);
         }
     };
     let proof =

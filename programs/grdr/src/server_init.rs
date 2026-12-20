@@ -326,58 +326,65 @@ fn write_installation(
     let (enrol_token_file, enrol_token) = write_token(material, "enrol-token")?;
     let enrol_path = material.join("enrol.toml");
     let public_url = origin.origin().ascii_serialization();
-    let enrol_material = signed_enrolment_file(data, &public_url, &enrol_token, ca)?;
-    let max_credential_bytes = limits.enrolment_credential_max_bytes;
-    if u64::try_from(enrol_material.bytes.len()).map_err(|err| err.to_string())?
-        > max_credential_bytes
-    {
-        return Err("enrolment file exceeds the size limit".into());
+    let enrol_material = signed_enrolment_file(data, &public_url, enrol_token, ca)?;
+    let write_result = (|| -> Result<(), String> {
+        let max_credential_bytes = limits.enrolment_credential_max_bytes;
+        if u64::try_from(enrol_material.bytes.len()).map_err(|err| err.to_string())?
+            > max_credential_bytes
+        {
+            return Err("enrolment file exceeds the size limit".into());
+        }
+        write(&enrol_path, enrol_material.bytes.as_bytes(), true)?;
+        let ca_file = match args.tls {
+            TlsMode::PrivateCa => Some(material.join(PRIVATE_CA_FILE)),
+            TlsMode::Mounted => args.ca_file.as_deref().map(absolute).transpose()?,
+        };
+        let boot = RenderBootConfig {
+            server: RenderServerBoot {
+                profile: Some("embedded".into()),
+                data_dir: Some(data.to_owned()),
+                public_url: Some(public_url),
+                enroll_token_file: Some(enrol_token_file),
+                api: RenderApiBoot {
+                    listen: Some(args.bind.to_string()),
+                    web_dir: installed.api_web_dir.clone(),
+                    token_file: Some(api_token_file),
+                },
+                operator: RenderOperatorBoot {
+                    host: Some(args.operator_host.to_string()),
+                    listen: Some(args.operator_bind.to_string()),
+                    web_dir: installed.operator_web_dir.clone(),
+                    token_file: Some(operator_token_file),
+                },
+            },
+            tls: RenderTlsBoot {
+                cert_file: Some(console_tls.cert_file),
+                key_file: Some(console_tls.key_file),
+                next_cert_file: None,
+                next_key_file: None,
+                operator_cert_file: Some(operator_tls.cert_file),
+                operator_key_file: Some(operator_tls.key_file),
+                ca_file,
+                operator_client_ca_file: client_ca_file,
+            },
+        };
+        let text = boot.to_toml().map_err(|err| err.to_string())?;
+        let validated = BootSettings::load_from_str(&text, config, &|_| None)
+            .and_then(BootSettings::resolve)
+            .map_err(|err| err.to_string())?;
+        validated
+            .validate_server_support()
+            .and_then(|()| validated.validate_storage(DatabaseReferences::NONE))
+            .map_err(|err| err.to_string())?;
+        sync_parent_dir(material).map_err(|err| err.to_string())?;
+        sync_parent_dir(data).map_err(|err| err.to_string())?;
+        write(config, text.as_bytes(), true)?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        enrol_material.cleanup_created();
+        return Err(err);
     }
-    write(&enrol_path, enrol_material.bytes.as_bytes(), true)?;
-    let ca_file = match args.tls {
-        TlsMode::PrivateCa => Some(material.join(PRIVATE_CA_FILE)),
-        TlsMode::Mounted => args.ca_file.as_deref().map(absolute).transpose()?,
-    };
-    let boot = RenderBootConfig {
-        server: RenderServerBoot {
-            profile: Some("embedded".into()),
-            data_dir: Some(data.to_owned()),
-            public_url: Some(public_url),
-            enroll_token_file: Some(enrol_token_file),
-            api: RenderApiBoot {
-                listen: Some(args.bind.to_string()),
-                web_dir: installed.api_web_dir.clone(),
-                token_file: Some(api_token_file),
-            },
-            operator: RenderOperatorBoot {
-                host: Some(args.operator_host.to_string()),
-                listen: Some(args.operator_bind.to_string()),
-                web_dir: installed.operator_web_dir.clone(),
-                token_file: Some(operator_token_file),
-            },
-        },
-        tls: RenderTlsBoot {
-            cert_file: Some(console_tls.cert_file),
-            key_file: Some(console_tls.key_file),
-            next_cert_file: None,
-            next_key_file: None,
-            operator_cert_file: Some(operator_tls.cert_file),
-            operator_key_file: Some(operator_tls.key_file),
-            ca_file,
-            operator_client_ca_file: client_ca_file,
-        },
-    };
-    let text = boot.to_toml().map_err(|err| err.to_string())?;
-    let validated = BootSettings::load_from_str(&text, config, &|_| None)
-        .and_then(BootSettings::resolve)
-        .map_err(|err| err.to_string())?;
-    validated
-        .validate_server_support()
-        .and_then(|()| validated.validate_storage(DatabaseReferences::NONE))
-        .map_err(|err| err.to_string())?;
-    sync_parent_dir(material).map_err(|err| err.to_string())?;
-    sync_parent_dir(data).map_err(|err| err.to_string())?;
-    write(config, text.as_bytes(), true)?;
     Ok((enrol_path, fingerprint, enrol_material))
 }
 
@@ -951,5 +958,111 @@ mod tests {
             placed_fleet.public_key_b64
         );
         let _ = fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn init_refuses_matching_signing_key_and_corrupt_or_foreign_key_sets() {
+        use grdr_server_config::state_layout::{DEPLOYMENT_KEYS_FILE, ROOT_KEY_FILE};
+
+        let make_preplaced = |tag: &str| {
+            let dir = crate::fs_safe::private_test_base_dir()
+                .join(format!("grdr-init-{tag}-{}", uuid::Uuid::now_v7()));
+            crate::fs_safe::ensure_private_target_dir(&dir).expect("data dir");
+            let backend = KeysBackendArgs {
+                profile: ServerProfileArg::Embedded,
+                data_dir: Some(dir.clone()),
+                object_store_dir: None,
+                keys_config: None,
+            };
+            let store = backend
+                .open_for_place("pre-ceremony", Some("dep-preplaced-0002"))
+                .expect("open for place");
+            store
+                .place("pre-ceremony", Some("dep-preplaced-0002"))
+                .expect("place");
+            (dir, store)
+        };
+        let init_cmd = |dir: &Path| {
+            InitCommand::try_parse_from([
+                "init",
+                "--data-dir",
+                dir.to_str().expect("UTF-8 temp path"),
+                "--server-origin",
+                "https://guardrails.example:8443",
+            ])
+            .expect("init args")
+        };
+
+        let (same_dir, same_store) = make_preplaced("same-key");
+        let (_, fleet_key) = same_store.fleet_signer().expect("fleet key");
+        grdr_crypto::write_private_key_bytes(
+            &same_dir.join(SIGNING_KEY_FILE),
+            fleet_key.seed_b64().as_bytes(),
+            grdr_crypto::KeyFileScope::User,
+            true,
+        )
+        .expect("write matching signing key");
+        assert!(
+            initialise(&init_cmd(&same_dir).args)
+                .expect_err("matching key refused")
+                .contains("matches")
+        );
+        assert!(!same_dir.join("server.toml").exists());
+        let _ = fs::remove_dir_all(same_dir);
+
+        let (tampered_dir, _) = make_preplaced("tampered");
+        fs::write(
+            tampered_dir.join(DEPLOYMENT_KEYS_FILE),
+            b"{\"deployment_id\":1}",
+        )
+        .expect("tamper set");
+        assert!(initialise(&init_cmd(&tampered_dir).args).is_err());
+        assert!(!tampered_dir.join("server.toml").exists());
+        let _ = fs::remove_dir_all(tampered_dir);
+
+        let (wrong_root_dir, _) = make_preplaced("wrong-root");
+        fs::remove_file(wrong_root_dir.join(ROOT_KEY_FILE)).expect("remove root");
+        let limits = grdr_schema::limits::load_embedded_limits()
+            .expect("limits")
+            .server
+            .keys;
+        grdr_keys::open_key_port(
+            &grdr_keys::KeyBackendConfig::default(),
+            &wrong_root_dir.join(ROOT_KEY_FILE),
+            &limits,
+        )
+        .expect("replacement root");
+        assert!(initialise(&init_cmd(&wrong_root_dir).args).is_err());
+        assert!(!wrong_root_dir.join("server.toml").exists());
+        let _ = fs::remove_dir_all(wrong_root_dir);
+
+        let (non_local_dir, _) = make_preplaced("non-local");
+        let set_path = non_local_dir.join(DEPLOYMENT_KEYS_FILE);
+        let mut set_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&set_path).expect("read set")).expect("json");
+        set_json["kek"]["backend"] = serde_json::json!("aws-kms");
+        fs::write(&set_path, serde_json::to_vec(&set_json).expect("encode"))
+            .expect("write non-local set");
+        assert!(initialise(&init_cmd(&non_local_dir).args).is_err());
+        assert!(!non_local_dir.join("server.toml").exists());
+        let _ = fs::remove_dir_all(non_local_dir);
+
+        let cleanup_dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-init-cleanup-{}", uuid::Uuid::now_v7()));
+        crate::fs_safe::ensure_private_target_dir(&cleanup_dir).expect("cleanup dir");
+        let mat = signed_enrolment_file(
+            &cleanup_dir,
+            "https://guardrails.example:8443",
+            Zeroizing::new("tok".into()),
+            None,
+        )
+        .expect("fresh material");
+        assert!(cleanup_dir.join(DEPLOYMENT_KEYS_FILE).exists());
+        assert!(cleanup_dir.join(SIGNING_KEY_FILE).exists());
+        mat.cleanup_created();
+        assert!(!cleanup_dir.join(DEPLOYMENT_KEYS_FILE).exists());
+        assert!(!cleanup_dir.join(ROOT_KEY_FILE).exists());
+        assert!(!cleanup_dir.join(SIGNING_KEY_FILE).exists());
+        let _ = fs::remove_dir_all(cleanup_dir);
     }
 }

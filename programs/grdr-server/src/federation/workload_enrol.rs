@@ -26,7 +26,9 @@ use super::enrol_gate::{RATE_BUCKET_WORKLOAD_OIDC, admit_peer, no_rule_matched};
 use super::enrol_rules::matching_oidc_rule;
 use super::runtime::{api_denied, tenant_for_trust_domain, tenant_trust_domain};
 use super::trust_anchors::WorkloadTrustAnchor;
-use super::types::{EnrolmentOrigin, FedError, FederationRuntime, FederationState};
+use super::types::{
+    EnrolmentOrigin, FedError, FederationRuntime, FederationState, public_fleet_key_error,
+};
 
 const AUDIT_ADMITTED: &str = "connect.enrol.workload_oidc.admitted";
 const AUDIT_REFUSED: &str = "connect.enrol.workload_oidc.refused";
@@ -57,9 +59,6 @@ pub async fn enrol_workload_oidc(
     Json(req): Json<WorkloadOidcEnrolRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
-    st.app
-        .fleet_signer()
-        .map_err(|err| FedError(crate::connect_error::ApiError::from_coded(err)))?;
     admit_peer(
         &st,
         RATE_BUCKET_WORKLOAD_OIDC,
@@ -122,6 +121,9 @@ pub async fn enrol_workload_oidc(
             .await);
         }
     };
+    st.app
+        .fleet_signer()
+        .map_err(|_| public_fleet_key_error())?;
     let Some(rule) = rule else {
         return Err(refuse_join(
             &st,
