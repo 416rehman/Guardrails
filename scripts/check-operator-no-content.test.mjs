@@ -117,12 +117,27 @@ test("an operator handler that names a content read or a key unwrap fails", () =
   assert.match(read[0], /operator\.rs:1 names `execute_query_ir`/);
   const unwrap = validateOperatorHandlers([handler("fn f() {\n    keys.root_unwrap(b, w);\n}")], CFG);
   assert.match(unwrap[0], /operator\.rs:2 names `root_unwrap`/);
+  const partialThenExact = validateOperatorHandlers([handler("let x = my_root_unwrap; root_unwrap();")], CFG);
+  assert.equal(partialThenExact.length, 1);
+  assert.match(partialThenExact[0], /operator\.rs:1 names `root_unwrap`/);
+  const edges = validateOperatorHandlers([handler("root_unwrap\nfn g() { execute_query_ir }")], CFG);
+  assert.equal(edges.length, 2);
+  const literal = validateOperatorHandlers(
+    [handler("fn f() { a_x_b(); a.b(); }")],
+    { ...CFG, forbidden_symbols: ["a.b"] },
+  );
+  assert.equal(literal.length, 1);
+  assert.match(literal[0], /names `a\.b`/);
+  const blank = validateOperatorHandlers([handler("fn f() { ok(); }")], { ...CFG, forbidden_symbols: [""] });
+  assert.deepEqual(blank, []);
 });
 
 test("test code, comments, strings and other modules are not judged", () => {
   const code = [
     "// root_unwrap is forbidden here",
     'const NOTE: &str = "execute_query_ir";',
+    "fn my_root_unwrap() {}",
+    "fn root_unwrap_v2() {}",
     "#[cfg(test)]",
     "mod tests { fn f() { execute_query_ir(); } }",
   ].join("\n");

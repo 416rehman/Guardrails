@@ -18,6 +18,7 @@ const SCALARS = new Set([
 ]);
 const FIELD = /^(?:(?:repeated|optional)\s+)?(map\s*<\s*[\w.]+\s*,\s*([\w.]+)\s*>|[\w.]+)\s+(\w+)\s*=\s*\d+\s*(?:\[([\s\S]*)\])?$/;
 const DATA_CLASS = /\bdata_class\s*\)\s*=\s*(DATA_CLASS_\w+)/;
+const WORD_CHAR = /\w/;
 
 function stripProtoComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/\/\/[^\n]*/g, "");
@@ -135,18 +136,32 @@ export function validateOperatorDescriptors(protoFiles, cfg) {
   return errors;
 }
 
+function namesSymbol(text, symbol) {
+  if (!symbol) return false;
+  let from = 0;
+  while (from <= text.length - symbol.length) {
+    const idx = text.indexOf(symbol, from);
+    if (idx === -1) return false;
+    const beforeOk = idx === 0 || !WORD_CHAR.test(text[idx - 1]);
+    const end = idx + symbol.length;
+    const afterOk = end === text.length || !WORD_CHAR.test(text[end]);
+    if (beforeOk && afterOk) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
 /** ARCH-026: operator handler modules never name a content read or a content-key unwrap. */
 export function validateOperatorHandlers(sourceFiles, cfg) {
   const matchers = (cfg.handler_paths ?? []).map((glob) => compileGlob(glob));
-  const symbols = (cfg.forbidden_symbols ?? []).map((symbol) => ({ symbol, pattern: new RegExp(`\\b${symbol}\\b`, "g") }));
+  const symbols = cfg.forbidden_symbols ?? [];
   const errors = [];
   for (const { file, content } of sourceFiles) {
     if (!matchers.some((m) => m.test(file))) continue;
     const code = maskRust(stripTestItems(content).prod);
     code.split(/\r?\n/).forEach((text, idx) => {
-      for (const { symbol, pattern } of symbols) {
-        pattern.lastIndex = 0;
-        if (pattern.test(text)) {
+      for (const symbol of symbols) {
+        if (namesSymbol(text, symbol)) {
           errors.push(
             `ARCH-026: operator-no-content: ${file}:${idx + 1} names \`${symbol}\`, a content read or content-key unwrap; call control's lifecycle functions or the operator API instead`,
           );

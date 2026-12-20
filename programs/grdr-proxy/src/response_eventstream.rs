@@ -130,6 +130,7 @@ fn eventstream_text_keys() -> Result<&'static [String], ProxyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::response_scan::test_support::shipped_tracker;
     use grdr_model::CodedError;
 
     #[test]
@@ -142,7 +143,7 @@ mod tests {
                 "reasoning_content": "![r](https://deny-me.example/reasoning.png)"
             }
         });
-        let mut tracker = ResponseMarkdownTracker::default();
+        let mut tracker = shipped_tracker();
         let mut urls = Vec::new();
         scan_eventstream_json_markdown(&payload, &mut tracker, &mut urls).unwrap();
         assert_eq!(
@@ -153,7 +154,7 @@ mod tests {
             ]
         );
 
-        let mut split_tracker = ResponseMarkdownTracker::default();
+        let mut split_tracker = shipped_tracker();
         let mut split_urls = Vec::new();
         let f1 = serde_json::json!({"type": "text_delta", "delta": {"text": "![sp"}});
         let f2 = serde_json::json!({"type": "text_delta", "delta": {"text": "lit](https://deny-me.example/split-es.png)"}});
@@ -168,12 +169,12 @@ mod tests {
         for _ in 0..MAX_JSON_DEPTH {
             at_limit = serde_json::json!({ "text": at_limit });
         }
-        let mut ok_tracker = ResponseMarkdownTracker::default();
+        let mut ok_tracker = shipped_tracker();
         let mut ok_urls = Vec::new();
         scan_eventstream_json_markdown(&at_limit, &mut ok_tracker, &mut ok_urls).unwrap();
 
         let over_limit = serde_json::json!({ "wrap": at_limit });
-        let mut err_tracker = ResponseMarkdownTracker::default();
+        let mut err_tracker = shipped_tracker();
         let mut err_urls = Vec::new();
         let err = scan_eventstream_json_markdown(&over_limit, &mut err_tracker, &mut err_urls)
             .unwrap_err();

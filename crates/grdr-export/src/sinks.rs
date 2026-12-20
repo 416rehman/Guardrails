@@ -32,6 +32,15 @@ pub enum OtlpWireFormat {
     Protobuf,
 }
 
+/// How a sink's answer is read after the HTTP status: which bodies carry rejected records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseClass {
+    HttpStatus,
+    OtlpPartialSuccess,
+    ElasticBulkItems,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpExportConfig {
     pub endpoint_url: String,
@@ -57,6 +66,40 @@ pub async fn deliver_http_post(
 ) -> Result<DeliveryOutcome, ExportError> {
     let ex = post(cfg, content_type, body).await?;
     Ok(DeliveryOutcome::from_http(&ex.resp, ex.bytes_sent))
+}
+
+/// Posts `body` and reads the answer by `class`.
+pub async fn deliver_classified(
+    cfg: &HttpExportConfig,
+    content_type: &str,
+    body: Vec<u8>,
+    class: ResponseClass,
+) -> Result<DeliveryOutcome, ExportError> {
+    let ex = post(cfg, content_type, body).await?;
+    Ok(match class {
+        ResponseClass::HttpStatus => DeliveryOutcome::from_http(&ex.resp, ex.bytes_sent),
+        ResponseClass::OtlpPartialSuccess => classify_otlp_response(&ex),
+        ResponseClass::ElasticBulkItems => classify_elastic_response(&ex),
+    })
+}
+
+/// Signs `body_json` as a Standard Webhooks message with every key in `keys` (two during a
+/// rotation overlap) and posts it.
+pub async fn deliver_webhook_signed(
+    cfg: &HttpExportConfig,
+    message_id: &str,
+    body_json: &str,
+    keys: &[WebhookSigningKey<'_>],
+    now_secs: i64,
+) -> Result<DeliveryOutcome, ExportError> {
+    let body = body_json.as_bytes();
+    let headers = sign_standard_webhook(message_id, now_secs, body, keys)?.into_http_headers();
+    let mut signed_cfg = cfg.clone();
+    signed_cfg
+        .extra_headers
+        .retain(|name, _| !headers.keys().any(|key| name.eq_ignore_ascii_case(key)));
+    signed_cfg.extra_headers.extend(headers);
+    deliver_http_post(&signed_cfg, "application/json", body.to_vec()).await
 }
 
 pub async fn deliver_webhook_ed25519(
@@ -100,14 +143,7 @@ async fn deliver_webhook(
     key: WebhookSigningKey<'_>,
     now_secs: i64,
 ) -> Result<DeliveryOutcome, ExportError> {
-    let body = body_json.as_bytes();
-    let headers = sign_standard_webhook(dedup_key, now_secs, body, &[key])?.into_http_headers();
-    let mut signed_cfg = cfg.clone();
-    signed_cfg
-        .extra_headers
-        .retain(|name, _| !headers.keys().any(|key| name.eq_ignore_ascii_case(key)));
-    signed_cfg.extra_headers.extend(headers);
-    deliver_http_post(&signed_cfg, "application/json", body.to_vec()).await
+    deliver_webhook_signed(cfg, dedup_key, body_json, &[key], now_secs).await
 }
 
 pub async fn deliver_splunk_hec(
@@ -268,17 +304,13 @@ pub async fn deliver_elastic_bulk(
     cfg: &HttpExportConfig,
     ndjson_body: &str,
 ) -> Result<DeliveryOutcome, ExportError> {
-    let ex = post(cfg, "application/x-ndjson", ndjson_body.as_bytes().to_vec()).await?;
-    if (200..300).contains(&ex.resp.http_status)
-        && let Ok(errs) = parse_elastic_bulk_errors(&body_text(&ex.resp))
-        && let Some(first) = errs.first()
-    {
-        return Ok(DeliveryOutcome::PartialSuccessRejected {
-            rejected_count: u64::try_from(errs.len()).unwrap_or(1),
-            reason: format!("{}: {}", first.item_id, first.reason),
-        });
-    }
-    Ok(DeliveryOutcome::from_http(&ex.resp, ex.bytes_sent))
+    deliver_classified(
+        cfg,
+        "application/x-ndjson",
+        ndjson_body.as_bytes().to_vec(),
+        ResponseClass::ElasticBulkItems,
+    )
+    .await
 }
 
 pub async fn deliver_s3_sigv4_put(
@@ -334,6 +366,19 @@ fn body_text(resp: &HttpResponse) -> String {
 
 fn strip_auth_headers(headers: &mut BTreeMap<String, String>) {
     headers.retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
+}
+
+fn classify_elastic_response(ex: &Exchange) -> DeliveryOutcome {
+    if (200..300).contains(&ex.resp.http_status)
+        && let Ok(errs) = parse_elastic_bulk_errors(&body_text(&ex.resp))
+        && let Some(first) = errs.first()
+    {
+        return DeliveryOutcome::PartialSuccessRejected {
+            rejected_count: u64::try_from(errs.len()).unwrap_or(1),
+            reason: format!("{}: {}", first.item_id, first.reason),
+        };
+    }
+    DeliveryOutcome::from_http(&ex.resp, ex.bytes_sent)
 }
 
 fn classify_otlp_response(ex: &Exchange) -> DeliveryOutcome {

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn staged_daemon(label: &str) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "grdr-protected-engine-{label}-{}",
         std::process::id()
     ));
@@ -18,7 +18,9 @@ fn staged_daemon(label: &str) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
     let source = PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon"));
     let file_name = source.file_name().ok_or("daemon binary has no file name")?;
     let staged = dir.join(file_name);
-    std::fs::copy(&source, &staged)?;
+    // A link, never a copy: a copy holds a writable descriptor that a sibling test's fork can
+    // inherit, and executing the copy meanwhile fails with ETXTBSY on Linux.
+    std::fs::hard_link(&source, &staged)?;
     Ok((dir, staged))
 }
 
@@ -95,4 +97,28 @@ fn protected_daemon_with_unverified_engine_exits_with_coded_error() -> Result<()
     let result = assert_refuses_without_engine(&daemon, &dir, "untrusted");
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+#[test]
+fn parallel_staging_and_launching_never_hits_a_busy_executable() -> Result<(), Box<dyn Error>> {
+    const THREADS: usize = 32;
+    const ROUNDS: usize = 16;
+    let workers: Vec<_> = (0..THREADS)
+        .map(|thread| {
+            std::thread::spawn(move || -> Result<(), String> {
+                for round in 0..ROUNDS {
+                    let (dir, daemon) = staged_daemon(&format!("parallel-{thread}-{round}"))
+                        .map_err(|e| e.to_string())?;
+                    let result = assert_refuses_without_engine(&daemon, &dir, "not found");
+                    let _ = std::fs::remove_dir_all(&dir);
+                    result.map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().map_err(|_| "worker thread panicked")??;
+    }
+    Ok(())
 }
