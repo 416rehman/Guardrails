@@ -225,7 +225,7 @@ Generated automatically from `contracts/codes/registry.toml` (776 registered cod
 | `GRDR-DAEM-0020` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0021` | `grdr-daemon` | `programs/grdr-daemon/src/peer_transport.rs` |
 | `GRDR-DAEM-0022` | `grdr-daemon` | `programs/grdr-daemon/src/decision.rs` |
-| `GRDR-DAEM-0024` | `grdr-daemon` | `programs/grdr-daemon/src/cli_args.rs` |
+| `GRDR-DAEM-0025` | `grdr-daemon` | `programs/grdr-daemon/src/cli_args.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |

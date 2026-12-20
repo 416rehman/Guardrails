@@ -76,7 +76,7 @@ mod tests {
         .expect_err("refused");
         assert!(matches!(err, DaemonError::UnsupportedHost(_)));
         let record = read_host_refusal(&dir).expect("record written");
-        assert_eq!(record.code, "GRDR-DAEM-0024");
+        assert_eq!(record.code, "GRDR-DAEM-0025");
         assert!(record.detail.contains("multi-session Windows edition"));
 
         assert_eq!(
@@ -101,7 +101,7 @@ mod tests {
         assert!(matches!(err, DaemonError::UnsupportedHost(_)));
         assert!(missing_state.is_dir());
         let record = read_host_refusal(&missing_state).expect("record written in fresh state_dir");
-        assert_eq!(record.code, "GRDR-DAEM-0024");
+        assert_eq!(record.code, "GRDR-DAEM-0025");
         let _ = std::fs::remove_dir_all(&root);
     }
 

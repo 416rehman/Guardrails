@@ -25,7 +25,7 @@ pub(crate) enum DaemonError {
     )]
     EngineMissing(String),
     #[error(
-        "GRDR-DAEM-0024: this Windows host serves several people at once ({0}), so the daemon does not start enforcement here"
+        "GRDR-DAEM-0025: this Windows host serves several people at once ({0}), so the daemon does not start enforcement here"
     )]
     UnsupportedHost(&'static str),
 }
