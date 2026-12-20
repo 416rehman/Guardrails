@@ -1,6 +1,6 @@
-# Generated from the .in template by `cargo run -p grdr-wire --example render_socket_units -- --write`; edit the template.
+# Generated from the .in template by grdr-interface-gen --render-packaging; edit the template.
 [Unit]
-Description=Guardrails ADR Local Hook Decision Socket
+Description=@brand:identity.product_name@ Local Hook Decision Socket
 PartOf=grdr-daemon.service
 
 [Socket]

@@ -508,5 +508,8 @@ mod tests {
         };
         let ocsf = finding_to_ocsf(&finding);
         assert_eq!(ocsf.metadata.event_code, "supply_chain_drift");
+        let brand = grdr_schema::brand::embedded().expect("embedded brand");
+        assert_eq!(ocsf.metadata.product.name, brand.identity.product_name);
+        assert_eq!(ocsf.metadata.product.vendor_name, brand.identity.short_name);
     }
 }

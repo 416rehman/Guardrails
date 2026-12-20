@@ -93,6 +93,8 @@ pub struct BrandOsIdentity {
     pub linux_service_user: String,
     pub linux_engine_user: String,
     pub linux_uplink_user: String,
+    /// Folder name under `/run` and user runtime/state directories holding Unix sockets.
+    pub linux_runtime_dir: String,
     pub unix_uid: u32,
     pub unix_gid: u32,
 }

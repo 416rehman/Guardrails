@@ -445,11 +445,13 @@ jobs:
           "$RUNNER_TEMP/grype-bin/grype" "sbom:server-fips.cdx.json" -o json > grype-fips.json
           python3 -I -B deploy/release/release_tools.py check-grype-report --report grype-fips.json
           if command -v helm >/dev/null 2>&1; then
+            RENDERED="$RUNNER_TEMP/grdr-rendered"
+            cargo run --locked --quiet -p grdr-interface-gen -- --render-packaging "$RENDERED" --pkg-version "$BUNDLE_VER"
             mkdir -p helm-out
-            helm lint deploy/helm/grdr-server --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
-            helm lint deploy/helm/grdr-node-sensor --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
-            helm package deploy/helm/grdr-server --destination helm-out
-            helm package deploy/helm/grdr-node-sensor --destination helm-out
+            helm lint "$RENDERED/deploy/helm/grdr-server" --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
+            helm lint "$RENDERED/deploy/helm/grdr-node-sensor" --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
+            helm package "$RENDERED/deploy/helm/grdr-server" --destination helm-out
+            helm package "$RENDERED/deploy/helm/grdr-node-sensor" --destination helm-out
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

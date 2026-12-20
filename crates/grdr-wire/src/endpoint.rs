@@ -86,6 +86,35 @@ pub fn resolve_endpoint(
     overrides: &EndpointOverrides,
     platform: PlatformKind,
 ) -> Result<ResolvedEndpoint, Refusal> {
+    let brand = grdr_schema::brand::embedded().map_err(|err| {
+        Refusal::PolicyProfileMismatch(Evidence::ProfileRejected {
+            profile,
+            detail: err.to_string(),
+        })
+    })?;
+    resolve_endpoint_in(
+        &brand.os_identity.linux_runtime_dir,
+        service,
+        profile,
+        overrides,
+        platform,
+    )
+}
+
+/// [`resolve_endpoint`] for a brand whose socket folder is `runtime_dir`.
+pub fn resolve_endpoint_in(
+    runtime_dir: &str,
+    service: EndpointServiceKind,
+    profile: Profile,
+    overrides: &EndpointOverrides,
+    platform: PlatformKind,
+) -> Result<ResolvedEndpoint, Refusal> {
+    if !grdr_schema::brand::is_safe_path_segment(runtime_dir) {
+        return Err(Refusal::UnsafeEndpointPath(Evidence::PathUnsafe {
+            path: runtime_dir.to_owned(),
+            detail: "runtime_dir must be a single safe path segment".to_owned(),
+        }));
+    }
     if profile == Profile::Protected
         && (overrides.env_override_unix_path.is_some()
             || overrides.env_override_pipe_name.is_some())
@@ -152,15 +181,17 @@ pub fn resolve_endpoint(
 
     let suffix = format!("{}.sock", service_endpoint_slug(service));
     let unix_path = match (profile, platform) {
-        (Profile::Protected, PlatformKind::Linux) => PathBuf::from("/run/guardrails").join(suffix),
+        (Profile::Protected, PlatformKind::Linux) => {
+            PathBuf::from("/run").join(runtime_dir).join(suffix)
+        }
         (Profile::Protected, PlatformKind::MacOs) => {
             PathBuf::from("/Library/Application Support/grdr/run").join(suffix)
         }
         (Profile::User | Profile::Inherited, _) => {
             if let Some(runtime) = &overrides.xdg_runtime_dir {
-                runtime.join("guardrails").join(suffix)
+                runtime.join(runtime_dir).join(suffix)
             } else if let Some(home) = &overrides.home_dir {
-                home.join(".local/state/guardrails").join(suffix)
+                home.join(".local/state").join(runtime_dir).join(suffix)
             } else {
                 return Err(Refusal::UnsafeEndpointPath(Evidence::PathUnsafe {
                     path: String::new(),
@@ -188,6 +219,23 @@ pub fn protected_unix_socket_path(
     platform: PlatformKind,
 ) -> Option<PathBuf> {
     resolve_endpoint(
+        service,
+        Profile::Protected,
+        &EndpointOverrides::default(),
+        platform,
+    )
+    .ok()
+    .and_then(|resolved| resolved.unix_path)
+}
+
+/// [`protected_unix_socket_path`] for a brand whose socket folder is `runtime_dir`.
+pub fn protected_unix_socket_path_in(
+    runtime_dir: &str,
+    service: EndpointServiceKind,
+    platform: PlatformKind,
+) -> Option<PathBuf> {
+    resolve_endpoint_in(
+        runtime_dir,
         service,
         Profile::Protected,
         &EndpointOverrides::default(),

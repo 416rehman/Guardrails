@@ -74,8 +74,24 @@ impl BrandManifest {
                 found: self.identity.domain.clone(),
             });
         }
+        if !is_safe_path_segment(&self.os_identity.linux_runtime_dir) {
+            return Err(BrandError::UnsafePathSegment {
+                key: "os_identity.linux_runtime_dir".to_owned(),
+                found: self.os_identity.linux_runtime_dir.clone(),
+            });
+        }
         Ok(())
     }
+}
+
+/// True when `segment` is a single relative path component containing only safe ASCII characters.
+pub fn is_safe_path_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.'))
 }
 
 /// The Windows services a client probes to find the installed product. A caller that cannot read

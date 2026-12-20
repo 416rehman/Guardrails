@@ -7,11 +7,12 @@ ARG DEBIAN_IMAGE=docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe
 FROM ${NODE_IMAGE} AS web-builder
 WORKDIR /src
 RUN corepack enable && corepack prepare pnpm@10.6.1 --activate
-COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/tsconfig.json web/vite.config.ts web/index.html web/assets.d.ts ./web/
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/tsconfig.json web/vite.config.ts web/brand-title-plugin.ts web/index.html web/assets.d.ts ./web/
 COPY web/apps ./web/apps
 COPY web/packages ./web/packages
 COPY platform/browser-ext/data/ ./platform/browser-ext/data/
 COPY contracts/interface/brand/ ./contracts/interface/brand/
+COPY contracts/interface/generated/brand-literals.json ./contracts/interface/generated/brand-literals.json
 RUN pnpm --dir web install --frozen-lockfile --ignore-scripts && pnpm --dir web run build
 
 FROM ${RUST_IMAGE} AS rust-builder

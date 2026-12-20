@@ -76,13 +76,6 @@ values = ["Guardrails"]
 count = 1
 
 [[allow]]
-path = "crates/grdr-export/src/containers.rs"
-owner = "#484"
-reason = "export, compliance, packaging and MDM payload names"
-values = ["Guardrails"]
-count = 3
-
-[[allow]]
 path = "crates/grdr-export/src/lib.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
@@ -104,13 +97,6 @@ values = ["Guardrails"]
 count = 2
 
 [[allow]]
-path = "crates/grdr-integrations/src/grc.rs"
-owner = "#484"
-reason = "export, compliance, packaging and MDM payload names"
-values = ["Guardrails"]
-count = 1
-
-[[allow]]
 path = "crates/grdr-integrations/src/vpa.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
@@ -122,13 +108,6 @@ path = "crates/grdr-intel/src/codecs.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
 values = ["Guardrails"]
-count = 1
-
-[[allow]]
-path = "crates/grdr-lake/src/parquet_schema.rs"
-owner = "#484"
-reason = "export, compliance, packaging and MDM payload names"
-values = ["Guardrails ADR"]
 count = 1
 
 [[allow]]
@@ -174,128 +153,9 @@ values = ["Guardrails"]
 count = 1
 
 [[allow]]
-path = "crates/grdr-wire/src/endpoint.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails"]
-count = 3
-
-[[allow]]
 path = "crates/grdr-wire/src/enrolment_file.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails"]
-count = 1
-
-[[allow]]
-path = "crates/grdr-wire/src/socket_units.rs"
-owner = "#484"
-reason = "export, compliance, packaging and MDM payload names"
-values = ["com.guardrailshq.grdr.daemon"]
-count = 2
-
-[[allow]]
-path = "deploy/packaging/deb/scripts/postinstall.sh"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/deb/scripts/postrm.sh"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/launchd/com.guardrailshq.grdr.agent.plist"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails ADR.app", "com.guardrailshq.grdr.agent"]
-count = 2
-
-[[allow]]
-path = "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["com.guardrailshq.grdr.daemon"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist.in"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["com.guardrailshq.grdr.daemon"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["com.guardrailshq.grdr.server"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/rpm/scripts/postinstall.sh"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/systemd/grdr-daemon.service"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails", "Guardrails ADR"]
-count = 3
-
-[[allow]]
-path = "deploy/packaging/systemd/grdr-decide.socket"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails", "Guardrails ADR"]
-count = 2
-
-[[allow]]
-path = "deploy/packaging/systemd/grdr-decide.socket.in"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/systemd/grdr-local.socket"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails", "Guardrails ADR"]
-count = 2
-
-[[allow]]
-path = "deploy/packaging/systemd/grdr-local.socket.in"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/systemd/grdr-server.service"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/systemd/user/grdr-daemon.service"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
-path = "deploy/packaging/wix/Package.wixproj"
-owner = "#484"
-reason = "installer and package names, labels and descriptions not yet rendered from the brand file"
 values = ["Guardrails"]
 count = 1
 
@@ -538,13 +398,6 @@ values = ["Guardrails"]
 count = 1
 
 [[allow]]
-path = "programs/grdr-updater/src/main.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
 path = "programs/grdr-uplink/src/main.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
@@ -613,13 +466,6 @@ owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
 values = ["Guardrails", "Guardrails ADR"]
 count = 5
-
-[[allow]]
-path = "programs/grdr/src/main.rs"
-owner = "#876"
-reason = "CLI, server, path and wire text not yet read from the brand file"
-values = ["Guardrails ADR"]
-count = 1
 
 [[allow]]
 path = "programs/grdr/src/runner.rs"
@@ -706,13 +552,6 @@ values = ["The Guardrails ADR Authors"]
 count = 1
 
 [[allow]]
-path = "web/apps/console/index.html"
-owner = "#876"
-reason = "page titles not yet read from the brand file"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
 path = "web/apps/console/src/pages/CompliancePage.tsx"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
@@ -734,13 +573,6 @@ values = ["Guardrails"]
 count = 2
 
 [[allow]]
-path = "web/apps/operator/index.html"
-owner = "#876"
-reason = "page titles not yet read from the brand file"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
 path = "web/apps/operator/src/OperatorOrgsView.tsx"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
@@ -759,13 +591,6 @@ path = "web/apps/operator/src/router.tsx"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
 values = ["Guardrails"]
-count = 1
-
-[[allow]]
-path = "web/index.html"
-owner = "#876"
-reason = "page titles not yet read from the brand file"
-values = ["Guardrails ADR"]
 count = 1
 
 [[allow]]

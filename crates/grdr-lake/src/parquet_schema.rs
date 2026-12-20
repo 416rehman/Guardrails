@@ -161,7 +161,16 @@ pub(crate) fn encode_file_metadata(
         }
     }
 
-    w.write_str_field(6, "Guardrails ADR grdr-lake");
+    let created_by = grdr_schema::brand::embedded().map_or_else(
+        |_| env!("CARGO_PKG_NAME").to_owned(),
+        |brand| {
+            format!(
+                "{} {}-lake",
+                brand.identity.product_name, brand.identity.namespace
+            )
+        },
+    );
+    w.write_str_field(6, &created_by);
     w.end_struct();
     w.into_bytes()
 }

@@ -4,11 +4,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { brandTitlePlugin } from "./brand-title-plugin";
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), brandTitlePlugin(rootDir)],
   resolve: {
     dedupe: ["react", "react-dom"],
     alias: {

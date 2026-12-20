@@ -19,7 +19,33 @@ import unittest.mock
 import xml.etree.ElementTree as ET
 
 
+import atexit
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+_RENDERED_ROOT: pathlib.Path | None = None
+
+
+def rendered_root() -> pathlib.Path:
+    """Renders deploy/packaging and deploy/helm templates once per test process."""
+    global _RENDERED_ROOT
+    if _RENDERED_ROOT is not None:
+        return _RENDERED_ROOT
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="grdr-rendered-"))
+    atexit.register(shutil.rmtree, tmp, True)
+    subprocess.run(
+        [
+            "cargo", "run", "--locked", "--quiet",
+            "-p", "grdr-interface-gen", "--",
+            "--render-packaging", str(tmp),
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    _RENDERED_ROOT = tmp
+    return tmp
+
+
+def pkg_path(rel: str) -> pathlib.Path:
+    return rendered_root() / rel
 TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 CONSOLE_ORIGIN = "https://grdr.example.invalid"
 SERVER_PUBLIC_URL = f"publicUrl={CONSOLE_ORIGIN}"
@@ -216,7 +242,7 @@ def dockerignore_includes(rules: list[tuple[bool, str]], rel_path: str) -> bool:
 
 class DeployManifestTests(unittest.TestCase):
     def test_daemon_manifests_reject_forbidden_protected_flags_and_align_permissions(self) -> None:
-        systemd_daemon = (ROOT / "deploy/packaging/systemd/grdr-daemon.service").read_text("utf-8")
+        systemd_daemon = (rendered_root() / "deploy/packaging/systemd/grdr-daemon.service").read_text("utf-8")
         exec_line = next(ln for ln in systemd_daemon.splitlines() if ln.startswith("ExecStart="))
         self.assertIn("--profile protected", exec_line)
         for bad in ("--data-dir", "--state-dir", "--bind", "--service"):
@@ -225,8 +251,8 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("ConfigurationDirectoryMode=0750", systemd_daemon)
         self.assertIn("ReadWritePaths=/var/lib/grdr /run/guardrails", systemd_daemon)
 
-        decide_sock = (ROOT / "deploy/packaging/systemd/grdr-decide.socket").read_text("utf-8")
-        local_sock = (ROOT / "deploy/packaging/systemd/grdr-local.socket").read_text("utf-8")
+        decide_sock = (rendered_root() / "deploy/packaging/systemd/grdr-decide.socket").read_text("utf-8")
+        local_sock = (rendered_root() / "deploy/packaging/systemd/grdr-local.socket").read_text("utf-8")
         self.assertIn("ListenStream=/run/guardrails/decide.sock", decide_sock)
         self.assertIn("SocketMode=0666", decide_sock)
         self.assertIn("SocketUser=root", decide_sock)
@@ -236,7 +262,7 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("SocketGroup=grdr", local_sock)
 
         launchd_daemon = plistlib.loads(
-            (ROOT / "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist").read_bytes()
+            (rendered_root() / "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist").read_bytes()
         )
         self.assertEqual(
             launchd_daemon["ProgramArguments"],
@@ -245,7 +271,7 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("decide", launchd_daemon["Sockets"])
         self.assertIn("local", launchd_daemon["Sockets"])
 
-        win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+        win_svc = json.loads((rendered_root() / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
         os_id = brand["os_identity"]
         self.assertEqual(win_svc["pipes"]["decide"], r"\\.\pipe\grdr-protected-decide")
@@ -276,14 +302,14 @@ class DeployManifestTests(unittest.TestCase):
         )
         helm_chart = "deploy/helm/grdr-node-sensor/templates/daemonset.yaml"
         for rel in launch_definitions:
-            text = (ROOT / rel).read_text("utf-8")
+            text = pkg_path(rel).read_text("utf-8")
             flags = ["--uplink-bin", "--server", "--spki-pin", "--deployment-id"]
             if rel != helm_chart:
                 flags.append("--pinned-key")
             for flag in flags:
                 self.assertNotIn(flag, text, f"{rel} hands the daemon {flag}")
 
-        helm_text = (ROOT / helm_chart).read_text("utf-8")
+        helm_text = pkg_path(helm_chart).read_text("utf-8")
         helm_lines = helm_text.splitlines()
         for idx, line in enumerate(helm_lines):
             if "--pinned-key" not in line:
@@ -309,13 +335,13 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIsNotNone(helm_args)
         self.assertEqual(re.findall(r'"([^"]+)"', helm_args.group(1)), ["--profile", "protected"])
 
-        win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+        win_svc = json.loads((rendered_root() / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         os_id = brand["os_identity"]
         expected_roles = ["daemon"]
         self.assertEqual([s["role"] for s in win_svc["services"]], expected_roles)
-        wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
+        wxs_tree = ET.parse(rendered_root() / "deploy/packaging/wix/Package.wxs")
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
-        wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
+        wxs_text = (rendered_root() / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
         for svc_literal in (os_id["windows_daemon_service"], "grdr-engine", "grdr-uplink", "grdr-proxy"):
             self.assertIsNone(
                 re.search(rf'(?:Name|Account|User|ServiceSid)\s*=\s*"[^"]*{re.escape(svc_literal)}', wxs_text),
@@ -332,21 +358,21 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(data_dir.find("w:Directory", ns).attrib["Name"], "state")
         self.assertEqual(win_svc["data_dir"], rf"C:\ProgramData\{windows_data_dir}")
 
-        systemd_daemon = (ROOT / "deploy/packaging/systemd/grdr-daemon.service").read_text("utf-8")
+        systemd_daemon = (rendered_root() / "deploy/packaging/systemd/grdr-daemon.service").read_text("utf-8")
         self.assertIn(f"StateDirectory={namespace}\n", systemd_daemon)
         self.assertIn(f"ReadWritePaths=/var/lib/{namespace} ", systemd_daemon)
         for pkg in ("deb", "rpm"):
-            nfpm_txt = (ROOT / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
+            nfpm_txt = (rendered_root() / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
             self.assertIn(f'dst: "/var/lib/{namespace}"', nfpm_txt)
-            self.assertIn(f"/var/lib/{namespace} root root", (ROOT / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8"))
+            self.assertIn(f"/var/lib/{namespace} root root", (rendered_root() / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8"))
 
         launchd_daemon = plistlib.loads(
-            (ROOT / "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist").read_bytes()
+            (rendered_root() / "deploy/packaging/launchd/com.guardrailshq.grdr.daemon.plist").read_bytes()
         )
         self.assertEqual(launchd_daemon["WorkingDirectory"], f"/Library/Application Support/{namespace}")
 
     def test_server_manifests_isolate_dedicated_service_accounts(self) -> None:
-        systemd_srv = (ROOT / "deploy/packaging/systemd/grdr-server.service").read_text("utf-8")
+        systemd_srv = (rendered_root() / "deploy/packaging/systemd/grdr-server.service").read_text("utf-8")
         self.assertIn("User=grdr-server", systemd_srv)
         self.assertIn("Group=grdr-server", systemd_srv)
         self.assertNotIn("EnvironmentFile", systemd_srv)
@@ -355,13 +381,13 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("ConfigurationDirectoryMode=0750", systemd_srv)
         for flag in ("--data-dir", "--bind", "--operator-bind", "--web-dir", "--profile"):
             self.assertNotIn(flag, systemd_srv)
-        pkg_boot = tomllib.loads((ROOT / "deploy/packaging/systemd/server.toml").read_text("utf-8"))
+        pkg_boot = tomllib.loads((rendered_root() / "deploy/packaging/systemd/server.toml").read_text("utf-8"))
         self.assertEqual(pkg_boot["server"]["data_dir"], "/var/lib/grdr-server")
         self.assertEqual(pkg_boot["server"]["operator"]["web_dir"], "/usr/share/grdr/operator-web")
         self.assertLessEqual(flatten(pkg_boot), boot_keys())
 
         launchd_srv = plistlib.loads(
-            (ROOT / "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist").read_bytes()
+            (rendered_root() / "deploy/packaging/launchd/com.guardrailshq.grdr.server.plist").read_bytes()
         )
         args = launchd_srv["ProgramArguments"]
         self.assertIn("--operator-bind", args)
@@ -370,9 +396,9 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("/usr/local/share/grdr/operator-web", args)
         self.assertEqual(launchd_srv["StandardOutPath"], "/Library/Logs/grdr/server/server.log")
 
-        macos_post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
+        macos_post = (rendered_root() / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
         self.assertIn("refuse_if_symlink", macos_post)
-        self.assertIn("_grdr-server", macos_post)
+        self.assertNotIn("_grdr-server", macos_post)
 
     def test_wix_and_nfpm_harden_binaries_acls_and_scripts(self) -> None:
         import subprocess
@@ -380,9 +406,9 @@ class DeployManifestTests(unittest.TestCase):
 
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
         os_id = brand["os_identity"]
-        win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+        win_svc = json.loads((rendered_root() / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
 
-        wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
+        wxs_text = (rendered_root() / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
         self.assertIn("ServerRdsh", wxs_text)
         self.assertIn('Id="StateDir"', wxs_text)
         for inc in (
@@ -401,7 +427,7 @@ class DeployManifestTests(unittest.TestCase):
         ):
             self.assertNotIn(retired, wxs_text)
 
-        wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
+        wxs_tree = ET.parse(rendered_root() / "deploy/packaging/wix/Package.wxs")
         ns = {
             "w": "http://wixtoolset.org/schemas/v4/wxs",
             "util": "http://wixtoolset.org/schemas/v4/wxs/util",
@@ -434,7 +460,7 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIsNotNone(uninstall_seq)
         self.assertEqual(uninstall_seq.attrib.get("After"), "StopServices")
         self.assertNotIn("Before", uninstall_seq.attrib)
-        uninstall_manifest = tomllib.loads((ROOT / "deploy/packaging/uninstall.toml").read_text("utf-8"))
+        uninstall_manifest = tomllib.loads((rendered_root() / "deploy/packaging/uninstall.toml").read_text("utf-8"))
         win_cfg = uninstall_manifest["windows"]
         self.assertEqual(
             win_cfg["services"],
@@ -463,6 +489,8 @@ class DeployManifestTests(unittest.TestCase):
                 [
                     "node",
                     str(ROOT / "deploy/packaging/wix/generate-services-wxi.mjs"),
+                    "--services",
+                    str(pkg_path("deploy/packaging/windows/grdr-services.json")),
                     "--out-dir",
                     tmpdir,
                 ],
@@ -531,7 +559,7 @@ class DeployManifestTests(unittest.TestCase):
             r"$(var.TufProjectRoot)",
         ):
             self.assertIn(exe, wxs_sources)
-        wixproj = (ROOT / "deploy/packaging/wix/Package.wixproj").read_text("utf-8")
+        wixproj = (rendered_root() / "deploy/packaging/wix/Package.wixproj").read_text("utf-8")
         self.assertIn(r"TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json", wixproj)
         self.assertIn('Name="project-root.json"', wxs_text)
 
@@ -550,18 +578,18 @@ class DeployManifestTests(unittest.TestCase):
             "grdr-tray",
             "grdr-infer",
         )
-        sys_grdr = (ROOT / "deploy/packaging/systemd/sysusers.d/grdr.conf").read_text("utf-8")
+        sys_grdr = (rendered_root() / "deploy/packaging/systemd/sysusers.d/grdr.conf").read_text("utf-8")
         self.assertIn("u grdr 65532", sys_grdr)
         self.assertIn("u grdr-engine", sys_grdr)
         self.assertIn("u grdr-uplink", sys_grdr)
         self.assertNotIn("grdr-server", sys_grdr)
 
-        sys_srv = (ROOT / "deploy/packaging/systemd/sysusers.d/grdr-server.conf").read_text("utf-8")
+        sys_srv = (rendered_root() / "deploy/packaging/systemd/sysusers.d/grdr-server.conf").read_text("utf-8")
         self.assertIn("u grdr-server", sys_srv)
         self.assertNotIn("grdr-engine", sys_srv)
 
         for pkg in ("deb", "rpm"):
-            nfpm_txt = (ROOT / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
+            nfpm_txt = (rendered_root() / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
             for b in expected_bins:
                 self.assertIn(f"${{GRDR_BIN_DIR}}/{b}", nfpm_txt)
             self.assertIn('src: "deploy/release/tuf/1.root.json"', nfpm_txt)
@@ -570,7 +598,7 @@ class DeployManifestTests(unittest.TestCase):
             self.assertIn("owner: root", nfpm_txt)
             self.assertNotIn("owner: grdr", nfpm_txt)
 
-            srv_txt = (ROOT / f"deploy/packaging/{pkg}/nfpm-server.yaml").read_text("utf-8")
+            srv_txt = (rendered_root() / f"deploy/packaging/{pkg}/nfpm-server.yaml").read_text("utf-8")
             self.assertIn("${GRDR_BIN_DIR}/grdr-server", srv_txt)
             self.assertIn("sysusers.d/grdr-server.conf", srv_txt)
             self.assertNotIn("sysusers.d/grdr.conf", srv_txt)
@@ -582,18 +610,18 @@ class DeployManifestTests(unittest.TestCase):
             self.assertIn("type: config|noreplace", srv_txt)
 
             for script in ("postinstall.sh", "postinstall-server.sh"):
-                post_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
+                post_txt = (rendered_root() / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
                 self.assertNotIn("chown -R", post_txt)
                 self.assertIn("if [ -L", post_txt)
-            ep_post = (ROOT / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8")
+            ep_post = (rendered_root() / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8")
             self.assertIn("/etc/grdr/project-root.json", ep_post)
-            srv_post = (ROOT / f"deploy/packaging/{pkg}/scripts/postinstall-server.sh").read_text("utf-8")
+            srv_post = (rendered_root() / f"deploy/packaging/{pkg}/scripts/postinstall-server.sh").read_text("utf-8")
             self.assertIn("/usr/lib/sysusers.d/grdr-server.conf", srv_post)
             self.assertNotIn("/usr/lib/sysusers.d/grdr.conf", srv_post)
             for script in ("preremove.sh", "preremove-server.sh"):
-                pre_txt = (ROOT / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
+                pre_txt = (rendered_root() / f"deploy/packaging/{pkg}/scripts/{script}").read_text("utf-8")
                 self.assertIn("|| true", pre_txt)
-        macos_ep_post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
+        macos_ep_post = (rendered_root() / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
         self.assertIn("/Library/Application Support/grdr/project-root.json", macos_ep_post)
 
     def test_wix_generator_handles_dollar_sid_types_order_and_service_dacls(self) -> None:
@@ -763,7 +791,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
 
     def test_macos_mobileconfig_hardens_sysext_and_tcc_and_gates_vpn(self) -> None:
         raw_bytes = (
-            ROOT / "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig"
+            rendered_root() / "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.mobileconfig"
         ).read_bytes()
         raw_text = raw_bytes.decode("utf-8")
         self.assertNotIn("TEAMID0000", raw_text)
@@ -803,7 +831,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
 
         net_tpl = plistlib.loads(
             (
-                ROOT
+                rendered_root()
                 / "deploy/packaging/macos-pkg/mobileconfig/com.guardrailshq.grdr.network-proxy.mobileconfig.template"
             ).read_bytes()
         )
@@ -886,7 +914,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             "deploy/helm/grdr-server/templates/networkpolicy.yaml",
             "deploy/helm/grdr-node-sensor/templates/networkpolicy.yaml",
         ):
-            self.assertNotIn("169.0.0.0/8", (ROOT / chart_np).read_text("utf-8"))
+            self.assertNotIn("169.0.0.0/8", pkg_path(chart_np).read_text("utf-8"))
 
         helm_bin = shutil.which("helm")
         if helm_bin is None:
@@ -897,7 +925,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 helm_bin,
                 "template",
                 "w5",
-                "deploy/helm/grdr-server",
+                str(pkg_path("deploy/helm/grdr-server")),
                 "--set",
                 f"image.digest={TEST_DIGEST}",
                 *SERVER_HELM_VALUES,
@@ -963,7 +991,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 helm_bin,
                 "template",
                 "w5",
-                "deploy/helm/grdr-server",
+                str(pkg_path("deploy/helm/grdr-server")),
                 "--set",
                 f"image.digest={TEST_DIGEST}",
                 *SERVER_HELM_VALUES,
@@ -984,7 +1012,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 helm_bin,
                 "template",
                 "w5-ca",
-                "deploy/helm/grdr-server",
+                str(pkg_path("deploy/helm/grdr-server")),
                 "--set",
                 f"image.digest={TEST_DIGEST}",
                 *SERVER_HELM_VALUES,
@@ -1009,7 +1037,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 helm_bin,
                 "template",
                 "w5-emb",
-                "deploy/helm/grdr-server",
+                str(pkg_path("deploy/helm/grdr-server")),
                 "--set",
                 f"image.digest={TEST_DIGEST}",
                 "--set",
@@ -1038,7 +1066,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         )
 
         common = [
-            helm_bin, "template", "w5-invalid", "deploy/helm/grdr-server",
+            helm_bin, "template", "w5-invalid", str(pkg_path("deploy/helm/grdr-server")),
             "--set", f"image.digest={TEST_DIGEST}",
             "--set", "profile=embedded",
             "--set", "secrets.bootstrapExistingSecret=api-sec",
@@ -1062,7 +1090,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
 
         tls_required = subprocess.run(
             [
-                helm_bin, "template", "w5-no-tls", "deploy/helm/grdr-server",
+                helm_bin, "template", "w5-no-tls", str(pkg_path("deploy/helm/grdr-server")),
                 "--set", f"image.digest={TEST_DIGEST}",
                 "--set", "profile=embedded",
                 "--set", "operator.enabled=false",
@@ -1100,7 +1128,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 helm_bin,
                 "template",
                 "ns",
-                "deploy/helm/grdr-node-sensor",
+                str(pkg_path("deploy/helm/grdr-node-sensor")),
                 "--set",
                 f"image.digest={TEST_DIGEST}",
                 "--set",
@@ -1131,7 +1159,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             self.skipTest("helm CLI not available")
         rendered = subprocess.check_output(
             [
-                helm_bin, "template", "w5-airgap", "deploy/helm/grdr-server",
+                helm_bin, "template", "w5-airgap", str(pkg_path("deploy/helm/grdr-server")),
                 "--namespace", "guardrails",
                 "--values", "deploy/airgap/values-airgap.yaml",
                 "--set", f"image.digest={TEST_DIGEST}",
@@ -1266,7 +1294,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                             helm_bin,
                             "template",
                             "t",
-                            f"deploy/helm/{chart}",
+                            str(pkg_path(f"deploy/helm/{chart}")),
                             "--set",
                             f"image.digest={TEST_DIGEST}",
                             *extra,
@@ -1284,7 +1312,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                         helm_bin,
                         "template",
                         "t",
-                        f"deploy/helm/{chart}",
+                        str(pkg_path(f"deploy/helm/{chart}")),
                         "--set",
                         f"image.digest={TEST_DIGEST}",
                         *extra,
@@ -1359,7 +1387,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                             f".clusterfuzzlite/Dockerfile.dockerignore prunes parent {ancestor!r} before !{pat}"
                         )
         for excluded in (
-            "deploy/packaging/windows/guardrails.admx",
+            "deploy/packaging/windows/{identity.short_name~lower}.admx.in",
             "deploy/packaging/wix/Package.wxs",
             "docs/ops/hosted-gate.md",
         ):
@@ -1381,7 +1409,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertIn("discover_trusted_worker_with_layout", loops_rs)
 
         for pkg in ("deb", "rpm"):
-            nfpm_txt = (ROOT / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
+            nfpm_txt = (rendered_root() / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
             for worker in workers:
                 match = re.search(
                     rf'src:\s*"\$\{{GRDR_BIN_DIR\}}/{re.escape(worker)}"\s*\n\s*dst:\s*"([^"]+)"',
@@ -1396,13 +1424,13 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 )
 
     def test_linux_package_scripts_handle_fresh_upgrade_no_start_and_erase(self) -> None:
-        rpm_pre = (ROOT / "deploy/packaging/rpm/scripts/preremove.sh").read_text("utf-8")
+        rpm_pre = (rendered_root() / "deploy/packaging/rpm/scripts/preremove.sh").read_text("utf-8")
         rpm_pre_code = "\n".join(line for line in rpm_pre.splitlines() if not line.lstrip().startswith("#"))
         self.assertIn("-eq 0", rpm_pre_code)
         self.assertNotIn("-ge 1", rpm_pre_code)
 
         for pkg in ("deb", "rpm"):
-            post = (ROOT / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8")
+            post = (rendered_root() / f"deploy/packaging/{pkg}/scripts/postinstall.sh").read_text("utf-8")
             self.assertIn(
                 "systemctl start grdr-decide.socket grdr-local.socket grdr-daemon.service",
                 post,
@@ -1472,7 +1500,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             # RPM upgrade ($1 = 1) must not stop or disable the service.
             log_file.write_text("", encoding="utf-8")
             res = subprocess.run(
-                [bash, str(ROOT / "deploy/packaging/rpm/scripts/preremove.sh"), "1"],
+                [bash, str(rendered_root() / "deploy/packaging/rpm/scripts/preremove.sh"), "1"],
                 env=base_env,
                 capture_output=True,
                 text=True,
@@ -1483,7 +1511,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
 
             # RPM erase ($1 = 0) must disable and stop daemon + sockets.
             res = subprocess.run(
-                [bash, str(ROOT / "deploy/packaging/rpm/scripts/preremove.sh"), "0"],
+                [bash, str(rendered_root() / "deploy/packaging/rpm/scripts/preremove.sh"), "0"],
                 env=base_env,
                 capture_output=True,
                 text=True,
@@ -1496,7 +1524,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             )
 
             for pkg in ("deb", "rpm"):
-                post_script = str(ROOT / f"deploy/packaging/{pkg}/scripts/postinstall.sh")
+                post_script = str(rendered_root() / f"deploy/packaging/{pkg}/scripts/postinstall.sh")
 
                 # Fresh install starts sockets and daemon.
                 log_file.write_text("", encoding="utf-8")
@@ -1563,7 +1591,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
 
     def test_wix_applies_the_install_file_property_after_the_services_start(self) -> None:
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
-        wxs_root = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs").getroot()
+        wxs_root = ET.parse(rendered_root() / "deploy/packaging/wix/Package.wxs").getroot()
         prop = wxs_root.find(".//w:Property[@Id='GRDR_INSTALL_FILE']", ns)
         self.assertIsNotNone(prop)
         self.assertEqual(prop.attrib.get("Hidden"), "yes", "the path stays out of the MSI log")
@@ -1583,12 +1611,12 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertIn("GRDR_INSTALL_FILE", step.attrib["Condition"])
 
     def test_macos_postinstall_applies_the_fixed_path_install_file(self) -> None:
-        post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
+        post = (rendered_root() / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
         self.assertIn('install apply --install-file "${INSTALL_FILE}"', post)
         self.assertIn("/Library/Application Support/grdr/install.toml", post)
 
     def test_wix_optional_features_are_opt_in_via_addlocal(self) -> None:
-        wxs_root = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs").getroot()
+        wxs_root = ET.parse(rendered_root() / "deploy/packaging/wix/Package.wxs").getroot()
         features = {
             f.attrib["Id"]: f
             for f in wxs_root.iter()
@@ -2017,6 +2045,91 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             "https://git.example.invalid/acme/shield",
         )
 
+
+    def test_packaging_templates_have_no_brand_literals_and_render_for_partner(self) -> None:
+        brand_doc = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
+        product_name = brand_doc["identity"]["product_name"]
+        short_name = brand_doc["identity"]["short_name"]
+        publisher = brand_doc["identity"]["publisher"]
+        domain = brand_doc["identity"]["domain"]
+        bundle_id = brand_doc["os_identity"]["macos_bundle_id"]
+        bundle_org = bundle_id.rsplit(".", 1)[0]
+        compact_name = "".join(ch for ch in product_name if ch.isalnum())
+        forbidden = (
+            bundle_org.lower(),
+            product_name.lower(),
+            publisher.lower(),
+            short_name.lower(),
+            domain.lower(),
+            compact_name.lower(),
+        )
+        for base in ("deploy/packaging", "deploy/helm"):
+            for full in sorted((ROOT / base).rglob("*")):
+                if not full.is_file() or full.name == "README.md":
+                    continue
+                for idx, line in enumerate(full.read_text("utf-8").splitlines(), 1):
+                    if "SPDX-FileCopyrightText:" in line:
+                        continue
+                    low = line.lower()
+                    for term in forbidden:
+                        self.assertNotIn(
+                            term,
+                            low,
+                            f"{full.relative_to(ROOT)}:{idx} contains hardcoded brand term {term!r}",
+                        )
+        default_brand = (ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8")
+        partner_brand = (
+            default_brand
+            .replace(product_name, "Acme Sentinel")
+            .replace(short_name, "Sentinel")
+            .replace(publisher, "Acme")
+            .replace(domain, "sentinel.acme.example")
+            .replace(
+                f'windows_data_dir = "{brand_doc["os_identity"]["windows_data_dir"]}"',
+                'windows_data_dir = "acme-sentinel"',
+            )
+            .replace(
+                f'linux_runtime_dir = "{brand_doc["os_identity"]["linux_runtime_dir"]}"',
+                'linux_runtime_dir = "acme-sentinel"',
+            )
+            .replace(
+                f'macos_bundle_id = "{bundle_id}"',
+                'macos_bundle_id = "com.acme.sentinel.agent"',
+            )
+            .replace(bundle_org, "com.acme.sentinel")
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = pathlib.Path(tmpdir)
+            brand_file = tmp / "brand.toml"
+            out_dir = tmp / "out"
+            brand_file.write_text(partner_brand, "utf-8")
+            subprocess.run(
+                [
+                    "cargo", "run", "--locked", "--quiet",
+                    "-p", "grdr-interface-gen", "--",
+                    "--render-packaging", str(out_dir),
+                    "--brand", str(brand_file),
+                ],
+                cwd=ROOT,
+                check=True,
+            )
+            for full in sorted(out_dir.rglob("*")):
+                if not full.is_file() or full.name == "README.md":
+                    continue
+                rel = full.relative_to(out_dir).as_posix()
+                for term in forbidden:
+                    self.assertNotIn(term, rel.lower(), f"partner output path leaked {term!r}: {rel}")
+                for idx, line in enumerate(full.read_text("utf-8").splitlines(), 1):
+                    if "SPDX-FileCopyrightText:" in line:
+                        continue
+                    for term in forbidden:
+                        self.assertNotIn(
+                            term,
+                            line.lower(),
+                            f"partner output {rel}:{idx} leaked {term!r}: {line}",
+                        )
+            svc = json.loads((out_dir / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+            self.assertEqual(svc["data_dir"], r"C:\ProgramData\acme-sentinel")
 
 if __name__ == "__main__":
     unittest.main()

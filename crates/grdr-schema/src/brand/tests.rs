@@ -59,7 +59,11 @@ fn a_rebranded_manifest_changes_every_name_and_keeps_the_namespace() {
         rebuilt.windows_policy_registry_subkey().as_deref(),
         Some("SOFTWARE\\Policies\\AcmeSentinel")
     );
-    let uninstall_toml = include_str!("../../../../deploy/packaging/uninstall.toml");
+    let uninstall_toml = brand
+        .render_template(include_str!(
+            "../../../../deploy/packaging/uninstall.toml.in"
+        ))
+        .expect("render uninstall template");
     let subkey = brand
         .windows_product_registry_subkey()
         .expect("embedded windows product registry subkey");
@@ -67,6 +71,17 @@ fn a_rebranded_manifest_changes_every_name_and_keeps_the_namespace() {
         uninstall_toml.contains(&format!("HKLM\\{subkey}")),
         "uninstall manifest missing HKLM\\{subkey}"
     );
+    let rebuilt_uninstall = rebuilt
+        .render_template(include_str!(
+            "../../../../deploy/packaging/uninstall.toml.in"
+        ))
+        .expect("render rebranded uninstall template");
+    assert!(rebuilt_uninstall.contains("HKLM\\SOFTWARE\\AcmeSentinel"));
+    for line in rebuilt_uninstall.lines() {
+        if !line.contains("SPDX-FileCopyrightText:") {
+            assert!(!line.contains("Guardrails"), "leaked brand: {line}");
+        }
+    }
 }
 
 #[test]
@@ -138,6 +153,18 @@ fn an_invalid_namespace_or_domain_is_refused() {
     assert!(matches!(
         BrandManifest::parse(&bad_domain),
         Err(BrandError::Domain { .. })
+    ));
+    let bad_dir = with_line(
+        EMBEDDED_RAW,
+        &format!(
+            "linux_runtime_dir = \"{}\"",
+            brand.os_identity.linux_runtime_dir
+        ),
+        "linux_runtime_dir = \"../etc\"",
+    );
+    assert!(matches!(
+        BrandManifest::parse(&bad_dir),
+        Err(BrandError::UnsafePathSegment { .. })
     ));
 }
 

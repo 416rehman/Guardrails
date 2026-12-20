@@ -594,8 +594,10 @@ jobs:
           node scripts/check-architecture.mjs
           node scripts/licence-lint.mjs
           if command -v helm >/dev/null 2>&1; then
-            helm lint deploy/helm/grdr-server --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
-            helm lint deploy/helm/grdr-node-sensor --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
+            RENDERED="$RUNNER_TEMP/grdr-rendered"
+            cargo run --locked --quiet -p grdr-interface-gen -- --render-packaging "$RENDERED"
+            helm lint "$RENDERED/deploy/helm/grdr-server" --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
+            helm lint "$RENDERED/deploy/helm/grdr-node-sensor" --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
           fi
 
   cargo-vet-and-unsafe:

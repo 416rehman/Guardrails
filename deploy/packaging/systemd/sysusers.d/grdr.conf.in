@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+# @brand:identity.product_name@ systemd-sysusers configuration (docs/design/10, 11, 24)
+g grdr 65532
+u grdr 65532 "@brand:identity.product_name@ daemon" /var/lib/grdr /usr/sbin/nologin
+g grdr-engine -
+u grdr-engine - "@brand:identity.product_name@ sandboxed detection and policy engine" /var/lib/grdr-engine /usr/sbin/nologin
+g grdr-uplink -
+u grdr-uplink - "@brand:identity.product_name@ fleet uplink" - /usr/sbin/nologin

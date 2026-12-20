@@ -217,15 +217,18 @@ mod tests {
     /// The value names the daemon reads are the ones the administrative template offers.
     #[test]
     fn every_value_the_reader_reads_is_declared_in_the_administrative_template() {
-        let admx = std::fs::read_to_string(
+        let brand = grdr_schema::brand::embedded().expect("brand manifest");
+        let admx_template = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../deploy/packaging/windows/guardrails.admx"),
+                .join("../../deploy/packaging/windows/{identity.short_name~lower}.admx.in"),
         )
         .expect("administrative template");
+        let admx = brand
+            .render_template(&admx_template)
+            .expect("render administrative template");
         #[cfg(windows)]
         {
-            let subkey = grdr_schema::brand::embedded()
-                .expect("brand manifest")
+            let subkey = brand
                 .windows_policy_registry_subkey()
                 .expect("policy registry subkey");
             assert!(admx.contains(&format!("key=\"{subkey}\"")), "key {subkey}");

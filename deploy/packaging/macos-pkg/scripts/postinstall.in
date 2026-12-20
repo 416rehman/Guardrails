@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+set -eu
+
+refuse_if_symlink() {
+  for target in "$@"; do
+    if [ -L "${target}" ]; then
+      echo "GRDR-PKG-0001: refusing to follow symlink at ${target}" >&2
+      exit 1
+    fi
+  done
+}
+
+ensure_dir() {
+  dir_path="$1"
+  dir_mode="$2"
+  dir_owner="$3"
+  refuse_if_symlink "${dir_path}"
+  mkdir -p "${dir_path}"
+  refuse_if_symlink "${dir_path}"
+  chown "${dir_owner}" "${dir_path}"
+  chmod "${dir_mode}" "${dir_path}"
+}
+
+ensure_dir "/Library/Application Support/grdr" 0750 "root:wheel"
+ensure_dir "/Library/Application Support/grdr/run" 0755 "root:wheel"
+ensure_dir "/Library/Logs/grdr" 0755 "root:wheel"
+
+PROJECT_ROOT="/Library/Application Support/grdr/project-root.json"
+refuse_if_symlink "${PROJECT_ROOT}"
+if [ -f "${PROJECT_ROOT}" ]; then
+  chmod 0644 "${PROJECT_ROOT}"
+  chown root:wheel "${PROJECT_ROOT}"
+fi
+
+UNINSTALL="/Library/Application Support/grdr/uninstall.sh"
+refuse_if_symlink "${UNINSTALL}"
+cat > "${UNINSTALL}" <<'SH'
+#!/bin/sh
+# Removes @brand:identity.product_name@: run `sudo "/Library/Application Support/grdr/uninstall.sh"`.
+# Add --keep-data to keep this device's identity for a reinstall.
+exec "/Library/Application Support/grdr/bin/grdr" uninstall "$@"
+SH
+chmod 0755 "${UNINSTALL}"
+chown root:wheel "${UNINSTALL}"
+
+PLIST="/Library/LaunchDaemons/@brand:os_identity.macos_daemon_label@.plist"
+refuse_if_symlink "${PLIST}"
+if [ -f "${PLIST}" ]; then
+  chmod 0644 "${PLIST}"
+  chown root:wheel "${PLIST}"
+  /bin/launchctl bootout system/@brand:os_identity.macos_daemon_label@ >/dev/null 2>&1 || true
+  /bin/launchctl bootstrap system "${PLIST}"
+fi
+
+INSTALL_FILE="/Library/Application Support/grdr/install.toml"
+CLI="/Library/Application Support/grdr/bin/grdr"
+if [ -x "${CLI}" ] && [ -f "${INSTALL_FILE}" ] && [ ! -L "${INSTALL_FILE}" ]; then
+  "${CLI}" install apply --install-file "${INSTALL_FILE}" ||
+    echo "The install settings file was not applied and this machine stays standalone; run 'grdr doctor' for the reason." >&2
+fi
+exit 0

@@ -85,7 +85,9 @@ function replicaArgs(profile, testDigest) {
 }
 
 export function checkHelmCharts(ctx, errors) {
-  const { root, testDigest, zeroDigest, readRel, walkFiles, mustCommand, assertCommandFails } = ctx;
+  const { root, renderedDir = root, testDigest, zeroDigest, readRel, walkFiles, mustCommand, assertCommandFails } = ctx;
+  const serverChart = join(renderedDir, "deploy/helm/grdr-server");
+  const sensorChart = join(renderedDir, "deploy/helm/grdr-node-sensor");
   const consoleCredentials = ["--set", "secrets.bootstrapExistingSecret=api-sec"];
   const consoleTlsArgs = ["--set", "secrets.tlsExistingSecret=api-tls"];
   const serverTlsArgs = [...consoleTlsArgs, "--set", "operator.tlsExistingSecret=ops-tls"];
@@ -97,8 +99,8 @@ export function checkHelmCharts(ctx, errors) {
     if (valuesTxt.includes(zeroDigest)) errors.push(`${base}/values.yaml: zero placeholder digest forbidden`);
     if (!valuesTxt.includes("imageRegistry:")) errors.push(`${base}/values.yaml: missing global.imageRegistry`);
 
-    for (const full of walkFiles(join(root, base, "templates"))) {
-      const rel = relative(root, full).replace(/\\/g, "/");
+    for (const full of walkFiles(join(renderedDir, base, "templates"))) {
+      const rel = relative(renderedDir, full).replace(/\\/g, "/");
       const content = readFileSync(full, "utf8");
       if (content.includes("helm.sh/hook")) errors.push(`${rel}: Helm hooks are forbidden`);
       if (/\blookup\s+"/.test(content) || /\{\{-?\s*lookup\b/.test(content)) {
@@ -115,7 +117,7 @@ export function checkHelmCharts(ctx, errors) {
       }
     }
 
-    const lintArgs = ["lint", base, "--set", `image.digest=${testDigest}`];
+    const lintArgs = ["lint", join(renderedDir, base), "--set", `image.digest=${testDigest}`];
     if (chart === "grdr-server") {
       lintArgs.push(
         "--set", "operator.existingSecret=op-sec",
@@ -129,7 +131,7 @@ export function checkHelmCharts(ctx, errors) {
   }
 
   const embeddedOut = mustCommand("helm", [
-    "template", "test", "deploy/helm/grdr-server",
+    "template", "test", serverChart,
     "--set", `image.digest=${testDigest}`,
     "--set", "profile=embedded",
     "--set", "storage.embedded.persistence.enabled=false",
@@ -171,7 +173,7 @@ export function checkHelmCharts(ctx, errors) {
   }
 
   const haOut = mustCommand("helm", [
-    "template", "test", "deploy/helm/grdr-server",
+    "template", "test", serverChart,
     "--set", `image.digest=${testDigest}`,
     "--set", "profile=ha",
     "--set", "secrets.bootstrapExistingSecret=console-sec",
@@ -198,7 +200,7 @@ export function checkHelmCharts(ctx, errors) {
     errors.push("grdr-server must default-deny operator port 44444 when operator.ingress.enabled is false");
   }
   const operatorMtlsArgs = [
-    "template", "mtls", "deploy/helm/grdr-server",
+    "template", "mtls", serverChart,
     "--set", `image.digest=${testDigest}`,
     "--set", "profile=embedded",
     "--set", "operator.existingSecret=op-sec",
@@ -229,7 +231,7 @@ export function checkHelmCharts(ctx, errors) {
     "Operator hostname matches explicit Console origin", errors,
     "publicUrl must use a hostname distinct from operator.ingress.host");
   const embeddedTlsTemplate = [
-    "template", "tls", "deploy/helm/grdr-server",
+    "template", "tls", serverChart,
     "--set", `image.digest=${testDigest}`,
     "--set", "profile=embedded",
     "--set", "operator.existingSecret=op-sec",
@@ -249,7 +251,7 @@ export function checkHelmCharts(ctx, errors) {
   );
 
   const consoleOnlyOut = mustCommand("helm", [
-    "template", "test", "deploy/helm/grdr-server",
+    "template", "test", serverChart,
     "--set", `image.digest=${testDigest}`,
     "--set", "publicUrl=https://app.example.invalid",
     "--set", "storage.database.existingSecret=db-sec",
@@ -262,7 +264,7 @@ export function checkHelmCharts(ctx, errors) {
   }
 
   const sensorOut = mustCommand("helm", [
-    "template", "sensor", "deploy/helm/grdr-node-sensor",
+    "template", "sensor", sensorChart,
     "--set", `image.digest=${testDigest}`,
     "--set", "mode=hybrid", "--set", "sidecar.enabled=true",
     "--set", "sidecar.validatingPolicy.enabled=true", "--set", "sidecar.mutatingWebhook.enabled=true",
@@ -274,7 +276,7 @@ export function checkHelmCharts(ctx, errors) {
 
   const validEmbedded = [...embeddedTlsTemplate, ...consoleCredentials, ...serverTlsArgs, ...publicUrlArgs];
   const haTemplate = [
-    "template", "test", "deploy/helm/grdr-server",
+    "template", "test", serverChart,
     "--set", `image.digest=${testDigest}`,
     "--set", "operator.existingSecret=op-sec",
     "--set", "storage.database.existingSecret=db-sec",
@@ -302,7 +304,7 @@ export function checkHelmCharts(ctx, errors) {
   for (const badCidr of DISALLOWED_EGRESS_CIDRS) {
     assertCommandFails("helm", [...validHa, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `server disallowed egress CIDR ${badCidr}`, errors,
       /networkPolicy[./]allowEgressCidrs/);
-    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `sensor disallowed egress CIDR ${badCidr}`, errors);
+    assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", `networkPolicy.allowEgressCidrs={${badCidr}}`], `sensor disallowed egress CIDR ${badCidr}`, errors);
   }
   for (const badOpCidr of DISALLOWED_OPERATOR_CIDRS) {
     assertCommandFails("helm", [...validHa, "--set", "operator.ingress.enabled=true", "--set", "operator.ingress.host=ops.example.invalid", "--set", "operator.ingress.tls.secretName=ops-tls", "--set", `operator.ingress.allowCidrs={${badOpCidr}}`], `server disallowed operator ingress CIDR ${badOpCidr}`, errors,
@@ -312,24 +314,24 @@ export function checkHelmCharts(ctx, errors) {
     "operator.ingress.host must be distinct from ingress.host");
   assertCommandFails("helm", [...validEmbedded, "--set", "ingress.enabled=true", "--set", "ingress.host=app.example.invalid", "--set", "ingress.tls.enabled=false"], "ingress.tls.enabled=false", errors,
     "ingress.tls.enabled must remain true");
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "sidecar.enabled=true", "--set", "sidecar.mutatingWebhook.enabled=true"], "webhook missing CA", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "server.sslInsecureSkipVerify=true"], "sensor sslInsecureSkipVerify=true", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "networkPolicy.allowEgressCidrs={169.254.169.254/32}"], "sensor IMDS egress CIDR", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "networkPolicy.allowEgressCidrs={127.0.0.1/32}"], "sensor loopback egress CIDR", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "networkPolicy.allowEgressCidrs={\"\"}"], "sensor empty egress CIDR", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "networkPolicy.serverNamespace=", "--set", "networkPolicy.allowEgressCidrs={}"], "sensor empty networkPolicy targets", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "daemonset.pinBpfMaps=false", "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o", "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], "sensor kernelObject with pinBpfMaps=false", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "daemonset.seccheck.enabled=true", "--set", "daemonset.mountCriSocket=false"], "sensor seccheck without the CRI socket", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "sidecar.enabled=true", "--set", "sidecar.mutatingWebhook.enabled=true"], "webhook missing CA", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "server.sslInsecureSkipVerify=true"], "sensor sslInsecureSkipVerify=true", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "networkPolicy.allowEgressCidrs={169.254.169.254/32}"], "sensor IMDS egress CIDR", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "networkPolicy.allowEgressCidrs={127.0.0.1/32}"], "sensor loopback egress CIDR", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "networkPolicy.allowEgressCidrs={\"\"}"], "sensor empty egress CIDR", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "networkPolicy.serverNamespace=", "--set", "networkPolicy.allowEgressCidrs={}"], "sensor empty networkPolicy targets", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "daemonset.pinBpfMaps=false", "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o", "--set", "daemonset.kernelObject.manifestPublicKey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], "sensor kernelObject with pinBpfMaps=false", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "daemonset.seccheck.enabled=true", "--set", "daemonset.mountCriSocket=false"], "sensor seccheck without the CRI socket", errors);
   for (const [value, desc] of BAD_SENSOR_PATH_CASES) {
-    assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", value], desc, errors);
+    assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", value], desc, errors);
   }
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "daemonset.hostNetwork=true", "--set", "daemonset.dnsInterposer.listen=10.0.0.5:53", "--set", "daemonset.dnsInterposer.upstream=10.0.0.10:53", "--set", "daemonset.dnsInterposer.cgroup=/sys/fs/cgroup/x"], "sensor DNS interposer on a node address in the host network", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "daemonset.stateHostPath=/var/lib/../etc"], "sensor stateHostPath traversal", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "daemonset.stateHostPath=relative/state"], "sensor relative stateHostPath", errors);
-  assertCommandFails("helm", ["template", "t", "deploy/helm/grdr-node-sensor", "--set", `image.digest=${testDigest}`, "--set", "daemonset.mountCriSocket=true", "--set", "daemonset.criSocketPath=/run/../etc/passwd"], "sensor criSocketPath traversal", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "daemonset.hostNetwork=true", "--set", "daemonset.dnsInterposer.listen=10.0.0.5:53", "--set", "daemonset.dnsInterposer.upstream=10.0.0.10:53", "--set", "daemonset.dnsInterposer.cgroup=/sys/fs/cgroup/x"], "sensor DNS interposer on a node address in the host network", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "daemonset.stateHostPath=/var/lib/../etc"], "sensor stateHostPath traversal", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "daemonset.stateHostPath=relative/state"], "sensor relative stateHostPath", errors);
+  assertCommandFails("helm", ["template", "t", sensorChart, "--set", `image.digest=${testDigest}`, "--set", "daemonset.mountCriSocket=true", "--set", "daemonset.criSocketPath=/run/../etc/passwd"], "sensor criSocketPath traversal", errors);
 
   const kernelSensorOut = mustCommand("helm", [
-    "template", "kernel-sensor", "deploy/helm/grdr-node-sensor",
+    "template", "kernel-sensor", sensorChart,
     "--set", `image.digest=${testDigest}`,
     "--set", "daemonset.pinBpfMaps=true",
     "--set", "daemonset.kernelObject.path=/usr/lib/grdr/kernel.o",
@@ -364,7 +366,7 @@ export function checkHelmCharts(ctx, errors) {
   }
 
   const hostNetSensorOut = mustCommand("helm", [
-    "template", "seccheck-sensor", "deploy/helm/grdr-node-sensor",
+    "template", "seccheck-sensor", sensorChart,
     "--set", `image.digest=${testDigest}`,
     "--set", "daemonset.hostNetwork=true",
     "--set", "daemonset.kernelObject.path=/usr/lib/grdr/grdr-kernel-object.o",
@@ -393,7 +395,8 @@ export function checkHelmCharts(ctx, errors) {
 // more than one server replica; the chart's template is generated from it and refuses more
 // for any other profile.
 export function checkReplicaSafety(ctx, errors) {
-  const { root, testDigest, readRel, mustCommand, assertCommandFails } = ctx;
+  const { root, renderedDir = root, testDigest, readRel, mustCommand, assertCommandFails } = ctx;
+  const serverChart = join(renderedDir, "deploy/helm/grdr-server");
   const table = parseSimpleToml(readRel("contracts/support.toml")).platform?.replica_safe ?? {};
   const profiles = Object.keys(table).sort();
   const safe = replicaSafeProfiles(root);
@@ -405,7 +408,7 @@ export function checkReplicaSafety(ctx, errors) {
     errors.push(`${REPLICA_TPL}: stale; run node scripts/gen-replica-profiles.mjs`);
   }
   for (const profile of profiles) {
-    const args = ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile, testDigest), "--set", "replicaCount=2"];
+    const args = ["template", "r", serverChart, ...replicaArgs(profile, testDigest), "--set", "replicaCount=2"];
     if (safe.includes(profile)) {
       try {
         mustCommand("helm", args);
@@ -415,15 +418,15 @@ export function checkReplicaSafety(ctx, errors) {
       continue;
     }
     assertCommandFails("helm", args, `${profile} profile with two replicas`, errors, "runs one server replica");
-    assertCommandFails("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile, testDigest),
+    assertCommandFails("helm", ["template", "r", serverChart, ...replicaArgs(profile, testDigest),
       "--set", "autoscaling.enabled=true"], `${profile} profile with autoscaling`, errors, "runs one server replica");
     if (profile !== "embedded") {
-      const rendered = mustCommand("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile, testDigest)]);
+      const rendered = mustCommand("helm", ["template", "r", serverChart, ...replicaArgs(profile, testDigest)]);
       if (!/strategy:\s*type: Recreate/.test(rendered)) {
         errors.push(`grdr-server ${profile} profile must upgrade its one server pod with the Recreate strategy`);
       }
       for (const surge of ["0", "1"]) {
-        assertCommandFails("helm", ["template", "r", "deploy/helm/grdr-server", ...replicaArgs(profile, testDigest),
+        assertCommandFails("helm", ["template", "r", serverChart, ...replicaArgs(profile, testDigest),
           "--set", "upgrade.strategy=RollingUpdate", "--set", `upgrade.maxSurge=${surge}`, "--set", "upgrade.maxUnavailable=1"],
         `${profile} profile rolling with maxSurge ${surge}`, errors, "must not start a second pod");
       }
@@ -434,7 +437,7 @@ export function checkReplicaSafety(ctx, errors) {
   const dir = mkdtempSync(join(tmpdir(), "grdr-chart-"));
   try {
     const chart = join(dir, "grdr-server");
-    cpSync(join(root, "deploy/helm/grdr-server"), chart, { recursive: true });
+    cpSync(serverChart, chart, { recursive: true });
     writeFileSync(join(chart, "templates/_replicas.tpl"), renderReplicaTpl(profiles));
     const out = mustCommand("helm", ["template", "r", chart, ...replicaArgs("ha", testDigest),
       "--set", "replicaCount=2", "--set", "autoscaling.enabled=true"]);

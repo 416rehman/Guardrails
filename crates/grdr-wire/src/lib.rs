@@ -24,6 +24,7 @@ pub mod install_file;
 pub mod install_layout;
 pub mod install_settings;
 mod install_settings_toml;
+pub mod packaging_render;
 pub mod socket_units;
 pub mod tar_archive;
 #[cfg(feature = "json-envelope")]

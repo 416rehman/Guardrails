@@ -9,14 +9,15 @@ mod error;
 mod literals;
 mod load;
 mod manifest;
+mod template;
 #[cfg(test)]
 mod tests;
 
 pub use error::BrandError;
 pub use literals::BrandLiteral;
 pub use load::{
-    BRAND_SCHEMA, MANIFEST_PATH, embedded, is_valid_brand_domain, is_valid_brand_namespace,
-    schema_base_uri, windows_service_names,
+    BRAND_SCHEMA, MANIFEST_PATH, embedded, is_safe_path_segment, is_valid_brand_domain,
+    is_valid_brand_namespace, schema_base_uri, windows_service_names,
 };
 pub use manifest::{
     BrandAddresses, BrandAssets, BrandDataDirs, BrandDisplay, BrandHosts, BrandIdentity,

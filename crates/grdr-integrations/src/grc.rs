@@ -178,7 +178,7 @@ pub fn build_grc_evidence_push_with_limits(
             compliance_status: status,
             collected_at: input.collected_at,
             sha256: input.evidence_digest.clone(),
-            source: "guardrails-adr".to_owned(),
+            source: grc_source_slug(),
             summary: safe_summary,
             finding_count: input.finding_count,
             blocked_count: input.blocked_count,
@@ -193,6 +193,31 @@ pub fn build_grc_evidence_push_with_limits(
         collected_at: input.collected_at,
         payload,
     })
+}
+
+fn grc_source_slug() -> String {
+    let Ok(brand) = grdr_schema::brand::embedded() else {
+        return env!("CARGO_PKG_NAME").to_owned();
+    };
+    let mut out = String::with_capacity(brand.identity.product_name.len());
+    let mut dash = false;
+    for ch in brand.identity.product_name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !out.is_empty() && !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    if out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        brand.identity.namespace.clone()
+    } else {
+        out
+    }
 }
 
 fn validate_grc_identifier(

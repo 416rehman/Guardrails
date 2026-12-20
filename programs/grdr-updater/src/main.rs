@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock as _, SystemClock};
 use grdr_update::{FipsMode, RootMetadata, SignedMetadata, UpdateSlot};
@@ -28,11 +28,7 @@ use grdr_updater::worker::{
 };
 
 #[derive(Debug, Parser)]
-#[command(
-    name = "grdr-updater",
-    version,
-    about = "Guardrails ADR update verifier and slot activator"
-)]
+#[command(name = "grdr-updater", version)]
 struct Cli {
     #[command(subcommand)]
     command: UpdaterCommand,
@@ -121,7 +117,23 @@ fn main() -> ExitCode {
         tracing::debug!(%error, "cannot set the process name");
     }
 
-    let cli = Cli::parse();
+    let about = grdr_schema::brand::embedded().map_or_else(
+        |_| "Endpoint update verifier and slot activator".to_owned(),
+        |brand| {
+            format!(
+                "{} update verifier and slot activator",
+                brand.identity.product_name
+            )
+        },
+    );
+    let matches = Cli::command().about(about).get_matches();
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            return ExitCode::from(2);
+        }
+    };
     match run_cli(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {

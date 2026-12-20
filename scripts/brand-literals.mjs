@@ -127,7 +127,16 @@ function maskerFor(file) {
   const name = file.endsWith(".in") ? file.slice(0, -3) : file;
   const dot = name.lastIndexOf(".");
   const ext = dot > name.lastIndexOf("/") ? name.slice(dot + 1) : "";
-  return MASKERS.get(ext) ?? (file.endsWith(".in") ? (text) => text : undefined);
+  const base = MASKERS.get(ext);
+  if (base) return base;
+  if (!file.endsWith(".in")) return undefined;
+  if (["yaml", "yml", "toml", "conf"].includes(ext) || /\/(?:pre|post)install$/.test(name)) {
+    return maskHashComments;
+  }
+  if (["xml", "admx", "adml", "mobileconfig", "template"].includes(ext)) {
+    return maskXmlComments;
+  }
+  return (text) => text;
 }
 
 /**

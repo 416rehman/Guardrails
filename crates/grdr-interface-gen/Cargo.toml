@@ -18,6 +18,7 @@ grdr-fastpath = { workspace = true }
 grdr-model = { workspace = true }
 grdr-peer-os = { workspace = true }
 grdr-schema = { workspace = true }
+grdr-wire = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

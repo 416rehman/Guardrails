@@ -10,16 +10,16 @@ Release engineers, and IT teams who want to see exactly what an installer puts o
 
 | Folder | What it holds |
 | --- | --- |
-| `deb`, `rpm` | `nfpm` package definitions and install and remove scripts for the endpoint (`nfpm.yaml`) and the server (`nfpm-server.yaml`) on Debian and RPM-based Linux |
+| `deb`, `rpm` | `nfpm` package template definitions (`.in`) and install and remove scripts for the endpoint (`nfpm.yaml.in`) and the server (`nfpm-server.yaml.in`) on Debian and RPM-based Linux |
 | `homebrew` | Homebrew formula template (`grdr.rb.in`) rendered from the signed release manifest for macOS User-profile installs and `brew services` |
-| `systemd` | Service and socket units (`.socket` units and `systemd/user/grdr-daemon.service` are generated from `.in` templates): `grdr-daemon.service`, the `grdr-decide.socket` and `grdr-local.socket` sockets, and `grdr-server.service` |
+| `systemd` | Service and socket unit templates (`.in`) for the endpoint daemon, sockets, user service, and server |
 | `user-install` | POSIX `sh` installer template (`install.sh.in`) rendered at release time from `brand.toml`, `dist.toml`, and `release-manifest.json` |
-| `launchd` | macOS launch daemons and agent (the daemon plist is generated from its `.in` template; socket paths come from the endpoint resolver): `com.guardrailshq.grdr.daemon`, `.agent` and `.server` |
-| `macos-pkg` | The macOS installer: distribution file, entitlements, install scripts and device-management profiles (`mobileconfig`) |
-| `wix` | The Windows installer (MSI) project |
-| `windows` | Group Policy templates (`guardrails.admx` and the English language file) and a service definition file |
+| `launchd` | macOS launch daemon and agent plist templates (`{os_identity.macos_*_label}.plist.in`) whose labels and socket paths come from the brand manifest and endpoint resolver |
+| `macos-pkg` | The macOS installer templates: distribution file, entitlements, install scripts and device-management profiles (`mobileconfig`) |
+| `wix` | The Windows installer (MSI) project template (`Package.wixproj.in`, `Package.wxs`, and `generate-services-wxi.mjs`) |
+| `windows` | Group Policy templates (`{identity.short_name~lower}.admx.in` and language file template) and service definition template (`grdr-services.json.in`) |
 
-The packages put the programs in standard locations and install the service units; the server packages run it under a dedicated service account. Their definitions are checked by `deploy/qa/test_deploy_manifests.py`.
+Every `.in` file here (except the release-time `homebrew/grdr.rb.in` and `user-install/install.sh.in`) is rendered from `contracts/interface/brand/brand.toml` and the endpoint resolver with `cargo run --locked -p grdr-interface-gen -- --render-packaging <out-dir> [--brand <path>]`. The rendered definitions are checked by `deploy/qa/test_deploy_manifests.py` and `node scripts/verify-deploy-artifacts.mjs`.
 
 ## Silent installs
 
