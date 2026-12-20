@@ -1,32 +1,55 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The operator audit anchor: the most entries the ledger has ever counted, signed with the
-//! audit key and kept in the server's state directory, outside the database that holds the
-//! ledger. Someone who can write every `operator_kv` row can roll the ledger row and its archive
-//! back together, but not this file, so the rollback fails verification. Each server anchors what
-//! it has appended and what it has verified, so a replica that only reads still notices.
+//! The operator audit anchor: the highest ledger entry count and its chain head digest, signed
+//! with the audit key and kept in the server's state directory, outside the database that holds
+//! the ledger. Someone who can write every `operator_kv` row can roll the ledger row and its
+//! archive back or fork at an earlier sequence number, but cannot match this file, so rollback
+//! and same-count forks fail verification. Each replica keeps its own anchor for what it has
+//! appended and verified, so `ha` and `distributed` replicas need persistent per-replica state
+//! storage and an external Keys back end in production (keeping `root.key` outside this directory).
 
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use grdr_crypto::{SigningKeypair, verify_bytes};
+use grdr_crypto::{
+    KeyFileScope, SigningKeypair, public_key_id_b64, read_verified_key_bytes, verify_bytes,
+    write_private_key_bytes,
+};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
+use grdr_peer_os::fs_open::sync_parent_dir;
 use grdr_server_config::state_layout::OPERATOR_AUDIT_ANCHOR_FILE;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use super::ledger_ops::tampered;
 
-const ANCHOR_DOMAIN: &str = "grdr.operator.audit-anchor.v1";
+const ANCHOR_DOMAIN: &str = "grdr.operator.audit-anchor.v2";
+const MAX_ANCHOR_BYTES: usize = 16 * 1024;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+/// Verified contents of the external audit anchor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct VerifiedAnchor {
+    pub entry_count: u64,
+    pub head_digest: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct AnchorMark {
     entry_count: u64,
+    head_digest: String,
+    key_id: String,
     signature_b64: String,
+}
+
+#[derive(Serialize)]
+struct AnchorPayload<'a> {
+    entry_count: u64,
+    head_digest: &'a str,
+    key_id: &'a str,
 }
 
 /// Where the mark lives. A server with no state directory (memory storage) keeps it for the life
@@ -54,32 +77,55 @@ impl AuditAnchor {
         }
     }
 
-    /// The entry count the anchor holds, or 0 before anything was anchored. A mark that does not
-    /// decode or verify fails as tampering.
-    pub(super) fn entry_count(&self, public_key_b64: &str) -> Result<u64, CodedError> {
+    /// Reads and verifies the anchor mark, returning `None` before anything was anchored.
+    /// A mark that cannot decode or fails key or signature checks fails as tampering.
+    pub(super) fn read_verified(
+        &self,
+        public_key_b64: &str,
+    ) -> Result<Option<VerifiedAnchor>, CodedError> {
         let home = self.lock();
-        Ok(home
-            .read()?
-            .map(|mark| mark.verified_count(public_key_b64))
-            .transpose()?
-            .unwrap_or_default())
+        home.read()?
+            .map(|mark| mark.verify(public_key_b64))
+            .transpose()
     }
 
-    /// Raises the mark to `entry_count`. A lower count leaves it as it is. Failing here fails the
-    /// append, so the caller never acts on an entry whose rollback could go unnoticed.
-    pub(super) fn raise(&self, key: &SigningKeypair, entry_count: u64) -> Result<(), CodedError> {
+    /// Raises the mark to `(entry_count, head_digest)`. A lower count leaves it unchanged; a
+    /// conflicting digest at the same count fails as tampering. Raising happens after the ledger
+    /// compare-and-swap commits, so returning an error here notifies the caller to abort/log.
+    pub(super) fn raise(
+        &self,
+        key: &SigningKeypair,
+        entry_count: u64,
+        head_digest: &str,
+    ) -> Result<(), CodedError> {
         let mut home = self.lock();
         let held = home
             .read()?
-            .map(|mark| mark.verified_count(&key.public_key_b64()))
-            .transpose()?
-            .unwrap_or_default();
-        if held >= entry_count {
+            .map(|mark| mark.verify(&key.public_key_b64()))
+            .transpose()?;
+        if let Some(held) = &held {
+            if held.entry_count > entry_count {
+                return Ok(());
+            }
+            if held.entry_count == entry_count {
+                return if held.head_digest == head_digest {
+                    Ok(())
+                } else {
+                    Err(tampered(
+                        "the operator audit anchor conflicts with the ledger head digest",
+                    ))
+                };
+            }
+        } else if entry_count == 0 {
             return Ok(());
         }
+        let key_id = key.key_id().to_owned();
+        let payload = encode_payload(entry_count, head_digest, &key_id)?;
         home.write(AnchorMark {
             entry_count,
-            signature_b64: key.sign_bytes(ANCHOR_DOMAIN, &entry_count.to_be_bytes()),
+            head_digest: head_digest.to_owned(),
+            key_id,
+            signature_b64: key.sign_bytes(ANCHOR_DOMAIN, &payload),
         })
     }
 
@@ -89,15 +135,26 @@ impl AuditAnchor {
 }
 
 impl AnchorMark {
-    fn verified_count(&self, public_key_b64: &str) -> Result<u64, CodedError> {
-        verify_bytes(
-            public_key_b64,
-            ANCHOR_DOMAIN,
-            &self.entry_count.to_be_bytes(),
-            &self.signature_b64,
-        )
-        .map_err(|_| tampered("the operator audit anchor does not verify"))?;
-        Ok(self.entry_count)
+    fn verify(&self, public_key_b64: &str) -> Result<VerifiedAnchor, CodedError> {
+        let expected_key_id = public_key_id_b64(public_key_b64)
+            .map_err(|_| tampered("the operator audit signing key could not be identified"))?;
+        if self.key_id != expected_key_id {
+            tracing::error!(
+                anchor_key_id = %self.key_id,
+                expected_key_id = %expected_key_id,
+                "operator audit anchor key id mismatch"
+            );
+            return Err(tampered(&format!(
+                "the operator audit anchor was signed by a different key (expected {expected_key_id})"
+            )));
+        }
+        let payload = encode_payload(self.entry_count, &self.head_digest, &self.key_id)?;
+        verify_bytes(public_key_b64, ANCHOR_DOMAIN, &payload, &self.signature_b64)
+            .map_err(|_| tampered("the operator audit anchor does not verify"))?;
+        Ok(VerifiedAnchor {
+            entry_count: self.entry_count,
+            head_digest: self.head_digest.clone(),
+        })
     }
 }
 
@@ -105,13 +162,15 @@ impl AnchorHome {
     fn read(&self) -> Result<Option<AnchorMark>, CodedError> {
         match self {
             Self::Process(mark) => Ok(mark.clone()),
-            Self::File(path) => match fs::read(path) {
-                Ok(raw) => serde_json::from_slice(&raw)
-                    .map(Some)
-                    .map_err(|_| tampered("the operator audit anchor could not be decoded")),
-                Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-                Err(err) => Err(anchor_io("read", path, &err)),
-            },
+            Self::File(path) => {
+                match read_verified_key_bytes(path, MAX_ANCHOR_BYTES, KeyFileScope::User) {
+                    Ok(Some(raw)) => serde_json::from_slice(&raw)
+                        .map(Some)
+                        .map_err(|_| tampered("the operator audit anchor could not be decoded")),
+                    Ok(None) => Ok(None),
+                    Err(err) => Err(anchor_io("read", path, &err.to_string())),
+                }
+            }
         }
     }
 
@@ -126,9 +185,33 @@ impl AnchorHome {
     }
 }
 
-/// Writes the mark beside the file and renames it into place, so a crash leaves the old mark or
-/// the new one, never half of one.
+fn encode_payload(
+    entry_count: u64,
+    head_digest: &str,
+    key_id: &str,
+) -> Result<Vec<u8>, CodedError> {
+    serde_json::to_vec(&AnchorPayload {
+        entry_count,
+        head_digest,
+        key_id,
+    })
+    .map_err(|err| {
+        CodedError::new(
+            CODE_STORE_IO,
+            format!("Encoding the operator audit anchor failed: {err}"),
+            "Report this to the maintainers.",
+        )
+    })
+}
+
+/// Writes the mark atomically with private permissions, never creating a missing state directory,
+/// and syncs the parent directory on Unix so the rename survives power loss.
 fn replace_file(path: &Path, mark: &AnchorMark) -> Result<(), CodedError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    verify_existing_parent_dir(parent, path)?;
     let encoded = serde_json::to_vec(mark).map_err(|err| {
         CodedError::new(
             CODE_STORE_IO,
@@ -136,30 +219,37 @@ fn replace_file(path: &Path, mark: &AnchorMark) -> Result<(), CodedError> {
             "Report this to the maintainers.",
         )
     })?;
-    let staged = path.with_extension(format!("{}.tmp", Uuid::now_v7().simple()));
-    let written = stage(&staged, &encoded).and_then(|()| fs::rename(&staged, path));
-    if let Err(err) = written {
-        let _ = fs::remove_file(&staged);
-        return Err(anchor_io("written", path, &err));
+    write_private_key_bytes(path, &encoded, KeyFileScope::User, true)
+        .map_err(|err| anchor_io("written", path, &err.to_string()))?;
+    sync_parent_dir(parent).map_err(|err| anchor_io("synced", path, &err.to_string()))
+}
+
+fn verify_existing_parent_dir(parent: &Path, anchor_path: &Path) -> Result<(), CodedError> {
+    let meta = fs::symlink_metadata(parent)
+        .map_err(|err| anchor_io("written", anchor_path, &err.to_string()))?;
+    if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.is_dir() {
+        return Err(anchor_io(
+            "written",
+            anchor_path,
+            "state directory is not a regular directory",
+        ));
     }
     Ok(())
 }
 
-fn stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+#[cfg(windows)]
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }
 
-fn anchor_io(action: &str, path: &Path, err: &std::io::Error) -> CodedError {
-    tracing::error!(action, path = %path.display(), %err, "operator audit anchor access failed");
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+fn anchor_io(action: &str, path: &Path, err: &str) -> CodedError {
+    tracing::error!(action, path = %path.display(), detail = %err, "operator audit anchor access failed");
     CodedError::new(
         CODE_STORE_IO,
         format!("The operator audit anchor could not be {action}."),

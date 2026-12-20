@@ -17,7 +17,7 @@ use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 use crate::store::{CODE_STORE_IO, CODE_STORE_WRITER_STANDBY};
 
 use super::SERVER_ACTOR;
-use super::anchor::AuditAnchor;
+use super::anchor::{AuditAnchor, VerifiedAnchor};
 use super::archive::{self, SegmentWrite, VerifiedArchive, VerifiedSegment};
 use super::ledger::{LedgerPolicy, OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec};
 
@@ -96,25 +96,83 @@ fn verify_read(
     stored: Option<Versioned<OperatorAuditLedger>>,
 ) -> Result<VerifiedLedger, CodedError> {
     let public_key_b64 = key.public_key_b64();
-    let anchored = anchor.entry_count(&public_key_b64)?;
+    let anchored = anchor.read_verified(&public_key_b64)?;
     let (version, row) = match stored {
         Some(stored) => (Some(stored.version), stored.value),
-        None if anchored == 0 => (None, OperatorAuditLedger::default()),
+        None if anchored.as_ref().is_none_or(|a| a.entry_count == 0) => {
+            (None, OperatorAuditLedger::default())
+        }
         None => return Err(tampered("the operator audit ledger is missing")),
     };
     row.verify(&public_key_b64).map_err(|e| tampered(&e))?;
-    if row.entry_count() < anchored {
+    if let Some(mark) = &anchored
+        && row.entry_count() < mark.entry_count
+    {
         return Err(tampered(
             "the operator audit ledger holds fewer entries than it has recorded",
         ));
     }
     let archive = archive.verify(kv, &row)?;
-    anchor.raise(key, row.entry_count())?;
+    if let Some(mark) = &anchored {
+        verify_anchor_continuity(mark, &row, &archive)?;
+    }
+    anchor.raise(key, row.entry_count(), row.head_digest())?;
     Ok(VerifiedLedger {
         version,
         row,
         archive,
     })
+}
+
+/// Ensures the verified ledger continues through the exact digest held in the external anchor.
+/// Fails closed if retention pruned past the anchored sequence number.
+fn verify_anchor_continuity(
+    mark: &VerifiedAnchor,
+    row: &OperatorAuditLedger,
+    archive: &[Arc<VerifiedSegment>],
+) -> Result<(), CodedError> {
+    if mark.entry_count == 0 {
+        return Ok(());
+    }
+    if row.entry_count() == mark.entry_count {
+        return if row.head_digest() == mark.head_digest {
+            Ok(())
+        } else {
+            Err(tampered(
+                "the operator audit ledger head does not match the anchored digest",
+            ))
+        };
+    }
+    if mark.entry_count < row.pruned_count() {
+        return Err(tampered(
+            "the operator audit ledger pruned past the anchored entry; continuity cannot be verified",
+        ));
+    }
+    let digest = if mark.entry_count == row.rotated_count() {
+        Some(row.checkpoint_digest())
+    } else if mark.entry_count > row.rotated_count() {
+        row.entries()
+            .iter()
+            .find(|entry| entry.seq == mark.entry_count)
+            .map(|entry| entry.chain_digest.as_str())
+    } else if mark.entry_count == row.pruned_count() {
+        Some(row.floor_digest())
+    } else {
+        archive
+            .iter()
+            .flat_map(|segment| segment.entries.iter())
+            .find(|entry| entry.seq == mark.entry_count)
+            .map(|entry| entry.chain_digest.as_str())
+    };
+    match digest {
+        Some(found) if found == mark.head_digest => Ok(()),
+        Some(_) => Err(tampered(
+            "the operator audit ledger diverged from the anchored digest",
+        )),
+        None => Err(tampered(
+            "the anchored operator audit entry could not be located for continuity verification",
+        )),
+    }
 }
 
 /// Appends one entry under compare-and-swap after verifying the stored ledger and its archive.
@@ -180,7 +238,7 @@ pub(crate) fn append_entry(
         let expect = verified.version.map_or(Expect::Absent, Expect::Version);
         match kv.put(OPERATOR_AUDIT, KEY_LEDGER, expect, &ledger) {
             Ok(_) => {
-                if let Err(error) = anchor.raise(key, ledger.entry_count()) {
+                if let Err(error) = anchor.raise(key, ledger.entry_count(), ledger.head_digest()) {
                     return Err(AppendError {
                         error,
                         committed: Some(Box::new(entry)),

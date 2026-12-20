@@ -138,9 +138,15 @@ fn copy_key_file(
     })
 }
 
-/// Copies `src` to a new owner-only file at `dst`, hashing what it read, and syncs it.
+/// Copies `src` to a new owner-only file at `dst`, refusing symlinks or non-regular files,
+/// hashing what it read, and syncing both the file and its parent directory on Unix.
 fn stream_copy(src: &Path, dst: &Path, chunk_bytes: usize) -> Result<(u64, String), CodedError> {
-    let mut input = File::open(src).map_err(|e| source_err(src, &e))?;
+    let mut input = grdr_peer_os::fs_open::open_nofollow_file(
+        src,
+        grdr_peer_os::fs_open::OpenNofollowAccess::ReadOnly,
+        0,
+    )
+    .map_err(|e| io_err(format!("Failed opening `{}`: {e}", src.display())))?;
     let mut output = fs_safe::create_private_file(dst)
         .map_err(|e| io_err(format!("Failed creating `{}`: {e}", dst.display())))?;
     let mut hasher = Sha256Hasher::new();
@@ -160,6 +166,12 @@ fn stream_copy(src: &Path, dst: &Path, chunk_bytes: usize) -> Result<(u64, Strin
     output
         .sync_all()
         .map_err(|e| io_err(format!("Failed syncing `{}`: {e}", dst.display())))?;
+    let parent = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    grdr_peer_os::fs_open::sync_parent_dir(parent)
+        .map_err(|e| io_err(format!("Failed syncing `{}`: {e}", parent.display())))?;
     Ok((total, hasher.finalize_hex()))
 }
 

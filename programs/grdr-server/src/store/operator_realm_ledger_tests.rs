@@ -6,7 +6,7 @@ use std::ops::Deref;
 use grdr_ports::operator_namespaces::OPERATOR_AUDIT_ARCHIVE;
 use uuid::Uuid;
 
-use super::super::anchor::AuditAnchor;
+use super::super::anchor::{AuditAnchor, VerifiedAnchor};
 use super::super::archive::{ArchiveSegment, SegmentWrite, VerifiedArchive};
 use super::super::ledger::*;
 use super::*;
@@ -34,10 +34,10 @@ impl Deref for Rig {
     }
 }
 
-/// The anchor of a server that last saw `entry_count` entries.
-fn anchor_at(key: &SigningKeypair, entry_count: u64) -> AuditAnchor {
+/// The anchor of a server that last saw `(entry_count, head_digest)`.
+fn anchor_at(key: &SigningKeypair, entry_count: u64, head_digest: &str) -> AuditAnchor {
     let anchor = AuditAnchor::in_state_dir(None);
-    anchor.raise(key, entry_count).unwrap();
+    anchor.raise(key, entry_count, head_digest).unwrap();
     anchor
 }
 
@@ -124,7 +124,9 @@ fn store_dated_ledger(rig: &Rig, key: &SigningKeypair, policy: &LedgerPolicy, n:
     ledger.seal(key);
     kv.put(OPERATOR_AUDIT, KEY_LEDGER, Expect::Absent, &ledger)
         .unwrap();
-    rig.anchor.raise(key, ledger.entry_count()).unwrap();
+    rig.anchor
+        .raise(key, ledger.entry_count(), ledger.head_digest())
+        .unwrap();
 }
 
 fn archive_segments(kv: &DurableKv) -> Vec<(String, ArchiveSegment)> {
@@ -473,7 +475,7 @@ fn a_ledger_row_and_anchor_restored_behind_the_archive_fail_and_replace_nothing(
         append(&kv, &key, &policy, &spec("before the backup")).unwrap();
     }
     let older_row = load_ledger(&kv).unwrap().unwrap().value;
-    let older_anchor = anchor_at(&key, older_row.entry_count());
+    let older_anchor = anchor_at(&key, older_row.entry_count(), older_row.head_digest());
     while archive_keys(&kv).len() < 4 {
         append(&kv, &key, &policy, &spec("after the backup")).unwrap();
     }
@@ -515,7 +517,7 @@ fn a_ledger_row_and_anchor_restored_behind_one_full_segment_fail_and_replace_not
     append_n(&kv, &key, &policy, 6);
     assert_eq!(archive_keys(&kv).len(), 1);
     let older_row = load_ledger(&kv).unwrap().unwrap().value;
-    let older_anchor = anchor_at(&key, older_row.entry_count());
+    let older_anchor = anchor_at(&key, older_row.entry_count(), older_row.head_digest());
 
     append_n(&kv, &key, &policy, 3);
     assert_eq!(
@@ -760,7 +762,9 @@ fn a_skewed_writer_behind_a_trusted_relational_clock_never_prunes_recent_segment
         &future_row,
     )
     .unwrap();
-    kv.anchor.raise(&key, future_row.entry_count()).unwrap();
+    kv.anchor
+        .raise(&key, future_row.entry_count(), future_row.head_digest())
+        .unwrap();
 
     append(&kv, &key, &aged, &spec("still behind future entry")).unwrap();
     assert_eq!(
@@ -1099,18 +1103,113 @@ fn every_append_and_every_verification_raises_the_anchor() {
     let rig = Rig::new();
     let policy = policy(10, 5);
     append_n(&rig, &key, &policy, 3);
-    assert_eq!(rig.anchor.entry_count(&pk).unwrap(), 3);
+    let head = verified(&rig, &key).unwrap().head_digest().to_owned();
+    assert_eq!(
+        rig.anchor.read_verified(&pk).unwrap(),
+        Some(VerifiedAnchor {
+            entry_count: 3,
+            head_digest: head.clone(),
+        })
+    );
 
     let observer = Rig {
         kv: rig.kv.clone(),
         anchor: AuditAnchor::in_state_dir(None),
     };
-    assert_eq!(observer.anchor.entry_count(&pk).unwrap(), 0);
+    assert_eq!(observer.anchor.read_verified(&pk).unwrap(), None);
     verified(&observer, &key).unwrap();
     assert_eq!(
-        observer.anchor.entry_count(&pk).unwrap(),
-        3,
+        observer.anchor.read_verified(&pk).unwrap(),
+        Some(VerifiedAnchor {
+            entry_count: 3,
+            head_digest: head,
+        }),
         "a server that only reads anchors what it saw"
+    );
+}
+
+#[test]
+fn a_same_count_fork_and_a_divergent_continuation_fail_against_the_anchor() {
+    let key = SigningKeypair::from_seed([33_u8; 32]);
+    let rig = Rig::new();
+    let policy = policy(10, 5);
+    append_n(&rig, &key, &policy, 2);
+    let prefix = audit_rows(&rig);
+    append(&rig, &key, &policy, &spec("original entry 3")).unwrap();
+    let original_head = verified(&rig, &key).unwrap().head_digest().to_owned();
+
+    restore_audit_rows(&rig, &prefix);
+    let forked_rig = Rig {
+        kv: rig.kv.clone(),
+        anchor: AuditAnchor::in_state_dir(None),
+    };
+    append(&forked_rig, &key, &policy, &spec("divergent entry 3")).unwrap();
+    let forked_head = verified(&forked_rig, &key)
+        .unwrap()
+        .head_digest()
+        .to_owned();
+    assert_ne!(forked_head, original_head);
+
+    assert_eq!(
+        verified(&rig, &key).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    assert_eq!(
+        verified_history(&rig, &key).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
+    );
+    let refused = append(&rig, &key, &policy, &spec("after fork")).unwrap_err();
+    assert_eq!(refused.error.code, CODE_OPERATOR_AUDIT_TAMPERED);
+    assert!(refused.committed.is_none());
+
+    append(&forked_rig, &key, &policy, &spec("divergent entry 4")).unwrap();
+    assert_eq!(
+        verified(&rig, &key).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED,
+        "extending the fork past the anchored count still fails continuity"
+    );
+}
+
+#[test]
+fn retention_pruning_past_the_anchor_fails_closed() {
+    let key = SigningKeypair::from_seed([34_u8; 32]);
+    let rig = Rig::new();
+    let policy = policy(4, 2);
+    let stale_anchor = AuditAnchor::in_state_dir(None);
+    append(&rig, &key, &policy, &spec("entry 1")).unwrap();
+    let entry_1_head = verified(&rig, &key).unwrap().head_digest().to_owned();
+    stale_anchor.raise(&key, 1, &entry_1_head).unwrap();
+
+    let mut row = load_ledger(&rig).unwrap().unwrap().value;
+    while row.entry_count() < 5 {
+        row.push(&spec("newer"));
+        if let Some(seg) = row.take_segment(&policy) {
+            assert_eq!(
+                archive::store_segment(&rig, &seg).unwrap(),
+                SegmentWrite::Stored
+            );
+        }
+    }
+    let seg1 = archive_segments(&rig).into_iter().next().unwrap().1;
+    row.advance_floor(seg1.last_seq(), seg1.last_digest().to_owned());
+    row.seal(&key);
+    let stored = load_ledger(&rig).unwrap().unwrap();
+    rig.put(
+        OPERATOR_AUDIT,
+        KEY_LEDGER,
+        Expect::Version(stored.version),
+        &row,
+    )
+    .unwrap();
+    archive::delete_pruned(&rig, row.pruned_count());
+
+    let lagging = Rig {
+        kv: rig.kv.clone(),
+        anchor: stale_anchor,
+    };
+    assert_eq!(
+        verified(&lagging, &key).unwrap_err().code,
+        CODE_OPERATOR_AUDIT_TAMPERED
     );
 }
 

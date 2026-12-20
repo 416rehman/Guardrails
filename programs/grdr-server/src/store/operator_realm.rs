@@ -314,6 +314,7 @@ impl OperatorRealmStore {
         if let Err(failed) = self.append_entry(kv, &spec) {
             tracing::error!(
                 intent = %intent.id,
+                committed_seq = intent.seq,
                 code = %failed.error.code,
                 "operator audit abort entry could not be written"
             );
