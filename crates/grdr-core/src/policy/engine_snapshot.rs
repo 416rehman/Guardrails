@@ -446,13 +446,14 @@ impl Engine {
             let extra_before = session_entry.effective_extra_labels();
             let taint_epoch_before = session_entry.taint.taint_epoch;
             let breaker_before = session_entry.breaker_state;
-            let written_opt = session_entry.record_outcome_with_context(
+            let written_opt = session_entry.record_outcome_with_org_policy(
                 attempt,
                 &analysis,
                 verdict,
                 Some(&self.shared_written_files),
                 content_sha256,
                 false,
+                Some(&self.org_content_policy),
             );
             let enforcing_changed = session_entry.effective_labels() != labels_before
                 || session_entry.effective_extra_labels() != extra_before

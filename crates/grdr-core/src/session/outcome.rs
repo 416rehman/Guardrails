@@ -158,7 +158,14 @@ pub(super) fn apply_executed_read_and_tag_labels(
                 state.extra_labels.insert("untrusted-input".into());
                 state.taint.record_integrity_taint(axis);
             }
-            None => {}
+            None => {
+                let norm = tag.trim().to_ascii_lowercase().replace('_', "-");
+                if norm.starts_with("untrusted-") && norm.len() > "untrusted-".len() {
+                    state.extra_labels.insert(norm);
+                    state.extra_labels.insert("untrusted-input".into());
+                    state.extra_labels.insert("untrusted".into());
+                }
+            }
         }
     }
 

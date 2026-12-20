@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use grdr_core::analyze::content_sources::default_content_source_catalog;
+use grdr_core::analyze::content_sources::OrgContentPolicy;
 use grdr_core::analyze::mcp_content::sanitize_diag_label;
 use grdr_core::analyze::types::AnalyzeFact;
-use grdr_mcp_proto::{McpMethod, McpRequest};
+use grdr_mcp_proto::{McpMethod, McpRequest, redacted_resource_source};
 
 pub const MAX_PENDING_MCP_REQUESTS: usize = 1_024;
 pub const MAX_RESPONSE_OBSERVATIONS: usize = 256;
@@ -40,17 +40,14 @@ pub struct McpResponseTracker {
     pending_order: VecDeque<String>,
     observations: VecDeque<McpResponseObservation>,
     session_labels: BTreeSet<String>,
-    pub org_mcp_servers: Vec<String>,
+    pub org_policy: OrgContentPolicy,
 }
 
 impl McpResponseTracker {
     #[must_use]
     pub fn from_embedded_catalog() -> Self {
-        let org_mcp_servers = default_content_source_catalog()
-            .map(|cat| cat.org_mcp_servers.clone())
-            .unwrap_or_default();
         Self {
-            org_mcp_servers,
+            org_policy: OrgContentPolicy::from_embedded_catalog(),
             ..Self::default()
         }
     }
@@ -66,14 +63,19 @@ impl McpResponseTracker {
             return;
         };
         let key = canonical_rpc_id(id);
-        let source_raw = req
-            .tool_name
-            .as_deref()
-            .or(req.target_hint.as_deref())
-            .unwrap_or_else(|| req.method.as_wire());
+        let source_name = if req.method == McpMethod::ResourcesRead {
+            redacted_resource_source(req.target_hint.as_deref().unwrap_or(""))
+        } else {
+            let source_raw = req
+                .tool_name
+                .as_deref()
+                .or(req.target_hint.as_deref())
+                .unwrap_or_else(|| req.method.as_wire());
+            sanitize_source_label(source_raw)
+        };
         let pending = PendingMcpRequest {
             method: req.method.as_wire().to_owned(),
-            source_name: sanitize_source_label(source_raw),
+            source_name,
         };
         if !self.pending.contains_key(&key) {
             while self.pending.len() >= MAX_PENDING_MCP_REQUESTS {
@@ -94,25 +96,39 @@ impl McpResponseTracker {
         Some(removed)
     }
 
+    pub fn discard_pending(&mut self, id: Option<&Value>) {
+        let _ = self.take_pending(id);
+    }
+
     pub fn resolve_response_origin<'a>(
         &mut self,
         rpc_obj: &'a Value,
     ) -> Option<(String, String, &'a Value)> {
-        let result = rpc_obj.get("result")?;
-        if result.get("tools").is_some() {
+        let pending = self.take_pending(rpc_obj.get("id"));
+        if let Some(result) = rpc_obj.get("result") {
+            if result.get("tools").is_some() {
+                return None;
+            }
+            if let Some(req) = pending {
+                return Some((req.method, req.source_name, result));
+            }
+            if result.get("content").is_some() || result.get("structuredContent").is_some() {
+                return Some(("tools/call".into(), "tools/call".into(), result));
+            }
+            if result.get("contents").is_some() {
+                return Some(("resources/read".into(), "resources/read".into(), result));
+            }
+            if result.get("messages").is_some() {
+                return Some(("prompts/get".into(), "prompts/get".into(), result));
+            }
             return None;
         }
-        if let Some(pending) = self.take_pending(rpc_obj.get("id")) {
-            return Some((pending.method, pending.source_name, result));
-        }
-        if result.get("content").is_some() {
-            return Some(("tools/call".into(), "tools/call".into(), result));
-        }
-        if result.get("contents").is_some() {
-            return Some(("resources/read".into(), "resources/read".into(), result));
-        }
-        if result.get("messages").is_some() {
-            return Some(("prompts/get".into(), "prompts/get".into(), result));
+        if let Some(error_val) = rpc_obj.get("error") {
+            let (method, source_name) = match pending {
+                Some(req) => (req.method, req.source_name),
+                None => ("tools/call".into(), "tools/call".into()),
+            };
+            return Some((method, source_name, error_val));
         }
         None
     }

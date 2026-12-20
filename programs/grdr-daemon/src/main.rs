@@ -44,6 +44,7 @@ mod ladder_codec;
 mod local_dispatch;
 mod local_queries;
 mod managed_config;
+mod mcp_obs;
 #[cfg(target_os = "linux")]
 mod node_fronts;
 #[cfg(target_os = "linux")]

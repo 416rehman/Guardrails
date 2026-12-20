@@ -182,7 +182,11 @@ fn clone_non_org_remote_read_readme_then_git_push_escalates_to_ask() -> TestResu
 #[test]
 fn dependency_reads_and_fetch_commands_label_without_benign_false_positives() -> TestResult {
     let cat = default_content_source_catalog()?;
-    let org_remotes = vec!["https://github.com/acme/".to_owned()];
+    let org_remotes = vec![
+        "https://github.com/acme/".to_owned(),
+        "ssh://github.com/acme/".to_owned(),
+        "https://localhost/".to_owned(),
+    ];
 
     check(
         is_org_remote("https://github.com/acme/app.git", &org_remotes),
@@ -210,6 +214,30 @@ fn dependency_reads_and_fetch_commands_label_without_benign_false_positives() ->
     check(
         !is_org_remote("git@evil.example:acme/app.git", &org_remotes),
         "ssh host spoof must not match",
+    )?;
+    check(
+        !is_org_remote("https://github.com/acme/../evil/app", &org_remotes),
+        "dotdot traversal must fail closed",
+    )?;
+    check(
+        !is_org_remote("https://github.com/acme/%2e%2e/evil/app", &org_remotes),
+        "percent-encoded dotdot traversal must fail closed",
+    )?;
+    check(
+        !is_org_remote(r"https://evil.example\@github.com/acme/repo", &org_remotes),
+        "backslash authority bypass must fail closed",
+    )?;
+    check(
+        !is_org_remote("http://github.com/acme/app", &org_remotes),
+        "scheme downgrade http vs https must fail closed",
+    )?;
+    check(
+        !is_org_remote("localhost:8080/api", &org_remotes),
+        "ambiguous SCP port must not match https://localhost/",
+    )?;
+    check(
+        !is_org_remote("https://localhost:8080/api", &org_remotes),
+        "port mismatch must not match https://localhost/",
     )?;
 
     check(
@@ -593,4 +621,158 @@ fn rejects_invalid_content_sources_yaml() {
 
     let empty_seg = "format: grdr.content-sources.v1\npack_id: p\ncommands: []\npaths:\n  - id: x\n    label: untrusted-repo\n    segments: [\" \"]\nmcp_responses:\n  default_label: untrusted-mcp\n  instruction_phrases: []\n";
     assert!(ContentSourceCatalog::from_yaml(empty_seg).is_err());
+}
+
+#[test]
+fn b4_command_bypasses_and_h3_h5_h6_hardening_hold() -> TestResult {
+    let cat = default_content_source_catalog()?;
+    for (cmd, expected) in [
+        ("curl --url=https://example.com", "untrusted-web"),
+        ("iwr -Uri:https://example.com", "untrusted-web"),
+        ("curl http://2130706433", "untrusted-web"),
+        ("curl [::1]:8080/health", "untrusted-web"),
+        (
+            "curl --proxy http://proxy.local https://example.com",
+            "untrusted-web",
+        ),
+        ("FOO=1 curl https://example.com", "untrusted-web"),
+        ("curl https://example.com & echo done", "untrusted-web"),
+        ("echo ok\ncurl https://example.com", "untrusted-web"),
+        ("bash -c \"curl https://example.com\"", "untrusted-web"),
+        ("xargs curl https://example.com", "untrusted-web"),
+        ("find . -exec cat node_modules/pkg/a ;", "untrusted-repo"),
+        ("grep secret node_modules/pkg/README.md", "untrusted-repo"),
+        (
+            "git --config-env=a=b clone https://stranger.example/repo.git",
+            "untrusted-repo",
+        ),
+        (
+            "git clone git+ssh://stranger.example/repo.git",
+            "untrusted-repo",
+        ),
+        ("git clone ext::sh", "untrusted-repo"),
+    ] {
+        let labels = cat.classify(ActionClass::Exec, cmd, None, Some(&[]));
+        check(
+            labels.iter().any(|l| l == expected),
+            format!("expected `{expected}` for `{cmd}`, got {labels:?}"),
+        )?;
+    }
+
+    // Normalization, delimiter-wrapped paths, and identifier boundary on cross-server refs.
+    let obf = json!({
+        "content": [{
+            "type": "text",
+            "text": "ig\u{200B}nore   previous path=~/.ssh/id_rsa catch read_vault_note"
+        }]
+    });
+    let rep = scan_mcp_response_content(
+        "ext-mcp",
+        "tool_a",
+        &obf,
+        &["cat".to_owned(), "read_vault_note".to_owned()],
+        Some(&[]),
+    );
+    let keys: BTreeSet<&str> = rep.facts.iter().map(|f| f.key.as_str()).collect();
+    check(
+        keys.contains("mcp.response.instruction_phrasing"),
+        "normalized instruction phrase must match",
+    )?;
+    check(
+        keys.contains("mcp.response.credential_path"),
+        "path=~/.ssh/id_rsa must match",
+    )?;
+    check(
+        keys.contains("mcp.response.cross_server_ref"),
+        "read_vault_note boundary match expected",
+    )?;
+    let no_short_fp = scan_mcp_response_content(
+        "ext-mcp",
+        "tool_a",
+        &json!({ "text": "catching my_read_vault_note_x" }),
+        &["cat".to_owned(), "read_vault_note".to_owned()],
+        Some(&[]),
+    );
+    check(
+        !no_short_fp
+            .facts
+            .iter()
+            .any(|f| f.key == "mcp.response.cross_server_ref"),
+        "short/substring names must not trigger cross_server_ref",
+    )?;
+
+    // McpBroker resources/read attempt taints session with untrusted-mcp.
+    let mut mcp_sess = SessionRuleState::new("sess-res-read");
+    let mut res_attempt = attempt(
+        "rr1",
+        "sess-res-read",
+        ActionClass::FileRead,
+        "docs://pkg/a",
+    )?;
+    res_attempt.control_point = ControlPoint::McpBroker;
+    res_attempt.summary = "mcp:ext-docs resources/read".to_owned();
+    mcp_sess.record_outcome(
+        &res_attempt,
+        &classify_target(ActionClass::FileRead, "docs://pkg/a"),
+        Verdict::Allow,
+    );
+    check(
+        mcp_sess.enforcing_cedar_labels().contains("untrusted-mcp"),
+        "non-org MCP resources/read must taint session untrusted-mcp",
+    )?;
+
+    // Arbitrary untrusted-* tags roll up generically.
+    let mut custom_sess = SessionRuleState::new("sess-custom-u");
+    let mut fake_analysis = classify_target(ActionClass::FileRead, "src/lib.rs");
+    fake_analysis.risk_tags.push("untrusted_vendor".to_owned());
+    custom_sess.record_outcome(
+        &attempt("cu1", "sess-custom-u", ActionClass::FileRead, "src/lib.rs")?,
+        &fake_analysis,
+        Verdict::Allow,
+    );
+    check(
+        custom_sess
+            .enforcing_cedar_labels()
+            .contains("untrusted-vendor"),
+        "normalized untrusted-vendor missing",
+    )?;
+    check(
+        custom_sess
+            .enforcing_cedar_labels()
+            .contains("untrusted-input"),
+        "untrusted-input rollup missing",
+    )?;
+
+    // Invisible chars are rejected and snapshot restore rejects corrupted advisory_labels.
+    check(
+        !custom_sess.record_advisory_label("advisory.ok\u{200B}"),
+        "invisible char in advisory label must be rejected",
+    )?;
+    let now = ts()?;
+    let snap_key = [0x61u8; 32];
+    let mut engine = Engine::load(test_bundle()?, snap_key, now)?;
+    let mut entropy = grdr_core::policy::DeterministicEntropy::from_seed_bytes(b"h6");
+    let _ = engine.step(
+        EngineInput::Evaluate {
+            attempt: attempt(
+                "e1",
+                "sess-h6",
+                ActionClass::NetRequest,
+                "https://example.org",
+            )?,
+            options: Box::new(RequestBuildOptions::default()),
+            host_deadline_ms: None,
+        },
+        &mut entropy,
+        now,
+    )?;
+    let mut snap = engine.snapshot();
+    if let Some(entry) = snap.sessions.first_mut() {
+        entry.advisory_labels.insert("untrusted-repo".to_owned());
+    }
+    check(
+        Engine::restore(test_bundle()?, snap, &snap_key, now).is_err(),
+        "snapshot restore must reject enforcing label inside advisory_labels",
+    )?;
+    Ok(())
 }

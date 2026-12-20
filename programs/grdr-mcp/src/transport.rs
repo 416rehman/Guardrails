@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use grdr_broker::BrokerOutcome;
+use grdr_core::analyze::content_sources::OrgContentPolicy;
 use grdr_core::policy::control_point_caps_without_hold;
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, McpResponse, ToolDescriptor,
@@ -102,8 +103,14 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
     }
 
     #[must_use]
+    pub fn with_org_content_policy(mut self, policy: OrgContentPolicy) -> Self {
+        self.response_tracker.org_policy = policy;
+        self
+    }
+
+    #[must_use]
     pub fn with_org_mcp_servers(mut self, servers: Vec<String>) -> Self {
-        self.response_tracker.org_mcp_servers = servers;
+        self.response_tracker.org_policy.org_mcp_servers = servers;
         self
     }
 

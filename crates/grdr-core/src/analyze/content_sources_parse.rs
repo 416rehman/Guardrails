@@ -10,6 +10,7 @@ use grdr_model::yaml::{YamlValue, parse_yaml};
 use crate::analyze::content_sources::{
     CommandSourceRule, ContentSourceCatalog, PathSourceRule, RemotePolicy,
 };
+use crate::analyze::mcp_content::is_invisible_or_bidi_char;
 use crate::analyze::pack_io::pack_list_max_bytes;
 
 const CONTENT_SOURCES_FORMAT: &str = "grdr.content-sources.v1";
@@ -92,6 +93,7 @@ fn parse_command_rules(val: Option<&YamlValue>) -> Result<Vec<CommandSourceRule>
                 "label",
                 "programs",
                 "subcommands",
+                "operand_flags",
                 "flags_skip_value",
                 "remote_policy",
             ],
@@ -104,6 +106,7 @@ fn parse_command_rules(val: Option<&YamlValue>) -> Result<Vec<CommandSourceRule>
             return Err(format!("command rule `{id}` requires at least one program"));
         }
         let subcommands = parse_subcommands(&id, map.get("subcommands"))?;
+        let operand_flags = optional_string_list(map, "operand_flags", MAX_LIST_ITEMS)?;
         let flags_skip_value = optional_string_list(map, "flags_skip_value", MAX_LIST_ITEMS)?;
         let remote_policy = match required_str(map, "remote_policy")?.as_str() {
             "always" => RemotePolicy::Always,
@@ -120,6 +123,7 @@ fn parse_command_rules(val: Option<&YamlValue>) -> Result<Vec<CommandSourceRule>
             label,
             programs,
             subcommands,
+            operand_flags,
             flags_skip_value,
             remote_policy,
         });
@@ -186,11 +190,29 @@ fn parse_mcp_responses(val: Option<&YamlValue>) -> Result<(String, Vec<String>),
         .ok_or_else(|| "content-sources missing `mcp_responses` mapping".to_owned())?;
     check_allowed_keys(
         map,
-        &["default_label", "instruction_phrases"],
+        &[
+            "default_label",
+            "override_phrases",
+            "exfil_phrases",
+            "instruction_phrases",
+        ],
         "mcp_responses",
     )?;
     let default_label = required_untrusted_label(map, "default_label")?;
-    let phrases = required_string_list(map, "instruction_phrases", MAX_PHRASES)?;
+    let mut phrases: Vec<String> = Vec::new();
+    for key in ["instruction_phrases", "override_phrases", "exfil_phrases"] {
+        let list = if key == "instruction_phrases" {
+            required_string_list(map, key, MAX_PHRASES)?
+        } else {
+            optional_string_list(map, key, MAX_PHRASES)?
+        };
+        for item in list {
+            let norm = item.to_lowercase();
+            if !phrases.contains(&norm) {
+                phrases.push(norm);
+            }
+        }
+    }
     Ok((default_label, phrases))
 }
 
@@ -221,8 +243,15 @@ fn required_untrusted_label(
     map: &BTreeMap<String, YamlValue>,
     key: &str,
 ) -> Result<String, String> {
-    let label = required_str(map, key)?.to_ascii_lowercase();
-    if !label.starts_with("untrusted-") {
+    let label = required_str(map, key)?
+        .to_ascii_lowercase()
+        .replace('_', "-");
+    if !label.starts_with("untrusted-")
+        || label.len() <= "untrusted-".len()
+        || label
+            .chars()
+            .any(|c| c.is_control() || is_invisible_or_bidi_char(c))
+    {
         return Err(format!(
             "content-sources label `{label}` must start with `untrusted-`"
         ));

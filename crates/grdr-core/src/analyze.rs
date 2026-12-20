@@ -22,6 +22,7 @@ pub mod content;
 mod content_rules;
 pub mod content_sources;
 mod content_sources_parse;
+mod content_sources_url;
 pub mod decode;
 mod decode_pipe;
 pub mod effects;
@@ -383,6 +384,7 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
         target,
         exec_tree.as_ref(),
         &mut risk_tags,
+        &mut risk_score,
     );
 
     TargetAnalysis {

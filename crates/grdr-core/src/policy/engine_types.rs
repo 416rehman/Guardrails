@@ -92,6 +92,10 @@ pub enum EngineInput {
     IssueDeclassificationGrant {
         grant: DigestDeclassificationGrant,
     },
+    RecordSessionLabels {
+        session_id: String,
+        labels: BTreeSet<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

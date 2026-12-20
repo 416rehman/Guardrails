@@ -401,7 +401,6 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     }
 
     // Load custom pack at epoch 2 + one-time Grant; verify essentials_pack stays retained AND grant consumes.
-    // Use a non-tainting command so grant non-consumption is isolated from untrusted-web tainting.
     let mut custom_pack = PolicyPack {
         id: "pack-custom".to_string(),
         name: "Custom".to_string(),
@@ -409,9 +408,9 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
         version: "1.0.0".to_string(),
         channel: "org".to_string(),
         rules: vec![PolicyRule {
-            id: "custom.ask-check".to_string(),
-            title: "Ask on run-check".to_string(),
-            description: "Ask before run-check".to_string(),
+            id: "custom.ask-curl".to_string(),
+            title: "Ask on curl".to_string(),
+            description: "Ask before curl".to_string(),
             mode: Mode::Ask,
             min_grade: ApprovalGrade::G1,
             enabled: true,
@@ -419,25 +418,25 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
             matcher: RuleMatch {
                 action_classes: vec![ActionClass::Exec],
                 target_prefixes: vec![],
-                target_contains: vec!["run-check".to_string()],
+                target_contains: vec!["curl".to_string()],
                 agents: vec![],
             },
             hits: 0,
             would_ask_hits: 0,
             would_block_hits: 0,
-            reason_template: "Need approval for run-check".to_string(),
+            reason_template: "Need approval for curl".to_string(),
             cedar: None,
         }],
         key_id: None,
         signature: None,
     };
     let grant = Grant {
-        grant_id: "gr-check-once".to_string(),
-        rule_id: "custom.ask-check".to_string(),
+        grant_id: "gr-curl-once".to_string(),
+        rule_id: "custom.ask-curl".to_string(),
         session_id: "sess-grant".to_string(),
         device_id: "dev-taint".to_string(),
         action_class: ActionClass::Exec,
-        target_pattern: grdr_model::receipt_target_fingerprint("run-check  https://example.com"),
+        target_pattern: grdr_model::receipt_target_fingerprint("curl  https://example.com"),
         scope: GrantScope::Once,
         grade: ApprovalGrade::G1,
         granted_at: Timestamp::UNIX_EPOCH,
@@ -472,15 +471,15 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
     ))?;
 
     let mut forward = EngineForwardFrame {
-        request_id: "req-check-excluded".to_owned(),
-        attempt_id: "att-check-excluded".to_owned(),
+        request_id: "req-curl-excluded".to_owned(),
+        attempt_id: "att-curl-excluded".to_owned(),
         agent: "claude-code".to_owned(),
         control_point: WireControlPoint::Hook as i32,
         action_class: WireActionClass::Exec as i32,
         session_id: "sess-grant".to_owned(),
         target: "Bash".to_owned(),
         summary: "Bash".to_owned(),
-        command_line: "run-check  https://example.com".to_owned(),
+        command_line: "curl  https://example.com".to_owned(),
         received_mono_ms: 40,
         epoch: 2,
         tool_name: "Bash".to_owned(),
@@ -500,8 +499,8 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
         return Err(format!("engine used an ineligible grant: {excluded_res:?}").into());
     }
 
-    forward.request_id = "req-check-grant".to_owned();
-    forward.attempt_id = "att-check-grant".to_owned();
+    forward.request_id = "req-curl-grant".to_owned();
+    forward.attempt_id = "att-curl-grant".to_owned();
     forward.eligible_grant_ids.push(grant.grant_id.clone());
     forward.eligible_grant_ids.push(second_grant.grant_id);
     chan.send_frame(WireFrame::with_payload(
@@ -517,24 +516,41 @@ fn run_engine_hardening_checks() -> Result<(), Box<dyn Error>> {
         .collect::<std::collections::BTreeSet<_>>();
     if grant_res.epoch != 2
         || grant_res.verdict != WireVerdict::Allow as i32
-        || consumed != std::collections::BTreeSet::from(["gr-check-once", "gr-example-once"])
+        || consumed != std::collections::BTreeSet::from(["gr-curl-once", "gr-example-once"])
     {
         return Err(
             format!("expected both matching grants to be consumed, got {grant_res:?}").into(),
         );
     }
 
-    forward.request_id = "req-check-grant-retry".to_owned();
+    forward.request_id = "req-curl-grant-retry".to_owned();
     chan.send_frame(WireFrame::with_payload(
         1,
         14,
-        WirePayload::EngineForward(forward),
+        WirePayload::EngineForward(forward.clone()),
     ))?;
     let retry = recv_engine_result(&mut chan)?;
     if retry.verdict != WireVerdict::Allow as i32
         || retry.consumed_grant_ids != grant_res.consumed_grant_ids
     {
         return Err(format!("engine spent a grant before daemon confirmation: {retry:?}").into());
+    }
+
+    // A new attempt reusing pre-taint grants after curl tainted the session must fail closed.
+    forward.request_id = "req-curl-after-taint".to_owned();
+    forward.attempt_id = "att-curl-after-taint".to_owned();
+    chan.send_frame(WireFrame::with_payload(
+        1,
+        14,
+        WirePayload::EngineForward(forward),
+    ))?;
+    let post_taint = recv_engine_result(&mut chan)?;
+    if post_taint.verdict == WireVerdict::Allow as i32 || !post_taint.consumed_grant_ids.is_empty()
+    {
+        return Err(format!(
+            "pre-taint grant must not authorize a new attempt after untrusted-web taint: {post_taint:?}"
+        )
+        .into());
     }
 
     // Verify essentials_pack was NOT displaced by pack-custom.

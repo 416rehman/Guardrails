@@ -12,7 +12,11 @@ use grdr_model::ActionClass;
 use crate::analyze::cmd::CommandTree;
 use crate::analyze::cmd_wrappers::unwrap_prefix_command;
 use crate::analyze::content_sources_parse::parse_content_sources_yaml;
-use crate::analyze::exec_tokenize::tokenize_shell_for_decode;
+pub use crate::analyze::content_sources_url::is_org_remote;
+use crate::analyze::content_sources_url::{
+    collect_expanded_clauses, is_git_remote_operand, is_web_url_operand,
+    split_raw_clauses_preserving_backslash, strip_leading_env_assignments,
+};
 use crate::analyze::pack_io::{pack_list_max_bytes, read_pack_child_text};
 use crate::analyze::path::canonicalize_path_lex;
 
@@ -20,6 +24,7 @@ pub(crate) const EMBEDDED_CONTENT_SOURCES_YAML: &str =
     include_str!("../../../../packs/lists/content-sources.yaml");
 
 const EXE_SUFFIXES: &[&str] = &[".exe", ".cmd", ".bat", ".com", ".ps1"];
+const CATALOG_UNAVAILABLE_RISK_SCORE: u32 = 90;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemotePolicy {
@@ -34,6 +39,7 @@ pub struct CommandSourceRule {
     pub label: String,
     pub programs: Vec<String>,
     pub subcommands: Vec<Vec<String>>,
+    pub operand_flags: Vec<String>,
     pub flags_skip_value: Vec<String>,
     pub remote_policy: RemotePolicy,
 }
@@ -43,6 +49,25 @@ pub struct PathSourceRule {
     pub id: String,
     pub label: String,
     pub segments: Vec<String>,
+}
+
+/// Shared operator configuration overriding embedded `org_remotes` and `org_mcp_servers` (`P14`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OrgContentPolicy {
+    pub org_remotes: Vec<String>,
+    pub org_mcp_servers: Vec<String>,
+}
+
+impl OrgContentPolicy {
+    #[must_use]
+    pub fn from_embedded_catalog() -> Self {
+        default_content_source_catalog()
+            .map(|cat| Self {
+                org_remotes: cat.org_remotes.clone(),
+                org_mcp_servers: cat.org_mcp_servers.clone(),
+            })
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,9 +111,8 @@ impl ContentSourceCatalog {
                 self.classify_path(target, &mut labels);
             }
             ActionClass::Exec | ActionClass::Elevate => {
-                let clauses = collect_clauses(target, exec_tree);
-                for clause in clauses {
-                    let effective = unwrap_prefix_command(&clause);
+                for clause in collect_expanded_clauses(target, exec_tree) {
+                    let effective = strip_leading_env_assignments(unwrap_prefix_command(&clause));
                     let argv = if effective.is_empty() {
                         clause.as_slice()
                     } else {
@@ -99,7 +123,8 @@ impl ContentSourceCatalog {
                 // Preserve Windows/PowerShell backslashes when the shell parser picked POSIX escapes.
                 if target.contains('\\') {
                     for clause in split_raw_clauses_preserving_backslash(target) {
-                        let effective = unwrap_prefix_command(&clause);
+                        let effective =
+                            strip_leading_env_assignments(unwrap_prefix_command(&clause));
                         let argv = if effective.is_empty() {
                             clause.as_slice()
                         } else {
@@ -175,7 +200,8 @@ impl ContentSourceCatalog {
             if !rule.programs.iter().any(|p| p == &bin) {
                 continue;
             }
-            let positionals = extract_positionals(rest, &rule.flags_skip_value);
+            let positionals =
+                extract_positionals(rest, &rule.flags_skip_value, &rule.operand_flags);
             let Some(sub_len) = matched_subcommand_len(&rule.subcommands, &positionals) else {
                 continue;
             };
@@ -218,9 +244,11 @@ pub(crate) fn apply_content_source_risk(
     target: &str,
     exec_tree: Option<&CommandTree>,
     risk_tags: &mut Vec<String>,
+    risk_score: &mut u32,
 ) {
     let Ok(catalog) = default_content_source_catalog() else {
         push_unique(risk_tags, "catalog.unavailable");
+        *risk_score = (*risk_score).max(CATALOG_UNAVAILABLE_RISK_SCORE);
         return;
     };
     for label in catalog.classify(action_class, target, exec_tree, None) {
@@ -238,146 +266,21 @@ pub fn is_org_mcp_server(server_name: &str, org_mcp_servers: &[String]) -> bool 
             .any(|entry| entry.trim().to_ascii_lowercase() == needle)
 }
 
-/// Returns true when `remote` matches an entry in `org_remotes` at a host or path boundary.
-#[must_use]
-pub fn is_org_remote(remote: &str, org_remotes: &[String]) -> bool {
-    let Some(norm_remote) = normalize_remote_for_match(remote) else {
-        return false;
-    };
-    org_remotes.iter().any(|entry| {
-        let Some(norm_prefix) = normalize_remote_for_match(entry) else {
-            return false;
-        };
-        if norm_remote == norm_prefix {
-            return true;
-        }
-        norm_remote
-            .strip_prefix(&norm_prefix)
-            .is_some_and(|rest| rest.starts_with('/'))
-    })
-}
-
-fn normalize_remote_for_match(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lowered = trimmed.to_ascii_lowercase();
-    let without_scheme = if let Some((scheme, rest)) = lowered.split_once("://") {
-        if scheme == "file" {
-            return None;
-        }
-        // Reject query/fragment spoofing in org prefix comparisons.
-        let path_end = rest.find(['?', '#']).unwrap_or(rest.len());
-        let no_query = rest.get(..path_end).unwrap_or(rest);
-        match no_query.find('@') {
-            Some(at_idx)
-                if no_query
-                    .find('/')
-                    .is_none_or(|slash_idx| at_idx < slash_idx) =>
-            {
-                no_query.get(at_idx.saturating_add(1)..).unwrap_or(no_query)
-            }
-            _ => no_query,
-        }
-    } else if let Some((user_host, path)) = lowered.split_once(':') {
-        let host = user_host.split_once('@').map_or(user_host, |(_, h)| h);
-        if host.is_empty() || host.contains('/') || host.contains('\\') || path.starts_with("//") {
-            return None;
-        }
-        let path_end = path.find(['?', '#']).unwrap_or(path.len());
-        let clean_path = path.get(..path_end).unwrap_or(path).trim_start_matches('/');
-        let combined = format!("{host}/{clean_path}");
-        let trimmed_end = combined.trim_end_matches('/');
-        return Some(
-            trimmed_end
-                .strip_suffix(".git")
-                .unwrap_or(trimmed_end)
-                .to_owned(),
-        );
-    } else {
-        let path_end = lowered.find(['?', '#']).unwrap_or(lowered.len());
-        lowered.get(..path_end).unwrap_or(&lowered)
-    };
-    let clean = without_scheme.trim_end_matches('/');
-    let no_git = clean.strip_suffix(".git").unwrap_or(clean);
-    (!no_git.is_empty()).then(|| no_git.to_owned())
-}
-
-fn split_raw_clauses_preserving_backslash(target: &str) -> Vec<Vec<String>> {
-    let mut clauses = Vec::new();
-    let mut cur_clause = Vec::new();
-    let mut cur_tok = String::new();
-    let mut quote: Option<char> = None;
-    let mut chars = target.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            } else {
-                cur_tok.push(ch);
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = Some(ch),
-            c if c.is_whitespace() => {
-                if !cur_tok.is_empty() {
-                    cur_clause.push(std::mem::take(&mut cur_tok));
-                }
-            }
-            ';' | '|' | '&' => {
-                if !cur_tok.is_empty() {
-                    cur_clause.push(std::mem::take(&mut cur_tok));
-                }
-                if (ch == '|' || ch == '&') && chars.peek() == Some(&ch) {
-                    let _ = chars.next();
-                }
-                if !cur_clause.is_empty() {
-                    clauses.push(std::mem::take(&mut cur_clause));
-                }
-            }
-            other => cur_tok.push(other),
-        }
-    }
-    if !cur_tok.is_empty() {
-        cur_clause.push(cur_tok);
-    }
-    if !cur_clause.is_empty() {
-        clauses.push(cur_clause);
-    }
-    clauses
-}
-
-fn collect_clauses(target: &str, exec_tree: Option<&CommandTree>) -> Vec<Vec<String>> {
-    if let Some(tree) = exec_tree
-        && !tree.clauses.is_empty()
-    {
-        return tree.clauses.iter().map(|c| c.argv.clone()).collect();
-    }
-    let tokens = tokenize_shell_for_decode(target);
-    let mut clauses = Vec::new();
-    let mut cur = Vec::new();
-    for tok in tokens {
-        if matches!(tok.as_str(), "&&" | "||" | ";" | "|") {
-            if !cur.is_empty() {
-                clauses.push(std::mem::take(&mut cur));
-            }
-        } else {
-            cur.push(tok);
-        }
-    }
-    if !cur.is_empty() {
-        clauses.push(cur);
-    }
-    clauses
-}
-
-fn extract_positionals<'a>(args: &'a [String], skip_value_flags: &[String]) -> Vec<&'a str> {
+fn extract_positionals<'a>(
+    args: &'a [String],
+    skip_value_flags: &[String],
+    operand_flags: &[String],
+) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut skip_next = false;
+    let mut take_operand_next = false;
     let mut after_dd = false;
     for arg in args {
+        if take_operand_next {
+            take_operand_next = false;
+            out.push(arg.as_str());
+            continue;
+        }
         if skip_next {
             skip_next = false;
             continue;
@@ -388,11 +291,21 @@ fn extract_positionals<'a>(args: &'a [String], skip_value_flags: &[String]) -> V
                 continue;
             }
             if arg.starts_with('-') {
-                let name = arg.split_once('=').map_or(arg.as_str(), |(k, _)| k);
-                if !arg.contains('=')
-                    && skip_value_flags
-                        .iter()
-                        .any(|flag| flag.eq_ignore_ascii_case(name))
+                if let Some((flag, value)) = arg.split_once('=').or_else(|| arg.split_once(':')) {
+                    if operand_flags.iter().any(|op| op.eq_ignore_ascii_case(flag))
+                        && !value.is_empty()
+                    {
+                        out.push(value);
+                    }
+                    continue;
+                }
+                if operand_flags.iter().any(|op| op.eq_ignore_ascii_case(arg)) {
+                    take_operand_next = true;
+                    continue;
+                }
+                if skip_value_flags
+                    .iter()
+                    .any(|flag| flag.eq_ignore_ascii_case(arg))
                 {
                     skip_next = true;
                 }
@@ -416,38 +329,6 @@ fn matched_subcommand_len(subcommands: &[Vec<String>], positionals: &[&str]) -> 
                 .all(|(want, got)| got.eq_ignore_ascii_case(want)))
         .then_some(seq.len())
     })
-}
-
-fn is_git_remote_operand(op: &str) -> bool {
-    let low = op.trim().to_ascii_lowercase();
-    if low.starts_with("file://") {
-        return false;
-    }
-    if let Some((scheme, _)) = low.split_once("://") {
-        return matches!(scheme, "http" | "https" | "ssh" | "git");
-    }
-    if let Some((lhs, rhs)) = low.split_once(':') {
-        let is_win_drive = lhs.len() == 1 && lhs.bytes().all(|b| b.is_ascii_alphabetic());
-        return !is_win_drive
-            && !lhs.is_empty()
-            && !rhs.is_empty()
-            && !lhs.contains('/')
-            && !lhs.contains('\\')
-            && (lhs.contains('@') || lhs.contains('.'));
-    }
-    false
-}
-
-fn is_web_url_operand(op: &str) -> bool {
-    let low = op.trim().to_ascii_lowercase();
-    if low.starts_with("file://") || low.starts_with('/') || low.starts_with('.') {
-        return false;
-    }
-    if let Some((scheme, _)) = low.split_once("://") {
-        return matches!(scheme, "http" | "https" | "ftp");
-    }
-    !low.contains('\\')
-        && (low.contains('.') || low == "localhost" || low.starts_with("localhost:"))
 }
 
 fn normalize_program_name(raw: &str) -> String {

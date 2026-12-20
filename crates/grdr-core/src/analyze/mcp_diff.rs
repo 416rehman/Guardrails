@@ -13,7 +13,8 @@ pub(crate) use crate::analyze::mcp_content::{
     escape_diag, is_invisible_or_bidi_char, scan_mcp_texts,
 };
 use crate::analyze::mcp_schema::{
-    MAX_SCHEMA_DEPTH, canonical_json_string, collect_json_strings, detect_schema_widening,
+    JsonStringTraversal, MAX_SCHEMA_DEPTH, canonical_json_string, collect_json_strings,
+    detect_schema_widening,
 };
 use crate::analyze::types::{AnalyzeFact, FactOriginTag};
 
@@ -296,13 +297,24 @@ fn scan_tool_poisoning(
 ) {
     let safe_name = escape_diag(&tool.name);
     let mut texts = vec![tool.name.as_str(), tool.description.as_str()];
-    if collect_json_strings(&tool.input_schema, &mut texts) {
-        facts.push(AnalyzeFact {
-            key: "mcp.description.schema_depth_exceeded".into(),
-            value: safe_name.clone(),
-            origin: FactOriginTag::Deterministic,
-            span: None,
-        });
+    match collect_json_strings(&tool.input_schema, &mut texts) {
+        JsonStringTraversal::Complete => {}
+        JsonStringTraversal::DepthExceeded => {
+            facts.push(AnalyzeFact {
+                key: "mcp.description.schema_depth_exceeded".into(),
+                value: safe_name.clone(),
+                origin: FactOriginTag::Deterministic,
+                span: None,
+            });
+        }
+        JsonStringTraversal::Truncated => {
+            facts.push(AnalyzeFact {
+                key: "mcp.description.schema_truncated".into(),
+                value: safe_name.clone(),
+                origin: FactOriginTag::Deterministic,
+                span: None,
+            });
+        }
     }
 
     scan_mcp_texts(

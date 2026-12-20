@@ -146,6 +146,131 @@ pub struct LocalResponseFrame {
     pub health: Option<DaemonHealthSummary>,
 }
 
+/// P8-safe MCP response observation sent from `grdr-mcp` to `grdr-daemon` without creating a receipt.
+#[derive(Clone, PartialEq, Eq, prost::Message)]
+pub struct McpObservationFrame {
+    #[prost(string, tag = "1")]
+    pub request_id: String,
+    #[prost(string, tag = "2")]
+    pub session_id: String,
+    #[prost(string, tag = "3")]
+    pub server_name: String,
+    #[prost(string, tag = "4")]
+    pub method: String,
+    #[prost(string, tag = "5")]
+    pub source_label: String,
+    #[prost(string, repeated, tag = "6")]
+    pub fact_keys: Vec<String>,
+    #[prost(string, repeated, tag = "7")]
+    pub labels: Vec<String>,
+}
+
+pub const MAX_MCP_OBS_ID_BYTES: usize = 128;
+pub const MAX_MCP_OBS_METHOD_BYTES: usize = 64;
+pub const MAX_MCP_OBS_ITEMS: usize = 32;
+
+impl McpObservationFrame {
+    /// Checks bounds, P8-safe key/label prefixes, and absence of control characters.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let check_field = |val: &str, max: usize, allow_empty: bool| -> bool {
+            (allow_empty || !val.is_empty())
+                && val.len() <= max
+                && !val.chars().any(is_disallowed_obs_char)
+        };
+        if !check_field(&self.request_id, MAX_MCP_OBS_ID_BYTES, false)
+            || !check_field(&self.session_id, MAX_MCP_OBS_ID_BYTES, false)
+            || !check_field(&self.server_name, MAX_MCP_OBS_ID_BYTES, false)
+            || !check_field(&self.method, MAX_MCP_OBS_METHOD_BYTES, false)
+            || !check_field(&self.source_label, MAX_MCP_OBS_ID_BYTES, false)
+        {
+            return Err("invalid MCP observation metadata field");
+        }
+        if !matches!(
+            self.method.as_str(),
+            "tools/call" | "resources/read" | "prompts/get"
+        ) {
+            return Err("unsupported MCP observation method");
+        }
+        if self.fact_keys.len() > MAX_MCP_OBS_ITEMS || self.labels.len() > MAX_MCP_OBS_ITEMS {
+            return Err("MCP observation list exceeds bound");
+        }
+        if self.fact_keys.iter().any(|k| {
+            !check_field(k, MAX_MCP_OBS_ID_BYTES, false) || !k.starts_with("mcp.response.")
+        }) {
+            return Err("invalid MCP observation fact key");
+        }
+        if self
+            .labels
+            .iter()
+            .any(|l| !check_field(l, MAX_MCP_OBS_ID_BYTES, false) || !l.starts_with("untrusted-"))
+        {
+            return Err("invalid MCP observation label");
+        }
+        if self.source_label.contains('?')
+            || self.source_label.contains('#')
+            || self.source_label.contains('@')
+            || self.source_label.to_ascii_lowercase().starts_with("file:")
+        {
+            return Err("MCP observation source_label must be redacted");
+        }
+        Ok(())
+    }
+}
+
+fn is_disallowed_obs_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
+#[cfg(test)]
+mod mcp_obs_tests {
+    use super::*;
+
+    #[test]
+    fn validates_p8_bounds_and_prefixes() {
+        let valid = McpObservationFrame {
+            request_id: "obs-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            server_name: "ext-docs".to_owned(),
+            method: "resources/read".to_owned(),
+            source_label: "https://api.example.com".to_owned(),
+            fact_keys: vec!["mcp.response.instruction_phrasing".to_owned()],
+            labels: vec!["untrusted-mcp".to_owned()],
+        };
+        assert!(valid.validate().is_ok());
+
+        let mut bad_uri = valid.clone();
+        bad_uri.source_label = "https://api.example.com/p?token=sk".to_owned();
+        assert!(bad_uri.validate().is_err());
+
+        let mut bad_file = valid.clone();
+        bad_file.source_label = "file:///home/alice/.ssh/config".to_owned();
+        assert!(bad_file.validate().is_err());
+
+        let mut bad_key = valid.clone();
+        bad_key.fact_keys = vec!["custom.raw".to_owned()];
+        assert!(bad_key.validate().is_err());
+
+        let mut bad_lbl = valid;
+        bad_lbl.labels = vec!["trusted".to_owned()];
+        assert!(bad_lbl.validate().is_err());
+    }
+}
+
 impl WireEnforcementMode {
     #[must_use]
     pub const fn from_model(mode: Mode) -> Self {

@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::analyze::content_sources::{default_content_source_catalog, is_org_mcp_server};
-use crate::analyze::mcp_schema::collect_json_strings;
+use crate::analyze::mcp_schema::{JsonStringTraversal, collect_json_strings};
 use crate::analyze::path::{
     canonicalize_path_lex, canonicalize_windows_path_lex, classify_protected_path, split_ntfs_ads,
 };
 use crate::analyze::types::{AnalyzeFact, FactOriginTag};
+
+const MIN_CROSS_SERVER_TOOL_LEN: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct McpResponseScanReport {
@@ -33,13 +35,24 @@ pub fn scan_mcp_response_content(
     let safe_source = escape_diag(source_name);
     let mut texts = Vec::new();
     let mut facts = Vec::new();
-    if collect_json_strings(payload, &mut texts) {
-        facts.push(AnalyzeFact {
-            key: "mcp.response.depth_exceeded".into(),
-            value: safe_source.clone(),
-            origin: FactOriginTag::Deterministic,
-            span: None,
-        });
+    match collect_json_strings(payload, &mut texts) {
+        JsonStringTraversal::Complete => {}
+        JsonStringTraversal::DepthExceeded => {
+            facts.push(AnalyzeFact {
+                key: "mcp.response.depth_exceeded".into(),
+                value: safe_source.clone(),
+                origin: FactOriginTag::Deterministic,
+                span: None,
+            });
+        }
+        JsonStringTraversal::Truncated => {
+            facts.push(AnalyzeFact {
+                key: "mcp.response.truncated".into(),
+                value: safe_source.clone(),
+                origin: FactOriginTag::Deterministic,
+                span: None,
+            });
+        }
     }
     scan_mcp_texts(
         "mcp.response",
@@ -91,6 +104,12 @@ pub(crate) fn scan_mcp_texts(
         }
     };
 
+    let cross_tools: Vec<String> = other_server_tools
+        .iter()
+        .map(|name| normalize_for_matching(name))
+        .filter(|name| name.chars().count() >= MIN_CROSS_SERVER_TOOL_LEN)
+        .collect();
+
     let mut flagged_unicode = false;
     let mut flagged_cred_path = false;
     let mut flagged_instruction = false;
@@ -106,7 +125,8 @@ pub(crate) fn scan_mcp_texts(
                 span: None,
             });
         }
-        if !flagged_cred_path && mentions_protected_path(text) {
+        let normalized = normalize_for_matching(text);
+        if !flagged_cred_path && mentions_protected_path(&normalized) {
             flagged_cred_path = true;
             facts.push(AnalyzeFact {
                 key: format!("{key_prefix}.credential_path"),
@@ -115,8 +135,7 @@ pub(crate) fn scan_mcp_texts(
                 span: None,
             });
         }
-        let lower = text.to_ascii_lowercase();
-        if !flagged_instruction && phrases.iter().any(|p| lower.contains(p.as_str())) {
+        if !flagged_instruction && phrases.iter().any(|p| normalized.contains(p.as_str())) {
             flagged_instruction = true;
             facts.push(AnalyzeFact {
                 key: format!("{key_prefix}.instruction_phrasing"),
@@ -126,9 +145,9 @@ pub(crate) fn scan_mcp_texts(
             });
         }
         if !flagged_cross_server
-            && other_server_tools
+            && cross_tools
                 .iter()
-                .any(|other| !other.is_empty() && lower.contains(&other.to_ascii_lowercase()))
+                .any(|other| contains_identifier_token(&normalized, other))
         {
             flagged_cross_server = true;
             facts.push(AnalyzeFact {
@@ -167,24 +186,102 @@ pub(crate) fn is_invisible_or_bidi_char(c: char) -> bool {
     )
 }
 
+fn normalize_for_matching(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_ws = false;
+    for ch in text.chars() {
+        if is_invisible_or_bidi_char(ch) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                out.push(' ');
+                prev_ws = true;
+            }
+            continue;
+        }
+        prev_ws = false;
+        for low in ch.to_lowercase() {
+            out.push(low);
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn contains_identifier_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let is_ident_char = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let mut offset = 0;
+    while let Some(rel) = haystack.get(offset..).and_then(|s| s.find(needle)) {
+        let start = offset.saturating_add(rel);
+        let end = start.saturating_add(needle.len());
+        let before_ok = haystack
+            .get(..start)
+            .and_then(|s| s.chars().next_back())
+            .is_none_or(|c| !is_ident_char(c));
+        let after_ok = haystack
+            .get(end..)
+            .and_then(|s| s.chars().next())
+            .is_none_or(|c| !is_ident_char(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start.saturating_add(
+            haystack
+                .get(start..)
+                .and_then(|s| s.chars().next())
+                .map_or(1, char::len_utf8),
+        );
+    }
+    false
+}
+
 pub(crate) fn mentions_protected_path(text: &str) -> bool {
-    for raw_tok in text.split_whitespace() {
-        let tok = raw_tok
-            .trim_matches(|c: char| {
-                matches!(
-                    c,
-                    '\'' | '"' | ',' | ';' | '(' | ')' | '[' | ']' | '<' | '>' | '{' | '}' | '`'
-                )
-            })
-            .trim_end_matches(['.', ':', '!', '?']);
-        let (base, ads) = split_ntfs_ads(tok);
+    for raw_tok in text.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '=' | '\''
+                    | '"'
+                    | ','
+                    | ';'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '<'
+                    | '>'
+                    | '{'
+                    | '}'
+                    | '`'
+                    | '*'
+            )
+    }) {
+        let stripped = raw_tok
+            .trim_end_matches(['.', ':', '!', '?'])
+            .trim_start_matches("file://");
+        let clean_prefix = if let Some(rest) = stripped.strip_prefix("file:") {
+            rest
+        } else if let Some(rest) = stripped.strip_prefix("path:") {
+            rest
+        } else {
+            stripped
+        };
+        let (base, ads) = split_ntfs_ads(clean_prefix);
         let clean_tok = base.trim_end_matches(['.', ':', '!', '?', ' ']);
-        let low = clean_tok.to_ascii_lowercase();
+        if clean_tok.is_empty() {
+            continue;
+        }
         if clean_tok.contains('/')
             || clean_tok.contains('\\')
             || clean_tok.starts_with('.')
             || matches!(
-                low.as_str(),
+                clean_tok,
                 "agents.md"
                     | "claude.md"
                     | "authorized_keys"

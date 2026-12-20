@@ -97,10 +97,11 @@ impl<S: AsyncDecisionSource> McpServerPayloadHandler for BrokerPayloadHandler<'_
                 &source_name,
                 result_val,
                 &other_tools,
-                Some(&self.service.response_tracker.org_mcp_servers),
+                Some(&self.service.response_tracker.org_policy.org_mcp_servers),
             );
+            let safe_session_id = sanitize_source_label(&self.service.session_id);
             let obs = McpResponseObservation {
-                session_id: self.service.session_id.clone(),
+                session_id: safe_session_id,
                 server_name: sanitize_source_label(&self.service.server_name),
                 method,
                 source_name: sanitize_source_label(&source_name),

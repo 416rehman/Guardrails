@@ -5,7 +5,6 @@
 
 use super::PolicyError;
 use super::engine_types::{SessionSnapshotEntry, push_len, push_opt};
-use crate::session::MAX_ADVISORY_LABELS_PER_SESSION;
 use crate::session::baseline::WorkspaceBaselineTracker;
 use crate::session::file_labels::{
     MAX_LABELS_PER_FILE, MAX_WRITTEN_FILE_LABELS, WrittenFileLabels,
@@ -13,8 +12,9 @@ use crate::session::file_labels::{
 use crate::session::taint::{
     MAX_CONSUMED_GRANTS, MAX_DECLASSIFICATION_GRANTS, MAX_QUARANTINED_CHILDREN, TwoAxisTaintState,
 };
+use crate::session::{MAX_ADVISORY_LABELS_PER_SESSION, is_valid_advisory_label};
 
-const MAX_EXTRA_LABELS_PER_SESSION: usize = 256;
+pub(crate) const MAX_EXTRA_LABELS_PER_SESSION: usize = 256;
 const MAX_ACTION_CLASSES_IN_HISTORY: usize = 64;
 const MAX_ACTION_HISTORY_LEN: usize = 2_048;
 const MAX_BASELINE_FILES_BOUND: usize = 16_384;
@@ -190,6 +190,10 @@ pub(crate) fn validate_extended_session_entry(
 ) -> Result<(), PolicyError> {
     if entry.extra_labels.len() > MAX_EXTRA_LABELS_PER_SESSION
         || entry.advisory_labels.len() > MAX_ADVISORY_LABELS_PER_SESSION
+        || entry
+            .advisory_labels
+            .iter()
+            .any(|lbl| !is_valid_advisory_label(lbl))
         || entry.action_history.len() > MAX_ACTION_CLASSES_IN_HISTORY
         || entry
             .action_history

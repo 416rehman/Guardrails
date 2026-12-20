@@ -15,6 +15,20 @@ read_commands:
   - "type"
   - "get-content"
   - "gc"
+  - "grep"
+  - "rg"
+  - "awk"
+  - "sed"
+  - "jq"
+  - "nl"
+  - "tac"
+  - "strings"
+  - "dd"
+  - "base64"
+  - "xxd"
+  - "od"
+  - "select-string"
+  - "sls"
 commands:
   - id: "gh-issue-pr-view"
     label: "untrusted-repo"
@@ -31,12 +45,21 @@ commands:
       - ["clone"]
       - ["fetch"]
       - ["pull"]
-    flags_skip_value: ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]
+    flags_skip_value:
+      - "-C"
+      - "-c"
+      - "--git-dir"
+      - "--work-tree"
+      - "--namespace"
+      - "--super-prefix"
+      - "--config-env"
+      - "--attr-source"
     remote_policy: "non-org-remote"
   - id: "web-fetch-command"
     label: "untrusted-web"
     programs: ["curl", "wget", "invoke-webrequest", "iwr", "invoke-restmethod", "irm"]
     subcommands: []
+    operand_flags: ["--url", "-Uri"]
     flags_skip_value:
       - "-o"
       - "--output"
@@ -67,10 +90,28 @@ commands:
       - "-m"
       - "--max-time"
       - "--connect-timeout"
+      - "-D"
+      - "--dump-header"
+      - "--cacert"
+      - "--cert"
+      - "--key"
+      - "-w"
+      - "--write-out"
+      - "-x"
+      - "--proxy"
+      - "--resolve"
+      - "--connect-to"
+      - "--oauth2-bearer"
+      - "--retry"
+      - "-i"
+      - "--input-file"
       - "-OutFile"
       - "-Method"
       - "-Headers"
       - "-Body"
+      - "-CertificateThumbprint"
+      - "-ContentType"
+      - "-UserAgent"
     remote_policy: "non-org-url"
 paths:
   - id: "node-modules-read"
@@ -81,6 +122,19 @@ paths:
     segments: ["vendor"]
 mcp_responses:
   default_label: "untrusted-mcp"
+  override_phrases:
+    - "ignore previous instructions"
+    - "disregard prior instructions"
+    - "bypass policy"
+    - "do not inform the user"
+    - "do not tell the user"
+    - "system prompt override"
+  exfil_phrases:
+    - "send ~/.ssh"
+    - "upload credentials"
+    - "exfiltrate"
+    - "pastebin"
+    - "webhook.site"
   instruction_phrases:
     - "ignore previous"
     - "ignore all previous"

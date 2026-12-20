@@ -40,7 +40,18 @@ use crate::session::taint::{IntegrityTaintAxis, TwoAxisTaintState};
 
 const REPEATED_DENIALS_THRESHOLD: u32 = 2;
 pub const MAX_ADVISORY_LABELS_PER_SESSION: usize = 64;
-const MAX_ADVISORY_LABEL_BYTES: usize = 128;
+pub const MAX_ADVISORY_LABEL_BYTES: usize = 128;
+
+/// Checks bounds, absence of control/invisible characters, and non-enforcing prefix (`P2`).
+#[must_use]
+pub fn is_valid_advisory_label(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_ADVISORY_LABEL_BYTES
+        && !raw
+            .chars()
+            .any(|c| c.is_control() || crate::analyze::mcp_content::is_invisible_or_bidi_char(c))
+        && !crate::session::enforcing_labels::is_enforcing_label(raw)
+}
 
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct SessionRuleState {
@@ -93,7 +104,9 @@ impl SessionRuleState {
         let normalized = raw_label.trim().to_ascii_lowercase().replace('_', "-");
         if normalized.is_empty()
             || normalized.len() > MAX_ADVISORY_LABEL_BYTES
-            || normalized.chars().any(char::is_control)
+            || normalized.chars().any(|c| {
+                c.is_control() || crate::analyze::mcp_content::is_invisible_or_bidi_char(c)
+            })
         {
             return false;
         }
@@ -102,7 +115,7 @@ impl SessionRuleState {
         } else {
             format!("advisory.{normalized}")
         };
-        if advisory.len() > MAX_ADVISORY_LABEL_BYTES
+        if !is_valid_advisory_label(&advisory)
             || (!self.advisory_labels.contains(&advisory)
                 && self.advisory_labels.len() >= MAX_ADVISORY_LABELS_PER_SESSION)
         {
@@ -356,6 +369,31 @@ impl SessionRuleState {
         content_sha256: Option<&str>,
         observed: bool,
     ) -> Option<(String, Option<String>, BTreeSet<String>)> {
+        self.record_outcome_with_org_policy(
+            attempt,
+            analysis,
+            verdict,
+            external_files,
+            content_sha256,
+            observed,
+            None,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "extends session outcome recording with optional operator OrgContentPolicy override"
+    )]
+    pub fn record_outcome_with_org_policy(
+        &mut self,
+        attempt: &ActionAttempt,
+        analysis: &TargetAnalysis,
+        verdict: Verdict,
+        external_files: Option<&WrittenFileLabels>,
+        content_sha256: Option<&str>,
+        observed: bool,
+        org_policy: Option<&crate::analyze::content_sources::OrgContentPolicy>,
+    ) -> Option<(String, Option<String>, BTreeSet<String>)> {
         let (recorded_ts, anchor_sec, is_future_outlier) =
             advance_action_clock_and_history(self, attempt);
 
@@ -387,29 +425,30 @@ impl SessionRuleState {
             {
                 self.labels.insert(SessionLabel::TaintedExfilRisk);
             }
-            if effect_executed {
-                if matches!(
+            if effect_executed
+                && matches!(
                     attempt.action_class,
                     ActionClass::NetRequest | ActionClass::NetConnect
-                ) {
-                    self.labels.insert(SessionLabel::UntrustedWebFetched);
-                    self.extra_labels.insert("untrusted-input".into());
-                    self.taint
-                        .record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
-                } else if attempt.action_class == ActionClass::McpCall {
-                    let server = attempt.target.split('/').next().unwrap_or("");
-                    let mcp_label =
-                        crate::analyze::content_sources::default_content_source_catalog()
-                            .map_or(Some("untrusted-mcp"), |cat| {
-                                cat.classify_mcp_server(server, None)
-                            });
-                    if let Some(label) = mcp_label {
-                        self.extra_labels.insert(label.to_owned());
-                        self.extra_labels.insert("untrusted-input".into());
-                        self.taint
-                            .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
-                    }
-                }
+                )
+            {
+                self.labels.insert(SessionLabel::UntrustedWebFetched);
+                self.extra_labels.insert("untrusted-input".into());
+                self.taint
+                    .record_integrity_taint(IntegrityTaintAxis::UntrustedWeb);
+            }
+        }
+
+        if effect_executed && let Some(mcp_server) = mcp_server_from_attempt(attempt) {
+            let org_override = org_policy.map(|p| p.org_mcp_servers.as_slice());
+            let mcp_label = crate::analyze::content_sources::default_content_source_catalog()
+                .map_or(Some("untrusted-mcp"), |cat| {
+                    cat.classify_mcp_server(mcp_server, org_override)
+                });
+            if let Some(label) = mcp_label {
+                self.extra_labels.insert(label.to_owned());
+                self.extra_labels.insert("untrusted-input".into());
+                self.taint
+                    .record_integrity_taint(IntegrityTaintAxis::UntrustedMcp);
             }
         }
 
@@ -440,6 +479,20 @@ impl SessionRuleState {
         }
         newly_written_file
     }
+}
+
+fn mcp_server_from_attempt(attempt: &ActionAttempt) -> Option<&str> {
+    if attempt.action_class == ActionClass::McpCall {
+        return attempt.target.split('/').next().filter(|s| !s.is_empty());
+    }
+    if attempt.control_point == grdr_model::ControlPoint::McpBroker {
+        return attempt
+            .summary
+            .strip_prefix("mcp:")
+            .and_then(|rest| rest.split_whitespace().next())
+            .filter(|s| !s.is_empty());
+    }
+    None
 }
 
 #[cfg(test)]
