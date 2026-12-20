@@ -74,7 +74,7 @@ accepted terms included, is appended to the audit log in the state directory.
 
 ## Bundle size and memory
 
-A bundle can be many gigabytes. `grdr airgap verify`, `grdr server airgap import`, `grdr update import` and `grdr server mirror sync --from <export>` read it as a stream, so the memory they use does not depend on its size. Disk does: an import needs room for the bundle in the blob store, and staging uses that same room before it is promoted.
+A bundle can be many gigabytes. `grdr airgap verify`, `grdr server airgap import` and `grdr update import` (for bundles) read it as a stream, so the memory they use does not depend on its size. `grdr server mirror sync --from <export>` seeks to list the export archive and reads each member (up to `airgap.max_mirror_target_bytes`) into memory. Disk does: an import needs room for the bundle in the blob store, and staging uses that same room before it is promoted.
 
 - Split bundles for removable media into parts of at most 2 GiB (`--split-bytes`). Point the commands at the `.parts.json` file; the parts are read in order, each checked against its digest and the whole against `whole_sha256`.
 - The first read verifies everything: every member against the signed manifest, the signature, the TUF chain and the terms digest. Nothing is written until all of that passes, so a changed byte anywhere in the bundle refuses it and leaves the site as it was.

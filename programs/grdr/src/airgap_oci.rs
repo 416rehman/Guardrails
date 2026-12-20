@@ -109,6 +109,15 @@ pub fn read_oci_layout(dir: &Path) -> Result<OciLayoutContent, AirgapCliError> {
                 dir.display()
             ))
         })?;
+    let manifest_media_type = grdr_update::airgap_manifest_payload_type()?;
+    if descriptors.iter().any(|desc| {
+        desc.get("mediaType").and_then(|v| v.as_str()) == Some(manifest_media_type.as_str())
+    }) {
+        return Err(AirgapCliError::InvalidInput(format!(
+            "{}: OCI layout index.json cannot carry mediaType `{manifest_media_type}`",
+            dir.display()
+        )));
+    }
     let mut blobs = Vec::new();
     let blob_dir = dir.join("blobs").join("sha256");
     validate_real_dir(&blob_dir, "oci layout blobs")?;

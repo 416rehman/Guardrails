@@ -310,7 +310,12 @@ impl Read for PartsReader {
                     let left = part.record.bytes.saturating_sub(part.read);
                     let want = usize::try_from(left).map_or(buf.len(), |l| l.min(buf.len()));
                     let n = match buf.get_mut(..want) {
-                        Some(window) if want > 0 => part.file.read(window)?,
+                        Some(window) if want > 0 => loop {
+                            match part.file.read(window) {
+                                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                                other => break other?,
+                            }
+                        },
                         _ => 0,
                     };
                     if n == 0 {

@@ -8,11 +8,19 @@ set -euo pipefail
 
 : "${GRDR_BIN:?}" "${WORK_DIR:?}" "${OCI_TAR:?}" "${OCI_SHA:?}" "${PROJECT_ROOT:?}" "${ROOT_FP:?}"
 
-if command -v ip >/dev/null 2>&1; then
-  ip link set lo up
+if ! command -v ip >/dev/null 2>&1; then
+  echo "ERROR: ip command is required to verify the isolated network namespace" >&2
+  exit 1
 fi
-if [ -n "$(ip route 2>/dev/null || true)" ]; then
-  echo "ERROR: the namespace has a route: $(ip route)" >&2
+ip link set lo up
+ROUTES_V4="$(ip route)"
+if [ -n "$ROUTES_V4" ]; then
+  echo "ERROR: the namespace has an IPv4 route: $ROUTES_V4" >&2
+  exit 1
+fi
+ROUTES_V6="$(ip -6 route)"
+if [ -n "$ROUTES_V6" ]; then
+  echo "ERROR: the namespace has an IPv6 route: $ROUTES_V6" >&2
   exit 1
 fi
 python3 -I -c '

@@ -137,6 +137,8 @@ class CiScopeTest(unittest.TestCase):
 
         self.assertEqual(self.active(["scripts/dev/proto-gate.mjs"]), {"proto"})
         self.assertEqual(self.active(["deploy/compose/ha.yml"]), {"postgres"})
+        self.assertEqual(self.active(["deploy/qa/run-airgap-s31.sh"]), {"rust"})
+        self.assertEqual(self.active(["deploy/qa/airgap-s31-netns.sh"]), {"rust"})
         self.assertEqual(self.active(["scripts/postgres-live.mjs"]), {"postgres"})
         self.assertEqual(self.active(["deploy/airgap/README.md"]), {"rust", "postgres"})
         self.assertEqual(self.active(["sdk/conformance/rest-gitops-vectors.json"]), {"rust", "postgres", "qa_e2e"})

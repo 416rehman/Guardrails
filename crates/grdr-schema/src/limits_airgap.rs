@@ -139,6 +139,10 @@ pub(crate) fn validate_airgap(l: &AirgapLimits) -> Result<(), LimitsError> {
             u64::try_from(l.max_archive_entries).unwrap_or(u64::MAX),
         ),
         ("airgap.max_archive_entry_bytes", l.max_archive_entry_bytes),
+        (
+            "airgap.max_parts_manifest_bytes",
+            l.max_parts_manifest_bytes,
+        ),
         ("airgap.max_mirror_json_bytes", l.max_mirror_json_bytes),
         ("airgap.max_mirror_target_bytes", l.max_mirror_target_bytes),
         (
@@ -214,6 +218,24 @@ pub(crate) fn validate_airgap(l: &AirgapLimits) -> Result<(), LimitsError> {
             reason: "exceeds airgap.max_reassembled_archive_bytes".into(),
         });
     }
+    if u64::try_from(l.stream_chunk_bytes).unwrap_or(u64::MAX) > l.max_buffered_archive_bytes {
+        return Err(LimitsError::InvalidBound {
+            key: "airgap.stream_chunk_bytes".into(),
+            reason: "exceeds airgap.max_buffered_archive_bytes".into(),
+        });
+    }
+    if l.max_archive_entry_bytes > l.max_reassembled_archive_bytes {
+        return Err(LimitsError::InvalidBound {
+            key: "airgap.max_archive_entry_bytes".into(),
+            reason: "exceeds airgap.max_reassembled_archive_bytes".into(),
+        });
+    }
+    if l.max_archive_entry_bytes > 0o777_7777_7777 {
+        return Err(LimitsError::InvalidBound {
+            key: "airgap.max_archive_entry_bytes".into(),
+            reason: "exceeds POSIX ustar 11-digit octal size limit".into(),
+        });
+    }
     Ok(())
 }
 
@@ -275,5 +297,49 @@ mod tests {
     fn unknown_airgap_key_is_rejected() {
         let src = EMBEDDED_LIMITS_TOML.replace("[airgap]\n", "[airgap]\nunexpected_bound = 1\n");
         assert!(parse_limits_toml(&src).is_err());
+    }
+
+    #[test]
+    fn airgap_cross_field_bounds_are_enforced() {
+        let zero_parts_manifest = EMBEDDED_LIMITS_TOML.replace(
+            "max_parts_manifest_bytes = 2097152",
+            "max_parts_manifest_bytes = 0",
+        );
+        assert!(
+            parse_limits_toml(&zero_parts_manifest)
+                .unwrap_err()
+                .to_string()
+                .contains("airgap.max_parts_manifest_bytes")
+        );
+        let chunk_over_buf = EMBEDDED_LIMITS_TOML.replace(
+            "stream_chunk_bytes = 1048576",
+            "stream_chunk_bytes = 67108865",
+        );
+        assert!(
+            parse_limits_toml(&chunk_over_buf)
+                .unwrap_err()
+                .to_string()
+                .contains("airgap.stream_chunk_bytes")
+        );
+        let entry_over_ustar = EMBEDDED_LIMITS_TOML.replace(
+            "max_archive_entry_bytes = 8589934591",
+            "max_archive_entry_bytes = 8589934592",
+        );
+        assert!(
+            parse_limits_toml(&entry_over_ustar)
+                .unwrap_err()
+                .to_string()
+                .contains("airgap.max_archive_entry_bytes")
+        );
+        let entry_over_total = EMBEDDED_LIMITS_TOML.replace(
+            "max_reassembled_archive_bytes = 137438953472",
+            "max_reassembled_archive_bytes = 2147483648",
+        );
+        assert!(
+            parse_limits_toml(&entry_over_total)
+                .unwrap_err()
+                .to_string()
+                .contains("airgap.max_archive_entry_bytes")
+        );
     }
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use grdr_blob::FilesystemBlobStore;
-use grdr_ports::{BlobPort as _, SingleCtx, TenantCtx, TenantPath};
+use grdr_ports::{SingleCtx, TenantCtx, TenantPath};
 use grdr_update::{AirgapArtifactDigest, UpdateError};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,21 @@ pub struct StagedUploadSession {
     pub imported_blobs: usize,
     pub resumed_skipped_blobs: usize,
     state: ResumableUploadState,
+}
+
+pub struct PromotedUploadSession {
+    pub imported_blobs: usize,
+    pub resumed_skipped_blobs: usize,
+    session_path: std::path::PathBuf,
+    state: ResumableUploadState,
+}
+
+impl PromotedUploadSession {
+    pub fn mark_completed(mut self) -> Result<(), AirgapCliError> {
+        self.state.status = UploadSessionStatus::Completed;
+        self.state.updated_at = Timestamp::now();
+        persist_upload_state(&self.session_path, &self.state)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,15 +175,28 @@ impl MemberSink for BlobStageSink<'_> {
             return Ok(());
         }
 
-        self.store
-            .put_stream(self.ctx, &staging_tp, member, self.chunk_bytes)
+        let staged = self
+            .store
+            .stage_stream(self.ctx, &staging_tp, member, self.chunk_bytes)
             .map_err(|e| self.io(&e))?;
         if let Err(mismatch) = member.verify_complete() {
-            self.store
-                .delete(self.ctx, &staging_tp)
-                .map_err(|e| self.io(&e))?;
-            return Err(mismatch);
+            return Err(match staged.discard() {
+                Ok(()) => mismatch,
+                Err(rm_err) => match mismatch {
+                    AirgapCliError::Update(UpdateError::ArtifactIntegrity { target, detail }) => {
+                        UpdateError::ArtifactIntegrity {
+                            target,
+                            detail: format!("{detail}; staging cleanup failed: {rm_err}"),
+                        }
+                        .into()
+                    }
+                    other => other,
+                },
+            });
         }
+        staged
+            .commit(&self.store, self.ctx)
+            .map_err(|e| self.io(&e))?;
         self.state.uploaded_paths.insert(path);
         self.state.updated_at = Timestamp::now();
         self.imported_blobs = self.imported_blobs.saturating_add(1);
@@ -260,12 +288,25 @@ pub fn stage_bundle_blobs(
     })
 }
 
-/// Moves each staged member to its final path after re-hashing it on disk; nothing is visible
-/// under `bundles/` until the whole bundle staged and verified.
+/// Moves each staged member to its final path after verifying every staged artifact first;
+/// nothing is moved into `bundles/` if any artifact fails its digest check.
+#[cfg(test)]
 pub fn promote_staged_bundle_blobs(
     plan: &BlobStagingPlan<'_>,
-    mut staged: StagedUploadSession,
+    staged: StagedUploadSession,
 ) -> Result<(usize, usize), AirgapCliError> {
+    let promoted = promote_staged_bundle_blobs_pending_commit(plan, staged)?;
+    let counts = (promoted.imported_blobs, promoted.resumed_skipped_blobs);
+    promoted.mark_completed()?;
+    Ok(counts)
+}
+
+/// Verifies all staged artifacts and moves them into `bundles/`, leaving the upload session
+/// `InProgress` until the caller commits registry extraction, freshness vouch, and state.
+pub fn promote_staged_bundle_blobs_pending_commit(
+    plan: &BlobStagingPlan<'_>,
+    staged: StagedUploadSession,
+) -> Result<PromotedUploadSession, AirgapCliError> {
     let BlobStagingPlan {
         blob_store_dir,
         state_dir,
@@ -281,6 +322,7 @@ pub fn promote_staged_bundle_blobs(
     let session_path = state_dir.join(format!("upload-{session_id}.json"));
     let chunk_bytes = airgap_limits()?.stream_chunk_bytes;
 
+    let mut to_promote = Vec::with_capacity(artifacts.len());
     for item in artifacts {
         let (staging_rel, staging_tp) = tenant_path(
             ctx,
@@ -288,9 +330,7 @@ pub fn promote_staged_bundle_blobs(
         )?;
         let (_, final_tp) = tenant_path(ctx, &format!("bundles/{bundle_version}/{}", item.path))?;
         match stored_state(&store, &read_ctx, &staging_tp, item, chunk_bytes)? {
-            StoredObject::Matches => store
-                .rename_object(ctx, &staging_tp, &final_tp)
-                .map_err(|e| io_err(blob_store_dir, &e.to_string()))?,
+            StoredObject::Matches => to_promote.push((staging_tp, final_tp)),
             StoredObject::Differs => {
                 return Err(UpdateError::ArtifactIntegrity {
                     target: staging_rel,
@@ -312,11 +352,18 @@ pub fn promote_staged_bundle_blobs(
         }
     }
 
-    staged.state.status = UploadSessionStatus::Completed;
-    staged.state.updated_at = Timestamp::now();
-    persist_upload_state(&session_path, &staged.state)?;
+    for (staging_tp, final_tp) in to_promote {
+        store
+            .rename_object(ctx, &staging_tp, &final_tp)
+            .map_err(|e| io_err(blob_store_dir, &e.to_string()))?;
+    }
 
-    Ok((staged.imported_blobs, staged.resumed_skipped_blobs))
+    Ok(PromotedUploadSession {
+        imported_blobs: staged.imported_blobs,
+        resumed_skipped_blobs: staged.resumed_skipped_blobs,
+        session_path,
+        state: staged.state,
+    })
 }
 
 fn load_or_init_upload_state(

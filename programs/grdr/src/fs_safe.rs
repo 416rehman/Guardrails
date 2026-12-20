@@ -2,6 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Symlink-safe bounded filesystem helpers and `0600` private key storage for `grdr`.
 
+#[cfg(not(unix))]
+#[path = "fs_safe_non_unix.rs"]
+mod non_unix;
 #[path = "fs_safe_os.rs"]
 mod os;
 #[path = "fs_safe_stream.rs"]
@@ -14,16 +17,16 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use grdr_crypto::{CryptoError, SigningKeypair};
+#[cfg(not(unix))]
+use non_unix::{
+    atomic_write_bytes_not_unix, ensure_safe_dir_all_not_unix, open_regular_not_unix,
+    read_bounded_regular_not_unix,
+};
 use os::{
     apply_nofollow_flags, apply_private_append_flags, apply_private_rw_flags, is_os_root_alias,
     is_symlink_or_reparse, set_private_file_handle_mode, verify_same_file_identity,
 };
-#[cfg(not(unix))]
-use os::{
-    atomic_write_bytes_not_unix, ensure_safe_dir_all_not_unix, open_regular_not_unix,
-    read_bounded_regular_not_unix,
-};
-pub use stream::stage_file_stream;
+pub use stream::{StagedFile, stage_file_stream};
 pub use tree::{
     remove_dir_tree_nofollow, remove_dir_tree_nofollow_status, remove_regular_file_nofollow_status,
     secure_delete_file, secure_remove_dir_tree_nofollow,

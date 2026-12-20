@@ -4,6 +4,8 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod fs_blob;
+mod fs_blob_os;
+mod fs_blob_stream;
 mod s3_blob;
 pub mod s3_config;
 mod s3_http;
@@ -12,6 +14,7 @@ mod s3_sigv4;
 mod s3_xml;
 
 pub use fs_blob::FilesystemBlobStore;
+pub use fs_blob_stream::StagedBlob;
 pub use s3_blob::{S3BlobStore, S3ConformanceReport};
 pub use s3_config::{
     S3AddressingStyle, S3BlobConfig, S3Credentials, S3LifecycleMode, S3TransportSecurity,
@@ -93,6 +96,43 @@ mod tests {
         assert!(blobs.put_stream(&ctx, &aborted, &mut Broken, 4096).is_err());
         assert!(blobs.get(&read_ctx, &aborted).unwrap().is_none());
 
+        let staged_uncommitted = TenantPath::parse(&ctx, "staging/s1/uncommitted.bin").unwrap();
+        let handle = blobs
+            .stage_stream(&ctx, &staged_uncommitted, &mut b"draft".as_slice(), 4096)
+            .unwrap();
+        assert!(blobs.get(&read_ctx, &staged_uncommitted).unwrap().is_none());
+        handle.discard().unwrap();
+        assert!(blobs.get(&read_ctx, &staged_uncommitted).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn filesystem_blob_refuses_symlinks_on_read_write_and_stream() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("grdr-blob-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let outside = dir.join("outside.txt");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&outside, b"secret").unwrap();
+        let store_dir = dir.join("store");
+        let blobs = FilesystemBlobStore::open(&store_dir).unwrap();
+        let ctx = SingleCtx::new(OrgId::new("org-fs-sym").unwrap());
+        let read_ctx = TenantCtx::Single(ctx.clone());
+        let org_dir = store_dir.join("org=org-fs-sym");
+        std::fs::create_dir_all(&org_dir).unwrap();
+        symlink(&outside, org_dir.join("evil.bin")).unwrap();
+        let path = TenantPath::parse(&ctx, "evil.bin").unwrap();
+        assert!(blobs.get(&read_ctx, &path).is_err());
+        assert!(blobs.digest(&read_ctx, &path, 1024).is_err());
+        assert!(blobs.put(&ctx, &path, b"overwrite").is_err());
+        assert!(
+            blobs
+                .put_stream(&ctx, &path, &mut b"overwrite".as_slice(), 1024)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&outside).unwrap(), b"secret");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

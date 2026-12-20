@@ -15,7 +15,7 @@ use grdr_wire::tar_stream::TarStreamError;
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_policy::{PartsPlan, load_parts_plan, parts_integrity_error};
 use crate::airgap_limits::airgap_limits;
-use crate::fs_safe::{ensure_safe_dir_all, open_regular_read, stage_file_stream};
+use crate::fs_safe::{StagedFile, ensure_safe_dir_all, open_regular_read, stage_file_stream};
 use crate::tar_archive::{
     TarEntryKind, TarError, TarHeader, TarStreamReader, open_tar_stream, validate_archive_rel_path,
 };
@@ -137,12 +137,21 @@ impl MemberReader<'_> {
 
 impl Read for MemberReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.tar.read(buf)?;
+        let n = read_retrying(self.tar, buf)?;
         self.hasher.update(buf.get(..n).unwrap_or(&[]));
         self.length = self
             .length
             .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
         Ok(n)
+    }
+}
+
+fn read_retrying(reader: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match reader.read(buf) {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
     }
 }
 
@@ -220,7 +229,7 @@ pub fn digest_payload(
     let mut length: u64 = 0;
     let mut buf = vec![0_u8; airgap_limits()?.stream_chunk_bytes];
     loop {
-        let n = payload.read(&mut buf).map_err(|e| source.read_error(e))?;
+        let n = read_retrying(payload, &mut buf).map_err(|e| source.read_error(e))?;
         if n == 0 {
             break;
         }
@@ -255,11 +264,13 @@ pub fn read_small_member(
     Ok(raw)
 }
 
-/// Writes the members it wants under `dest`, each appearing only after its digest checked out.
+/// Stages the members it wants beside their destinations and commits all of them only when
+/// [`Self::commit_all`] runs after whole-stream verification succeeds.
 pub struct ExtractSink<'a> {
     dest: &'a Path,
     wants: fn(&str) -> bool,
     chunk_bytes: usize,
+    staged: Vec<StagedFile>,
 }
 
 impl<'a> ExtractSink<'a> {
@@ -272,7 +283,19 @@ impl<'a> ExtractSink<'a> {
             dest,
             wants,
             chunk_bytes: airgap_limits()?.stream_chunk_bytes,
+            staged: Vec::new(),
         })
+    }
+
+    pub fn commit_all(self) -> Result<(), AirgapCliError> {
+        let dest = self.dest;
+        for staged in self.staged {
+            staged.commit().map_err(|e| AirgapCliError::Io {
+                path: dest.display().to_string(),
+                detail: e.to_string(),
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -291,13 +314,12 @@ impl MemberSink for ExtractSink<'_> {
             detail: e.to_string(),
         };
         let staged = stage_file_stream(&target, member, self.chunk_bytes).map_err(io_err)?;
-        match member.verify_complete() {
-            Ok(()) => staged.commit().map_err(io_err),
-            Err(err) => {
-                staged.discard().map_err(io_err)?;
-                Err(err)
-            }
+        if let Err(err) = member.verify_complete() {
+            let _ = staged.discard();
+            return Err(err);
         }
+        self.staged.push(staged);
+        Ok(())
     }
 }
 

@@ -9,6 +9,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 
+#[path = "tar_stream_header.rs"]
+mod header;
+
+use self::header::{extract_header_path, parse_octal_field, verify_header_checksum};
+use unicode_normalization::UnicodeNormalization;
+
 use crate::tar_archive::{
     BLOCK_BYTES, BLOCK_BYTES_U64, DEFAULT_FILE_MODE, is_safe_archive_rel_path, tar_limits,
 };
@@ -16,6 +22,11 @@ use crate::tar_archive::{
 const TYPEFLAG_OFFSET: usize = 156;
 const TYPEFLAG_REGULAR: u8 = b'0';
 const TYPEFLAG_DIRECTORY: u8 = b'5';
+const LINKNAME_OFFSET: usize = 157;
+const LINKNAME_END: usize = 257;
+const MAGIC_OFFSET: usize = 257;
+const MAGIC_END: usize = 263;
+const USTAR_MAGIC: &[u8] = b"ustar\0";
 
 #[derive(Debug)]
 pub enum TarStreamError {
@@ -102,7 +113,8 @@ pub struct TarStreamReader<R: Read> {
     bounds: StreamBounds,
     consumed: u64,
     entries: usize,
-    folded: BTreeMap<String, String>,
+    folded: BTreeMap<String, (String, TarEntryKind)>,
+    ancestors: BTreeMap<String, String>,
     state: ReaderState,
 }
 
@@ -129,6 +141,7 @@ impl<R: Read> TarStreamReader<R> {
             consumed: 0,
             entries: 0,
             folded: BTreeMap::new(),
+            ancestors: BTreeMap::new(),
             state: ReaderState::Header,
         }
     }
@@ -189,6 +202,11 @@ impl<R: Read> TarStreamReader<R> {
         }
         self.entries = self.entries.saturating_add(1);
         verify_header_checksum(block)?;
+        if block.get(MAGIC_OFFSET..MAGIC_END) != Some(USTAR_MAGIC) {
+            return Err(TarStreamError::Malformed(
+                "tar header missing POSIX ustar magic".into(),
+            ));
+        }
         let raw_path = extract_header_path(block)?;
         let typeflag = block.get(TYPEFLAG_OFFSET).copied().unwrap_or(0);
         let kind = match typeflag {
@@ -201,6 +219,14 @@ impl<R: Read> TarStreamReader<R> {
                 });
             }
         };
+        if block
+            .get(LINKNAME_OFFSET..LINKNAME_END)
+            .is_none_or(|field| field.iter().any(|b| *b != 0))
+        {
+            return Err(TarStreamError::Malformed(format!(
+                "member `{raw_path}` has a non-empty linkname field"
+            )));
+        }
         let path = match kind {
             TarEntryKind::Directory => raw_path.strip_suffix('/').unwrap_or(&raw_path).to_owned(),
             TarEntryKind::File => raw_path,
@@ -208,7 +234,7 @@ impl<R: Read> TarStreamReader<R> {
         if !is_safe_archive_rel_path(&path) {
             return Err(TarStreamError::UnsafePath(path));
         }
-        self.register_path(&path)?;
+        self.register_path(&path, kind)?;
         let size = parse_octal_field(block.get(124..136).unwrap_or(&[]))?;
         if size > self.bounds.max_entry_bytes {
             return Err(TarStreamError::BoundExceeded(format!(
@@ -231,19 +257,42 @@ impl<R: Read> TarStreamReader<R> {
         })
     }
 
-    fn register_path(&mut self, path: &str) -> Result<(), TarStreamError> {
-        let key = path.to_lowercase();
-        match self.folded.get(&key) {
-            Some(first) if first == path => Err(TarStreamError::DuplicateMember(path.to_owned())),
-            Some(first) => Err(TarStreamError::CaseFoldCollision {
-                first: first.clone(),
-                second: path.to_owned(),
-            }),
-            None => {
-                self.folded.insert(key, path.to_owned());
-                Ok(())
-            }
+    fn register_path(&mut self, path: &str, kind: TarEntryKind) -> Result<(), TarStreamError> {
+        let key: String = path.nfc().flat_map(char::to_lowercase).collect();
+        if let Some((first, _)) = self.folded.get(&key) {
+            return if first == path {
+                Err(TarStreamError::DuplicateMember(path.to_owned()))
+            } else {
+                Err(TarStreamError::CaseFoldCollision {
+                    first: first.clone(),
+                    second: path.to_owned(),
+                })
+            };
         }
+        if kind == TarEntryKind::File
+            && let Some(child) = self.ancestors.get(&key)
+        {
+            return Err(TarStreamError::Malformed(format!(
+                "archive member `{path}` collides with directory containing `{child}`"
+            )));
+        }
+        let mut cursor = 0_usize;
+        while let Some(rel) = key.get(cursor..).and_then(|s| s.find('/')) {
+            let split = cursor.saturating_add(rel);
+            if let Some(anc) = key.get(..split) {
+                if let Some((existing, TarEntryKind::File)) = self.folded.get(anc) {
+                    return Err(TarStreamError::Malformed(format!(
+                        "archive member `{path}` nests beneath regular file `{existing}`"
+                    )));
+                }
+                self.ancestors
+                    .entry(anc.to_owned())
+                    .or_insert_with(|| path.to_owned());
+            }
+            cursor = split.saturating_add(1);
+        }
+        self.folded.insert(key, (path.to_owned(), kind));
+        Ok(())
     }
 
     fn account(&mut self, bytes: usize) -> Result<(), TarStreamError> {
@@ -329,6 +378,17 @@ impl<R: Read> TarStreamReader<R> {
     }
 
     fn finish_after_marker(&mut self) -> Result<(), TarStreamError> {
+        let mut second = [0_u8; BLOCK_BYTES];
+        if !self.fill_block(&mut second)? {
+            return Err(TarStreamError::Malformed(
+                "tar stream missing second zero EOF block".into(),
+            ));
+        }
+        if second.iter().any(|b| *b != 0) {
+            return Err(TarStreamError::Malformed(
+                "trailing non-zero payload after tar EOF marker".into(),
+            ));
+        }
         let mut chunk = vec![0_u8; self.bounds.chunk_bytes.max(1)];
         loop {
             let n = read_retrying(&mut self.inner, &mut chunk)?;
@@ -422,52 +482,6 @@ fn read_retrying<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
             other => return other,
         }
     }
-}
-
-fn verify_header_checksum(hdr: &[u8]) -> Result<(), TarStreamError> {
-    let expected = parse_octal_field(hdr.get(148..156).unwrap_or(&[]))?;
-    let mut sum: u64 = 0;
-    for (idx, byte) in hdr.iter().enumerate() {
-        let val = if (148..156).contains(&idx) {
-            u64::from(b' ')
-        } else {
-            u64::from(*byte)
-        };
-        sum = sum.saturating_add(val);
-    }
-    if sum != expected {
-        return Err(TarStreamError::Malformed(
-            "tar header checksum mismatch".into(),
-        ));
-    }
-    Ok(())
-}
-
-fn extract_header_path(hdr: &[u8]) -> Result<String, TarStreamError> {
-    let name = cstr_utf8(hdr.get(0..100).unwrap_or(&[]))?;
-    let prefix = cstr_utf8(hdr.get(345..500).unwrap_or(&[]))?;
-    if prefix.is_empty() {
-        Ok(name)
-    } else {
-        Ok(format!("{prefix}/{name}"))
-    }
-}
-
-fn cstr_utf8(slice: &[u8]) -> Result<String, TarStreamError> {
-    let end = slice.iter().position(|b| *b == 0).unwrap_or(slice.len());
-    let trimmed = slice.get(..end).unwrap_or(&[]);
-    String::from_utf8(trimmed.to_vec())
-        .map_err(|_| TarStreamError::Malformed("non-UTF-8 path in tar header".into()))
-}
-
-fn parse_octal_field(slice: &[u8]) -> Result<u64, TarStreamError> {
-    let text = cstr_utf8(slice)?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(0);
-    }
-    u64::from_str_radix(trimmed, 8)
-        .map_err(|e| TarStreamError::Malformed(format!("invalid octal field `{trimmed}`: {e}")))
 }
 
 #[cfg(test)]

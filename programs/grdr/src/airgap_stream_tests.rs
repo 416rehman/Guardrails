@@ -635,3 +635,101 @@ fn a_tampered_byte_deep_inside_a_multi_gigabyte_part_stops_the_scan() {
         "{err}"
     );
 }
+
+#[test]
+fn extract_sink_commits_nothing_when_a_later_member_fails_verification() {
+    let base = TestDir::new();
+    let mut tar = tar_member("dir/first.txt", b"first");
+    tar.extend(tar_member("dir/second.txt", b"second"));
+    tar.extend(tar_end());
+    let tar_path = base.join("bundle.tar");
+    fs::write(&tar_path, &tar).unwrap();
+    let source = BundleSource::resolve(&tar_path).unwrap();
+    let mut digests = Vec::new();
+    for_each_member(&source, |header, payload| {
+        digests.push(digest_payload(&source, &header.path, payload)?);
+        Ok(())
+    })
+    .unwrap();
+    digests[1].sha256 = "0".repeat(64);
+    let dest = base.join("out");
+    let mut sink = crate::airgap_stream::ExtractSink::new(&dest, |_| true).unwrap();
+    let err = crate::airgap_stream::replay_members(&source, &digests, &mut sink).unwrap_err();
+    assert!(matches!(
+        err,
+        AirgapCliError::Update(UpdateError::ArtifactIntegrity { .. })
+    ));
+    drop(sink);
+    assert!(!dest.join("dir/first.txt").exists());
+    assert!(!dest.join("dir/second.txt").exists());
+}
+
+#[test]
+fn promote_moves_nothing_when_a_later_staged_blob_is_tampered() {
+    let base = TestDir::new();
+    let mut tar = tar_member("a.txt", b"alpha");
+    tar.extend(tar_member("b.txt", b"beta"));
+    tar.extend(tar_end());
+    let tar_path = base.join("bundle.tar");
+    fs::write(&tar_path, &tar).unwrap();
+    let source = BundleSource::resolve(&tar_path).unwrap();
+    let mut digests = Vec::new();
+    for_each_member(&source, |header, payload| {
+        digests.push(digest_payload(&source, &header.path, payload)?);
+        Ok(())
+    })
+    .unwrap();
+    let ctx = SingleCtx::new(OrgId::new("site-atomic").unwrap());
+    let blobs_dir = base.join("blobs");
+    let state_dir = base.join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let plan = BlobStagingPlan {
+        blob_store_dir: &blobs_dir,
+        state_dir: &state_dir,
+        ctx: &ctx,
+        session_id: "atomic",
+        bundle_version: "1.0.0",
+        source: &source,
+        artifacts: &digests,
+        manifest_sha256: &"1".repeat(64),
+        pause_after_blobs: None,
+    };
+    let staged = stage_bundle_blobs(&plan, Timestamp::now()).unwrap();
+    let store = grdr_blob::FilesystemBlobStore::open(&blobs_dir).unwrap();
+    let tampered_tp = TenantPath::parse(&ctx, "staging/atomic/1.0.0/b.txt").unwrap();
+    store.put(&ctx, &tampered_tp, b"evil").unwrap();
+
+    let err = promote_staged_bundle_blobs(&plan, staged).unwrap_err();
+    assert!(matches!(
+        err,
+        AirgapCliError::Update(UpdateError::ArtifactIntegrity { .. })
+    ));
+    let first_final = TenantPath::parse(&ctx, "bundles/1.0.0/a.txt").unwrap();
+    assert!(
+        store
+            .get(&TenantCtx::Single(ctx), &first_final)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn read_oci_layout_rejects_airgap_manifest_media_type() {
+    let base = TestDir::new();
+    let blobs = base.join("blobs/sha256");
+    fs::create_dir_all(&blobs).unwrap();
+    let payload = b"{}";
+    let digest = hex_of(payload);
+    fs::write(blobs.join(&digest), payload).unwrap();
+    let mt = grdr_update::airgap_manifest_payload_type().unwrap();
+    let index = serde_json::json!({
+        "schemaVersion": 2,
+        "manifests": [{
+            "mediaType": mt,
+            "digest": format!("sha256:{digest}"),
+            "size": payload.len(),
+        }]
+    });
+    fs::write(base.join("index.json"), serde_json::to_vec(&index).unwrap()).unwrap();
+    assert!(crate::airgap_oci::read_oci_layout(&base.0).is_err());
+}

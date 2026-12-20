@@ -87,6 +87,8 @@ EXACT_TRIGGERS: dict[str, frozenset[str]] = {
     ),
     "contracts/interface/docs-rules.json": frozenset(),
     "deploy/compose/ha.yml": frozenset({"postgres"}),
+    "deploy/qa/run-airgap-s31.sh": frozenset({"rust"}),
+    "deploy/qa/airgap-s31-netns.sh": frozenset({"rust"}),
     "scripts/postgres-live.mjs": frozenset({"postgres"}),
     "scripts/postgres-live.test.mjs": frozenset({"postgres"}),
     "scripts/dev/proto-gate.mjs": frozenset({"proto"}),

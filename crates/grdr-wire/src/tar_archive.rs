@@ -57,16 +57,48 @@ pub fn is_safe_archive_rel_path(path: &str) -> bool {
         || path.starts_with('/')
         || path.ends_with('/')
         || path.contains('\\')
-        || path.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f)
+        || path.contains(':')
+        || path.chars().any(is_forbidden_path_char)
     {
         return false;
     }
     for seg in path.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.ends_with('.')
+            || seg.ends_with(' ')
+            || is_windows_reserved_name(seg)
+        {
             return false;
         }
     }
     true
+}
+
+fn is_forbidden_path_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\0'..='\u{001f}'
+            | '\u{007f}'..='\u{009f}'
+            | '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_windows_reserved_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end();
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let bytes = upper.as_bytes();
+    bytes.len() == 4
+        && (bytes.starts_with(b"COM") || bytes.starts_with(b"LPT"))
+        && matches!(bytes.get(3), Some(b'1'..=b'9'))
 }
 
 pub fn encode_tar(entries: &[TarEntry]) -> Result<Vec<u8>, WireError> {

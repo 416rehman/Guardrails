@@ -214,3 +214,91 @@ fn seeking_lists_members_without_reading_payloads() {
         ]
     );
 }
+
+fn reseal_checksum(hdr: &mut [u8]) {
+    hdr[148..156].copy_from_slice(b"        ");
+    let sum: u32 = hdr[..BLOCK_BYTES].iter().map(|b| u32::from(*b)).sum();
+    hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+}
+
+#[test]
+fn rejects_windows_reserved_ads_bidi_c1_and_trailing_dots() {
+    for bad in [
+        "CON",
+        "dir/nul.txt",
+        "COM1.tar.gz",
+        "lpt9",
+        "stream:alt",
+        "dir/file.",
+        "dir/file ",
+        "bad\u{0085}name",
+        "bad\u{202e}gnp.txt",
+        "bad\u{2066}name",
+    ] {
+        assert!(
+            !is_safe_archive_rel_path(bad),
+            "expected reject for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_nfc_collision_file_ancestor_collision_magic_linkname_octal_and_short_eof() {
+    let mut nfc = member("caf\u{00e9}.txt", b"1");
+    nfc.extend(member("cafe\u{0301}.txt", b"2"));
+    nfc.extend(end_marker());
+    assert!(matches!(
+        read_all(&nfc).unwrap_err(),
+        TarStreamError::CaseFoldCollision { .. }
+    ));
+
+    let mut file_then_child = member("a", b"1");
+    file_then_child.extend(member("a/b", b"2"));
+    file_then_child.extend(end_marker());
+    assert!(matches!(
+        read_all(&file_then_child).unwrap_err(),
+        TarStreamError::Malformed(m) if m.contains("beneath regular file")
+    ));
+
+    let mut child_then_file = member("a/b", b"1");
+    child_then_file.extend(member("a", b"2"));
+    child_then_file.extend(end_marker());
+    assert!(matches!(
+        read_all(&child_then_file).unwrap_err(),
+        TarStreamError::Malformed(m) if m.contains("collides with directory")
+    ));
+
+    let mut bad_magic = member("ok.txt", b"x");
+    bad_magic[MAGIC_OFFSET..MAGIC_END].copy_from_slice(b"ustar ");
+    reseal_checksum(&mut bad_magic);
+    bad_magic.extend(end_marker());
+    assert!(matches!(
+        read_all(&bad_magic).unwrap_err(),
+        TarStreamError::Malformed(m) if m.contains("magic")
+    ));
+
+    let mut bad_link = member("ok.txt", b"x");
+    bad_link[LINKNAME_OFFSET..LINKNAME_OFFSET + 6].copy_from_slice(b"target");
+    reseal_checksum(&mut bad_link);
+    bad_link.extend(end_marker());
+    assert!(matches!(
+        read_all(&bad_link).unwrap_err(),
+        TarStreamError::Malformed(m) if m.contains("linkname")
+    ));
+
+    let mut bad_octal = member("ok.txt", b"x");
+    bad_octal[124..136].copy_from_slice(b"+0000000001\0");
+    reseal_checksum(&mut bad_octal);
+    bad_octal.extend(end_marker());
+    assert!(matches!(
+        read_all(&bad_octal).unwrap_err(),
+        TarStreamError::Malformed(m) if m.contains("octal")
+    ));
+
+    let mut one_eof_block = member("ok.txt", b"x");
+    one_eof_block.extend(vec![0_u8; BLOCK_BYTES]);
+    assert!(matches!(
+        read_all(&one_eof_block).unwrap_err(),
+        TarStreamError::Malformed(m) if m.contains("second zero EOF block")
+    ));
+}

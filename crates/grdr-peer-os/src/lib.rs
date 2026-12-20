@@ -7,6 +7,7 @@ pub mod binary_sig;
 mod binary_sig_os;
 pub mod decision;
 pub mod fs_open;
+mod fs_open_create;
 mod fs_open_trust;
 #[cfg(windows)]
 mod fs_open_win;
@@ -48,6 +49,8 @@ mod unix_peer_hold;
 mod unix_peer_ids;
 #[cfg(unix)]
 pub mod unix_proc;
+#[cfg(unix)]
+pub mod unix_staged;
 #[cfg(windows)]
 pub mod win_account_domain;
 #[cfg(windows)]

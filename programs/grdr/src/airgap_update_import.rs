@@ -47,7 +47,11 @@ pub fn classify_source(source: &Path) -> Result<ImportSource, AirgapCliError> {
     if meta.is_dir() {
         return classify_directory(source);
     }
-    if source.to_string_lossy().ends_with(".parts.json") {
+    let is_parts_manifest = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".parts.json"));
+    if is_parts_manifest {
         return Ok(ImportSource::Bundle(source.to_path_buf()));
     }
     let members =

@@ -371,14 +371,25 @@ pub fn verify_extended_bundle_rules(
     Ok(Some(ext))
 }
 
-/// Streams the members `wants` selects under `dest`, after the whole bundle verified.
+/// Streams the members `wants` selects under `dest`, committing them only after the whole replay
+/// passes verification.
 pub fn extract_verified_members(
     dest: &Path,
     parsed: &ParsedTarBundle,
     wants: fn(&str) -> bool,
 ) -> Result<(), AirgapCliError> {
+    let sink = stage_verified_members(dest, parsed, wants)?;
+    sink.commit_all()
+}
+
+pub fn stage_verified_members<'a>(
+    dest: &'a Path,
+    parsed: &ParsedTarBundle,
+    wants: fn(&str) -> bool,
+) -> Result<ExtractSink<'a>, AirgapCliError> {
     let mut sink = ExtractSink::new(dest, wants)?;
-    replay_members(&parsed.source, &parsed.artifacts, &mut sink)
+    replay_members(&parsed.source, &parsed.artifacts, &mut sink)?;
+    Ok(sink)
 }
 
 pub fn load_yanks_for_verify(

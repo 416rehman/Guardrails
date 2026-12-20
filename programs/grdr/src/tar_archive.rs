@@ -99,6 +99,11 @@ pub fn read_tar_file(src: &Path) -> Result<Vec<TarEntry>, TarError> {
 }
 
 pub fn decode_tar(raw: &[u8]) -> Result<Vec<TarEntry>, TarError> {
+    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > tar_limits()?.max_buffered_archive_bytes {
+        return Err(TarError::MalformedArchive(
+            "archive byte size exceeds maximum buffered bound".into(),
+        ));
+    }
     let mut reader = open_tar_stream(raw)?;
     let mut out = Vec::new();
     while let Some(header) = next_member(&mut reader)? {
@@ -199,6 +204,16 @@ mod tests {
         assert!(matches!(
             decode_tar(encoded.get(..truncated_end).unwrap_or(&[])),
             Err(TarError::MalformedArchive(_))
+        ));
+    }
+
+    #[test]
+    fn decode_tar_rejects_archive_over_buffered_limit() {
+        let cap = usize::try_from(tar_limits().unwrap().max_buffered_archive_bytes).unwrap();
+        let oversized = vec![0_u8; cap.saturating_add(512)];
+        assert!(matches!(
+            decode_tar(&oversized),
+            Err(TarError::MalformedArchive(msg)) if msg.contains("buffered bound")
         ));
     }
 }

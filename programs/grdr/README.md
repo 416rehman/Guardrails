@@ -53,7 +53,7 @@ Set `tls.ca_file` in the boot configuration for private PostgreSQL and NATS root
 
 `grdr airgap build` checks each pack's `signature.json` against the project trust roots and verifies every file named in that signature. The bundle carries the verified files and their signature so the offline site can load the pack. A missing, changed, or unlisted file stops the build and the error names the pack and file. Release bundles omit unsigned source directories listed in `airgap-source-only.txt`.
 
-`grdr airgap verify`, `grdr server airgap import`, `grdr update import` and `grdr server mirror sync --from <export>` read a bundle as a stream, so a bundle of many gigabytes (in parts of at most 2 GiB) needs no more memory than a small one. They verify the whole bundle in a first read and stage it in a second; see [Bundle size and memory](../../deploy/airgap/README.md#bundle-size-and-memory). `grdr airgap build --oci-layout-dir <dir>` carries an OCI Image Layout in the bundle.
+`grdr airgap verify`, `grdr server airgap import` and `grdr update import` (for bundles) read a bundle as a stream, so a bundle of many gigabytes (in parts of at most 2 GiB) needs no more memory than a small one; `grdr server mirror sync --from <export>` seeks to list the archive and reads each member (up to `airgap.max_mirror_target_bytes`) into memory. They verify the whole bundle in a first read and stage it in a second; see [Bundle size and memory](../../deploy/airgap/README.md#bundle-size-and-memory). `grdr airgap build --oci-layout-dir <dir>` carries an OCI Image Layout in the bundle.
 
 ## What works today
 
