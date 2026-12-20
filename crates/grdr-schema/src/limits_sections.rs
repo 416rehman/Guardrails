@@ -188,6 +188,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         crate::limits_docs::DOCS_SECTION,
         crate::limits_docs::DOCS_KEYS,
     ),
+    (
+        crate::limits_release_tuf::RELEASE_TUF_SECTION,
+        crate::limits_release_tuf::RELEASE_TUF_KEYS,
+    ),
 ];
 
 pub(crate) fn allowed_keys_for_section(section: &str) -> Option<&'static [&'static str]> {

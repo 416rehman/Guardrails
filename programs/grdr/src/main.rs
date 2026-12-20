@@ -35,6 +35,7 @@ mod hook;
 mod import;
 mod lineage;
 mod mcp_proxy;
+mod release_tuf;
 mod runner;
 mod server_cmd;
 mod server_init;
@@ -298,6 +299,11 @@ pub(crate) enum Command {
     Airgap {
         #[command(subcommand)]
         action: airgap::AirgapCommand,
+    },
+    /// Build, sign, check and publish the project TUF metadata of a release.
+    Release {
+        #[command(subcommand)]
+        action: release_tuf::ReleaseCommand,
     },
     /// Verify one release artefact offline against a Sigstore bundle and pinned trusted root.
     VerifyArtefact(Box<airgap::verify_artefact::VerifyArtefactCliArgs>),

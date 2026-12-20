@@ -184,6 +184,12 @@ pub fn compile_packs_with_options(
     }
 
     for (pack_idx, pack) in packs.iter().enumerate() {
+        if pack.declared_reads.contains("*") {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: pack.id.clone(),
+                detail: "wildcard `*` is not allowed in pack declared_reads".into(),
+            });
+        }
         let is_base_pack = pack.id == "grdr.base";
         let is_essentials_pack = matches!(
             pack.id.as_str(),
@@ -205,8 +211,14 @@ pub fn compile_packs_with_options(
                 .map(str::to_string)
                 .unwrap_or_else(|| render_rule_cedar(rule));
 
-            let _ =
-                lint_cedar_source_extended(&pack.id, &rule.id, &source, None, opts.identity_mode)?;
+            let declared_reads = has_cedar.then_some(&pack.declared_reads);
+            let _ = lint_cedar_source_extended(
+                &pack.id,
+                &rule.id,
+                &source,
+                declared_reads,
+                opts.identity_mode,
+            )?;
             check_cedar_nesting_depth(&rule.id, &source)?;
             let parsed_set =
                 PolicySet::from_str(&source).map_err(|e| PolicyError::CompileFailed {

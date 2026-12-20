@@ -13,6 +13,8 @@ mod discovery;
 mod infer_client;
 mod intel_match;
 mod pipeline;
+#[cfg(test)]
+mod pipeline_mcp_tests;
 mod reply_fit;
 mod step_counters;
 mod types;
