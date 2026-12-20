@@ -14,7 +14,9 @@ use crate::catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
     HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox, SandboxDelegation, TimeoutUnit,
 };
-use crate::catalogue_artifacts::{parse_managed_artifacts, parse_plugin_layout};
+use crate::catalogue_artifacts::{
+    parse_managed_artifacts, parse_plugin_layout, parse_rules_scan_mode,
+};
 use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
 use crate::catalogue_keys::check_entry_keys;
 use crate::catalogue_parse_hook::parse_hook_format;
@@ -347,6 +349,7 @@ fn parse_routes_map(
         transcripts: art_map
             .map(|a| str_list(a, "transcripts"))
             .unwrap_or_default(),
+        rules_scan_mode: parse_rules_scan_mode(art_map, id)?,
         plugin_layout: parse_plugin_layout(art_map, id)?,
         managed_artifacts: parse_managed_artifacts(art_map, id)?,
     };

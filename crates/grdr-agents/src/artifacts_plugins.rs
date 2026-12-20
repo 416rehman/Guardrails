@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
-use grdr_model::{ArtifactEntry, ArtifactKind};
-use grdr_ports::LocalFsPort;
+use grdr_model::ArtifactEntry;
+use grdr_model::ArtifactKind;
+use grdr_ports::{LocalFsPort, is_local_non_network_path};
 
 use crate::artifact_identity::kind_tag;
 use crate::artifacts_plugin_meta::{
@@ -19,11 +20,11 @@ use crate::artifacts_plugin_meta::{
 };
 use crate::artifacts_scan::{
     ArtifactRouteSpec, ArtifactScanLimits, EntryMetadata, PluginLayoutEntry, RouteScanMode,
-    build_artifact_entry, canonical_dir_opt, clean_display_path, collect_files_bounded,
-    scan_markdown_children, scan_single_file, scan_skill_dirs,
+    build_artifact_entry, canonical_dir_via, collect_files_bounded, scan_markdown_children,
+    scan_single_file, scan_skill_dirs, scrubbed_warning_path,
 };
 use crate::catalogue::PluginLayoutSpec;
-use crate::resolved_set::{ResolvedSet, resolved_path};
+use crate::resolved_set::{ResolvedSet, resolved_path_via};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_plugin_route(
@@ -37,7 +38,7 @@ pub(crate) fn scan_plugin_route(
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
-    if !fs.is_regular_dir_nofollow(plugins_root) {
+    if !is_local_non_network_path(plugins_root) || !fs.is_regular_dir_nofollow(plugins_root) {
         return;
     }
     if spec.plugin_layouts.is_empty() {
@@ -86,17 +87,30 @@ fn scan_with_layout(
     let enabled_map = load_enabled_map(layout, home_root, limits.manifest_max_bytes, fs);
     let mut plugins: BTreeMap<PathBuf, DiscoveredPlugin> = BTreeMap::new();
     let root_canonical =
-        canonical_dir_opt(plugins_root).unwrap_or_else(|| plugins_root.to_path_buf());
+        canonical_dir_via(fs, plugins_root).unwrap_or_else(|| plugins_root.to_path_buf());
 
     if let Some(index_rel) = layout.install_index.as_deref() {
         let index_path = plugins_root.join(index_rel);
-        for indexed in load_install_index(&index_path, limits.manifest_max_bytes, fs) {
+        let (indexed_list, index_truncated) = load_install_index(
+            &index_path,
+            limits.manifest_max_bytes,
+            limits.max_dir_entries,
+            fs,
+        );
+        if index_truncated {
+            warnings.push(format!(
+                "Plugin install index `{}` exceeded entry limit ({}).",
+                scrubbed_warning_path(&index_path),
+                limits.max_dir_entries
+            ));
+        }
+        for indexed in indexed_list {
             let Some((canon, link_target)) =
                 resolve_indexed_plugin_dir(&indexed.install_path, &root_canonical, fs)
             else {
                 warnings.push(format!(
                     "Skipped plugin install path outside declared plugin root: `{}`.",
-                    clean_display_path(&indexed.install_path)
+                    scrubbed_warning_path(&indexed.install_path)
                 ));
                 continue;
             };
@@ -123,6 +137,7 @@ fn scan_with_layout(
         discover_marketplace_plugins(
             &mkt_root,
             plugins_root,
+            &root_canonical,
             layout,
             &enabled_map,
             limits,
@@ -146,7 +161,9 @@ fn scan_with_layout(
             if skip_names.contains(&name.to_ascii_lowercase()) {
                 continue;
             }
-            let Some((scan_path, link_target)) = resolve_plugin_dir(&child, fs, warnings) else {
+            let Some((scan_path, link_target)) =
+                resolve_plugin_dir(&child, &root_canonical, fs, warnings)
+            else {
                 continue;
             };
             if !has_manifest(&scan_path, &layout.manifest_file, fs)
@@ -184,7 +201,12 @@ fn scan_with_layout(
     };
 
     for plugin in plugins.into_values() {
-        let collected = collect_files_bounded(&plugin.scan_path, limits, fs);
+        let collected = collect_files_bounded(
+            &plugin.scan_path,
+            limits.max_files,
+            limits.max_dir_entries,
+            fs,
+        );
         if collected.files.is_empty() {
             continue;
         }
@@ -193,7 +215,7 @@ fn scan_with_layout(
             version: plugin.version.clone(),
             source_marketplace: plugin.source_marketplace.clone(),
             enabled: plugin.enabled,
-            link_target: plugin.link_target.as_deref().map(clean_display_path),
+            link_target: plugin.link_target.as_deref().map(scrubbed_warning_path),
             ..EntryMetadata::default()
         };
         let Some(parent_entry) = build_artifact_entry(
@@ -223,6 +245,7 @@ fn scan_with_layout(
             &plugin,
             &parent_id,
             &plugin_spec_agents,
+            home_root,
             device_name,
             now,
             limits,
@@ -240,6 +263,7 @@ fn scan_plugin_children(
     plugin: &DiscoveredPlugin,
     parent_id: &str,
     source_agents: &BTreeSet<String>,
+    home_root: Option<&Path>,
     device_name: &str,
     now: Timestamp,
     limits: ArtifactScanLimits,
@@ -259,6 +283,7 @@ fn scan_plugin_children(
         scan_skill_dirs(
             &child_spec,
             &plugin.scan_path.join(skills_rel),
+            home_root,
             device_name,
             now,
             limits,
@@ -338,8 +363,7 @@ fn scan_plugin_children(
         }
     }
     for mut entry in children_set.into_entries() {
-        let key_path = entry.link_target.as_deref().unwrap_or(&entry.path);
-        let resolved = resolved_path(Path::new(key_path));
+        let resolved = resolved_path_via(fs, Path::new(&entry.path));
         attach_parent(&mut entry, parent_id, plugin);
         out.absorb(resolved, kind_tag(entry.kind), entry);
     }
@@ -381,6 +405,7 @@ fn child_route_spec(
 fn discover_marketplace_plugins(
     mkt_root: &Path,
     plugins_root: &Path,
+    root_canonical: &Path,
     layout: &PluginLayoutSpec,
     enabled_map: &BTreeMap<String, bool>,
     limits: ArtifactScanLimits,
@@ -428,7 +453,8 @@ fn discover_marketplace_plugins(
                     break;
                 }
                 seen = seen.saturating_add(1);
-                let Some((scan_path, link_target)) = resolve_plugin_dir(&candidate, fs, warnings)
+                let Some((scan_path, link_target)) =
+                    resolve_plugin_dir(&candidate, root_canonical, fs, warnings)
                 else {
                     continue;
                 };
@@ -451,14 +477,7 @@ fn discover_marketplace_plugins(
                     limits.manifest_max_bytes,
                     fs,
                 );
-                let already_indexed = plugins.values().any(|existing| {
-                    existing.source_marketplace.is_some()
-                        && existing.source_marketplace == plugin.source_marketplace
-                        && existing.name == plugin.name
-                });
-                if !already_indexed {
-                    plugins.insert(scan_path, plugin);
-                }
+                plugins.insert(scan_path, plugin);
             }
         }
     }

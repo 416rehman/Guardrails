@@ -2,88 +2,37 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Bounded file collection, streaming SHA-256 hashing, and `ArtifactEntry` assembly for
-//! daemon workspace artifact scans.
+//! Bounded streaming SHA-256 hashing and `ArtifactEntry` assembly for daemon workspace scans,
+//! reusing shared helpers from `grdr-model` and `grdr-ports`.
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use grdr_crypto::{Sha256Hasher, encode_lower_hex};
-use grdr_model::{ArtifactEntry, ArtifactRiskFlag, ArtifactScope, slugify_id};
-use grdr_ports::{LocalFsPort, RegularEntryKind, StreamReadOutcome};
+use grdr_model::{
+    ArtifactEntry, ArtifactRiskFlag, ArtifactScope, artifact_id, scrub_artifact_path, slugify_id,
+};
+use grdr_ports::artifact_scan::{CollectedFiles, TextRiskState, is_script_path};
+use grdr_ports::{LocalFsPort, StreamReadOutcome};
 use jiff::Timestamp;
 
-use crate::p8_scrub::scrub_p8_text;
 use crate::workspace_artifacts::WsScanLimits;
-use crate::workspace_routes::{
-    TextRiskState, WsRoute, WsScanMode, artifact_id, clean_path, extract_skill_references,
-};
+use crate::workspace_routes::{WsRoute, WsScanMode};
 
-const SCRIPT_EXTENSIONS: &[&str] = &["sh", "ps1", "py", "js", "mjs", "bat", "cmd"];
-
-pub(crate) struct CollectedWsFiles {
-    pub(crate) files: Vec<PathBuf>,
-    pub(crate) mandatory: BTreeSet<PathBuf>,
-    pub(crate) truncated: bool,
-}
-
-pub(crate) fn collect_skill_files(
+pub(crate) fn collect_ws_skill_files(
     root: &Path,
     manifest: &Path,
     limits: WsScanLimits,
     fs: &dyn LocalFsPort,
-) -> CollectedWsFiles {
-    let (refs, refs_truncated) = extract_skill_references(
+) -> CollectedFiles {
+    grdr_ports::artifact_scan::collect_skill_files(
         root,
         manifest,
         limits.manifest_max_bytes,
         limits.max_referenced_files,
+        limits.max_files,
+        limits.max_dir_entries,
         fs,
-    );
-    let mut mandatory = BTreeSet::new();
-    mandatory.insert(manifest.to_path_buf());
-    for file in refs {
-        mandatory.insert(file);
-    }
-    let mut files = Vec::new();
-    let mut truncated = refs_truncated;
-    let mut stack = vec![root.to_path_buf()];
-    let mut seen = 0usize;
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs.read_dir_entries(&dir) else {
-            continue;
-        };
-        for path in entries {
-            if seen >= limits.max_dir_entries {
-                truncated = true;
-                stack.clear();
-                break;
-            }
-            seen = seen.saturating_add(1);
-            match fs.inspect_nofollow(&path) {
-                Ok(RegularEntryKind::Dir) => stack.push(path),
-                Ok(RegularEntryKind::File) => files.push(path),
-                _ => {}
-            }
-        }
-    }
-    files.sort();
-    if files.len() > limits.max_files {
-        truncated = true;
-        files.truncate(limits.max_files);
-    }
-    for req in &mandatory {
-        if !files.contains(req) {
-            files.push(req.clone());
-        }
-    }
-    files.sort();
-    files.dedup();
-    CollectedWsFiles {
-        files,
-        mandatory,
-        truncated,
-    }
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -92,9 +41,10 @@ pub(crate) fn build_entry(
     name: &str,
     disp_root: &Path,
     scan_root: &Path,
-    collected: &CollectedWsFiles,
+    collected: &CollectedFiles,
     item_key: Option<String>,
     link_target: Option<String>,
+    emit_incomplete_on_empty: bool,
     device_name: &str,
     now: Timestamp,
     limits: WsScanLimits,
@@ -102,6 +52,8 @@ pub(crate) fn build_entry(
 ) -> Option<ArtifactEntry> {
     let mut tree = Sha256Hasher::new();
     let mut total_bytes = 0u64;
+    let mut mandatory_bytes = 0u64;
+    let mandatory_budget = limits.manifest_max_bytes.saturating_add(limits.max_bytes);
     let mut file_count = 0usize;
     let mut has_scripts = false;
     let mut broad_tools = false;
@@ -115,20 +67,26 @@ pub(crate) fn build_entry(
             continue;
         }
         if !fs.is_regular_file_nofollow(file) {
-            continue;
-        }
-        if !is_mandatory && total_bytes >= limits.max_bytes {
             incomplete = true;
             continue;
         }
-        let remaining = limits.max_bytes.saturating_sub(total_bytes);
         let max_for_file = if is_mandatory {
+            if mandatory_bytes >= mandatory_budget {
+                incomplete = true;
+                continue;
+            }
             if total_bytes >= limits.max_bytes {
                 incomplete = true;
             }
-            limits.manifest_max_bytes.max(remaining)
+            limits
+                .manifest_max_bytes
+                .min(mandatory_budget.saturating_sub(mandatory_bytes))
         } else {
-            remaining
+            if total_bytes >= limits.max_bytes {
+                incomplete = true;
+                continue;
+            }
+            limits.max_bytes.saturating_sub(total_bytes)
         };
         let rel = file
             .strip_prefix(scan_root)
@@ -159,25 +117,26 @@ pub(crate) fn build_entry(
             }
         };
         total_bytes = total_bytes.saturating_add(read);
+        if is_mandatory {
+            mandatory_bytes = mandatory_bytes.saturating_add(read);
+        }
         if total_bytes > limits.max_bytes {
             incomplete = true;
         }
         file_count = file_count.saturating_add(1);
         tree.update(rel.as_bytes());
         tree.update(&leaf.finalize_digest());
-        if file
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|e| SCRIPT_EXTENSIONS.iter().any(|c| e.eq_ignore_ascii_case(c)))
-            || risk.has_scripts
-        {
+        if is_script_path(file) || risk.has_scripts {
             has_scripts = true;
         }
         broad_tools |= risk.broad_tools;
         bidi |= risk.bidi;
     }
-    if file_count == 0 {
+    if file_count == 0 && !emit_incomplete_on_empty {
         return None;
+    }
+    if file_count == 0 {
+        incomplete = true;
     }
     let mut risk_flags = Vec::new();
     if has_scripts {
@@ -209,7 +168,7 @@ pub(crate) fn build_entry(
         scope: ArtifactScope::Workspace,
         source_agent,
         source_agents: agents,
-        path: scrub_p8_text(&clean_path(disp_root)),
+        path: scrub_artifact_path(&disp_root.to_string_lossy()),
         content_digest: encode_lower_hex(&tree.finalize_digest()),
         file_count,
         total_bytes,
@@ -223,7 +182,7 @@ pub(crate) fn build_entry(
         version: None,
         source_marketplace: None,
         enabled: None,
-        link_target: link_target.map(|p| scrub_p8_text(&p)),
+        link_target: link_target.map(|p| scrub_artifact_path(&p)),
         detected_at: now,
     })
 }

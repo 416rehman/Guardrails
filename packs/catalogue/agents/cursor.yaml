@@ -39,6 +39,7 @@ routes:
     skills: [.cursor/skills, $WORKSPACE/.cursor/skills]
     plugins: []
     rules: [.cursor/rules, $WORKSPACE/.cursorrules, $WORKSPACE/.cursor/rules]
+    rules_scan_mode: cursor-mdc
     commands: [.cursor/commands]
     subagents: []
     transcripts: []

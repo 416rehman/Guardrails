@@ -29,6 +29,7 @@ mod replay;
 mod request;
 mod request_ctx;
 mod request_effects;
+mod request_grants;
 mod session_eval;
 mod signals;
 mod signals_scan;

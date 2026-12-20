@@ -15,7 +15,7 @@ use grdr_ports::{LocalFsPort, validate_safe_rel_path};
 
 pub use crate::artifacts_scan::ArtifactScanLimits;
 use crate::artifacts_scan::{ArtifactRouteSpec, PluginLayoutEntry, RouteScanMode, scan_route_set};
-use crate::catalogue::{AgentCatalogue, AgentManifest, PluginLayoutSpec};
+use crate::catalogue::{AgentCatalogue, AgentManifest};
 use crate::resolved_set::ResolvedSet;
 
 static EMBEDDED_ARTIFACT_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
@@ -42,10 +42,14 @@ fn push_template_route(
     template: &str,
     kind: ArtifactKind,
     scope_override: Option<ArtifactScope>,
-    agent_name: &str,
+    agent: &AgentManifest,
     dir_mode: RouteScanMode,
-    plugin_layout: Option<&PluginLayoutSpec>,
 ) {
+    let agent_name = agent.name.as_str();
+    let plugin_layout = (kind == ArtifactKind::Plugin)
+        .then_some(agent.routes.artifacts.plugin_layout.as_ref())
+        .flatten();
+    let rules_scan_mode = agent.routes.artifacts.rules_scan_mode.as_deref();
     if validate_safe_rel_path(template, true, false, false).is_err() {
         return;
     }
@@ -72,15 +76,15 @@ fn push_template_route(
         ArtifactKind::Subagent => 4,
         ArtifactKind::Other => 5,
     };
-    let mode = if kind == ArtifactKind::Rule && rel.ends_with(".cursor/rules") {
-        RouteScanMode::CursorRuleFiles
-    } else if kind == ArtifactKind::Rule
+    let mode = if kind == ArtifactKind::Rule
         && (rel.ends_with(".md")
             || rel.ends_with(".yml")
             || rel.ends_with(".yaml")
             || rel.contains("rules") && rel.rsplit('/').next().is_some_and(|n| n.starts_with('.')))
     {
         RouteScanMode::SingleFile
+    } else if kind == ArtifactKind::Rule && rules_scan_mode == Some("cursor-mdc") {
+        RouteScanMode::CursorRuleFiles
     } else {
         dir_mode
     };
@@ -115,16 +119,14 @@ fn build_routes_from_catalogue(
     let mut managed_by_agent = Vec::new();
     for agent in catalogue.agents() {
         let art = &agent.routes.artifacts;
-        let layout = art.plugin_layout.as_ref();
         for tmpl in &art.skills {
             push_template_route(
                 &mut specs,
                 tmpl,
                 ArtifactKind::Skill,
                 None,
-                &agent.name,
+                agent,
                 RouteScanMode::SkillDirs,
-                None,
             );
         }
         for tmpl in &art.plugins {
@@ -133,9 +135,8 @@ fn build_routes_from_catalogue(
                 tmpl,
                 ArtifactKind::Plugin,
                 None,
-                &agent.name,
+                agent,
                 RouteScanMode::PluginDirs,
-                layout,
             );
         }
         for tmpl in &art.rules {
@@ -144,9 +145,8 @@ fn build_routes_from_catalogue(
                 tmpl,
                 ArtifactKind::Rule,
                 None,
-                &agent.name,
+                agent,
                 RouteScanMode::MarkdownFiles,
-                None,
             );
         }
         for tmpl in &art.commands {
@@ -155,9 +155,8 @@ fn build_routes_from_catalogue(
                 tmpl,
                 ArtifactKind::Command,
                 None,
-                &agent.name,
+                agent,
                 RouteScanMode::MarkdownFiles,
-                None,
             );
         }
         for tmpl in &art.subagents {
@@ -166,9 +165,8 @@ fn build_routes_from_catalogue(
                 tmpl,
                 ArtifactKind::Subagent,
                 None,
-                &agent.name,
+                agent,
                 RouteScanMode::MarkdownFiles,
-                None,
             );
         }
         if let Some(managed_root) = resolve_managed_root(agent, roots) {
@@ -180,9 +178,8 @@ fn build_routes_from_catalogue(
                     tmpl,
                     ArtifactKind::Skill,
                     Some(ArtifactScope::Managed),
-                    &agent.name,
+                    agent,
                     RouteScanMode::SkillDirs,
-                    None,
                 );
             }
             for tmpl in &ma.plugins {
@@ -191,9 +188,8 @@ fn build_routes_from_catalogue(
                     tmpl,
                     ArtifactKind::Plugin,
                     Some(ArtifactScope::Managed),
-                    &agent.name,
+                    agent,
                     RouteScanMode::PluginDirs,
-                    layout,
                 );
             }
             for tmpl in &ma.rules {
@@ -202,9 +198,8 @@ fn build_routes_from_catalogue(
                     tmpl,
                     ArtifactKind::Rule,
                     Some(ArtifactScope::Managed),
-                    &agent.name,
+                    agent,
                     RouteScanMode::MarkdownFiles,
-                    None,
                 );
             }
             for tmpl in &ma.commands {
@@ -213,9 +208,8 @@ fn build_routes_from_catalogue(
                     tmpl,
                     ArtifactKind::Command,
                     Some(ArtifactScope::Managed),
-                    &agent.name,
+                    agent,
                     RouteScanMode::MarkdownFiles,
-                    None,
                 );
             }
             for tmpl in &ma.subagents {
@@ -224,9 +218,8 @@ fn build_routes_from_catalogue(
                     tmpl,
                     ArtifactKind::Subagent,
                     Some(ArtifactScope::Managed),
-                    &agent.name,
+                    agent,
                     RouteScanMode::MarkdownFiles,
-                    None,
                 );
             }
             if !m_specs.is_empty() {
@@ -261,7 +254,11 @@ fn resolve_managed_root(agent: &AgentManifest, roots: &ArtifactScanRoots<'_>) ->
         _ => agent.routes.admin_config_paths.linux.as_deref(),
     }?;
     let expanded = expand_managed_env_prefix(raw)?;
-    Path::new(&expanded).parent().map(Path::to_path_buf)
+    let path = PathBuf::from(&expanded);
+    if !grdr_ports::is_local_non_network_path(&path) || expanded.contains("..") {
+        return None;
+    }
+    path.parent().map(Path::to_path_buf)
 }
 
 fn expand_managed_env_prefix(raw: &str) -> Option<String> {
@@ -269,9 +266,17 @@ fn expand_managed_env_prefix(raw: &str) -> Option<String> {
         .strip_prefix("%ProgramData%\\")
         .or_else(|| raw.strip_prefix("%ProgramData%/"))
     {
-        let base = env::var("ProgramData").ok()?;
-        let base = base.trim_end_matches(['\\', '/']);
-        return Some(format!("{base}\\{rest}"));
+        if !cfg!(windows) {
+            return None;
+        }
+        // Use OS-authoritative HKLM/SystemWindowsDirectory lookup, never mutable env vars.
+        let base = grdr_peer_os::win_registry::os_program_data_dir()?;
+        let base_str = base.to_string_lossy();
+        let trimmed = base_str.trim_end_matches(['\\', '/']);
+        return Some(format!("{trimmed}\\{rest}"));
+    }
+    if raw.contains('%') {
+        return None;
     }
     Some(raw.to_owned())
 }

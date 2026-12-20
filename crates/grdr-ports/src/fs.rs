@@ -44,6 +44,13 @@ pub trait LocalFsPort: Send + Sync {
         ))
     }
 
+    fn canonicalize_dir(&self, path: &Path) -> Result<PathBuf, String> {
+        if !crate::artifact_scan::is_local_non_network_path(path) {
+            return Err(format!("non-local path refused: {}", path.display()));
+        }
+        Ok(path.to_path_buf())
+    }
+
     fn stream_regular_file_chunks(
         &self,
         path: &Path,

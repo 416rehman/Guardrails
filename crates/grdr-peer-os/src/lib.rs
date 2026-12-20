@@ -20,6 +20,7 @@ pub mod lineage;
 pub mod lineage_probe;
 pub mod local_fs;
 mod local_fs_stream;
+mod local_fs_write;
 #[cfg(target_os = "macos")]
 mod macos_proc;
 #[cfg(target_os = "macos")]

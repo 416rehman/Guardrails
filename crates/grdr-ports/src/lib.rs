@@ -4,6 +4,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod ai;
+pub mod artifact_scan;
 pub mod blob;
 pub mod bus;
 pub mod clock;
@@ -36,6 +37,11 @@ pub use ai::{
     CODE_AI_TOKEN_BUDGET_EXCEEDED, ConformanceReport, JudgeAvailability, JudgeBackend,
     JudgeRawResponse, JudgeRequestSpec, OpenAiCompatibleWire, TokenUsageLedger,
     verify_backend_conformance,
+};
+pub use artifact_scan::{
+    CollectedFiles, SkillReferences, TextRiskState, clean_display_path, collect_files_bounded,
+    collect_skill_files, extract_skill_references, find_skill_manifest, is_local_non_network_path,
+    is_root_adjacent_dir, is_script_path,
 };
 pub use blob::{
     BlobMetadata, BlobObject, BlobPort, BlobVersionCondition, ByteRange, CODE_BLOB_ALREADY_EXISTS,

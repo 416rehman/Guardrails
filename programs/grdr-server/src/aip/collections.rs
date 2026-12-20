@@ -192,6 +192,18 @@ pub const ARTIFACT_FILTERS: &[FilterFieldSpec] = &[
         ty: FilterFieldType::Text,
     },
     FilterFieldSpec {
+        name: "parent_id",
+        ty: FilterFieldType::Text,
+    },
+    FilterFieldSpec {
+        name: "source_marketplace",
+        ty: FilterFieldType::Text,
+    },
+    FilterFieldSpec {
+        name: "enabled",
+        ty: FilterFieldType::Bool,
+    },
+    FilterFieldSpec {
         name: "content_digest",
         ty: FilterFieldType::Text,
     },
@@ -330,6 +342,9 @@ impl FilterRecord for ArtifactEntry {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "user_id" => self.user_id.clone().map(FilterValue::Text),
+            "parent_id" => self.parent_id.clone().map(FilterValue::Text),
+            "source_marketplace" => self.source_marketplace.clone().map(FilterValue::Text),
+            "enabled" => self.enabled.map(FilterValue::Bool),
             "content_digest" => Some(FilterValue::Text(self.content_digest.clone())),
             "usage_count" => Some(FilterValue::U64(u64::from(self.usage_count))),
             "risk_flags" => Some(FilterValue::EnumSet(

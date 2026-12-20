@@ -22,8 +22,9 @@ use super::enums::{
 use super::workload::{proto_to_workload, workload_to_proto};
 use crate::{
     ActionAttempt, ActionClass, ArtifactEntry, ArtifactKind, AssuranceRecord, CheckinRefusal,
-    ControlPoint, DecisionReceipt, Device, DiscoveredAgent, McpServerEntry, SecondaryAction,
-    SessionSummary, TrustedKeyInfo, TurnSummary, UpdateReport, Verdict, purposes_from_names,
+    ControlPoint, DecisionReceipt, Device, DiscoveredAgent, MAX_ARTIFACT_TOKEN_CHARS,
+    McpServerEntry, SecondaryAction, SessionSummary, TrustedKeyInfo, TurnSummary, Verdict,
+    purposes_from_names, sanitize_artifact_token,
 };
 
 pub fn parse_ts(raw: &str) -> Result<Timestamp, String> {
@@ -196,8 +197,12 @@ pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> 
         device_name: a.device_name,
         user_id: a.user_id,
         parent_id: a.parent_id,
-        version: a.version,
-        source_marketplace: a.source_marketplace,
+        version: a
+            .version
+            .and_then(|v| sanitize_artifact_token(&v, MAX_ARTIFACT_TOKEN_CHARS)),
+        source_marketplace: a
+            .source_marketplace
+            .and_then(|m| sanitize_artifact_token(&m, MAX_ARTIFACT_TOKEN_CHARS)),
         enabled: a.enabled,
         link_target: a.link_target,
         detected_at: parse_ts(&a.detected_at)?,
@@ -450,55 +455,4 @@ pub fn session_to_proto(s: &SessionSummary) -> pb::SessionSummary {
             .map(super::enums::session_label_to_proto)
             .collect(),
     }
-}
-
-pub fn update_report_to_proto(
-    r: &UpdateReport,
-) -> grdr_proto::canonical::fleet::ReportUpdateRequest {
-    grdr_proto::canonical::fleet::ReportUpdateRequest {
-        device_id: r.device_id.clone(),
-        report_id: r.report_id.clone(),
-        channel: r.channel.clone(),
-        outcome: r.outcome.as_str().to_owned(),
-        from_version: r.from_version.clone(),
-        target_version: r.target_version.clone(),
-        active_slot: r.active_slot.clone(),
-        authority: r.authority.as_str().to_owned(),
-        reason_code: r.reason_code.clone(),
-        reason: r.reason.clone(),
-        reported_at: Some(grdr_proto::canonical::common_types::ProtoTimestamp {
-            seconds: r.reported_at.as_second(),
-            nanos: r.reported_at.subsec_nanosecond(),
-        }),
-    }
-}
-
-pub fn proto_to_update_report(
-    r: grdr_proto::canonical::fleet::ReportUpdateRequest,
-) -> Result<UpdateReport, String> {
-    let outcome = r
-        .outcome
-        .parse::<crate::update::UpdateAttemptOutcome>()
-        .map_err(|e| e.to_string())?;
-    let authority = r
-        .authority
-        .parse::<crate::update::UpdateAuthority>()
-        .map_err(|e| e.to_string())?;
-    let reported_at = match r.reported_at {
-        Some(ts) => Timestamp::new(ts.seconds, ts.nanos).map_err(|e| e.to_string())?,
-        None => Timestamp::UNIX_EPOCH,
-    };
-    Ok(UpdateReport {
-        device_id: r.device_id,
-        report_id: r.report_id,
-        channel: r.channel,
-        outcome,
-        from_version: r.from_version,
-        target_version: r.target_version,
-        active_slot: r.active_slot,
-        authority,
-        reason_code: r.reason_code,
-        reason: r.reason,
-        reported_at,
-    })
 }

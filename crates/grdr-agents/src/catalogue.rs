@@ -77,6 +77,8 @@ pub struct AgentArtifactRoutes {
     pub subagents: Vec<String>,
     pub transcripts: Vec<String>,
     #[serde(default)]
+    pub rules_scan_mode: Option<String>,
+    #[serde(default)]
     pub plugin_layout: Option<PluginLayoutSpec>,
     #[serde(default)]
     pub managed_artifacts: ManagedArtifactRoutes,

@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Session-start workspace artifact inventory (`docs/design/05` section 6, `DI-31`).
+//! Async session-start workspace artifact inventory (`docs/design/05` section 6, `DI-31`).
+//! Enqueues scans off `decide_request`, deduplicates in-flight/cached `(canonical_cwd, digest)`,
+//! enforces local/non-root path validation before OS calls, and evicts via LRU.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -11,15 +13,16 @@ use std::sync::OnceLock;
 use grdr_model::ArtifactEntry;
 use grdr_peer_os::OsLocalFs;
 use grdr_ports::LocalFsPort;
+use grdr_ports::artifact_scan::{
+    CollectedFiles, clean_display_path, find_skill_manifest, is_local_non_network_path,
+    is_root_adjacent_dir,
+};
 use grdr_wire::limits::embedded_limits;
 use jiff::Timestamp;
 
 use crate::state::DaemonState;
-use crate::workspace_hash::{CollectedWsFiles, build_entry, collect_skill_files};
-use crate::workspace_routes::{
-    WorkspaceRouteSet, WsRoute, WsScanMode, clean_path, find_skill_manifest,
-    load_workspace_route_set,
-};
+use crate::workspace_hash::{build_entry, collect_ws_skill_files};
+use crate::workspace_routes::{WorkspaceRouteSet, WsRoute, WsScanMode, load_workspace_route_set};
 
 static WORKSPACE_ROUTE_SET: OnceLock<WorkspaceRouteSet> = OnceLock::new();
 
@@ -38,9 +41,18 @@ pub(crate) struct WsScanLimits {
 #[derive(Debug, Default)]
 pub(crate) struct WorkspaceArtifactCache {
     entries: BTreeMap<(PathBuf, String), Vec<ArtifactEntry>>,
-    order: VecDeque<(PathBuf, String)>,
+    lru_order: VecDeque<(PathBuf, String)>,
+    in_flight: BTreeSet<(PathBuf, String)>,
     #[cfg(test)]
     pub(crate) scan_count: usize,
+}
+
+struct WsSkillFrame {
+    disp_dir: PathBuf,
+    scan_dir: PathBuf,
+    ancestors: Vec<PathBuf>,
+    depth: usize,
+    inherited_link: Option<PathBuf>,
 }
 
 impl WsScanLimits {
@@ -60,29 +72,52 @@ impl WsScanLimits {
 }
 
 impl WorkspaceArtifactCache {
-    pub(crate) fn contains(&self, key: &(PathBuf, String)) -> bool {
-        self.entries.contains_key(key)
+    /// Marks `key` most-recently used when cached; returns `true` if cached.
+    pub(crate) fn touch(&mut self, key: &(PathBuf, String)) -> bool {
+        if !self.entries.contains_key(key) {
+            return false;
+        }
+        self.lru_order.retain(|existing| existing != key);
+        self.lru_order.push_back(key.clone());
+        true
     }
 
-    pub(crate) fn insert(
+    pub(crate) fn try_begin(&mut self, key: &(PathBuf, String), max_in_flight: usize) -> bool {
+        if self.touch(key)
+            || self.in_flight.contains(key)
+            || self.in_flight.len() >= max_in_flight.max(1)
+        {
+            return false;
+        }
+        self.in_flight.insert(key.clone());
+        true
+    }
+
+    pub(crate) fn finish(
         &mut self,
         key: (PathBuf, String),
         items: Vec<ArtifactEntry>,
         max_entries: usize,
     ) {
-        if !self.entries.contains_key(&key) {
-            while self.order.len() >= max_entries.max(1) {
-                if let Some(evicted) = self.order.pop_front() {
-                    self.entries.remove(&evicted);
-                }
+        self.in_flight.remove(&key);
+        self.lru_order.retain(|existing| existing != &key);
+        while self.entries.len() >= max_entries.max(1) {
+            if let Some(evicted) = self.lru_order.pop_front() {
+                self.entries.remove(&evicted);
+            } else {
+                break;
             }
-            self.order.push_back(key.clone());
         }
+        self.lru_order.push_back(key.clone());
         self.entries.insert(key, items);
         #[cfg(test)]
         {
             self.scan_count = self.scan_count.saturating_add(1);
         }
+    }
+
+    pub(crate) fn abandon(&mut self, key: &(PathBuf, String)) {
+        self.in_flight.remove(key);
     }
 
     pub(crate) fn merge_into(&self, target: &mut Vec<ArtifactEntry>) {
@@ -97,22 +132,11 @@ impl WorkspaceArtifactCache {
     }
 }
 
-/// Scans declared `$WORKSPACE/` artifact routes for `cwd` once per `(canonical_cwd, route_digest)`.
-pub(crate) fn record_session_workspace(state: &DaemonState, cwd: &str, now: Timestamp) {
-    let trimmed = cwd.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let raw_path = Path::new(trimmed);
-    if !raw_path.is_absolute() || raw_path.parent().is_none() {
-        return;
-    }
-    let Ok(canonical_ws) = std::fs::canonicalize(raw_path) else {
+/// Validates `cwd` and dispatches a bounded background scan off `decide_request`.
+pub(crate) fn enqueue_session_workspace(state: &DaemonState, cwd: &str, now: Timestamp) {
+    let Some(raw_path) = accept_workspace_cwd(cwd) else {
         return;
     };
-    if !canonical_ws.is_dir() {
-        return;
-    }
     let Some(limits) = WsScanLimits::from_embedded() else {
         return;
     };
@@ -120,17 +144,84 @@ pub(crate) fn record_session_workspace(state: &DaemonState, cwd: &str, now: Time
     if route_set.routes.is_empty() {
         return;
     }
-    let cache_key = (canonical_ws.clone(), route_set.digest_hex.clone());
-    let (already_scanned, device_name) = {
-        let Ok(guard) = state.inner.lock() else {
+    let tentative_key = (raw_path.clone(), route_set.digest_hex.clone());
+    let device_name = {
+        let Ok(mut guard) = state.inner.lock() else {
             return;
         };
-        (
-            guard.workspace_artifacts.contains(&cache_key),
-            guard.hostname.clone(),
-        )
+        if !guard
+            .workspace_artifacts
+            .try_begin(&tentative_key, limits.max_cache_entries)
+        {
+            return;
+        }
+        guard.hostname.clone()
     };
-    if already_scanned {
+    let state_bg = state.clone();
+    let digest = route_set.digest_hex.clone();
+    let spawn = std::thread::Builder::new()
+        .name("grdr-ws-scan".into())
+        .spawn(move || {
+            run_workspace_scan(
+                &state_bg,
+                raw_path,
+                tentative_key,
+                digest,
+                device_name,
+                now,
+                limits,
+            );
+        });
+    if spawn.is_err()
+        && let Ok(mut guard) = state.inner.lock()
+    {
+        guard
+            .workspace_artifacts
+            .abandon(&(PathBuf::from(cwd.trim()), route_set.digest_hex.clone()));
+    }
+}
+
+/// Pure pre-OS gate rejecting UNC/device/network paths, relative paths, and root-adjacent dirs.
+pub(crate) fn accept_workspace_cwd(cwd: &str) -> Option<PathBuf> {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw_path = Path::new(trimmed);
+    if !is_local_non_network_path(raw_path) || is_root_adjacent_dir(raw_path) {
+        return None;
+    }
+    Some(raw_path.to_path_buf())
+}
+
+fn run_workspace_scan(
+    state: &DaemonState,
+    raw_path: PathBuf,
+    tentative_key: (PathBuf, String),
+    digest: String,
+    device_name: String,
+    now: Timestamp,
+    limits: WsScanLimits,
+) {
+    let Ok(canonical_ws) = OsLocalFs.canonicalize_dir(&raw_path) else {
+        abandon_key(state, &tentative_key);
+        return;
+    };
+    if !is_local_non_network_path(&canonical_ws)
+        || is_root_adjacent_dir(&canonical_ws)
+        || !OsLocalFs.is_regular_dir_nofollow(&canonical_ws)
+    {
+        abandon_key(state, &tentative_key);
+        return;
+    }
+    let route_set = WORKSPACE_ROUTE_SET.get_or_init(load_workspace_route_set);
+    let canon_key = (canonical_ws.clone(), digest);
+    let already_cached = state
+        .inner
+        .lock()
+        .is_ok_and(|mut g| g.workspace_artifacts.touch(&canon_key));
+    if already_cached {
+        abandon_key(state, &tentative_key);
         return;
     }
     let found = scan_workspace_routes(
@@ -142,14 +233,18 @@ pub(crate) fn record_session_workspace(state: &DaemonState, cwd: &str, now: Time
         &OsLocalFs,
     );
     if let Ok(mut guard) = state.inner.lock() {
-        if guard.workspace_artifacts.contains(&cache_key) {
-            return;
-        }
         let data = &mut *guard;
+        data.workspace_artifacts.abandon(&tentative_key);
         data.workspace_artifacts
-            .insert(cache_key, found, limits.max_cache_entries);
+            .finish(canon_key, found, limits.max_cache_entries);
         data.workspace_artifacts
             .merge_into(&mut data.discovery.artifacts);
+    }
+}
+
+fn abandon_key(state: &DaemonState, key: &(PathBuf, String)) {
+    if let Ok(mut guard) = state.inner.lock() {
+        guard.workspace_artifacts.abandon(key);
     }
 }
 
@@ -172,7 +267,7 @@ fn scan_workspace_routes(
                         .and_then(|s| s.to_str())
                         .unwrap_or("rule")
                         .to_owned();
-                    let collected = CollectedWsFiles {
+                    let collected = CollectedFiles {
                         files: vec![target.clone()],
                         mandatory: BTreeSet::new(),
                         truncated: false,
@@ -185,6 +280,7 @@ fn scan_workspace_routes(
                         &collected,
                         None,
                         None,
+                        false,
                         device_name,
                         now,
                         limits,
@@ -195,7 +291,16 @@ fn scan_workspace_routes(
                 }
             }
             WsScanMode::SkillDirs => {
-                scan_skill_dir(route, &target, device_name, now, limits, fs, &mut out);
+                scan_skill_dir(
+                    route,
+                    workspace,
+                    &target,
+                    device_name,
+                    now,
+                    limits,
+                    fs,
+                    &mut out,
+                );
             }
             WsScanMode::MarkdownFiles | WsScanMode::CursorRuleFiles => {
                 scan_markdown_dir(route, &target, device_name, now, limits, fs, &mut out);
@@ -205,8 +310,10 @@ fn scan_workspace_routes(
     out.into_values().collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_skill_dir(
     route: &WsRoute,
+    workspace_canon: &Path,
     route_root: &Path,
     device_name: &str,
     now: Timestamp,
@@ -214,23 +321,26 @@ fn scan_skill_dir(
     fs: &dyn LocalFsPort,
     out: &mut BTreeMap<String, ArtifactEntry>,
 ) {
-    if !fs.is_regular_dir_nofollow(route_root) {
+    if !is_local_non_network_path(route_root) || !fs.is_regular_dir_nofollow(route_root) {
         return;
     }
-    let root_canon = std::fs::canonicalize(route_root).unwrap_or_else(|_| route_root.to_path_buf());
+    let root_canon = fs
+        .canonicalize_dir(route_root)
+        .unwrap_or_else(|_| route_root.to_path_buf());
     let mut seen_dirs = BTreeSet::new();
     seen_dirs.insert(root_canon.clone());
     let mut queue = VecDeque::new();
-    queue.push_back((
-        route_root.to_path_buf(),
-        root_canon.clone(),
-        vec![root_canon],
-        0usize,
-    ));
+    queue.push_back(WsSkillFrame {
+        disp_dir: route_root.to_path_buf(),
+        scan_dir: root_canon.clone(),
+        ancestors: vec![root_canon],
+        depth: 0,
+        inherited_link: None,
+    });
     let mut inspected = 0usize;
 
-    while let Some((disp_dir, scan_dir, ancestors, depth)) = queue.pop_front() {
-        let Ok(children) = fs.read_dir_entries(&scan_dir) else {
+    while let Some(frame) = queue.pop_front() {
+        let Ok(children) = fs.read_dir_entries(&frame.scan_dir) else {
             continue;
         };
         for child in children {
@@ -241,30 +351,33 @@ fn scan_skill_dir(
             let Some(leaf) = child.file_name() else {
                 continue;
             };
-            let child_disp = disp_dir.join(leaf);
-            let (resolved, link_target) = if fs.is_symlink_nofollow(&child).ok().unwrap_or(false) {
+            let child_disp = frame.disp_dir.join(leaf);
+            let (resolved, direct_link) = if fs.is_symlink_nofollow(&child).ok().unwrap_or(false) {
                 let Ok(target) = fs.resolve_symlink_target(&child) else {
                     continue;
                 };
-                if ancestors
-                    .iter()
-                    .any(|a| a == &target || a.starts_with(&target))
+                if !is_local_non_network_path(&target)
+                    || !target.starts_with(workspace_canon)
+                    || frame
+                        .ancestors
+                        .iter()
+                        .any(|a| a == &target || a.starts_with(&target))
                     || !fs.is_regular_dir_nofollow(&target)
                 {
                     continue;
                 }
-                (target.clone(), Some(clean_path(&target)))
+                (target.clone(), Some(target))
             } else if fs.is_regular_dir_nofollow(&child) {
-                let canon = std::fs::canonicalize(&child).unwrap_or_else(|_| child.clone());
+                let canon = fs
+                    .canonicalize_dir(&child)
+                    .unwrap_or_else(|_| child.clone());
                 (canon, None)
             } else {
                 continue;
             };
+            let effective_link = direct_link.clone().or_else(|| frame.inherited_link.clone());
             if let Some(manifest) = find_skill_manifest(&resolved, fs) {
-                let collected = collect_skill_files(&resolved, &manifest, limits, fs);
-                if collected.files.is_empty() {
-                    continue;
-                }
+                let collected = collect_ws_skill_files(&resolved, &manifest, limits, fs);
                 let name = leaf.to_str().unwrap_or("skill").to_owned();
                 let item_key = child_disp
                     .strip_prefix(route_root)
@@ -278,7 +391,8 @@ fn scan_skill_dir(
                     &resolved,
                     &collected,
                     item_key,
-                    link_target,
+                    effective_link.as_deref().map(clean_display_path),
+                    true,
                     device_name,
                     now,
                     limits,
@@ -288,11 +402,20 @@ fn scan_skill_dir(
                 }
                 continue;
             }
-            let next_depth = depth.saturating_add(1);
+            if frame.inherited_link.is_some() && direct_link.is_some() {
+                continue;
+            }
+            let next_depth = frame.depth.saturating_add(1);
             if next_depth < limits.max_skill_depth && seen_dirs.insert(resolved.clone()) {
-                let mut next_anc = ancestors.clone();
+                let mut next_anc = frame.ancestors.clone();
                 next_anc.push(resolved.clone());
-                queue.push_back((child_disp, resolved, next_anc, next_depth));
+                queue.push_back(WsSkillFrame {
+                    disp_dir: child_disp,
+                    scan_dir: resolved,
+                    ancestors: next_anc,
+                    depth: next_depth,
+                    inherited_link: effective_link,
+                });
             }
         }
     }
@@ -307,7 +430,7 @@ fn scan_markdown_dir(
     fs: &dyn LocalFsPort,
     out: &mut BTreeMap<String, ArtifactEntry>,
 ) {
-    if !fs.is_regular_dir_nofollow(target) {
+    if !is_local_non_network_path(target) || !fs.is_regular_dir_nofollow(target) {
         return;
     }
     let Ok(children) = fs.read_dir_entries(target) else {
@@ -334,7 +457,7 @@ fn scan_markdown_dir(
             .and_then(|s| s.to_str())
             .unwrap_or("rule")
             .to_owned();
-        let collected = CollectedWsFiles {
+        let collected = CollectedFiles {
             files: vec![child.clone()],
             mandatory: BTreeSet::new(),
             truncated: false,
@@ -347,6 +470,7 @@ fn scan_markdown_dir(
             &collected,
             None,
             None,
+            false,
             device_name,
             now,
             limits,
@@ -363,6 +487,54 @@ mod tests {
     use crate::dir_guard::private_ephemeral_base_dir;
     use grdr_model::{ArtifactKind, ArtifactScope, InstallProfile};
     use grdr_wire::messages::{DecideRequestFrame, WireActionClass, WireControlPoint};
+    use std::time::{Duration, Instant};
+
+    fn wait_for_idle(state: &DaemonState) {
+        let Some(deadline) = Instant::now().checked_add(Duration::from_secs(5)) else {
+            return;
+        };
+        while Instant::now() < deadline {
+            if state
+                .inner
+                .lock()
+                .is_ok_and(|g| g.workspace_artifacts.in_flight.is_empty())
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn rejects_unc_device_and_root_adjacent_cwd_before_os_call() {
+        assert!(accept_workspace_cwd(r"\\evil-server\share\repo").is_none());
+        assert!(accept_workspace_cwd("//evil-server/share/repo").is_none());
+        assert!(accept_workspace_cwd(r"\\.\pipe\something").is_none());
+        assert!(accept_workspace_cwd(r"\\?\UNC\server\share\repo").is_none());
+        assert!(accept_workspace_cwd("/").is_none());
+        assert!(accept_workspace_cwd("/etc").is_none());
+        assert!(accept_workspace_cwd("/home").is_none());
+        assert!(accept_workspace_cwd("/Users").is_none());
+        assert!(accept_workspace_cwd("/tmp").is_none());
+        assert!(accept_workspace_cwd(r"C:\").is_none());
+        assert!(accept_workspace_cwd(r"C:\Users").is_none());
+        assert!(accept_workspace_cwd(r"C:\Windows\System32").is_none());
+    }
+
+    #[test]
+    fn lru_eviction_keeps_recently_touched_workspace() {
+        let mut cache = WorkspaceArtifactCache::default();
+        let a = (PathBuf::from("/ws/a"), "d".into());
+        let b = (PathBuf::from("/ws/b"), "d".into());
+        let c = (PathBuf::from("/ws/c"), "d".into());
+        cache.finish(a.clone(), Vec::new(), 2);
+        cache.finish(b.clone(), Vec::new(), 2);
+        assert!(cache.touch(&a));
+        cache.finish(c.clone(), Vec::new(), 2);
+        assert!(cache.entries.contains_key(&a));
+        assert!(!cache.entries.contains_key(&b));
+        assert!(cache.entries.contains_key(&c));
+    }
 
     #[test]
     fn session_start_scans_workspace_once_per_route_digest() {
@@ -391,6 +563,7 @@ mod tests {
             ..Default::default()
         };
         let _ = state.decide_request(&req1, None);
+        wait_for_idle(&state);
         {
             let guard = state.inner.lock().expect("lock");
             assert_eq!(guard.workspace_artifacts.scan_count, 1);
@@ -406,6 +579,7 @@ mod tests {
             ..req1
         };
         let _ = state.decide_request(&req2, None);
+        wait_for_idle(&state);
         {
             let guard = state.inner.lock().expect("lock");
             assert_eq!(
@@ -413,6 +587,125 @@ mod tests {
                 "second session in unchanged workspace must not rescan"
             );
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn oversized_request_skips_workspace_enqueue() {
+        let base = private_ephemeral_base_dir()
+            .join(format!(".grdr-ws-ovr-{}", uuid::Uuid::now_v7().simple()));
+        let ws = base.join("repo");
+        let skill_dir = ws.join(".claude/skills/oversized-skip");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(skill_dir.join("SKILL.md"), "skip me\n").expect("write skill");
+        let state =
+            DaemonState::initialize(base.join("data"), base.join("state"), InstallProfile::User)
+                .expect("init state");
+        let req = DecideRequestFrame {
+            request_id: "ovr".into(),
+            session_id: "sess-ovr".into(),
+            agent: "claude-code".into(),
+            action_class: WireActionClass::Exec as i32,
+            control_point: WireControlPoint::Hook as i32,
+            target: "a".repeat(2 * 1024 * 1024),
+            cwd: ws.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let _ = state.decide_request(&req, None);
+        wait_for_idle(&state);
+        let guard = state.inner.lock().expect("lock");
+        assert_eq!(guard.workspace_artifacts.scan_count, 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    struct EscapingWsFs {
+        inner: OsLocalFs,
+        link: String,
+        target: PathBuf,
+    }
+
+    impl LocalFsPort for EscapingWsFs {
+        fn check_no_ancestor_symlinks(&self, p: &Path) -> Result<(), String> {
+            self.inner.check_no_ancestor_symlinks(p)
+        }
+        fn inspect_nofollow(&self, p: &Path) -> Result<grdr_ports::RegularEntryKind, String> {
+            if clean_display_path(p) == self.link {
+                return Ok(grdr_ports::RegularEntryKind::UnsafeOrOther);
+            }
+            self.inner.inspect_nofollow(p)
+        }
+        fn is_regular_dir_nofollow(&self, p: &Path) -> bool {
+            clean_display_path(p) != self.link && self.inner.is_regular_dir_nofollow(p)
+        }
+        fn is_symlink_nofollow(&self, p: &Path) -> Result<bool, String> {
+            Ok(clean_display_path(p) == self.link)
+        }
+        fn resolve_symlink_target(&self, p: &Path) -> Result<PathBuf, String> {
+            if clean_display_path(p) == self.link {
+                Ok(self.target.clone())
+            } else {
+                self.inner.resolve_symlink_target(p)
+            }
+        }
+        fn canonicalize_dir(&self, p: &Path) -> Result<PathBuf, String> {
+            self.inner.canonicalize_dir(p)
+        }
+        fn read_bounded_regular_bytes(&self, p: &Path, m: u64) -> Result<Vec<u8>, String> {
+            self.inner.read_bounded_regular_bytes(p, m)
+        }
+        fn read_bounded_regular_string(&self, p: &Path, m: u64) -> Result<String, String> {
+            self.inner.read_bounded_regular_string(p, m)
+        }
+        fn read_dir_entries(&self, d: &Path) -> Result<Vec<PathBuf>, String> {
+            self.inner.read_dir_entries(d)
+        }
+        fn ensure_dir_nofollow(&self, d: &Path, priv_d: bool) -> Result<(), String> {
+            self.inner.ensure_dir_nofollow(d, priv_d)
+        }
+        fn atomic_write_nofollow(&self, p: &Path, b: &[u8], priv_f: bool) -> Result<(), String> {
+            self.inner.atomic_write_nofollow(p, b, priv_f)
+        }
+        fn remove_regular_file_nofollow(&self, p: &Path) -> Result<(), String> {
+            self.inner.remove_regular_file_nofollow(p)
+        }
+    }
+
+    #[test]
+    fn workspace_symlink_escape_is_refused() {
+        let base = private_ephemeral_base_dir()
+            .join(format!(".grdr-ws-esc-{}", uuid::Uuid::now_v7().simple()));
+        let ws = base.join("repo");
+        let outside = base.join("outside-skill");
+        let link = ws.join(".claude/skills/escape-link");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        std::fs::write(outside.join("SKILL.md"), "secret\n").expect("write outside");
+        std::fs::create_dir_all(&link).expect("mkdir link");
+        let ws_canon = std::fs::canonicalize(&ws).expect("canon ws");
+        let outside_canon = std::fs::canonicalize(&outside).expect("canon outside");
+        let fs = EscapingWsFs {
+            inner: OsLocalFs,
+            link: clean_display_path(&link),
+            target: outside_canon,
+        };
+        let route = WsRoute {
+            rel_path: ".claude/skills".into(),
+            kind: ArtifactKind::Skill,
+            mode: WsScanMode::SkillDirs,
+            source_agents: BTreeSet::from(["Claude Code".to_owned()]),
+        };
+        let limits = WsScanLimits::from_embedded().expect("limits");
+        let mut out = BTreeMap::new();
+        scan_skill_dir(
+            &route,
+            &ws_canon,
+            &ws_canon.join(".claude/skills"),
+            "dev",
+            Timestamp::UNIX_EPOCH,
+            limits,
+            &fs,
+            &mut out,
+        );
+        assert!(out.is_empty(), "escaping workspace symlink must be refused");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

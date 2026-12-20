@@ -52,10 +52,11 @@ const ROUTES_KEYS: [&str; 16] = [
     "autonomy_flags",
 ];
 const ADMIN_KEYS: [&str; 3] = ["macos", "linux", "windows"];
-const ARTIFACT_KEYS: [&str; 8] = [
+const ARTIFACT_KEYS: [&str; 9] = [
     "skills",
     "plugins",
     "rules",
+    "rules_scan_mode",
     "commands",
     "subagents",
     "transcripts",

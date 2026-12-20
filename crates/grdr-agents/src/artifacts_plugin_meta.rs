@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde_json::Value;
 
-use grdr_model::ArtifactEntry;
-use grdr_ports::{LocalFsPort, validate_safe_rel_path};
+use grdr_model::{ArtifactEntry, MAX_ARTIFACT_TOKEN_CHARS, sanitize_artifact_token};
+use grdr_ports::{LocalFsPort, is_local_non_network_path, validate_safe_rel_path};
 
 use crate::artifact_identity::kind_tag;
 use crate::artifacts_scan::{
-    ArtifactRouteSpec, ArtifactScanLimits, EntryMetadata, build_artifact_entry, canonical_dir_opt,
-    clean_display_path, collect_files_bounded,
+    ArtifactRouteSpec, ArtifactScanLimits, EntryMetadata, build_artifact_entry, canonical_dir_via,
+    collect_files_bounded, scrubbed_warning_path,
 };
 use crate::catalogue::PluginLayoutSpec;
 use crate::resolved_set::ResolvedSet;
@@ -70,8 +70,14 @@ pub(crate) fn build_plugin_record(
         .or(overrides.name)
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback_name);
-    let version = overrides.version.or(manifest_meta.version);
-    let source_marketplace = overrides.marketplace.or(manifest_meta.marketplace);
+    let version = overrides
+        .version
+        .or(manifest_meta.version)
+        .and_then(|v| sanitize_artifact_token(&v, MAX_ARTIFACT_TOKEN_CHARS));
+    let source_marketplace = overrides
+        .marketplace
+        .or(manifest_meta.marketplace)
+        .and_then(|m| sanitize_artifact_token(&m, MAX_ARTIFACT_TOKEN_CHARS));
     let enabled = overrides.enabled.or_else(|| {
         let qualified = source_marketplace.as_deref().map(|m| format!("{name}@{m}"));
         qualified
@@ -113,7 +119,8 @@ pub(crate) fn load_enabled_map(
     ) else {
         return BTreeMap::new();
     };
-    if validate_safe_rel_path(rel, false, false, false).is_err() {
+    if !is_local_non_network_path(home) || validate_safe_rel_path(rel, false, false, false).is_err()
+    {
         return BTreeMap::new();
     }
     let path = home.join(rel);
@@ -134,23 +141,28 @@ pub(crate) fn load_enabled_map(
 pub(crate) fn load_install_index(
     index_path: &Path,
     max_bytes: u64,
+    max_entries: usize,
     fs: &dyn LocalFsPort,
-) -> Vec<IndexedPlugin> {
+) -> (Vec<IndexedPlugin>, bool) {
+    if !is_local_non_network_path(index_path) {
+        return (Vec::new(), false);
+    }
     let Ok(raw) = fs.read_bounded_regular_string(index_path, max_bytes) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let Some(map) = val
         .get("plugins")
         .and_then(Value::as_object)
         .or_else(|| val.as_object())
     else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let mut out = Vec::new();
-    for (key, node) in map {
+    let mut truncated = false;
+    'outer: for (key, node) in map {
         let items: Vec<&Value> = match node {
             Value::Array(arr) => arr.iter().collect(),
             Value::Object(_) => vec![node],
@@ -158,6 +170,10 @@ pub(crate) fn load_install_index(
         };
         let (key_name, key_mkt) = split_plugin_key(key);
         for item in items {
+            if out.len() >= max_entries {
+                truncated = true;
+                break 'outer;
+            }
             let Some(raw_path) = item
                 .get("installPath")
                 .or_else(|| item.get("install_path"))
@@ -171,12 +187,12 @@ pub(crate) fn load_install_index(
                 version: item
                     .get("version")
                     .and_then(Value::as_str)
-                    .map(str::to_owned),
+                    .and_then(|v| sanitize_artifact_token(v, MAX_ARTIFACT_TOKEN_CHARS)),
                 marketplace: item
                     .get("marketplace")
                     .or_else(|| item.get("sourceMarketplace"))
                     .and_then(Value::as_str)
-                    .map(str::to_owned)
+                    .and_then(|m| sanitize_artifact_token(m, MAX_ARTIFACT_TOKEN_CHARS))
                     .or_else(|| key_mkt.clone()),
                 enabled: item.get("enabled").and_then(Value::as_bool),
             };
@@ -186,59 +202,79 @@ pub(crate) fn load_install_index(
             });
         }
     }
-    out
+    (out, truncated)
 }
 
-/// Resolves an indexed `installPath` strictly inside `plugins_root_canon` (`DI-31`).
+/// Resolves an indexed `installPath` strictly beneath `plugins_root_canon` (`DI-31`).
 pub(crate) fn resolve_indexed_plugin_dir(
     path: &Path,
     plugins_root_canon: &Path,
     fs: &dyn LocalFsPort,
 ) -> Option<(PathBuf, Option<PathBuf>)> {
-    if !path.is_absolute() {
+    if !is_local_non_network_path(path) || !path.is_absolute() {
         return None;
     }
     let (canon, link_target) = if fs.is_symlink_nofollow(path).ok().unwrap_or(false) {
         let target = fs.resolve_symlink_target(path).ok()?;
-        if !fs.is_regular_dir_nofollow(&target) {
+        if !is_local_non_network_path(&target) || !fs.is_regular_dir_nofollow(&target) {
             return None;
         }
         (target.clone(), Some(target))
     } else if fs.is_regular_dir_nofollow(path) {
-        (canonical_dir_opt(path)?, None)
+        (canonical_dir_via(fs, path)?, None)
     } else {
         return None;
     };
-    canon
-        .starts_with(plugins_root_canon)
+    (canon != plugins_root_canon && canon.starts_with(plugins_root_canon))
         .then_some((canon, link_target))
 }
 
+/// Resolves a plugin candidate strictly beneath `plugins_root_canon` (`DI-31`).
 pub(crate) fn resolve_plugin_dir(
     path: &Path,
+    plugins_root_canon: &Path,
     fs: &dyn LocalFsPort,
     warnings: &mut Vec<String>,
 ) -> Option<(PathBuf, Option<PathBuf>)> {
-    if fs.is_symlink_nofollow(path).ok().unwrap_or(false) {
-        return match fs.resolve_symlink_target(path) {
-            Ok(target) if fs.is_regular_dir_nofollow(&target) => {
-                Some((target.clone(), Some(target)))
+    if !is_local_non_network_path(path) {
+        warnings.push(format!(
+            "Refused non-local plugin path `{}`.",
+            scrubbed_warning_path(path)
+        ));
+        return None;
+    }
+    let (canon, link_target) = if fs.is_symlink_nofollow(path).ok().unwrap_or(false) {
+        match fs.resolve_symlink_target(path) {
+            Ok(target)
+                if is_local_non_network_path(&target) && fs.is_regular_dir_nofollow(&target) =>
+            {
+                (target.clone(), Some(target))
             }
-            Ok(_) => None,
+            Ok(_) => return None,
             Err(err) => {
                 warnings.push(format!(
                     "Refused unsafe plugin symlink `{}`: {err}",
-                    clean_display_path(path)
+                    scrubbed_warning_path(path)
                 ));
-                None
+                return None;
             }
-        };
-    }
-    if !fs.is_regular_dir_nofollow(path) {
+        }
+    } else if fs.is_regular_dir_nofollow(path) {
+        (
+            canonical_dir_via(fs, path).unwrap_or_else(|| path.to_path_buf()),
+            None,
+        )
+    } else {
+        return None;
+    };
+    if canon == plugins_root_canon || !canon.starts_with(plugins_root_canon) {
+        warnings.push(format!(
+            "Refused plugin path outside declared plugin root: `{}`.",
+            scrubbed_warning_path(path)
+        ));
         return None;
     }
-    let canon = canonical_dir_opt(path).unwrap_or_else(|| path.to_path_buf());
-    Some((canon, None))
+    Some((canon, link_target))
 }
 
 pub(crate) fn has_manifest(plugin_dir: &Path, manifest_rel: &str, fs: &dyn LocalFsPort) -> bool {
@@ -265,8 +301,11 @@ fn read_manifest_metadata(
     };
     PluginMetaOverride {
         name: opt_str("name"),
-        version: opt_str("version"),
-        marketplace: opt_str("marketplace").or_else(|| opt_str("sourceMarketplace")),
+        version: opt_str("version")
+            .and_then(|v| sanitize_artifact_token(&v, MAX_ARTIFACT_TOKEN_CHARS)),
+        marketplace: opt_str("marketplace")
+            .or_else(|| opt_str("sourceMarketplace"))
+            .and_then(|m| sanitize_artifact_token(&m, MAX_ARTIFACT_TOKEN_CHARS)),
         enabled: val.get("enabled").and_then(Value::as_bool),
     }
 }
@@ -275,7 +314,7 @@ fn split_plugin_key(key: &str) -> (Option<String>, Option<String>) {
     match key.split_once('@') {
         Some((name, mkt)) => (
             (!name.is_empty()).then(|| name.to_owned()),
-            (!mkt.is_empty()).then(|| mkt.to_owned()),
+            sanitize_artifact_token(mkt, MAX_ARTIFACT_TOKEN_CHARS),
         ),
         None => ((!key.is_empty()).then(|| key.to_owned()), None),
     }
@@ -299,7 +338,7 @@ pub(crate) fn scan_unstructured_plugin_dirs(
         if !fs.is_regular_dir_nofollow(&child) {
             continue;
         }
-        let collected = collect_files_bounded(&child, limits, fs);
+        let collected = collect_files_bounded(&child, limits.max_files, limits.max_dir_entries, fs);
         if collected.files.is_empty() {
             continue;
         }
@@ -322,7 +361,7 @@ pub(crate) fn scan_unstructured_plugin_dirs(
             warnings,
         ) {
             out.absorb(
-                canonical_dir_opt(&child).unwrap_or(child),
+                canonical_dir_via(fs, &child).unwrap_or(child),
                 kind_tag(spec.kind),
                 entry,
             );

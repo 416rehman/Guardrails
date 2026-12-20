@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
-use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope};
-use grdr_ports::{LocalFsPort, validate_safe_rel_path};
+use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope, scrub_artifact_path};
+use grdr_ports::{
+    LocalFsPort, clean_display_path, is_local_non_network_path, validate_safe_rel_path,
+};
 
 use crate::artifact_identity::kind_tag;
 pub(crate) use crate::artifacts_hash::{
@@ -17,8 +19,7 @@ pub(crate) use crate::artifacts_hash::{
 };
 use crate::artifacts_refs::find_skill_manifest;
 use crate::catalogue::PluginLayoutSpec;
-use crate::parse::display_path;
-use crate::resolved_set::{ResolvedSet, resolved_path};
+use crate::resolved_set::{ResolvedSet, resolved_path_via};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArtifactScanLimits {
@@ -64,6 +65,7 @@ pub(crate) struct EntryMetadata {
     pub(crate) source_marketplace: Option<String>,
     pub(crate) enabled: Option<bool>,
     pub(crate) link_target: Option<String>,
+    pub(crate) emit_incomplete_on_empty: bool,
 }
 
 impl ArtifactScanLimits {
@@ -83,13 +85,15 @@ impl ArtifactScanLimits {
     }
 }
 
-pub(crate) fn clean_display_path(path: &Path) -> String {
-    let raw = display_path(path);
-    raw.strip_prefix("//?/").unwrap_or(&raw).to_owned()
+pub(crate) fn canonical_dir_via(fs: &dyn LocalFsPort, path: &Path) -> Option<PathBuf> {
+    if !is_local_non_network_path(path) {
+        return None;
+    }
+    fs.canonicalize_dir(path).ok()
 }
 
-pub(crate) fn canonical_dir_opt(path: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(path).ok()
+pub(crate) fn scrubbed_warning_path(path: &Path) -> String {
+    scrub_artifact_path(&clean_display_path(path))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -105,6 +109,10 @@ pub(crate) fn scan_route_set(
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
+    if !is_local_non_network_path(base_root) {
+        warnings.push("Skipped non-local artifact scan root.".to_owned());
+        return;
+    }
     for spec in routes {
         if validate_safe_rel_path(&spec.relative_path, false, false, false).is_err() {
             warnings.push(format!(
@@ -114,13 +122,23 @@ pub(crate) fn scan_route_set(
             continue;
         }
         let target = base_root.join(&spec.relative_path);
-        scanned_paths.push(clean_display_path(&target));
+        scanned_paths.push(scrubbed_warning_path(&target));
         match spec.mode {
             RouteScanMode::SingleFile => {
                 scan_single_file(spec, &target, device_name, now, limits, fs, warnings, out);
             }
             RouteScanMode::SkillDirs => {
-                scan_skill_dirs(spec, &target, device_name, now, limits, fs, warnings, out);
+                scan_skill_dirs(
+                    spec,
+                    &target,
+                    home_root,
+                    device_name,
+                    now,
+                    limits,
+                    fs,
+                    warnings,
+                    out,
+                );
             }
             RouteScanMode::PluginDirs => {
                 crate::artifacts_plugins::scan_plugin_route(
@@ -153,7 +171,7 @@ pub(crate) fn scan_single_file(
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
-    if !fs.is_regular_file_nofollow(target) {
+    if !is_local_non_network_path(target) || !fs.is_regular_file_nofollow(target) {
         return;
     }
     let name = target
@@ -179,14 +197,23 @@ pub(crate) fn scan_single_file(
         fs,
         warnings,
     ) {
-        out.absorb(resolved_path(target), kind_tag(spec.kind), entry);
+        out.absorb(resolved_path_via(fs, target), kind_tag(spec.kind), entry);
     }
+}
+
+struct SkillQueueFrame {
+    display_dir: PathBuf,
+    scan_dir: PathBuf,
+    ancestors: Vec<PathBuf>,
+    depth: usize,
+    inherited_link: Option<PathBuf>,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_skill_dirs(
     spec: &ArtifactRouteSpec,
     route_root: &Path,
+    home_root: Option<&Path>,
     device_name: &str,
     now: Timestamp,
     limits: ArtifactScanLimits,
@@ -194,24 +221,30 @@ pub(crate) fn scan_skill_dirs(
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
-    if !fs.is_regular_dir_nofollow(route_root) {
+    if !is_local_non_network_path(route_root) || !fs.is_regular_dir_nofollow(route_root) {
         return;
     }
-    let route_canonical = canonical_dir_opt(route_root).unwrap_or_else(|| route_root.to_path_buf());
+    let route_canonical =
+        canonical_dir_via(fs, route_root).unwrap_or_else(|| route_root.to_path_buf());
+    let home_canonical = home_root.and_then(|h| canonical_dir_via(fs, h));
     let mut seen_dirs = BTreeSet::new();
     seen_dirs.insert(route_canonical.clone());
     let mut queue = VecDeque::new();
-    queue.push_back((
-        route_root.to_path_buf(),
-        route_canonical.clone(),
-        vec![route_canonical],
-        0usize,
-        false,
-    ));
+    queue.push_back(SkillQueueFrame {
+        display_dir: route_root.to_path_buf(),
+        scan_dir: route_canonical.clone(),
+        ancestors: vec![route_canonical.clone()],
+        depth: 0,
+        inherited_link: None,
+    });
     let mut inspected_entries = 0usize;
 
-    while let Some((display_dir, scan_dir, ancestors, depth, inside_link)) = queue.pop_front() {
-        let Ok(children) = fs.read_dir_entries(&scan_dir) else {
+    while let Some(frame) = queue.pop_front() {
+        let Ok(children) = fs.read_dir_entries(&frame.scan_dir) else {
+            warnings.push(format!(
+                "Could not read skill directory `{}`.",
+                scrubbed_warning_path(&frame.display_dir)
+            ));
             continue;
         };
         for child_scan in children {
@@ -226,12 +259,13 @@ pub(crate) fn scan_skill_dirs(
             let Some(leaf) = child_scan.file_name() else {
                 continue;
             };
-            let child_display = display_dir.join(leaf);
-            let (resolved_target, link_target) =
-                match resolve_skill_child(&child_scan, &ancestors, fs, warnings) {
+            let child_display = frame.display_dir.join(leaf);
+            let (resolved_target, direct_link) =
+                match resolve_skill_child(&child_scan, &frame.ancestors, fs, warnings) {
                     Some(pair) => pair,
                     None => continue,
                 };
+            let effective_link = direct_link.clone().or_else(|| frame.inherited_link.clone());
             if let Some(manifest) = find_skill_manifest(&resolved_target, fs) {
                 let dir_name = leaf.to_str().unwrap_or("artifact").to_string();
                 let item_key = relative_item_key(route_root, &child_display)
@@ -239,7 +273,8 @@ pub(crate) fn scan_skill_dirs(
                 let collected = collect_skill_files(&resolved_target, &manifest, limits, fs);
                 let meta = EntryMetadata {
                     item_key: Some(item_key),
-                    link_target: link_target.as_deref().map(clean_display_path),
+                    link_target: effective_link.as_deref().map(scrubbed_warning_path),
+                    emit_incomplete_on_empty: true,
                     ..EntryMetadata::default()
                 };
                 if let Some(entry) = build_artifact_entry(
@@ -259,28 +294,40 @@ pub(crate) fn scan_skill_dirs(
                 }
                 continue;
             }
-            let next_depth = depth.saturating_add(1);
+            let next_depth = frame.depth.saturating_add(1);
             if next_depth >= limits.max_skill_depth {
                 continue;
             }
-            if !(inside_link && link_target.is_some()) {
-                if !seen_dirs.insert(resolved_target.clone()) {
-                    warnings.push(format!(
-                        "Refused repeated or cyclic directory at `{}`.",
-                        clean_display_path(&child_display)
-                    ));
-                    continue;
-                }
-                let mut next_ancestors = ancestors.clone();
-                next_ancestors.push(resolved_target.clone());
-                queue.push_back((
-                    child_display,
-                    resolved_target,
-                    next_ancestors,
-                    next_depth,
-                    inside_link || link_target.is_some(),
+            let inside_allowed_root = resolved_target.starts_with(&route_canonical)
+                || home_canonical
+                    .as_ref()
+                    .is_some_and(|h| resolved_target.starts_with(h));
+            if direct_link.is_some() && !inside_allowed_root {
+                warnings.push(format!(
+                    "Refused to descend into symlink outside allowed root: `{}`.",
+                    scrubbed_warning_path(&child_display)
                 ));
+                continue;
             }
+            if frame.inherited_link.is_some() && direct_link.is_some() {
+                continue;
+            }
+            if !seen_dirs.insert(resolved_target.clone()) {
+                warnings.push(format!(
+                    "Refused repeated or cyclic directory at `{}`.",
+                    scrubbed_warning_path(&child_display)
+                ));
+                continue;
+            }
+            let mut next_ancestors = frame.ancestors.clone();
+            next_ancestors.push(resolved_target.clone());
+            queue.push_back(SkillQueueFrame {
+                display_dir: child_display,
+                scan_dir: resolved_target,
+                ancestors: next_ancestors,
+                depth: next_depth,
+                inherited_link: effective_link,
+            });
         }
     }
 }
@@ -297,18 +344,25 @@ fn resolve_skill_child(
             Err(err) => {
                 warnings.push(format!(
                     "Refused unsafe symlink `{}`: {err}",
-                    clean_display_path(child)
+                    scrubbed_warning_path(child)
                 ));
                 return None;
             }
         };
+        if !is_local_non_network_path(&target) {
+            warnings.push(format!(
+                "Refused non-local symlink target at `{}`.",
+                scrubbed_warning_path(child)
+            ));
+            return None;
+        }
         if ancestors
             .iter()
             .any(|anc| anc == &target || anc.starts_with(&target))
         {
             warnings.push(format!(
                 "Refused symlink loop at `{}`.",
-                clean_display_path(child)
+                scrubbed_warning_path(child)
             ));
             return None;
         }
@@ -320,7 +374,7 @@ fn resolve_skill_child(
     if !fs.is_regular_dir_nofollow(child) {
         return None;
     }
-    let canon = canonical_dir_opt(child).unwrap_or_else(|| child.to_path_buf());
+    let canon = canonical_dir_via(fs, child).unwrap_or_else(|| child.to_path_buf());
     Some((canon, None))
 }
 
@@ -335,7 +389,7 @@ pub(crate) fn scan_markdown_children(
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
-    if !fs.is_regular_dir_nofollow(target) {
+    if !is_local_non_network_path(target) || !fs.is_regular_dir_nofollow(target) {
         return;
     }
     let Ok(children) = fs.read_dir_entries(target) else {
@@ -380,7 +434,11 @@ pub(crate) fn scan_markdown_children(
             fs,
             warnings,
         ) {
-            out.absorb(resolved_path(&child_path), kind_tag(spec.kind), entry);
+            out.absorb(
+                resolved_path_via(fs, &child_path),
+                kind_tag(spec.kind),
+                entry,
+            );
         }
     }
 }

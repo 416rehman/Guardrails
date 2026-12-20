@@ -172,14 +172,18 @@ impl DaemonState {
         let approval_retry = eligible_grant_ids
             .iter()
             .any(|id| id.starts_with(grdr_model::Grant::LOCAL_APPROVAL_PREFIX));
-        if origin != DecisionOrigin::BuiltInSensor && !effective_req.cwd.trim().is_empty() {
-            crate::workspace_artifacts::record_session_workspace(self, &effective_req.cwd, now);
-        }
         let engine_outcome = if pre_kill_reason.is_some() || pre_frozen {
             Err(EngineMiss::Unavailable("kill-switch".to_string()))
         } else if let Some(reason) = oversized_field(req) {
             Err(EngineMiss::TooLarge(reason))
         } else {
+            if origin != DecisionOrigin::BuiltInSensor && !effective_req.cwd.trim().is_empty() {
+                crate::workspace_artifacts::enqueue_session_workspace(
+                    self,
+                    &effective_req.cwd,
+                    now,
+                );
+            }
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
             let fwd = build_engine_forward_frame_with_lineage(
                 internal_req_id,
