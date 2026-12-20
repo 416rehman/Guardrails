@@ -955,6 +955,17 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertIn("GRDR_OPERATOR_TOKEN", srv_rendered)
         self.assertEqual(boot["tls"]["cert_file"], "/etc/grdr/tls/console/tls.crt")
         self.assertEqual(boot["tls"]["operator_cert_file"], "/etc/grdr/tls/operator/tls.crt")
+        for mount in (
+            "/etc/grdr/tls/console/tls.crt",
+            "/etc/grdr/tls/console/tls.key",
+            "/etc/grdr/tls/operator/tls.crt",
+            "/etc/grdr/tls/operator/tls.key",
+        ):
+            self.assertEqual(srv_rendered.count(f"mountPath: {mount}\n"), 2)
+        self.assertEqual(srv_rendered.count("subPath: tls.crt\n"), 4)
+        self.assertEqual(srv_rendered.count("subPath: tls.key\n"), 4)
+        self.assertNotIn("mountPath: /etc/grdr/tls/console\n", srv_rendered)
+        self.assertNotIn("mountPath: /etc/grdr/tls/operator\n", srv_rendered)
         self.assertEqual(boot["server"]["operator"]["host"], "w5-grdr-server-operator")
         self.assertIn("appProtocol: https", srv_rendered)
         self.assertNotIn("name: w5-grdr-server-metrics", srv_rendered)

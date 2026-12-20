@@ -222,6 +222,12 @@ export function checkHelmCharts(ctx, errors) {
   ]);
   if (!operatorMtlsOut.includes('operator_client_ca_file = "/etc/grdr/tls/operator-client-ca/ca.crt"') ||
       !operatorMtlsOut.includes('secretName: "ops-client-ca"') ||
+      !/mountPath: \/etc\/grdr\/tls\/console\/tls\.crt\r?\n\s+subPath: tls\.crt\b/.test(operatorMtlsOut) ||
+      !/mountPath: \/etc\/grdr\/tls\/console\/tls\.key\r?\n\s+subPath: tls\.key\b/.test(operatorMtlsOut) ||
+      !/mountPath: \/etc\/grdr\/tls\/operator\/tls\.crt\r?\n\s+subPath: tls\.crt\b/.test(operatorMtlsOut) ||
+      !/mountPath: \/etc\/grdr\/tls\/operator\/tls\.key\r?\n\s+subPath: tls\.key\b/.test(operatorMtlsOut) ||
+      !/mountPath: \/etc\/grdr\/tls\/operator-client-ca\/ca\.crt\r?\n\s+subPath: ca\.crt\b/.test(operatorMtlsOut) ||
+      /mountPath: \/etc\/grdr\/tls\/(?:console|operator|operator-client-ca)\r?\n/.test(operatorMtlsOut) ||
       !operatorMtlsOut.includes('nginx.ingress.kubernetes.io/auth-tls-verify-client: "on"') ||
       !operatorMtlsOut.includes("nginx.ingress.kubernetes.io/auth-tls-secret: default/ops-client-ca") ||
       !operatorMtlsOut.includes("nginx.ingress.kubernetes.io/proxy-ssl-secret: default/ops-proxy-client") ||

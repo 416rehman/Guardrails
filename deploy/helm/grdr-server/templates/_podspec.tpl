@@ -61,15 +61,26 @@ initContainers:
         readOnly: true
       {{- end }}
       - name: server-tls
-        mountPath: /etc/grdr/tls/console
+        mountPath: /etc/grdr/tls/console/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: server-tls
+        mountPath: /etc/grdr/tls/console/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if .Values.operator.enabled }}
       - name: operator-tls
-        mountPath: /etc/grdr/tls/operator
+        mountPath: /etc/grdr/tls/operator/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: operator-tls
+        mountPath: /etc/grdr/tls/operator/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if trim .Values.operator.clientCA.existingSecret }}
       - name: operator-client-ca
-        mountPath: /etc/grdr/tls/operator-client-ca
+        mountPath: /etc/grdr/tls/operator-client-ca/ca.crt
+        subPath: ca.crt
         readOnly: true
       {{- end }}
       {{- end }}
@@ -198,15 +209,26 @@ containers:
         readOnly: true
       {{- end }}
       - name: server-tls
-        mountPath: /etc/grdr/tls/console
+        mountPath: /etc/grdr/tls/console/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: server-tls
+        mountPath: /etc/grdr/tls/console/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if .Values.operator.enabled }}
       - name: operator-tls
-        mountPath: /etc/grdr/tls/operator
+        mountPath: /etc/grdr/tls/operator/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: operator-tls
+        mountPath: /etc/grdr/tls/operator/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if trim .Values.operator.clientCA.existingSecret }}
       - name: operator-client-ca
-        mountPath: /etc/grdr/tls/operator-client-ca
+        mountPath: /etc/grdr/tls/operator-client-ca/ca.crt
+        subPath: ca.crt
         readOnly: true
       {{- end }}
       {{- end }}
