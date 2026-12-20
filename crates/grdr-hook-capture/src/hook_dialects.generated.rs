@@ -8,6 +8,7 @@ pub const FORBIDDEN_OBSERVE_TOKENS: &[&str] = &[
     "block",
     "ask",
     "permissiondecision",
+    "permission",
     "continue",
     "decision",
 ];

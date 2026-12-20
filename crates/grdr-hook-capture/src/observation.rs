@@ -71,6 +71,9 @@ pub enum HookObservation {
         tool_name: String,
         /// The action target the payload names (url, command or file path), never prompt text.
         target: String,
+        /// Whether a non-prompt action argument populated `target`, distinguishing an MCP argument
+        /// equal to `tool_name` from a `tool_name`-only fallback.
+        has_action_arg: bool,
         command_line: String,
         /// The prompt text the payload carries besides the action, unredacted: the one field of
         /// this variant that holds prompt content, where the P8 capture filter redacts it.
@@ -89,6 +92,9 @@ pub enum HookObservation {
         tool_name: String,
         /// The action target the payload names (url, command or file path), never prompt text.
         target: String,
+        /// Whether a non-prompt action argument populated `target`, distinguishing an MCP argument
+        /// equal to `tool_name` from a `tool_name`-only fallback.
+        has_action_arg: bool,
         command_line: String,
         /// The prompt text the payload carries besides the action, unredacted: the one field of
         /// this variant that holds prompt content, where the P8 capture filter redacts it.
@@ -102,11 +108,11 @@ pub enum HookObservation {
 
 impl HookObservation {
     /// What a decision is made on: the action target, else the prompt text, else the tool name.
-    /// An MCP call keeps its `tool argument` form when the argument is the prompt text. `None`
-    /// for session events, which are not decided.
+    /// An MCP call keeps its `tool argument` form when no non-prompt action argument matched and
+    /// the prompt text is used instead. `None` for session events, which are not decided.
     #[must_use]
     pub fn decision_target(&self) -> Option<String> {
-        let (target, prompt, tool_name, mcp) = match self {
+        let (target, prompt, tool_name, mcp_needs_prompt) = match self {
             Self::PromptSubmitted {
                 target,
                 prompt,
@@ -115,6 +121,7 @@ impl HookObservation {
             } => (target, prompt, tool_name, false),
             Self::ToolCall {
                 target,
+                has_action_arg,
                 prompt,
                 tool_name,
                 action_class,
@@ -122,6 +129,7 @@ impl HookObservation {
             }
             | Self::Other {
                 target,
+                has_action_arg,
                 prompt,
                 tool_name,
                 action_class,
@@ -130,12 +138,13 @@ impl HookObservation {
                 target,
                 prompt,
                 tool_name,
-                matches!(action_class, ActionClass::McpCall | ActionClass::McpConnect),
+                matches!(action_class, ActionClass::McpCall | ActionClass::McpConnect)
+                    && !*has_action_arg,
             ),
             Self::SessionStarted { .. } | Self::SessionEnded { .. } => return None,
         };
         let blank = |text: &str| text.trim().is_empty();
-        if mcp && !blank(tool_name) && !blank(prompt) && (blank(target) || target == tool_name) {
+        if mcp_needs_prompt && !blank(tool_name) && !blank(prompt) {
             return Some(if prompt == tool_name {
                 tool_name.clone()
             } else {

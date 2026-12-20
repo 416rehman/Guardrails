@@ -54,7 +54,14 @@ pub fn scan_hook_json(
     agent_override: &str,
 ) -> Result<ScannedHookInput, HookCodecError> {
     let observation = capture_hook(raw, AgentSelection::from_cli(agent_override))?;
-    let decided_target = observation.decision_target().unwrap_or_default();
+    adapt_observation(observation)
+}
+
+fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, HookCodecError> {
+    let decided_target = observation
+        .decision_target()
+        .filter(|target| !target.trim().is_empty())
+        .ok_or(HookCodecError::MissingTarget)?;
     match observation {
         HookObservation::ToolCall {
             dialect,
@@ -132,7 +139,7 @@ pub fn scan_hook_json(
     }
 }
 
-/// A non-tool event is decided on its event name's control point, and only when it names a target.
+/// A non-tool event is decided on its event name's control point.
 #[allow(clippy::too_many_arguments)]
 fn decided_input(
     target: String,
@@ -146,9 +153,6 @@ fn decided_input(
     raw_payload: String,
     action_class: FastActionClass,
 ) -> Result<ScannedHookInput, HookCodecError> {
-    if target.trim().is_empty() {
-        return Err(HookCodecError::MissingTarget);
-    }
     let control_point = classify_control_point(&event_name);
     Ok(ScannedHookInput {
         dialect,
@@ -441,5 +445,26 @@ mod tests {
             ),
             Err(HookCodecError::MissingTarget)
         );
+    }
+
+    #[test]
+    fn tool_call_with_blank_decision_target_returns_missing_target() {
+        let dialect = HookDialect::from_cli_name("claude").expect("claude dialect");
+        let obs = HookObservation::ToolCall {
+            dialect,
+            session_id: "s1".to_owned(),
+            event_name: "PreToolUse".to_owned(),
+            phase: ToolPhase::Pre,
+            tool_name: "   ".to_owned(),
+            target: "  ".to_owned(),
+            has_action_arg: false,
+            command_line: String::new(),
+            prompt: String::new(),
+            cwd: String::new(),
+            payload_sha256: String::new(),
+            raw_payload: String::new(),
+            action_class: ActionClass::Exec,
+        };
+        assert_eq!(adapt_observation(obs), Err(HookCodecError::MissingTarget));
     }
 }

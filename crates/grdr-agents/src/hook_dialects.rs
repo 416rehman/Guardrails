@@ -579,6 +579,9 @@ mod tests {
             r#"'{"nested":{"\u0062lock":true}}'"#,
             r#"'{"items":["\u0061sk"]}'"#,
             r#"'{"\u0063ontinue":true}'"#,
+            r#"'{"suppressOutput":"\u0061llow","suppressOutput":"ok"}'"#,
+            r#"'{"note":"permission"}'"#,
+            r#"'{"\u0070ermission":true}'"#,
         ] {
             let bad_obs = ACME.replace(
                 "    stdout: \"\"\n",
@@ -589,6 +592,20 @@ mod tests {
             assert!(
                 err.message.contains("contains verdict token"),
                 "expected verdict token rejection for {verdict_stdout}, got: {}",
+                err.message
+            );
+        }
+        for dup_stdout in [
+            r#"'{"suppressOutput":true,"suppressOutput":false}'"#,
+            r#"'{"\u0061":1,"a":2}'"#,
+        ] {
+            let bad_obs =
+                ACME.replace("    stdout: \"\"\n", &format!("    stdout: {dup_stdout}\n"));
+            let err = AgentCatalogue::from_agent_yamls([bad_obs.as_str()]).unwrap_err();
+            assert_eq!(err.code, "GRDR-AGENTS-0004");
+            assert!(
+                err.message.contains("duplicate JSON key"),
+                "expected duplicate JSON key rejection for {dup_stdout}, got: {}",
                 err.message
             );
         }

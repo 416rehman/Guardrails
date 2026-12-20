@@ -3,9 +3,12 @@
 
 //! Parses an agent manifest's optional `hook.format` block and required `observe_response`.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
-use serde_json::Value;
+use serde::Deserializer as _;
+use serde::de::{self, DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
@@ -14,15 +17,105 @@ use crate::catalogue::{HookFormat, ObserveResponse};
 use crate::catalogue_parse::{cat_err, clean_str_list, opt_clean_str};
 use crate::hook_dialects::HookResponseFormat;
 
-pub const FORBIDDEN_OBSERVE_TOKENS: [&str; 7] = [
+pub const FORBIDDEN_OBSERVE_TOKENS: [&str; 8] = [
     "allow",
     "deny",
     "block",
     "ask",
     "permissiondecision",
+    "permission",
     "continue",
     "decision",
 ];
+
+#[derive(Clone, Copy)]
+enum ObserveReject {
+    DuplicateKey,
+    VerdictToken(&'static str),
+}
+
+struct ObserveObjectVisitor<'a> {
+    reject: &'a Cell<Option<ObserveReject>>,
+}
+
+struct ObserveValueSeed<'a> {
+    reject: &'a Cell<Option<ObserveReject>>,
+}
+
+struct ObserveValueVisitor<'a> {
+    reject: &'a Cell<Option<ObserveReject>>,
+}
+
+impl<'de> Visitor<'de> for ObserveObjectVisitor<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        visit_checked_map(map, self.reject)
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for ObserveValueSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(ObserveValueVisitor {
+            reject: self.reject,
+        })
+    }
+}
+
+impl<'de> Visitor<'de> for ObserveValueVisitor<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, _value: bool) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_i64<E: de::Error>(self, _value: i64) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_u64<E: de::Error>(self, _value: u64) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_f64<E: de::Error>(self, _value: f64) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(())
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        check_text(value, self.reject)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq
+            .next_element_seed(ObserveValueSeed {
+                reject: self.reject,
+            })?
+            .is_some()
+        {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        visit_checked_map(map, self.reject)
+    }
+}
 
 pub(crate) fn parse_hook_format(
     hook_map: &BTreeMap<String, YamlValue>,
@@ -107,21 +200,7 @@ fn parse_observe_response(
         return Err(verdict_token_err(id, forbidden));
     }
     if response_format.expects_json_stdout() && !stdout.is_empty() {
-        let parsed = serde_json::from_str::<Value>(stdout).map_err(|err| {
-            cat_err(
-                "GRDR-AGENTS-0004",
-                format!("agent `{id}` hook.observe_response.stdout is not valid JSON: {err}"),
-            )
-        })?;
-        if !parsed.is_object() {
-            return Err(cat_err(
-                "GRDR-AGENTS-0004",
-                format!("agent `{id}` hook.observe_response.stdout must be a JSON object"),
-            ));
-        }
-        if let Some(forbidden) = find_forbidden_in_json(&parsed) {
-            return Err(verdict_token_err(id, forbidden));
-        }
+        validate_observe_json(id, stdout)?;
     }
     let exit_raw = map
         .get("exit_code")
@@ -144,6 +223,59 @@ fn parse_observe_response(
     })
 }
 
+fn validate_observe_json(id: &str, stdout: &str) -> Result<(), CodedError> {
+    let trimmed = stdout.trim_start();
+    if !trimmed.is_empty() && !trimmed.starts_with('{') {
+        return Err(cat_err(
+            "GRDR-AGENTS-0004",
+            format!("agent `{id}` hook.observe_response.stdout must be a JSON object"),
+        ));
+    }
+    let reject = Cell::new(None);
+    let mut de = serde_json::Deserializer::from_str(stdout);
+    let result = de
+        .deserialize_map(ObserveObjectVisitor { reject: &reject })
+        .and_then(|()| de.end());
+    let Err(err) = result else {
+        return Ok(());
+    };
+    match reject.get() {
+        Some(ObserveReject::VerdictToken(forbidden)) => Err(verdict_token_err(id, forbidden)),
+        Some(ObserveReject::DuplicateKey) => Err(cat_err(
+            "GRDR-AGENTS-0004",
+            format!("agent `{id}` hook.observe_response.stdout contains duplicate JSON key"),
+        )),
+        None => Err(cat_err(
+            "GRDR-AGENTS-0004",
+            format!("agent `{id}` hook.observe_response.stdout is not valid JSON: {err}"),
+        )),
+    }
+}
+
+fn visit_checked_map<'de, A: MapAccess<'de>>(
+    mut map: A,
+    reject: &Cell<Option<ObserveReject>>,
+) -> Result<(), A::Error> {
+    let mut seen = BTreeSet::new();
+    while let Some(key) = map.next_key::<String>()? {
+        check_text::<A::Error>(&key, reject)?;
+        if !seen.insert(key) {
+            reject.set(Some(ObserveReject::DuplicateKey));
+            return Err(A::Error::custom("duplicate JSON key"));
+        }
+        map.next_value_seed(ObserveValueSeed { reject })?;
+    }
+    Ok(())
+}
+
+fn check_text<E: de::Error>(text: &str, reject: &Cell<Option<ObserveReject>>) -> Result<(), E> {
+    if let Some(forbidden) = find_forbidden_observe_token(text) {
+        reject.set(Some(ObserveReject::VerdictToken(forbidden)));
+        return Err(E::custom(forbidden));
+    }
+    Ok(())
+}
+
 fn verdict_token_err(id: &str, forbidden: &str) -> CodedError {
     cat_err(
         "GRDR-AGENTS-0004",
@@ -157,15 +289,4 @@ fn find_forbidden_observe_token(text: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|token| lower.contains(*token))
-}
-
-fn find_forbidden_in_json(value: &Value) -> Option<&'static str> {
-    match value {
-        Value::String(text) => find_forbidden_observe_token(text),
-        Value::Array(items) => items.iter().find_map(find_forbidden_in_json),
-        Value::Object(map) => map.iter().find_map(|(key, val)| {
-            find_forbidden_observe_token(key).or_else(|| find_forbidden_in_json(val))
-        }),
-        Value::Null | Value::Bool(_) | Value::Number(_) => None,
-    }
 }

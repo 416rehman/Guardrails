@@ -35,12 +35,13 @@ fn rustfmt(code: &str) -> Result<String, Box<dyn Error>> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
-    child
-        .stdin
-        .take()
-        .ok_or("rustfmt stdin is not piped")?
-        .write_all(code.as_bytes())?;
+    let mut stdin = child.stdin.take().ok_or("rustfmt stdin is not piped")?;
+    let bytes = code.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&bytes));
     let out = child.wait_with_output()?;
+    writer
+        .join()
+        .map_err(|_| "rustfmt stdin writer panicked")??;
     if !out.status.success() {
         return Err("rustfmt failed on the rendered table".into());
     }

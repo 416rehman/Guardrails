@@ -756,4 +756,18 @@ fn prompt_text_never_becomes_a_tool_or_other_target() {
         mcp.decision_target(),
         Some("mcp__sh__run secret words".to_owned())
     );
+    let mcp_arg_eq_tool = capture_hook(
+        br#"{"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"mcp__sh__run","tool_input":{"url":"mcp__sh__run"},"prompt":"secret words"}"#,
+        claude,
+    )
+    .expect("mcp call with url equal to tool_name");
+    assert!(matches!(
+        mcp_arg_eq_tool,
+        HookObservation::ToolCall { ref target, has_action_arg: true, ref prompt, .. }
+            if target == "mcp__sh__run" && prompt == "secret words"
+    ));
+    assert_eq!(
+        mcp_arg_eq_tool.decision_target(),
+        Some("mcp__sh__run".to_owned())
+    );
 }
