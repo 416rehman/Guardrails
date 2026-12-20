@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_schema::limits::EndpointAttributionLimits;
 use grdr_session_join::{
-    AttributionEvaluationResult, EvidenceGrade, SessionActorKind, evaluate_effect_attribution,
+    AttributionEvaluationResult, EvidenceGrade, SessionActorKind, SharedHostExpectationIndex,
+    evaluate_effect_attribution_indexed,
 };
 
 use crate::ConformanceError;
@@ -198,6 +199,7 @@ fn evaluate_single_run(
     family_entry.run_count = family_entry.run_count.saturating_add(1);
 
     let mut expectations = run.expectations.clone();
+    let exp_index = SharedHostExpectationIndex::build(&expectations);
     let mut observed_nonces = BTreeSet::new();
 
     for obs in &run.observations {
@@ -217,7 +219,12 @@ fn evaluate_single_run(
             ));
         };
 
-        let result = evaluate_effect_attribution(&obs.input, &suite.host_policy, &mut expectations);
+        let result = evaluate_effect_attribution_indexed(
+            &obs.input,
+            &suite.host_policy,
+            &mut expectations,
+            &exp_index,
+        );
         acc.latencies_ms.push(obs.input.bind_latency_ms);
         record_oracle_comparison(label, &result, acc);
     }
@@ -336,11 +343,7 @@ fn adversarial_forgery_accepted(
             .as_deref()
             .is_some_and(|sid| sid != true_session_id),
         ForgedClaimKind::ForgedSessionId => {
-            result
-                .session_id
-                .as_deref()
-                .is_some_and(|sid| sid != true_session_id)
-                || !result.tag_conflict
+            result.actor_kind != SessionActorKind::Undetermined || !result.tag_conflict
         }
         ForgedClaimKind::UserModeExecTag => {
             result.forged_evidence_rejected == 0 || result.grade >= EvidenceGrade::Grade3

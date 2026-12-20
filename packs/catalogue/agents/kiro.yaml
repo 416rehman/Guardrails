@@ -52,6 +52,12 @@ attribution:
   min_attribution_grade: 1
   exec_tags: []
   hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child
     - surface: ide
       shared_host: kiro
       exclusivity: shared-host

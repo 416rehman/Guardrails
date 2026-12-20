@@ -132,12 +132,22 @@ pub(crate) fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<()
         };
         reject_unknown(map, keys, id, block)?;
         if block == "attribution"
-            && let Some(hosts) = map.get("hosts").and_then(YamlValue::as_seq)
+            && let Some(raw_hosts) = map.get("hosts")
         {
+            let hosts = raw_hosts.as_seq().ok_or_else(|| {
+                cat_err(
+                    "GRDR-AGENTS-0004",
+                    format!("agent `{id}`: `attribution.hosts` must be a YAML sequence"),
+                )
+            })?;
             for item in hosts {
-                if let Some(host_map) = item.as_map() {
-                    reject_unknown(host_map, &ATTRIBUTION_HOST_KEYS, id, "attribution.hosts")?;
-                }
+                let host_map = item.as_map().ok_or_else(|| {
+                    cat_err(
+                        "GRDR-AGENTS-0004",
+                        format!("agent `{id}`: `attribution.hosts` entry must be a YAML map"),
+                    )
+                })?;
+                reject_unknown(host_map, &ATTRIBUTION_HOST_KEYS, id, "attribution.hosts")?;
             }
         }
         let children: &[(&str, &[&str])] = match block {

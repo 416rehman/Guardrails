@@ -288,6 +288,7 @@ pub(crate) fn build_shared_credential_run(
             consistency_valid: true,
             is_registered_stamp: true,
             heuristic_weight: 100,
+            session_id: Some(sid.clone()),
         });
     }
 

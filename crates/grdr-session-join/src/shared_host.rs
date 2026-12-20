@@ -13,10 +13,13 @@ use super::hops::{
 };
 use super::join::{EvidenceGrade, SessionActorKind};
 use super::k_join::{
-    EffectJoinOutcome, HostExclusivity, ObservedEffect, ToolExpectation, resolve_effect_join,
+    EffectJoinOutcome, EffectOriginRole, HostExclusivity, ObservedEffect, ToolExpectation,
+    resolve_effect_join,
 };
 use super::shared_host_join::{
-    collect_bounded_candidates, has_tag_conflict, max_candidate_sessions, resolve_shared_host_join,
+    ExtraEvidenceSummary, SharedHostExpectationIndex, collect_bounded_candidates,
+    evidence_matches_bound_session, has_brokered_grade4_session, has_tag_conflict,
+    max_candidate_sessions, resolve_shared_host_join,
 };
 
 struct JoinSummary {
@@ -27,12 +30,6 @@ struct JoinSummary {
     binding_ambiguous: bool,
     tag_conflict: bool,
     candidates: Vec<String>,
-}
-
-struct ExtraEvidenceSummary {
-    grade: EvidenceGrade,
-    basis: Option<BasisValue>,
-    forged_rejected: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -157,6 +154,24 @@ pub fn evaluate_effect_attribution(
     policy: &HostAttributionPolicy,
     expectations: &mut [ToolExpectation],
 ) -> AttributionEvaluationResult {
+    evaluate_effect_attribution_inner(input, policy, expectations, None)
+}
+
+pub fn evaluate_effect_attribution_indexed(
+    input: &SharedHostEffectInput,
+    policy: &HostAttributionPolicy,
+    expectations: &mut [ToolExpectation],
+    index: &SharedHostExpectationIndex,
+) -> AttributionEvaluationResult {
+    evaluate_effect_attribution_inner(input, policy, expectations, Some(index))
+}
+
+fn evaluate_effect_attribution_inner(
+    input: &SharedHostEffectInput,
+    policy: &HostAttributionPolicy,
+    expectations: &mut [ToolExpectation],
+    index: Option<&SharedHostExpectationIndex>,
+) -> AttributionEvaluationResult {
     let forged_rejected = input
         .additional_evidence
         .iter()
@@ -185,11 +200,18 @@ pub fn evaluate_effect_attribution(
     let join_outcome = match policy.host_exclusivity {
         HostExclusivity::SessionExclusive => resolve_effect_join(&effect, expectations),
         HostExclusivity::SharedHost => {
-            resolve_shared_host_join(&effect, expectations, policy.binding_mode)
+            resolve_shared_host_join(&effect, expectations, index, policy.binding_mode)
         }
     };
 
-    let summary = summarize_join_outcome(join_outcome, &effect, &extra, in_shared_host_scope, cap);
+    let summary = summarize_join_outcome(
+        join_outcome,
+        input,
+        &effect,
+        &extra,
+        in_shared_host_scope,
+        cap,
+    );
     finalize_attribution_result(
         input,
         &effect,
@@ -208,7 +230,12 @@ fn is_in_shared_host_scope(input: &SharedHostEffectInput, policy: &HostAttributi
                 .human_disqualifiers
                 .contains(&HumanDisqualifier::AncestorIsSessionOrAgentHost)
             || !input.effect.descendant_of_host_sessions.is_empty()
-            || input.effect.k2_session_id.is_some())
+            || input.effect.k2_session_id.is_some()
+            || input.effect.agent_process_key.is_some()
+            || matches!(
+                input.effect.role,
+                EffectOriginRole::AgentDirectChild | EffectOriginRole::AgentInProcess
+            ))
 }
 
 fn is_agent_supporting_basis(basis: BasisValue) -> bool {
@@ -222,26 +249,6 @@ fn is_agent_supporting_basis(basis: BasisValue) -> bool {
     )
 }
 
-fn has_brokered_grade4_session(
-    effect: &ObservedEffect,
-    extra: &ExtraEvidenceSummary,
-) -> Option<String> {
-    if extra.grade != EvidenceGrade::Grade4 {
-        return None;
-    }
-    if !matches!(
-        extra.basis,
-        Some(BasisValue::SessionCredential | BasisValue::OsPrincipal)
-    ) {
-        return None;
-    }
-    effect
-        .registered_stamp_session
-        .clone()
-        .or_else(|| effect.k2_session_id.clone())
-        .filter(|s| !s.trim().is_empty())
-}
-
 fn evaluate_instance_level_only(
     input: &SharedHostEffectInput,
     effect: &ObservedEffect,
@@ -249,7 +256,7 @@ fn evaluate_instance_level_only(
     cap: usize,
 ) -> AttributionEvaluationResult {
     let tag_conflict = has_tag_conflict(effect);
-    if let Some(session_id) = has_brokered_grade4_session(effect, extra) {
+    if let Some(session_id) = has_brokered_grade4_session(effect, input, extra) {
         return AttributionEvaluationResult {
             actor_kind: SessionActorKind::Agent,
             session_id: Some(session_id),
@@ -258,7 +265,7 @@ fn evaluate_instance_level_only(
             grade: EvidenceGrade::Grade4,
             effective_scope: AttributionScope::PerAction,
             binding_ambiguous: false,
-            tag_conflict,
+            tag_conflict: false,
             forged_evidence_rejected: extra.forged_rejected,
             influenced_by_session: input.influenced_by_session.clone(),
             candidate_sessions_local: Vec::new(),
@@ -288,6 +295,7 @@ fn evaluate_instance_level_only(
 
 fn summarize_join_outcome(
     join_outcome: EffectJoinOutcome,
+    input: &SharedHostEffectInput,
     effect: &ObservedEffect,
     extra: &ExtraEvidenceSummary,
     in_shared_host_scope: bool,
@@ -316,14 +324,14 @@ fn summarize_join_outcome(
             candidate_sessions,
             ..
         } => {
-            if let Some(broker_sid) = has_brokered_grade4_session(effect, extra) {
+            if let Some(broker_sid) = has_brokered_grade4_session(effect, input, extra) {
                 return JoinSummary {
                     bound_session_id: Some(broker_sid.clone()),
                     bound_tool_use_id: None,
                     basis: extra.basis,
                     grade: EvidenceGrade::Grade4,
                     binding_ambiguous: false,
-                    tag_conflict: has_tag_conflict(effect),
+                    tag_conflict: false,
                     candidates: vec![broker_sid],
                 };
             }
@@ -373,7 +381,20 @@ fn finalize_attribution_result(
         disqualifiers.insert(HumanDisqualifier::CarriesExecTag);
     }
 
+    let extra_session_ok = if matches!(
+        extra.basis,
+        Some(BasisValue::SessionCredential | BasisValue::OsPrincipal)
+    ) {
+        summary
+            .bound_session_id
+            .as_deref()
+            .is_some_and(|sid| evidence_matches_bound_session(&input.additional_evidence, sid))
+    } else {
+        true
+    };
     let extra_counts_for_agent = summary.bound_session_id.is_some()
+        && !summary.tag_conflict
+        && extra_session_ok
         && extra.basis.is_some_and(is_agent_supporting_basis)
         && extra.grade > summary.grade;
     let (effective_grade, effective_basis) = if extra_counts_for_agent {
@@ -599,6 +620,7 @@ mod tests {
                 consistency_valid: true,
                 is_registered_stamp: false,
                 heuristic_weight: 95,
+                session_id: None,
             }],
             ..SharedHostEffectInput::default()
         };
@@ -620,5 +642,154 @@ mod tests {
         assert_eq!(inf_res.actor_kind, SessionActorKind::Human);
         assert_eq!(inf_res.influenced_by_session.as_deref(), Some("ses-writer"));
         assert!(inf_res.session_id.is_none());
+    }
+
+    #[test]
+    fn instance_level_covers_agent_process_key_and_direct_child_roles() {
+        let policy = HostAttributionPolicy::shared_host(
+            AttributionScope::InstanceLevel,
+            EvidenceGrade::Grade2,
+            SharedHostBindingMode::StrictK5AndDirectChild,
+        );
+        let mut exps = vec![exec_expectation("ses-a", "tc-1", 42, "cmd-1", "cwd-1")];
+        let input = SharedHostEffectInput {
+            effect: ObservedEffect {
+                effect_id: "ef-apk".into(),
+                process_key: Some(pkey(99)),
+                agent_process_key: Some(pkey(42)),
+                action_class: Some(ActionClass::Exec),
+                observed_at_ms: 10_050,
+                k4_cmd_hmac: Some("cmd-1".into()),
+                k5_cwd_hmac: Some("cwd-1".into()),
+                role: EffectOriginRole::AgentDirectChild,
+                host_exclusivity: HostExclusivity::SharedHost,
+                ..ObservedEffect::default()
+            },
+            origin_candidate: ActorOriginCandidate::Other,
+            ..SharedHostEffectInput::default()
+        };
+        let res = evaluate_effect_attribution(&input, &policy, &mut exps);
+        assert_eq!(res.actor_kind, SessionActorKind::Undetermined);
+        assert_eq!(res.effective_scope, AttributionScope::InstanceLevel);
+        assert_eq!(exps[0].state, ExpectationConsumption::Open);
+    }
+
+    #[test]
+    fn grade4_rejects_tag_conflict_and_unbound_or_mismatched_session() {
+        let policy = HostAttributionPolicy::shared_host(
+            AttributionScope::InstanceLevel,
+            EvidenceGrade::Grade2,
+            SharedHostBindingMode::StrictK5AndDirectChild,
+        );
+        let mut exps = Vec::new();
+        let make = |k2: Option<&str>, ev_sid: Option<&str>| SharedHostEffectInput {
+            effect: ObservedEffect {
+                effect_id: "ef-g4".into(),
+                registered_stamp_session: Some("ses-a".into()),
+                k2_session_id: k2.map(str::to_owned),
+                descendant_of_host_sessions: vec!["ses-a".into()],
+                host_exclusivity: HostExclusivity::SharedHost,
+                ..ObservedEffect::default()
+            },
+            origin_candidate: ActorOriginCandidate::SessionOrAgentHost,
+            additional_evidence: vec![BasisEvidenceItem {
+                basis: BasisValue::SessionCredential,
+                provenance: ProvenanceKind::Mediated,
+                consistency_valid: true,
+                is_registered_stamp: true,
+                heuristic_weight: 100,
+                session_id: ev_sid.map(str::to_owned),
+            }],
+            ..SharedHostEffectInput::default()
+        };
+        let conflict =
+            evaluate_effect_attribution(&make(Some("ses-b"), Some("ses-a")), &policy, &mut exps);
+        assert_eq!(conflict.actor_kind, SessionActorKind::Undetermined);
+        assert!(conflict.tag_conflict);
+
+        let unbound = evaluate_effect_attribution(&make(None, None), &policy, &mut exps);
+        assert_eq!(unbound.actor_kind, SessionActorKind::Undetermined);
+
+        let mismatch = evaluate_effect_attribution(&make(None, Some("ses-b")), &policy, &mut exps);
+        assert_eq!(mismatch.actor_kind, SessionActorKind::Undetermined);
+    }
+
+    #[test]
+    fn shared_host_join_fails_closed_on_tag_conflict_tie_user_k3_and_descendant_mismatch() {
+        let policy = HostAttributionPolicy::shared_host(
+            AttributionScope::PerAction,
+            EvidenceGrade::Grade2,
+            SharedHostBindingMode::StrictK5AndDirectChild,
+        );
+
+        let mut conflict_exps = vec![exec_expectation("ses-a", "tc-1", 42, "cmd-1", "cwd-1")];
+        let conflict_in = SharedHostEffectInput {
+            effect: ObservedEffect {
+                effect_id: "ef-c".into(),
+                process_key: Some(pkey(99)),
+                agent_process_key: Some(pkey(42)),
+                action_class: Some(ActionClass::Exec),
+                observed_at_ms: 10_050,
+                k2_session_id: Some("ses-a".into()),
+                k3_tag_user: Some(("ses-b".into(), "tc-spoof".into())),
+                k4_cmd_hmac: Some("cmd-1".into()),
+                k5_cwd_hmac: Some("cwd-1".into()),
+                role: EffectOriginRole::AgentDirectChild,
+                ..ObservedEffect::default()
+            },
+            origin_candidate: ActorOriginCandidate::SessionOrAgentHost,
+            ..SharedHostEffectInput::default()
+        };
+        let c_res = evaluate_effect_attribution(&conflict_in, &policy, &mut conflict_exps);
+        assert_eq!(c_res.actor_kind, SessionActorKind::Undetermined);
+        assert!(c_res.tag_conflict);
+        assert_eq!(conflict_exps[0].state, ExpectationConsumption::Open);
+
+        let mut tie_exps = vec![
+            exec_expectation("ses-a", "tc-1", 42, "cmd-tie", "cwd-1"),
+            exec_expectation("ses-a", "tc-2", 42, "cmd-tie", "cwd-1"),
+        ];
+        let tie_in = SharedHostEffectInput {
+            effect: ObservedEffect {
+                effect_id: "ef-tie".into(),
+                process_key: Some(pkey(99)),
+                agent_process_key: Some(pkey(42)),
+                action_class: Some(ActionClass::Exec),
+                observed_at_ms: 10_050,
+                k2_session_id: Some("ses-a".into()),
+                k3_tag_user: Some(("ses-a".into(), "tc-2".into())),
+                k4_cmd_hmac: Some("cmd-tie".into()),
+                k5_cwd_hmac: Some("cwd-1".into()),
+                role: EffectOriginRole::AgentDirectChild,
+                ..ObservedEffect::default()
+            },
+            origin_candidate: ActorOriginCandidate::SessionOrAgentHost,
+            ..SharedHostEffectInput::default()
+        };
+        let t_res = evaluate_effect_attribution(&tie_in, &policy, &mut tie_exps);
+        assert_eq!(t_res.actor_kind, SessionActorKind::Undetermined);
+        assert_eq!(tie_exps[0].state, ExpectationConsumption::Open);
+        assert_eq!(tie_exps[1].state, ExpectationConsumption::Open);
+
+        let mut desc_exps = vec![exec_expectation("ses-a", "tc-1", 42, "cmd-d", "cwd-1")];
+        let desc_in = SharedHostEffectInput {
+            effect: ObservedEffect {
+                effect_id: "ef-desc".into(),
+                process_key: Some(pkey(99)),
+                agent_process_key: Some(pkey(42)),
+                action_class: Some(ActionClass::Exec),
+                observed_at_ms: 10_050,
+                k4_cmd_hmac: Some("cmd-d".into()),
+                k5_cwd_hmac: Some("cwd-1".into()),
+                descendant_of_host_sessions: vec!["ses-other".into()],
+                role: EffectOriginRole::AgentDirectChild,
+                ..ObservedEffect::default()
+            },
+            origin_candidate: ActorOriginCandidate::SessionOrAgentHost,
+            ..SharedHostEffectInput::default()
+        };
+        let d_res = evaluate_effect_attribution(&desc_in, &policy, &mut desc_exps);
+        assert_eq!(d_res.actor_kind, SessionActorKind::Undetermined);
+        assert_eq!(desc_exps[0].state, ExpectationConsumption::Open);
     }
 }

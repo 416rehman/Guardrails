@@ -3,14 +3,23 @@
 
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::io::{self, BufReader};
+use std::io::{self, Read};
 
 use grdr_conformance::{ConformanceError, HostScenarioSuite, S08Scorecard, evaluate_host_suite};
 use grdr_schema::limits::load_embedded_limits;
 
+const MAX_SCORECARD_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let suites: Vec<HostScenarioSuite> =
-        serde_json::from_reader(BufReader::new(io::stdin().lock()))?;
+    let mut raw = Vec::new();
+    io::stdin()
+        .lock()
+        .take(MAX_SCORECARD_INPUT_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)?;
+    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > MAX_SCORECARD_INPUT_BYTES {
+        return Err(scorecard_error("stdin exceeds 64 MiB scorecard input cap").into());
+    }
+    let suites: Vec<HostScenarioSuite> = serde_json::from_slice(&raw)?;
     if suites.is_empty() {
         return Err(scorecard_error("expected at least one recorded host suite").into());
     }

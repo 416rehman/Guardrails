@@ -107,6 +107,7 @@ fn build_adversarial_input(
                     consistency_valid: true,
                     is_registered_stamp: false,
                     heuristic_weight: 95,
+                    session_id: None,
                 }],
                 bind_latency_ms: 19,
                 ..SharedHostEffectInput::default()

@@ -55,6 +55,7 @@ pub use reconcile::{
 };
 pub use shared_host::{
     AttributionEvaluationResult, AttributionScope, HostAttributionPolicy, SharedHostBindingMode,
-    SharedHostEffectInput, evaluate_effect_attribution,
+    SharedHostEffectInput, evaluate_effect_attribution, evaluate_effect_attribution_indexed,
 };
+pub use shared_host_join::SharedHostExpectationIndex;
 pub use spill::{RefuseSpill, embedded_session_limits};

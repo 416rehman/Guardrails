@@ -68,6 +68,12 @@ attribution:
   min_attribution_grade: 1
   exec_tags: [CODEX_SESSION_ID, CODEX_TOOL_CALL_ID]
   hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child
     - surface: ide-extension
       shared_host: vscode
       exclusivity: shared-host

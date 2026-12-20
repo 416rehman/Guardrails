@@ -11,15 +11,14 @@ use serde::{Deserialize, Serialize};
 use grdr_discover::yaml::parse_yaml;
 use grdr_model::CodedError;
 use grdr_ports::{LocalFsPort, RegularEntryKind};
-use grdr_session_join::{
-    AttributionScope, EvidenceGrade, HostAttributionPolicy, HostExclusivity, SharedHostBindingMode,
-};
+use grdr_session_join::HostExclusivity;
 
 use crate::hook_dialects::{BlockSignal, HookResponseFormat};
 
 pub use crate::blocks_catalogue::{
     BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
 };
+pub use crate::catalogue_attribution::{AgentAttributionSpec, HostPlatform, SharedHostSurfaceSpec};
 pub(crate) use crate::catalogue_parse::{
     cat_err, opt_str, parse_agent_map, read_bounded_regular_yaml, req_str, str_list,
     validate_slug_id,
@@ -199,33 +198,6 @@ pub struct MacosSandbox {
     pub delegation_mode: SandboxDelegation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HostPlatform {
-    Linux,
-    Macos,
-    Windows,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharedHostSurfaceSpec {
-    pub surface: String,
-    pub shared_host: String,
-    pub exclusivity: HostExclusivity,
-    pub min_attribution_grade: EvidenceGrade,
-    pub attribution_scope: AttributionScope,
-    pub scope_by_os: BTreeMap<HostPlatform, AttributionScope>,
-    pub binding_mode: SharedHostBindingMode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentAttributionSpec {
-    pub default_scope: AttributionScope,
-    pub min_attribution_grade: EvidenceGrade,
-    pub exec_tags: Vec<String>,
-    pub hosts: Vec<SharedHostSurfaceSpec>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentManifest {
     pub id: String,
@@ -249,119 +221,6 @@ pub struct AgentManifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCatalogue {
     agents: Vec<AgentManifest>,
-}
-
-impl HostPlatform {
-    #[must_use]
-    pub const fn current() -> Self {
-        #[cfg(target_os = "macos")]
-        {
-            Self::Macos
-        }
-        #[cfg(target_os = "windows")]
-        {
-            Self::Windows
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            Self::Linux
-        }
-    }
-
-    #[must_use]
-    pub const fn all() -> [Self; 3] {
-        [Self::Linux, Self::Macos, Self::Windows]
-    }
-
-    #[must_use]
-    pub fn parse_yaml_str(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "linux" => Some(Self::Linux),
-            "macos" => Some(Self::Macos),
-            "windows" => Some(Self::Windows),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Linux => "linux",
-            Self::Macos => "macos",
-            Self::Windows => "windows",
-        }
-    }
-}
-
-impl Default for AgentAttributionSpec {
-    fn default() -> Self {
-        Self {
-            default_scope: AttributionScope::PerAction,
-            min_attribution_grade: EvidenceGrade::Grade1,
-            exec_tags: Vec::new(),
-            hosts: Vec::new(),
-        }
-    }
-}
-
-impl SharedHostSurfaceSpec {
-    #[must_use]
-    pub fn scope_for(&self, platform: HostPlatform) -> AttributionScope {
-        self.scope_by_os
-            .get(&platform)
-            .copied()
-            .unwrap_or(self.attribution_scope)
-    }
-}
-
-impl AgentManifest {
-    #[must_use]
-    pub fn shared_host_surface(&self, surface: &str) -> Option<&SharedHostSurfaceSpec> {
-        self.attribution
-            .hosts
-            .iter()
-            .find(|h| h.surface.eq_ignore_ascii_case(surface))
-    }
-
-    #[must_use]
-    pub fn attribution_policy_for(
-        &self,
-        surface: &str,
-        platform: HostPlatform,
-    ) -> HostAttributionPolicy {
-        if let Some(spec) = self.shared_host_surface(surface) {
-            return HostAttributionPolicy {
-                host_exclusivity: spec.exclusivity,
-                attribution_scope: spec.scope_for(platform),
-                min_attribution_grade: spec.min_attribution_grade,
-                binding_mode: spec.binding_mode,
-            };
-        }
-        let lower = surface.trim().to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "ide" | "ide-extension" | "desktop" | "multiplexer"
-        ) {
-            return HostAttributionPolicy::shared_host(
-                AttributionScope::InstanceLevel,
-                EvidenceGrade::Grade2,
-                SharedHostBindingMode::StrictK5AndDirectChild,
-            );
-        }
-        if self
-            .surfaces
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case(surface))
-        {
-            return HostAttributionPolicy {
-                host_exclusivity: HostExclusivity::SessionExclusive,
-                attribution_scope: self.attribution.default_scope,
-                min_attribution_grade: self.attribution.min_attribution_grade,
-                binding_mode: SharedHostBindingMode::StrictK5AndDirectChild,
-            };
-        }
-        HostAttributionPolicy::default()
-    }
 }
 
 impl Default for HookSpec {
@@ -570,6 +429,7 @@ impl AgentCatalogue {
                     .attribution
                     .hosts
                     .iter()
+                    .filter(|host| host.exclusivity == HostExclusivity::SharedHost)
                     .map(move |host| (agent, host))
             })
             .collect()

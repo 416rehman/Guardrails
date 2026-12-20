@@ -22,6 +22,7 @@ pub(crate) const ATTRIBUTION_KEYS: &[&str] = &[
 
 const MAX_BASIS_POINTS: u32 = 10_000;
 const MAX_BIND_LATENCY_MS: u64 = 60_000;
+const MAX_MIN_RUNS_PER_FAMILY: usize = 10_000;
 const MAX_CANDIDATE_SESSIONS_CAP: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,8 +82,8 @@ pub(crate) fn validate_attribution(limits: &EndpointAttributionLimits) -> Result
     if limits.max_bind_latency_p99_ms == 0 || limits.max_bind_latency_p99_ms > MAX_BIND_LATENCY_MS {
         return Err(bad("max_bind_latency_p99_ms", "must be in 1..=60000"));
     }
-    if limits.min_runs_per_family == 0 {
-        return Err(bad("min_runs_per_family", "must be >= 1"));
+    if limits.min_runs_per_family == 0 || limits.min_runs_per_family > MAX_MIN_RUNS_PER_FAMILY {
+        return Err(bad("min_runs_per_family", "must be in 1..=10000"));
     }
     if limits.max_candidate_sessions == 0
         || limits.max_candidate_sessions > MAX_CANDIDATE_SESSIONS_CAP
@@ -118,7 +119,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_attribution_bounds() {
-        let cases: [(&str, Mutate); 14] = [
+        let cases: [(&str, Mutate); 15] = [
             ("min_precision_bp", |l| l.min_precision_bp = 0),
             ("min_precision_bp", |l| l.min_precision_bp = 10_001),
             ("max_undetermined_bp", |l| l.max_undetermined_bp = 10_001),
@@ -137,6 +138,7 @@ mod tests {
                 l.max_bind_latency_p99_ms = 60_001
             }),
             ("min_runs_per_family", |l| l.min_runs_per_family = 0),
+            ("min_runs_per_family", |l| l.min_runs_per_family = 10_001),
             ("max_candidate_sessions", |l| l.max_candidate_sessions = 0),
             ("max_candidate_sessions", |l| l.max_candidate_sessions = 17),
         ];

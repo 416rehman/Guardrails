@@ -7,10 +7,130 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
-use grdr_session_join::{AttributionScope, EvidenceGrade, HostExclusivity, SharedHostBindingMode};
+use grdr_session_join::{
+    AttributionScope, EvidenceGrade, HostAttributionPolicy, HostExclusivity, SharedHostBindingMode,
+};
+use serde::{Deserialize, Serialize};
 
-use crate::catalogue::{AgentAttributionSpec, HostPlatform, SharedHostSurfaceSpec};
+use crate::catalogue::AgentManifest;
 use crate::catalogue_parse::{cat_err, clean_str_list, req_str, validate_slug_id};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostPlatform {
+    Linux,
+    Macos,
+    Windows,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedHostSurfaceSpec {
+    pub surface: String,
+    pub shared_host: String,
+    pub exclusivity: HostExclusivity,
+    pub min_attribution_grade: EvidenceGrade,
+    pub attribution_scope: AttributionScope,
+    pub scope_by_os: BTreeMap<HostPlatform, AttributionScope>,
+    pub binding_mode: SharedHostBindingMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAttributionSpec {
+    pub default_scope: AttributionScope,
+    pub min_attribution_grade: EvidenceGrade,
+    pub exec_tags: Vec<String>,
+    pub hosts: Vec<SharedHostSurfaceSpec>,
+}
+
+impl HostPlatform {
+    #[must_use]
+    pub const fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::Macos
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Self::Windows
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            Self::Linux
+        }
+    }
+
+    #[must_use]
+    pub const fn all() -> [Self; 3] {
+        [Self::Linux, Self::Macos, Self::Windows]
+    }
+
+    #[must_use]
+    pub fn parse_yaml_str(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "linux" => Some(Self::Linux),
+            "macos" => Some(Self::Macos),
+            "windows" => Some(Self::Windows),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Linux => "linux",
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+        }
+    }
+}
+
+impl Default for AgentAttributionSpec {
+    fn default() -> Self {
+        Self {
+            default_scope: AttributionScope::PerAction,
+            min_attribution_grade: EvidenceGrade::Grade1,
+            exec_tags: Vec::new(),
+            hosts: Vec::new(),
+        }
+    }
+}
+
+impl SharedHostSurfaceSpec {
+    #[must_use]
+    pub fn scope_for(&self, platform: HostPlatform) -> AttributionScope {
+        self.scope_by_os
+            .get(&platform)
+            .copied()
+            .unwrap_or(self.attribution_scope)
+    }
+}
+
+impl AgentManifest {
+    #[must_use]
+    pub fn shared_host_surface(&self, surface: &str) -> Option<&SharedHostSurfaceSpec> {
+        self.attribution
+            .hosts
+            .iter()
+            .find(|h| h.surface.eq_ignore_ascii_case(surface))
+    }
+
+    #[must_use]
+    pub fn attribution_policy_for(
+        &self,
+        surface: &str,
+        platform: HostPlatform,
+    ) -> HostAttributionPolicy {
+        if let Some(spec) = self.shared_host_surface(surface) {
+            return HostAttributionPolicy {
+                host_exclusivity: spec.exclusivity,
+                attribution_scope: spec.scope_for(platform),
+                min_attribution_grade: spec.min_attribution_grade,
+                binding_mode: spec.binding_mode,
+            };
+        }
+        HostAttributionPolicy::default()
+    }
+}
 
 pub(crate) fn parse_attribution_spec(
     agent_map: &BTreeMap<String, YamlValue>,
@@ -36,11 +156,18 @@ pub(crate) fn parse_attribution_spec(
         Some(v) => parse_grade_value(v, "attribution.min_attribution_grade", 1, agent_id)?,
     };
     let exec_tags = clean_str_list(attr_map, "exec_tags", "GRDR-AGENTS-0004")?;
+    let mut seen_tags = BTreeSet::new();
     for tag in &exec_tags {
         if !is_valid_env_tag_name(tag) {
             return Err(cat_err(
                 "GRDR-AGENTS-0004",
                 format!("invalid exec_tag `{tag}` in `{agent_id}`"),
+            ));
+        }
+        if !seen_tags.insert(tag.to_ascii_lowercase()) {
+            return Err(cat_err(
+                "GRDR-AGENTS-0004",
+                format!("duplicate exec_tag `{tag}` in `{agent_id}`"),
             ));
         }
     }
@@ -104,7 +231,7 @@ fn parse_single_host(
 ) -> Result<SharedHostSurfaceSpec, CodedError> {
     let surface = req_str(host_map, "surface", "GRDR-AGENTS-0004")?;
     validate_slug_id(&surface, "GRDR-AGENTS-0004")?;
-    if !surfaces.is_empty() && !surfaces.iter().any(|s| s.eq_ignore_ascii_case(&surface)) {
+    if !surfaces.iter().any(|s| s.eq_ignore_ascii_case(&surface)) {
         return Err(cat_err(
             "GRDR-AGENTS-0004",
             format!("attribution host surface `{surface}` not declared in `{agent_id}.surfaces`"),
@@ -141,6 +268,19 @@ fn parse_single_host(
         None => BTreeMap::new(),
         Some(v) => parse_scope_by_os(v, agent_id)?,
     };
+    if exclusivity == HostExclusivity::SessionExclusive
+        && (attribution_scope == AttributionScope::InstanceLevel
+            || scope_by_os
+                .values()
+                .any(|&s| s == AttributionScope::InstanceLevel))
+    {
+        return Err(cat_err(
+            "GRDR-AGENTS-0004",
+            format!(
+                "surface `{surface}` in `{agent_id}` cannot combine session-exclusive with instance-level"
+            ),
+        ));
+    }
     let binding_mode = match host_map.get("binding_mode") {
         None => SharedHostBindingMode::StrictK5AndDirectChild,
         Some(v) => parse_binding_mode_value(v, agent_id)?,
@@ -176,7 +316,15 @@ fn parse_scope_by_os(
             )
         })?;
         let scope = parse_scope_value(raw_scope, "scope_by_os", agent_id)?;
-        out.insert(platform, scope);
+        if out.insert(platform, scope).is_some() {
+            return Err(cat_err(
+                "GRDR-AGENTS-0004",
+                format!(
+                    "duplicate OS `{}` in `{agent_id}` scope_by_os",
+                    platform.as_str()
+                ),
+            ));
+        }
     }
     Ok(out)
 }

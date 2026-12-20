@@ -400,6 +400,7 @@ pub(crate) fn build_brokered_hop_run(profile: &HostTelemetryProfile, idx: usize)
             consistency_valid: true,
             is_registered_stamp: true,
             heuristic_weight: 100,
+            session_id: Some(sid.clone()),
         });
     }
 

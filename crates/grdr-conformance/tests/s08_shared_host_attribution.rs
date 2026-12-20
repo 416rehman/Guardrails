@@ -405,6 +405,7 @@ fn shared_credential_brokered_separates_even_under_instance_level_policy() {
             consistency_valid: true,
             is_registered_stamp: true,
             heuristic_weight: 100,
+            session_id: Some("ses-shared-1".into()),
         }],
         ..SharedHostEffectInput::default()
     };

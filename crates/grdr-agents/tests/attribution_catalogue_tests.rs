@@ -64,15 +64,27 @@ fn embedded_catalogue_attribution_scopes_match_shared_host_policies() {
         assert_eq!(pol.min_attribution_grade, EvidenceGrade::Grade2);
     }
 
-    for cli_only in ["gemini-cli", "aider", "opencode", "pi"] {
+    for cli_only in [
+        "gemini-cli",
+        "aider",
+        "opencode",
+        "pi",
+        "auggie",
+        "factory-droid",
+    ] {
         let m = cat.resolve(cli_only).expect(cli_only);
-        assert!(m.attribution.hosts.is_empty());
+        assert!(
+            m.attribution
+                .hosts
+                .iter()
+                .all(|h| h.exclusivity == HostExclusivity::SessionExclusive)
+        );
         let pol = m.attribution_policy_for("cli", HostPlatform::Linux);
         assert_eq!(pol.host_exclusivity, HostExclusivity::SessionExclusive);
         assert_eq!(pol.attribution_scope, AttributionScope::PerAction);
     }
 
-    // Any IDE or shared surface without an explicit passing manifest fails closed to instance-level.
+    // Any surface without an explicit passing or session-exclusive entry fails closed.
     let aider = cat.resolve("aider").expect("aider manifest");
     let undeclared_ide = aider.attribution_policy_for("ide-extension", HostPlatform::Linux);
     assert_eq!(undeclared_ide.host_exclusivity, HostExclusivity::SharedHost);
@@ -81,6 +93,21 @@ fn embedded_catalogue_attribution_scopes_match_shared_host_policies() {
         AttributionScope::InstanceLevel
     );
     assert_eq!(undeclared_ide.min_attribution_grade, EvidenceGrade::Grade2);
+
+    let undeclared_cli = AgentCatalogue::from_agent_yamls([r#"schema: grdr.catalogue/v1alpha1
+id: undeclared-cli
+name: UndeclaredCli
+surfaces: [cli]
+routes:
+  state_dirs: [.uc]
+hook:
+  supported: false
+"#])
+    .expect("undeclared cli manifest parses");
+    let uc = undeclared_cli.resolve("undeclared-cli").expect("uc");
+    let uc_pol = uc.attribution_policy_for("cli", HostPlatform::Linux);
+    assert_eq!(uc_pol.host_exclusivity, HostExclusivity::SharedHost);
+    assert_eq!(uc_pol.attribution_scope, AttributionScope::InstanceLevel);
 
     for (manifest, host) in cat.shared_host_entries() {
         for platform in HostPlatform::all() {
@@ -226,6 +253,101 @@ hook:
   supported: false
 attribution:
   exec_tags: [lowercase_invalid]
+"#,
+        ),
+        (
+            "duplicate exec_tag",
+            r#"schema: grdr.catalogue/v1alpha1
+id: dup-tag
+name: DupTag
+surfaces: [cli]
+routes:
+  state_dirs: [.bad]
+hook:
+  supported: false
+attribution:
+  exec_tags: [CLAUDE_CODE_SESSION_ID, CLAUDE_CODE_SESSION_ID]
+"#,
+        ),
+        (
+            "contradictory session-exclusive with instance-level",
+            r#"schema: grdr.catalogue/v1alpha1
+id: bad-combo
+name: BadCombo
+surfaces: [cli]
+routes:
+  state_dirs: [.bad]
+hook:
+  supported: false
+attribution:
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      attribution_scope: instance-level
+"#,
+        ),
+        (
+            "host entry when surfaces is empty",
+            r#"schema: grdr.catalogue/v1alpha1
+id: empty-surfaces
+name: EmptySurfaces
+surfaces: []
+routes:
+  state_dirs: [.bad]
+hook:
+  supported: false
+attribution:
+  hosts:
+    - surface: cli
+      shared_host: cli
+"#,
+        ),
+        (
+            "duplicate OS key in scope_by_os after trim",
+            r#"schema: grdr.catalogue/v1alpha1
+id: dup-os
+name: DupOs
+surfaces: [ide-extension]
+routes:
+  state_dirs: [.bad]
+hook:
+  supported: false
+attribution:
+  hosts:
+    - surface: ide-extension
+      shared_host: vscode
+      scope_by_os:
+        linux: instance-level
+        " linux ": per-action
+"#,
+        ),
+        (
+            "non-sequence attribution.hosts",
+            r#"schema: grdr.catalogue/v1alpha1
+id: bad-hosts-type
+name: BadHostsType
+surfaces: [cli]
+routes:
+  state_dirs: [.bad]
+hook:
+  supported: false
+attribution:
+  hosts: not-a-list
+"#,
+        ),
+        (
+            "non-map attribution.hosts entry",
+            r#"schema: grdr.catalogue/v1alpha1
+id: bad-host-item
+name: BadHostItem
+surfaces: [cli]
+routes:
+  state_dirs: [.bad]
+hook:
+  supported: false
+attribution:
+  hosts: [cli]
 "#,
         ),
     ];
