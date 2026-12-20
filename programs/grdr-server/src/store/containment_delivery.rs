@@ -18,6 +18,7 @@ use grdr_model::{
 };
 use grdr_proto::common::CollectionKind;
 
+use super::surfaces_exports::{OutboxMode, org_owns_device};
 use super::{AppState, MAX_RETAINED_EVENTS, StoreData};
 
 const SWEEP_AGENT: &str = "grdr-server";
@@ -153,15 +154,13 @@ fn session_devices(guard: &StoreData, org_id: &str, session_id: &str) -> BTreeSe
 }
 
 /// The devices of `org_id` that must confirm `record`.
-fn expected_devices(guard: &StoreData, org_id: &str, record: &ContainmentRecord) -> Vec<String> {
-    let in_org = |device_id: &String| {
-        guard
-            .respond
-            .device_orgs
-            .get(device_id)
-            .map_or(crate::auth::DEFAULT_TENANT, String::as_str)
-            == org_id
-    };
+pub(super) fn expected_devices(
+    guard: &StoreData,
+    org_id: &str,
+    record: &ContainmentRecord,
+    local: bool,
+) -> Vec<String> {
+    let in_org = |device_id: &String| org_owns_device(guard, org_id, device_id, local);
     match record.scope {
         KillScope::Organisation => guard
             .devices
@@ -240,6 +239,7 @@ impl AppState {
         if !self.holds_store_writer() {
             return Ok(());
         }
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let max_wait_s =
             i64::try_from(self.limits.uplink.schedule.kill_delivery_max_s).unwrap_or(i64::MAX);
         let mut guard = self.inner.write().await;
@@ -256,7 +256,7 @@ impl AppState {
             let overdue =
                 expire_and_collect_overdue(&mut guard, &org_id, now, max_wait_s, &mut expired);
             for (record, waited_s) in overdue {
-                for device_id in expected_devices(&guard, &org_id, &record) {
+                for device_id in expected_devices(&guard, &org_id, &record, local) {
                     let finding_id = delivery_finding_id(&record.id, &device_id);
                     let known = guard.findings.iter().any(|f| f.id == finding_id)
                         || raised.iter().any(|(_, f)| f.id == finding_id);

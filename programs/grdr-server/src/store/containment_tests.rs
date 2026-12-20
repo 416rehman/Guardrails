@@ -692,3 +692,29 @@ async fn sweep_prunes_session_devices_for_orgs_without_containments() {
             .contains_key("org-idle")
     );
 }
+
+#[tokio::test]
+async fn shared_mode_never_assigns_unowned_devices_to_default_tenant() {
+    let fleet = Fleet::new();
+    let unassigned = fleet.device("dev-unassigned").await;
+    let org_record = fleet.freeze(KillScope::Organisation, "*").await;
+    let device_record = fleet.freeze(KillScope::Device, &unassigned.id).await;
+    let session_record = fleet.freeze_session("sess-unowned").await;
+    let mut guard = fleet.state.inner.write().await;
+    guard.respond.device_orgs.remove(&unassigned.id);
+    guard.record_session_device(DEFAULT_TENANT, "sess-unowned", &unassigned.id, None);
+    for record in [&org_record, &device_record, &session_record] {
+        assert!(
+            super::containment_delivery::expected_devices(&guard, DEFAULT_TENANT, record, false)
+                .is_empty(),
+            "shared mode must exclude unassigned device for scope {:?}",
+            record.scope
+        );
+        assert_eq!(
+            super::containment_delivery::expected_devices(&guard, DEFAULT_TENANT, record, true),
+            [unassigned.id.as_str()],
+            "local mode keeps unassigned device under DEFAULT_TENANT for scope {:?}",
+            record.scope
+        );
+    }
+}
