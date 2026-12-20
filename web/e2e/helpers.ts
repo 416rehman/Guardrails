@@ -20,7 +20,8 @@ export const test = baseTest.extend({
       (url) => {
         if (consoleOrigin && consoleTok && url.origin === consoleOrigin) {
           return (
-            url.pathname.startsWith("/grdr.api.") && !url.pathname.endsWith("/LiveEvents")
+            (url.pathname.startsWith("/grdr.api.") && !url.pathname.endsWith("/LiveEvents")) ||
+            url.pathname.startsWith("/v1/")
           );
         }
         if (operatorOrigin && operatorTok && url.origin === operatorOrigin) {
