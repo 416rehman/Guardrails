@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 
 use grdr_agents::{AgentCatalogue, discover_local_agents};
 use grdr_model::{AssuranceLevel, ContainmentRecord, GrantScope, Mode, Verdict};
-use grdr_schema::special_actions::{SpecialActionClass, special_action_class};
 use grdr_store_local::daemon_codecs::decode_receipt_list_json;
 use grdr_strings::MessageKey;
 use grdr_ui_model::{
@@ -293,9 +292,6 @@ fn query_daemon_snapshot(
             rule_title: approval.request.rule_title.clone(),
         })
         .collect();
-    let receipt_kill_active = raw_receipts.last().is_some_and(|r| {
-        r.rule_id.as_deref().and_then(special_action_class) == Some(SpecialActionClass::KillSwitch)
-    });
     for r in raw_receipts {
         let verdict_kind = match r.verdict {
             Verdict::Allow => "allow",
@@ -358,20 +354,21 @@ fn query_daemon_snapshot(
     let now = Timestamp::now();
     let contained = status_containments
         .as_ref()
-        .map_or(receipt_kill_active, |records| {
+        .map_or(health.contained, |records| {
             records.iter().any(|record| record.is_enforcing(now))
         });
     let sync = LiveSyncInput {
         install_profile,
         device_os,
         device_name: device_name.to_owned(),
-        daemon_version: None,
+        daemon_version: health.daemon_version.clone(),
         organization_name: health
             .uplink_alive
             .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[])),
         contained,
         daemon_degraded_reason: degraded_reason,
-        stale_bundle: None,
+        stale_bundle: health.stale_bundle,
+        active_pack_ids: health.active_pack_ids.clone(),
         spool_backlog: health.spool_bytes,
         receipts_total: health.receipts_total,
         cluster_cap: usize::try_from(limits.desktop_cluster_cap).unwrap_or(usize::MAX),

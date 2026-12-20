@@ -110,6 +110,12 @@ fn verify_own_signer(req: &SignDraftRequest<'_>) -> Result<(), UpdateError> {
             own.environment, req.environment
         )));
     }
+    if own.custody != req.custody {
+        return Err(UpdateError::UnauthorizedRoot(format!(
+            "`{role}` contributed a key held as `{}`, but this signer holds it as `{}`",
+            own.custody, req.custody
+        )));
+    }
     if own.key_id != req.keypair.key_id() || own.public_key_b64 != req.keypair.public_key_b64() {
         return Err(UpdateError::UnauthorizedRoot(format!(
             "the key held for `{role}` is not the key `{role}` contributed"

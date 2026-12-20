@@ -144,13 +144,14 @@ pub(crate) fn query_live_snapshot(
         install_profile,
         device_os,
         device_name: device_name.to_owned(),
-        daemon_version: None,
+        daemon_version: health.daemon_version.clone(),
         organization_name: health
             .uplink_alive
             .then(|| say(detect_locale(), MessageKey::ManagedOrgUnnamed, &[])),
         contained: health.contained,
         daemon_degraded_reason: degraded_reason,
-        stale_bundle: None,
+        stale_bundle: health.stale_bundle,
+        active_pack_ids: health.active_pack_ids.clone(),
         spool_backlog: health.spool_bytes,
         receipts_total: health.receipts_total,
         cluster_cap: usize::try_from(limits.desktop_cluster_cap).unwrap_or(usize::MAX),

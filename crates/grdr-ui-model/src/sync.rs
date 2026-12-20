@@ -59,6 +59,8 @@ pub struct LiveSyncInput {
     pub daemon_degraded_reason: Option<String>,
     /// `None` while the daemon does not report whether its rules are stale.
     pub stale_bundle: Option<bool>,
+    /// Packs the daemon reports as applied; empty while it reports none.
+    pub active_pack_ids: Vec<String>,
     pub spool_backlog: u64,
     /// Receipts the daemon holds in total; `receipts` is only the newest window of them.
     pub receipts_total: u64,
@@ -338,16 +340,11 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
             &[("ask", &ask_text), ("blocked", &blocked_text)],
         )
     };
-    let active_packs: Vec<String> = {
-        let mut ids: Vec<String> = input
-            .rules
-            .iter()
-            .map(|r| sanitize_untrusted_text(&r.pack_id))
-            .collect();
-        ids.sort();
-        ids.dedup();
-        ids
-    };
+    let active_packs: Vec<String> = input
+        .active_pack_ids
+        .iter()
+        .map(|id| sanitize_untrusted_text(id))
+        .collect();
 
     let conditions: Vec<HealthConditionVm> = input
         .conditions
