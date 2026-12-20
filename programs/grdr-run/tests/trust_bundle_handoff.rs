@@ -127,17 +127,21 @@ async fn export_through_proxy(
     Ok(grant)
 }
 
-fn launch_request(root: &TestRoot, grant: Option<TrustBundleGrant>) -> LaunchRequestSpec {
+fn launch_request_with_strategy(
+    root: &TestRoot,
+    strategy: ContainmentStrategy,
+    grant: Option<TrustBundleGrant>,
+) -> LaunchRequestSpec {
     LaunchRequestSpec {
         session_id: "sess-tbh-01".into(),
-        tool_call_id: Some("tool-1".into()),
+        tool_call_id: (strategy == ContainmentStrategy::WrapTools).then(|| "tool-1".into()),
         agent_name: "agent-x".into(),
         program: "echo".into(),
         args: vec!["ok".into()],
         workspace_root: root.workspace(),
         protected_paths: Vec::new(),
         state_dirs: Vec::new(),
-        strategy: ContainmentStrategy::WrapTools,
+        strategy,
         agent_has_native_sandbox: false,
         host_os: HostOsKind::current(),
         profile: InstallProfile::Protected,
@@ -148,6 +152,16 @@ fn launch_request(root: &TestRoot, grant: Option<TrustBundleGrant>) -> LaunchReq
         macos_supervise: None,
         trust_bundle: grant,
     }
+}
+
+fn launch_request(root: &TestRoot, grant: Option<TrustBundleGrant>) -> LaunchRequestSpec {
+    // Profiled macOS sessions cannot grant Seatbelt read access to the bundle yet (#1260).
+    let strategy = if cfg!(target_os = "macos") {
+        ContainmentStrategy::RequestOnly
+    } else {
+        ContainmentStrategy::WrapTools
+    };
+    launch_request_with_strategy(root, strategy, grant)
 }
 
 fn session_env(cmd: &std::process::Command) -> BTreeMap<String, String> {
@@ -338,4 +352,21 @@ fn a_grant_that_does_not_point_at_its_own_file_stops_the_launch() {
     let err = build_launch_plan(&launch_request(&root, Some(relative)), &BTreeMap::new())
         .expect_err("the bundle path must be absolute");
     assert!(matches!(err, RunError::InvalidPlan(_)), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profiled_macos_session_refuses_a_trust_bundle() {
+    let root = TestRoot::new().unwrap();
+    let bundle = root.0.join("bundle.pem").to_string_lossy().into_owned();
+    let grant = TrustBundleGrant {
+        path: bundle.clone(),
+        env: BTreeMap::from([("SSL_CERT_FILE".to_owned(), bundle)]),
+    };
+    let mut req = launch_request_with_strategy(&root, ContainmentStrategy::WrapTools, Some(grant));
+    req.host_os = HostOsKind::MacOs;
+    let err =
+        build_launch_plan(&req, &BTreeMap::new()).expect_err("Seatbelt cannot read the bundle");
+    assert!(matches!(err, RunError::TrustBundle(_)), "{err}");
+    assert!(err.to_string().starts_with("GRDR-RUN-0008"));
 }
