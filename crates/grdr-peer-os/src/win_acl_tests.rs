@@ -110,7 +110,10 @@ fn protected_helpers_refuse_foreign_owner_without_mutating_dacl() {
         .expect("proxy")
         .service_sid;
     let caller_sid = crate::win_peer::current_process_sid().expect("caller sid");
-    if crate::win_acl_sddl::is_privileged_os_filesystem_sid(&caller_sid) {
+    // Elevated admin processes create files owned by Administrators, which Protected helpers accept.
+    let elevated = crate::win_peer::windows_pid_is_elevated_admin(std::process::id())
+        .expect("elevation probe");
+    if elevated || crate::win_acl_sddl::is_privileged_os_filesystem_sid(&caller_sid) {
         return;
     }
 

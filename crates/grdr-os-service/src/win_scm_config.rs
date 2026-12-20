@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+#[cfg(any(windows, test))]
 use crate::ServiceError;
 
 #[cfg(any(windows, test))]
