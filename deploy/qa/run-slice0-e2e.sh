@@ -22,12 +22,16 @@ INGEST_SOCK="${GRDR_SENSOR_INGEST_ENDPOINT:-${RUN_DIR}/sensor-ingest.sock}"
 MISSING_SOCK="${RUN_DIR}/missing-decide.sock"
 DAEMON_LOG="$HOME/grdr-daemon.log"
 DAEMON_PID=""
+HOOK_OUT_FILE=""
+HOOK_ERR_FILE=""
 
 cleanup() {
   if [ -n "${DAEMON_PID}" ] && kill -0 "${DAEMON_PID}" 2>/dev/null; then
     kill "${DAEMON_PID}" 2>/dev/null || true
     wait "${DAEMON_PID}" 2>/dev/null || true
   fi
+  if [ -n "${HOOK_OUT_FILE}" ]; then rm -f "${HOOK_OUT_FILE}"; fi
+  if [ -n "${HOOK_ERR_FILE}" ]; then rm -f "${HOOK_ERR_FILE}"; fi
 }
 trap cleanup EXIT
 
@@ -188,41 +192,51 @@ echo "[5/7] Exercising grdr-hook over OS peer IPC (Allow, Block, Ask, and offlin
 printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"git status"}}' "$SESSION_ID" \
   | grdr-hook --socket "$DECIDE_SOCK" --state-dir "$DAEMON_STATE_DIR" --agent claude-code
 
-set +e
-BLOCK_CONTROL_OUT="$(printf '{"session_id":"%s","tool_name":"Write","tool_input":{"file_path":".claude/settings.json"}}' "$SESSION_ID" \
-  | grdr-hook --socket "$DECIDE_SOCK" --state-dir "$DAEMON_STATE_DIR" --agent claude-code 2>&1)"
-BLOCK_CONTROL_RC=$?
+HOOK_OUT_FILE="$(mktemp "${RUN_DIR}/hook-out.XXXXXX")"
+HOOK_ERR_FILE="$(mktemp "${RUN_DIR}/hook-err.XXXXXX")"
+verify_claude_deny() {
+  local label="$1"
+  local sock="$2"
+  local payload="$3"
+  local rc=0
+  set +e
+  printf '%s' "$payload" \
+    | grdr-hook --socket "$sock" --state-dir "$DAEMON_STATE_DIR" --agent claude-code \
+    >"$HOOK_OUT_FILE" 2>"$HOOK_ERR_FILE"
+  rc=$?
+  set -e
+  python3 - "$label" "$rc" "$HOOK_OUT_FILE" "$HOOK_ERR_FILE" <<'PY'
+import json, pathlib, sys
+label, rc, out_path, err_path = sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4])
+stdout = out_path.read_text(encoding="utf-8", errors="replace")
+stderr = err_path.read_text(encoding="utf-8", errors="replace")
+if rc != 0:
+    raise SystemExit(f"ERROR: expected exit 0 with deny reply for {label}, got {rc}: {stderr.strip() or stdout.strip()}")
+try:
+    payload = json.loads(stdout)
+except ValueError as err:
+    raise SystemExit(f"ERROR: {label} emitted invalid JSON reply ({type(err).__name__}): {stdout.strip()}")
+hook_out = payload.get("hookSpecificOutput") if isinstance(payload, dict) else None
+if not isinstance(hook_out, dict):
+    raise SystemExit(f"ERROR: {label} missing hookSpecificOutput: {payload!r}")
+if hook_out.get("hookEventName") != "PreToolUse":
+    raise SystemExit(f"ERROR: {label} expected hookEventName PreToolUse, got {hook_out.get('hookEventName')!r}")
+if hook_out.get("permissionDecision") != "deny":
+    raise SystemExit(f"ERROR: {label} expected permissionDecision deny, got {hook_out.get('permissionDecision')!r}")
+reason = hook_out.get("permissionDecisionReason")
+if not isinstance(reason, str) or not reason.strip():
+    raise SystemExit(f"ERROR: {label} missing permissionDecisionReason: {payload!r}")
+if not stderr.strip():
+    raise SystemExit(f"ERROR: {label} missing denial reason on stderr")
+PY
+}
 
-BLOCK_BYPASS_OUT="$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"git commit --no-verify"}}' "$SESSION_ID" \
-  | grdr-hook --socket "$DECIDE_SOCK" --state-dir "$DAEMON_STATE_DIR" --agent claude-code 2>&1)"
-BLOCK_BYPASS_RC=$?
-
-ASK_DELETE_OUT="$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/slice0-e2e-target"}}' "$SESSION_ID" \
-  | grdr-hook --socket "$DECIDE_SOCK" --state-dir "$DAEMON_STATE_DIR" --agent claude-code 2>&1)"
-ASK_DELETE_RC=$?
-
-FAILSAFE_OUT="$(printf '{"session_id":"%s-offline","tool_name":"Write","tool_input":{"file_path":".claude/settings.json"}}' "$SESSION_ID" \
-  | grdr-hook --socket "$MISSING_SOCK" --state-dir "$DAEMON_STATE_DIR" --agent claude-code 2>&1)"
-FAILSAFE_RC=$?
-set -e
-
-if [ "$BLOCK_CONTROL_RC" -ne 2 ]; then
-  echo "ERROR: expected exit 2 for control-file write, got $BLOCK_CONTROL_RC: $BLOCK_CONTROL_OUT" >&2
-  exit 1
-fi
-if [ "$BLOCK_BYPASS_RC" -ne 2 ]; then
-  echo "ERROR: expected exit 2 for --no-verify, got $BLOCK_BYPASS_RC: $BLOCK_BYPASS_OUT" >&2
-  exit 1
-fi
-if [ "$ASK_DELETE_RC" -ne 2 ]; then
-  echo "ERROR: expected exit 2 for rm -rf, got $ASK_DELETE_RC: $ASK_DELETE_OUT" >&2
-  exit 1
-fi
-if [ "$FAILSAFE_RC" -ne 2 ]; then
-  echo "ERROR: expected exit 2 for offline failsafe, got $FAILSAFE_RC: $FAILSAFE_OUT" >&2
-  exit 1
-fi
-echo "hook verdicts ok: control-file=$BLOCK_CONTROL_RC bypass=$BLOCK_BYPASS_RC rm-rf=$ASK_DELETE_RC offline-failsafe=$FAILSAFE_RC"
+verify_claude_deny "control-file write" "$DECIDE_SOCK" "{\"session_id\":\"${SESSION_ID}\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\".claude/settings.json\"}}"
+verify_claude_deny "--no-verify" "$DECIDE_SOCK" "{\"session_id\":\"${SESSION_ID}\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git commit --no-verify\"}}"
+verify_claude_deny "rm -rf" "$DECIDE_SOCK" "{\"session_id\":\"${SESSION_ID}\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"rm -rf /tmp/slice0-e2e-target\"}}"
+verify_claude_deny "offline failsafe" "$MISSING_SOCK" "{\"session_id\":\"${SESSION_ID}-offline\",\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\".claude/settings.json\"}}"
+rm -f "$HOOK_OUT_FILE" "$HOOK_ERR_FILE"
+echo "hook verdicts ok: control-file=deny bypass=deny rm-rf=deny offline-failsafe=deny"
 
 echo "[6/7] Verifying signed audit checkpoint and hash-chained WAL via grdr audit verify"
 if [ ! -f "${DAEMON_STATE_DIR}/audit.checkpoint" ]; then
