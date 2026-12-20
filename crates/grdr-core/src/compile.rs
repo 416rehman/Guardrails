@@ -14,7 +14,8 @@ use grdr_fastpath::{
     encode_binary_floor, encoded_binary_floor_size, evaluate_floor_entries,
 };
 use grdr_model::{
-    ActionClass, CompiledFloorRule, CompiledFloorTable, Mode, PolicyPack, SessionLabel, Verdict,
+    ActionClass, CompiledFloorRule, CompiledFloorTable, FloorPattern, Mode, PolicyPack, PolicyRule,
+    SessionLabel, Verdict,
 };
 
 use crate::analyze::normalize_attempt_target;
@@ -30,6 +31,8 @@ pub fn compile_floor_table(packs: &[PolicyPack], now: Timestamp) -> CompiledFloo
     let mut rules = Vec::new();
     for pack in packs {
         for rule in &pack.rules {
+            let lowered = crate::policy::with_lowered_patterns(rule);
+            let rule = &*lowered;
             if !is_floor_eligible_rule(rule) {
                 continue;
             }
@@ -37,11 +40,12 @@ pub fn compile_floor_table(packs: &[PolicyPack], now: Timestamp) -> CompiledFloo
                 Some(cedar) => crate::policy::extract_policy_actions_for_compile(cedar),
                 None => rule.matcher.action_classes.clone(),
             };
+            let (target_contains, target_prefixes) = static_floor_patterns(rule);
             rules.push(CompiledFloorRule {
                 rule_id: rule.id.clone(),
                 action_classes,
-                target_prefixes: rule.matcher.target_prefixes.clone(),
-                target_contains: rule.matcher.target_contains.clone(),
+                target_prefixes,
+                target_contains,
                 agents: rule.matcher.agents.clone(),
                 verdict: Verdict::Deny,
                 reason: rule.reason_template.clone(),
@@ -56,6 +60,20 @@ pub fn compile_floor_table(packs: &[PolicyPack], now: Timestamp) -> CompiledFloo
         key_id: None,
         signature: None,
     }
+}
+
+/// The substring and prefix patterns of `rule` as owned lists, from the one lowering every floor
+/// compiler reads (`PolicyRule::floor_patterns`).
+fn static_floor_patterns(rule: &PolicyRule) -> (Vec<String>, Vec<String>) {
+    let (mut contains, mut prefixes) = (Vec::new(), Vec::new());
+    for pattern in rule.floor_patterns() {
+        match pattern {
+            FloorPattern::Contains(text) => contains.push(text.to_owned()),
+            FloorPattern::Prefix(text) => prefixes.push(text.to_owned()),
+            FloorPattern::Any => {}
+        }
+    }
+    (contains, prefixes)
 }
 
 fn has_non_bypass_facts(body: &str) -> bool {
@@ -82,12 +100,14 @@ fn has_non_bypass_facts(body: &str) -> bool {
     false
 }
 
-fn is_floor_eligible_rule(rule: &grdr_model::PolicyRule) -> bool {
+fn is_floor_eligible_rule(rule: &PolicyRule) -> bool {
     if !rule.enabled || rule.mode != Mode::Block || !rule.locked {
         return false;
     }
-    let has_matchers =
-        !rule.matcher.target_prefixes.is_empty() || !rule.matcher.target_contains.is_empty();
+    let has_matchers = {
+        let (contains, prefixes) = static_floor_patterns(rule);
+        !contains.is_empty() || !prefixes.is_empty()
+    };
     let Some(cedar) = rule.cedar.as_deref().filter(|s| !s.trim().is_empty()) else {
         return !rule.matcher.action_classes.is_empty() && has_matchers;
     };

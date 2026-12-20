@@ -316,6 +316,12 @@ pub(crate) fn verdict_cache_key(
     push_len(&mut buf, attempt.action_class.as_str());
     push_len(&mut buf, &format!("{:?}", attempt.control_point));
     push_len(&mut buf, &attempt.target);
+    push_len(&mut buf, &attempt.secondary_actions.len().to_string());
+    for effect in &attempt.secondary_actions {
+        push_len(&mut buf, effect.action_class.as_str());
+        push_len(&mut buf, &effect.command);
+        push_len(&mut buf, &effect.target);
+    }
     append_options_key(&mut buf, options);
     domain_sha256_hex("grdr.engine.verdict-cache.v2", buf.as_bytes())
 }

@@ -22,6 +22,8 @@ pub struct McpServerEntry {
     pub transport: String,
     pub command: String,
     pub source_agent: String,
+    #[serde(default)]
+    pub source_agents: Vec<String>,
     pub config_path: String,
     pub pinned: bool,
 }

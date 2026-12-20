@@ -712,6 +712,9 @@ describe("Server-checked confirmations web client and UI", () => {
             idle_expires_at: 2_000_000_000,
           });
         }
+        if (path === "/auth/webauthn/credentials") {
+          return jsonResp([{ id: "cred-1", label: "Laptop", created_at: 1_700_000_000, removable: true }]);
+        }
         if (path === "/auth/webauthn/step-up/start") {
           return jsonResp({ id: "chl-1", options: { publicKey: { challenge: "dGVzdA" } } });
         }

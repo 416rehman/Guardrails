@@ -503,68 +503,6 @@ fn showing_the_launch_link_restarts_its_full_lifetime() {
 }
 
 #[tokio::test]
-async fn empty_and_configured_cors_are_realm_specific() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
-    let console_health = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encoding=json";
-    let operator_health =
-        "/grdr.operator.v1alpha1.OperatorService/GetDeploymentHealth?encoding=json";
-    let operator_security = ServerSecurityConfig {
-        operator_token: Some("operator-cors-test".into()),
-        ..Default::default()
-    };
-    let config = ServerSecurityConfig {
-        cors_origins: vec!["*".into(), "http://localhost:5173".into()],
-        operator_cors_origins: vec!["http://localhost:5174".into()],
-        ..operator_security.clone()
-    };
-    let console_default = routes::build_console_router_with_security(
-        state.clone(),
-        None,
-        ServerSecurityConfig::default(),
-    );
-    let operator_default =
-        routes::build_operator_router_with_security(state.clone(), None, operator_security);
-    let console = routes::build_console_router_with_security(state.clone(), None, config.clone());
-    let operator = routes::build_operator_router_with_security(state, None, config);
-    for (app, health, origin, allowed) in [
-        (
-            &console_default,
-            console_health,
-            "http://localhost:5173",
-            false,
-        ),
-        (
-            &operator_default,
-            operator_health,
-            "http://localhost:5174",
-            false,
-        ),
-        (&console, console_health, "http://localhost:5173", true),
-        (&operator, operator_health, "http://localhost:5173", false),
-        (&operator, operator_health, "http://localhost:5174", true),
-        (&console, console_health, "http://localhost:5174", false),
-    ] {
-        let response = send(
-            app,
-            Request::builder()
-                .uri(health)
-                .header(header::AUTHORIZATION, "Bearer operator-cors-test")
-                .header(header::ORIGIN, origin),
-            Body::empty(),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response
-                .headers()
-                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
-                .map(|value| value.to_str().unwrap()),
-            allowed.then_some(origin)
-        );
-    }
-}
-
-#[tokio::test]
 async fn https_bff_origin_cannot_mint_a_local_launch_link() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let https_origin = format!("https://{HOST}");

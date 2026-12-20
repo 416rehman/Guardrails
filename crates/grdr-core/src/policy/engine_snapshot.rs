@@ -11,7 +11,7 @@ use grdr_model::{
 };
 use jiff::Timestamp;
 
-use super::engine::{Engine, MAX_TRACKED_SESSIONS};
+use super::engine::Engine;
 use super::engine_bundle::verify_grant_signature_for_bundle;
 use super::engine_snapshot_ext::{
     append_extended_session_bytes, append_written_files_bytes, validate_extended_session_entry,
@@ -338,7 +338,7 @@ impl Engine {
             .unwrap_or(0)
             .saturating_add(1);
         if !self.approval_streaks.contains_key(&session_id)
-            && self.approval_streaks.len() >= MAX_TRACKED_SESSIONS
+            && self.approval_streaks.len() >= self.session_join_limits.max_tracked_sessions
             && let Some(evict) = self
                 .approval_streaks
                 .keys()
@@ -353,7 +353,7 @@ impl Engine {
         self.session_state_seq = self.session_state_seq.saturating_add(1);
         if next_streak >= APPROVAL_STREAK_LIMIT {
             if !self.frozen_sessions.contains(&session_id)
-                && self.frozen_sessions.len() >= MAX_TRACKED_SESSIONS
+                && self.frozen_sessions.len() >= self.session_join_limits.max_tracked_sessions
             {
                 return Err(PolicyError::ValidationFailed {
                     rule_id: "grdr.approval-streak".into(),

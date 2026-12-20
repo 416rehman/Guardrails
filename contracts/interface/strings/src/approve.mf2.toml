@@ -534,3 +534,48 @@ max = 24
 risk = "safety"
 msg = "If you switch"
 
+
+["approve.cli.decision"]
+rust_variant = "ApproveCliDecision"
+desc = "Line the approval helper prints when it finishes without JSON; {outcome} is what was decided"
+max = 96
+risk = "safety"
+msg = '''
+.input {$outcome :string}
+{{Decision: {$outcome}}}
+'''
+
+["approve.outcome.deny"]
+rust_variant = "ApproveOutcomeDeny"
+desc = "Approval outcome: the action was refused"
+max = 32
+risk = "safety"
+msg = "Denied"
+
+["approve.outcome.allow_once"]
+rust_variant = "ApproveOutcomeAllowOnce"
+desc = "Approval outcome: the action was allowed one time"
+max = 32
+risk = "safety"
+msg = "Allowed once"
+
+["approve.outcome.allow_session"]
+rust_variant = "ApproveOutcomeAllowSession"
+desc = "Approval outcome: the action was allowed until the agent session ends"
+max = 48
+risk = "safety"
+msg = "Allowed until the session ends"
+
+["approve.outcome.allow_hour"]
+rust_variant = "ApproveOutcomeAllowHour"
+desc = "Approval outcome: the action was allowed for one hour"
+max = 40
+risk = "safety"
+msg = "Allowed for one hour"
+
+["approve.outcome.proposal_submitted"]
+rust_variant = "ApproveOutcomeProposalSubmitted"
+desc = "Approval outcome: a proposal was sent for another approver to decide"
+max = 40
+risk = "safety"
+msg = "Proposal submitted"

@@ -9,8 +9,7 @@ use grdr_core::policy::{
     lint_cedar_source_extended, validate_cedar_rule, verify_compile_down_subset,
 };
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, InstallProfile,
-    KillSwitchState, Verdict,
+    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, InstallProfile, Verdict,
 };
 use jiff::Timestamp;
 use libfuzzer_sys::fuzz_target;
@@ -72,13 +71,7 @@ fuzz_target!(|data: &[u8]| {
         user_id: Some("fuzz_user".into()),
         ..Default::default()
     };
-    let eval_out = evaluate(
-        &attempt,
-        &packs,
-        &[],
-        &KillSwitchState::Inactive,
-        Timestamp::UNIX_EPOCH,
-    );
+    let eval_out = evaluate(&attempt, &packs, &[], &[], Timestamp::UNIX_EPOCH);
     assert!(verify_compile_down_subset(
         &packs,
         std::slice::from_ref(&attempt),
