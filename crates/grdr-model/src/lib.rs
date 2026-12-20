@@ -54,6 +54,8 @@ mod capture_filter_tests;
 #[cfg(test)]
 mod secret_markers_tests;
 
+pub use grdr_proto::canonical::common_types::ProtoTimestamp;
+pub use grdr_proto::canonical::finding::{Suppression, SuppressionScope};
 pub use grdr_schema::{
     AuditLane, CommitmentClass, ContentKind, DataClass as CanonicalDataClass, FiveWayCommitments,
     capture as capture_schema,

@@ -3,6 +3,7 @@
 //! Sans-IO Policy `Engine::{load, step, interest, snapshot, restore}` (`docs/design/03`, `D-05`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use grdr_model::eval::CacheScope;
 use grdr_model::{
@@ -27,6 +28,7 @@ use crate::analyze::content_sources::OrgContentPolicy;
 use crate::session::SessionRuleState;
 use crate::session::baseline::WorkspaceBaselineTracker;
 use crate::session::file_labels::WrittenFileLabels;
+use crate::session::rules::SessionRuleSet;
 
 pub(crate) const MAX_ACTIVE_GRANTS: usize = 1024;
 pub(crate) const MAX_SPENT_TOMBSTONES: usize = 4096;
@@ -88,6 +90,7 @@ pub struct Engine {
     pub(crate) spent_once_grants: BTreeMap<String, Timestamp>,
     pub(crate) max_tracked_sessions: usize,
     pub(crate) sessions: BTreeMap<String, SessionRuleState>,
+    pub(crate) session_rules: Option<Arc<SessionRuleSet>>,
     pub(crate) session_lru_seq: BTreeMap<String, u64>,
     pub(crate) lru_counter: u64,
     pub(crate) cache_lru_counter: u64,
@@ -142,6 +145,7 @@ impl Engine {
             spent_once_grants: BTreeMap::new(),
             max_tracked_sessions,
             sessions: BTreeMap::new(),
+            session_rules: None,
             session_lru_seq: BTreeMap::new(),
             lru_counter: 0,
             cache_lru_counter: 0,
@@ -160,6 +164,24 @@ impl Engine {
     pub fn set_org_content_policy(&mut self, policy: OrgContentPolicy) {
         self.org_content_policy = policy;
         self.verdict_cache.clear();
+    }
+
+    /// Applies the session rules resolved for this device's organisation, groups and device.
+    /// Existing and future sessions evaluate and count against these rules.
+    pub fn set_session_rules(&mut self, rules: Option<SessionRuleSet>) {
+        let shared = rules.map(Arc::new);
+        for state in self.sessions.values_mut() {
+            state.tuned_rules.clone_from(&shared);
+        }
+        self.session_rules = shared;
+    }
+
+    pub(crate) fn session_entry(&mut self, key: impl Into<String>) -> &mut SessionRuleState {
+        let key = key.into();
+        let rules = self.session_rules.clone();
+        self.sessions
+            .entry(key.clone())
+            .or_insert_with(|| SessionRuleState::with_rules(key, rules))
     }
 
     pub fn interest(&self) -> &InterestSet {

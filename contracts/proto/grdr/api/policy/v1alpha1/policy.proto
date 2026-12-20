@@ -295,6 +295,102 @@ message RegisterOrgIntelKeyResponse {
   reserved 900 to 999;
 }
 
+// Typed tunable value carried in rule tunable views and override requests.
+message RuleTunableValue {
+  // Value kind: integer, duration_secs, or list.
+  string value_kind = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Bounded integer value when value_kind is integer.
+  optional int64 integer_value = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Bounded duration in seconds when value_kind is duration_secs.
+  optional uint64 duration_secs = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Bounded list entries when value_kind is list.
+  repeated string list_values = 4 [
+    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
+    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT,
+    (grdr.common.v1alpha1.sealable) = true
+  ];
+  reserved 900 to 999;
+}
+
+// Effective rule tunable together with its pack default, bounds, layer source, and lock state.
+message RuleTunableView {
+  // Detection or session rule identifier.
+  string rule_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Rule display title.
+  string rule_title = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Tunable parameter name.
+  string name = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Concise description of what the tunable controls.
+  string description = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Pack default value.
+  RuleTunableValue default_value = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Effective resolved value for the requested scope.
+  RuleTunableValue effective_value = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // True when effective_value differs from default_value.
+  bool overridden = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Layer that supplied effective_value (pack_default, provider, org, group, device, user).
+  string source_layer = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Optional scope identifier (group_id or device_id) for the active override.
+  optional string scope_id = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // True when an upper layer locked this tunable against loosening below.
+  bool locked = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Lower bound for integer or duration tunables.
+  optional int64 min_bound = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Upper bound for integer, duration, or list item count tunables.
+  optional int64 max_bound = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Polarity of effective_value relative to default (unchanged, tighter, looser).
+  string polarity = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for ListRuleTunables.
+message ListRuleTunablesRequest {
+  // Optional rule identifier filter.
+  optional string rule_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Optional device group identifier to preview resolved values for that group.
+  optional string group_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Optional device identifier to preview resolved values for that device.
+  optional string device_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for ListRuleTunables.
+message ListRuleTunablesResponse {
+  // Effective rule tunables and diffs against pack defaults.
+  repeated RuleTunableView tunables = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for SetRuleTunable.
+message SetRuleTunableRequest {
+  // Detection or session rule identifier.
+  string rule_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Tunable parameter name.
+  string name = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Policy layer to set (provider, org, group, device, user).
+  string layer = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Scope identifier when layer is group or device.
+  optional string scope_id = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Desired typed tunable value.
+  RuleTunableValue value = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // When true, prevents lower layers from loosening this tunable.
+  bool locked = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // When true, removes the layer override and restores inherited or pack default.
+  optional bool reset = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Operator rationale recorded in audit logs.
+  optional string reason = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Response for SetRuleTunable.
+message SetRuleTunableResponse {
+  // Resolved tunable view after applying the layer override.
+  RuleTunableView tunable = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Policy packs, rule editing, mode promotion replay, and browser DLP policies.
 service PolicyService {
   // Lists all policy packs and rules. Never exposed to governed agent MCP callers.
@@ -406,6 +502,25 @@ service PolicyService {
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_CRITICAL;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_TYPED;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Lists declared detection and session rule tunables with pack default diffs.
+  rpc ListRuleTunables(ListRuleTunablesRequest) returns (ListRuleTunablesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "policy.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Sets or resets a typed rule tunable override at a policy layer.
+  rpc SetRuleTunable(SetRuleTunableRequest) returns (SetRuleTunableResponse) {
+    option (grdr.common.v1alpha1.permission) = "policy.draft.write";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
     option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
 }

@@ -13,6 +13,7 @@ use grdr_core::detect::modes::{
     DetectionLayerSetting, ResolvedDetectionPackModes, resolve_detection_layer_modes,
     resolve_mode_with_default,
 };
+use grdr_core::detect::tunables::TunableLayerOverride;
 use grdr_core::detect::types::{FindingCeiling, LoadReport, RuleOrigin, SigmaStatus};
 use grdr_core::policy::resolve_layer_setting;
 use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
@@ -77,6 +78,8 @@ pub struct DetectionPacksState {
     /// Per-organisation detect state; persisted in tenant-scoped KV rows, never in the shared row.
     #[serde(skip)]
     pub detect: BTreeMap<String, OrgDetectState>,
+    #[serde(default)]
+    pub tunable_overrides: Vec<TunableLayerOverride>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

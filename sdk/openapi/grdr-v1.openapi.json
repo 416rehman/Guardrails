@@ -3497,6 +3497,22 @@
       "mcpExposed": false
     },
     {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "ListRuleTunables",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "SetRuleTunable",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
       "service": "grdr.api.tenancy.v1alpha1.UserService",
       "method": "ListUsers",
       "connectPath": "/grdr.api.tenancy.v1alpha1.UserService/ListUsers",
@@ -3590,6 +3606,38 @@
       "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
       "permission": "audit.read",
       "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "ListSuppressions",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/ListSuppressions",
+      "permission": "finding.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "CreateSuppression",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/CreateSuppression",
+      "permission": "finding.update",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "RenewSuppression",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/RenewSuppression",
+      "permission": "finding.update",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.response.v1alpha1.ResponseService",
+      "method": "DeleteSuppression",
+      "connectPath": "/grdr.api.response.v1alpha1.ResponseService/DeleteSuppression",
+      "permission": "finding.update",
+      "idempotency": "Unknown",
       "mcpExposed": false
     },
     {

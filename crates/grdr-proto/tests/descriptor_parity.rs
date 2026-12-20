@@ -425,6 +425,10 @@ fn proto_binpb_canonical_messages_match_known_field_tags() -> Result<(), String>
             finding::Observable::KNOWN_TAGS,
         ),
         (
+            "grdr.finding.v1alpha1.SuppressionScope",
+            finding::SuppressionScope::KNOWN_TAGS,
+        ),
+        (
             "grdr.finding.v1alpha1.Suppression",
             finding::Suppression::KNOWN_TAGS,
         ),

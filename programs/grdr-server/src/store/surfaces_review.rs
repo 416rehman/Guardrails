@@ -7,7 +7,7 @@ use jiff::Timestamp;
 
 use grdr_crypto::sha256_hex;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
-use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput, Verdict};
+use grdr_model::{AuditEntry, CodedError, Mode, SuppressionScope, UpdateRuleModeInput, Verdict};
 use grdr_proto::api::surfaces::{
     DecideReviewClusterRequest, ListReviewQueueResponse, ReviewCluster,
 };
@@ -18,6 +18,7 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 use crate::auth::AuthContext;
 
 use super::surfaces_exports::{OutboxMode, org_owns_record};
+use super::surfaces_suppressions::has_active_suppression;
 use super::surfaces_types::{ReviewDecisionOverride, ReviewDecisionState};
 use super::surfaces_why::resolve_rule_meta;
 use super::{AppState, StoreData, is_baseline_rule, resolve_rule_author};
@@ -250,6 +251,16 @@ impl AppState {
         let actor = auth.principal_id.clone();
         let note = sanitize_inert_text(req.note.as_deref().unwrap_or(&decision_norm));
 
+        if target_state == ReviewDecisionState::Suppressed {
+            let scope = SuppressionScope {
+                observable: Some(existing.target_preview.clone()).filter(|t| !t.trim().is_empty()),
+                device_id: Some(existing.device_id.clone()).filter(|d| !d.trim().is_empty()),
+                ..SuppressionScope::default()
+            };
+            self.suppress_from_review(auth, &existing.rule_id, scope, &note)
+                .await?;
+        }
+
         let mut guard = self.inner.write().await;
         guard.surfaces.review_overrides.insert(
             review_override_key(&auth.tenant_id, cluster_id),
@@ -402,7 +413,19 @@ fn build_review_clusters(data: &StoreData, tenant_id: &str, local: bool) -> Vec<
                 .map(|o| match o.status {
                     ReviewDecisionState::Open => ReviewClusterStatus::Open,
                     ReviewDecisionState::Promoted => ReviewClusterStatus::Promoted,
-                    ReviewDecisionState::Suppressed => ReviewClusterStatus::Suppressed,
+                    ReviewDecisionState::Suppressed
+                        if has_active_suppression(
+                            data,
+                            tenant_id,
+                            &acc.rule_id,
+                            &acc.device_id,
+                            &acc.target_preview,
+                            Timestamp::now(),
+                        ) =>
+                    {
+                        ReviewClusterStatus::Suppressed
+                    }
+                    ReviewDecisionState::Suppressed => ReviewClusterStatus::Open,
                     ReviewDecisionState::Dismissed => ReviewClusterStatus::Dismissed,
                     ReviewDecisionState::Escalated => ReviewClusterStatus::Escalated,
                 })

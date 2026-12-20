@@ -30,6 +30,7 @@ import {
 import type { ConsoleSearchParams } from "../searchSchema";
 import { KillSwitchSection, type KillSwitchFlow, type KillSwitchTriggerResult } from "./KillSwitchControls";
 import { FindingsSection } from "./FindingsSection";
+import { SuppressionsCard } from "./SuppressionsCard";
 import {
   CorrelatedIncidentsSection,
   PendingApprovalsSection,
@@ -133,6 +134,7 @@ export function RespondPage({
   const sessions = workspace?.snapshot.sessions ?? [];
   const [feedback, setFeedback] = useState<RespondFeedback>({ kind: "idle" });
   const [refreshKey, setRefreshKey] = useState(0);
+  const [suppressionsKey, setSuppressionsKey] = useState(0);
   const [scope, setScope] = useState<KillScope>("session");
   const [targetId, setTargetId] = useState(defaultSessionId);
   const [killReason, setKillReason] = useState("Containment triggered by operator during triage");
@@ -371,6 +373,7 @@ export function RespondPage({
       )}
 
       {page === "respond.findings" && (
+      <>
       <FindingsSection
         devices={devices}
         refreshKey={refreshKey}
@@ -380,7 +383,10 @@ export function RespondPage({
         onOpenEntity={onOpenEntity}
         onOpenSessionTurn={onOpenSessionTurn}
         onExplainReceipt={onExplainReceipt}
+        onSuppressed={() => setSuppressionsKey((key) => key + 1)}
       />
+      <SuppressionsCard refreshKey={suppressionsKey} onOpenEntity={onOpenEntity} />
+      </>
       )}
 
       {page === "respond.kill_switch" && (
