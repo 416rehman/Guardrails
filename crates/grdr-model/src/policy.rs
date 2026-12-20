@@ -62,6 +62,33 @@ pub struct PolicyPack {
     pub signature: Option<String>,
 }
 
+pub const RESERVED_BASE_PACK_ID: &str = "grdr.base";
+pub const RESERVED_ESSENTIALS_PACK_IDS: &[&str] =
+    &["pack-essentials-slice0", "grdr.essentials", "essentials"];
+pub const RESERVED_LOCAL_RULE_PREFIXES: &[&str] = &[
+    "essentials.",
+    "grdr.",
+    "mcp.",
+    "base.",
+    "floor.",
+    "policy.",
+    "system.",
+];
+
+#[must_use]
+pub fn is_reserved_policy_pack_id(pack_id: &str) -> bool {
+    let lower = pack_id.trim().to_ascii_lowercase();
+    lower == RESERVED_BASE_PACK_ID || RESERVED_ESSENTIALS_PACK_IDS.iter().any(|id| *id == lower)
+}
+
+#[must_use]
+pub fn is_reserved_local_rule_id(rule_id: &str) -> bool {
+    let lower = rule_id.trim().to_ascii_lowercase();
+    RESERVED_LOCAL_RULE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionReceipt {
     pub receipt_id: String,

@@ -223,7 +223,6 @@ pub fn compute_local_packs_hash(packs: &[PolicyPack]) -> String {
         for read in &pack.declared_reads {
             push_len_str(&mut out, read);
         }
-        push_opt_str(&mut out, pack.key_id.as_deref());
         let mut sorted_rules: Vec<&PolicyRule> = pack.rules.iter().collect();
         sorted_rules.sort_by(|a, b| a.id.cmp(&b.id));
         let rules_len = u64::try_from(sorted_rules.len()).unwrap_or(u64::MAX);
@@ -331,6 +330,12 @@ pub fn validate_restored_revisions(revisions: &[LocalPolicyRevision]) -> Result<
                 rev.revision
             ));
         }
+        validate_policy_pack_structure(&rev.packs).map_err(|err| {
+            format!(
+                "restored policy revision {} failed pack validation: {err}",
+                rev.revision
+            )
+        })?;
         let expected_hash = compute_local_packs_hash(&rev.packs);
         if rev.effective_hash != expected_hash {
             return Err(format!(
@@ -493,5 +498,18 @@ mod tests {
 
         let dup_rev = vec![rev.clone(), rev];
         assert!(validate_restored_revisions(&dup_rev).is_err());
+
+        let mut dup_rule_pack = sample_pack("custom.dup", "custom.r1");
+        dup_rule_pack.rules.push(dup_rule_pack.rules[0].clone());
+        let dup_rule_rev = LocalPolicyRevision {
+            revision: 2,
+            layer: "user".to_owned(),
+            effective_hash: compute_local_packs_hash(std::slice::from_ref(&dup_rule_pack)),
+            summary: "dup rule".to_owned(),
+            origin: PolicyRevisionOrigin::Baseline,
+            created_at: Timestamp::UNIX_EPOCH,
+            packs: vec![dup_rule_pack],
+        };
+        assert!(validate_restored_revisions(&[dup_rule_rev]).is_err());
     }
 }

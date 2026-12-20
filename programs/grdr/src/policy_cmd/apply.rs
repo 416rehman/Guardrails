@@ -290,7 +290,15 @@ fn apply_local_draft(
         return exit;
     }
 
-    let packs: Vec<PolicyPack> = loaded.into_iter().map(|l| l.pack).collect();
+    let packs: Vec<PolicyPack> = loaded
+        .into_iter()
+        .map(|l| {
+            let mut pack = l.pack;
+            pack.key_id = None;
+            pack.signature = None;
+            pack
+        })
+        .collect();
     let packs_json = match encode_pack_list_json(&packs) {
         Ok(b) => b,
         Err(e) => return usage_err("policy.apply", e.to_string(), output.json),

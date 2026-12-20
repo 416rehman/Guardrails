@@ -5,12 +5,12 @@
 //! Local policy revisions and their approval requirements.
 
 mod ipc;
+mod rules;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::eval::essentials_pack;
-use grdr_model::{ApprovalGrade, InstallProfile, PolicyPack, PolicyRule, SigningKeypairExt as _};
+use grdr_model::{InstallProfile, PolicyPack, SigningKeypairExt as _};
 use grdr_store_local::policy_revisions::{
     LocalPolicyMutationResult, LocalPolicyRevision, MAX_DRAFT_PACKS, MAX_LOCAL_POLICY_REVISIONS,
     PolicyRevisionOrigin, compute_local_packs_hash, encode_pack_list_json,
@@ -24,6 +24,7 @@ pub(crate) use self::ipc::build_policy_status_snapshot;
 pub(crate) use self::ipc::{
     handle_apply_policy_draft, handle_list_policy_rules, handle_policy_status, handle_undo_policy,
 };
+use self::rules::{check_locked_floor_preserved, preflight_draft_packs, required_widening_grade};
 
 use crate::grant_ops::consume_grant;
 use crate::p8_scrub::scrub_p8_text;
@@ -35,8 +36,6 @@ const UNDO_GRANT_RULE_ID: &str = "policy.undo";
 const APPLY_GRANT_RULE_ID: &str = "policy.apply";
 pub(crate) const MAX_DRAFT_REASON_BYTES: usize = 1024;
 const ENGINE_CMD_POLICY_PACKS_VALIDATE: &str = "policy_packs_validate";
-const RESERVED_RULE_PREFIXES: [&str; 6] =
-    ["essentials.", "grdr.", "mcp.", "base.", "floor.", "policy."];
 
 impl DaemonState {
     pub fn undo_policy(
@@ -83,6 +82,14 @@ impl DaemonState {
         }
         validate_policy_pack_structure(&draft_packs)
             .map_err(|err| format!("GRDR-DAEM-0004: {err}"))?;
+        {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| "daemon state lock poisoned".to_string())?;
+            let current_packs = effective_policy_packs(&guard.packs);
+            preflight_draft_packs(&guard, &current_packs, &draft_packs)?;
+        }
         self.validate_draft_with_engine(&draft_packs)?;
 
         let order = self.bundle_order();
@@ -325,42 +332,7 @@ pub(crate) fn apply_draft_mutation(
     }
     validate_policy_pack_structure(&draft_packs).map_err(|err| format!("GRDR-DAEM-0004: {err}"))?;
     let current_packs = effective_policy_packs(&guard.packs).into_owned();
-    let own_key_id = guard.signing_key.key_id();
-    let mut applied_pack_ids = Vec::with_capacity(draft_packs.len());
-    for pack in &draft_packs {
-        if is_reserved_pack_id(&pack.id) {
-            return Err(format!(
-                "GRDR-DAEM-0004: reserved vendor pack `{}` cannot be overwritten by a local draft",
-                pack.id
-            ));
-        }
-        if let Some(existing) = current_packs.iter().find(|p| p.id == pack.id)
-            && existing.key_id.as_deref() != Some(own_key_id)
-        {
-            return Err(format!(
-                "GRDR-DAEM-0004: pack `{}` is signed by a foreign key and cannot be overwritten locally",
-                pack.id
-            ));
-        }
-        for rule in &pack.rules {
-            if is_reserved_rule_id(&rule.id) {
-                return Err(format!(
-                    "GRDR-DAEM-0004: reserved rule prefix in `{}` is forbidden in local drafts",
-                    rule.id
-                ));
-            }
-            if let Some(owner_pack) = current_packs
-                .iter()
-                .find(|p| p.id != pack.id && p.rules.iter().any(|r| r.id == rule.id))
-            {
-                return Err(format!(
-                    "GRDR-DAEM-0004: rule `{}` already belongs to pack `{}`",
-                    rule.id, owner_pack.id
-                ));
-            }
-        }
-        applied_pack_ids.push(pack.id.clone());
-    }
+    let applied_pack_ids = preflight_draft_packs(guard, &current_packs, &draft_packs)?;
 
     let merged_preview = merge_local_policy_packs(current_packs.clone(), draft_packs.clone());
     validate_policy_pack_structure(&merged_preview)
@@ -426,98 +398,15 @@ pub(crate) fn apply_draft_mutation(
     })
 }
 
-fn is_reserved_pack_id(pack_id: &str) -> bool {
-    let lower = pack_id.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "grdr.base" | "grdr.essentials" | "pack-essentials-slice0"
-    )
-}
-
-fn is_reserved_rule_id(rule_id: &str) -> bool {
-    let lower = rule_id.trim().to_ascii_lowercase();
-    RESERVED_RULE_PREFIXES
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
-}
-
-fn index_rules(packs: &[PolicyPack]) -> BTreeMap<&str, &PolicyRule> {
-    let mut map = BTreeMap::new();
-    for pack in packs {
-        for rule in &pack.rules {
-            map.insert(rule.id.as_str(), rule);
-        }
-    }
-    map
-}
-
-fn check_locked_floor_preserved(
-    current: &[PolicyPack],
-    candidate: &[PolicyPack],
-    forced_deny: &BTreeSet<String>,
-) -> Result<(), String> {
-    let before = index_rules(current);
-    let after = index_rules(candidate);
-    for (rule_id, prev_rule) in before {
-        let locked = prev_rule.locked || forced_deny.contains(rule_id);
-        if !locked {
-            continue;
-        }
-        let Some(next_rule) = after.get(rule_id) else {
-            return Err(format!(
-                "GRDR-DAEM-0004: locked rule `{rule_id}` cannot be removed"
-            ));
-        };
-        if !next_rule.enabled
-            || !next_rule.locked
-            || next_rule.mode < prev_rule.mode
-            || next_rule.min_grade < prev_rule.min_grade
-            || prev_rule.cedar != next_rule.cedar
-            || prev_rule.matcher != next_rule.matcher
-        {
-            return Err(format!(
-                "GRDR-DAEM-0004: locked rule `{rule_id}` cannot be weakened"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn required_widening_grade(
-    current: &[PolicyPack],
-    candidate: &[PolicyPack],
-) -> Option<ApprovalGrade> {
-    let before = index_rules(current);
-    let after = index_rules(candidate);
-    let mut required: Option<ApprovalGrade> = None;
-    for (rule_id, prev_rule) in before {
-        let widened = match after.get(rule_id) {
-            None => true,
-            Some(next_rule) => {
-                let disabled = prev_rule.enabled && !next_rule.enabled;
-                let unlocked = prev_rule.locked && !next_rule.locked;
-                let mode_lowered = next_rule.mode < prev_rule.mode;
-                let grade_lowered = next_rule.min_grade < prev_rule.min_grade;
-                let body_changed =
-                    prev_rule.cedar != next_rule.cedar || prev_rule.matcher != next_rule.matcher;
-                disabled || unlocked || mode_lowered || grade_lowered || body_changed
-            }
-        };
-        if widened {
-            let grade = prev_rule.min_grade.max(ApprovalGrade::G2);
-            required = Some(required.map_or(grade, |cur| cur.max(grade)));
-        }
-    }
-    required
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
     use crate::dir_guard::{default_principal, private_ephemeral_base_dir};
     use crate::local_dispatch::dispatch_local_command;
     use crate::state::now_wall;
-    use grdr_model::{ActionClass, Grant, GrantScope, Mode, PolicyRule, RuleMatch};
+    use grdr_model::{ActionClass, ApprovalGrade, Grant, GrantScope, Mode, PolicyRule, RuleMatch};
     use grdr_store_local::policy_revisions::{
         decode_policy_mutation_json, decode_policy_rules_json, decode_policy_status_json,
         encode_pack_list_json,
@@ -908,6 +797,33 @@ mod tests {
         assert!(
             state
                 .apply_policy_draft(vec![reserved_rule], "spoof prefix", Some(&principal))
+                .is_err()
+        );
+        let mut system_rule = custom.clone();
+        system_rule.id = "custom.system".into();
+        system_rule.rules[0].id = "system.spoof".into();
+        assert!(
+            state
+                .apply_policy_draft(vec![system_rule], "system prefix", Some(&principal))
+                .is_err()
+        );
+        let mut essentials_alias = custom.clone();
+        essentials_alias.id = "essentials".into();
+        essentials_alias.rules[0].id = "essentials.bypass".into();
+        essentials_alias.rules[0].cedar =
+            Some("@id(\"essentials.bypass\") permit(principal, action, resource);".into());
+        assert!(
+            state
+                .apply_policy_draft(vec![essentials_alias], "essentials alias", Some(&principal))
+                .is_err()
+        );
+        let mut client_key = custom.clone();
+        client_key.id = "custom.client-key".into();
+        client_key.rules[0].id = "custom.ck1".into();
+        client_key.key_id = Some("spoofed-key".into());
+        assert!(
+            state
+                .apply_policy_draft(vec![client_key], "client key", Some(&principal))
                 .is_err()
         );
         let mut cedar_pack = custom;
