@@ -398,8 +398,26 @@ fn hostile_brand_is_neutralized_across_template_formats() -> Result<(), Box<dyn 
     )?;
     assert!(sysusers.content.contains("\\\"C\\\""));
 
-    let nfpm = render_template_file(
+    let nfpm_err = render_template_file(
         &hostile,
+        "1.2.3",
+        "deploy/packaging/deb/nfpm.yaml.in",
+        &repo_file("deploy/packaging/deb/nfpm.yaml.in")?,
+    )
+    .expect_err("nfpm must reject closing brace");
+    assert!(
+        nfpm_err.to_string().contains("GRDR-WIRE-0044"),
+        "{nfpm_err}"
+    );
+
+    let nfpm_name = "Acme & <B> \"C\" 'D' \\ $x `id` %s";
+    let nfpm_raw = repo_file(grdr_schema::brand::MANIFEST_PATH)?.replace(
+        &format!("product_name = \"{}\"", embedded.identity.product_name),
+        &format!("product_name = {}", toml_basic_string(nfpm_name)),
+    );
+    let nfpm_brand = BrandManifest::parse(&nfpm_raw)?;
+    let nfpm = render_template_file(
+        &nfpm_brand,
         "1.2.3",
         "deploy/packaging/deb/nfpm.yaml.in",
         &repo_file("deploy/packaging/deb/nfpm.yaml.in")?,

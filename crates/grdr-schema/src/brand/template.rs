@@ -166,7 +166,9 @@ fn apply_filter(filter: &str, value: &str) -> Option<String> {
         }
         "json" | "toml" | "yaml" | "sysusers" => escape_quoted(value),
         "toml_lit" => (!has_control_char(value) && !value.contains('\'')).then(|| value.to_owned()),
-        "nfpm" => escape_quoted(value).map(|escaped| escaped.replace('$', "$$")),
+        "nfpm" => escape_quoted(value)
+            .filter(|_| !value.contains('}'))
+            .map(|escaped| escaped.replace('$', "$$")),
         "systemd" => (!has_control_char(value)).then(|| value.replace('%', "%%")),
         "sh_comment" => (!has_control_char(value) && !value.contains(['\'', '"', '$', '`', '\\']))
             .then(|| value.to_owned()),
@@ -257,6 +259,7 @@ mod tests {
             apply_filter("nfpm", "Acme$Guard\"x").as_deref(),
             Some("Acme$$Guard\\\"x")
         );
+        assert_eq!(apply_filter("nfpm", "Acme}evil"), None);
         assert_eq!(
             apply_filter("systemd", "100% safe").as_deref(),
             Some("100%% safe")

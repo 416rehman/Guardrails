@@ -402,10 +402,16 @@ test("ARCH-009 refuses a missing literal list", () => {
 test("ARCH-009 handles single quotes, heredocs, YAML block scalars, TOML multiline strings and Helm", () => {
   assert.equal(maskHashComments("echo '\\' # Acme\n").includes("Acme"), false);
   assert.equal(maskHashComments("echo '\\' 'Acme' # note\n").includes("Acme"), true);
+  assert.equal(maskHashComments('msg="line1\n# Acme\n"\n# comment\n').match(/Acme/g)?.length, 1);
   assert.equal(maskHashComments("cat <<'SH'\n# Acme\nSH\n# Acme\n").match(/Acme/g)?.length, 1);
+  assert.equal(maskHashComments("cat <<\\EOF\n# Acme\nEOF\n# Acme\n").match(/Acme/g)?.length, 1);
+  assert.equal(maskHashComments("cat <<'END-MARKER'\n# Acme\nEND-MARKER\n# Acme\n").match(/Acme/g)?.length, 1);
   assert.equal(maskYamlComments("desc: |\n  # Acme\n# comment\n").match(/Acme/g)?.length, 1);
+  assert.equal(maskYamlComments("desc: |2-\n  # Acme\n# comment\n").match(/Acme/g)?.length, 1);
+  assert.equal(maskYamlComments('desc: "line1\n# Acme\n"\n# comment\n').match(/Acme/g)?.length, 1);
   assert.equal(maskTomlComments('s = """\n# Acme\n"""\n# comment\n').match(/Acme/g)?.length, 1);
   assert.equal(maskHelmComments("{{- /* SPDX-FileCopyrightText: Acme */ -}}\nname: Acme\n").match(/Acme/g)?.length, 1);
+  assert.equal(maskHelmComments('{{ "/* Acme */" }}\n').includes("Acme"), true);
   assert.ok(brandErrors("name: Acme\n", "deploy/helm/grdr-server/Chart.yaml.in").length === 1);
   assert.deepEqual(
     brandErrors("{{- /* SPDX-FileCopyrightText: Acme */ -}}\nkind: DaemonSet\n", "deploy/helm/grdr-node-sensor/templates/daemonset.yaml.in"),

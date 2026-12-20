@@ -352,6 +352,7 @@ fn validate_rejects_unsafe_os_identity_contact_url_and_control_chars() {
         "bad email@guardrailshq.com",
         "a\"b@guardrailshq.com",
         "a@b@guardrailshq.com",
+        "a}b@guardrailshq.com",
     ] {
         let bad_email = with_line(
             EMBEDDED_RAW,
@@ -381,15 +382,20 @@ fn validate_rejects_unsafe_os_identity_contact_url_and_control_chars() {
         BrandManifest::parse(&bad_email_no_at),
         Err(BrandError::InvalidField { .. })
     ));
-    let bad_url = with_line(
-        EMBEDDED_RAW,
-        &format!("homepage = \"{}\"", brand.links.homepage),
-        "homepage = \"http://insecure.example\"",
-    );
-    assert!(matches!(
-        BrandManifest::parse(&bad_url),
-        Err(BrandError::InvalidField { .. })
-    ));
+    for bad_homepage in ["http://insecure.example", "https://acme.example/a}b"] {
+        let bad_url = with_line(
+            EMBEDDED_RAW,
+            &format!("homepage = \"{}\"", brand.links.homepage),
+            &format!("homepage = \"{bad_homepage}\""),
+        );
+        assert!(
+            matches!(
+                BrandManifest::parse(&bad_url),
+                Err(BrandError::InvalidField { .. })
+            ),
+            "homepage={bad_homepage}"
+        );
+    }
     let bad_ctrl = with_line(
         EMBEDDED_RAW,
         &format!("product_name = \"{}\"", brand.identity.product_name),

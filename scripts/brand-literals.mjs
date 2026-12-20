@@ -65,16 +65,16 @@ export function maskScriptComments(text) {
 function matchHeredoc(line, start) {
   if (line[start + 2] === "<") return null;
   const rest = line.slice(start + 2);
-  const m = rest.match(/^(-?)\s*(?:'([A-Za-z0-9_]+)'|"([A-Za-z0-9_]+)"|([A-Za-z0-9_]+))/);
+  const m = rest.match(
+    /^(-?)\s*(?:'([A-Za-z0-9_-]+)'|"([A-Za-z0-9_-]+)"|\\([A-Za-z0-9_-]+)|([A-Za-z0-9_-]+))/,
+  );
   if (!m) return null;
-  return { stripTabs: m[1] === "-", delim: m[2] ?? m[3] ?? m[4] };
+  return { stripTabs: m[1] === "-", delim: m[2] ?? m[3] ?? m[4] ?? m[5] };
 }
 
-function scanHashLine(line, { requireSpaceBeforeHash = true, detectHeredoc = false } = {}) {
-  let quote = "";
+function scanHashLine(line, { quote = "", requireSpaceBeforeHash = true, detectHeredoc = false } = {}) {
   let heredoc = null;
   let commentAt = -1;
-  let lastOutside = "";
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (quote) {
@@ -82,7 +82,6 @@ function scanHashLine(line, { requireSpaceBeforeHash = true, detectHeredoc = fal
       else if (ch === quote) quote = "";
     } else if (ch === '"' || ch === "'") {
       quote = ch;
-      lastOutside = "";
     } else if (detectHeredoc && ch === "<" && line[i + 1] === "<") {
       const next = matchHeredoc(line, i);
       if (next) heredoc = next;
@@ -90,18 +89,17 @@ function scanHashLine(line, { requireSpaceBeforeHash = true, detectHeredoc = fal
     } else if (ch === "#" && (!requireSpaceBeforeHash || i === 0 || /\s/.test(line[i - 1]))) {
       commentAt = i;
       break;
-    } else if (!/\s/.test(ch)) {
-      lastOutside = ch;
     }
   }
   const code = commentAt >= 0 ? line.slice(0, commentAt) : line;
-  return { commentAt, heredoc, code, lastOutside };
+  return { quote, commentAt, heredoc, code };
 }
 
-/** Blanks `#` comments (Python, shell, PowerShell) without treating `\` as escape in `'...'`, and leaves heredocs unmasked. */
+/** Blanks `#` comments (Python, shell, PowerShell) without treating `\` as escape in `'...'`, carrying quotes across lines and leaving heredocs unmasked. */
 export function maskHashComments(text) {
   const spans = [];
   let offset = 0;
+  let quote = "";
   let heredoc = null;
   for (const rawLine of text.split("\n")) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
@@ -111,18 +109,22 @@ export function maskHashComments(text) {
       offset += rawLine.length + 1;
       continue;
     }
-    const { commentAt, heredoc: next } = scanHashLine(line, { detectHeredoc: true });
-    if (commentAt >= 0) spans.push([offset + commentAt, offset + line.length]);
-    heredoc = next;
+    const scan = scanHashLine(line, { quote, detectHeredoc: true });
+    if (scan.commentAt >= 0) spans.push([offset + scan.commentAt, offset + line.length]);
+    quote = scan.quote;
+    heredoc = scan.heredoc;
     offset += rawLine.length + 1;
   }
   return blankSpans(text, spans);
 }
 
-/** YAML comments: skips `#` inside indented block scalars (`|` / `>`). */
+const YAML_BLOCK_SCALAR_END = /[|>](?:[+-]\d*|\d+[+-]?)?\s*$/;
+
+/** YAML comments: carries quotes across lines and skips `#` inside indented block scalars (`|`, `>`, `|2-`, etc.). */
 export function maskYamlComments(text) {
   const spans = [];
   let offset = 0;
+  let quote = "";
   let blockIndent = -1;
   for (const rawLine of text.split("\n")) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
@@ -134,12 +136,13 @@ export function maskYamlComments(text) {
       }
       blockIndent = -1;
     }
-    const { commentAt, code } = scanHashLine(line);
-    if (commentAt >= 0) spans.push([offset + commentAt, offset + line.length]);
-    if (/^\s*(?:[^:#\n]+:|-\s*)[^#\n]*[|>][+-]?\d*\s*$/.test(code)) {
-      const noQuotes = code.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "");
-      if (/[|>][+-]?\d*\s*$/.test(noQuotes)) blockIndent = indent;
+    const scan = scanHashLine(line, { quote });
+    if (scan.commentAt >= 0) spans.push([offset + scan.commentAt, offset + line.length]);
+    if (!scan.quote && /^\s*(?:[^:#\n]+:|-\s*)[^#\n]*[|>](?:[+-]\d*|\d+[+-]?)?\s*$/.test(scan.code)) {
+      const noQuotes = scan.code.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "");
+      if (YAML_BLOCK_SCALAR_END.test(noQuotes)) blockIndent = indent;
     }
+    quote = scan.quote;
     offset += rawLine.length + 1;
   }
   return blankSpans(text, spans);
@@ -180,12 +183,56 @@ export function maskTomlComments(text) {
   return blankSpans(text, spans);
 }
 
-// Helm templates: blank Go template comments before masking YAML comments.
+function stripGoTemplateComments(text) {
+  const spans = [];
+  let i = 0;
+  let inAction = false;
+  let quote = "";
+  while (i < text.length) {
+    if (!inAction) {
+      if (text.startsWith("{{", i)) {
+        inAction = true;
+        i += text[i + 2] === "-" ? 3 : 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      if (quote === '"' && text[i] === "\\") i += 2;
+      else if (text[i] === quote) {
+        quote = "";
+        i += 1;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (text[i] === '"' || text[i] === "`" || text[i] === "'") {
+      quote = text[i];
+      i += 1;
+      continue;
+    }
+    if (text.startsWith("/*", i)) {
+      const end = text.indexOf("*/", i + 2);
+      const stop = end < 0 ? text.length : end + 2;
+      spans.push([i, stop]);
+      i = stop;
+      continue;
+    }
+    if (text.startsWith("}}", i)) {
+      inAction = false;
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  return blankSpans(text, spans);
+}
+
+// Helm templates: blank Go template comments (skipping quoted strings) before masking YAML comments.
 export function maskHelmComments(text) {
-  const withoutGoComments = text.replace(/\{\{-?\s*\/\*[\s\S]*?\*\/\s*-?\}\}/g, (block) =>
-    block.replace(/[^\r\n]/g, " "),
-  );
-  return maskYamlComments(withoutGoComments);
+  return maskYamlComments(stripGoTemplateComments(text));
 }
 
 /** PowerShell: `<# ... #>` blocks, then `#` comments. */

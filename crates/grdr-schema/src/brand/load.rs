@@ -322,7 +322,9 @@ fn is_valid_email(value: &str) -> bool {
         && !domain.is_empty()
         && !domain.contains('@')
         && !value.bytes().any(|b| {
-            b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b';' | b'\\')
+            b <= 0x20
+                || b == 0x7f
+                || matches!(b, b'"' | b'\'' | b'<' | b'>' | b';' | b'\\' | b'{' | b'}')
         })
         && is_valid_brand_domain(domain)
 }
@@ -334,9 +336,9 @@ fn is_valid_https_url(value: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = authority.split(':').next().unwrap_or_default();
     !host.is_empty()
-        && !value
-            .bytes()
-            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'\\'))
+        && !value.bytes().any(|b| {
+            b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'{' | b'}')
+        })
 }
 
 /// The Windows services a client probes to find the installed product. A caller that cannot read

@@ -125,15 +125,18 @@ pub fn render_packaging_tree(
         if let Some(parent) = target.parent() {
             create_dirs_no_symlink(out_dir, parent)?;
         }
-        refuse_symlink_path(&target)?;
-        fs::write(&target, &bytes).map_err(|err| io_err(&dest_rel, err))?;
         #[cfg(unix)]
-        {
+        let mode = {
             use std::os::unix::fs::PermissionsExt;
-            let mode = src_meta.permissions().mode() & 0o755;
-            fs::set_permissions(&target, fs::Permissions::from_mode(mode))
-                .map_err(|err| io_err(&dest_rel, err))?;
-        }
+            src_meta.permissions().mode() & 0o755
+        };
+        write_no_symlink(
+            &target,
+            &dest_rel,
+            &bytes,
+            #[cfg(unix)]
+            mode,
+        )?;
         written.push(dest_rel);
     }
     Ok(written)
@@ -349,6 +352,50 @@ fn create_dirs_no_symlink(out_dir: &Path, dir: &Path) -> Result<(), PackagingRen
                 fs::create_dir(&cur).map_err(|err| io_err(&cur.display().to_string(), err))?;
             }
         }
+    }
+    Ok(())
+}
+
+fn write_no_symlink(
+    target: &Path,
+    dest_rel: &str,
+    bytes: &[u8],
+    #[cfg(unix)] mode: u32,
+) -> Result<(), PackagingRenderError> {
+    use std::io::Write;
+    match fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(PackagingRenderError::Io {
+                path: dest_rel.to_owned(),
+                detail: "refusing to traverse or overwrite symlink".to_owned(),
+            });
+        }
+        Ok(meta) if meta.file_type().is_file() => {
+            fs::remove_file(target).map_err(|err| io_err(dest_rel, err))?;
+        }
+        Ok(_) => {
+            return Err(PackagingRenderError::Io {
+                path: dest_rel.to_owned(),
+                detail: "existing target is not a regular file".to_owned(),
+            });
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(io_err(dest_rel, err)),
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+    }
+    let mut file = opts.open(target).map_err(|err| io_err(dest_rel, err))?;
+    file.write_all(bytes).map_err(|err| io_err(dest_rel, err))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|err| io_err(dest_rel, err))?;
     }
     Ok(())
 }
