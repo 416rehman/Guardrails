@@ -223,7 +223,8 @@ it with `paused: true` and apply the file.
 A destination's `env` secret references read variables scoped to its own organisation. To let
 named organisations share one variable, list it in a JSON file named by `GRDR_OUTBOX_ENV_GRANTS_FILE`
 (`{"grants":[{"variable":"SIEM_TOKEN","organisations":["org_a"]}]}`, same file rules as the
-destinations file). Registering a destination whose reference names a variable granted only to
+destinations file). Any non-`GRDR_` process environment variable may be granted, so avoid listing
+host or runtime variables organisations should not read. Registering a destination whose reference names a variable granted only to
 other organisations fails with `GRDR-OUTBOX-0001`.
 
 Each organisation has its own list of email addresses its alerts no longer reach after a bounce or

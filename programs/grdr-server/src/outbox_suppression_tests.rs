@@ -172,15 +172,17 @@ fn clearing_an_address_is_scoped_to_the_organisation_and_survives_a_restart() {
                 .record_receipt(&receipt(ADDRESS, EmailDeliveryStatus::Bounced))
                 .expect("record");
         }
+        let cleared = worker
+            .clear_suppressed_address(&org_a, " Alerts@EXAMPLE.com")
+            .expect("clear")
+            .expect("removed row");
+        assert_eq!(cleared.address, ADDRESS);
+        assert_eq!(cleared.reason, SuppressionReason::Bounced);
         assert!(
             worker
-                .clear_suppressed_address(&org_a, " Alerts@EXAMPLE.com")
-                .expect("clear")
-        );
-        assert!(
-            !worker
                 .clear_suppressed_address(&org_a, ADDRESS)
                 .expect("already clear")
+                .is_none()
         );
         assert!(!suppressed(&worker, &org_a, ADDRESS));
         assert!(suppressed(&worker, &org_b, ADDRESS));
@@ -195,11 +197,47 @@ fn clearing_an_address_is_scoped_to_the_organisation_and_survives_a_restart() {
         worker
             .clear_suppressed_address(&org_a, ADDRESS)
             .expect("clear")
+            .is_some()
     );
     drop(worker);
     let restarted = worker_over(&StorageBackend::Disk(dir.clone()));
     assert!(!suppressed(&restarted, &org_a, ADDRESS));
     cleanup(restarted, &dir);
+}
+
+#[test]
+fn restoring_a_suppressed_address_does_not_overwrite_a_newer_entry() {
+    let worker = worker_over(&StorageBackend::Memory);
+    let org_a = org("org_a");
+    let older = super::SuppressedAddress {
+        address: ADDRESS.to_owned(),
+        reason: SuppressionReason::Bounced,
+        suppressed_at: Timestamp::from_millisecond(1_700_000_000_000).expect("ts"),
+    };
+    worker
+        .suppression_list(&org_a)
+        .record_receipt(&receipt(ADDRESS, EmailDeliveryStatus::Complained))
+        .expect("record");
+    let before = worker.list_suppressed_addresses(&org_a).expect("list");
+    worker
+        .restore_suppressed_address(&org_a, &older)
+        .expect("restore");
+    let after = worker.list_suppressed_addresses(&org_a).expect("list");
+    assert_eq!(after, before);
+
+    assert!(
+        worker
+            .clear_suppressed_address(&org_a, ADDRESS)
+            .expect("clear")
+            .is_some()
+    );
+    worker
+        .restore_suppressed_address(&org_a, &older)
+        .expect("restore into empty slot");
+    assert_eq!(
+        worker.list_suppressed_addresses(&org_a).expect("list"),
+        [older]
+    );
 }
 
 #[test]

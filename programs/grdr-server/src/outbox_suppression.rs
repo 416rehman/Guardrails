@@ -10,7 +10,7 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{OrgId, SingleCtx};
 use jiff::Timestamp;
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 
 use super::OutboxWorker;
 use super::store::{OutboxStore, sql_err};
@@ -159,22 +159,63 @@ impl OutboxStore {
         .collect()
     }
 
+    pub(super) fn restore_address(
+        &self,
+        org: &OrgId,
+        address: &str,
+        reason: SuppressionReason,
+        at: Timestamp,
+    ) -> Result<(), CodedError> {
+        if let Some(pg) = self.postgres() {
+            return pg.restore_outbox_suppressed_address(
+                &SingleCtx::new(org.clone()),
+                address,
+                reason.as_str(),
+                at.as_millisecond(),
+            );
+        }
+        self.bind_organisation(org)?;
+        self.lock()?
+            .execute(
+                "INSERT INTO outbox_suppressed_address (organisation_id, address, reason, suppressed_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(organisation_id, address) DO NOTHING",
+                params![org.as_str(), address, reason.as_str(), at.as_millisecond()],
+            )
+            .map_err(sql_err)?;
+        Ok(())
+    }
+
     pub(super) fn clear_suppressed_address(
         &self,
         org: &OrgId,
         address: &str,
-    ) -> Result<bool, CodedError> {
+    ) -> Result<Option<SuppressedAddress>, CodedError> {
         if let Some(pg) = self.postgres() {
-            return pg.clear_outbox_suppressed_address(&SingleCtx::new(org.clone()), address);
+            return pg
+                .clear_outbox_suppressed_address(&SingleCtx::new(org.clone()), address)?
+                .map(|row| stored_address(row.address, &row.reason, row.suppressed_at_ms))
+                .transpose();
         }
-        let removed = self
+        let row = self
             .lock()?
-            .execute(
-                "DELETE FROM outbox_suppressed_address WHERE organisation_id = ?1 AND address = ?2",
+            .query_row(
+                "DELETE FROM outbox_suppressed_address
+                 WHERE organisation_id = ?1 AND address = ?2
+                 RETURNING address, reason, suppressed_at_ms",
                 params![org.as_str(), address],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
             )
+            .optional()
             .map_err(sql_err)?;
-        Ok(removed > 0)
+        row.map(|(address, reason, at_ms)| stored_address(address, &reason, at_ms))
+            .transpose()
     }
 }
 
@@ -193,7 +234,7 @@ impl OutboxWorker {
         entry: &SuppressedAddress,
     ) -> Result<(), CodedError> {
         self.store
-            .suppress_address(org, &entry.address, entry.reason, entry.suppressed_at)
+            .restore_address(org, &entry.address, entry.reason, entry.suppressed_at)
     }
 
     pub(crate) fn list_suppressed_addresses(
@@ -203,13 +244,12 @@ impl OutboxWorker {
         self.store.suppressed_addresses(org)
     }
 
-    /// Takes `address` off `org`'s list so mail to it is tried again, and reports whether it was
-    /// on the list.
+    /// Takes `address` off `org`'s list so mail to it is tried again, returning the deleted row.
     pub(crate) fn clear_suppressed_address(
         &self,
         org: &OrgId,
         address: &str,
-    ) -> Result<bool, CodedError> {
+    ) -> Result<Option<SuppressedAddress>, CodedError> {
         self.store
             .clear_suppressed_address(org, &normalise_address(address))
     }

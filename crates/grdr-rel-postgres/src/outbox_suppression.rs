@@ -67,20 +67,45 @@ impl PostgresRelationalStore {
         .collect()
     }
 
-    /// Removes `address` from the organisation's list, and reports whether it was on it.
+    /// Re-inserts a row after a failed audit without overwriting a newer bounce or complaint.
+    pub fn restore_outbox_suppressed_address(
+        &self,
+        ctx: &SingleCtx,
+        address: &str,
+        reason: &str,
+        suppressed_at_ms: i64,
+    ) -> Result<(), CodedError> {
+        self.statement_rows(
+            &job_scope(ctx)?,
+            "INSERT INTO outbox_suppressed_address (organisation_id, address, reason, suppressed_at_ms)
+             VALUES ($1, $2, $3, $4::bigint)
+             ON CONFLICT (organisation_id, address) DO NOTHING",
+            strings([
+                ctx.organisation_id().as_str().into(),
+                address.into(),
+                reason.into(),
+                suppressed_at_ms.to_string(),
+            ]),
+        )
+        .map(drop)
+    }
+
+    /// Removes `address` from the organisation's list, and returns the removed row if it was on it.
     pub fn clear_outbox_suppressed_address(
         &self,
         ctx: &SingleCtx,
         address: &str,
-    ) -> Result<bool, CodedError> {
-        Ok(!self
-            .statement_rows(
-                &job_scope(ctx)?,
-                "DELETE FROM outbox_suppressed_address WHERE organisation_id = $1 AND address = $2
-                 RETURNING address",
-                strings([ctx.organisation_id().as_str().into(), address.into()]),
-            )?
-            .is_empty())
+    ) -> Result<Option<OutboxSuppressedAddress>, CodedError> {
+        self.statement_rows(
+            &job_scope(ctx)?,
+            "DELETE FROM outbox_suppressed_address WHERE organisation_id = $1 AND address = $2
+             RETURNING address, reason, suppressed_at_ms::text",
+            strings([ctx.organisation_id().as_str().into(), address.into()]),
+        )?
+        .into_iter()
+        .next()
+        .map(suppressed_address)
+        .transpose()
     }
 }
 

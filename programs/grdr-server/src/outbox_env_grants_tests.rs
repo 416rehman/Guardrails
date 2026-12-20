@@ -152,6 +152,9 @@ fn a_grants_file_that_could_hand_out_server_settings_or_nothing_is_refused() {
         serde_json::json!({"variable": "grdr_outbox_secret_x", "organisations": ["org_a"]})
     ));
     assert!(refused(
+        serde_json::json!({"variable": "1SIEM_TOKEN", "organisations": ["org_a"]})
+    ));
+    assert!(refused(
         serde_json::json!({"variable": "SIEM-TOKEN", "organisations": ["org_a"]})
     ));
     assert!(refused(

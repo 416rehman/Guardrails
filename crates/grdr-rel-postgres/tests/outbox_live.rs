@@ -417,7 +417,30 @@ fn suppressed_addresses_belong_to_one_organisation_and_clear_on_request() {
     assert_eq!(listed[0].reason, "complained");
     assert_eq!(listed[0].suppressed_at_ms, 1_700_000_000_000);
 
-    assert!(!db.clear_outbox_suppressed_address(&org_b, ADDRESS).unwrap());
-    assert!(db.clear_outbox_suppressed_address(&org_a, ADDRESS).unwrap());
+    assert!(
+        db.clear_outbox_suppressed_address(&org_b, ADDRESS)
+            .unwrap()
+            .is_none()
+    );
+    let cleared = db
+        .clear_outbox_suppressed_address(&org_a, ADDRESS)
+        .unwrap()
+        .expect("deleted row");
+    assert_eq!(cleared.address, ADDRESS);
+    assert_eq!(cleared.reason, "complained");
+    assert_eq!(cleared.suppressed_at_ms, 1_700_000_000_000);
+    db.restore_outbox_suppressed_address(&org_a, ADDRESS, "bounced", 1_699_999_999_000)
+        .unwrap();
+    db.restore_outbox_suppressed_address(&org_a, ADDRESS, "complained", 1_700_000_001_000)
+        .unwrap();
+    let restored = db.outbox_suppressed_addresses(&org_a).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].reason, "bounced");
+    assert_eq!(restored[0].suppressed_at_ms, 1_699_999_999_000);
+    assert!(
+        db.clear_outbox_suppressed_address(&org_a, ADDRESS)
+            .unwrap()
+            .is_some()
+    );
     assert!(!db.outbox_address_suppressed(&org_a, ADDRESS).unwrap());
 }

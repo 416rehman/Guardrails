@@ -5,7 +5,7 @@
 //! clear that lets an address be tried again.
 
 use grdr_integrations::suppression::normalise_address;
-use grdr_model::error::CODE_NOT_FOUND;
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_model::{AuditEntry, CodedError};
 use grdr_ports::OrgId;
 use jiff::Timestamp;
@@ -17,6 +17,7 @@ use super::outbox::suppression::SuppressedAddress;
 use crate::auth::AuthContext;
 
 const AUDIT_KIND_CLEARED: &str = "integration.suppression.cleared";
+const MAX_EMAIL_ADDRESS_BYTES: usize = 254;
 
 impl AppState {
     pub(crate) fn list_suppressed_addresses(
@@ -34,13 +35,18 @@ impl AppState {
         auth: &AuthContext,
         address: &str,
     ) -> Result<(), CodedError> {
+        if address.len() > MAX_EMAIL_ADDRESS_BYTES {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("Email address exceeds {MAX_EMAIL_ADDRESS_BYTES} bytes."),
+                "Provide a valid email address.",
+            ));
+        }
         let org = OrgId::new(&auth.tenant_id)?;
         let address = normalise_address(address);
         let worker = OutboxWorker::for_app_state(self)?;
-        let listed = worker
-            .list_suppressed_addresses(&org)?
-            .into_iter()
-            .find(|entry| entry.address == address)
+        let deleted = worker
+            .clear_suppressed_address(&org, &address)?
             .ok_or_else(|| {
                 CodedError::new(
                     CODE_NOT_FOUND,
@@ -48,23 +54,25 @@ impl AppState {
                     "Refresh the suppression list.",
                 )
             })?;
-        let mut guard = self.inner.write().await;
-        worker.clear_suppressed_address(&org, &address)?;
         let entry = AuditEntry {
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: AUDIT_KIND_CLEARED.into(),
             actor: auth.principal_id.clone(),
             summary: auth.with_confirm_note(format!(
                 "Cleared {} from the suppression list",
-                listed.reason.as_str()
+                deleted.reason.as_str()
             )),
             target: address,
             org_id: Some(org.as_str().to_owned()),
             timestamp: Timestamp::now(),
             policy_change: None,
         };
-        if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
-            return Err(match worker.restore_suppressed_address(&org, &listed) {
+        let audit_res = {
+            let mut guard = self.inner.write().await;
+            self.append_endpoint_audit(&mut guard, &[entry])
+        };
+        if let Err(err) = audit_res {
+            return Err(match worker.restore_suppressed_address(&org, &deleted) {
                 Ok(()) => err,
                 Err(undo) => unaudited_clear(&err, &undo),
             });
@@ -86,8 +94,23 @@ fn unaudited_clear(audit: &CodedError, undo: &CodedError) -> CodedError {
         audit.code.clone(),
         format!(
             "{} The address could not be put back on the list ({}), so it stays cleared without an audit record.",
-            audit.message, undo.message
+            audit.message, undo.code
         ),
         "Check the server storage, then review the organisation's suppression list.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unaudited_clear_exposes_only_the_undo_code() {
+        let audit = CodedError::new("GRDR-AUDIT-0001", "Audit write failed.", "Retry.");
+        let undo = CodedError::new("GRDR-STORE-9999", "sqlite path /secret/outbox.db", "Fix.");
+        let combined = unaudited_clear(&audit, &undo);
+        assert_eq!(combined.code, "GRDR-AUDIT-0001");
+        assert!(combined.message.contains("GRDR-STORE-9999"));
+        assert!(!combined.message.contains("/secret/outbox.db"));
+    }
 }

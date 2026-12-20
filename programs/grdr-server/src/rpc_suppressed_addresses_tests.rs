@@ -156,3 +156,32 @@ async fn a_role_without_integration_permissions_cannot_read_or_clear_the_list() 
         1
     );
 }
+
+#[tokio::test]
+async fn deleting_an_oversized_address_is_refused() {
+    let (_state, app) = app();
+    let oversized = format!("{}@example.com", "a".repeat(250));
+    assert!(oversized.len() > 254);
+    let reply = call(&app, ALPHA_TOK, DELETE, json!({"address": oversized}), &[]).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn concurrent_deletes_succeed_and_audit_once() {
+    let (state, app) = app();
+    let worker = OutboxWorker::for_app_state(&state).unwrap();
+    bounce(&worker, ALPHA_TENANT, ADDRESS, EmailDeliveryStatus::Bounced);
+
+    let (first, second) = tokio::join!(
+        call(&app, ALPHA_TOK, DELETE, json!({"address": ADDRESS}), &[]),
+        call(&app, ALPHA_TOK, DELETE, json!({"address": ADDRESS}), &[]),
+    );
+    let mut statuses = [first.status, second.status];
+    statuses.sort_by_key(|status| status.as_u16());
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::NOT_FOUND]);
+    let cleared_audits = audit_kinds(&state, ALPHA_TENANT)
+        .into_iter()
+        .filter(|kind| kind == "integration.suppression.cleared")
+        .count();
+    assert_eq!(cleared_audits, 1);
+}

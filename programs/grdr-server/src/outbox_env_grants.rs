@@ -45,6 +45,7 @@ pub(crate) enum EnvSecretSource {
 
 /// The operator's list of shared environment variables and the organisations that may read each.
 /// A variable not on the list is only ever read through the organisation's own prefixed name.
+/// Any non-`GRDR_` process environment variable is operator-grantable.
 #[derive(Debug, Default)]
 pub(crate) struct EnvSecretGrants {
     shared: BTreeMap<String, SharedVariable>,
@@ -113,11 +114,14 @@ impl EnvSecretGrants {
 }
 
 fn check_variable(variable: &str) -> Result<(), CodedError> {
-    let well_formed = !variable.is_empty()
+    let bytes = variable.as_bytes();
+    let well_formed = bytes
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
         && variable.chars().count() <= MAX_SECRET_KEY_CHARS
-        && variable
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
     let upper = variable.to_ascii_uppercase();
     if well_formed && !upper.starts_with(SERVER_VARIABLE_PREFIX) {
         return Ok(());
@@ -131,7 +135,7 @@ fn invalid(message: String) -> CodedError {
     CodedError::new(
         CODE_INVALID_INPUT,
         message,
-        "Name a variable of ASCII letters, digits and underscores that does not start with GRDR_, and at least one organisation.",
+        "Name a variable starting with an ASCII letter or underscore, followed by ASCII letters, digits and underscores, that does not start with GRDR_, and at least one organisation.",
     )
 }
 
