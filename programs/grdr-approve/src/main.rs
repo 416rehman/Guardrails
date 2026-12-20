@@ -152,11 +152,7 @@ fn finish(cli: &Cli, report: &ApproveReport) -> ExitCode {
             println!("{json}");
         }
     } else if !is_json_preview(cli) {
-        println!(
-            "Decision: {} (status: {:?})",
-            report.choice.label(),
-            report.status
-        );
+        println!("{}", report.summary_line());
     }
     match report.status {
         DecisionStatus::Denied => ExitCode::from(1),

@@ -33,6 +33,7 @@ pub mod log_safe;
 pub mod org_intel;
 pub mod policy;
 mod policy_audit;
+mod policy_floor;
 pub mod proto_conv;
 pub mod query_catalog;
 pub mod query_ir;
@@ -72,6 +73,7 @@ pub use key_purpose::*;
 pub use log_safe::*;
 pub use org_intel::*;
 pub use policy::*;
+pub use policy_floor::FloorPattern;
 pub use query_catalog::*;
 pub use query_ir::*;
 pub use redaction::{

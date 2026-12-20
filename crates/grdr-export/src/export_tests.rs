@@ -803,3 +803,87 @@ fn otlp_protobuf_uses_resource_field_one_and_log_record_field_six_for_attributes
         ]
     );
 }
+
+#[tokio::test]
+async fn a_webhook_is_signed_with_every_key_and_replies_are_read_by_their_class() {
+    use crate::signatures::WebhookSigningKey;
+    use crate::sinks::{ResponseClass, deliver_classified, deliver_webhook_signed};
+
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let app = Router::new()
+        .route(
+            "/signed",
+            post(move |headers: HeaderMap| {
+                let log = Arc::clone(&log);
+                async move {
+                    let signature = headers
+                        .get("webhook-signature")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    log.lock().expect("lock").push(signature);
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/bulk",
+            post(|| async { r#"{"errors":true,"items":[{"index":{"_id":"1","status":400,"error":{"type":"mapper_parsing_exception","reason":"bad"}}}]}"# }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let cfg = |path: &str| HttpExportConfig {
+        endpoint_url: format!("http://{addr}{path}"),
+        egress: loopback_policy(),
+        extra_headers: BTreeMap::new(),
+    };
+
+    let ed25519 = SigningKeypair::from_seed([9; 32]);
+    let outcome = deliver_webhook_signed(
+        &cfg("/signed"),
+        "msg-1",
+        "{}",
+        &[
+            WebhookSigningKey::Ed25519(&ed25519),
+            WebhookSigningKey::HmacSha256(b"overlap key"),
+        ],
+        1_000,
+    )
+    .await
+    .expect("signed delivery");
+    assert!(matches!(outcome, DeliveryOutcome::Delivered { .. }));
+    let signature = seen.lock().expect("lock")[0].clone();
+    assert!(
+        signature.starts_with("v1a,") && signature.contains(" v1,"),
+        "{signature}"
+    );
+
+    let by_status = deliver_classified(
+        &cfg("/bulk"),
+        "application/x-ndjson",
+        b"{}".to_vec(),
+        ResponseClass::HttpStatus,
+    )
+    .await
+    .expect("status class");
+    assert!(matches!(by_status, DeliveryOutcome::Delivered { .. }));
+    let by_items = deliver_classified(
+        &cfg("/bulk"),
+        "application/x-ndjson",
+        b"{}".to_vec(),
+        ResponseClass::ElasticBulkItems,
+    )
+    .await
+    .expect("bulk class");
+    assert!(matches!(
+        by_items,
+        DeliveryOutcome::PartialSuccessRejected {
+            rejected_count: 1,
+            ..
+        }
+    ));
+}

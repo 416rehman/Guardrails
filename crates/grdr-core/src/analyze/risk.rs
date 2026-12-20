@@ -5,11 +5,12 @@
 
 use std::collections::BTreeMap;
 
-use grdr_model::{ActionClass, CommandParseStatus};
+use grdr_model::{ActionClass, CommandParseStatus, SecondaryAction};
 
 use crate::analyze::cmd::{CommandTree, canonicalise_shell_plausible};
 use crate::analyze::cmd_wrappers::unwrap_prefix_command;
 use crate::analyze::content::try_scan_deterministic_content;
+use crate::analyze::effects::{is_network_effect, is_recursive_effect};
 use crate::analyze::net::{
     HostClass, HostClassifierConfig, HostSyntax, IpExposureClass, NormalizedHostUrl,
     UserinfoPresence, classify_url_or_host,
@@ -116,6 +117,27 @@ pub(crate) fn apply_tree_risk(
             let canon = canonicalize_path_lex(arg);
             let clean_path = strip_exec_path_ads_and_win_dots(arg, &canon);
             apply_path_class_risk(&clean_path, risk_tags, risk_score);
+        }
+    }
+}
+
+/// Risk tags implied by what a command will do, whichever program does it.
+pub(crate) fn apply_effect_risk(
+    actions: &[SecondaryAction],
+    risk_tags: &mut Vec<String>,
+    risk_score: &mut u32,
+) {
+    for action in actions {
+        if is_network_effect(action) {
+            add_risk(risk_tags, risk_score, "external-network", 30);
+            if let Resolution::Resolved(url_norm) =
+                classify_url_or_host(&action.target, &HostClassifierConfig::default())
+            {
+                apply_net_risk(&url_norm, risk_tags, risk_score);
+            }
+        }
+        if is_recursive_effect(action) {
+            add_risk(risk_tags, risk_score, "destructive-action", 45);
         }
     }
 }

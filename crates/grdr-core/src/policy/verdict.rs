@@ -63,15 +63,15 @@ pub fn resolve_verdict(
 ) -> Result<VerdictEvalOutput, PolicyError> {
     let authorizer = Authorizer::new();
     let resp = authorizer.is_authorized(&built.request, &bundle.enforced, &built.entities);
-    let df_resp = built
-        .data_flow_request
-        .as_ref()
-        .map(|df_req| authorizer.is_authorized(df_req, &bundle.enforced, &built.entities));
+    let derived_resps: Vec<cedar_policy::Response> = built
+        .derived()
+        .map(|d| authorizer.is_authorized(d.request, &bundle.enforced, d.entities))
+        .collect();
 
     let has_eval_err = resp.diagnostics().errors().next().is_some()
-        || df_resp
-            .as_ref()
-            .is_some_and(|r| r.diagnostics().errors().next().is_some());
+        || derived_resps
+            .iter()
+            .any(|r| r.diagnostics().errors().next().is_some());
     if has_eval_err {
         return Ok(eval_error_output(&cfg.caps));
     }
@@ -81,8 +81,8 @@ pub fn resolve_verdict(
         .reason()
         .filter_map(|pid| bundle.meta_by_policy_id.get(&pid.to_string()))
         .collect();
-    if let Some(ref dfr) = df_resp {
-        for pid in dfr.diagnostics().reason() {
+    for derived in &derived_resps {
+        for pid in derived.diagnostics().reason() {
             if let Some(meta) = bundle.meta_by_policy_id.get(&pid.to_string())
                 && !matched_metas.iter().any(|m| m.policy_id == meta.policy_id)
             {
@@ -130,13 +130,13 @@ pub fn resolve_verdict(
         })
         .collect();
 
-    let has_data_flow = built.data_flow_request.is_some();
+    let derived_classes = built.derived_classes();
     let (pending_rules, not_evaluable_rules, snapshot_required) =
         collect_uncertainty_and_obligations(
             bundle,
             built,
             attempt.action_class,
-            has_data_flow,
+            &derived_classes,
             &matched_metas,
             &lifted_rules,
         );
@@ -164,10 +164,10 @@ pub fn resolve_verdict(
             .any(|pid| bundle.meta_by_policy_id.contains_key(&pid.to_string()))
     };
     let resp_unpermitted = resp.decision() == Decision::Deny && !has_forbid(&resp);
-    let df_unpermitted = df_resp
-        .as_ref()
-        .is_some_and(|r| r.decision() == Decision::Deny && !has_forbid(r));
-    let base_permit_ok = !(resp_unpermitted || df_unpermitted);
+    let derived_unpermitted = derived_resps
+        .iter()
+        .any(|r| r.decision() == Decision::Deny && !has_forbid(r));
+    let base_permit_ok = !(resp_unpermitted || derived_unpermitted);
 
     let rule_ids: Vec<&str> = matched_metas.iter().map(|m| m.rule_id.as_str()).collect();
     let all_user_local = !matched_metas.is_empty()
@@ -444,9 +444,10 @@ pub fn resolve_verdict(
         .reason()
         .filter_map(|pid| bundle.meta_by_policy_id.get(&pid.to_string()))
         .collect();
-    if let Some(ref dfr) = built.data_flow_request {
-        let df_shadow = authorizer.is_authorized(dfr, &bundle.shadow, &built.entities);
-        for pid in df_shadow.diagnostics().reason() {
+    for derived in built.derived() {
+        let derived_shadow =
+            authorizer.is_authorized(derived.request, &bundle.shadow, derived.entities);
+        for pid in derived_shadow.diagnostics().reason() {
             if let Some(meta) = bundle.meta_by_policy_id.get(&pid.to_string())
                 && !shadow_hits.iter().any(|m| m.policy_id == meta.policy_id)
             {

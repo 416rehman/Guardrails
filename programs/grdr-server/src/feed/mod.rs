@@ -12,5 +12,4 @@ mod subscription;
 mod tests;
 
 pub use publish::EventFeed;
-pub(crate) use record::FEED_STREAMS;
 pub use subscription::FeedSubscription;
