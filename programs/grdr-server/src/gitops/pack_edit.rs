@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use grdr_core::policy::declared_read_paths_for_cedar;
 use grdr_model::{Mode, PolicyPack, PolicyRule};
 
 pub(super) fn index_pack_rules(
@@ -32,12 +31,7 @@ pub(super) fn upsert_rule_into_packs(packs: &mut Vec<PolicyPack>, pack_id: &str,
         }
         return;
     }
-    let declared_reads = rule
-        .cedar
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .and_then(|cedar| declared_read_paths_for_cedar(pack_id, &rule.id, cedar).ok())
-        .unwrap_or_default();
+    // Fail closed until PolicyChangeOp::UpsertRule carries explicit declared_reads (post-#1318).
     packs.push(PolicyPack {
         id: pack_id.to_owned(),
         name: pack_id.to_owned(),
@@ -45,7 +39,7 @@ pub(super) fn upsert_rule_into_packs(packs: &mut Vec<PolicyPack>, pack_id: &str,
         version: "1.0.0".into(),
         channel: "gitops".into(),
         rules: vec![rule],
-        declared_reads,
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     });
@@ -109,7 +103,7 @@ mod tests {
     }
 
     #[test]
-    fn upsert_rule_derives_declared_reads_for_new_pack_and_compiles() {
+    fn upsert_rule_leaves_new_pack_declared_reads_empty_and_fails_closed() {
         let mut packs = Vec::new();
         upsert_rule_into_packs(
             &mut packs,
@@ -117,11 +111,8 @@ mod tests {
             sample_rule(Some(CEDAR_READING_CLASSES)),
         );
         assert_eq!(packs.len(), 1);
-        assert_eq!(
-            packs[0].declared_reads,
-            BTreeSet::from(["resource.classes".to_owned()])
-        );
-        compile_packs_with_options(
+        assert!(packs[0].declared_reads.is_empty());
+        let err = compile_packs_with_options(
             &packs,
             &KillSwitchState::Inactive,
             "sess-1",
@@ -129,7 +120,8 @@ mod tests {
             &CompileOptions::default(),
             Timestamp::UNIX_EPOCH,
         )
-        .expect("new gitops pack should compile with derived declared_reads");
+        .expect_err("new pack without explicit declared_reads must fail closed");
+        assert!(err.to_string().contains("GRDR-POL-0004"), "{err}");
     }
 
     #[test]
@@ -161,16 +153,5 @@ mod tests {
         )
         .expect_err("existing pack without declared_reads must fail closed");
         assert!(err.to_string().contains("GRDR-POL-0004"), "{err}");
-    }
-
-    #[test]
-    fn upsert_rule_with_invalid_cedar_sets_empty_declared_reads() {
-        let mut packs = Vec::new();
-        upsert_rule_into_packs(
-            &mut packs,
-            "org-bad",
-            sample_rule(Some("permit(principal, action, resource);")),
-        );
-        assert!(packs[0].declared_reads.is_empty());
     }
 }

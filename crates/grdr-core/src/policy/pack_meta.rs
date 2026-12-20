@@ -16,6 +16,7 @@ use crate::detect::pack_sig::{verify_pack_file, verify_pack_signature_json};
 
 const MAX_PACK_TOML_BYTES: u64 = 65_536;
 const MAX_CEDAR_SIG_BYTES: u64 = 1_048_576;
+const MAX_DECLARED_READ_PATH_BYTES: usize = 128;
 const EMBEDDED_TRUST_ROOTS_TOML: &str = include_str!("../../../../packs/trust-roots.toml");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -269,41 +270,23 @@ fn load_signed_cedar_pack_with_trust_roots(
     compile_cedar_pack_from_sources(&pack_toml, &cedar_sources.join("\n"))
 }
 
-/// Validates a single P7 `declared_reads` attribute path.
-pub fn validate_declared_read_path(path: &str) -> Result<(), PolicyError> {
-    if path.is_empty()
-        || path == "*"
-        || path.contains('*')
-        || path.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(pack_toml_err(&format!(
-            "wildcard or invalid `[[reads]]` path `{path}` forbidden by P7"
-        )));
+/// Validates a single P7 declared read path (ASCII identifier dot segments, at most 128 bytes).
+pub fn validate_declared_read_path(path: &str) -> Result<(), String> {
+    if path.len() > MAX_DECLARED_READ_PATH_BYTES {
+        return Err(format!(
+            "declared read path exceeds {MAX_DECLARED_READ_PATH_BYTES} bytes"
+        ));
+    }
+    let valid = !path.is_empty()
+        && path.split('.').all(|seg| {
+            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        });
+    if !valid {
+        return Err(format!(
+            "invalid declared read path `{path}` forbidden by P7"
+        ));
     }
     Ok(())
-}
-
-/// Returns the canonical P7 `declared_reads` paths referenced by a valid Cedar rule.
-pub fn declared_read_paths_for_cedar(
-    pack_id: &str,
-    rule_id: &str,
-    cedar_source: &str,
-) -> Result<BTreeSet<String>, PolicyError> {
-    let reads = super::lint::lint_cedar_source_extended(
-        pack_id,
-        rule_id,
-        cedar_source,
-        None,
-        grdr_model::IdentityMode::Named,
-    )?;
-    let out: BTreeSet<String> = super::lint::read_field_names(&reads)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    for path in &out {
-        validate_declared_read_path(path)?;
-    }
-    Ok(out)
 }
 
 fn flush_read_entry(
@@ -316,7 +299,7 @@ fn flush_read_entry(
     let path = entry
         .path
         .ok_or_else(|| pack_toml_err("`[[reads]]` entry missing required `path`"))?;
-    validate_declared_read_path(&path)?;
+    validate_declared_read_path(&path).map_err(|d| pack_toml_err(&d))?;
     let _ = entry
         .data_class
         .ok_or_else(|| pack_toml_err("`[[reads]]` entry missing required `data_class`"))?;

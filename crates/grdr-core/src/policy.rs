@@ -83,8 +83,8 @@ pub(crate) use lint_scan::{
 };
 pub use matrix::{degrade_verdict, derive_verdict, effective_timelock_allowance};
 pub use pack_meta::{
-    declared_read_paths_for_cedar, load_cedar_policy_pack_from_dir,
-    load_signed_cedar_policy_pack_from_dir, validate_declared_read_path,
+    load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir,
+    validate_declared_read_path,
 };
 pub use render::{render_rule_cedar, validate_cedar_rule};
 pub use replay::{FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket, replay_rule};

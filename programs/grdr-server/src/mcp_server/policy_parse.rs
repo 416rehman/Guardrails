@@ -352,7 +352,7 @@ fn opt_declared_reads(obj: &Map<String, Value>, max: usize) -> Result<BTreeSet<S
         let path = item
             .as_str()
             .ok_or_else(|| invalid_proposal("`declared_reads` entries must be strings"))?;
-        validate_declared_read_path(path).map_err(|e| invalid_proposal(e.to_string()))?;
+        validate_declared_read_path(path).map_err(invalid_proposal)?;
         out.insert(path.to_owned());
     }
     Ok(out)
@@ -468,12 +468,19 @@ mod tests {
 
     #[test]
     fn replace_pack_rules_rejects_invalid_declared_reads() {
+        let too_long = "a".repeat(129);
         for bad in [
             json!(["*"]),
             json!(["resource.*"]),
             json!(["resource classes"]),
             json!([""]),
             json!(["resource\nclasses"]),
+            json!([too_long]),
+            json!(["../etc/passwd"]),
+            json!(["foo;bar"]),
+            json!(["a..b"]),
+            json!([".a"]),
+            json!(["a."]),
             json!("resource.classes"),
             json!([123]),
             json!(["a", "b", "c", "d", "e"]),
@@ -481,6 +488,16 @@ mod tests {
             let err = parse_policy_change_request(&replace_req(Some(bad.clone()), None), bounds())
                 .expect_err(&format!("expected rejection for {bad}"));
             assert_eq!(err.reason(), "INVALID_PROPOSAL", "{bad}");
+            assert!(
+                !err.message().contains("[[reads]]"),
+                "{bad}: {}",
+                err.message()
+            );
+            assert!(
+                !err.message().contains("pack.toml"),
+                "{bad}: {}",
+                err.message()
+            );
         }
     }
 }
