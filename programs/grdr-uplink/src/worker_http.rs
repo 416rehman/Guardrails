@@ -124,7 +124,7 @@ pub(crate) fn ensure_live_egress_allowed(
     missing_auth_msg: &str,
 ) -> Result<(), UplinkError> {
     if let Some(v) = verifier {
-        v.ensure_deployment_root_ready(env.now_mono_ms)?;
+        v.ensure_deployment_root_ready(env.now_mono_ms, env.now_wall_s)?;
     }
     if env.protected {
         if matches!(

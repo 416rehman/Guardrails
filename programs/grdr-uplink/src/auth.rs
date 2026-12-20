@@ -131,11 +131,18 @@ impl ResponseVerifier {
 
     /// Checks that any pinned deployment root is present, valid, and delegates at least one pinned
     /// fleet key before sending outbound requests.
-    pub fn ensure_deployment_root_ready(&self, now_mono_ms: u64) -> Result<(), UplinkError> {
+    pub fn ensure_deployment_root_ready(
+        &self,
+        now_mono_ms: u64,
+        client_wall_unix_s: i64,
+    ) -> Result<(), UplinkError> {
         if self.anchor.deployment_root.is_unpinned() {
             return Ok(());
         }
-        let now = unix_timestamp(self.estimated_server_time_s(now_mono_ms))?;
+        let now = unix_timestamp(
+            self.estimated_server_time_s(now_mono_ms)
+                .max(client_wall_unix_s),
+        )?;
         self.anchor
             .deployment_root
             .verify_anchor_ready(&self.anchor, now)

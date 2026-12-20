@@ -271,12 +271,12 @@ fn write_joining_record(
     if let Some(existing_fp) = previous
         .as_ref()
         .and_then(crate::fleet_root::record_deployment_root_fp)
-        && join.deployment_root_fingerprint.is_none()
+        && join.deployment_root_fingerprint.as_deref() != Some(existing_fp)
     {
         return Err((
             CODE_JOIN_CONFLICT,
             format!(
-                "this machine pins deployment root {existing_fp}; run `grdr leave` before removing it"
+                "this machine pins deployment root {existing_fp}; run `grdr leave` before removing or changing it"
             ),
         ));
     }

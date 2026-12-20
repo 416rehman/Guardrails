@@ -40,6 +40,7 @@ pub(crate) struct UplinkLauncher {
     isolated: bool,
     overrides: UplinkOverrides,
     applied: Option<FleetLink>,
+    applied_root_digest: Option<String>,
     last_pins: Option<ServerPinState>,
     last_degraded_reason: Option<String>,
 }
@@ -64,6 +65,7 @@ impl UplinkLauncher {
             isolated,
             overrides,
             applied: None,
+            applied_root_digest: None,
             last_pins: None,
             last_degraded_reason: None,
         })
@@ -145,7 +147,8 @@ impl UplinkLauncher {
                     record_server_pins(state, pins.clone());
                     self.last_pins = Some(pins);
                 }
-                if self.applied.as_ref() != Some(&link) {
+                let root_digest = root_digest_for_link(paths.dir_trust, &paths.data_dir, &link);
+                if self.applied.as_ref() != Some(&link) || self.applied_root_digest != root_digest {
                     self.apply(state, &paths, link, &[], TrustSyncMode::QueueAsync);
                 }
             }
@@ -203,6 +206,8 @@ impl UplinkLauncher {
                     fleet.server_org_id.clone(),
                 ),
             }
+            self.applied_root_digest =
+                root_digest_for_link(paths.dir_trust, &paths.data_dir, &link);
             self.applied = Some(link);
             return;
         }
@@ -259,6 +264,7 @@ impl UplinkLauncher {
             }
             FleetLink::Enrolled(fleet) => self.launch(state, paths, fleet),
         }
+        self.applied_root_digest = root_digest_for_link(paths.dir_trust, &paths.data_dir, &link);
         self.applied = Some(link);
         if reconcile_outcome == TrustReconcileOutcome::QueuedEngineSync {
             state.resend_bundle_in_background();
@@ -297,8 +303,14 @@ impl UplinkLauncher {
                 .lock()
                 .ok()
                 .and_then(|guard| guard.last_checkin_server_s);
-            let joined = link.joined_at.map(jiff::Timestamp::as_second);
-            match (last, joined) {
+            let record_floor = current_record(state)
+                .ok()
+                .flatten()
+                .as_ref()
+                .and_then(crate::fleet_root::record_floor_timestamp)
+                .or(link.joined_at)
+                .map(jiff::Timestamp::as_second);
+            match (last, record_floor) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
             }
@@ -441,6 +453,18 @@ fn uplink_spec(
         ladder_path: paths.data_dir.join("uplink-ladder.bin"),
         protected_profile: protected,
         helper_bins: Vec::new(),
+    }
+}
+
+fn root_digest_for_link(dir_trust: DirTrust, data_dir: &Path, link: &FleetLink) -> Option<String> {
+    match link {
+        FleetLink::Enrolled(fleet) if fleet.deployment_root_fingerprint.is_some() => {
+            crate::fleet_root::deployment_root_digest(
+                data_dir,
+                dir_trust == DirTrust::PrivilegedOwned,
+            )
+        }
+        _ => None,
     }
 }
 

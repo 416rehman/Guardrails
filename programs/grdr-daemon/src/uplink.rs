@@ -11,7 +11,6 @@ use grdr_model::{
     CheckinRefusal, DeviceCheckinRequest, DeviceCheckinResponse, KeyPurpose, SignatureStatus,
     SigningKeypairExt as _, TrustedKeyInfo, verify_grant, verify_pack,
 };
-use grdr_wire::WireError;
 use grdr_wire::checkin_reply::open_checkin_reply;
 use grdr_wire::fleet_response::ResponseKeyCertificate;
 use grdr_wire::limits::embedded_limits;
@@ -22,79 +21,14 @@ use jiff::Timestamp;
 use crate::receipt_audit::now_wall_checked;
 use crate::state::{DaemonData, DaemonState, UplinkState};
 
+#[path = "uplink_rejected.rs"]
+mod rejected;
+pub use rejected::CheckinRejected;
+
 const MAX_CHECKIN_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const CODE_DAEMON_CHECKIN: &str = "GRDR-DAEM-0002";
-const CODE_DAEMON_CHECKIN_KEY_PURPOSE: &str = "GRDR-DAEM-0009";
 /// Uplink codes for a reply that failed verification or carried an invalid certificate.
 const WORKER_REFUSAL_CODES: [&str; 3] =
     ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007", "GRDR-UPLINK-0018"];
-
-/// A check-in reply the daemon refused, with the registered code that says why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckinRejected {
-    pub code: &'static str,
-    pub reason: String,
-    /// A retry cannot fix it: the reply failed the pinned fleet trust.
-    pub refusal_final: bool,
-}
-
-impl CheckinRejected {
-    fn local(detail: impl std::fmt::Display) -> Self {
-        Self {
-            code: CODE_DAEMON_CHECKIN,
-            reason: format!("{CODE_DAEMON_CHECKIN}: {detail}"),
-            refusal_final: false,
-        }
-    }
-
-    fn push_error(reason: String) -> Self {
-        if reason.starts_with(crate::engine_bundle::ENGINE_UPDATE_PENDING) {
-            Self {
-                code: crate::engine_bundle::ENGINE_UPDATE_PENDING,
-                reason,
-                refusal_final: false,
-            }
-        } else {
-            Self::local(reason)
-        }
-    }
-
-    fn key_purpose(signer: &str, purpose: KeyPurpose, what: &str, key_id_max_chars: usize) -> Self {
-        let signer: String = signer.chars().take(key_id_max_chars).collect();
-        Self {
-            code: CODE_DAEMON_CHECKIN_KEY_PURPOSE,
-            reason: format!(
-                "{CODE_DAEMON_CHECKIN_KEY_PURPOSE}: check-in {what} is signed by `{signer}`, which is not trusted for {name}; add {name} to the purposes of its --pinned-key",
-                name = purpose.name()
-            ),
-            refusal_final: true,
-        }
-    }
-
-    fn enrolment_record(reason: String) -> Self {
-        Self {
-            code: crate::enrolment_record::CODE_ENROLMENT,
-            reason,
-            refusal_final: true,
-        }
-    }
-
-    fn fleet_root(detail: impl std::fmt::Display) -> Self {
-        Self {
-            code: crate::fleet_root::CODE_DAEMON_FLEET_ROOT,
-            reason: format!("{}: {detail}", crate::fleet_root::CODE_DAEMON_FLEET_ROOT),
-            refusal_final: true,
-        }
-    }
-
-    fn wire(err: &WireError) -> Self {
-        Self {
-            code: err.code(),
-            reason: err.to_string(),
-            refusal_final: true,
-        }
-    }
-}
 
 pub fn build_checkin_payload(state: &DaemonState) -> Result<Vec<u8>, String> {
     build_checkin_payload_for(state, CheckinIntent::Routine)

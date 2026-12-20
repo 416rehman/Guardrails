@@ -1429,6 +1429,35 @@ fn rejoin_refuses_dropping_pinned_deployment_root_fingerprint_without_leave() {
             .and_then(crate::fleet_root::record_deployment_root_fp),
         Some(fp.as_str())
     );
+
+    let other_fp = format!("fp_{}", "0b".repeat(32));
+    let swap_payload = serde_json::to_vec(&JoinRequest {
+        server_url: SERVER.into(),
+        enrol_token: KEY.into(),
+        backfill_audit: false,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: Some(other_fp),
+        fleet_trust: fleet_trust(),
+    })
+    .expect("swap payload");
+    let swap_resp = fixture.send(
+        LocalCommandKind::Join,
+        swap_payload,
+        LocalAccess::Privileged,
+    );
+    assert_eq!(
+        swap_resp.error_code,
+        crate::enrol_join::CODE_JOIN_CONFLICT,
+        "{}",
+        swap_resp.message
+    );
+    assert_eq!(
+        fixture
+            .record()
+            .as_ref()
+            .and_then(crate::fleet_root::record_deployment_root_fp),
+        Some(fp.as_str())
+    );
 }
 
 #[test]

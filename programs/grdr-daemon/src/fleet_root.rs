@@ -75,10 +75,14 @@ pub(crate) fn verify_fleet_key_for_data(
     let Some((expected_fp, record_floor)) = owned else {
         return Ok(());
     };
-    let floor = data
-        .last_checkin_server_s
-        .and_then(|s| Timestamp::from_second(s).ok())
-        .or(record_floor);
+    let floor = match (
+        data.last_checkin_server_s
+            .and_then(|s| Timestamp::from_second(s).ok()),
+        record_floor,
+    ) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
     let effective_now = floor.map_or(now, |ts| ts.max(now));
     verify_fleet_key_from_dir(
         &data.data_dir,
@@ -88,6 +92,15 @@ pub(crate) fn verify_fleet_key_for_data(
         cert,
         effective_now,
     )
+}
+
+/// Digest of `deployment-root.json` bytes for change detection while the daemon runs.
+#[must_use]
+pub(crate) fn deployment_root_digest(data_dir: &Path, protected: bool) -> Option<String> {
+    let max_bytes = embedded_limits().ok()?.max_root_metadata_bytes;
+    let path = deployment_root_path(data_dir);
+    let raw = read_trusted_file_with_trust(&path, max_bytes, protected).ok()??;
+    Some(grdr_crypto::sha256_hex(raw.as_bytes()))
 }
 
 fn verify_fleet_key_from_dir(
@@ -495,7 +508,26 @@ mod tests {
         };
         assert!(err_joined.contains("GRDR-UPD-0004"), "{err_joined}");
 
+        {
+            let mut guard = h.state.inner.lock().expect("lock");
+            guard.last_checkin_server_s = Some(h.now.as_second());
+            let err = verify_fleet_key_for_data(&guard, &pinned, &cert, h.now)
+                .expect_err("max(last_checkin_server_s, joined_at) must still catch expiry");
+            assert!(err.contains("GRDR-UPD-0004"), "{err}");
+            guard.last_checkin_server_s = None;
+        }
+
         h.pin_fp(&fp);
+        assert!(deployment_root_digest(&h.base.join("data"), false).is_some());
+        h.remove_root();
+        assert!(deployment_root_digest(&h.base.join("data"), false).is_none());
+        h.write_root(&short_root);
+        let d1 = deployment_root_digest(&h.base.join("data"), false).expect("digest");
+        let longer_root = h.signed_root(Some(&h.fleet_key), 240);
+        h.write_root(&longer_root);
+        let d2 = deployment_root_digest(&h.base.join("data"), false).expect("digest 2");
+        assert_ne!(d1, d2, "replacing deployment-root.json must change digest");
+        h.write_root(&short_root);
         {
             let mut guard = h.state.inner.lock().expect("lock");
             guard.last_checkin_server_s = Some(joined_past_expiry.as_second());
