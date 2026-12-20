@@ -131,6 +131,8 @@ os_adapters = [
 # Output-only telemetry kit closure boundary (ADR-0058, docs/design/26 section 2).
 roots = ["grdr-kit"]
 forbidden = [
+  "cedar-policy",
+  "cedar-policy-core",
   "grdr-daemon",
   "grdr-server",
   "grdr-uplink",
@@ -144,4 +146,11 @@ forbidden = [
   "grdr-broker",
   "grdr-sandbox-engine",
   "grdr-core",
+  "grdr-agents",
+  "grdr-peer-os",
+  "grdr-os-clock",
+  "grdr-os-service",
+  "grdr-ipc-os",
+  "grdr-export",
+  "grdr-update",
 ]

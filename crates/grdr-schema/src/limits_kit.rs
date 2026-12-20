@@ -15,8 +15,11 @@ pub(crate) const KIT_KEYS: &[&str] = &[
     "max_subscribers",
     "discovery_interval_ms",
     "discovery_min_interval_ms",
+    "discovery_max_interval_ms",
     "max_config_bytes",
     "max_declaration_bytes",
+    "max_declarations",
+    "max_inventory_entries",
     "max_sources",
     "min_key_bytes",
     "kit_hook_send_timeout_ms",
@@ -30,8 +33,11 @@ pub struct KitLimits {
     pub max_subscribers: usize,
     pub discovery_interval_ms: u64,
     pub discovery_min_interval_ms: u64,
+    pub discovery_max_interval_ms: u64,
     pub max_config_bytes: usize,
     pub max_declaration_bytes: usize,
+    pub max_declarations: usize,
+    pub max_inventory_entries: usize,
     pub max_sources: usize,
     pub min_key_bytes: usize,
     pub kit_hook_send_timeout_ms: u64,
@@ -45,8 +51,11 @@ pub(crate) fn parse_kit(sections: &SectionMap<'_>) -> Result<KitLimits, LimitsEr
         max_subscribers: req_usize(sections, s, "max_subscribers")?,
         discovery_interval_ms: req_u64(sections, s, "discovery_interval_ms")?,
         discovery_min_interval_ms: req_u64(sections, s, "discovery_min_interval_ms")?,
+        discovery_max_interval_ms: req_u64(sections, s, "discovery_max_interval_ms")?,
         max_config_bytes: req_usize(sections, s, "max_config_bytes")?,
         max_declaration_bytes: req_usize(sections, s, "max_declaration_bytes")?,
+        max_declarations: req_usize(sections, s, "max_declarations")?,
+        max_inventory_entries: req_usize(sections, s, "max_inventory_entries")?,
         max_sources: req_usize(sections, s, "max_sources")?,
         min_key_bytes: req_usize(sections, s, "min_key_bytes")?,
         kit_hook_send_timeout_ms: req_u64(sections, s, "kit_hook_send_timeout_ms")?,
@@ -70,12 +79,24 @@ pub(crate) fn validate_kit(kit: &KitLimits) -> Result<(), LimitsError> {
             kit.discovery_min_interval_ms,
         ),
         (
+            "kit.discovery_max_interval_ms",
+            kit.discovery_max_interval_ms,
+        ),
+        (
             "kit.max_config_bytes",
             u64::try_from(kit.max_config_bytes).unwrap_or(u64::MAX),
         ),
         (
             "kit.max_declaration_bytes",
             u64::try_from(kit.max_declaration_bytes).unwrap_or(u64::MAX),
+        ),
+        (
+            "kit.max_declarations",
+            u64::try_from(kit.max_declarations).unwrap_or(u64::MAX),
+        ),
+        (
+            "kit.max_inventory_entries",
+            u64::try_from(kit.max_inventory_entries).unwrap_or(u64::MAX),
         ),
         (
             "kit.max_sources",
@@ -94,6 +115,11 @@ pub(crate) fn validate_kit(kit: &KitLimits) -> Result<(), LimitsError> {
         "kit.discovery_min_interval_ms",
         kit.discovery_min_interval_ms,
         kit.discovery_interval_ms,
+    )?;
+    ensure_le(
+        "kit.discovery_interval_ms",
+        kit.discovery_interval_ms,
+        kit.discovery_max_interval_ms,
     )?;
     Ok(())
 }

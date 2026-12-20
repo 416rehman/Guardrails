@@ -21,6 +21,26 @@ pub(crate) struct SubscriberHubConfig {
     pub(crate) capacity: usize,
     pub(crate) max_subscribers: usize,
     pub(crate) max_sources: usize,
+    pub(crate) max_inventory_entries: usize,
+}
+
+#[derive(Clone)]
+pub(crate) struct SubscriberCloseHandle {
+    id: u64,
+    slot: Arc<SubscriberSlot>,
+    hub: Arc<SubscriberHubInner>,
+}
+
+impl SubscriberCloseHandle {
+    pub(crate) fn close(&self) {
+        if let Ok(mut q) = self.slot.state.lock() {
+            q.closed = true;
+            self.slot.wakeup.notify_all();
+        }
+        if let Ok(mut guard) = self.hub.state.lock() {
+            guard.subscribers.remove(&self.id);
+        }
+    }
 }
 
 /// Pulling receiver handle returned by [`crate::Kit::subscribe`].
@@ -52,6 +72,7 @@ pub(crate) struct SubscriberHub {
 pub(crate) struct SubscriberHubInner {
     max_subscribers: usize,
     max_sources: usize,
+    max_inventory_entries: usize,
     capacity: usize,
     filter: Arc<CaptureFilter>,
     clock: Arc<dyn Clock>,
@@ -108,6 +129,7 @@ impl SubscriberHub {
             inner: Arc::new(SubscriberHubInner {
                 max_subscribers: cfg.max_subscribers,
                 max_sources: cfg.max_sources,
+                max_inventory_entries: cfg.max_inventory_entries,
                 capacity: cfg.capacity,
                 filter,
                 clock,
@@ -178,7 +200,11 @@ impl SubscriberHub {
         if guard.closed {
             return Ok(());
         }
-        track_inventory(&mut guard.inventory, &event);
+        track_inventory(
+            &mut guard.inventory,
+            &event,
+            self.inner.max_inventory_entries,
+        );
         if guard.subscribers.is_empty() && !guard.pre_adopted {
             guard.pre_subscribe.push_bounded(event);
             return Ok(());
@@ -215,13 +241,20 @@ impl SubscriberHub {
     }
 }
 
-fn track_inventory(inventory: &mut BTreeMap<String, KitEvent>, event: &KitEvent) {
+fn track_inventory(
+    inventory: &mut BTreeMap<String, KitEvent>,
+    event: &KitEvent,
+    max_entries: usize,
+) {
     let Some(identity) = event.identity.as_ref() else {
         return;
     };
     match event.payload {
         Some(kit_event::Payload::AgentDetected(_)) => {
-            inventory.insert(identity.agent_instance_id.clone(), event.clone());
+            if inventory.contains_key(&identity.agent_instance_id) || inventory.len() < max_entries
+            {
+                inventory.insert(identity.agent_instance_id.clone(), event.clone());
+            }
         }
         Some(kit_event::Payload::AgentRemoved(_)) => {
             inventory.remove(&identity.agent_instance_id);
@@ -231,6 +264,18 @@ fn track_inventory(inventory: &mut BTreeMap<String, KitEvent>, event: &KitEvent)
 }
 
 impl KitReceiver {
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn close_handle(&self) -> SubscriberCloseHandle {
+        SubscriberCloseHandle {
+            id: self.id,
+            slot: Arc::clone(&self.slot),
+            hub: Arc::clone(&self.hub),
+        }
+    }
+
     /// Returns the number of buffered events currently held in this subscriber's bounded queue.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -326,13 +371,7 @@ impl KitReceiver {
 
 impl Drop for KitReceiver {
     fn drop(&mut self) {
-        if let Ok(mut q) = self.slot.state.lock() {
-            q.closed = true;
-            self.slot.wakeup.notify_all();
-        }
-        if let Ok(mut guard) = self.hub.state.lock() {
-            guard.subscribers.remove(&self.id);
-        }
+        self.close_handle().close();
     }
 }
 
@@ -413,6 +452,7 @@ mod tests {
                 capacity: 2,
                 max_subscribers: 4,
                 max_sources: 4,
+                max_inventory_entries: 16,
             },
             broken_filter,
             Arc::new(FixedClock),
@@ -450,6 +490,7 @@ mod tests {
                 capacity: 2,
                 max_subscribers: 4,
                 max_sources: 4,
+                max_inventory_entries: 16,
             },
             Arc::new(
                 CaptureFilter::new(CaptureLevel::Metadata, &[0x11u8; 32], &[0x22u8; 32])
@@ -505,5 +546,23 @@ mod tests {
             .map(envelope_seq)
             .collect();
         assert_eq!(detected, vec![7, 8]);
+    }
+
+    #[test]
+    fn inventory_respects_max_inventory_entries_cap() {
+        let mut inventory = BTreeMap::new();
+        for i in 0..5u64 {
+            let mut ev = dummy_event(i);
+            if let Some(id) = ev.identity.as_mut() {
+                id.agent_instance_id = format!("agi_{i}");
+            }
+            ev.payload = Some(kit_event::Payload::AgentDetected(
+                grdr_kit_schema::AgentDetected::default(),
+            ));
+            track_inventory(&mut inventory, &ev, 2);
+        }
+        assert_eq!(inventory.len(), 2);
+        assert!(inventory.contains_key("agi_0"));
+        assert!(inventory.contains_key("agi_1"));
     }
 }
