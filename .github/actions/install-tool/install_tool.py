@@ -653,7 +653,7 @@ def classify_gh_stderr(stderr):
     ):
         if needle in text:
             return label
-    server_error = re.search(r"\bhttp\s+(5\d{2})\b", text)
+    server_error = re.search(r"\bhttp\s+(5[0-9]{2})\b", text, re.ASCII)
     if server_error is not None:
         return f"HTTP {server_error.group(1)}"
     if "timeout" in text or "timed out" in text:
