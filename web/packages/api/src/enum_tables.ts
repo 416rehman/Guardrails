@@ -621,6 +621,15 @@ export const ON_FAILURE_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
+export const ORG_INTEL_SIGNER_ROLE_VALUES = {
+  enumName: "OrgIntelSignerRole",
+  unspecifiedName: "ORG_INTEL_SIGNER_ROLE_UNSPECIFIED",
+  entries: [
+    { number: 1, protoName: "ORG_INTEL_SIGNER_ROLE_DEPLOYMENT", wireName: "deployment" },
+    { number: 2, protoName: "ORG_INTEL_SIGNER_ROLE_ORGANISATION", wireName: "organisation" },
+  ],
+} as const satisfies ProtoEnumValueTable;
+
 export const PATH_CLASS_VALUES = {
   enumName: "PathClass",
   unspecifiedName: "PATH_CLASS_UNSPECIFIED",
@@ -894,6 +903,7 @@ export const ENUM_VALUE_TABLES = {
   MdmFormat: MDM_FORMAT_VALUES,
   Mode: MODE_VALUES,
   OnFailure: ON_FAILURE_VALUES,
+  OrgIntelSignerRole: ORG_INTEL_SIGNER_ROLE_VALUES,
   PathClass: PATH_CLASS_VALUES,
   ProvenanceKind: PROVENANCE_KIND_VALUES,
   ProvenanceSource: PROVENANCE_SOURCE_VALUES,

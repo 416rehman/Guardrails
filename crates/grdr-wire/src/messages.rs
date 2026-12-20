@@ -18,6 +18,7 @@ pub use crate::approval_frames::{AnswerApprovalFrame, ApprovalAnswer, GetApprova
 pub use crate::decision_target::{decision_target, resolved_decision_target};
 pub use crate::local_messages::{
     DaemonHealthSummary, LocalCommandKind, LocalRequestFrame, LocalResponseFrame,
+    MAX_MCP_OBS_ID_BYTES, MAX_MCP_OBS_ITEMS, MAX_MCP_OBS_METHOD_BYTES, McpObservationFrame,
     RuleModeAppliedFrame, SetRuleModeFrame, WireEnforcementMode,
 };
 pub use crate::uplink_frames::{
@@ -202,6 +203,9 @@ pub struct DecideRequestFrame {
     /// `LogSafe`: optional Windows security id attributed by the supervised proxy.
     #[prost(optional, string, tag = "16")]
     pub session_owner_windows_sid: Option<String>,
+    /// `LogSafe`: read-only listing approval probe; honored only for verified broker callers.
+    #[prost(bool, tag = "17")]
+    pub dry_run: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -250,6 +254,8 @@ pub struct DecideVerdictFrame {
     pub claimed_session_id: Option<String>,
     #[prost(string, optional, tag = "15")]
     pub root_session_id: Option<String>,
+    #[prost(bool, tag = "16")]
+    pub approval_denied: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

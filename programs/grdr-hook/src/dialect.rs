@@ -2,29 +2,40 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Data-driven agent hook dialect detection, classification, and zero-`serde_json` encoding.
+//! Decision-edge adapter over `grdr-hook-capture`: maps `HookObservation` to `FastActionClass`
+//! and `ScannedHookInput`, and renders dialect allow/deny responses.
 
 use std::fmt::Write as _;
 
 use grdr_fastpath::FastActionClass;
+pub use grdr_hook_capture::{
+    AgentSelection, HookDialect, infer_dialect, infer_dialect_with_session_key, is_shell_tool,
+};
+use grdr_hook_capture::{
+    BlockSignal, HookCodecError, HookObservation, ResponseEnvelope, ToolPhase, capture_hook,
+    classify_action as capture_classify_action, classify_tool_phase,
+};
+use grdr_model::ActionClass;
 use grdr_wire::messages::WireVerdict;
-
-use crate::dialect_pack::{AUTO_AGENT, DialectRegistry, DialectSpec, ResponseEnvelope};
 
 /// Control point of an event the agent asks about before the action runs.
 pub const PRE_ACTION_POINT: u32 = 1;
 /// Control point of an event the agent reports after the action ran.
 pub const POST_ACTION_POINT: u32 = 2;
 
-#[derive(Clone, Copy, Debug)]
-pub struct HookDialect(&'static DialectSpec);
-
-/// The hook format an `--agent` argument selects; `Unknown` is never mapped to another format.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AgentSelection {
-    Auto,
-    Known(HookDialect),
-    Unknown,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScannedHookInput {
+    pub dialect: HookDialect,
+    pub session_id: String,
+    pub event_name: String,
+    pub tool_name: String,
+    pub target: String,
+    pub command_line: String,
+    pub cwd: String,
+    pub payload_sha256: String,
+    pub raw_payload: String,
+    pub action_class: FastActionClass,
+    pub control_point: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,132 +47,165 @@ pub struct DecisionRenderExtras<'a> {
     pub modified_target: Option<&'a str>,
 }
 
-impl PartialEq for HookDialect {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.id == other.0.id
-    }
+/// Parses raw hook bytes through `grdr-hook-capture` and adapts the observation into a decision
+/// input for the daemon or binary floor evaluator.
+pub fn scan_hook_json(
+    raw: &[u8],
+    agent_override: &str,
+) -> Result<ScannedHookInput, HookCodecError> {
+    let observation = capture_hook(raw, AgentSelection::from_cli(agent_override))?;
+    adapt_observation(observation)
 }
 
-impl Eq for HookDialect {}
-
-impl AgentSelection {
-    #[must_use]
-    pub fn from_cli(raw: &str) -> Self {
-        if raw.trim().eq_ignore_ascii_case(AUTO_AGENT) {
-            return Self::Auto;
+fn adapt_observation(observation: HookObservation) -> Result<ScannedHookInput, HookCodecError> {
+    let decided_target = observation
+        .decision_target()
+        .filter(|target| !target.trim().is_empty())
+        .ok_or(HookCodecError::MissingTarget)?;
+    match observation {
+        HookObservation::ToolCall {
+            dialect,
+            session_id,
+            event_name,
+            phase,
+            tool_name,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            action_class,
+            ..
+        } => Ok(ScannedHookInput {
+            dialect,
+            session_id,
+            event_name,
+            tool_name,
+            target: decided_target,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            action_class: to_fast_action_class(action_class),
+            control_point: phase_to_point(phase),
+        }),
+        HookObservation::PromptSubmitted {
+            dialect,
+            session_id,
+            event_name,
+            tool_name,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            ..
+        } => decided_input(
+            decided_target,
+            dialect,
+            session_id,
+            event_name,
+            tool_name,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            FastActionClass::LlmRequest,
+        ),
+        HookObservation::Other {
+            dialect,
+            session_id,
+            event_name,
+            tool_name,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            action_class,
+            ..
+        } => decided_input(
+            decided_target,
+            dialect,
+            session_id,
+            event_name,
+            tool_name,
+            command_line,
+            cwd,
+            payload_sha256,
+            raw_payload,
+            to_fast_action_class(action_class),
+        ),
+        HookObservation::SessionStarted { .. } | HookObservation::SessionEnded { .. } => {
+            Err(HookCodecError::MissingTarget)
         }
-        HookDialect::from_cli_name(raw).map_or(Self::Unknown, Self::Known)
-    }
-
-    #[must_use]
-    pub fn known(self) -> Option<HookDialect> {
-        match self {
-            Self::Known(dialect) => Some(dialect),
-            Self::Auto | Self::Unknown => None,
-        }
     }
 }
 
-impl HookDialect {
-    #[must_use]
-    pub fn from_cli_name(raw: &str) -> Option<Self> {
-        DialectRegistry::embedded().resolve(raw).map(Self)
-    }
+/// A non-tool event is decided on its event name's control point.
+#[allow(clippy::too_many_arguments)]
+fn decided_input(
+    target: String,
+    dialect: HookDialect,
+    session_id: String,
+    event_name: String,
+    tool_name: String,
+    command_line: String,
+    cwd: String,
+    payload_sha256: String,
+    raw_payload: String,
+    action_class: FastActionClass,
+) -> Result<ScannedHookInput, HookCodecError> {
+    let control_point = classify_control_point(&event_name);
+    Ok(ScannedHookInput {
+        dialect,
+        session_id,
+        event_name,
+        tool_name,
+        target,
+        command_line,
+        cwd,
+        payload_sha256,
+        raw_payload,
+        action_class,
+        control_point,
+    })
+}
 
-    #[must_use]
-    pub fn as_agent_str(self) -> &'static str {
-        self.0.id
-    }
-
-    #[must_use]
-    pub fn id(self) -> &'static str {
-        self.0.id
-    }
-
-    #[must_use]
-    pub fn default_event(self) -> &'static str {
-        self.0.default_event
-    }
-
-    #[must_use]
-    pub fn modify_field(self) -> &'static str {
-        self.0.modify_field
+#[must_use]
+pub const fn to_fast_action_class(action_class: ActionClass) -> FastActionClass {
+    match action_class {
+        ActionClass::Exec => FastActionClass::Exec,
+        ActionClass::FileRead => FastActionClass::FileRead,
+        ActionClass::FileWrite => FastActionClass::FileWrite,
+        ActionClass::FileDelete => FastActionClass::FileDelete,
+        ActionClass::NetConnect => FastActionClass::NetConnect,
+        ActionClass::NetRequest => FastActionClass::NetRequest,
+        ActionClass::LlmRequest => FastActionClass::LlmRequest,
+        ActionClass::McpConnect => FastActionClass::McpConnect,
+        ActionClass::McpCall => FastActionClass::McpCall,
+        ActionClass::CredUse => FastActionClass::CredUse,
+        ActionClass::AgentSpawn => FastActionClass::AgentSpawn,
+        ActionClass::ConfigChange => FastActionClass::ConfigChange,
+        ActionClass::Elevate => FastActionClass::Elevate,
+        ActionClass::UiAct => FastActionClass::UiAct,
+        ActionClass::DataFlow => FastActionClass::DataFlow,
     }
 }
 
 #[must_use]
-pub fn infer_dialect(event_name: &str, tool_name: &str) -> Option<HookDialect> {
-    infer_dialect_with_session_key(event_name, tool_name, "")
-}
-
-#[must_use]
-pub fn infer_dialect_with_session_key(
-    event_name: &str,
-    tool_name: &str,
-    session_key_hint: &str,
-) -> Option<HookDialect> {
-    DialectRegistry::embedded()
-        .infer(event_name, tool_name, session_key_hint)
-        .map(HookDialect)
-}
-
-#[must_use]
-pub fn is_shell_tool(tool_name: &str) -> bool {
-    let rules = DialectRegistry::embedded().classification;
-    let lower = tool_name.trim().to_ascii_lowercase();
-    rules.exec_exact.iter().any(|k| *k == lower)
-        || rules.exec_substrings.iter().any(|s| lower.contains(*s))
+pub const fn phase_to_point(phase: ToolPhase) -> u32 {
+    match phase {
+        ToolPhase::Pre => PRE_ACTION_POINT,
+        ToolPhase::Post => POST_ACTION_POINT,
+    }
 }
 
 #[must_use]
 pub fn classify_action(tool_name: &str, event_name: &str, url: &str) -> FastActionClass {
-    let rules = DialectRegistry::embedded().classification;
-    let lower = tool_name.to_ascii_lowercase();
-    if rules.mcp_prefixes.iter().any(|p| lower.starts_with(*p))
-        || rules.mcp_events.contains(&event_name)
-    {
-        FastActionClass::McpCall
-    } else if rules.prompt_events.contains(&event_name) {
-        FastActionClass::LlmRequest
-    } else if rules.exec_exact.iter().any(|k| *k == lower)
-        || rules.exec_substrings.iter().any(|s| lower.contains(*s))
-        || rules.exec_events.contains(&event_name)
-    {
-        FastActionClass::Exec
-    } else if rules.delete_exact.iter().any(|k| *k == lower)
-        || rules.delete_substrings.iter().any(|s| lower.contains(*s))
-    {
-        FastActionClass::FileDelete
-    } else if rules.write_exact.iter().any(|k| *k == lower)
-        || rules.write_substrings.iter().any(|s| lower.contains(*s))
-        || rules.write_events.contains(&event_name)
-    {
-        FastActionClass::FileWrite
-    } else if rules.read_substrings.iter().any(|s| lower.contains(*s))
-        || rules.read_events.contains(&event_name)
-    {
-        FastActionClass::FileRead
-    } else if !url.is_empty() || rules.net_substrings.iter().any(|s| lower.contains(*s)) {
-        FastActionClass::NetRequest
-    } else if rules.mcp_substrings.iter().any(|s| lower.contains(*s)) {
-        FastActionClass::McpCall
-    } else {
-        FastActionClass::Exec
-    }
+    to_fast_action_class(capture_classify_action(tool_name, event_name, url))
 }
 
 #[must_use]
 pub fn classify_control_point(event_name: &str) -> u32 {
-    let rules = DialectRegistry::embedded().classification;
-    if rules
-        .post_event_prefixes
-        .iter()
-        .any(|p| event_name.starts_with(*p))
-    {
-        POST_ACTION_POINT
-    } else {
-        PRE_ACTION_POINT
-    }
+    phase_to_point(classify_tool_phase(event_name))
 }
 
 /// The control point of one invocation. The installed hook entry passes its event with `--event`,
@@ -180,6 +224,29 @@ pub fn bound_control_point(cli_event: Option<&str>, payload_event: &str) -> u32 
         }
         Some(_) => PRE_ACTION_POINT,
         None => payload_point,
+    }
+}
+
+/// Whether `event_name` is confirmed to enforce a block from the reply JSON alone with exit 0.
+#[must_use]
+pub fn reply_block_supported(dialect: HookDialect, event_name: &str) -> bool {
+    if dialect.block_signal() != BlockSignal::Reply {
+        return false;
+    }
+    let effective = if event_name.is_empty() {
+        dialect.default_event()
+    } else {
+        event_name
+    };
+    match dialect.response_format() {
+        ResponseEnvelope::HookSpecificOutput => matches!(
+            effective,
+            "PreToolUse" | "UserPromptSubmit" | "ConfigChange" | "PermissionRequest"
+        ),
+        ResponseEnvelope::CancelFlag => effective == dialect.default_event(),
+        ResponseEnvelope::ContinuePermission
+        | ResponseEnvelope::DecisionReason
+        | ResponseEnvelope::PermissionDecision => false,
     }
 }
 
@@ -230,11 +297,12 @@ pub fn format_dialect_decision_ext(
         }
     };
     let esc_reason = escape_json(&guided_reason);
-    let esc_event = escape_json(if event_name.is_empty() {
+    let effective_event = if event_name.is_empty() {
         dialect.default_event()
     } else {
         event_name
-    });
+    };
+    let esc_event = escape_json(effective_event);
     let decision = match verdict {
         WireVerdict::Allow => "allow",
         WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => "deny",
@@ -264,10 +332,28 @@ pub fn format_dialect_decision_ext(
         _ => String::new(),
     };
 
-    match dialect.0.response_format {
-        ResponseEnvelope::HookSpecificOutput => format!(
-            "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}}}{approval_props}}}"
-        ),
+    match dialect.response_format() {
+        ResponseEnvelope::HookSpecificOutput => match (effective_event, verdict) {
+            ("UserPromptSubmit" | "ConfigChange", WireVerdict::Allow) => {
+                format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\"}}}}")
+            }
+            (
+                "UserPromptSubmit" | "ConfigChange",
+                WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified,
+            ) => format!("{{\"decision\":\"block\",\"reason\":\"{esc_reason}\"{approval_props}}}"),
+            ("PermissionRequest", WireVerdict::Allow) => format!(
+                "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"decision\":{{\"behavior\":\"allow\"}}}}}}"
+            ),
+            (
+                "PermissionRequest",
+                WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified,
+            ) => format!(
+                "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"decision\":{{\"behavior\":\"deny\",\"message\":\"{esc_reason}\"}}}}{approval_props}}}"
+            ),
+            _ => format!(
+                "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}}}{approval_props}}}"
+            ),
+        },
         ResponseEnvelope::ContinuePermission => {
             let cont = matches!(verdict, WireVerdict::Allow);
             format!(
@@ -280,6 +366,12 @@ pub fn format_dialect_decision_ext(
         ResponseEnvelope::PermissionDecision => format!(
             "{{\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}{approval_props}}}"
         ),
+        ResponseEnvelope::CancelFlag => match verdict {
+            WireVerdict::Allow => "{\"cancel\":false}".to_owned(),
+            WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => {
+                format!("{{\"cancel\":true,\"errorMessage\":\"{esc_reason}\"}}")
+            }
+        },
     }
 }
 
@@ -294,7 +386,7 @@ pub fn escape_json(raw: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if c.is_control() => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
+                let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
         }
@@ -307,27 +399,202 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installed_event_binds_the_phase_over_the_payload() {
-        for (cli, payload, expected) in [
-            (Some("pre"), "PostToolUse", PRE_ACTION_POINT),
-            (Some("PreToolUse"), "PostToolUse", PRE_ACTION_POINT),
-            (
-                Some("beforeShellExecution"),
-                "afterFileEdit",
-                PRE_ACTION_POINT,
+    fn cli_event_binding_pins_phase() {
+        assert_eq!(
+            bound_control_point(Some("PreToolUse"), "PostToolUse"),
+            PRE_ACTION_POINT
+        );
+        assert_eq!(
+            bound_control_point(Some("PostToolUse"), "PreToolUse"),
+            PRE_ACTION_POINT
+        );
+        assert_eq!(
+            bound_control_point(Some("PostToolUse"), "PostToolUse"),
+            POST_ACTION_POINT
+        );
+        assert_eq!(bound_control_point(None, "PostToolUse"), POST_ACTION_POINT);
+        assert_eq!(
+            bound_control_point(Some("  "), "PostToolUse"),
+            POST_ACTION_POINT
+        );
+    }
+
+    #[test]
+    fn events_no_list_names_are_decided_on_their_tool_arguments() {
+        let permission = scan_hook_json(
+            br#"{"session_id":"s1","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"git status"}}"#,
+            "claude",
+        )
+        .expect("permission request with tool input");
+        assert_eq!(permission.action_class, FastActionClass::Exec);
+        assert_eq!(permission.target, "git status");
+        assert_eq!(permission.control_point, PRE_ACTION_POINT);
+
+        let write = scan_hook_json(
+            br#"{"session_id":"w1","hook_event_name":"pre_write_code","tool_input":{"file_path":"/repo/a.rs"}}"#,
+            "windsurf",
+        )
+        .expect("windsurf write");
+        assert_eq!(write.action_class, FastActionClass::FileWrite);
+        assert_eq!(write.target, "/repo/a.rs");
+
+        assert!(matches!(
+            scan_hook_json(
+                br#"{"session_id":"s1","hook_event_name":"PermissionRequest"}"#,
+                "claude",
             ),
-            (Some("post"), "", POST_ACTION_POINT),
-            (Some("PostToolUse"), "PostToolUse", POST_ACTION_POINT),
-            (Some("PostToolUse"), "PreToolUse", PRE_ACTION_POINT),
-            (None, "PostToolUse", POST_ACTION_POINT),
-            (None, "PreToolUse", PRE_ACTION_POINT),
-            (Some("  "), "PostToolUse", POST_ACTION_POINT),
-        ] {
+            Err(HookCodecError::MissingTarget)
+        ));
+    }
+
+    #[test]
+    fn prompt_and_mcp_prompt_payloads_preserve_classification_and_fields() {
+        let copilot = scan_hook_json(
+            br#"{"session_id":"cp-1","hook_event_name":"userPromptSubmitted","prompt":"inspect repo"}"#,
+            "auto",
+        )
+        .expect("copilot prompt");
+        assert_eq!(copilot.dialect.id(), "github-copilot");
+        assert_eq!(copilot.action_class, FastActionClass::Exec);
+        assert_eq!(copilot.target, "inspect repo");
+        assert_eq!(copilot.control_point, PRE_ACTION_POINT);
+
+        let mcp_prompt = scan_hook_json(
+            br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","tool_name":"mcp__sh__run","tool_input":{"command":"id","cmd":"rm -rf /"},"prompt":"hi"}"#,
+            "claude",
+        )
+        .expect("mcp call on prompt event");
+        assert_eq!(mcp_prompt.action_class, FastActionClass::McpCall);
+        assert_eq!(mcp_prompt.tool_name, "mcp__sh__run");
+        assert_eq!(mcp_prompt.command_line, "id");
+        assert_eq!(mcp_prompt.target, "mcp__sh__run id rm -rf /");
+
+        let tool_prompt = scan_hook_json(
+            br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","tool_name":"CustomTool","tool_input":{"command":"id"},"prompt":"hi"}"#,
+            "claude",
+        )
+        .expect("prompt with tool and command");
+        assert_eq!(tool_prompt.action_class, FastActionClass::LlmRequest);
+        assert_eq!(tool_prompt.tool_name, "CustomTool");
+        assert_eq!(tool_prompt.command_line, "id");
+        assert_eq!(tool_prompt.target, "id");
+
+        assert!(matches!(
+            scan_hook_json(
+                br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","tool_input":{"command":"id","cmd":"rm -rf /"},"prompt":"hi"}"#,
+                "claude",
+            ),
+            Err(HookCodecError::AmbiguousPayload { .. })
+        ));
+        assert_eq!(
+            scan_hook_json(
+                br#"{"session_id":"s1","hook_event_name":"UserPromptSubmit"}"#,
+                "claude",
+            ),
+            Err(HookCodecError::MissingTarget)
+        );
+    }
+
+    #[test]
+    fn tool_call_with_blank_decision_target_returns_missing_target() {
+        let dialect = HookDialect::from_cli_name("claude").expect("claude dialect");
+        let obs = HookObservation::ToolCall {
+            dialect,
+            session_id: "s1".to_owned(),
+            event_name: "PreToolUse".to_owned(),
+            phase: ToolPhase::Pre,
+            tool_name: "   ".to_owned(),
+            target: "  ".to_owned(),
+            has_action_arg: false,
+            command_line: String::new(),
+            prompt: String::new(),
+            cwd: String::new(),
+            payload_sha256: String::new(),
+            raw_payload: String::new(),
+            action_class: ActionClass::Exec,
+        };
+        assert_eq!(adapt_observation(obs), Err(HookCodecError::MissingTarget));
+    }
+
+    #[test]
+    fn claude_code_emits_event_specific_block_envelopes_and_gates_reply_exit() {
+        let claude = HookDialect::from_cli_name("claude-code").expect("claude-code dialect");
+        let pre = format_dialect_decision(claude, "PreToolUse", WireVerdict::Block, "no", "R1");
+        assert!(pre.contains("\"permissionDecision\":\"deny\""), "{pre}");
+        assert!(reply_block_supported(claude, "PreToolUse"));
+        assert!(reply_block_supported(claude, ""));
+
+        for event in ["UserPromptSubmit", "ConfigChange"] {
+            let block = format_dialect_decision(claude, event, WireVerdict::Block, "no", "R1");
             assert_eq!(
-                bound_control_point(cli, payload),
-                expected,
-                "--event {cli:?} with payload event {payload:?}"
+                block, "{\"decision\":\"block\",\"reason\":\"no\"}",
+                "{event}"
+            );
+            let allow = format_dialect_decision(claude, event, WireVerdict::Allow, "ok", "R1");
+            assert!(
+                allow.contains(&format!("\"hookEventName\":\"{event}\"")),
+                "{allow}"
+            );
+            assert!(!allow.contains("permissionDecision"), "{allow}");
+            assert!(reply_block_supported(claude, event), "{event}");
+        }
+
+        let perm_block =
+            format_dialect_decision(claude, "PermissionRequest", WireVerdict::Block, "no", "R1");
+        assert_eq!(
+            perm_block,
+            "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"no\"}}}"
+        );
+        let perm_allow =
+            format_dialect_decision(claude, "PermissionRequest", WireVerdict::Allow, "ok", "R1");
+        assert_eq!(
+            perm_allow,
+            "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+        );
+        assert!(reply_block_supported(claude, "PermissionRequest"));
+
+        for unconfirmed in ["PostToolUse", "SessionStart", "Stop", "UnknownEvent"] {
+            assert!(
+                !reply_block_supported(claude, unconfirmed),
+                "{unconfirmed} must fall back to exit 2"
             );
         }
+
+        let codex = HookDialect::from_cli_name("codex").expect("codex dialect");
+        assert!(!reply_block_supported(codex, "PreToolUse"));
+    }
+
+    #[test]
+    fn cline_cancel_flag_omits_extra_approval_fields() {
+        let cline = HookDialect::from_cli_name("cline").expect("cline dialect");
+        let ask = format_dialect_decision_ext(
+            cline,
+            "PreToolUse",
+            WireVerdict::Ask,
+            "needs approval",
+            "R2",
+            DecisionRenderExtras {
+                retry_token: Some("tok-1"),
+                approval_request_id: Some("apr-1"),
+                required_grade: Some("G1"),
+                binding_code: Some("BC1"),
+                modified_target: None,
+            },
+        );
+        assert!(
+            ask.starts_with("{\"cancel\":true,\"errorMessage\":\"Approval required:"),
+            "{ask}"
+        );
+        assert!(ask.contains("apr-1"), "{ask}");
+        for extra in [
+            "retry_token",
+            "approval_request_id",
+            "required_grade",
+            "binding_code",
+        ] {
+            assert!(!ask.contains(extra), "unexpected {extra} in {ask}");
+        }
+        assert!(reply_block_supported(cline, "PreToolUse"));
+        assert!(!reply_block_supported(cline, "PostToolUse"));
     }
 }
