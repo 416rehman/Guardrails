@@ -283,6 +283,13 @@ fn record_straddling_b64_truncation(
     next_start: usize,
     matches: &mut Vec<ContentFindingMatch>,
 ) {
+    if matches.iter().any(|m| {
+        m.label == "content.decode_truncated"
+            && usize::try_from(m.span.start).is_ok_and(|s| s <= boundary)
+            && usize::try_from(m.span.end).is_ok_and(|e| boundary < e)
+    }) {
+        return;
+    }
     let is_b64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_');
     let left_is_b64 = boundary
         .checked_sub(1)
@@ -327,17 +334,27 @@ fn scan_decoded_redaction_spans(
     matches: &mut Vec<ContentFindingMatch>,
     facts: &mut Vec<AnalyzeFact>,
 ) -> Result<(), &'static str> {
-    let has_percent = chunk.contains(&b'%');
-    let (whole_layers, whole_variants, whole_status) = if has_percent {
-        decode_payload_layers_checked(chunk)
-    } else {
-        decode_whole_payload_layers_checked(chunk)
-    };
+    let (whole_layers, whole_variants, whole_status) = decode_whole_payload_layers_checked(chunk);
     let fail_closed_malformed = is_truncated_chunk && whole_status == Some(DecodeStatus::Malformed);
     if whole_layers > 0
         || whole_status == Some(DecodeStatus::LimitExceeded)
         || fail_closed_malformed
     {
+        let (variants, eff_status) = if whole_layers > 0 && chunk.contains(&b'%') {
+            let (_, full_variants, full_status) = decode_payload_layers_checked(chunk);
+            let merged = match (whole_status, full_status) {
+                (Some(a), Some(b)) => Some(a.merge(b)),
+                (a, b) => a.or(b),
+            };
+            (full_variants, merged)
+        } else {
+            (whole_variants, whole_status)
+        };
+        let eff_status = if is_truncated_chunk && eff_status == Some(DecodeStatus::Malformed) {
+            Some(DecodeStatus::LimitExceeded)
+        } else {
+            eff_status
+        };
         let lead_ws = chunk.iter().take_while(|b| b.is_ascii_whitespace()).count();
         let trail_ws = chunk
             .iter()
@@ -346,38 +363,22 @@ fn scan_decoded_redaction_spans(
             .count();
         let span_start = offset_base.saturating_add(lead_ws);
         let span_end = offset_base.saturating_add(chunk.len().saturating_sub(trail_ws));
-        let eff_status = if fail_closed_malformed {
-            Some(DecodeStatus::LimitExceeded)
-        } else {
-            whole_status
-        };
         record_decoded_span_redaction(
-            span_start,
-            span_end,
-            &whole_variants,
-            eff_status,
+            span_start, span_end, &variants, eff_status, max_scan, hmac_key, matches, facts,
+        )?;
+        return Ok(());
+    }
+    for item in decode_embedded_tokens_checked(chunk) {
+        record_decoded_span_redaction(
+            offset_base.saturating_add(item.start),
+            offset_base.saturating_add(item.end),
+            &item.variants,
+            item.status,
             max_scan,
             hmac_key,
             matches,
             facts,
         )?;
-        if !has_percent {
-            return Ok(());
-        }
-    }
-    if !has_percent {
-        for item in decode_embedded_tokens_checked(chunk) {
-            record_decoded_span_redaction(
-                offset_base.saturating_add(item.start),
-                offset_base.saturating_add(item.end),
-                &item.variants,
-                item.status,
-                max_scan,
-                hmac_key,
-                matches,
-                facts,
-            )?;
-        }
     }
     Ok(())
 }

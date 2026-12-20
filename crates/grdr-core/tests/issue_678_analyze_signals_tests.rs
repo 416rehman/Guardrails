@@ -249,6 +249,12 @@ fn classify_target_marks_non_static_wrapped_inline_code_unresolved() {
     assert!(partial.risk_tags.iter().any(|t| t == "ip.cloud-metadata"));
     assert!(partial.risk_tags.iter().any(|t| t == "host.cloud-metadata"));
     assert!(partial.risk_tags.iter().any(|t| t == "exec.opaque"));
+    assert!(
+        partial.normalized_target.contains("python3")
+            && partial.normalized_target.contains("eval('1')"),
+        "expected legacy canonical text on unresolved command: {:?}",
+        partial.normalized_target
+    );
 }
 
 #[test]
@@ -264,10 +270,25 @@ fn round2_dos_bounds_embedded_percent_hex_chunk_truncation_and_tr_hardening() {
         decode_payload_layers_checked(flood.as_bytes());
     assert_eq!(flood_layers, 0);
     assert!(flood_variants.is_empty());
-    assert_eq!(flood_status, None);
+    assert_eq!(flood_status, Some(DecodeStatus::LimitExceeded));
 
     let aws_key = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
     let b64_aws = STANDARD.encode(aws_key.as_bytes());
+    let past_budget = format!("{}{b64_aws}", "word00000000 ".repeat(4_096));
+    assert_eq!(
+        decode_payload_layers_checked(past_budget.as_bytes()).2,
+        Some(DecodeStatus::LimitExceeded)
+    );
+    let past_budget_redacted = redact_sensitive_text(&past_budget);
+    assert!(!past_budget_redacted.contains(&b64_aws));
+    assert!(past_budget_redacted.contains("[REDACTED:content.decode_truncated:redacted]"));
+
+    let literal_pct = format!("progress=50% token={b64_aws}");
+    assert_eq!(
+        redact_sensitive_text(&literal_pct),
+        "progress=50% token=[REDACTED:aws_access_key:redacted]"
+    );
+
     let pct_wrapped = format!("prefix%20token={b64_aws}%20suffix");
     let pct_redacted = redact_sensitive_text(&pct_wrapped);
     assert!(!pct_redacted.contains(&b64_aws));

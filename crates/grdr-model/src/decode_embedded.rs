@@ -95,9 +95,20 @@ pub(crate) fn decode_embedded_tokens_with_budget(
             if cand.len() == trimmed_len {
                 continue;
             }
-            if let Some(span) =
-                try_peel_embedded_candidate(cand, start, end, budget, &mut probe, max_layers)
-            {
+            if !cand_might_be_encoded(cand) {
+                continue;
+            }
+            if !probe.consume(cand.len()) {
+                out.push(EmbeddedDecodedSpan {
+                    start,
+                    end: bytes.len(),
+                    layers: 0,
+                    variants: Vec::new(),
+                    status: Some(DecodeStatus::LimitExceeded),
+                });
+                return out;
+            }
+            if let Some(span) = try_peel_embedded_candidate(cand, start, end, budget, max_layers) {
                 out.push(span);
             }
         }
@@ -140,12 +151,8 @@ fn try_peel_embedded_candidate(
     start: usize,
     end: usize,
     budget: &mut DecodeBudget,
-    probe: &mut RejectedProbeBudget,
     max_layers: u8,
 ) -> Option<EmbeddedDecodedSpan> {
-    if !cand_might_be_encoded(cand) || !probe.consume(cand.len()) {
-        return None;
-    }
     let mut trial = *budget;
     let first = peel_embedded_first_layer(cand, &mut trial)?;
     let (decoded, mut status): (Vec<u8>, Option<DecodeStatus>) = match first {

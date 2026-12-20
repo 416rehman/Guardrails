@@ -39,7 +39,9 @@ pub(crate) fn evaluate_exec_target(
     };
     let status = worse_parse_status(legacy_cmd_status, shell_status);
     let canonical = match &tree_opt {
-        Some(tree) if !tree.canonical_lines.is_empty() => {
+        Some(tree)
+            if shell_status == CommandParseStatus::Resolved && !tree.canonical_lines.is_empty() =>
+        {
             tree.canonical_lines.join(" ; ").to_ascii_lowercase()
         }
         _ => legacy_canonical_text,
