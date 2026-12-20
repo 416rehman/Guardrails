@@ -8,7 +8,8 @@ use std::fmt;
 
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
-use crate::hook_codec::{MAX_HOOK_STDIN_BYTES, class_list, field_keys};
+use crate::hook_codec::{MAX_HOOK_STDIN_BYTES, class_list};
+use crate::hook_codec_fields::field_keys;
 use crate::hook_dialects::HookDialectTable;
 
 const MAX_SEARCH_RULES: usize = 64;

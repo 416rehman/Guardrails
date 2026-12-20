@@ -14,7 +14,7 @@ pub const FORBIDDEN_OBSERVE_TOKENS: &[&str] = &[
 ];
 pub(crate) static CLASSIFICATION: ActionClassificationSpec = ActionClassificationSpec {
     mcp_prefixes: &["mcp__"],
-    mcp_events: &["beforeMCPExecution"],
+    mcp_events: &["beforeMCPExecution", "pre_mcp_tool_use"],
     prompt_events: &[
         "beforeSubmitPrompt",
         "PromptSubmit",
@@ -26,12 +26,12 @@ pub(crate) static CLASSIFICATION: ActionClassificationSpec = ActionClassificatio
     post_event_prefixes: &["Post", "post", "after", "After"],
     exec_exact: &["exec", "sh", "cmd", "pwsh", "powershell"],
     exec_substrings: &["bash", "shell", "command"],
-    exec_events: &["beforeShellExecution"],
+    exec_events: &["beforeShellExecution", "pre_run_command"],
     delete_exact: &["unlink"],
     delete_substrings: &["delete", "remove"],
     write_exact: &["create_file", "save_file"],
-    write_substrings: &["write", "edit", "patch", "replace_file"],
-    write_events: &["afterFileEdit"],
+    write_substrings: &["write", "edit", "patch", "replace_file", "replace_in"],
+    write_events: &["afterFileEdit", "pre_write_code"],
     read_exact: &[
         "grep",
         "glob",
@@ -40,8 +40,8 @@ pub(crate) static CLASSIFICATION: ActionClassificationSpec = ActionClassificatio
         "grep_search",
         "list_dir",
     ],
-    read_substrings: &["read", "view"],
-    read_events: &["beforeReadFile"],
+    read_substrings: &["read", "view", "list_files", "search_files"],
+    read_events: &["beforeReadFile", "pre_read_code"],
     net_substrings: &["fetch", "web", "http"],
     mcp_substrings: &["mcp"],
     spawn_exact: &["task", "subagent", "agent"],
@@ -66,6 +66,8 @@ pub(crate) static FIELD_KEYS: &[FieldKeysSpec] = &[
             "hookEventName",
             "event_name",
             "eventName",
+            "agent_action_name",
+            "hookName",
         ],
         tool_input: &[],
     },
@@ -95,6 +97,11 @@ pub(crate) static FIELD_KEYS: &[FieldKeysSpec] = &[
         ],
     },
     FieldKeysSpec {
+        slot: FieldSlot::McpServer,
+        root: &[],
+        tool_input: &["mcp_server_name", "server_name"],
+    },
+    FieldKeysSpec {
         slot: FieldSlot::Prompt,
         root: &["prompt"],
         tool_input: &["prompt"],
@@ -122,7 +129,7 @@ pub(crate) static FIELD_KEYS: &[FieldKeysSpec] = &[
     FieldKeysSpec {
         slot: FieldSlot::Tool,
         root: &["tool_name", "toolName", "tool"],
-        tool_input: &[],
+        tool_input: &["toolName", "mcp_tool_name"],
     },
     FieldKeysSpec {
         slot: FieldSlot::ToolInput,
@@ -133,8 +140,10 @@ pub(crate) static FIELD_KEYS: &[FieldKeysSpec] = &[
             "tool_args",
             "arguments",
             "args",
+            "tool_info",
+            "preToolUse",
         ],
-        tool_input: &[],
+        tool_input: &["parameters"],
     },
     FieldKeysSpec {
         slot: FieldSlot::Url,
@@ -142,7 +151,7 @@ pub(crate) static FIELD_KEYS: &[FieldKeysSpec] = &[
         tool_input: &["url", "uri", "ServerUrl", "Url"],
     },
 ];
-pub(crate) static UNFORMATTED_SUPPORTED_EVENTS: &[&str] = &["PostToolUse", "PreToolUse"];
+pub(crate) static UNFORMATTED_SUPPORTED_EVENTS: &[&str] = &[];
 pub(crate) static DIALECTS: &[DialectSpec] = &[
     DialectSpec {
         id: "antigravity",
@@ -158,6 +167,7 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
             "replace_file_content",
         ],
         response_format: ResponseEnvelope::DecisionReason,
+        block_signal: BlockSignal::ExitCode,
         observe_response: NativeResponse {
             stdout: "",
             exit_code: 0,
@@ -174,6 +184,7 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
         event_hints: &["PromptSubmit"],
         tool_hints: &[],
         response_format: ResponseEnvelope::HookSpecificOutput,
+        block_signal: BlockSignal::ExitCode,
         observe_response: NativeResponse {
             stdout: "",
             exit_code: 0,
@@ -205,6 +216,7 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
         event_hints: &["UserPromptSubmit", "PermissionRequest", "ConfigChange"],
         tool_hints: &[],
         response_format: ResponseEnvelope::HookSpecificOutput,
+        block_signal: BlockSignal::Reply,
         observe_response: NativeResponse {
             stdout: "",
             exit_code: 0,
@@ -215,18 +227,19 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
     DialectSpec {
         id: "cline",
         aliases: &["claude-dev"],
-        session_keys: &["session_id"],
+        session_keys: &["taskId"],
         events: &["PreToolUse", "PostToolUse", "TaskStart"],
         hook_events: &["PreToolUse"],
-        event_hints: &["beforeTool"],
+        event_hints: &[],
         tool_hints: &[],
-        response_format: ResponseEnvelope::DecisionReason,
+        response_format: ResponseEnvelope::CancelFlag,
+        block_signal: BlockSignal::Reply,
         observe_response: NativeResponse {
             stdout: "",
             exit_code: 0,
         },
-        modify_field: "updatedInput",
-        default_event: "beforeTool",
+        modify_field: "",
+        default_event: "PreToolUse",
     },
     DialectSpec {
         id: "codex",
@@ -237,6 +250,7 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
         event_hints: &["PreModelRequest"],
         tool_hints: &[],
         response_format: ResponseEnvelope::HookSpecificOutput,
+        block_signal: BlockSignal::ExitCode,
         observe_response: NativeResponse {
             stdout: "",
             exit_code: 0,
@@ -276,6 +290,7 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
         ],
         tool_hints: &[],
         response_format: ResponseEnvelope::ContinuePermission,
+        block_signal: BlockSignal::ExitCode,
         observe_response: NativeResponse {
             stdout: "{}",
             exit_code: 0,
@@ -292,6 +307,7 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
         event_hints: &[],
         tool_hints: &[],
         response_format: ResponseEnvelope::HookSpecificOutput,
+        block_signal: BlockSignal::ExitCode,
         observe_response: NativeResponse {
             stdout: "",
             exit_code: 0,
@@ -308,6 +324,7 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
         event_hints: &["BeforeTool", "BeforeAgent", "BeforeModel", "AfterTool"],
         tool_hints: &[],
         response_format: ResponseEnvelope::DecisionReason,
+        block_signal: BlockSignal::ExitCode,
         observe_response: NativeResponse {
             stdout: "{}",
             exit_code: 0,
@@ -324,6 +341,7 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
         event_hints: &["preToolUse", "permissionRequest", "userPromptSubmitted"],
         tool_hints: &[],
         response_format: ResponseEnvelope::PermissionDecision,
+        block_signal: BlockSignal::ExitCode,
         observe_response: NativeResponse {
             stdout: "{}",
             exit_code: 0,
@@ -332,68 +350,60 @@ pub(crate) static DIALECTS: &[DialectSpec] = &[
         default_event: "preToolUse",
     },
     DialectSpec {
-        id: "kiro",
-        aliases: &["kiro-cli", "kiro-ide"],
+        id: "opencode",
+        aliases: &["open-code"],
         session_keys: &["session_id"],
-        events: &["PreToolUse", "PostToolUse"],
-        hook_events: &["PreToolUse"],
-        event_hints: &[],
+        events: &["tool.execute.before", "tool.execute.after"],
+        hook_events: &["tool.execute.before"],
+        event_hints: &["tool.execute.before"],
         tool_hints: &[],
-        response_format: ResponseEnvelope::DecisionReason,
+        response_format: ResponseEnvelope::HookSpecificOutput,
+        block_signal: BlockSignal::ExitCode,
         observe_response: NativeResponse {
             stdout: "",
             exit_code: 0,
         },
         modify_field: "",
-        default_event: "PreToolUse",
-    },
-    DialectSpec {
-        id: "opencode",
-        aliases: &["open-code"],
-        session_keys: &["session_id"],
-        events: &["PreToolUse", "PostToolUse"],
-        hook_events: &["PreToolUse"],
-        event_hints: &["tool.execute.before"],
-        tool_hints: &[],
-        response_format: ResponseEnvelope::HookSpecificOutput,
-        observe_response: NativeResponse {
-            stdout: "",
-            exit_code: 0,
-        },
-        modify_field: "updatedInput",
-        default_event: "PreToolUse",
+        default_event: "tool.execute.before",
     },
     DialectSpec {
         id: "windsurf",
         aliases: &["codeium-windsurf", "cascade"],
-        session_keys: &["session_id"],
+        session_keys: &["trajectory_id"],
         events: &[
-            "pre_run_command",
-            "pre_mcp_tool_use",
             "pre_read_code",
             "pre_write_code",
+            "pre_run_command",
+            "pre_mcp_tool_use",
+            "post_read_code",
+            "post_write_code",
             "post_run_command",
+            "post_mcp_tool_use",
         ],
         hook_events: &[
-            "pre_run_command",
-            "pre_mcp_tool_use",
             "pre_read_code",
             "pre_write_code",
+            "pre_run_command",
+            "pre_mcp_tool_use",
         ],
         event_hints: &[
-            "pre_run_command",
             "pre_read_code",
             "pre_write_code",
+            "pre_run_command",
             "pre_mcp_tool_use",
+            "post_read_code",
+            "post_write_code",
             "post_run_command",
+            "post_mcp_tool_use",
         ],
         tool_hints: &[],
         response_format: ResponseEnvelope::DecisionReason,
+        block_signal: BlockSignal::ExitCode,
         observe_response: NativeResponse {
             stdout: "",
             exit_code: 0,
         },
-        modify_field: "updatedInput",
+        modify_field: "",
         default_event: "pre_run_command",
     },
 ];

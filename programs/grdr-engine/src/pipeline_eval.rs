@@ -202,7 +202,7 @@ impl StatelessEngine {
             os_logon_session_id: fwd.os_logon_session_id,
             resolved_root_session: root_base.to_owned(),
         };
-        let session_step = self.bump_session_step(scope_key);
+        let session_step = self.eval_counts.bump(scope_key);
 
         let mut authored_records = encode_core_records(&attempt, &unsigned_receipt, &det.findings)?;
         encode_state_and_config_records(
@@ -254,23 +254,6 @@ impl StatelessEngine {
                 .then(|| grdr_wire::approval_frames::grade_name(min_grade).to_owned()),
         })
     }
-
-    fn bump_session_step(&mut self, key: super::EngineSessionScopeKey) -> u64 {
-        if !self.eval_counts.contains_key(&key)
-            && self.eval_counts.len() >= self.max_sessions
-            && let Some(first_key) = self.eval_counts.keys().next().cloned()
-        {
-            self.eval_counts.remove(&first_key);
-        }
-        let next = self
-            .eval_counts
-            .get(&key)
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(1);
-        self.eval_counts.insert(key, next);
-        next
-    }
 }
 
 #[cfg(test)]
@@ -310,6 +293,48 @@ mod tests {
             device_id: "dev-unit".into(),
             ..EngineForwardFrame::default()
         }
+    }
+
+    #[test]
+    fn full_counter_table_drops_the_least_recently_used_session_not_the_smallest_key() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut engine = StatelessEngine::new(
+            "dev-unit".into(),
+            2,
+            10,
+            now,
+            InstallProfile::Protected,
+            Mode::Block,
+            None,
+        )
+        .unwrap();
+        for (id, session) in [("r1", "s-a"), ("r2", "s-b"), ("r3", "s-a"), ("r4", "s-c")] {
+            engine
+                .evaluate_forward(
+                    &forward_frame(
+                        id,
+                        session,
+                        "",
+                        "",
+                        "uid:1000",
+                        Some(1),
+                        WireActionClass::NetRequest,
+                        "https://example.test/ok",
+                    ),
+                    now,
+                )
+                .unwrap();
+        }
+        let key = |session: &str| super::super::EngineSessionScopeKey {
+            caller_principal: "uid:1000".into(),
+            os_logon_session_id: Some(1),
+            resolved_root_session: session.into(),
+        };
+
+        assert_eq!(engine.eval_counts.len(), 2);
+        assert_eq!(engine.eval_counts.get(&key("s-a")).copied(), Some(2));
+        assert_eq!(engine.eval_counts.get(&key("s-b")).copied(), None);
+        assert_eq!(engine.eval_counts.get(&key("s-c")).copied(), Some(1));
     }
 
     #[test]

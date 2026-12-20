@@ -8,7 +8,7 @@
 use grdr_model::ActionClass;
 
 use crate::dialect_pack::{
-    AUTO_AGENT, DialectRegistry, DialectSpec, NativeResponse, ResponseEnvelope,
+    AUTO_AGENT, BlockSignal, DialectRegistry, DialectSpec, NativeResponse, ResponseEnvelope,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +83,11 @@ impl HookDialect {
     #[must_use]
     pub const fn response_format(self) -> ResponseEnvelope {
         self.0.response_format
+    }
+
+    #[must_use]
+    pub const fn block_signal(self) -> BlockSignal {
+        self.0.block_signal
     }
 
     #[must_use]

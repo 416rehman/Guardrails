@@ -295,9 +295,19 @@ mod tests {
     #[test]
     fn hook_status_reports_no_hook_format_for_an_agent_without_one() {
         let home = std::env::temp_dir().join(format!("grdr-hook-nf-{}", uuid::Uuid::now_v7()));
-        let target = HookTargetKind::from_name("roo-code").unwrap();
-        let report =
-            grdr_agents::hook_status(target, &home, "grdr-hook", &grdr_peer_os::OsLocalFs).unwrap();
+        let catalogue = grdr_agents::AgentCatalogue::from_agent_yamls([
+            "schema: grdr.catalogue/v1alpha1\nid: formatless\nname: Formatless\nroutes:\n  state_dirs: [.formatless]\nhook:\n  supported: true\n  config_rel: .formatless/hooks.json\n  events: [PreToolUse]\n",
+        ])
+        .unwrap();
+        let target = HookTargetKind::from_name_with_catalogue("formatless", &catalogue).unwrap();
+        let report = grdr_agents::hook_status_with_catalogue(
+            &target,
+            &home,
+            "grdr-hook",
+            &catalogue,
+            &grdr_peer_os::OsLocalFs,
+        )
+        .unwrap();
         let env = HookStatusEnvelope {
             api_version: CLI_API_VERSION,
             kind: HOOK_STATUS_TYPE,

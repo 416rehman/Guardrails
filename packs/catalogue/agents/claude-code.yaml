@@ -54,15 +54,15 @@ hook:
   all_events: [PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd, SubagentStart, ConfigChange]
   payload_session_keys: [session_id, sessionId]
   response_format: hook-specific-output
+  block_signal: reply
   observe_response:
     stdout: ""
     exit_code: 0
   modify_field: updatedInput
   default_event: PreToolUse
   event_hints: [UserPromptSubmit, PermissionRequest, ConfigChange]
-  timeout_ms: 250
+  timeout_ms: 5000
   timeout_unit_secs: true
-  append_agent_flag: false
   fail_mode: closed
   mdm_ids:
     plist_domain: com.anthropic.claude-code

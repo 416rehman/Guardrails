@@ -352,6 +352,7 @@ pub(crate) fn build_decide_request_frame(
             raw_payload,
             session_owner_uid: attributed_owner.and_then(|owner| owner.uid),
             session_owner_windows_sid: attributed_owner.and_then(|owner| owner.windows_sid.clone()),
+            ..Default::default()
         }),
     );
     encode_proto_payload(&frame, frame_cap)

@@ -29,6 +29,7 @@ mod cors;
 mod demo;
 #[cfg(any(test, feature = "demo-seed"))]
 mod demo_devices;
+mod detect;
 mod device_auth;
 #[cfg(test)]
 mod device_auth_hardening_tests;

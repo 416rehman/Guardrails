@@ -12,7 +12,7 @@ pub use grdr_hook_capture::{
     AgentSelection, HookDialect, infer_dialect, infer_dialect_with_session_key, is_shell_tool,
 };
 use grdr_hook_capture::{
-    HookCodecError, HookObservation, ResponseEnvelope, ToolPhase, capture_hook,
+    BlockSignal, HookCodecError, HookObservation, ResponseEnvelope, ToolPhase, capture_hook,
     classify_action as capture_classify_action, classify_tool_phase,
 };
 use grdr_model::ActionClass;
@@ -243,6 +243,29 @@ pub fn bound_control_point(cli_event: Option<&str>, payload_event: &str) -> u32 
     }
 }
 
+/// Whether `event_name` is confirmed to enforce a block from the reply JSON alone with exit 0.
+#[must_use]
+pub fn reply_block_supported(dialect: HookDialect, event_name: &str) -> bool {
+    if dialect.block_signal() != BlockSignal::Reply {
+        return false;
+    }
+    let effective = if event_name.is_empty() {
+        dialect.default_event()
+    } else {
+        event_name
+    };
+    match dialect.response_format() {
+        ResponseEnvelope::HookSpecificOutput => matches!(
+            effective,
+            "PreToolUse" | "UserPromptSubmit" | "ConfigChange" | "PermissionRequest"
+        ),
+        ResponseEnvelope::CancelFlag => effective == dialect.default_event(),
+        ResponseEnvelope::ContinuePermission
+        | ResponseEnvelope::DecisionReason
+        | ResponseEnvelope::PermissionDecision => false,
+    }
+}
+
 #[must_use]
 pub fn format_dialect_decision(
     dialect: HookDialect,
@@ -290,11 +313,12 @@ pub fn format_dialect_decision_ext(
         }
     };
     let esc_reason = escape_json(&guided_reason);
-    let esc_event = escape_json(if event_name.is_empty() {
+    let effective_event = if event_name.is_empty() {
         dialect.default_event()
     } else {
         event_name
-    });
+    };
+    let esc_event = escape_json(effective_event);
     let decision = match verdict {
         WireVerdict::Allow => "allow",
         WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => "deny",
@@ -325,9 +349,27 @@ pub fn format_dialect_decision_ext(
     };
 
     match dialect.response_format() {
-        ResponseEnvelope::HookSpecificOutput => format!(
-            "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}}}{approval_props}}}"
-        ),
+        ResponseEnvelope::HookSpecificOutput => match (effective_event, verdict) {
+            ("UserPromptSubmit" | "ConfigChange", WireVerdict::Allow) => {
+                format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\"}}}}")
+            }
+            (
+                "UserPromptSubmit" | "ConfigChange",
+                WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified,
+            ) => format!("{{\"decision\":\"block\",\"reason\":\"{esc_reason}\"{approval_props}}}"),
+            ("PermissionRequest", WireVerdict::Allow) => format!(
+                "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"decision\":{{\"behavior\":\"allow\"}}}}}}"
+            ),
+            (
+                "PermissionRequest",
+                WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified,
+            ) => format!(
+                "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"decision\":{{\"behavior\":\"deny\",\"message\":\"{esc_reason}\"}}}}{approval_props}}}"
+            ),
+            _ => format!(
+                "{{\"hookSpecificOutput\":{{\"hookEventName\":\"{esc_event}\",\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}}}{approval_props}}}"
+            ),
+        },
         ResponseEnvelope::ContinuePermission => {
             let cont = matches!(verdict, WireVerdict::Allow);
             format!(
@@ -340,6 +382,12 @@ pub fn format_dialect_decision_ext(
         ResponseEnvelope::PermissionDecision => format!(
             "{{\"permissionDecision\":\"{decision}\",\"permissionDecisionReason\":\"{esc_reason}\"{modify_prop}{approval_props}}}"
         ),
+        ResponseEnvelope::CancelFlag => match verdict {
+            WireVerdict::Allow => "{\"cancel\":false}".to_owned(),
+            WireVerdict::Ask | WireVerdict::Block | WireVerdict::Unspecified => {
+                format!("{{\"cancel\":true,\"errorMessage\":\"{esc_reason}\"}}")
+            }
+        },
     }
 }
 
@@ -403,7 +451,7 @@ mod tests {
             "windsurf",
         )
         .expect("windsurf write");
-        assert_eq!(write.action_class, FastActionClass::Exec);
+        assert_eq!(write.action_class, FastActionClass::FileWrite);
         assert_eq!(write.target, "/repo/a.rs");
 
         assert!(matches!(
@@ -484,5 +532,87 @@ mod tests {
             search_hidden: false,
         };
         assert_eq!(adapt_observation(obs), Err(HookCodecError::MissingTarget));
+    }
+
+    #[test]
+    fn claude_code_emits_event_specific_block_envelopes_and_gates_reply_exit() {
+        let claude = HookDialect::from_cli_name("claude-code").expect("claude-code dialect");
+        let pre = format_dialect_decision(claude, "PreToolUse", WireVerdict::Block, "no", "R1");
+        assert!(pre.contains("\"permissionDecision\":\"deny\""), "{pre}");
+        assert!(reply_block_supported(claude, "PreToolUse"));
+        assert!(reply_block_supported(claude, ""));
+
+        for event in ["UserPromptSubmit", "ConfigChange"] {
+            let block = format_dialect_decision(claude, event, WireVerdict::Block, "no", "R1");
+            assert_eq!(
+                block, "{\"decision\":\"block\",\"reason\":\"no\"}",
+                "{event}"
+            );
+            let allow = format_dialect_decision(claude, event, WireVerdict::Allow, "ok", "R1");
+            assert!(
+                allow.contains(&format!("\"hookEventName\":\"{event}\"")),
+                "{allow}"
+            );
+            assert!(!allow.contains("permissionDecision"), "{allow}");
+            assert!(reply_block_supported(claude, event), "{event}");
+        }
+
+        let perm_block =
+            format_dialect_decision(claude, "PermissionRequest", WireVerdict::Block, "no", "R1");
+        assert_eq!(
+            perm_block,
+            "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"message\":\"no\"}}}"
+        );
+        let perm_allow =
+            format_dialect_decision(claude, "PermissionRequest", WireVerdict::Allow, "ok", "R1");
+        assert_eq!(
+            perm_allow,
+            "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}"
+        );
+        assert!(reply_block_supported(claude, "PermissionRequest"));
+
+        for unconfirmed in ["PostToolUse", "SessionStart", "Stop", "UnknownEvent"] {
+            assert!(
+                !reply_block_supported(claude, unconfirmed),
+                "{unconfirmed} must fall back to exit 2"
+            );
+        }
+
+        let codex = HookDialect::from_cli_name("codex").expect("codex dialect");
+        assert!(!reply_block_supported(codex, "PreToolUse"));
+    }
+
+    #[test]
+    fn cline_cancel_flag_omits_extra_approval_fields() {
+        let cline = HookDialect::from_cli_name("cline").expect("cline dialect");
+        let ask = format_dialect_decision_ext(
+            cline,
+            "PreToolUse",
+            WireVerdict::Ask,
+            "needs approval",
+            "R2",
+            DecisionRenderExtras {
+                retry_token: Some("tok-1"),
+                approval_request_id: Some("apr-1"),
+                required_grade: Some("G1"),
+                binding_code: Some("BC1"),
+                modified_target: None,
+            },
+        );
+        assert!(
+            ask.starts_with("{\"cancel\":true,\"errorMessage\":\"Approval required:"),
+            "{ask}"
+        );
+        assert!(ask.contains("apr-1"), "{ask}");
+        for extra in [
+            "retry_token",
+            "approval_request_id",
+            "required_grade",
+            "binding_code",
+        ] {
+            assert!(!ask.contains(extra), "unexpected {extra} in {ask}");
+        }
+        assert!(reply_block_supported(cline, "PreToolUse"));
+        assert!(!reply_block_supported(cline, "PostToolUse"));
     }
 }

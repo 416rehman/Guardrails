@@ -668,14 +668,14 @@ fn a_declared_event_with_a_target_is_a_tool_call_and_without_one_is_other() {
 }
 
 #[test]
-fn classification_lists_leave_the_decision_class_of_every_agent_event_unchanged() {
+fn classification_lists_match_declared_agent_events() {
     for (tool, event, expected) in [
-        ("", "pre_write_code", ActionClass::Exec),
+        ("", "pre_write_code", ActionClass::FileWrite),
         ("", "pre_run_command", ActionClass::Exec),
         ("", "userPromptSubmitted", ActionClass::Exec),
         ("apply_patch", "exec", ActionClass::FileWrite),
-        ("Read", "pre_mcp_tool_use", ActionClass::FileRead),
-        ("", "pre_mcp_tool_use", ActionClass::Exec),
+        ("Read", "pre_mcp_tool_use", ActionClass::McpCall),
+        ("", "pre_mcp_tool_use", ActionClass::McpCall),
     ] {
         assert_eq!(
             classify_action(tool, event, ""),
