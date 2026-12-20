@@ -7,6 +7,9 @@ use std::io::Read;
 use std::path::Path;
 
 use grdr_fastpath::{FastActionClass, FastVerdict};
+use grdr_messages::{
+    GENERATED_BRAND_NAME, format_offline_floor_reason, format_offline_floor_unavailable_reason,
+};
 use grdr_model::{ActionAttempt, ActionClass, DecisionReceipt, Verdict};
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, open_nofollow_dir, open_nofollow_file, verify_open_dir_trust,
@@ -27,14 +30,14 @@ pub(crate) fn evaluate_signed_floor(
     attempt: &ActionAttempt,
     state_dir: &Path,
     protected: bool,
-    daemon_err: &str,
+    _daemon_err: &str,
     now: Timestamp,
 ) -> Option<DecisionReceipt> {
     if protected && state_dir != system_state_dir() {
         return Some(synthetic_deny_receipt(
             attempt,
             CODE_PROXY_DEGRADED,
-            "protected profile prohibits custom floor state directory",
+            &format_offline_floor_unavailable_reason(GENERATED_BRAND_NAME, CODE_PROXY_DEGRADED),
             now,
         ));
     }
@@ -53,11 +56,7 @@ pub(crate) fn evaluate_signed_floor(
         now.as_second(),
     )
     .ok()?;
-    let stale_tag = if matches!(verified.freshness, FloorTableFreshness::Stale { .. }) {
-        "-stale"
-    } else {
-        ""
-    };
+    let stale = matches!(verified.freshness, FloorTableFreshness::Stale { .. });
     let fast_action = model_to_fast_action(attempt.action_class);
     let matched = strictest_floor_match(
         &verified.document.rules,
@@ -67,11 +66,11 @@ pub(crate) fn evaluate_signed_floor(
         EngineReach::Unavailable,
     );
     match matched {
-        Some(rule) => Some(rule_to_receipt(attempt, rule, stale_tag, now)),
+        Some(rule) => Some(rule_to_receipt(attempt, rule, stale, now)),
         None => Some(synthetic_deny_receipt(
             attempt,
             "floor.fail-closed",
-            &format!("daemon unreachable ({daemon_err}); no signed floor rule matched"),
+            &format_offline_floor_unavailable_reason(GENERATED_BRAND_NAME, CODE_PROXY_DEGRADED),
             now,
         )),
     }
@@ -131,7 +130,7 @@ fn model_to_fast_action(class: ActionClass) -> FastActionClass {
 fn rule_to_receipt(
     attempt: &ActionAttempt,
     rule: &FloorRuleRecord,
-    stale_tag: &str,
+    stale: bool,
     now: Timestamp,
 ) -> DecisionReceipt {
     let verdict = match rule.verdict {
@@ -139,10 +138,7 @@ fn rule_to_receipt(
         FastVerdict::StepUp => Verdict::StepUp,
         FastVerdict::Deny => Verdict::Deny,
     };
-    let reason = format!(
-        "daemon unreachable; verified floor{stale_tag} rule {}",
-        rule.rule_id
-    );
+    let reason = format_offline_floor_reason(GENERATED_BRAND_NAME, &rule.rule_id, stale);
     build_proxy_receipt(attempt, verdict, Some(&rule.rule_id), &reason, None, now)
 }
 
@@ -276,10 +272,13 @@ mod tests {
             &attempt(ActionClass::FileWrite, "src/main.rs"),
             &state.0,
             false,
-            "daemon-down",
+            r"GRDR-IPC-0003: \\.\pipe\grdr-user-S-1-5-21-999-decide",
             Timestamp::UNIX_EPOCH,
         )
         .expect("a verified floor answers");
         assert_eq!(unmatched.rule_id.as_deref(), Some("floor.fail-closed"));
+        assert!(unmatched.reason.contains("protection is not running"));
+        assert!(!unmatched.reason.contains(r"\\.\pipe"));
+        assert!(!unmatched.reason.contains("S-1-5-21"));
     }
 }

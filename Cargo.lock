@@ -2445,6 +2445,7 @@ dependencies = [
  "grdr-fastpath",
  "grdr-ipc-os",
  "grdr-llm-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
@@ -3074,6 +3075,7 @@ dependencies = [
  "grdr-llm-proto",
  "grdr-mcp-proto",
  "grdr-mcp-relay",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
@@ -3141,6 +3143,7 @@ dependencies = [
  "grdr-schema",
  "grdr-strings",
  "serde",
+ "toml",
 ]
 
 [[package]]
@@ -3275,6 +3278,7 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-mcp-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-os-service",
