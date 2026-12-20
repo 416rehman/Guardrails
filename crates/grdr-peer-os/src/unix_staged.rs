@@ -36,6 +36,8 @@ const MAX_TEMP_NAME_ATTEMPTS: usize = 8;
 pub struct UnixStagedFile {
     parent_dir: PathBuf,
     tmp_name: CString,
+    tmp_dev: libc::dev_t,
+    tmp_ino: libc::ino_t,
     dest_name: CString,
     dest_label: PathBuf,
     armed: bool,
@@ -52,7 +54,7 @@ impl Drop for UnixStagedFile {
             DirOpenMode::Traverse,
             AncestorPolicy::ParentOfChild,
         ) && fstatat_nofollow(parent_fd.as_fd(), &self.tmp_name)
-            .is_ok_and(|st| is_regular_non_symlink(&st))
+            .is_ok_and(|st| self.matches_staged_identity(&st))
         {
             let _ = unlinkat_entry(parent_fd.as_fd(), &self.tmp_name, 0);
         }
@@ -60,6 +62,10 @@ impl Drop for UnixStagedFile {
 }
 
 impl UnixStagedFile {
+    fn matches_staged_identity(&self, st: &libc::stat) -> bool {
+        is_regular_non_symlink(st) && st.st_dev == self.tmp_dev && st.st_ino == self.tmp_ino
+    }
+
     pub fn stage_create(
         dest: &Path,
         privacy: FilePrivacy,
@@ -80,13 +86,15 @@ impl UnixStagedFile {
         )
         .map_err(|err| map_walk_err(parent, err))?;
         ensure_leaf_target_safe(parent_fd.as_fd(), &leaf_cstr, dest)?;
-        let (file, tmp_cstr, _) = create_random_temp_at(&parent_fd, parent, privacy)?;
+        let tmp = create_random_temp_at(&parent_fd, parent, privacy)?;
         drop(parent_fd);
         Ok((
-            file,
+            tmp.file,
             Self {
                 parent_dir: parent.to_path_buf(),
-                tmp_name: tmp_cstr,
+                tmp_name: tmp.tmp_cstr,
+                tmp_dev: tmp.dev,
+                tmp_ino: tmp.ino,
                 dest_name: leaf_cstr,
                 dest_label: dest.to_path_buf(),
                 armed: true,
@@ -103,9 +111,9 @@ impl UnixStagedFile {
         .map_err(|err| map_walk_err(&self.parent_dir, err))?;
         let tmp_stat = fstatat_nofollow(parent_fd.as_fd(), &self.tmp_name)
             .map_err(|e| io_fs_err(&self.dest_label, e))?;
-        if !is_regular_non_symlink(&tmp_stat) {
+        if !self.matches_staged_identity(&tmp_stat) {
             return Err(UnixFsError::SymlinkOrUnsafe(format!(
-                "refusing symlink or non-regular staged file for {}",
+                "refusing symlink, non-regular, or replaced staged file for {}",
                 self.dest_label.display()
             )));
         }
@@ -135,9 +143,9 @@ impl UnixStagedFile {
             Err(err) => return Err(map_walk_err(&self.parent_dir, err)),
         };
         match fstatat_nofollow(parent_fd.as_fd(), &self.tmp_name) {
-            Ok(st) if !is_regular_non_symlink(&st) => {
+            Ok(st) if !self.matches_staged_identity(&st) => {
                 return Err(UnixFsError::SymlinkOrUnsafe(format!(
-                    "refusing to unlink non-regular staged file for {}",
+                    "refusing to unlink non-regular or replaced staged file for {}",
                     self.dest_label.display()
                 )));
             }
@@ -185,13 +193,13 @@ impl UnixTempFile {
             AncestorPolicy::StrictTarget,
         )
         .map_err(|err| map_walk_err(dir, err))?;
-        let (file, tmp_cstr, tmp_name) = create_random_temp_at(&dir_fd, dir, file_privacy)?;
+        let tmp = create_random_temp_at(&dir_fd, dir, file_privacy)?;
         Ok((
-            file,
+            tmp.file,
             Self {
                 dir_fd: Some(dir_fd),
-                tmp_name: tmp_cstr,
-                tmp_path: dir.join(tmp_name),
+                tmp_name: tmp.tmp_cstr,
+                tmp_path: dir.join(tmp.tmp_name),
                 armed: true,
             },
         ))
@@ -330,11 +338,19 @@ fn mode_for(privacy: FilePrivacy) -> u32 {
     }
 }
 
+struct CreatedTemp {
+    file: File,
+    tmp_cstr: CString,
+    tmp_name: String,
+    dev: libc::dev_t,
+    ino: libc::ino_t,
+}
+
 fn create_random_temp_at(
     dir_fd: &OwnedFd,
     dir: &Path,
     privacy: FilePrivacy,
-) -> Result<(File, CString, String), UnixFsError> {
+) -> Result<CreatedTemp, UnixFsError> {
     let mode = mode_for(privacy);
     for _ in 0..MAX_TEMP_NAME_ATTEMPTS {
         let mut rnd = [0_u8; 8];
@@ -376,7 +392,13 @@ fn create_random_temp_at(
                     let _ = unlinkat_entry(dir_fd.as_fd(), &tmp_cstr, 0);
                     return Err(io_fs_err(dir, err));
                 }
-                return Ok((file, tmp_cstr, tmp_name));
+                return Ok(CreatedTemp {
+                    file,
+                    tmp_cstr,
+                    tmp_name,
+                    dev: meta.st_dev,
+                    ino: meta.st_ino,
+                });
             }
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(io_fs_err(dir, err)),
@@ -387,4 +409,71 @@ fn create_random_temp_at(
         kind: ErrorKind::AlreadyExists,
         detail: "exhausted random temporary filename attempts".to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    use super::{FilePrivacy, UnixFsError, UnixStagedFile, WriteParentPolicy};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let mut rnd = [0_u8; 8];
+        grdr_crypto::fill_random(&mut rnd).expect("fill_random");
+        let mut hex = String::with_capacity(16);
+        for byte in rnd {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        let dir = std::env::temp_dir().join(format!("grdr-staged-{label}-{hex}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn swap_staged_with_regular_file(staged: &UnixStagedFile, replacement: &[u8]) -> PathBuf {
+        let name = staged.tmp_name.to_str().expect("utf8 tmp name");
+        let tmp_path = staged.parent_dir.join(name);
+        let alt_path = staged.parent_dir.join("alt-regular");
+        fs::write(&alt_path, replacement).expect("write replacement");
+        fs::rename(&alt_path, &tmp_path).expect("swap temp file");
+        tmp_path
+    }
+
+    #[test]
+    fn commit_discard_and_drop_refuse_swapped_regular_temp_file() {
+        let dir = make_temp_dir("swap");
+        let dest = dir.join("dest.bin");
+
+        let (mut f1, s1) =
+            UnixStagedFile::stage_create(&dest, FilePrivacy::Private, WriteParentPolicy::Harden)
+                .expect("stage commit");
+        f1.write_all(b"original").expect("write");
+        drop(f1);
+        let p1 = swap_staged_with_regular_file(&s1, b"swapped-commit");
+        assert!(matches!(s1.commit(), Err(UnixFsError::SymlinkOrUnsafe(_))));
+        assert!(!dest.exists());
+        assert_eq!(fs::read(&p1).expect("read p1"), b"swapped-commit");
+
+        let (mut f2, s2) =
+            UnixStagedFile::stage_create(&dest, FilePrivacy::Private, WriteParentPolicy::Harden)
+                .expect("stage discard");
+        f2.write_all(b"original").expect("write");
+        drop(f2);
+        let p2 = swap_staged_with_regular_file(&s2, b"swapped-discard");
+        assert!(matches!(s2.discard(), Err(UnixFsError::SymlinkOrUnsafe(_))));
+        assert_eq!(fs::read(&p2).expect("read p2"), b"swapped-discard");
+
+        let (mut f3, s3) =
+            UnixStagedFile::stage_create(&dest, FilePrivacy::Private, WriteParentPolicy::Harden)
+                .expect("stage drop");
+        f3.write_all(b"original").expect("write");
+        drop(f3);
+        let p3 = swap_staged_with_regular_file(&s3, b"swapped-drop");
+        drop(s3);
+        assert_eq!(fs::read(&p3).expect("read p3"), b"swapped-drop");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
