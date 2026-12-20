@@ -18,6 +18,10 @@ creates the deployment id in it. The server adopts its id there and
 `grdr server keys` binds the online deployment keys to the same id, so the two
 never disagree.
 
+`keys.config_file` names the Keys back end settings (JSON, as `grdr server keys --keys-config`
+takes) the `ha` and `distributed` profiles open their signing key and lake KEK through;
+`BootConfig::read_keys_config` reads it under the same trust checks as the other boot files.
+
 `allowed_origin` checks the browser origins in `server.api.allowed_origins`: an exact
 scheme, host and optional port, or startup stops with `GRDR-BOOT-0002`.
 

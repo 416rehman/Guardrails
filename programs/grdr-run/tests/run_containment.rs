@@ -162,6 +162,7 @@ fn sample_req(
             sandbox_sid: "S-1-15-2-1001".into(),
             extra_allow_env: Vec::new(),
             macos_supervise: None,
+            trust_bundle: None,
         },
         guard,
     )
@@ -343,6 +344,7 @@ fn exec_floor_pack(marker: &str) -> PolicyPack {
             reason_template: "blocked by compiled floor".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }
@@ -606,6 +608,7 @@ async fn daemon_gate_falls_back_to_signed_floor_and_rejects_tampered_floor() {
             reason_template: "blocked by compiled floor".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -1082,6 +1085,7 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                     labels: Vec::new(),
                     claimed_session_id: None,
                     root_session_id: None,
+                    approval_denied: false,
                 }),
             ))
             .map_err(|e| e.to_string())?;
@@ -1201,6 +1205,7 @@ async fn live_peer_verified_ipc_gate_roundtrip() {
                     labels: Vec::new(),
                     claimed_session_id: None,
                     root_session_id: None,
+                    approval_denied: false,
                 }),
             ))
             .map_err(|e| e.to_string())?;

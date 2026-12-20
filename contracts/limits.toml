@@ -166,6 +166,8 @@ max_pack_bundle_mb = 32
 schedule_windows_per_layer_max = 64
 schedule_ranges_per_window_max = 128
 schedule_windows_per_bundle_max = 256
+org_intel_max_kb = 512
+org_intel_max_files = 32
 
 [uplink.schedule]
 spine_interval_s = 10
@@ -226,6 +228,15 @@ freshness_p99_s = 60
 ha_endpoint_ceiling_5k = 50000
 ha_endpoint_ceiling_100k = 10000
 distributed_tls_conn_per_sec_per_cell = 2000
+
+[server.detect]
+max_seen_events = 16384
+max_sessions = 4096
+max_engines_cache = 256
+max_id_bytes = 128
+max_session_id_bytes = 128
+max_label_bytes = 128
+max_labels_per_session = 64
 
 [server.lake]
 small_org_day_max_objects = 9
@@ -324,6 +335,19 @@ token_uses_per_org_per_min = 6000
 token_uses_per_principal_per_min = 600
 # PostgreSQL statement_timeout for one-time token and revocation checks on the request path.
 token_use_timeout_ms = 2000
+# Enrolment rules one organisation holds, claim matchers in one rule and recent joins kept per rule.
+max_enrolment_rules = 128
+max_rule_matchers = 16
+max_rule_joins_kept = 20
+# Characters in a rule name, description, claim name or matched value.
+max_rule_text_chars = 256
+# Seconds a server-issued attestation challenge stays valid for one hardware join.
+enrol_challenge_ttl_secs = 300
+# Pinned hardware attestation roots per vendor, certificates in one attestation chain and bytes of
+# one attestation evidence document.
+max_hardware_roots = 16
+max_attestation_chain = 5
+max_attestation_bytes = 65536
 
 [server.enrolment]
 default_rate_per_hour = 6000
@@ -392,6 +416,9 @@ bootstrap_ttl_s = 86400
 bootstrap_holder_lease_s = 90
 max_config_revisions = 32
 max_backup_drills = 64
+# Release manifests the upgrade preflight reads from the state directory, and the size of each.
+max_release_manifests = 256
+max_release_manifest_bytes = 1048576
 max_operator_note_chars = 512
 # The operator audit ledger keeps its newest max_audit_entries in one signed row. Past that, the
 # oldest audit_archive_segment_entries move to a chained archive segment; archived entries are
@@ -723,6 +750,20 @@ sse_chunk_idle_timeout_s = 30
 http_request_timeout_s = 30
 diagnostic_max_chars = 256
 
+[endpoint.session]
+# Lineage edges the session graph keeps in memory; the oldest spill to the local store past this.
+hot_lineage_edges = 8192
+# Sessions the registry and the policy engine keep in memory; ended ones spill, labelled ones stay.
+hot_tracked_sessions = 4096
+# Per-session step counters the engine process keeps; the least recently used is dropped.
+hot_engine_counters = 256
+# Records moved to the local store in one spill, so a full cache does not write per record.
+spill_batch = 512
+# Spilled lineage edges kept on disk (about 50 MiB); past this the oldest are deleted.
+cold_lineage_edges_max = 262144
+# Spilled ended sessions kept on disk (about 30 MiB); past this the oldest are deleted.
+cold_sessions_max = 65536
+
 [cli]
 lineage_query_timeout_ms = 5000
 
@@ -834,6 +875,7 @@ device_agents = 128
 device_mcp_servers = 512
 device_artifacts = 2048
 pack_rules = 2048
+pack_declared_reads = 64
 rule_match_items = 512
 attempt_secondary_actions = 256
 artifact_risk_flags = 64
@@ -844,3 +886,20 @@ attempt_workload_field_bytes = 512
 # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
 [docs]
 max_site_versions = 6
+
+# The project TUF metadata a release signs and publishes (docs/design/22-transport-fleet-and-updates.md
+# sections 6.1 and 6.4).
+[release_tuf]
+# Days each role's metadata stays valid from the moment the release signs it.
+binaries_expires_days = 90
+targets_expires_days = 730
+snapshot_expires_days = 7
+timestamp_expires_days = 1
+# The largest size of each published metadata file; the builder refuses to write one that is bigger.
+timestamp_max_bytes = 2048
+snapshot_max_bytes = 16384
+targets_max_bytes = 262144
+binaries_max_bytes = 262144
+# How long the publish step waits for an origin to serve the file it just wrote, and how often it asks.
+origin_confirm_timeout_s = 900
+origin_confirm_poll_s = 15

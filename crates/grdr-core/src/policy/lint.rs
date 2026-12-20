@@ -8,6 +8,7 @@ use cedar_policy::{Effect, PolicySet};
 use grdr_model::{ActionClass, IdentityMode};
 
 use super::PolicyError;
+use super::entities_mcp::MCP_APPROVED_CLASS;
 pub(crate) use super::lint_scan::{
     MAX_CEDAR_NESTING_DEPTH, cedar_body_slice, check_cedar_nesting_depth, scope_header_slice,
     strip_comments_and_strings,
@@ -117,7 +118,7 @@ pub fn lint_cedar_source_extended(
 
     if let Some(declared) = declared_reads {
         for req_path in read_field_names(&reads) {
-            if !declared.contains(req_path) && !declared.contains("*") {
+            if !declared.contains(req_path) {
                 return Err(PolicyError::ValidationFailed {
                     rule_id: rule_id.into(),
                     detail: format!("rule accesses `{req_path}` missing from pack.toml [[reads]]"),
@@ -296,6 +297,7 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
         ),
         (&["resource.identity_pinned"], ContextField::McpServerPin),
         (&["resource.manifest_pinned"], ContextField::McpToolPin),
+        (&["resource.write_capable"], ContextField::McpWriteCapable),
         (
             &["context.args.classes", "context.args.extracted"],
             ContextField::McpArgs,
@@ -312,7 +314,7 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
     for &(needles, field) in pairs {
         if needles
             .iter()
-            .any(|needle| compact.contains(needle) || normalized.contains(needle))
+            .any(|needle| has_attr_token(&compact, needle) || has_attr_token(&normalized, needle))
         {
             reads.insert(field);
         }
@@ -320,7 +322,36 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
     if reads_context_has_field(&no_comments, "schedule") {
         reads.insert(ContextField::Schedule);
     }
+    let approval_token = format!("\"{MCP_APPROVED_CLASS}\"");
+    let with_strings = strip_comments_and_strings(cedar_body_slice(cedar_source), true);
+    let with_strings_compact: String = with_strings
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if with_strings_compact.contains(&approval_token) {
+        reads.insert(ContextField::McpServerApproval);
+    }
     reads
+}
+
+fn has_attr_token(haystack: &str, needle: &str) -> bool {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut start = 0;
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(needle)) {
+        let idx = start.saturating_add(rel);
+        let end = idx.saturating_add(needle.len());
+        let before_ok = idx == 0
+            || haystack
+                .as_bytes()
+                .get(idx.saturating_sub(1))
+                .is_none_or(|b| !is_ident(*b));
+        let after_ok = haystack.as_bytes().get(end).is_none_or(|b| !is_ident(*b));
+        if before_ok && after_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
 }
 
 pub(crate) fn body_has_unless_clause(policy_text: &str) -> bool {
@@ -376,7 +407,7 @@ pub(crate) fn extract_policy_actions(policy_text: &str) -> Vec<ActionClass> {
     actions
 }
 
-fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
+pub(crate) fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
     reads
         .iter()
         .map(|f| match f {
@@ -388,8 +419,10 @@ fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
             ContextField::HttpClasses => "context.http.classes",
             ContextField::CloudMeta => "context.cloud",
             ContextField::LlmTenant => "context.tenant",
-            ContextField::McpServerPin => "mcp.identity_pinned",
-            ContextField::McpToolPin => "mcp.manifest_pinned",
+            ContextField::McpServerPin => "resource.identity_pinned",
+            ContextField::McpServerApproval => "resource.classes",
+            ContextField::McpToolPin => "resource.manifest_pinned",
+            ContextField::McpWriteCapable => "resource.write_capable",
             ContextField::McpArgs => "context.args",
             ContextField::ChildAgentMeta => "context.child",
             ContextField::ConfigClasses => "config.change_classes",

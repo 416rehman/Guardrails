@@ -2,412 +2,323 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Organisation intel packs: signed `org-intel` envelopes an operator places in
-//! `<data-dir>/intel-packs` (design/14 section 8.2). The daemon checks each envelope against its
-//! trusted keys and hands only the verified pack text to the engine, which validates and indexes
-//! it next to the packs shipped in its build. The daemon never parses pack content.
+//! Organisation intel packs: signed `org-intel` envelopes placed in `<data-dir>/intel-packs` or
+//! delivered by fleet check-in (design/14 section 8.2). The daemon checks each envelope against
+//! trusted keys, signer role bounds, expiry, and watermark monotonicity, hands only verified pack
+//! text and declared mode to the engine, and records `GRDR-DAEM-0007` findings on refusal.
 //!
-//! Organisation intel is additive. A refused pack is logged and the rest still load. A refused
-//! whole set is logged and shown as a degraded reason. Neither stops the daemon or the engine.
+//! Organisation intel is additive. A refused pack is logged with a finding and the rest still
+//! load. A refused whole set sets `org-intel-refused`. Neither stops the daemon or the engine.
 
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::Path;
 
-use grdr_crypto::verify_bytes;
-use grdr_model::{KeyPurpose, TrustedKeyInfo, keys_for};
-use grdr_store_local::fs_hardening::redact_path_label;
-use grdr_wire::frame::{WireFrame, WirePayload, encode_proto_payload};
-use grdr_wire::limits::embedded_limits;
-use grdr_wire::messages::{LocalCommandKind, LocalRequestFrame};
-use serde::{Deserialize, Serialize};
+use grdr_crypto::sha256_hex;
+use grdr_intel::{OrgIntelWatermark, SignedOrgIntelPack};
+use grdr_model::{
+    Finding, FindingClass, FindingLifecycle, FindingSeverity, TrustedKeyInfo,
+    keys_without_kernel_object,
+};
+use jiff::Timestamp;
+use serde::Deserialize;
 
-use crate::engine_snapshot::{read_verified_private_text, verify_private_dir_if_exists};
-use crate::state::DaemonState;
+use crate::dir_guard::DirTrust;
+use crate::engine_findings::append_daemon_finding;
+#[cfg(test)]
+pub(crate) use crate::intel_packs_plan::build_org_intel_sync_plan;
+use crate::intel_packs_plan::{
+    ENGINE_CMD_INTEL_PACKS_SYNC, INTEL_PACKS_SUBDIR, ORG_INTEL_DEGRADED_REASON,
+    ORG_INTEL_REFUSAL_CODE, RefusedRecord, empty_sync_payload, has_drop_dir,
+};
+use crate::p8_scrub::scrub_p8_text;
+use crate::state::{DaemonState, now_wall};
 use crate::supervisor::child_link::ChildLink;
 
-const INTEL_PACKS_SUBDIR: &str = "intel-packs";
-const INTEL_PACK_EXTENSION: &str = "json";
-const ORG_INTEL_KIND: &str = "org-intel";
-const ORG_INTEL_SIGNATURE_DOMAIN: &str = "grdr.org-intel-pack.v1";
-const ORG_INTEL_REFUSAL_CODE: &str = "GRDR-DAEM-0007";
-const ORG_INTEL_DEGRADED_REASON: &str = "org-intel-refused";
-const ENGINE_CMD_INTEL_PACKS_SYNC: &str = "intel_packs_sync";
+const MAX_FINDING_DEDUP_KEYS: usize = 512;
 
-#[derive(Debug, Serialize)]
-struct OrgIntelPackWire {
+#[derive(Debug, Deserialize)]
+struct RefusedOrgIntelPackWire {
     name: String,
-    pack_json: String,
-}
-
-#[derive(Debug, Serialize)]
-struct IntelPacksSyncWire {
-    packs: Vec<OrgIntelPackWire>,
+    reason: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct IntelPacksSyncReport {
     loaded: usize,
-    refused: Vec<String>,
+    refused: Vec<RefusedOrgIntelPackWire>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignedOrgIntelPack {
-    kind: String,
-    key_id: String,
-    signature: String,
-    pack: String,
+#[derive(Debug)]
+struct ExecuteSyncOutcome {
+    loaded: usize,
+    next_watermarks: BTreeMap<String, OrgIntelWatermark>,
+    refusals: Vec<RefusedRecord>,
 }
 
-/// Sends the organisation intel set to a freshly started engine. A refused set never stops the
-/// engine start: the reason is logged and the degraded reason is set until the next start.
-pub(crate) fn sync_org_intel_packs(
-    child: &ChildLink,
-    state: &DaemonState,
-    data_dir: &Path,
-    trusted_keys: &[TrustedKeyInfo],
-) {
-    let degraded_reason = match send_org_intel_packs(child, data_dir, trusted_keys) {
-        Ok(()) => String::new(),
-        Err(reason) => {
-            tracing::warn!("{reason}");
-            ORG_INTEL_DEGRADED_REASON.to_owned()
-        }
+/// Returns whether the live engine needs an org-intel sync after trust key or check-in updates.
+pub(crate) fn maybe_sync_org_intel_after_trust_update(child: &ChildLink, state: &DaemonState) {
+    let should_sync = {
+        let Ok(guard) = state.inner.lock() else {
+            return;
+        };
+        should_sync_org_intel(&guard)
     };
-    match state.inner.lock() {
-        Ok(mut guard) => guard.org_intel_degraded_reason = degraded_reason,
-        Err(_) => tracing::error!("daemon state lock poisoned; org-intel status not recorded"),
+    if should_sync {
+        sync_org_intel_packs(child, state);
     }
 }
 
-fn send_org_intel_packs(
+pub(crate) fn should_sync_org_intel(guard: &crate::types::DaemonData) -> bool {
+    if guard.lifecycle.is_recovery() {
+        return false;
+    }
+    guard.org_intel_active_on_engine
+        || !guard.org_intel_packs.is_empty()
+        || !guard.org_intel_degraded_reason.is_empty()
+        || has_drop_dir(&guard.data_dir)
+}
+
+/// Sends verified organisation intel packs (drop folder plus check-in) to the engine. A refused
+/// pack emits a `GRDR-DAEM-0007` finding; a refused whole set sets `org-intel-refused`. Neither
+/// stops the daemon or the engine.
+pub(crate) fn sync_org_intel_packs(child: &ChildLink, state: &DaemonState) {
+    let snapshot = {
+        let Ok(guard) = state.inner.lock() else {
+            tracing::error!("daemon state lock poisoned; org-intel sync skipped");
+            return;
+        };
+        if guard.lifecycle.is_recovery() {
+            return;
+        }
+        (
+            guard.data_dir.clone(),
+            guard.state_dir.clone(),
+            guard.dir_trust,
+            guard.org_intel_active_on_engine,
+            guard.device_id.clone(),
+            guard.hostname.clone(),
+            keys_without_kernel_object(&guard.trusted_keys),
+            guard.org_intel_packs.clone(),
+            guard.org_intel_watermarks.clone(),
+        )
+    };
+    let (
+        data_dir,
+        state_dir,
+        dir_trust,
+        was_active,
+        device_id,
+        hostname,
+        trusted_keys,
+        server_packs,
+        watermarks,
+    ) = snapshot;
+    let now = now_wall();
+
+    let (degraded_reason, next_active, updated_watermarks, refusals) = match execute_org_intel_sync(
+        child,
+        &data_dir,
+        dir_trust,
+        &trusted_keys,
+        &server_packs,
+        &watermarks,
+        now,
+    ) {
+        Ok(outcome) => (
+            String::new(),
+            outcome.loaded > 0,
+            Some(outcome.next_watermarks),
+            outcome.refusals,
+        ),
+        Err(whole_reason) => {
+            tracing::warn!("{whole_reason}");
+            let still_active = unload_active_engine_org_intel(child, was_active);
+            let rec = RefusedRecord {
+                dedup_key: format!("set:{whole_reason}"),
+                target: INTEL_PACKS_SUBDIR.to_owned(),
+                reason: whole_reason,
+            };
+            (
+                ORG_INTEL_DEGRADED_REASON.to_owned(),
+                still_active,
+                None,
+                vec![rec],
+            )
+        }
+    };
+
+    let findings_to_write = apply_sync_state(
+        state,
+        degraded_reason,
+        next_active,
+        updated_watermarks,
+        refusals,
+        &device_id,
+        &hostname,
+        now,
+    );
+
+    for finding in findings_to_write {
+        if let Err(err) = append_daemon_finding(&state_dir, dir_trust, &finding) {
+            tracing::warn!(error = %err, "org-intel refusal finding not written");
+        }
+    }
+}
+
+fn unload_active_engine_org_intel(child: &ChildLink, was_active: bool) -> bool {
+    if !was_active {
+        return false;
+    }
+    let empty_payload = match empty_sync_payload() {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            tracing::warn!("{err}");
+            return true;
+        }
+    };
+    match child.send_control_request(ENGINE_CMD_INTEL_PACKS_SYNC, empty_payload) {
+        Ok((_, bytes)) => match serde_json::from_slice::<IntelPacksSyncReport>(&bytes) {
+            Ok(report) => report.loaded > 0,
+            Err(_) => {
+                tracing::warn!(
+                    "{ORG_INTEL_REFUSAL_CODE}: unreadable report while unloading active org-intel packs"
+                );
+                true
+            }
+        },
+        Err(err) => {
+            tracing::warn!(
+                "{ORG_INTEL_REFUSAL_CODE}: failed unloading active org-intel packs after whole-set refusal: {err}"
+            );
+            true
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_sync_state(
+    state: &DaemonState,
+    degraded_reason: String,
+    next_active: bool,
+    updated_watermarks: Option<BTreeMap<String, OrgIntelWatermark>>,
+    refusals: Vec<RefusedRecord>,
+    device_id: &str,
+    hostname: &str,
+    now: Timestamp,
+) -> Vec<Finding> {
+    let Ok(mut guard) = state.inner.lock() else {
+        tracing::error!("daemon state lock poisoned; org-intel state not recorded");
+        return Vec::new();
+    };
+    guard.org_intel_degraded_reason = degraded_reason;
+    guard.org_intel_active_on_engine = next_active;
+    if let Some(next_wm) = updated_watermarks
+        && next_wm != guard.org_intel_watermarks
+    {
+        guard.org_intel_watermarks = next_wm;
+        if !guard.lifecycle.is_recovery()
+            && let Err(err) = crate::receipt_audit::persist_snapshot(&mut guard)
+        {
+            tracing::warn!(error = %err, "org-intel watermarks not persisted");
+        }
+    }
+    let mut findings = Vec::new();
+    for item in refusals {
+        if guard.org_intel_finding_keys.contains(&item.dedup_key) {
+            continue;
+        }
+        if guard.org_intel_finding_keys.len() >= MAX_FINDING_DEDUP_KEYS {
+            guard.org_intel_finding_keys.clear();
+        }
+        guard.org_intel_finding_keys.insert(item.dedup_key.clone());
+        findings.push(build_refusal_finding(device_id, hostname, &item, now));
+    }
+    findings
+}
+
+fn build_refusal_finding(
+    device_id: &str,
+    hostname: &str,
+    item: &RefusedRecord,
+    detected_at: Timestamp,
+) -> Finding {
+    let digest = sha256_hex(item.dedup_key.as_bytes());
+    let short = digest.get(..16).unwrap_or(&digest);
+    Finding {
+        id: format!("fnd-org-intel-{short}"),
+        session_id: String::new(),
+        device_id: device_id.to_owned(),
+        device_name: hostname.to_owned(),
+        agent_name: String::new(),
+        class: FindingClass::Tamper,
+        finding_class_other: None,
+        severity: FindingSeverity::High,
+        lifecycle: FindingLifecycle::Open,
+        rule_id: Some(ORG_INTEL_REFUSAL_CODE.to_owned()),
+        title: format!("{ORG_INTEL_REFUSAL_CODE}: organisation intel pack refused"),
+        summary: scrub_p8_text(&item.reason),
+        target: scrub_p8_text(&item.target),
+        detected_at,
+    }
+}
+
+fn execute_org_intel_sync(
     child: &ChildLink,
     data_dir: &Path,
+    dir_trust: DirTrust,
     trusted_keys: &[TrustedKeyInfo],
-) -> Result<(), String> {
-    let payload = encode_org_intel_sync(data_dir, trusted_keys)?;
+    server_packs: &[SignedOrgIntelPack],
+    watermarks: &BTreeMap<String, OrgIntelWatermark>,
+    now: Timestamp,
+) -> Result<ExecuteSyncOutcome, String> {
+    let mut plan = crate::intel_packs_plan::build_org_intel_sync_plan(
+        data_dir,
+        dir_trust,
+        trusted_keys,
+        server_packs,
+        watermarks,
+        now,
+    )?;
     let (_, report_bytes) = child
-        .send_control_request(ENGINE_CMD_INTEL_PACKS_SYNC, payload)
+        .send_control_request(ENGINE_CMD_INTEL_PACKS_SYNC, plan.payload)
         .map_err(|e| {
             format!("{ORG_INTEL_REFUSAL_CODE}: engine refused the organisation intel set: {e}")
         })?;
     let report: IntelPacksSyncReport = serde_json::from_slice(&report_bytes).map_err(|_| {
         format!("{ORG_INTEL_REFUSAL_CODE}: engine sent an unreadable intel sync report")
     })?;
-    for name in &report.refused {
-        tracing::warn!(
-            "{ORG_INTEL_REFUSAL_CODE}: organisation intel pack {name:?} refused by the engine: invalid pack"
+    let mut engine_refused_names = std::collections::BTreeSet::new();
+    for refused in &report.refused {
+        let msg = format!(
+            "{ORG_INTEL_REFUSAL_CODE}: organisation intel pack {:?} refused by the engine: {}",
+            refused.name, refused.reason
         );
+        tracing::warn!("{msg}");
+        engine_refused_names.insert(refused.name.clone());
+        plan.refusals.push(RefusedRecord {
+            dedup_key: format!("engine:{}:{}", refused.name, refused.reason),
+            target: refused.name.clone(),
+            reason: msg,
+        });
+    }
+    let mut next_wm = watermarks.clone();
+    for candidate in &plan.candidates {
+        if !engine_refused_names.contains(&candidate.name) {
+            next_wm.insert(candidate.id.clone(), candidate.to_watermark());
+        }
     }
     tracing::info!(
         loaded = report.loaded,
         refused = report.refused.len(),
         "organisation intel packs synced"
     );
-    Ok(())
-}
-
-/// Reads and verifies the drop directory and returns the encoded `intel_packs_sync` payload. A
-/// pack that is unsigned, badly signed or unreadable is refused and logged; the others still
-/// load. Reading stops once the files read reach the IPC frame cap. A directory fault or a payload
-/// over the frame cap refuses the whole set.
-fn encode_org_intel_sync(
-    data_dir: &Path,
-    trusted_keys: &[TrustedKeyInfo],
-) -> Result<Vec<u8>, String> {
-    let dir = data_dir.join(INTEL_PACKS_SUBDIR);
-    verify_private_dir_if_exists(&dir)
-        .map_err(|e| format!("{ORG_INTEL_REFUSAL_CODE}: intel-packs directory refused: {e}"))?;
-    let limits = embedded_limits()
-        .map_err(|e| format!("{ORG_INTEL_REFUSAL_CODE}: limits unavailable: {e}"))?;
-    let mut remaining = u64::try_from(limits.max_frame_bytes).unwrap_or(u64::MAX);
-    let mut packs = Vec::new();
-    for path in list_pack_files(&dir)? {
-        if remaining == 0 {
-            tracing::warn!(
-                "{ORG_INTEL_REFUSAL_CODE}: organisation intel files reached the {} byte cap; the rest were not read",
-                limits.max_frame_bytes
-            );
-            break;
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let raw = match read_verified_private_text(&path, remaining) {
-            Ok(raw) => raw,
-            Err(reason) => {
-                log_pack_refusal(&path, &reason);
-                continue;
-            }
-        };
-        remaining = remaining.saturating_sub(u64::try_from(raw.len()).unwrap_or(u64::MAX));
-        match verified_pack_json(&raw, trusted_keys) {
-            Ok(pack_json) => packs.push(OrgIntelPackWire { name, pack_json }),
-            Err(reason) => log_pack_refusal(&path, &reason),
-        }
-    }
-    let payload = serde_json::to_vec(&IntelPacksSyncWire { packs })
-        .map_err(|e| format!("{ORG_INTEL_REFUSAL_CODE}: encode intel_packs_sync: {e}"))?;
-    ensure_fits_one_frame(&payload, limits.max_frame_bytes)?;
-    Ok(payload)
-}
-
-fn log_pack_refusal(path: &Path, reason: &str) {
-    tracing::warn!(
-        "{ORG_INTEL_REFUSAL_CODE}: organisation intel pack {} refused: {reason}",
-        redact_path_label(path)
-    );
-}
-
-fn verified_pack_json(raw: &str, trusted_keys: &[TrustedKeyInfo]) -> Result<String, String> {
-    let envelope: SignedOrgIntelPack = serde_json::from_str(raw)
-        .map_err(|_| "not a signed org-intel envelope (unsigned packs are refused)".to_owned())?;
-    if envelope.kind != ORG_INTEL_KIND {
-        return Err(format!("pack kind must be `{ORG_INTEL_KIND}`"));
-    }
-    let signer = keys_for(trusted_keys, KeyPurpose::OrgIntel)
-        .into_iter()
-        .find(|key| key.key_id == envelope.key_id)
-        .ok_or_else(|| "signing key is not trusted for organisation intel packs".to_owned())?;
-    verify_bytes(
-        &signer.public_key_b64,
-        ORG_INTEL_SIGNATURE_DOMAIN,
-        envelope.pack.as_bytes(),
-        &envelope.signature,
-    )
-    .map_err(|e| format!("signature invalid: {e}"))?;
-    Ok(envelope.pack)
-}
-
-fn ensure_fits_one_frame(payload: &[u8], max_frame_bytes: usize) -> Result<(), String> {
-    let probe = WireFrame::with_payload(
-        1,
-        0,
-        WirePayload::LocalRequest(LocalRequestFrame {
-            request_id: format!("ctl-{}", uuid::Uuid::now_v7().simple()),
-            kind: LocalCommandKind::Unspecified as i32,
-            argument: ENGINE_CMD_INTEL_PACKS_SYNC.to_owned(),
-            payload: payload.to_vec(),
-            limit: 0,
-        }),
-    );
-    encode_proto_payload(&probe, max_frame_bytes)
-        .map(drop)
-        .map_err(|e| {
-            format!(
-                "{ORG_INTEL_REFUSAL_CODE}: organisation intel packs do not fit the {max_frame_bytes} byte IPC frame cap: {e}"
-            )
-        })
-}
-
-fn list_pack_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => {
-            return Err(format!(
-                "{ORG_INTEL_REFUSAL_CODE}: list {}: {err}",
-                redact_path_label(dir)
-            ));
-        }
-    };
-    let mut paths = Vec::new();
-    for entry in entries {
-        let path = entry
-            .map_err(|e| {
-                format!(
-                    "{ORG_INTEL_REFUSAL_CODE}: list {}: {e}",
-                    redact_path_label(dir)
-                )
-            })?
-            .path();
-        if path.extension().and_then(|e| e.to_str()) == Some(INTEL_PACK_EXTENSION) {
-            paths.push(path);
-        }
-    }
-    paths.sort();
-    Ok(paths)
+    Ok(ExecuteSyncOutcome {
+        loaded: report.loaded,
+        next_watermarks: next_wm,
+        refusals: plan.refusals,
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use grdr_crypto::SigningKeypair;
-    use grdr_model::SigningKeypairExt as _;
-
-    use super::*;
-
-    fn scratch_dir(tag: &str) -> PathBuf {
-        let dir = crate::dir_guard::private_ephemeral_base_dir()
-            .join(format!("grdr-intel-packs-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
-    fn deployment_key() -> SigningKeypair {
-        SigningKeypair::generate().expect("generate deployment key")
-    }
-
-    fn signed_envelope(key: &SigningKeypair, kind: &str, pack: &str) -> String {
-        serde_json::json!({
-            "kind": kind,
-            "key_id": key.key_id(),
-            "signature": key.sign_bytes(ORG_INTEL_SIGNATURE_DOMAIN, pack.as_bytes()),
-            "pack": pack,
-        })
-        .to_string()
-    }
-
-    fn stage(root: &Path, files: &[(&str, &str)]) {
-        let packs = root.join(INTEL_PACKS_SUBDIR);
-        grdr_peer_os::fs_open::create_private_dir_all(&packs).expect("create packs dir");
-        for (name, body) in files {
-            std::fs::write(packs.join(name), body).expect("write pack file");
-        }
-    }
-
-    fn loaded_packs(root: &Path, keys: &[TrustedKeyInfo]) -> Vec<String> {
-        let payload = encode_org_intel_sync(root, keys).expect("encode sync payload");
-        let wire: serde_json::Value = serde_json::from_slice(&payload).expect("decode payload");
-        wire["packs"]
-            .as_array()
-            .expect("packs array")
-            .iter()
-            .map(|v| v["pack_json"].as_str().expect("pack text").to_owned())
-            .collect()
-    }
-
-    #[test]
-    fn missing_directory_yields_no_packs() {
-        let root = scratch_dir("missing");
-        assert!(loaded_packs(&root, &[]).is_empty());
-    }
-
-    #[test]
-    fn signed_packs_load_sorted_with_their_file_names() {
-        let root = scratch_dir("sorted");
-        let key = deployment_key();
-        stage(
-            &root,
-            &[
-                (
-                    "b.json",
-                    &signed_envelope(&key, ORG_INTEL_KIND, "{\"b\":1}"),
-                ),
-                (
-                    "a.json",
-                    &signed_envelope(&key, ORG_INTEL_KIND, "{\"a\":1}"),
-                ),
-                ("notes.txt", "ignored"),
-            ],
-        );
-        let payload = encode_org_intel_sync(&root, &[key.public_info()]).expect("encode");
-        let wire: serde_json::Value = serde_json::from_slice(&payload).expect("decode");
-        let names: Vec<&str> = wire["packs"]
-            .as_array()
-            .expect("packs array")
-            .iter()
-            .map(|v| v["name"].as_str().expect("name"))
-            .collect();
-        assert_eq!(names, ["a.json", "b.json"]);
-        assert_eq!(
-            loaded_packs(&root, &[key.public_info()]),
-            ["{\"a\":1}", "{\"b\":1}"]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn refused_packs_do_not_stop_the_signed_ones() {
-        let root = scratch_dir("refused");
-        let trusted = deployment_key();
-        let stranger = deployment_key();
-        let good = signed_envelope(&trusted, ORG_INTEL_KIND, "{\"ok\":1}");
-        let tampered = good.replace("{\\\"ok\\\":1}", "{\\\"ok\\\":2}");
-        assert_ne!(good, tampered, "tamper helper must change the envelope");
-        stage(
-            &root,
-            &[
-                ("1-unsigned.json", "{\"ok\":0}"),
-                (
-                    "2-untrusted.json",
-                    &signed_envelope(&stranger, ORG_INTEL_KIND, "{\"ok\":3}"),
-                ),
-                (
-                    "3-wrong-kind.json",
-                    &signed_envelope(&trusted, "intel", "{\"ok\":4}"),
-                ),
-                ("4-tampered.json", &tampered),
-                ("5-good.json", &good),
-            ],
-        );
-        assert_eq!(
-            loaded_packs(&root, &[trusted.public_info()]),
-            ["{\"ok\":1}"]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_pack_is_loaded_only_when_its_signer_is_trusted_for_org_intel() {
-        let root = scratch_dir("purpose");
-        let signer = deployment_key();
-        stage(
-            &root,
-            &[(
-                "pack.json",
-                &signed_envelope(&signer, ORG_INTEL_KIND, "{\"ok\":1}"),
-            )],
-        );
-        for refused in [
-            KeyPurpose::KernelObject,
-            KeyPurpose::Grant,
-            KeyPurpose::PolicyBundle,
-            KeyPurpose::CheckinReply,
-        ] {
-            assert!(
-                loaded_packs(&root, &[signer.public_info_for(&[refused])]).is_empty(),
-                "a key for `{}` signed an intel pack",
-                refused.name()
-            );
-        }
-        assert_eq!(
-            loaded_packs(&root, &[signer.public_info_for(&[KeyPurpose::OrgIntel])]),
-            ["{\"ok\":1}"]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn reading_stops_once_the_files_read_reach_the_frame_cap() {
-        let root = scratch_dir("budget");
-        let key = deployment_key();
-        let limit = embedded_limits().expect("limits").max_frame_bytes;
-        let large = signed_envelope(
-            &key,
-            ORG_INTEL_KIND,
-            &" ".repeat(limit.saturating_mul(3) / 5),
-        );
-        stage(&root, &[("a.json", &large), ("b.json", &large)]);
-        let loaded = loaded_packs(&root, &[key.public_info()]);
-        assert_eq!(loaded.len(), 1, "the second file no longer fits the budget");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn payload_over_the_frame_cap_is_refused_naming_the_code_and_cap() {
-        let root = scratch_dir("oversized");
-        let key = deployment_key();
-        let limit = embedded_limits().expect("limits").max_frame_bytes;
-        let empty_len = signed_envelope(&key, ORG_INTEL_KIND, "").len();
-        let pack = " ".repeat(limit.saturating_sub(empty_len).saturating_sub(5));
-        let envelope = signed_envelope(&key, ORG_INTEL_KIND, &pack);
-        let long_name = format!("{}.json", "n".repeat(120));
-        stage(&root, &[(long_name.as_str(), &envelope)]);
-        let err = encode_org_intel_sync(&root, &[key.public_info()])
-            .expect_err("oversized payload must be refused");
-        assert!(err.contains(ORG_INTEL_REFUSAL_CODE), "{err}");
-        assert!(err.contains(&limit.to_string()), "{err}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
+#[path = "intel_packs_tests.rs"]
+mod tests;

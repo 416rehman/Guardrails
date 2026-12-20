@@ -92,11 +92,15 @@ pub(crate) fn populate_uncertainty(
         attempt.action_class,
         ActionClass::McpConnect | ActionClass::McpCall
     ) {
-        if opts.mcp_hints.server_pinned.is_none() {
+        let mcp = opts.effective_mcp(attempt);
+        if mcp.server_pinned.is_none() {
             pending.insert(ContextField::McpServerPin);
         }
+        if mcp.server_approved.is_none() {
+            pending.insert(ContextField::McpServerApproval);
+        }
         if attempt.action_class == ActionClass::McpCall {
-            if opts.mcp_hints.tool_pinned.is_none() {
+            if mcp.tool_approved.is_none() {
                 pending.insert(ContextField::McpToolPin);
             }
             if !opts.mcp_hints.args_extracted {

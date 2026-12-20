@@ -125,7 +125,7 @@ pub fn record_and_scrub_cassette(
             .iter_mut()
             .chain(ix.response_headers.iter_mut())
         {
-            *v = if markers.is_sensitive_header(k) {
+            *v = if markers.is_secret_key_name(k) {
                 markers.replacement.clone()
             } else {
                 markers.scrub(v)

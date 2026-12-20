@@ -12,12 +12,11 @@ use rustls_pki_types::ServerName;
 use crate::allowed_origin::{API_ALLOWED_ORIGINS_KEY, parse_allowed_origins};
 use crate::invalid;
 use crate::schema::{
-    ApiKeys, BootConfig, BootFile, KeysBackendKind, KeysConfig, KeysKeys, ListenerConfig,
-    ObjectStoreConfig, OperatorConfig, OperatorKeys, ServerTlsConfig, TlsConfig, TlsKeys,
+    ApiKeys, BootConfig, BootFile, ListenerConfig, ObjectStoreConfig, OperatorConfig, OperatorKeys,
+    ServerTlsConfig, TlsConfig, TlsKeys,
 };
 use crate::validate_fields::{
     check_listeners_distinct, clean_optional_path, clean_optional_text, clean_text, missing,
-    validate_kms_endpoint,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,9 +25,24 @@ enum CanonicalHost {
     Named(ServerName<'static>),
 }
 
+/// Which PostgreSQL connections the resolved boot references name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DatabaseReferences {
+    pub runtime: bool,
+    pub operator: bool,
+}
+
+impl DatabaseReferences {
+    pub const NONE: Self = Self {
+        runtime: false,
+        operator: false,
+    };
+}
+
 impl BootConfig {
     /// Checks that the selected profile can use the resolved storage references.
-    pub fn validate_storage(&self, has_database: bool) -> Result<(), CodedError> {
+    pub fn validate_storage(&self, database: DatabaseReferences) -> Result<(), CodedError> {
+        let has_database = database.runtime || database.operator;
         if self.profile == ProfileKind::Embedded && self.outbox_key_file.is_some() {
             return Err(invalid(
                 "storage.outbox.key_file requires the ha or distributed profile".into(),
@@ -50,7 +64,10 @@ impl BootConfig {
             ProfileKind::Distributed if self.bus_url.is_none() => {
                 "Distributed storage requires storage.bus.url"
             }
-            _ if !has_database => "HA and distributed storage require a PostgreSQL DSN",
+            _ if !database.runtime => "HA and distributed storage require a PostgreSQL DSN",
+            _ if !database.operator => {
+                "HA and distributed storage require the operator PostgreSQL DSN (storage.database.operator_dsn_file)"
+            }
             _ if self.outbox_key_file.is_none() => {
                 "HA and distributed storage require storage.outbox.key_file"
             }
@@ -62,14 +79,8 @@ impl BootConfig {
         Err(invalid(problem.into()))
     }
 
-    /// Checks that the current server can enforce every requested listener, TLS, and Keys option.
+    /// Checks that the current server can enforce every requested listener and TLS option.
     pub fn validate_server_support(&self) -> Result<(), CodedError> {
-        if !matches!(self.keys, KeysConfig::Local) {
-            return Err(invalid(
-                "server build does not support keys.backend (this build supports local keys)"
-                    .into(),
-            ));
-        }
         self.validate_public_url()?;
         if self.tls.server.is_enabled()
             && !self
@@ -232,6 +243,11 @@ pub(crate) fn resolve_file(
             storage.database.dsn_file,
             base_for("storage.database.dsn_file"),
         )?,
+        operator_database_dsn_file: clean_optional_path(
+            "storage.database.operator_dsn_file",
+            storage.database.operator_dsn_file,
+            base_for("storage.database.operator_dsn_file"),
+        )?,
         bus_url: clean_optional_text("storage.bus.url", storage.bus.url)?,
         bus_credentials_file: clean_optional_path(
             "storage.bus.credentials_file",
@@ -270,7 +286,11 @@ pub(crate) fn resolve_file(
                 .path_style
                 .ok_or_else(|| missing("storage.object_store.path_style"))?,
         },
-        keys: resolve_keys(keys, base_for("keys.pkcs11_socket"))?,
+        keys_config_file: clean_optional_path(
+            "keys.config_file",
+            keys.config_file,
+            base_for("keys.config_file"),
+        )?,
         tls: resolve_tls(tls, config_dir, file_paths)?,
     })
 }
@@ -309,52 +329,6 @@ fn resolve_operator(
         web_dir: clean_optional_path("server.operator.web_dir", keys.web_dir, web_base)?,
         token_file: clean_optional_path("server.operator.token_file", keys.token_file, token_base)?,
     })
-}
-
-fn resolve_keys(keys: KeysKeys, socket_base: Option<&Path>) -> Result<KeysConfig, CodedError> {
-    let backend = keys.backend.ok_or_else(|| missing("keys.backend"))?;
-    let endpoint = clean_optional_text("keys.endpoint", keys.endpoint)?;
-    let key_id = clean_optional_text("keys.key_id", keys.key_id)?;
-    let pkcs11_socket = clean_optional_path("keys.pkcs11_socket", keys.pkcs11_socket, socket_base)?;
-    match backend {
-        KeysBackendKind::Local => {
-            if endpoint.is_some() {
-                return Err(invalid(
-                    "`keys.endpoint` cannot be set when `keys.backend` is `local`".into(),
-                ));
-            }
-            if key_id.is_some() {
-                return Err(invalid(
-                    "`keys.key_id` cannot be set when `keys.backend` is `local`".into(),
-                ));
-            }
-            if pkcs11_socket.is_some() {
-                return Err(invalid(
-                    "`keys.pkcs11_socket` cannot be set when `keys.backend` is `local`".into(),
-                ));
-            }
-            Ok(KeysConfig::Local)
-        }
-        KeysBackendKind::Kms => {
-            if pkcs11_socket.is_some() {
-                return Err(invalid(
-                    "`keys.pkcs11_socket` cannot be set when `keys.backend` is `kms`".into(),
-                ));
-            }
-            let endpoint = endpoint.ok_or_else(|| missing("keys.endpoint"))?;
-            let endpoint = validate_kms_endpoint(&endpoint)?;
-            Ok(KeysConfig::Kms { endpoint, key_id })
-        }
-        KeysBackendKind::Pkcs11 => {
-            if endpoint.is_some() {
-                return Err(invalid(
-                    "`keys.endpoint` cannot be set when `keys.backend` is `pkcs11`".into(),
-                ));
-            }
-            let socket = pkcs11_socket.ok_or_else(|| missing("keys.pkcs11_socket"))?;
-            Ok(KeysConfig::Pkcs11 { socket, key_id })
-        }
-    }
 }
 
 fn resolve_keypair(

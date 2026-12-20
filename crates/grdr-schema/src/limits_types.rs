@@ -18,8 +18,9 @@ pub use crate::limits_rpc::ServerRpcLimits;
 pub use crate::limits_session_join::EndpointSessionJoinLimits;
 pub use crate::limits_tls::ServerTlsLimits;
 pub use crate::limits_types_ops::{
-    LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
-    ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
+    LimitsError, ServerDetectLimits, ServerEnrolmentLimits, ServerIntegrationsLimits,
+    ServerOperatorLimits, ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits,
+    ServerTenancyLimits,
 };
 pub use crate::limits_updater::UpdaterLimits;
 
@@ -42,6 +43,7 @@ pub struct LimitsConfig {
     pub filter: FilterLimits,
     pub model: ModelLimits,
     pub docs: crate::limits_docs::DocsLimits,
+    pub release_tuf: crate::limits_release_tuf::ReleaseTufLimits,
 }
 
 /// Bounds of the `grdr` command line program.
@@ -86,6 +88,7 @@ pub struct EndpointLimits {
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
     pub mcp: crate::limits_mcp::EndpointMcpLimits,
+    pub session: crate::limits_session::EndpointSessionLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,6 +303,8 @@ pub struct PackLimits {
     pub schedule_windows_per_layer_max: usize,
     pub schedule_ranges_per_window_max: usize,
     pub schedule_windows_per_bundle_max: usize,
+    pub org_intel_max_kb: u32,
+    pub org_intel_max_files: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +358,7 @@ pub struct ServerLimits {
     pub federation: ServerFederationLimits,
     pub connector_wasm: crate::limits_connector_wasm::WasmComponentLimits,
     pub ingest: ServerIngestLimits,
+    pub detect: ServerDetectLimits,
     pub lake: ServerLakeLimits,
     pub relational: ServerRelationalLimits,
     pub tenancy: ServerTenancyLimits,

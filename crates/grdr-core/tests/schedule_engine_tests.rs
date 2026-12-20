@@ -82,6 +82,7 @@ mod suite {
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![schedule_rule(rule_id, condition)],
+            declared_reads: std::collections::BTreeSet::from(["context.schedule".into()]),
             key_id: None,
             signature: None,
         }

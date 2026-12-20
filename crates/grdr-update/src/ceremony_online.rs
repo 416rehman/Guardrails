@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
 use crate::ceremony::CeremonyParticipant;
+use crate::ceremony_custody::KeyCustody;
 use crate::ceremony_phases::{CeremonyContribution, RootDraft};
 use crate::tuf_types::{
     RootKeyRole, SignatureAlgorithm, TufRole, TufRootKind, decode_ed25519_pubkey,
@@ -34,7 +35,7 @@ pub struct OnlineKeyContribution {
     pub deployment_id: String,
     pub role: TufRole,
     /// The Keys back end that holds the private half, such as `local` or `openbao_transit`.
-    pub custody: String,
+    pub custody: KeyCustody,
     pub key_id: String,
     pub public_key_b64: String,
     pub algorithm: SignatureAlgorithm,
@@ -194,7 +195,8 @@ pub(crate) fn online_participants(
             Ok(CeremonyParticipant {
                 participant_id: format!("{role}@{}", k.custody),
                 role,
-                environment: k.custody.clone(),
+                environment: k.custody.to_string(),
+                custody: k.custody,
                 key_id: k.key_id.clone(),
                 public_key_b64: k.public_key_b64.clone(),
                 algorithm: k.algorithm,
@@ -211,9 +213,9 @@ fn check_online_key(ceremony_id: &str, key: &OnlineKeyContribution) -> Result<()
         ));
     }
     crate::tuf_types::validate_deployment_id(&key.deployment_id)?;
-    if key.custody.trim().is_empty() {
+    if key.custody == KeyCustody::File {
         return Err(UpdateError::MalformedMetadata(
-            "online key custody cannot be empty".into(),
+            "online keys are held by a Keys back end, not a key file".into(),
         ));
     }
     if key.algorithm != SignatureAlgorithm::Ed25519 {

@@ -143,6 +143,7 @@ mod suite {
                     reason_template: "Review before running".into(),
                     cedar: None,
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             };
@@ -706,6 +707,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource);"#
                     reason_template: "pack".into(),
                     cedar: Some(cedar_src),
                 }],
+                declared_reads: declared,
                 key_id: None,
                 signature: None,
             };
@@ -1012,6 +1014,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 reason_template: "Blocked".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -1063,6 +1066,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     "@id(\"snap.del\")\n@obligation(\"snapshot\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"file.delete\", resource is Grdr::Path) when { resource.classes.contains(\"match:snap.del\") };".into(),
                 ),
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -1382,7 +1386,31 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
     }
 
     fn compile_repo_pack(repo_root: &Path, pack_id: &str, cedar_rel: &str) -> PolicyPack {
-        let cedar_src = std::fs::read_to_string(repo_root.join(cedar_rel)).unwrap();
+        let cedar_path = repo_root.join(cedar_rel);
+        let pack_toml_path = cedar_path
+            .parent()
+            .and_then(Path::parent)
+            .map(|dir| dir.join("pack.toml"));
+        if let Some(toml_path) = pack_toml_path
+            && toml_path.exists()
+        {
+            let pack_toml = std::fs::read_to_string(toml_path).unwrap();
+            let cedar_src = std::fs::read_to_string(cedar_path).unwrap();
+            let mut pack =
+                crate::policy::compile_cedar_pack_from_sources(&pack_toml, &cedar_src).unwrap();
+            if pack_id != "grdr.mcp" {
+                for rule in &mut pack.rules {
+                    rule.mode = Mode::Block;
+                }
+            }
+            return pack;
+        }
+        let cedar_src = std::fs::read_to_string(cedar_path).unwrap();
+        let reads = crate::policy::lint::compute_cedar_reads(&cedar_src);
+        let declared_reads = crate::policy::lint::read_field_names(&reads)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         PolicyPack {
             id: pack_id.into(),
             name: pack_id.into(),
@@ -1409,6 +1437,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 reason_template: "pack".into(),
                 cedar: Some(cedar_src),
             }],
+            declared_reads,
             key_id: None,
             signature: None,
         }
@@ -1484,9 +1513,12 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             let yaml = std::fs::read_to_string(repo_root.join(vec_rel)).unwrap();
             let mut cur_id = String::new();
             let mut cur_verdict = String::new();
+            let mut cur_would_be: Option<String> = None;
             let mut cur_rule: Option<String> = None;
             let mut cur_action = String::new();
             let mut cur_target = String::new();
+            let mut cur_server_id: Option<String> = None;
+            let mut cur_transport: Option<grdr_model::McpTransport> = None;
             let mut cur_opts = RequestBuildOptions::default();
             let mut cur_taint_cred = false;
             let mut cur_taint_web = false;
@@ -1494,9 +1526,12 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
 
             let flush = |id: &str,
                          v: &str,
+                         would_be: &Option<String>,
                          r: &Option<String>,
                          act: &str,
                          tgt: &str,
+                         server_id: &Option<String>,
+                         transport: Option<grdr_model::McpTransport>,
                          opts: &RequestBuildOptions,
                          tc: bool,
                          tw: bool,
@@ -1557,7 +1592,23 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                         );
                     }
                 }
-                let att = attempt(id, parse_action_str(act), ControlPoint::McpBroker, tgt);
+                let mut att = attempt(id, parse_action_str(act), ControlPoint::McpBroker, tgt);
+                if let Some(sid) = server_id {
+                    grdr_model::McpAttemptFacts {
+                        server_id: sid.clone(),
+                        transport: transport.unwrap_or(grdr_model::McpTransport::Stdio),
+                        server_pinned: opts.mcp_hints.server_pinned.unwrap_or(false),
+                        server_approved: opts.mcp_hints.server_approved.unwrap_or(false),
+                        tool_approved: opts.mcp_hints.tool_pinned.unwrap_or(false),
+                        manifest_hash: opts
+                            .mcp_hints
+                            .server_pinned
+                            .filter(|p| *p)
+                            .map(|_| "a".repeat(64)),
+                    }
+                    .stamp(&mut att)
+                    .unwrap();
+                }
                 let mut run_opts = opts.clone();
                 if parse_verdict_str(v) == Verdict::Modify {
                     run_opts.observer = BoundaryObserver::None;
@@ -1583,6 +1634,14 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     receipt.verdict,
                     receipt.rule_id
                 );
+                if let Some(exp_would_be) = would_be {
+                    assert_eq!(
+                        receipt.would_be,
+                        Some(parse_verdict_str(exp_would_be)),
+                        "vector {id} would_be mismatch: got {:?}",
+                        receipt.would_be
+                    );
+                }
                 if let Some(exp_rule) = r {
                     assert_eq!(
                         receipt.rule_id.as_deref(),
@@ -1599,9 +1658,12 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     total_vectors += flush(
                         &cur_id,
                         &cur_verdict,
+                        &cur_would_be,
                         &cur_rule,
                         &cur_action,
                         &cur_target,
+                        &cur_server_id,
+                        cur_transport,
                         &cur_opts,
                         cur_taint_cred,
                         cur_taint_web,
@@ -1610,25 +1672,40 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     );
                     cur_id = rest.trim().trim_matches('"').to_owned();
                     cur_verdict.clear();
+                    cur_would_be = None;
                     cur_rule = None;
                     cur_action.clear();
                     cur_target.clear();
+                    cur_server_id = None;
+                    cur_transport = None;
                     cur_opts = RequestBuildOptions::default();
                     cur_taint_cred = false;
                     cur_taint_web = false;
                     cur_frozen = false;
                 } else if let Some(v) = t.strip_prefix("expect_verdict:") {
                     cur_verdict = v.trim().trim_matches('"').to_owned();
+                } else if let Some(v) = t.strip_prefix("expect_would_be:") {
+                    cur_would_be = Some(v.trim().trim_matches('"').to_owned());
                 } else if let Some(v) = t.strip_prefix("expect_rule:") {
                     cur_rule = Some(v.trim().trim_matches('"').to_owned());
                 } else if let Some(v) = t.strip_prefix("action:") {
                     cur_action = v.trim().trim_matches('"').to_owned();
                 } else if let Some(v) = t.strip_prefix("target:") {
                     cur_target = v.trim().trim_matches('"').to_owned();
+                } else if let Some(v) = t.strip_prefix("server_id:") {
+                    cur_server_id = Some(v.trim().trim_matches('"').to_owned());
+                } else if let Some(v) = t.strip_prefix("transport:") {
+                    cur_transport = match v.trim().trim_matches('"') {
+                        "http" => Some(grdr_model::McpTransport::Http),
+                        "stdio" => Some(grdr_model::McpTransport::Stdio),
+                        other => panic!("unknown transport `{other}` in vector {cur_id}"),
+                    };
                 } else if let Some(v) = t.strip_prefix("port:") {
                     cur_opts.parsed_port = v.trim().parse().ok();
                 } else if let Some(v) = t.strip_prefix("server_pinned:") {
                     cur_opts.mcp_hints.server_pinned = v.trim().parse().ok();
+                } else if let Some(v) = t.strip_prefix("server_approved:") {
+                    cur_opts.mcp_hints.server_approved = v.trim().parse().ok();
                 } else if let Some(v) = t.strip_prefix("tool_pinned:") {
                     cur_opts.mcp_hints.tool_pinned = v.trim().parse().ok();
                 } else if let Some(v) = t.strip_prefix("args_extracted:") {
@@ -1660,9 +1737,12 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             total_vectors += flush(
                 &cur_id,
                 &cur_verdict,
+                &cur_would_be,
                 &cur_rule,
                 &cur_action,
                 &cur_target,
+                &cur_server_id,
+                cur_transport,
                 &cur_opts,
                 cur_taint_cred,
                 cur_taint_web,
@@ -2079,6 +2159,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     "@id(\"custom.final-ask\")\n@final(\"true\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"exec\", resource is Grdr::Executable) when { resource.classes.contains(\"destructive-delete\") };".into(),
                 ),
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -2167,6 +2248,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         let mcp_ro_opts = RequestBuildOptions {
             mcp_hints: McpRequestHints {
                 server_pinned: Some(true),
+                server_approved: Some(true),
                 tool_pinned: Some(false),
                 args_extracted: true,
                 read_only_hint: None,
@@ -2246,6 +2328,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     "@id(\"custom.b1-absent-forbid\")\n@on_loss(\"allow\")\n@final(\"true\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"net.request\", resource is Grdr::Endpoint) when { resource.classes.contains(\"egress-exfil\") || !context.cloud.verified };".into(),
                 ),
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into(), "context.cloud".into()]),
             key_id: None,
             signature: None,
         };
@@ -2423,6 +2506,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     "@id(\"custom.prot-write\")\nforbid (principal is Grdr::Session, action == Grdr::Action::\"file.write\", resource) when { resource.classes.contains(\"match:custom.prot-write\") };".into(),
                 ),
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -2590,6 +2674,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![sponsor_ask.clone()],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -2922,6 +3007,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![sponsor_ask],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -2958,6 +3044,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![ep_rule],
+            declared_reads: BTreeSet::from(["context.session.labels".into()]),
             key_id: None,
             signature: None,
         };
@@ -3094,6 +3181,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 reason_template: "Owner review required".into(),
                 cedar: None,
             }],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -3230,6 +3318,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "local".into(),
             rules: vec![multi_self.clone(), multi_sponsor.clone()],
+            declared_reads: BTreeSet::from(["resource.classes".into()]),
             key_id: None,
             signature: None,
         };
@@ -3273,6 +3362,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "local".into(),
             rules: vec![multi_self.clone()],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -3316,6 +3406,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.1".into(),
             channel: "local".into(),
             rules: vec![block_rule],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -3341,6 +3432,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "local".into(),
             rules: vec![multi_self],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -3395,6 +3487,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             version: "1.0.0".into(),
             channel: "local".into(),
             rules: vec![scoped_rule],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

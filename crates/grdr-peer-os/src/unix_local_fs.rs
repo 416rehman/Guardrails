@@ -30,11 +30,13 @@ pub use crate::unix_dir_walk::DirPrivacy;
 const PERM_BITS_MASK: u32 = 0o777;
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const DEFAULT_FILE_MODE: u32 = 0o644;
+const EXECUTABLE_FILE_MODE: u32 = 0o755;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilePrivacy {
     Shared,
     Private,
+    Executable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,10 +269,10 @@ pub fn atomic_write_nofollow_checked(
         uuid::Uuid::now_v7().simple()
     );
     let tmp_cstr = to_c_string(tmp_name.as_bytes(), path).map_err(UnixFsError::SymlinkOrUnsafe)?;
-    let mode = if privacy == FilePrivacy::Private {
-        PRIVATE_FILE_MODE
-    } else {
-        DEFAULT_FILE_MODE
+    let mode = match privacy {
+        FilePrivacy::Private => PRIVATE_FILE_MODE,
+        FilePrivacy::Shared => DEFAULT_FILE_MODE,
+        FilePrivacy::Executable => EXECUTABLE_FILE_MODE,
     };
     {
         let mut tmp_file = openat_file_create(
@@ -283,16 +285,16 @@ pub fn atomic_write_nofollow_checked(
         let mut guard = StagedTempGuard::new(parent_fd.as_fd(), &tmp_cstr);
 
         tmp_file.write_all(bytes).map_err(|e| io_fs_err(path, e))?;
-        if privacy == FilePrivacy::Private {
+        if matches!(privacy, FilePrivacy::Private | FilePrivacy::Executable) {
             let meta = fstat_fd(tmp_file.as_fd()).map_err(|e| io_fs_err(path, e))?;
             #[allow(
                 clippy::useless_conversion,
                 reason = "st_mode is u16 on Darwin/BSD and u32 on Linux"
             )]
             let current_mode = u32::from(meta.st_mode) & PERM_BITS_MASK;
-            if current_mode != PRIVATE_FILE_MODE {
+            if current_mode != mode {
                 tmp_file
-                    .set_permissions(Permissions::from_mode(PRIVATE_FILE_MODE))
+                    .set_permissions(Permissions::from_mode(mode))
                     .map_err(|e| io_fs_err(path, e))?;
             }
         }

@@ -393,6 +393,7 @@ pub(crate) fn scrub_grants_bundle(
         version: "0.0.0".to_owned(),
         channel: "internal".to_owned(),
         rules: Vec::new(),
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
