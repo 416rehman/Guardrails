@@ -337,6 +337,12 @@ impl SightingsAggregator {
                 "sightings epoch_id must advance strictly".into(),
             ));
         }
+        if new_salt_key == [0u8; 32] || new_salt_key == *self.salt_key {
+            new_salt_key.zeroize();
+            return Err(IntelError::SightingRejected(
+                "sightings rotation requires a fresh non-zero salt key".into(),
+            ));
+        }
         let promoted = self.purge_promoted_buckets();
         let purged_promoted = u64::try_from(promoted.len()).unwrap_or(u64::MAX);
         let purged_expired_below_k = self.purge_expired_below_k(now_ms);
@@ -781,6 +787,14 @@ mod tests {
             .is_err()
         );
 
+        assert!(
+            agg.rotate_epoch(1, [0_u8; 32], now_ms.saturating_add(MS_PER_DAY))
+                .is_err()
+        );
+        assert!(
+            agg.rotate_epoch(1, [11_u8; 32], now_ms.saturating_add(MS_PER_DAY))
+                .is_err()
+        );
         let summary = agg
             .rotate_epoch(1, [22_u8; 32], now_ms.saturating_add(MS_PER_DAY))
             .unwrap();

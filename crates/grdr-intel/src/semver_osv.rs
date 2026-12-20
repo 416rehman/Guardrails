@@ -106,8 +106,17 @@ fn validate_osv_version_token(raw: &str) -> Result<&str, IntelError> {
         || raw.chars().any(|c| {
             c.is_control()
                 || c.is_whitespace()
-                || matches!(c, ',' | '|' | '<' | '>' | '=' | '!' | '~' | '^')
+                || matches!(c, ',' | '|' | '<' | '>' | '=' | '~' | '^')
         })
+    {
+        return Err(IntelError::CodecParse("invalid OSV version token".into()));
+    }
+    // Permit a single internal `<digits>!<non-empty>` separator for PEP 440 epochs.
+    if let Some((epoch, rest)) = trimmed.split_once('!')
+        && (epoch.is_empty()
+            || !epoch.bytes().all(|b| b.is_ascii_digit())
+            || rest.is_empty()
+            || rest.contains('!'))
     {
         return Err(IntelError::CodecParse("invalid OSV version token".into()));
     }

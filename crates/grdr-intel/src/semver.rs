@@ -484,5 +484,26 @@ mod tests {
         assert!(!version_in_vulnerable_range("not a version", ">=0.0.0-0"));
         assert!(!version_in_vulnerable_range("1.0.0.post1\n", ">=0.0.0-0"));
         assert!(!version_in_vulnerable_range("not-a-ver", ">=1.0.0"));
+
+        // OSV epoch bounds permit a single `<digits>!<non-empty>` separator, rejecting `!=`.
+        let osv_epoch = serde_json::json!({
+            "ranges": [{
+                "type": "ECOSYSTEM",
+                "events": [{ "introduced": "1!0.1.0" }, { "fixed": "1!2.0.0" }]
+            }]
+        });
+        assert_eq!(
+            extract_osv_versions_range(&osv_epoch).unwrap().as_deref(),
+            Some(">=1!0.1.0, <1!2.0.0")
+        );
+        for bad in ["!=1.0.0", "!1.0.0", "1!", "a!1.0", "1!2!3"] {
+            let bad_osv = serde_json::json!({
+                "ranges": [{ "type": "ECOSYSTEM", "events": [{ "introduced": bad }] }]
+            });
+            assert!(
+                extract_osv_versions_range(&bad_osv).is_err(),
+                "expected OSV token {bad:?} to be rejected"
+            );
+        }
     }
 }

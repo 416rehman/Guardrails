@@ -1760,5 +1760,10 @@ mod tests {
             pkg_hit,
             ReputationVerdict::Malicious(m) if m.guard_list_protected && m.effective_mode == Mode::Watch
         ));
+
+        // Invalid guard_entries entries fail validate_index_fields on deserialization.
+        let mut raw_val = serde_json::to_value(&merged).unwrap();
+        raw_val["guard_entries"] = serde_json::json!(["UnknownPrefix:foo"]);
+        assert!(serde_json::from_value::<IntelIndex>(raw_val).is_err());
     }
 }

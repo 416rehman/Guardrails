@@ -7,21 +7,22 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Subcommand, ValueEnum};
+use grdr_intel::CODE_INTEL_INVALID_RECORD;
 use grdr_intel::codecs::{
-    decode_misp_event, decode_stix_bundle_resilient, decode_taxii_envelope, encode_misp_event,
-    encode_osv_record, encode_stix_bundle_at,
+    decode_misp_event, decode_stix_bundle_resilient, decode_taxii_envelope_resilient,
+    encode_misp_event, encode_osv_record, encode_stix_bundle_at,
 };
 use grdr_intel::index::{IntelCircuitBreaker, IntelIndex, ReputationVerdict};
 use grdr_intel::pack::validate_intel_pack_json;
 use grdr_intel::record::{GrdrIntelId, IntelRecord};
 use grdr_model::Mode;
-use serde::Serialize;
 
 #[path = "intel_state.rs"]
 mod intel_state;
 
 use self::intel_state::{
-    build_index, load_state, parse_observable_kind, save_state, state_file_path,
+    ImportOutput, IntelCliError, LookupOutput, OffOutput, StatusOutput, build_index,
+    derive_misp_record_id, load_state, parse_observable_kind, save_state, state_file_path,
     wrap_records_as_pack,
 };
 use crate::cli_contract::emit_json_success;
@@ -75,8 +76,8 @@ pub(crate) enum IntelCommand {
         format: IntelImportFormat,
         #[arg(long, default_value = "local-import")]
         org: String,
-        #[arg(long, default_value = "GRDRI-2026-00001")]
-        record_id: String,
+        #[arg(long)]
+        record_id: Option<String>,
         #[arg(long)]
         state_dir: Option<PathBuf>,
         #[arg(long, default_value_t = false)]
@@ -115,44 +116,6 @@ impl IntelCommand {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct StatusOutput {
-    enabled: bool,
-    epoch: u64,
-    pack_count: usize,
-    record_count: usize,
-    state_digest: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct LookupOutput {
-    enabled: bool,
-    kind: String,
-    value: String,
-    verdict: String,
-    tier: String,
-    effective_mode: Option<String>,
-    guard_list_protected: bool,
-    record_id: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-struct ImportOutput {
-    pack_id: String,
-    imported_records: usize,
-    skipped_unsupported: usize,
-    skipped_tlp_red: usize,
-    skipped_invalid: usize,
-    epoch: u64,
-    state_digest: String,
-}
-
-#[derive(Debug, Serialize)]
-struct OffOutput {
-    enabled: bool,
-    pack_count: usize,
-}
-
 pub(crate) fn handle_intel_command(action: IntelCommand) -> ExitCode {
     let result = match action {
         IntelCommand::Status { state_dir, json } => run_status(state_dir.as_deref(), json),
@@ -169,7 +132,14 @@ pub(crate) fn handle_intel_command(action: IntelCommand) -> ExitCode {
             record_id,
             state_dir,
             json,
-        } => run_import(&path, format, &org, &record_id, state_dir.as_deref(), json),
+        } => run_import(
+            &path,
+            format,
+            &org,
+            record_id.as_deref(),
+            state_dir.as_deref(),
+            json,
+        ),
         IntelCommand::Export {
             output,
             format,
@@ -188,13 +158,14 @@ pub(crate) fn handle_intel_command(action: IntelCommand) -> ExitCode {
     match result {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("{err}");
-            ExitStatusCode::Usage.into_exit_code()
+            let (msg, code) = err.into_parts();
+            eprintln!("{msg}");
+            code.into_exit_code()
         }
     }
 }
 
-fn run_status(state_dir: Option<&Path>, json: bool) -> Result<ExitCode, String> {
+fn run_status(state_dir: Option<&Path>, json: bool) -> Result<ExitCode, IntelCliError> {
     let path = state_file_path(state_dir)?;
     let state = load_state(&path)?;
     let index = build_index(&state)?;
@@ -230,7 +201,7 @@ fn run_lookup(
     value: &str,
     state_dir: Option<&Path>,
     json: bool,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, IntelCliError> {
     let kind = parse_observable_kind(kind_raw)?;
     let path = state_file_path(state_dir)?;
     let state = load_state(&path)?;
@@ -281,7 +252,7 @@ fn run_lookup(
     let mut breaker = IntelCircuitBreaker::default();
     let outcome = index
         .lookup_with_tier(kind, value, "local-cli", 0, Mode::Block, &mut breaker)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| IntelCliError::State(e.to_string()))?;
     let (verdict_label, effective_mode, guarded, record_id) = match &outcome.verdict {
         ReputationVerdict::Unrated => ("unrated", None, false, None),
         ReputationVerdict::Withdrawn => ("withdrawn", None, false, None),
@@ -337,20 +308,22 @@ fn run_import(
     input_path: &Path,
     format: IntelImportFormat,
     org: &str,
-    record_id: &str,
+    record_id: Option<&str>,
     state_dir: Option<&Path>,
     json: bool,
-) -> Result<ExitCode, String> {
-    let raw = read_bounded_utf8(input_path, MAX_INTEL_INPUT_BYTES).map_err(|e| e.to_string())?;
+) -> Result<ExitCode, IntelCliError> {
+    let raw = read_bounded_utf8(input_path, MAX_INTEL_INPUT_BYTES)
+        .map_err(|e| IntelCliError::State(e.to_string()))?;
     let (pack, skipped_unsupported, skipped_tlp_red, skipped_invalid) = match format {
         IntelImportFormat::Pack => (
-            validate_intel_pack_json(&raw).map_err(|e| e.to_string())?,
+            validate_intel_pack_json(&raw).map_err(|e| IntelCliError::Usage(e.to_string()))?,
             0,
             0,
             0,
         ),
         IntelImportFormat::Stix => {
-            let report = decode_stix_bundle_resilient(&raw, org).map_err(|e| e.to_string())?;
+            let report = decode_stix_bundle_resilient(&raw, org)
+                .map_err(|e| IntelCliError::Usage(e.to_string()))?;
             let pack = wrap_records_as_pack("grdr.intel.local-stix", report.records)?;
             (
                 pack,
@@ -360,17 +333,24 @@ fn run_import(
             )
         }
         IntelImportFormat::Taxii => {
-            let (_, records) = decode_taxii_envelope(&raw, org).map_err(|e| e.to_string())?;
+            let (_, report) = decode_taxii_envelope_resilient(&raw, org)
+                .map_err(|e| IntelCliError::Usage(e.to_string()))?;
             (
-                wrap_records_as_pack("grdr.intel.local-taxii", records)?,
-                0,
-                0,
-                0,
+                wrap_records_as_pack("grdr.intel.local-taxii", report.records)?,
+                report.skipped_unsupported,
+                report.skipped_tlp_red,
+                report.skipped_invalid,
             )
         }
         IntelImportFormat::Misp => {
-            let parsed_id = GrdrIntelId::parse(record_id).map_err(|e| e.to_string())?;
-            let rec = decode_misp_event(&raw, parsed_id.as_str()).map_err(|e| e.to_string())?;
+            let parsed_id = match record_id {
+                Some(explicit) => {
+                    GrdrIntelId::parse(explicit).map_err(|e| IntelCliError::Usage(e.to_string()))?
+                }
+                None => derive_misp_record_id(&raw)?,
+            };
+            let rec = decode_misp_event(&raw, parsed_id.as_str())
+                .map_err(|e| IntelCliError::Usage(e.to_string()))?;
             (
                 wrap_records_as_pack("grdr.intel.local-misp", vec![rec])?,
                 0,
@@ -425,7 +405,7 @@ fn run_export(
     bundle_id: &str,
     timestamp: &str,
     state_dir: Option<&Path>,
-) -> Result<ExitCode, String> {
+) -> Result<ExitCode, IntelCliError> {
     let path = state_file_path(state_dir)?;
     let state = load_state(&path)?;
     let records: Vec<IntelRecord> = state
@@ -446,18 +426,21 @@ fn run_export(
             serde_json::json!({ "advisories": advisories })
         }
     };
-    let rendered = serde_json::to_string_pretty(&value)
-        .map_err(|_| "GRDR-INTEL-0002: failed serializing exported intel".to_owned())?;
+    let rendered = serde_json::to_string_pretty(&value).map_err(|_| {
+        IntelCliError::State(format!(
+            "{CODE_INTEL_INVALID_RECORD}: failed serializing exported intel"
+        ))
+    })?;
     if output == "-" {
         println!("{rendered}");
     } else {
         atomic_write_bytes(Path::new(output), rendered.as_bytes(), true)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| IntelCliError::State(e.to_string()))?;
     }
     Ok(ExitStatusCode::Success.into_exit_code())
 }
 
-fn run_off(state_dir: Option<&Path>, json: bool) -> Result<ExitCode, String> {
+fn run_off(state_dir: Option<&Path>, json: bool) -> Result<ExitCode, IntelCliError> {
     let path = state_file_path(state_dir)?;
     let mut state = load_state(&path)?;
     state.disabled = true;
@@ -505,7 +488,7 @@ mod tests {
             &pack_file,
             IntelImportFormat::Pack,
             "local-test",
-            "GRDRI-2026-00001",
+            Some("GRDRI-2026-00001"),
             Some(&dir),
             false,
         )
@@ -543,6 +526,11 @@ mod tests {
         assert_eq!(run_off(Some(&dir), false).unwrap(), ExitCode::SUCCESS);
         let st = load_state(&dir.join(INTEL_STATE_FILE)).unwrap();
         assert!(st.disabled);
+
+        let id_a = derive_misp_record_id(r#"{"Event":{"info":"a"}}"#).unwrap();
+        let id_b = derive_misp_record_id(r#"{"Event":{"info":"b"}}"#).unwrap();
+        assert_ne!(id_a, id_b);
+        assert!(serde_json::from_str::<intel_state::LocalIntelState>(r#"{"typo":1}"#).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

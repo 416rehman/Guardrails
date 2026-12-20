@@ -11,6 +11,9 @@ use grdr_crypto::verify_bytes;
 
 use crate::IntelError;
 use crate::governance::{default_intel_governance, fold_confusable_ascii_char};
+use crate::validators::encode_validated_withdrawal_payload;
+#[cfg(test)]
+use crate::validators::{MAX_WITHDRAWAL_REASON_BYTES, WithdrawalPayload};
 
 pub const MIN_MALICIOUS_INDEPENDENT_SOURCES: usize = 2;
 pub const WITHDRAWAL_SIGNATURE_DOMAIN: &str = "grdr.intel.withdrawal.v1";
@@ -387,14 +390,23 @@ pub fn verify_and_apply_withdrawal(
         ));
     }
     let issuer_norm = normalize_org_token(&tombstone.issuer_organisation);
-    if issuer_norm.is_empty()
-        || tombstone.reason.trim().is_empty()
-        || tombstone.withdrawn_at.trim().is_empty()
-        || tombstone.reason.chars().any(char::is_control)
-        || tombstone.withdrawn_at.chars().any(char::is_control)
-    {
+    let payload = encode_validated_withdrawal_payload(
+        tombstone.record_id.as_str(),
+        &issuer_norm,
+        tombstone.issuer_organisation.len(),
+        tombstone.reason.trim(),
+        tombstone.withdrawn_at.trim(),
+        &tombstone.public_key_b64,
+        &tombstone.signature_b64,
+    )
+    .map_err(|msg| IntelError::InvalidRecord(msg.into()))?;
+    let authored_evidence = record
+        .evidence
+        .iter()
+        .any(|ev| normalize_org_token(&ev.organisation) == issuer_norm);
+    if !authored_evidence {
         return Err(IntelError::InvalidRecord(
-            "withdrawal tombstone fields must be non-empty and control-free".into(),
+            "withdrawal tombstone issuer has no evidence entry on record".into(),
         ));
     }
     let trusted_key = trusted_issuers
@@ -406,13 +418,6 @@ pub fn verify_and_apply_withdrawal(
         .ok_or_else(|| {
             IntelError::InvalidRecord("withdrawal tombstone issuer key is not trusted".into())
         })?;
-    let payload = serde_json::json!({
-        "record_id": tombstone.record_id.as_str(),
-        "issuer_organisation": issuer_norm,
-        "reason": tombstone.reason.trim(),
-        "withdrawn_at": tombstone.withdrawn_at.trim(),
-    })
-    .to_string();
     verify_bytes(
         trusted_key,
         WITHDRAWAL_SIGNATURE_DOMAIN,
@@ -994,13 +999,13 @@ mod tests {
             tlp: None,
             withdrawal_tombstone: None,
         };
-        let payload = serde_json::json!({
-            "record_id": "GRDRI-2026-00501",
-            "issuer_organisation": "labone",
-            "reason": "false positive",
-            "withdrawn_at": "2026-12-20T00:00:00Z",
+        let payload = serde_json::to_string(&WithdrawalPayload {
+            issuer_organisation: "labone",
+            reason: "false positive",
+            record_id: "GRDRI-2026-00501",
+            withdrawn_at: "2026-12-20T00:00:00Z",
         })
-        .to_string();
+        .unwrap();
         let sig = issuer_key.sign_bytes(WITHDRAWAL_SIGNATURE_DOMAIN, payload.as_bytes());
         let valid_tombstone = WithdrawalTombstone {
             record_id: rec.id.clone(),
@@ -1010,6 +1015,42 @@ mod tests {
             public_key_b64: issuer_key.public_key_b64(),
             signature_b64: sig,
         };
+        let bad_ts = WithdrawalTombstone {
+            withdrawn_at: "not-rfc3339".into(),
+            ..valid_tombstone.clone()
+        };
+        assert!(
+            verify_and_apply_withdrawal(
+                &mut rec,
+                bad_ts,
+                &[("LabOne", &issuer_key.public_key_b64())]
+            )
+            .is_err()
+        );
+        let non_author = WithdrawalTombstone {
+            issuer_organisation: "LabTwo".into(),
+            ..valid_tombstone.clone()
+        };
+        assert!(
+            verify_and_apply_withdrawal(
+                &mut rec,
+                non_author,
+                &[("LabTwo", &issuer_key.public_key_b64())]
+            )
+            .is_err()
+        );
+        let huge_reason = WithdrawalTombstone {
+            reason: "r".repeat(MAX_WITHDRAWAL_REASON_BYTES + 1),
+            ..valid_tombstone.clone()
+        };
+        assert!(
+            verify_and_apply_withdrawal(
+                &mut rec,
+                huge_reason,
+                &[("LabOne", &issuer_key.public_key_b64())]
+            )
+            .is_err()
+        );
         assert!(
             verify_and_apply_withdrawal(
                 &mut rec,

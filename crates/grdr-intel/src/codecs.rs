@@ -18,6 +18,7 @@ use crate::stix_pattern::{
     deterministic_stix_uuid, fallback_stix_id, parse_stix_pattern, stix_pattern_for_observable,
     validate_observable_value,
 };
+use crate::validators::enforce_json_nesting_depth;
 use crate::{IntelError, embedded_limits};
 
 const DEFAULT_STIX_TIMESTAMP: &str = "1970-01-01T00:00:00Z";
@@ -25,6 +26,7 @@ const MAX_STIX_OBJECTS: usize = 10_000;
 const MAX_MISP_ATTRIBUTES: usize = 4_096;
 const MAX_MISP_OBSERVABLES: usize = 512;
 const MAX_CODEC_STRING_BYTES: usize = 4_096;
+const MAX_JSON_SCAN_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StixDecodeReport {
@@ -121,7 +123,7 @@ pub fn decode_stix_bundle_resilient(
 ) -> Result<StixDecodeReport, IntelError> {
     enforce_codec_json_cap(raw_json, true)?;
     let val: Value = serde_json::from_str(raw_json)
-        .map_err(|e| IntelError::CodecParse(format!("invalid STIX bundle JSON: {e}")))?;
+        .map_err(|_| IntelError::CodecParse("invalid STIX bundle JSON".into()))?;
     if val.get("type").and_then(Value::as_str) != Some("bundle") {
         return Err(IntelError::CodecParse(
             "STIX root must have `type = bundle`".into(),
@@ -139,11 +141,20 @@ pub fn decode_taxii_envelope(
     raw_json: &str,
     org_id: &str,
 ) -> Result<(TaxiiEnvelope, Vec<IntelRecord>), IntelError> {
+    let (env, report) = decode_taxii_envelope_resilient(raw_json, org_id)?;
+    Ok((env, report.records))
+}
+
+/// Decodes a TAXII 2.1 collection envelope and reports skipped indicators.
+pub fn decode_taxii_envelope_resilient(
+    raw_json: &str,
+    org_id: &str,
+) -> Result<(TaxiiEnvelope, StixDecodeReport), IntelError> {
     enforce_codec_json_cap(raw_json, true)?;
     let env: TaxiiEnvelope = serde_json::from_str(raw_json)
         .map_err(|_| IntelError::CodecParse("invalid TAXII envelope schema".into()))?;
     let report = decode_stix_objects_resilient(&env.objects, org_id)?;
-    Ok((env, report.records))
+    Ok((env, report))
 }
 
 /// Encodes `IntelRecord` into MISP Event JSON format.
@@ -185,7 +196,7 @@ pub fn decode_misp_event(raw_json: &str, assigned_id: &str) -> Result<IntelRecor
     enforce_codec_json_cap(raw_json, false)?;
     let id = GrdrIntelId::parse(assigned_id)?;
     let val: Value = serde_json::from_str(raw_json)
-        .map_err(|e| IntelError::CodecParse(format!("invalid MISP JSON: {e}")))?;
+        .map_err(|_| IntelError::CodecParse("invalid MISP JSON".into()))?;
     let event = val
         .get("Event")
         .ok_or_else(|| IntelError::CodecParse("missing MISP `Event` object".into()))?;
@@ -432,6 +443,8 @@ fn enforce_codec_json_cap(raw_json: &str, multi_record: bool) -> Result<(), Inte
             raw_json.len()
         )));
     }
+    enforce_json_nesting_depth(raw_json, MAX_JSON_SCAN_DEPTH)
+        .map_err(|msg| IntelError::CodecParse(msg.into()))?;
     Ok(())
 }
 
@@ -440,7 +453,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::codecs_tlp::{STIX_TLP_AMBER_STRICT_V2_ID, STIX_TLP_GREEN_V1_ID};
+    use crate::codecs_tlp::{
+        STIX_TLP_AMBER_STRICT_V2_ID, STIX_TLP_GREEN_V1_ID, STIX_TLP_GREEN_V2_ID,
+        STIX_TLP_RED_V1_ID, STIX_TLP_RED_V2_ID,
+    };
     use crate::record::TlpLevel;
 
     #[test]
@@ -577,12 +593,9 @@ mod tests {
 
     #[test]
     fn round2_codecs_stix_tlp_red_url_scheme_domain_syntax_uuid_and_caps() {
-        // STIX 2.1 standard TLP:RED (and TLP 2.0 RED) marking definition UUIDs must be dropped,
-        // whereas TLP:WHITE passes through.
-        for tlp_red_id in [
-            "marking-definition--5e57c739-391a-4eb3-b6be-7d15ca92d5ed",
-            "marking-definition--bab4a63c-aed9-4cf5-a766-dfca5abac2bb",
-        ] {
+        // STIX 2.1 standard TLP:RED (v1 and OASIS TLP 2.0) must be dropped,
+        // whereas TLP:WHITE and OASIS TLP 2.0 GREEN (`bab4a63c`) pass through.
+        for tlp_red_id in [STIX_TLP_RED_V1_ID, STIX_TLP_RED_V2_ID] {
             let stix_red = serde_json::json!({
                 "type": "bundle",
                 "id": "bundle--11111111-1111-4111-8111-111111111111",
@@ -601,6 +614,22 @@ mod tests {
                 "expected {tlp_red_id} to drop indicator"
             );
         }
+        let stix_green_v2 = serde_json::json!({
+            "type": "bundle",
+            "id": "bundle--11111111-1111-4111-8111-111111111111",
+            "objects": [{
+                "type": "indicator",
+                "id": "indicator--22222222-2222-4222-8222-222222222222",
+                "name": "Public Green v2 Threat",
+                "pattern_type": "stix",
+                "pattern": "[domain-name:value = 'green-v2.example']",
+                "object_marking_refs": [STIX_TLP_GREEN_V2_ID]
+            }]
+        })
+        .to_string();
+        let green_recs = decode_stix_bundle(&stix_green_v2, "OrgA").unwrap();
+        assert_eq!(green_recs.len(), 1);
+        assert_eq!(green_recs[0].tlp, Some(TlpLevel::Green));
         let stix_white = serde_json::json!({
             "type": "bundle",
             "id": "bundle--11111111-1111-4111-8111-111111111111",
@@ -856,5 +885,84 @@ mod tests {
         assert_eq!(rec.observables[0].value, sha);
         assert_eq!(rec.observables[1].kind, ObservableKind::PackagePurl);
         assert_eq!(rec.timestamp.as_deref(), Some("2026-11-20"));
+    }
+
+    #[test]
+    fn tlp_precedence_inline_red_and_json_depth_and_redaction() {
+        let multi = serde_json::json!({
+            "type": "bundle",
+            "id": "bundle--tlp",
+            "objects": [
+                {
+                    "type": "marking-definition",
+                    "id": "marking-definition--99999999-9999-4999-8999-999999999999",
+                    "definition": { "tlp": "red" }
+                },
+                {
+                    "type": "indicator",
+                    "id": "indicator--44444444-4444-4444-8444-444444444444",
+                    "name": "Inline red missing definition_type",
+                    "pattern_type": "stix",
+                    "pattern": "[domain-name:value = 'secret.example']",
+                    "object_marking_refs": ["marking-definition--99999999-9999-4999-8999-999999999999"]
+                },
+                {
+                    "type": "indicator",
+                    "id": "indicator--55555555-5555-4555-8555-555555555555",
+                    "name": "Granular amber overrides green",
+                    "pattern_type": "stix",
+                    "pattern": "[domain-name:value = 'mixed.example']",
+                    "object_marking_refs": [STIX_TLP_GREEN_V2_ID],
+                    "granular_markings": [{
+                        "marking_ref": STIX_TLP_AMBER_STRICT_V2_ID,
+                        "selectors": ["pattern"]
+                    }]
+                }
+            ]
+        })
+        .to_string();
+        let report = decode_stix_bundle_resilient(&multi, "OrgA").unwrap();
+        assert_eq!(report.skipped_tlp_red, 1);
+        assert_eq!(report.records.len(), 1);
+        assert_eq!(report.records[0].tlp, Some(TlpLevel::AmberStrict));
+
+        let deep = format!("{}{}", "[".repeat(80), "]".repeat(80));
+        assert!(decode_stix_bundle_resilient(&deep, "OrgA").is_err());
+        let bad_stix = "UNTRUSTED_STIX_TOKEN";
+        assert!(
+            !decode_stix_bundle_resilient(bad_stix, "OrgA")
+                .unwrap_err()
+                .to_string()
+                .contains(bad_stix)
+        );
+        assert!(
+            !decode_misp_event(bad_stix, "GRDRI-2026-00901")
+                .unwrap_err()
+                .to_string()
+                .contains(bad_stix)
+        );
+
+        let taxii = serde_json::json!({
+            "objects": [
+                {
+                    "type": "indicator",
+                    "id": "indicator--66666666-6666-4666-8666-666666666666",
+                    "name": "Compound",
+                    "pattern_type": "stix",
+                    "pattern": "[domain-name:value = 'a.example'] AND [domain-name:value = 'b.example']"
+                },
+                {
+                    "type": "indicator",
+                    "id": "indicator--77777777-7777-4777-8777-777777777777",
+                    "name": "Ok",
+                    "pattern_type": "stix",
+                    "pattern": "[domain-name:value = 'ok.example']"
+                }
+            ]
+        })
+        .to_string();
+        let (_, treport) = decode_taxii_envelope_resilient(&taxii, "OrgA").unwrap();
+        assert_eq!(treport.skipped_unsupported, 1);
+        assert_eq!(treport.records.len(), 1);
     }
 }

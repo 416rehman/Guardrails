@@ -167,6 +167,10 @@ pub(crate) fn state_digest_hex(digest: &[u8; 32]) -> String {
     encode_lower_hex(digest)
 }
 
+/// Merges a validated delta pack into an existing index state.
+///
+/// Cross-pack withdrawals assume the caller has verified `delta`'s publisher and signature
+/// against the same trusted feed scope as the base index.
 pub(crate) fn merge_pack_into_index(
     base_entries: &BTreeMap<String, Vec<IntelVerdictEntry>>,
     base_guard_domains: &BTreeSet<String>,
@@ -179,7 +183,13 @@ pub(crate) fn merge_pack_into_index(
     let withdrawn_ids: BTreeSet<&str> = delta
         .records
         .iter()
-        .filter(|rec| compute_status(rec) == IntelStatus::Withdrawn)
+        .filter(|rec| {
+            compute_status(rec) == IntelStatus::Withdrawn
+                && rec
+                    .withdrawal_tombstone
+                    .as_ref()
+                    .is_none_or(|t| t.record_id == rec.id)
+        })
         .map(|rec| rec.id.as_str())
         .collect();
 
@@ -233,12 +243,20 @@ pub(crate) fn merge_pack_into_index(
 
     let keys: Vec<String> = merged.keys().cloned().collect();
     let fuse = BinaryFuse24::build(&keys)?;
+    let merged_cidrs = std::mem::take(&mut merged_cidrs);
+    validate_index_fields(
+        &fuse,
+        &merged,
+        &guard_domains,
+        &guard_entries,
+        &merged_cidrs,
+    )?;
     Ok(IntelIndex::from_parts(
         fuse,
         merged,
         guard_domains,
         guard_entries,
-        std::mem::take(&mut merged_cidrs),
+        merged_cidrs,
         base_rapid_lane || delta.manifest.channel == "rapid",
     ))
 }
@@ -345,6 +363,36 @@ pub(crate) fn validate_index_fields(
         return Err(IntelError::NonRestrictivePack(
             "index guard_entries exceeds bound".into(),
         ));
+    }
+    for entry in guard_entries {
+        if entry.trim().is_empty()
+            || entry.len() > MAX_ENTRY_STR_BYTES
+            || entry.chars().any(char::is_control)
+        {
+            return Err(IntelError::NonRestrictivePack(
+                "index guard_entries entry is empty, oversized, or contains controls".into(),
+            ));
+        }
+        let Some((prefix, tail)) = entry.split_once(':') else {
+            return Err(IntelError::NonRestrictivePack(
+                "index guard_entries entry missing kind prefix".into(),
+            ));
+        };
+        let valid_prefix = matches!(
+            prefix,
+            "Domain"
+                | "PackagePurl"
+                | "McpServer"
+                | "Sha256"
+                | "IpAddress"
+                | "Url"
+                | "SignerFingerprint"
+        );
+        if !valid_prefix || tail.trim().is_empty() {
+            return Err(IntelError::NonRestrictivePack(
+                "index guard_entries entry has unrecognized kind prefix or empty value".into(),
+            ));
+        }
     }
     if cidr_entries.len() > MAX_INDEX_KEYS {
         return Err(IntelError::InvalidRecord(
