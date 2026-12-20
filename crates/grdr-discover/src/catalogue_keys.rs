@@ -60,7 +60,7 @@ const ARTIFACT_KEYS: [&str; 6] = [
     "subagents",
     "transcripts",
 ];
-const HOOK_KEYS: [&str; 21] = [
+const HOOK_KEYS: [&str; 22] = [
     "supported",
     "config_rel",
     "config_format",
@@ -73,6 +73,7 @@ const HOOK_KEYS: [&str; 21] = [
     "all_events",
     "payload_session_keys",
     "response_format",
+    "observe_response",
     "modify_field",
     "default_event",
     "event_hints",
@@ -83,6 +84,7 @@ const HOOK_KEYS: [&str; 21] = [
     "fail_mode",
     "mdm_ids",
 ];
+const OBSERVE_RESPONSE_KEYS: [&str; 2] = ["stdout", "exit_code"];
 const MDM_KEYS: [&str; 2] = ["plist_domain", "registry_subkey"];
 
 /// Refuses an entry with a wrong schema, an unknown field at any level, or a nested block that is
@@ -115,7 +117,10 @@ pub fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<(), Coded
                 ("admin_config_paths", &ADMIN_KEYS),
                 ("artifacts", &ARTIFACT_KEYS),
             ],
-            "hook" => &[("mdm_ids", &MDM_KEYS)],
+            "hook" => &[
+                ("mdm_ids", &MDM_KEYS),
+                ("observe_response", &OBSERVE_RESPONSE_KEYS),
+            ],
             _ => &[],
         };
         for (child, child_keys) in children {

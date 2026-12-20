@@ -98,10 +98,19 @@ pub struct MdmIds {
     pub registry_subkey: Option<String>,
 }
 
-/// How the hook shim reads an agent's hook call and answers it.
+/// Native "no opinion" answer returned by a capture-only hook (`stdout` + `exit_code`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObserveResponse {
+    pub stdout: String,
+    pub exit_code: i32,
+}
+
+/// How the hook shim reads an agent's hook call and answers it. Absent when the agent has a native
+/// hook whose format Guardrails does not speak yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookFormat {
     pub response_format: HookResponseFormat,
+    pub observe_response: ObserveResponse,
     pub modify_field: String,
     pub default_event: String,
     pub event_hints: Vec<String>,
@@ -203,6 +212,16 @@ impl HookResponseFormat {
             "decision-reason" => Some(Self::DecisionReason),
             "permission-decision" => Some(Self::PermissionDecision),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn expects_json_stdout(self) -> bool {
+        match self {
+            Self::HookSpecificOutput
+            | Self::ContinuePermission
+            | Self::DecisionReason
+            | Self::PermissionDecision => true,
         }
     }
 }

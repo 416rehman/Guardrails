@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "proxy_env": [
+    { "name": "GRDR_PROXY_URL", "value": "{proxy_url}" },
+    { "name": "HTTPS_PROXY", "value": "{proxy_url}" },
+    { "name": "HTTP_PROXY", "value": "{proxy_url}" },
+    { "name": "WS_PROXY", "value": "{proxy_url}" },
+    { "name": "WSS_PROXY", "value": "{proxy_url}" },
+    { "name": "NODE_USE_ENV_PROXY", "value": "1" }
+  ],
+  "routes": [
+    {
+      "route": "unsteered",
+      "sets_proxy_env": false,
+      "udp_443": "open",
+      "could_not_look": ["net-indirect"]
+    },
+    {
+      "route": "configured",
+      "sets_proxy_env": true,
+      "udp_443": "open",
+      "could_not_look": ["net-indirect"]
+    },
+    {
+      "route": "contained",
+      "sets_proxy_env": true,
+      "udp_443": "blocked",
+      "could_not_look": []
+    }
+  ]
+}

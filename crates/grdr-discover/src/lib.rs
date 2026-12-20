@@ -10,6 +10,9 @@ pub mod abom_decl;
 pub mod catalogue;
 pub mod catalogue_keys;
 pub mod catalogue_parse;
+mod catalogue_parse_hook;
 pub mod discover;
 pub mod route_probe;
 pub mod yaml;
+
+pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;

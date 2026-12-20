@@ -2812,6 +2812,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-fastpath",
+ "grdr-hook-capture",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
@@ -2819,6 +2820,17 @@ dependencies = [
  "grdr-schema",
  "grdr-wire",
  "jiff 1.1.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "grdr-hook-capture"
+version = "0.1.0"
+dependencies = [
+ "grdr-agents",
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-schema",
  "thiserror 2.0.21",
 ]
 
@@ -3373,11 +3385,13 @@ dependencies = [
  "grdr-agents",
  "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-fastpath",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
+ "grdr-proxy",
  "grdr-sandbox-engine",
  "grdr-schema",
  "grdr-sensor-linux",
@@ -3385,6 +3399,7 @@ dependencies = [
  "grdr-sensor-windows",
  "grdr-wire",
  "jiff 1.1.0",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3555,6 +3570,7 @@ dependencies = [
  "grdr-identity",
  "grdr-integrations",
  "grdr-jobs",
+ "grdr-keys",
  "grdr-lake",
  "grdr-messages",
  "grdr-model",

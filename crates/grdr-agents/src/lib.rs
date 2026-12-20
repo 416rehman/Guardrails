@@ -64,7 +64,7 @@ pub use catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
     AgentRoutes, AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest,
     EcosystemPackages, HookEntryStyle, HookFormat, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
-    SandboxDelegation, TimeoutUnit, load_agent_catalogue_from_dir,
+    ObserveResponse, SandboxDelegation, TimeoutUnit, load_agent_catalogue_from_dir,
 };
 pub use discover::{
     FourPassDiscoveryInput, FourPassDiscoveryReport, Pass1CandidateSummary, detect_home_dir,
@@ -79,6 +79,7 @@ pub use endpoints_creds::{
     ModelEndpointBasis, ModelEndpointRecord, ModelEndpointRegistry, ModelEndpointState,
     load_embedded_credential_locators,
 };
+pub use grdr_discover::FORBIDDEN_OBSERVE_TOKENS;
 pub use hook_codec::{parse_hook_stdin_with_catalogue, parse_hook_stdin_with_dialect};
 pub use hook_dialects::{
     AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, HOOK_CLASSIFICATION_SCHEMA,
