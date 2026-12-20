@@ -38,20 +38,23 @@ use crate::store::organisation::Organisation;
 use crate::store::outbox::OutboxWorker;
 use crate::store::{AppState, LeaseStart, OpenOrganisationArgs, StorageBackend};
 
+#[path = "tenant_open_commit.rs"]
+mod commit;
+
 impl TenantListener {
-    fn max_open_organisations(&self) -> usize {
+    pub(super) fn max_open_organisations(&self) -> usize {
         let rpc = &self.primary.limits.server.rpc;
         rpc.organisations_tracked
             .clamp(1, rpc.open_organisations_ceiling.max(1))
     }
 
-    async fn touch_lru(&self, id: &OrgId) {
+    pub(super) async fn touch_lru(&self, id: &OrgId) {
         let mut lru = self.lru_order.lock().await;
         lru.retain(|existing| existing != id);
         lru.push_back(id.clone());
     }
 
-    async fn evict_if_over_budget(&self, keep_slots: usize) {
+    pub(super) async fn evict_if_over_budget(&self, keep_slots: usize) {
         loop {
             let candidate = {
                 let len = self.others.lock().await.len();
@@ -87,11 +90,10 @@ impl TenantListener {
             };
         };
         if !verified {
-            // Unauthenticated hints must never touch the directory or open storage; only an
-            // already-open secondary router (e.g. a previously opened webhook/federation org) is
-            // returned, otherwise fall back identically to a hint-free request.
+            // Unauthenticated hints must never touch the directory, bump LRU, or open storage;
+            // only an already-open secondary router is returned, otherwise fall back identically
+            // to a hint-free request.
             if let Some(router) = self.others.lock().await.get(&id).cloned() {
-                self.touch_lru(&id).await;
                 return Ok(router);
             }
             return Ok(fallback_primary.clone());
@@ -248,11 +250,11 @@ impl TenantListener {
             self.touch_lru(&id).await;
             return Ok(router);
         }
+        let start_epoch = self.org_epochs.lock().await.get(&id).copied().unwrap_or(0);
         let backend = self.primary.operator_plane.backend.for_organisation(&id)?;
-        let keep_slots = self.max_open_organisations().saturating_sub(1);
-        self.evict_if_over_budget(keep_slots).await;
         let mut security = self.security.clone();
         security.api_token = None;
+        security.bff = None;
         security.console_launch = None;
         security.enroll_token = None;
         security
@@ -264,15 +266,8 @@ impl TenantListener {
         let (app, org_bff, _fed, router) = self
             .build_org_router(record, backend, LeaseStart::Standby, None, security)
             .await?;
-        if let Ok(mut apps) = self.other_apps.lock() {
-            apps.insert(id.clone(), app);
-        }
-        if let Some(org_bff) = org_bff {
-            self.other_bffs.lock().await.insert(id.clone(), org_bff);
-        }
-        self.others.lock().await.insert(id.clone(), router.clone());
-        self.touch_lru(&id).await;
-        Ok(router)
+        self.commit_opened_org(id, start_epoch, app, org_bff, router)
+            .await
     }
 
     async fn build_org_router(
@@ -289,6 +284,7 @@ impl TenantListener {
         let ca_pem = self.primary.boot_ca_pem.clone();
         let bus_credentials = self.primary.boot_bus_credentials.clone();
         let object_store_endpoint = self.primary.boot_object_store_endpoint.clone();
+        let keys_config = self.primary.boot_keys_config.clone();
         let app = tokio::task::spawn_blocking(move || {
             AppState::open_organisation_with_operator(OpenOrganisationArgs {
                 backend,
@@ -300,6 +296,7 @@ impl TenantListener {
                     ca_pem: ca_pem.as_deref(),
                     bus_credentials: bus_credentials.as_deref().map(|secret| secret.as_str()),
                     object_store_endpoint: object_store_endpoint.as_deref(),
+                    keys_config: keys_config.as_deref().map(|secret| secret.as_str()),
                 },
                 lease_start,
                 reused_dir_lock,
@@ -355,15 +352,24 @@ impl TenantListener {
                 .await
                 .insert(id.clone(), federation.clone());
         }
-        let org_bff = if let Some(base_bff) = self.primary_bff.as_deref()
-            && let Ok(org_bff) = Bff::for_organisation(base_bff, app.clone())
-        {
-            let org_bff = Arc::new(org_bff);
-            org_bff.start_expiry_worker();
-            security.bff = Some(org_bff.clone());
-            Some(org_bff)
-        } else {
-            None
+        let org_bff = match self.primary_bff.as_deref() {
+            Some(base_bff) => {
+                let org_bff = Bff::for_organisation(base_bff, app.clone()).map_err(|_| {
+                    ApiError::from_coded(CodedError::new(
+                        CODE_STORE_IO,
+                        "Browser session realm could not be initialized for the organisation.",
+                        "Check browser sign-in configuration and retry.",
+                    ))
+                })?;
+                let org_bff = Arc::new(org_bff);
+                org_bff.start_expiry_worker();
+                security.bff = Some(org_bff.clone());
+                Some(org_bff)
+            }
+            None => {
+                security.bff = None;
+                None
+            }
         };
         let router = try_build_console_router_with_federation(
             app,
@@ -382,7 +388,20 @@ impl TenantListener {
     }
 
     async fn close(&self, id: &OrgId) {
-        self.opening.lock().await.remove(id);
+        {
+            let mut epochs = self.org_epochs.lock().await;
+            let entry = epochs.entry(id.clone()).or_insert(0);
+            *entry = entry.wrapping_add(1);
+        }
+        {
+            let mut opening = self.opening.lock().await;
+            if opening
+                .get(id)
+                .is_some_and(|flight| Arc::strong_count(flight) == 1)
+            {
+                opening.remove(id);
+            }
+        }
         self.lru_order
             .lock()
             .await
@@ -484,6 +503,7 @@ mod tests {
             declared_webhook_orgs: BTreeMap::new(),
             webhook_orgs: Mutex::new(BTreeMap::new()),
             opening: Mutex::new(BTreeMap::new()),
+            org_epochs: Mutex::new(BTreeMap::new()),
             disk_primary_lock: Mutex::new(()),
             web_dir: None,
             security,
@@ -543,7 +563,8 @@ mod tests {
                 .insert(id.clone(), Router::new());
             listener.touch_lru(id).await;
         }
-        // Access org_alpha so org_beta becomes least-recently-used.
+        // Unauthenticated hints must never bump LRU order, so org_alpha stays oldest and is
+        // evicted before org_beta.
         let _ = listener
             .router_for(Target::Hint(secondary_ids[0].to_string()), &fallback)
             .await
@@ -551,16 +572,22 @@ mod tests {
         let keep_slots = listener.max_open_organisations().saturating_sub(1);
         listener.evict_if_over_budget(keep_slots).await;
         assert_eq!(listener.others.lock().await.len(), 1);
-        assert!(listener.others.lock().await.contains_key(&secondary_ids[0]));
-        assert!(!listener.others.lock().await.contains_key(&secondary_ids[1]));
+        assert!(!listener.others.lock().await.contains_key(&secondary_ids[0]));
+        assert!(listener.others.lock().await.contains_key(&secondary_ids[1]));
         assert_eq!(
-            listener.deployment_orgs.lock().await.get("dep-beta"),
-            Some(&secondary_ids[1]),
+            listener.deployment_orgs.lock().await.get("dep-alpha"),
+            Some(&secondary_ids[0]),
             "LRU eviction preserves deployment routing for reopened devices"
         );
 
-        // Add org_gamma and mark org_alpha deleted; reconcile must close org_alpha and prune its
-        // deployment mapping.
+        // Add org_alpha back and org_gamma, then mark org_alpha deleted; reconcile must close
+        // org_alpha and prune its deployment mapping.
+        listener
+            .others
+            .lock()
+            .await
+            .insert(secondary_ids[0].clone(), Router::new());
+        listener.touch_lru(&secondary_ids[0]).await;
         listener
             .others
             .lock()
@@ -660,6 +687,7 @@ mod tests {
             declared_webhook_orgs: declared.clone(),
             webhook_orgs: Mutex::new(declared),
             opening: Mutex::new(BTreeMap::new()),
+            org_epochs: Mutex::new(BTreeMap::new()),
             disk_primary_lock: Mutex::new(()),
             web_dir: None,
             security: ServerSecurityConfig::default(),
@@ -1727,5 +1755,268 @@ mod tests {
             .insert(org_b.id.clone(), router_1);
         listener.close(&org_b.id).await;
         let _ = verify_secondary_router("reopened-after-lru-eviction").await;
+    }
+
+    #[tokio::test]
+    async fn secondary_router_fails_closed_when_bff_for_organisation_errors() {
+        let base = test_listener_with_budget(2);
+        let op_bff = Arc::new(
+            Bff::new(
+                base.primary.clone(),
+                AuthPlane::Operator,
+                "https://operator.example.test".parse().unwrap(),
+            )
+            .unwrap(),
+        );
+        let security = ServerSecurityConfig {
+            bff: Some(op_bff.clone()),
+            ..ServerSecurityConfig::default()
+        };
+        let listener = TenantListener {
+            primary: base.primary.clone(),
+            live: base.live.clone(),
+            primary_bff: Some(op_bff),
+            federation: base.federation.clone(),
+            active_primary: tokio::sync::RwLock::new(ActivePrimary {
+                app: base.primary.clone(),
+                router: Router::new(),
+                bff: None,
+                federation: base.federation.clone(),
+            }),
+            others: base.others.clone(),
+            other_apps: base.other_apps.clone(),
+            lru_order: Mutex::new(VecDeque::new()),
+            other_bffs: Mutex::new(BTreeMap::new()),
+            federations: Mutex::new(BTreeMap::new()),
+            deployment_orgs: Mutex::new(BTreeMap::new()),
+            declared_webhook_orgs: BTreeMap::new(),
+            webhook_orgs: Mutex::new(BTreeMap::new()),
+            opening: Mutex::new(BTreeMap::new()),
+            org_epochs: Mutex::new(BTreeMap::new()),
+            disk_primary_lock: Mutex::new(()),
+            web_dir: None,
+            security: security.clone(),
+        };
+        let secondary = tenant("Secondary Co", "acc_secondary_bff");
+        assert!(
+            listener
+                .attach_org_runtime(secondary, security)
+                .await
+                .is_err(),
+            "secondary router must fail closed rather than retaining primary_bff"
+        );
+    }
+
+    #[tokio::test]
+    async fn commit_opened_org_aborts_if_closed_or_deleted_in_flight() {
+        let listener = test_listener_with_budget(2);
+        let mut org_rec =
+            Organisation::new("Race Co", OwnerOfRecord::Customer, "opr".into()).unwrap();
+        org_rec.id = OrgId::new("org_race_close").unwrap();
+        listener
+            .primary
+            .organisation_directory
+            .insert_test_organisation(&org_rec)
+            .unwrap();
+        let org_app = tenant("Race Co", "acc_race_close");
+
+        // Case 1: close() bumped epoch while open() was in flight.
+        let start_epoch = 0;
+        listener.close(&org_rec.id).await;
+        let err = listener
+            .commit_opened_org(
+                org_rec.id.clone(),
+                start_epoch,
+                org_app.clone(),
+                None,
+                Router::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason(), "PERMISSION_DENIED");
+        assert!(!listener.others.lock().await.contains_key(&org_rec.id));
+        assert!(
+            !listener
+                .other_apps
+                .lock()
+                .unwrap()
+                .contains_key(&org_rec.id)
+        );
+
+        // Case 2: organisation was deleted before commit even without epoch bump.
+        let next_epoch = listener
+            .org_epochs
+            .lock()
+            .await
+            .get(&org_rec.id)
+            .copied()
+            .unwrap_or(0);
+        listener
+            .primary
+            .organisation_directory
+            .change(
+                &org_rec.id,
+                LifecycleChange::RequestDeletion {
+                    shred_after: jiff::Timestamp::UNIX_EPOCH,
+                    quorum: crate::store::organisation::DeletionQuorum::One,
+                },
+                "opr",
+            )
+            .unwrap();
+        listener
+            .primary
+            .organisation_directory
+            .change(
+                &org_rec.id,
+                LifecycleChange::Shred {
+                    now: jiff::Timestamp::now(),
+                },
+                "opr",
+            )
+            .unwrap();
+        let err = listener
+            .commit_opened_org(org_rec.id.clone(), next_epoch, org_app, None, Router::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason(), "PERMISSION_DENIED");
+        assert!(!listener.others.lock().await.contains_key(&org_rec.id));
+    }
+
+    #[tokio::test]
+    async fn jwt_time_claims_contested_webhooks_and_form_urlencoded_body_are_enforced() {
+        use axum::http::{StatusCode, header};
+        use grdr_model::SigningKeypairExt as _;
+        use tower::ServiceExt as _;
+
+        let base = test_listener_with_budget(2);
+        let mut org_b =
+            Organisation::new("Hardening Co", OwnerOfRecord::Customer, "opr".into()).unwrap();
+        org_b.id = OrgId::new("org_hardening").unwrap();
+        base.primary
+            .organisation_directory
+            .insert_test_organisation(&org_b)
+            .unwrap();
+        let kp = grdr_crypto::SigningKeypair::generate().unwrap();
+        base.primary
+            .operator_plane
+            .register_deployment_keys(
+                &org_b.id,
+                &[kp.public_info_for(&grdr_model::KeyPurpose::fleet_delegable())],
+            )
+            .unwrap();
+        let ring = grdr_identity::jwt_keys::TokenKeyRing::from_active(Arc::new(kp));
+        let now = jiff::Timestamp::now().as_second();
+        let skew =
+            i64::try_from(base.primary.limits.server.preflight.clock_skew_http_fail_s).unwrap_or(0);
+        let sign_claims = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({
+                "iss": "https://grdr.example.internal",
+                "sub": "prn_test",
+                "aud": "https://grdr.example.internal",
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                body[k] = v.clone();
+            }
+            ring.sign_jwt("at+jwt", &body).unwrap()
+        };
+
+        let valid = sign_claims(serde_json::json!({"exp": now + 600, "nbf": now - 10}));
+        let expired = sign_claims(serde_json::json!({"exp": now - skew - 10}));
+        let future_nbf = sign_claims(serde_json::json!({"exp": now + 600, "nbf": now + skew + 60}));
+        let missing_exp = sign_claims(serde_json::json!({"iat": now}));
+        assert_eq!(
+            super::super::tenant_dispatch::resolve_operator_jwt_org_for_test(&base, &valid)
+                .as_deref(),
+            Some(org_b.id.as_str())
+        );
+        assert_eq!(
+            super::super::tenant_dispatch::resolve_operator_jwt_org_for_test(&base, &expired),
+            None
+        );
+        assert_eq!(
+            super::super::tenant_dispatch::resolve_operator_jwt_org_for_test(&base, &future_nbf),
+            None
+        );
+        assert_eq!(
+            super::super::tenant_dispatch::resolve_operator_jwt_org_for_test(&base, &missing_exp),
+            None
+        );
+
+        // Form-urlencoded RFC 8628 token request resolves subject_token and org_id.
+        let form_subject = format!(
+            "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token={valid}"
+        );
+        let req = axum::extract::Request::builder()
+            .method("POST")
+            .uri("/oauth2/token")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(axum::body::Body::from(form_subject))
+            .unwrap();
+        let (_req, target) =
+            super::super::tenant_dispatch::resolve_federation_body_org(&base, req, None).await;
+        assert!(matches!(
+            target,
+            Some(Target::Verified(ref id)) if id == org_b.id.as_str()
+        ));
+
+        let form_hint = axum::extract::Request::builder()
+            .method("POST")
+            .uri("/oauth2/token")
+            .header(
+                header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded; charset=utf-8",
+            )
+            .body(axum::body::Body::from("org_id=org_hardening"))
+            .unwrap();
+        let (_req, target) =
+            super::super::tenant_dispatch::resolve_federation_body_org(&base, form_hint, None)
+                .await;
+        assert!(matches!(
+            target,
+            Some(Target::Hint(ref id)) if id == "org_hardening"
+        ));
+
+        // Contested webhook returns 404 directly rather than falling through to primary_router.
+        let contested = BTreeMap::from([("dup-hook".to_owned(), None)]);
+        let primary_router = Router::new().fallback(|| async { StatusCode::IM_A_TEAPOT });
+        let listener = Arc::new(TenantListener {
+            primary: base.primary.clone(),
+            live: base.live.clone(),
+            primary_bff: None,
+            federation: base.federation.clone(),
+            active_primary: tokio::sync::RwLock::new(ActivePrimary {
+                app: base.primary.clone(),
+                router: primary_router,
+                bff: None,
+                federation: base.federation.clone(),
+            }),
+            others: base.others.clone(),
+            other_apps: base.other_apps.clone(),
+            lru_order: Mutex::new(VecDeque::new()),
+            other_bffs: Mutex::new(BTreeMap::new()),
+            federations: Mutex::new(BTreeMap::new()),
+            deployment_orgs: Mutex::new(BTreeMap::new()),
+            declared_webhook_orgs: contested.clone(),
+            webhook_orgs: Mutex::new(contested),
+            opening: Mutex::new(BTreeMap::new()),
+            org_epochs: Mutex::new(BTreeMap::new()),
+            disk_primary_lock: Mutex::new(()),
+            web_dir: None,
+            security: ServerSecurityConfig::default(),
+        });
+        let app = Router::new()
+            .fallback(super::super::tenant_dispatch::dispatch)
+            .with_state(listener);
+        let resp = app
+            .oneshot(
+                axum::extract::Request::builder()
+                    .method("POST")
+                    .uri("/v1/adapters/copilot-studio/dup-hook/validate")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 }

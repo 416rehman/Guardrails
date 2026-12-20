@@ -72,6 +72,9 @@ pub(super) struct TenantListener {
     /// One lock per organisation, held while it opens, so the routing maps above are never
     /// locked across an open.
     pub(super) opening: Mutex<BTreeMap<OrgId, Arc<Mutex<()>>>>,
+    /// Per-organisation generation bumped on close, preventing an in-flight open from committing
+    /// after a concurrent close or deletion.
+    pub(super) org_epochs: Mutex<BTreeMap<OrgId, u64>>,
     /// Serialises embedded `Disk` primary replacement across concurrent directory updates.
     pub(super) disk_primary_lock: Mutex<()>,
     pub(super) web_dir: Option<PathBuf>,
@@ -253,6 +256,7 @@ pub(super) fn try_build_tenant_listener_with_state(
         declared_webhook_orgs,
         webhook_orgs: Mutex::new(webhook_map),
         opening: Mutex::new(BTreeMap::new()),
+        org_epochs: Mutex::new(BTreeMap::new()),
         disk_primary_lock: Mutex::new(()),
         web_dir,
         security,
@@ -290,7 +294,10 @@ pub(super) fn route_webhooks(
     }
 }
 
-async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Request) -> Response {
+pub(super) async fn dispatch(
+    State(listener): State<Arc<TenantListener>>,
+    mut request: Request,
+) -> Response {
     if let Err(err) = listener.sync_disk_primary().await {
         return encode_connect_error(
             WireEncoding::Json,
@@ -325,10 +332,10 @@ async fn dispatch(State(listener): State<Arc<TenantListener>>, mut request: Requ
     } else if let Some(instance) = adapter_instance_id(&path) {
         match listener.declared_webhook_orgs.get(&instance) {
             Some(Some(id)) => Some(Target::Verified(id.to_string())),
-            Some(None) => None,
+            Some(None) => return unrouted_webhook_response(&request),
             None => match listener.webhook_orgs.lock().await.get(&instance).cloned() {
                 Some(Some(id)) => Some(Target::Hint(id.to_string())),
-                Some(None) => None,
+                Some(None) => return unrouted_webhook_response(&request),
                 None => {
                     explicit_org_hint(request.headers(), request.uri().query()).map(Target::Hint)
                 }
@@ -438,6 +445,71 @@ async fn resolve_bff_session_org(
     None
 }
 
+fn unrouted_webhook_response(request: &Request) -> Response {
+    use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
+    let err = ApiError::new(ApiErrorInner {
+        code: ConnectCode::NotFound,
+        grdr_code: grdr_model::error::CODE_NOT_FOUND.into(),
+        reason: "WEBHOOK_NOT_FOUND".into(),
+        class: grdr_proto::common::ErrorClass::NotFound,
+        message: "Webhook instance is not routed.".into(),
+        fix: "Assign a unique instance id to each organisation.".into(),
+        metadata: BTreeMap::new(),
+    });
+    encode_connect_error(
+        WireEncoding::Json,
+        &extract_request_id(request.headers()),
+        &err,
+    )
+}
+
+#[derive(Default)]
+struct FederationBodyHints {
+    device_code: Option<String>,
+    subject_token: Option<String>,
+    org_id: Option<String>,
+}
+
+fn parse_federation_body_hints(headers: &HeaderMap, bytes: &[u8]) -> Option<FederationBodyHints> {
+    let media_type = single_header(headers, axum::http::header::CONTENT_TYPE.as_str())
+        .and_then(|raw| raw.split(';').next())
+        .map(str::trim);
+    if media_type.is_some_and(|mt| mt.eq_ignore_ascii_case("application/x-www-form-urlencoded")) {
+        let mut hints = FederationBodyHints::default();
+        for (key, value) in url::form_urlencoded::parse(bytes) {
+            match key.as_ref() {
+                "device_code" if hints.device_code.is_none() => {
+                    hints.device_code = Some(value.into_owned());
+                }
+                "subject_token" if hints.subject_token.is_none() => {
+                    hints.subject_token = Some(value.into_owned());
+                }
+                "org_id" | "organisation_id" if hints.org_id.is_none() => {
+                    hints.org_id = Some(value.into_owned());
+                }
+                _ => {}
+            }
+        }
+        return Some(hints);
+    }
+    let val = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
+    Some(FederationBodyHints {
+        device_code: val
+            .get("device_code")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        subject_token: val
+            .get("subject_token")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+        org_id: val
+            .get("org_id")
+            .or_else(|| val.get("organisation_id"))
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned),
+    })
+}
+
 pub(super) async fn resolve_federation_body_org(
     listener: &TenantListener,
     request: Request,
@@ -451,8 +523,8 @@ pub(super) async fn resolve_federation_body_org(
         );
     };
     let mut resolved = None;
-    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-        if let Some(device_code) = val.get("device_code").and_then(serde_json::Value::as_str) {
+    if let Some(hints) = parse_federation_body_hints(&parts.headers, &bytes) {
+        if let Some(device_code) = hints.device_code.as_deref() {
             let now_sec = Timestamp::now().as_second();
             let fed_entries: Vec<(OrgId, FederationState)> = listener
                 .federations
@@ -482,17 +554,15 @@ pub(super) async fn resolve_federation_body_org(
             }
         }
         if resolved.is_none()
-            && let Some(subject_token) =
-                val.get("subject_token").and_then(serde_json::Value::as_str)
+            && let Some(subject_token) = hints.subject_token.as_deref()
             && let Some(org) = resolve_operator_jwt_org(listener, subject_token)
         {
             resolved = Some(Target::Verified(org));
         }
         if resolved.is_none() {
-            resolved = val
-                .get("org_id")
-                .or_else(|| val.get("organisation_id"))
-                .and_then(serde_json::Value::as_str)
+            resolved = hints
+                .org_id
+                .as_deref()
                 .and_then(|raw| OrgId::new(raw.trim()).ok())
                 .map(|org| Target::Hint(org.to_string()))
                 .or_else(|| explicit_hint.clone().map(Target::Hint));

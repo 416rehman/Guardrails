@@ -57,18 +57,46 @@ impl OperatorPlaneState {
         if !merged_written {
             return Err(kv_error(KvError::Mismatch { current: None }));
         }
-        let org_str = org.as_str().to_owned();
         for key in keys {
-            self.kv
-                .put(
-                    OPERATOR_ORG_DEPLOYMENTS,
-                    &deployment_key_org_key(&key.key_id),
-                    Expect::Any,
-                    &org_str,
-                )
-                .map_err(kv_error)?;
+            self.put_org_owner_checked(
+                &deployment_key_org_key(&key.key_id),
+                org,
+                "Deployment signing key belongs to another organisation.",
+            )?;
         }
         Ok(())
+    }
+
+    fn put_org_owner_checked(
+        &self,
+        index_key: &str,
+        org: &OrgId,
+        conflict_msg: &str,
+    ) -> Result<(), CodedError> {
+        let org_str = org.as_str().to_owned();
+        match self.kv.put(
+            OPERATOR_ORG_DEPLOYMENTS,
+            index_key,
+            Expect::Absent,
+            &org_str,
+        ) {
+            Ok(_) => Ok(()),
+            Err(KvError::Mismatch { .. }) => {
+                let current = self
+                    .kv
+                    .get::<String>(OPERATOR_ORG_DEPLOYMENTS, index_key)
+                    .map_err(kv_error)?;
+                if current.as_ref().map(|entry| entry.value.as_str()) != Some(org.as_str()) {
+                    return Err(CodedError::new(
+                        grdr_model::error::CODE_CONFLICT,
+                        conflict_msg,
+                        "Use a unique deployment identity per organisation.",
+                    ));
+                }
+                Ok(())
+            }
+            Err(err) => Err(kv_error(err)),
+        }
     }
 
     pub(crate) fn remove_deployment_keys(&self, org: &OrgId) -> Result<(), CodedError> {
@@ -110,7 +138,6 @@ impl OperatorPlaneState {
         local_dir: Option<&Path>,
     ) -> Result<String, CodedError> {
         let org_key = org_deployment_key(org);
-        let org_str = org.as_str().to_owned();
         if let Some(existing) = self
             .kv
             .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &org_key)
@@ -126,14 +153,11 @@ impl OperatorPlaneState {
                     crate::fleet_reply::write_deployment_id(dir, &existing.value)?;
                 }
             }
-            self.kv
-                .put(
-                    OPERATOR_ORG_DEPLOYMENTS,
-                    &deployment_org_key(&existing.value),
-                    Expect::Any,
-                    &org_str,
-                )
-                .map_err(kv_error)?;
+            self.put_org_owner_checked(
+                &deployment_org_key(&existing.value),
+                org,
+                "Deployment ID belongs to another organisation.",
+            )?;
             return Ok(existing.value);
         }
         let proposed = crate::fleet_reply::load_or_create_deployment_id(
@@ -147,14 +171,11 @@ impl OperatorPlaneState {
             &proposed,
         ) {
             Ok(_) => {
-                self.kv
-                    .put(
-                        OPERATOR_ORG_DEPLOYMENTS,
-                        &deployment_org_key(&proposed),
-                        Expect::Any,
-                        &org_str,
-                    )
-                    .map_err(kv_error)?;
+                self.put_org_owner_checked(
+                    &deployment_org_key(&proposed),
+                    org,
+                    "Deployment ID belongs to another organisation.",
+                )?;
                 Ok(proposed)
             }
             Err(KvError::Mismatch { .. }) => {
@@ -169,14 +190,11 @@ impl OperatorPlaneState {
                 {
                     crate::fleet_reply::write_deployment_id(dir, &winner)?;
                 }
-                self.kv
-                    .put(
-                        OPERATOR_ORG_DEPLOYMENTS,
-                        &deployment_org_key(&winner),
-                        Expect::Any,
-                        &org_str,
-                    )
-                    .map_err(kv_error)?;
+                self.put_org_owner_checked(
+                    &deployment_org_key(&winner),
+                    org,
+                    "Deployment ID belongs to another organisation.",
+                )?;
                 Ok(winner)
             }
             Err(err) => Err(kv_error(err)),

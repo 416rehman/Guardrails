@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use grdr_model::error::CODE_STORE_CORRUPT;
+use grdr_model::error::{CODE_CONFLICT, CODE_STORE_CORRUPT};
 use grdr_model::{AuditEntry, CodedError, OverviewResponse, PolicyPack};
 use grdr_ports::{
     DeviceRepo as _, FindingRepo as _, KvSnapshotRepo as _, OrgId, PolicyRepo as _, SingleCtx,
@@ -22,6 +22,8 @@ use crate::store::device_audit::{
 use crate::store::overview::build_overview;
 use crate::store::persistence::{KV_KEY_PACKS_BY_ORG, KV_KEY_RECEIPTS, KV_NAMESPACE_STATE};
 use crate::store::{StorageBackend, StoreData};
+
+const MAX_CAS_RETRIES: usize = 32;
 
 pub(super) fn pg_overview(
     pg: &PostgresRelationalStore,
@@ -97,7 +99,7 @@ pub(super) fn pg_append_audit(
     let single = SingleCtx::new(org.clone());
     let ctx = TenantCtx::Single(single.clone());
     let entries = [entry];
-    loop {
+    for _ in 0..MAX_CAS_RETRIES {
         let previous = pg.get_kv(&ctx, KV_NAMESPACE_STATE, AUDIT_KEY)?;
         let mut audit = decode_audit(previous.as_deref())?;
         add_entries(&mut audit, &entries);
@@ -116,6 +118,11 @@ pub(super) fn pg_append_audit(
             return Ok(());
         }
     }
+    Err(CodedError::new(
+        CODE_CONFLICT,
+        "Concurrent writes prevented appending the support audit entry.",
+        "Retry the request.",
+    ))
 }
 
 pub(super) fn pg_trim_audit(
@@ -135,7 +142,7 @@ pub(super) fn pg_trim_audit(
     {
         return Ok(());
     }
-    loop {
+    for _ in 0..MAX_CAS_RETRIES {
         let current = pg.get_kv(&ctx, KV_NAMESPACE_STATE, AUDIT_KEY)?;
         let mut audit = decode_audit(current.as_deref())?;
         let before = audit.len();
@@ -154,6 +161,11 @@ pub(super) fn pg_trim_audit(
             return Ok(());
         }
     }
+    Err(CodedError::new(
+        CODE_CONFLICT,
+        "Concurrent writes prevented trimming the support audit log.",
+        "Retry on the next prune cycle.",
+    ))
 }
 
 fn load_kv_json<T: DeserializeOwned>(

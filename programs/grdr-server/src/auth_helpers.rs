@@ -23,13 +23,16 @@ pub(super) async fn run_console_request(
 ) -> Response {
     use grdr_schema::cedar::{TenantAction, TenantCaller, tenant_allows};
 
-    let caller =
-        if ctx.principal_id.starts_with("agent:") || ctx.principal_id.starts_with("session:") {
-            TenantCaller::AgentSession
-        } else {
-            TenantCaller::Account
-        };
-    let path = request.uri().path();
+    let caller = match ctx.kind {
+        super::PrincipalKind::AgentSession => TenantCaller::AgentSession,
+        super::PrincipalKind::Person
+        | super::PrincipalKind::ServiceAccount
+        | super::PrincipalKind::Device => TenantCaller::Account,
+    };
+    let path = request
+        .extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map_or_else(|| request.uri().path(), |orig| orig.0.path());
     let read = grdr_proto::common::find_method(path).map_or_else(
         || request.method() == Method::GET,
         |desc| {

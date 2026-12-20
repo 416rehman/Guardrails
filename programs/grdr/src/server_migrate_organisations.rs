@@ -29,8 +29,14 @@ pub(super) trait DirectoryTarget: OperatorKvRepo + Send + Sync {
 pub(super) struct SourceOrganisation {
     id: OrgId,
     /// The organisation the server created at first start.
-    initial: bool,
+    pub(super) initial: bool,
     record: String,
+}
+
+impl SourceOrganisation {
+    pub(super) fn id(&self) -> &OrgId {
+        &self.id
+    }
 }
 
 impl DirectoryTarget for PostgresOrganisationDirectory {

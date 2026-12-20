@@ -163,11 +163,10 @@ impl LiveAppState {
         }
 
         let dir_lock = self.cell.dir_lock(&current)?;
-        if let Some(prev_storage) = &current.storage {
+        let has_data = latest.has_tenant_data();
+        if !has_data && let Some(prev_storage) = &current.storage {
             prev_storage.retire_key();
         }
-
-        let has_data = latest.has_tenant_data();
         let backend = current.operator_plane.backend.clone();
         let directory = Arc::clone(&current.organisation_directory);
         let operator = Arc::clone(&current.operator_plane);
@@ -175,6 +174,7 @@ impl LiveAppState {
         let ca_pem = current.boot_ca_pem.clone();
         let bus_credentials = current.boot_bus_credentials.clone();
         let object_store_endpoint = current.boot_object_store_endpoint.clone();
+        let keys_config = current.boot_keys_config.clone();
         let ephemeral_outbox = current.ephemeral_outbox;
         let outbox_key_file = current.outbox_key_file.clone();
         let lease_start = if has_data {
@@ -194,6 +194,7 @@ impl LiveAppState {
                     ca_pem: ca_pem.as_deref(),
                     bus_credentials: bus_credentials.as_deref().map(|secret| secret.as_str()),
                     object_store_endpoint: object_store_endpoint.as_deref(),
+                    keys_config: keys_config.as_deref().map(|secret| secret.as_str()),
                 },
                 lease_start,
                 reused_dir_lock: dir_lock,
@@ -213,6 +214,9 @@ impl LiveAppState {
         }
         if has_data {
             next.start_organisation_outbox_delivery().await?;
+        }
+        if let Some(prev_storage) = &current.storage {
+            prev_storage.retire_key();
         }
         *self.cell.state.write().await = next.clone();
         Ok(next)
@@ -248,14 +252,14 @@ impl RpcState for LiveAppState {
                 read,
             );
         }
-        if let Ok(guard) = self.cell.state.try_read() {
-            return AppState::record_access(&guard, read);
-        }
-        record_kv_access(
-            &self.cell.operator_plane.kv,
-            operator_access_namespace(),
-            read,
-        )
+        let guard = self.cell.state.try_read().map_err(|_| {
+            CodedError::new(
+                CODE_STORE_IO,
+                "Tenant state is temporarily unavailable while rotating.",
+                "Retry the request.",
+            )
+        })?;
+        AppState::record_access(&guard, read)
     }
 
     fn delete_access_record(&self, operator: bool, key: &str) -> Result<(), CodedError> {
@@ -266,14 +270,14 @@ impl RpcState for LiveAppState {
                 key,
             );
         }
-        if let Ok(guard) = self.cell.state.try_read() {
-            return AppState::delete_access_record(&guard, operator, key);
-        }
-        delete_kv_access(
-            &self.cell.operator_plane.kv,
-            operator_access_namespace(),
-            key,
-        )
+        let guard = self.cell.state.try_read().map_err(|_| {
+            CodedError::new(
+                CODE_STORE_IO,
+                "Tenant state is temporarily unavailable while rotating.",
+                "Retry the request.",
+            )
+        })?;
+        AppState::delete_access_record(&guard, operator, key)
     }
 }
 
@@ -287,4 +291,47 @@ fn join_error(err: tokio::task::JoinError) -> CodedError {
         format!("Opening replacement organisation state stopped: {err}"),
         "Check server logs and retry.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::access_audit::AccessChannel;
+    use crate::store::organisation_tests::tenant;
+
+    #[tokio::test]
+    async fn tenant_access_audit_never_falls_back_to_operator_kv_under_write_contention() {
+        let app = tenant("Audit Realm Co", "acc_audit_realm");
+        let live = LiveAppState::from_app(&app);
+        let write_guard = live.cell.state.write().await;
+
+        let read_err = live
+            .record_access(AccessRead {
+                request_id: Some("req-1"),
+                organisation: app.org_id().as_str(),
+                principal: "usr_1",
+                channel: AccessChannel::Api,
+                operator: false,
+                method: "Test/Read".into(),
+                target: "tgt".into(),
+                rows: 1,
+            })
+            .unwrap_err();
+        assert_eq!(read_err.code, CODE_STORE_IO);
+
+        let delete_err = live.delete_access_record(false, "any-key").unwrap_err();
+        assert_eq!(delete_err.code, CODE_STORE_IO);
+
+        let op_rows = live
+            .cell
+            .operator_plane
+            .kv
+            .list::<serde_json::Value>(operator_access_namespace(), "")
+            .unwrap();
+        assert!(
+            op_rows.is_empty(),
+            "tenant access audit must never enter operator KV"
+        );
+        drop(write_guard);
+    }
 }

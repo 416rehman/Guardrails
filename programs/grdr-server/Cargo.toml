@@ -36,6 +36,7 @@ grdr-export = { workspace = true }
 grdr-identity = { workspace = true }
 grdr-integrations = { workspace = true }
 grdr-jobs = { workspace = true }
+grdr-keys = { workspace = true }
 grdr-lake = { workspace = true }
 grdr-messages = { workspace = true }
 grdr-model = { workspace = true }

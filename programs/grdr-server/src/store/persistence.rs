@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use grdr_blob::FilesystemBlobStore;
+use grdr_crypto::AeadKey;
 use grdr_lake::{LakeStore, LocalLakeKek};
 use grdr_model::CodedError;
 use grdr_ports::{
@@ -17,6 +18,8 @@ use grdr_server_config::dir_lock::DirLock;
 
 use super::adapters::{ServerBus, ServerRelational};
 
+#[path = "persistence_keys.rs"]
+mod keys;
 #[path = "lake_ops.rs"]
 pub(in crate::store) mod lake_ops;
 #[path = "persistence_lease.rs"]
@@ -26,6 +29,7 @@ mod open;
 #[path = "persistence_snapshot.rs"]
 mod snapshot;
 
+pub(crate) use keys::destroy_secrets as destroy_organisation_secrets;
 pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig, LeaseStart};
 use lease::{LeaseScope, WriterLease};
 pub(in crate::store) use snapshot::signed_packs_by_org;
@@ -37,6 +41,8 @@ pub(super) const KV_KEY_PACKS_BY_ORG: &str = "packs_by_org";
 pub(super) const KV_KEY_RULE_HITS: &str = "rule_hits_by_org";
 /// What the store dropped to stay bounded, so Activity Coverage survives a restart.
 pub(super) const KV_KEY_RETAINED: &str = "retained_horizon";
+/// The domain the lake's data keys derive from the lake KEK under.
+const LAKE_KEK_DOMAIN: &str = "lake.kek.v1";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
 
@@ -96,6 +102,12 @@ impl Drop for EmbeddedStorage {
     }
 }
 
+/// Where a store gets the lake KEK it seals and reads segments with.
+enum LakeKeySource<'a> {
+    Local(&'a LocalLakeKek),
+    Managed(AeadKey),
+}
+
 impl EmbeddedStorage {
     pub(crate) fn dir_lock(&self) -> Arc<DirLock> {
         Arc::clone(&self._dir_lock)
@@ -136,6 +148,7 @@ impl EmbeddedStorage {
         adapters: StoreAdapters,
         lease: LeaseConfig,
         org: &OrgId,
+        lake_key: LakeKeySource<'_>,
     ) -> Result<Self, CodedError> {
         let StoreAdapters {
             relational,
@@ -149,11 +162,13 @@ impl EmbeddedStorage {
         };
         let relational = Arc::new(relational);
         let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
-        let lake = Arc::new(LakeStore::open_with_local_key(
-            &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
-            lake_blobs,
-            &LocalLakeKek::open(state_dir)?,
-        )?);
+        let catalogue_path = state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE);
+        let lake = Arc::new(match lake_key {
+            LakeKeySource::Local(local) => {
+                LakeStore::open_with_local_key(&catalogue_path, lake_blobs, local)?
+            }
+            LakeKeySource::Managed(kek) => LakeStore::open(&catalogue_path, lake_blobs, kek)?,
+        });
 
         let bus = Arc::new(bus);
         let report_relational = Arc::clone(&relational);

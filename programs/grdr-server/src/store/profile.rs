@@ -72,6 +72,9 @@ pub struct BackendTrust<'a> {
     pub bus_credentials: Option<&'a str>,
     /// `storage.object_store.endpoint`, checked here and by `grdr server preflight`.
     pub object_store_endpoint: Option<&'a str>,
+    /// The Keys back end settings (`keys.config_file`) the cluster profiles open their signing
+    /// key and lake KEK through; unset means a `local` root key in the state directory.
+    pub keys_config: Option<&'a str>,
 }
 
 impl ProfileAdapterSet {
@@ -432,8 +435,12 @@ fn resolve_organisation_dir(
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(state_dir_error(err)),
             }
-        } else if !dir.exists() {
-            return Ok(None);
+        } else {
+            match fs::symlink_metadata(&dir) {
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(err) => return Err(state_dir_error(err)),
+            }
         }
         if !dir.is_dir() || dunce::canonicalize(&dir).map_err(state_dir_error)? != dir {
             return Err(CodedError::new(

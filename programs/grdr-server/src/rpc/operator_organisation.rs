@@ -88,15 +88,22 @@ pub async fn create(State(state): State<OperatorPlaneState>, request: Request<Bo
                     || {
                         let outcome = state.organisation_directory.create_idempotent(&org)?;
                         let landed = matches!(outcome, CreateOutcome::Created(_));
-                        if landed && let StorageBackend::Disk(dir) = &state.backend {
-                            clear_disk_deletion_tombstones(dir)?;
-                        }
                         Ok((outcome, landed))
                     },
                 )
                 .await?;
             let org = match outcome {
                 CreateOutcome::Created(created) => {
+                    if let StorageBackend::Disk(dir) = &state.backend
+                        && let Err(err) = clear_disk_deletion_tombstones(dir)
+                    {
+                        tracing::warn!(
+                            organisation = %created.id,
+                            code = %err.code,
+                            message = %err.message,
+                            "Stale disk deletion tombstones were not cleared after organisation creation"
+                        );
+                    }
                     if let Err(err) = state.org_lifecycle_tx.send(created.id.clone()) {
                         tracing::debug!(
                             org = %err.0,

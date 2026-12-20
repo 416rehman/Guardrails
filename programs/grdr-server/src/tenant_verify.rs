@@ -13,11 +13,20 @@ use grdr_wire::device_request::{
 use grdr_wire::fleet_response::{HEADER_CONTENT_DIGEST, HEADER_SIGNATURE, HEADER_SIGNATURE_INPUT};
 use jiff::Timestamp;
 
+use serde::Deserialize;
+
 use super::TenantListener;
 use crate::auth::single_header;
 
+#[derive(Deserialize)]
+struct JwtTimeClaims {
+    exp: i64,
+    #[serde(default)]
+    nbf: Option<i64>,
+}
+
 pub(crate) fn resolve_operator_jwt_org(listener: &TenantListener, token: &str) -> Option<String> {
-    let (header, _, signing_input, sig_arr) = split_jwt_raw(token).ok()?;
+    let (header, payload, signing_input, sig_arr) = split_jwt_raw(token).ok()?;
     if header.alg != "EdDSA" {
         return None;
     }
@@ -37,6 +46,26 @@ pub(crate) fn resolve_operator_jwt_org(listener: &TenantListener, token: &str) -
         .try_into()
         .ok()?;
     verify_ed25519_raw(&raw_pk, signing_input.as_bytes(), &sig_arr).ok()?;
+    let time_claims: JwtTimeClaims = serde_json::from_slice(&payload).ok()?;
+    let now = Timestamp::now().as_second();
+    let skew = i64::try_from(
+        listener
+            .primary
+            .limits
+            .server
+            .preflight
+            .clock_skew_http_fail_s,
+    )
+    .unwrap_or(0);
+    if time_claims.exp <= now.saturating_sub(skew) {
+        return None;
+    }
+    if time_claims
+        .nbf
+        .is_some_and(|nbf| nbf > now.saturating_add(skew))
+    {
+        return None;
+    }
     Some(org.to_string())
 }
 

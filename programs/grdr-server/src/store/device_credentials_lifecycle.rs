@@ -31,7 +31,7 @@ impl AppState {
         valid_key(new_key)?;
         // Check-in and ingest hold the same lock while using the current key.
         let _inventory = self.inner.write().await;
-        let rotated = self.update_credentials(|credentials| {
+        let (previous_device, rotated) = self.update_credentials(|credentials| {
             if used_key(credentials, &proof.device_id, new_key) {
                 return Err(forbidden("The proposed device key is already registered."));
             }
@@ -60,28 +60,63 @@ impl AppState {
                 )
                 .map_err(|_| invalid_proof())?;
             }
+            let previous_device = device.clone();
             device.previous_keys.push(device.key.clone());
             let rotated =
                 TrustedKeyInfo::device_key(new_key.key_id.clone(), new_key.public_key_b64.clone());
             device.key = rotated.clone();
-            Ok(rotated)
+            Ok((previous_device, rotated))
         })?;
-        self.sync_enrolled_device(&proof.device_id, Some(&rotated))
+        if let Err(err) = self.sync_enrolled_device(&proof.device_id, Some(&rotated)) {
+            if let Err(revert_err) = self.update_credentials(|credentials| {
+                credentials
+                    .devices
+                    .insert(proof.device_id.clone(), previous_device.clone());
+                Ok(())
+            }) {
+                tracing::warn!(
+                    code = %revert_err.code,
+                    device_id = %proof.device_id,
+                    "Could not revert rotated endpoint key after operator sync failed"
+                );
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub(crate) async fn revoke_endpoint(&self, org_id: &str, id: &str) -> Result<(), CodedError> {
         ensure_tenant_realm(org_id)?;
         let _inventory = self.inner.write().await;
-        self.update_credentials(|credentials| {
+        let previous_status = self.update_credentials(|credentials| {
             let device = credentials
                 .devices
                 .get_mut(id)
                 .filter(|device| device.org_id == org_id)
                 .ok_or_else(not_enrolled)?;
+            let previous_status = device.status.clone();
             device.status = CredentialStatus::Revoked;
-            Ok(())
+            Ok(previous_status)
         })?;
-        self.sync_enrolled_device(id, None)?;
+        if let Err(err) = self.sync_enrolled_device(id, None) {
+            if let Err(revert_err) = self.update_credentials(|credentials| {
+                if let Some(device) = credentials
+                    .devices
+                    .get_mut(id)
+                    .filter(|device| device.org_id == org_id)
+                {
+                    device.status = previous_status.clone();
+                }
+                Ok(())
+            }) {
+                tracing::warn!(
+                    code = %revert_err.code,
+                    device_id = %id,
+                    "Could not restore revoked endpoint status after operator sync failed"
+                );
+            }
+            return Err(err);
+        }
         if let Err(err) = self.forget_device_tls_pins(id) {
             tracing::warn!(
                 code = %err.code,

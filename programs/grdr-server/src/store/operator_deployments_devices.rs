@@ -260,14 +260,39 @@ impl OperatorPlaneState {
             org: org.as_str().to_owned(),
             key: key.clone(),
         };
-        self.kv
-            .put(
-                OPERATOR_ORG_DEPLOYMENTS,
-                &enrolled_device_key(dep_id, device_id),
-                Expect::Any,
-                &route,
-            )
-            .map_err(kv_error)?;
+        let dev_key = enrolled_device_key(dep_id, device_id);
+        let mut stored = false;
+        for _ in 0..MAX_CAS_RETRIES {
+            let existing = self
+                .kv
+                .get::<EnrolledDeviceRoute>(OPERATOR_ORG_DEPLOYMENTS, &dev_key)
+                .map_err(kv_error)?;
+            let expect = match existing {
+                Some(entry) if entry.value.org != org.as_str() => {
+                    return Err(CodedError::new(
+                        grdr_model::error::CODE_CONFLICT,
+                        "Enrolled device route belongs to another organisation.",
+                        "Enrol the device with a key from its own organisation.",
+                    ));
+                }
+                Some(entry) => Expect::Version(entry.version),
+                None => Expect::Absent,
+            };
+            match self
+                .kv
+                .put(OPERATOR_ORG_DEPLOYMENTS, &dev_key, expect, &route)
+            {
+                Ok(_) => {
+                    stored = true;
+                    break;
+                }
+                Err(KvError::Mismatch { .. }) => continue,
+                Err(err) => return Err(kv_error(err)),
+            }
+        }
+        if !stored {
+            return Err(kv_error(KvError::Mismatch { current: None }));
+        }
         let entry = EnrolledDeviceRef {
             dep_id: dep_id.to_owned(),
             device_id: device_id.to_owned(),

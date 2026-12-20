@@ -91,18 +91,35 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     Router::new().nest("/v1", protected)
 }
 
+struct CachedOperatorV1 {
+    org_id: grdr_ports::OrgId,
+    has_storage: bool,
+    router: Router<()>,
+}
+
 /// Resolves the live active `AppState` per request so in-place embedded Disk replacement
 /// immediately updates Operator REST/GitOps endpoints and middlewares.
 pub fn operator_v1_router(auth_state: AuthLayerState, live: LiveAppState) -> Router<()> {
     let routes = route_table::mount_plane(EndpointPlane::Operator);
+    let cache = std::sync::Arc::new(tokio::sync::RwLock::new(None::<CachedOperatorV1>));
     let dispatcher = Router::new()
         .fallback(dispatch_live_operator_v1)
-        .with_state((routes, auth_state, live));
+        .with_state((routes, auth_state.clone(), live, cache))
+        .layer(middleware::from_fn_with_state(
+            auth_state,
+            require_dedicated_operator_auth,
+        ));
     Router::new().nest("/v1", dispatcher)
 }
 
+#[allow(clippy::type_complexity)]
 async fn dispatch_live_operator_v1(
-    State((routes, auth_state, live)): State<(Router<AppState>, AuthLayerState, LiveAppState)>,
+    State((routes, auth_state, live, cache)): State<(
+        Router<AppState>,
+        AuthLayerState,
+        LiveAppState,
+        std::sync::Arc<tokio::sync::RwLock<Option<CachedOperatorV1>>>,
+    )>,
     mut request: Request<Body>,
 ) -> Response {
     let app = match live.resolve_api().await {
@@ -112,20 +129,36 @@ async fn dispatch_live_operator_v1(
     request
         .extensions_mut()
         .insert(crate::routes::gitops::GitopsStore::new(&app));
-    let layered = attach_v1_layers(
-        routes.route_layer(middleware::from_fn_with_state(
-            app.clone(),
-            authz::operator_confirm_middleware,
-        )),
-        &auth_state,
-        app.clone(),
-    )
-    .route_layer(middleware::from_fn_with_state(
-        auth_state,
-        require_dedicated_operator_auth,
-    ))
-    .with_state(app);
-    match layered.oneshot(request).await {
+    let org_id = app.org_id().clone();
+    let has_storage = app.storage.is_some();
+    let router = {
+        let guard = cache.read().await;
+        guard
+            .as_ref()
+            .filter(|entry| entry.org_id == org_id && entry.has_storage == has_storage)
+            .map(|entry| entry.router.clone())
+    };
+    let router = match router {
+        Some(router) => router,
+        None => {
+            let built = attach_v1_layers(
+                routes.route_layer(middleware::from_fn_with_state(
+                    app.clone(),
+                    authz::operator_confirm_middleware,
+                )),
+                &auth_state,
+                app.clone(),
+            )
+            .with_state(app);
+            *cache.write().await = Some(CachedOperatorV1 {
+                org_id,
+                has_storage,
+                router: built.clone(),
+            });
+            built
+        }
+    };
+    match router.oneshot(request).await {
         Ok(response) => response,
         Err(never) => match never {},
     }

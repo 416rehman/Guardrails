@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (749 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (750 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -615,6 +615,7 @@ Generated automatically from `contracts/codes/registry.toml` (749 registered cod
 | `GRDR-RUN-0005` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0006` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-RUN-0007` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
+| `GRDR-RUN-0008` | `grdr-run` | `programs/grdr-run/src/lib.rs` |
 | `GRDR-SANDBOX-0001` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |
 | `GRDR-SANDBOX-0002` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |
 | `GRDR-SANDBOX-0003` | `grdr-sandbox-engine` | `crates/grdr-sandbox-engine/src/lib.rs` |

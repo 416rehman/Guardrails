@@ -18,7 +18,7 @@ mod win_srv {
     use grdr_wire::endpoint::validate_windows_pipe_name;
     use jiff::Timestamp;
     use windows_sys::Win32::Foundation::{
-        ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, FILETIME, GetLastError, HANDLE,
+        ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, FILETIME, GetLastError, HANDLE,
         INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Security::Authorization::{
@@ -74,6 +74,13 @@ mod win_srv {
         sddl: String,
         pending_instance: Option<OwnedHandle>,
         stopped: bool,
+    }
+
+    enum WaitConnectError {
+        // Keep the handle intact so a client racing past CancelIoEx is accepted on the next call.
+        KeepInstance(IpcError),
+        // The client closed before ConnectNamedPipe ran (ERROR_NO_DATA); reset before reuse.
+        ResetInstance(IpcError),
     }
 
     impl WindowsServerPipeStream {
@@ -200,7 +207,11 @@ mod win_srv {
 
             let connected_at_100ns = match wait_connect(&instance, timeout) {
                 Ok(ts) => ts,
-                Err(err) => {
+                Err(WaitConnectError::KeepInstance(err)) => {
+                    self.pending_instance = Some(instance);
+                    return Err(err);
+                }
+                Err(WaitConnectError::ResetInstance(err)) => {
                     disconnect_handle(&instance);
                     self.pending_instance = Some(instance);
                     return Err(err);
@@ -328,15 +339,15 @@ mod win_srv {
         unsafe_code,
         reason = "Win32 overlapped ConnectNamedPipe and safe cancellation drain"
     )]
-    fn wait_connect(handle: &OwnedHandle, timeout: Duration) -> Result<u64, IpcError> {
+    fn wait_connect(handle: &OwnedHandle, timeout: Duration) -> Result<u64, WaitConnectError> {
         let raw_h = handle.as_raw_handle() as HANDLE;
         // SAFETY: creates an unnamed manual-reset Win32 event handle wrapped immediately in `OwnedHandle`.
         let event_raw = unsafe { CreateEventW(null_mut(), 1, 0, null_mut()) };
         if event_raw.is_null() || event_raw == INVALID_HANDLE_VALUE {
-            return Err(IpcError::Io(format!(
+            return Err(WaitConnectError::KeepInstance(IpcError::Io(format!(
                 "CreateEventW failed: {}",
                 io::Error::last_os_error()
-            )));
+            ))));
         }
         // SAFETY: validated handle wrapped cleanly in `OwnedHandle`.
         let event = unsafe { OwnedHandle::from_raw_handle(event_raw) };
@@ -356,9 +367,12 @@ mod win_srv {
             return Ok(current_filetime_100ns());
         }
         if err != ERROR_IO_PENDING {
-            return Err(IpcError::Io(format!(
-                "ConnectNamedPipe failed with win32 error {err}"
-            )));
+            let ipc_err = IpcError::Io(format!("ConnectNamedPipe failed with win32 error {err}"));
+            return Err(if err == ERROR_NO_DATA {
+                WaitConnectError::ResetInstance(ipc_err)
+            } else {
+                WaitConnectError::KeepInstance(ipc_err)
+            });
         }
 
         let bounded_ms = timeout.as_millis().clamp(1, u128::from(u32::MAX - 1));
@@ -370,10 +384,17 @@ mod win_srv {
             // SAFETY: overlapped wait succeeded; query result synchronously before returning.
             let done = unsafe { GetOverlappedResult(raw_h, &overlapped, &mut transferred, 1) };
             if done == 0 {
-                return Err(IpcError::Io(format!(
-                    "GetOverlappedResult(ConnectNamedPipe) failed: {}",
-                    io::Error::last_os_error()
-                )));
+                // SAFETY: reading thread-local Win32 last error requires no preconditions.
+                let last_err = unsafe { GetLastError() };
+                let os_err = io::Error::from_raw_os_error(i32::try_from(last_err).unwrap_or(-1));
+                let ipc_err = IpcError::Io(format!(
+                    "GetOverlappedResult(ConnectNamedPipe) failed: {os_err}"
+                ));
+                return Err(if last_err == ERROR_NO_DATA {
+                    WaitConnectError::ResetInstance(ipc_err)
+                } else {
+                    WaitConnectError::KeepInstance(ipc_err)
+                });
             }
             return Ok(current_filetime_100ns());
         }
@@ -388,13 +409,13 @@ mod win_srv {
             return Ok(current_filetime_100ns());
         }
         if wait_rc == WAIT_TIMEOUT {
-            return Err(IpcError::DeadlineExceeded {
+            return Err(WaitConnectError::KeepInstance(IpcError::DeadlineExceeded {
                 timeout_ms: u64::try_from(bounded_ms).unwrap_or(u64::MAX),
-            });
+            }));
         }
-        Err(IpcError::Io(format!(
+        Err(WaitConnectError::KeepInstance(IpcError::Io(format!(
             "WaitForSingleObject(ConnectNamedPipe) failed with status {wait_rc}"
-        )))
+        ))))
     }
 
     #[allow(unsafe_code, reason = "Win32 GetSystemTimeAsFileTime stack write")]
@@ -419,3 +440,109 @@ mod win_srv {
 
 #[cfg(windows)]
 pub use win_srv::{WindowsNamedPipeAcceptor, WindowsServerPipeStream};
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::io::{Read, Write};
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use jiff::Timestamp;
+    use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSID};
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+
+    use super::WindowsNamedPipeAcceptor;
+    use crate::endpoint::LocalEndpointAddress;
+    use crate::transport::{Connector, FixedTimestampSource, IpcDeadline};
+    use crate::windows_pipe::WindowsNamedPipeConnector;
+
+    #[test]
+    #[allow(
+        unsafe_code,
+        reason = "Test calls GetNamedPipeServerProcessId and GetSecurityInfo to reproduce pipe timeout race"
+    )]
+    fn accept_timeout_does_not_disconnect_concurrent_client() {
+        let pipe_name = format!(r"\\.\pipe\grdr-accept-race-{}", std::process::id());
+        let sddl = "D:(A;;GA;;;OW)(A;;0x00120083;;;AU)S:(ML;;NW;;;ME)";
+        let mut acceptor = WindowsNamedPipeAcceptor::bind(&pipe_name, sddl).expect("bind pipe");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+
+        let srv = std::thread::spawn(move || {
+            let mut io_errors = Vec::new();
+            while !stop_srv.load(Ordering::Acquire) {
+                match acceptor.accept(Duration::from_millis(1)) {
+                    Ok(mut stream) => {
+                        let _ = stream.write_all(b"k");
+                        let _ = stream.flush();
+                    }
+                    Err(crate::IpcError::DeadlineExceeded { .. }) => {}
+                    Err(crate::IpcError::Stopped) => break,
+                    Err(err) => io_errors.push(err.to_string()),
+                }
+            }
+            io_errors
+        });
+
+        let addr = LocalEndpointAddress::WindowsPipe { pipe_name };
+        let connector = WindowsNamedPipeConnector::default();
+        let clock = FixedTimestampSource::new(Timestamp::UNIX_EPOCH);
+        let mut failures = Vec::new();
+        for iter in 0..2_000 {
+            if iter % 8 == 0 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let mut link = connector
+                .connect(&addr, IpcDeadline::from_millis_capped(2_000, 2_000), &clock)
+                .expect("connect pipe");
+            let handle = link.as_raw_handle() as HANDLE;
+            let mut server_pid: u32 = 0;
+            // SAFETY: `link` is an open client pipe handle and `server_pid` is stack storage.
+            let pid_ok = unsafe { GetNamedPipeServerProcessId(handle, &mut server_pid) };
+            let mut owner: PSID = null_mut();
+            let mut sd = null_mut();
+            // SAFETY: `link` is open; `sd` is freed below with `LocalFree` when non-null.
+            let sec_err = unsafe {
+                GetSecurityInfo(
+                    handle,
+                    SE_KERNEL_OBJECT,
+                    OWNER_SECURITY_INFORMATION,
+                    &mut owner,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    &mut sd,
+                )
+            };
+            if !sd.is_null() {
+                // SAFETY: `sd` was allocated by `GetSecurityInfo`.
+                unsafe {
+                    LocalFree(sd);
+                }
+            }
+            let mut ack = [0u8; 1];
+            let read_res = link.read(&mut ack);
+            drop(link);
+            if pid_ok == 0 || sec_err != 0 || owner.is_null() || !matches!(read_res, Ok(1)) {
+                failures.push((iter, pid_ok, server_pid, sec_err, format!("{read_res:?}")));
+                break;
+            }
+        }
+
+        stop.store(true, Ordering::Release);
+        let io_errors = srv.join().expect("join server");
+        assert!(
+            failures.is_empty(),
+            "concurrent client saw pipe error after accept timeout: {failures:?}; srv={io_errors:?}"
+        );
+        assert!(
+            io_errors.is_empty(),
+            "server saw accept io errors: {io_errors:?}"
+        );
+    }
+}

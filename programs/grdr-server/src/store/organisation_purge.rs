@@ -7,6 +7,8 @@
 
 #[path = "organisation_purge_files.rs"]
 mod files;
+#[path = "organisation_purge_port.rs"]
+mod port;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,7 +27,7 @@ use grdr_rel_sqlite::SqliteRelationalStore;
 use grdr_server_config::state_layout;
 
 use super::kv::ProcessMap;
-use super::operator_state::{PortFuture, ShredOutcome, TenantPort};
+use super::operator_state::ShredOutcome;
 use super::organisation::OrganisationDirectory;
 use super::organisation_lifecycle::held_error;
 use super::outbox::OutboxWorker;
@@ -337,10 +339,25 @@ impl TenantMaintenance {
     async fn release(&self, org: &OrgId) -> Result<(), CodedError> {
         OutboxWorker::shred_organisation_workers(org).await?;
         self.close(org).await;
-        if let Some(dir) = self.organisation_dir(org)?
-            && dir.join(state_layout::LAKE_KEK_FILE).exists()
-        {
-            LocalLakeKek::open(&dir)?.destroy()?;
+        match &self.backend {
+            StorageBackend::Memory => {}
+            StorageBackend::Disk(dir) => {
+                if dir.join(state_layout::LAKE_KEK_FILE).exists() {
+                    LocalLakeKek::open(dir)?.destroy()?;
+                }
+            }
+            StorageBackend::Ha { postgres_dsn, .. }
+            | StorageBackend::Distributed { postgres_dsn, .. } => {
+                let maintenance = self.clone();
+                let target = org.clone();
+                let dsn = postgres_dsn.clone();
+                tokio::task::spawn_blocking(move || {
+                    let postgres = maintenance.tenant_postgres(&dsn)?;
+                    super::persistence::destroy_organisation_secrets(&postgres, &target)
+                })
+                .await
+                .map_err(|err| join_error(&err))??;
+            }
         }
         Ok(())
     }
@@ -464,69 +481,5 @@ impl TenantMaintenance {
             .map_err(|err| join_error(&err))??;
         self.evict_primary_cache(org).await;
         Ok(())
-    }
-}
-
-impl TenantPort for TenantMaintenance {
-    fn hold_count<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, usize> {
-        Box::pin(self.held(org))
-    }
-
-    fn shred<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, ShredOutcome> {
-        Box::pin(self.shred_here(org))
-    }
-
-    fn forget<'a>(&'a self, org: &'a OrgId) -> PortFuture<'a, ()> {
-        Box::pin(self.forget_here(org))
-    }
-
-    fn support_overview<'a>(
-        &'a self,
-        org: &'a OrgId,
-    ) -> PortFuture<'a, grdr_model::OverviewResponse> {
-        Box::pin(self.support_overview_for(org))
-    }
-
-    fn support_audit_snapshot<'a>(
-        &'a self,
-        org: &'a OrgId,
-    ) -> PortFuture<'a, Vec<grdr_model::AuditEntry>> {
-        Box::pin(self.support_audit_snapshot_for(org))
-    }
-
-    fn append_support_audit<'a>(
-        &'a self,
-        org: &'a OrgId,
-        entry: grdr_model::AuditEntry,
-    ) -> PortFuture<'a, ()> {
-        Box::pin(self.append_support_audit_for(org, entry))
-    }
-
-    fn raise_break_glass_notice<'a>(
-        &'a self,
-        grant: &'a super::support_access::SupportGrantRecord,
-        verb: &'a str,
-    ) -> PortFuture<'a, ()> {
-        Box::pin(self.raise_break_glass_notice_for(grant, verb))
-    }
-
-    fn withdraw_break_glass_notice<'a>(
-        &'a self,
-        grant: &'a super::support_access::SupportGrantRecord,
-        verb: &'a str,
-    ) -> PortFuture<'a, ()> {
-        Box::pin(self.withdraw_break_glass_notice_for(grant, verb))
-    }
-
-    fn emit_support_live(&self, org: &OrgId, scope: &'static str, topic: &str, summary: String) {
-        self.emit_support_live_for(org, scope, topic, summary);
-    }
-
-    fn prune_support_audit<'a>(
-        &'a self,
-        cutoff: jiff::Timestamp,
-        orgs: &'a [OrgId],
-    ) -> PortFuture<'a, ()> {
-        Box::pin(self.prune_support_audits_for(cutoff, orgs))
     }
 }

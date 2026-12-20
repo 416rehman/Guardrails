@@ -28,14 +28,23 @@ fn replica(dir: &Path, name: &str) -> AppState {
     let tenant_dsn = std::env::var("GRDR_TEST_TENANT_POSTGRES_DSN").unwrap();
     let directory_dsn = std::env::var("GRDR_TEST_DIRECTORY_POSTGRES_DSN").unwrap();
     std::fs::create_dir_all(dir.join(name)).unwrap();
-    AppState::init_with_profile(
+    let keys_config = serde_json::json!({
+        "backend": "local",
+        "key_file": dir.join("root.key").display().to_string(),
+    })
+    .to_string();
+    AppState::init_with_boot_trust_and_org(
         ProfileKind::Ha,
         StorageBackend::Ha {
             postgres_dsn: tenant_dsn.into(),
             object_store_dir: dir.join("objects"),
             state_dir: dir.join(name),
         },
-        false,
+        super::SeedMode::Empty,
+        super::BackendTrust {
+            keys_config: Some(&keys_config),
+            ..super::BackendTrust::default()
+        },
         Some("Replicated Co".into()),
         Some(&directory_dsn),
     )
@@ -92,7 +101,8 @@ async fn only_the_lease_holder_shreds_and_every_replica_forgets_the_initial_orga
         "both replicas serve the initial organisation"
     );
     let standby_dir = dir.join("b");
-    assert!(standby_dir.join(state_layout::SIGNING_KEY_FILE).is_file());
+    assert!(!standby_dir.join(state_layout::SIGNING_KEY_FILE).exists());
+    assert!(!standby_dir.join(state_layout::LAKE_KEK_FILE).exists());
 
     let plane = &holder.operator_plane;
     for actor in ["opr_a", "opr_b"] {

@@ -10,14 +10,14 @@ use std::sync::OnceLock;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use grdr_ports::{OperatorKvRepo as _, ProfileKind};
+use grdr_ports::{KvSnapshotRepo as _, OperatorKvRepo as _, ProfileKind};
 use grdr_proto::api::operator::{GetOperatorStateRequest, StageConfigRevisionRequest};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
 use crate::auth::ServerSecurityConfig;
 use crate::routes;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
 
 const OPERATOR_TOKEN: &str = "ha-operator-token";
 const STATE_RPC: &str = "/grdr.operator.v1alpha1.OperatorService/GetOperatorState";
@@ -77,12 +77,23 @@ async fn begin_ha_pg_test(
             pg.delete_operator_kv(ns, &key).unwrap();
         }
     }
+    let installation = grdr_ports::SingleCtx::new(
+        grdr_ports::OrgId::new(grdr_server_config::state_layout::EMBEDDED_ORG_ID).unwrap(),
+    );
+    for secret in grdr_keys::ServerSecret::ALL {
+        pg.delete_kv(
+            &installation,
+            grdr_keys::SERVER_SECRETS_NAMESPACE,
+            secret.record_name(),
+        )
+        .unwrap();
+    }
     let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7()));
     (guard, tenant_dsn, directory_dsn, dir)
 }
 
-/// One replica of a cluster. Replicas share the cluster's `operator.key`, as every replica's state
-/// directory does in a deployment; the operator audit ledger is signed with a key derived from it.
+/// One replica of a cluster. Replicas share the cluster's `operator.key` and root Keys back end
+/// (`root.key`); none keeps a signing key or lake KEK file on disk.
 fn replica(
     tenant_dsn: &str,
     directory_dsn: &str,
@@ -104,21 +115,39 @@ fn replica(
         )
         .unwrap();
     }
+    let keys_config = serde_json::json!({
+        "backend": "local",
+        "key_file": dir.join("root.key").display().to_string(),
+    })
+    .to_string();
     let backend = StorageBackend::Ha {
         postgres_dsn: tenant_dsn.to_owned().into(),
         object_store_dir: dir.join("objects"),
         state_dir: dir.join(name),
     };
-    let state = AppState::init_with_profile(
+    let state = AppState::init_with_boot_trust_and_org(
         ProfileKind::Ha,
         backend,
-        false,
+        SeedMode::Empty,
+        BackendTrust {
+            keys_config: Some(&keys_config),
+            ..BackendTrust::default()
+        },
         Some("Operator HA".into()),
         Some(directory_dsn),
     )
     .unwrap();
     if !cluster_key.exists() {
         std::fs::write(&cluster_key, std::fs::read(&key_file).unwrap()).unwrap();
+    }
+    for secret_file in [
+        grdr_server_config::state_layout::SIGNING_KEY_FILE,
+        grdr_server_config::state_layout::LAKE_KEK_FILE,
+    ] {
+        assert!(
+            !dir.join(name).join(secret_file).exists(),
+            "a replica kept {secret_file}"
+        );
     }
     let security = ServerSecurityConfig {
         operator_token: Some(OPERATOR_TOKEN.into()),

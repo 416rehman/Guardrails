@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "init_backend.rs"]
+mod backend_open;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_model::{CodedError, KeyPurpose, SigningKeypairExt as _, error::CODE_STORE_IO};
 use grdr_ports::ProfileKind;
 use jiff::Timestamp;
@@ -26,6 +28,7 @@ use super::{
     AppState, BackendTrust, SeedMode, StorageBackend, StoreData, kv, surfaces_respond_store,
     validate_backend_endpoints, write_revision,
 };
+use backend_open::{open_directory, open_signing_key_and_storage};
 
 pub(crate) struct OpenOrganisationArgs<'a> {
     pub(crate) backend: StorageBackend,
@@ -265,73 +268,14 @@ impl AppState {
         } else {
             StorageBackend::Memory
         };
-        let signing_key = match &backend {
-            StorageBackend::Disk(dir) => load_or_create_keypair(
-                &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in --data-dir.",
-                )
-            })?,
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => load_or_create_keypair(
-                &state_dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in state directory.",
-                )
-            })?,
-            StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed generating ephemeral signing key: {e}"),
-                    "Check OS entropy availability.",
-                )
-            })?,
-        };
-
-        let policy = backend.transport_policy()?;
-        let storage = match &backend {
-            StorageBackend::Disk(dir) => Some(Arc::new(match reused_dir_lock {
-                Some(dir_lock) => EmbeddedStorage::open_with_dir_lock(dir, org, dir_lock)?,
-                None => EmbeddedStorage::open(dir, org)?,
-            })),
-            StorageBackend::Memory => None,
-            StorageBackend::Ha {
-                postgres_dsn,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_ha(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                org,
-                policy,
-                trust,
-                lease_start,
-            )?)),
-            StorageBackend::Distributed {
-                postgres_dsn,
-                nats_url,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_distributed(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                nats_url,
-                org,
-                policy,
-                trust,
-                lease_start,
-            )?)),
-        };
+        let (signing_key, storage) = open_signing_key_and_storage(
+            &backend,
+            &organisation,
+            &operator_plane,
+            trust,
+            lease_start,
+            reused_dir_lock,
+        )?;
 
         let schema_version = storage
             .as_deref()
@@ -473,6 +417,9 @@ impl AppState {
                 .bus_credentials
                 .map(|secret| Arc::new(zeroize::Zeroizing::new(secret.to_string()))),
             boot_object_store_endpoint: trust.object_store_endpoint.map(ToString::to_string),
+            boot_keys_config: trust
+                .keys_config
+                .map(|secret| Arc::new(zeroize::Zeroizing::new(secret.to_string()))),
             signing_key,
             enrolment_digest_key,
             fleet_replies,
@@ -490,44 +437,5 @@ impl AppState {
             app.seed_demo_credentials(&demo_devices)?;
         }
         Ok(app)
-    }
-}
-
-fn open_directory(
-    backend: &StorageBackend,
-    operator_postgres_dsn: Option<&str>,
-    ca_pem: Option<&str>,
-) -> Result<OrganisationDirectory, CodedError> {
-    let identity_dir = match backend {
-        StorageBackend::Disk(dir) => Some(dir.as_path()),
-        StorageBackend::Ha { state_dir, .. } | StorageBackend::Distributed { state_dir, .. } => {
-            Some(state_dir.as_path())
-        }
-        StorageBackend::Memory => None,
-    };
-    if let Some(dir) = identity_dir {
-        std::fs::create_dir_all(dir).map_err(|error| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Server state directory: {error}"),
-                "Check the data directory and retry.",
-            )
-        })?;
-    }
-    match backend {
-        StorageBackend::Disk(_) | StorageBackend::Memory => {
-            OrganisationDirectory::open_embedded(identity_dir)
-        }
-        StorageBackend::Ha { .. } | StorageBackend::Distributed { .. } => {
-            let dsn = operator_postgres_dsn.ok_or_else(|| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    "The PostgreSQL organisation directory requires an operator database role.",
-                    "Set GRDR_OPERATOR_POSTGRES_DSN to the directory-only role connection string.",
-                )
-            })?;
-            let policy = backend.transport_policy()?;
-            OrganisationDirectory::open_postgres_with_policy(dsn, policy, ca_pem)
-        }
     }
 }

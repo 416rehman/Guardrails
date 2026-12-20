@@ -304,7 +304,10 @@ impl OperatorPlaneState {
                 biased;
                 output = &mut work => return (output, version),
                 _ = renew.tick() => {
-                    let renewed = after(self.organisation_directory.now(), self.fence(), 1)
+                    let renewed = self
+                        .organisation_directory
+                        .database_now()
+                        .and_then(|now| after(now, self.fence().max(1), 1))
                         .and_then(|until| {
                             self.write_shred_claim(org, Expect::Version(version), until)
                         });
@@ -420,15 +423,9 @@ impl OperatorPlaneState {
     /// Removes a deleted organisation's claim, which nothing takes again, while it is still
     /// this replica's own.
     pub(super) fn drop_shred_claim(&self, org: &OrgId, version: u64) -> Result<(), CodedError> {
-        let current = self
-            .kv
-            .get::<ShredClaim>(OPERATOR_SHRED_CLAIMS, org.as_str())
-            .map_err(kv_error)?;
-        if current.is_none_or(|held| held.version != version) {
-            return Ok(());
-        }
         self.kv
-            .delete(OPERATOR_SHRED_CLAIMS, org.as_str())
+            .delete_if_version(OPERATOR_SHRED_CLAIMS, org.as_str(), version)
+            .map(|_| ())
             .map_err(kv_error)
     }
 

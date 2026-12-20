@@ -76,6 +76,21 @@ impl LocalLakeKek {
                 Err(error) => return Err(key_io(error)),
             }
         }
+        let entries = fs::read_dir(&self.directory).map_err(key_io)?;
+        for entry in entries {
+            let entry = entry.map_err(key_io)?;
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|s| s.starts_with(".lake.kek.tmp."))
+            {
+                match fs::remove_file(entry.path()) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(key_io(error)),
+                }
+            }
+        }
         #[cfg(unix)]
         File::open(&self.directory)
             .and_then(|dir| dir.sync_all())
@@ -136,11 +151,17 @@ mod tests {
         let (_, lease) = primary.load().unwrap();
         let (_, second_lease) = primary.load().unwrap();
         let neighbour_lease = neighbour.load().unwrap();
+        let stale_tmp = primary.directory.join(".lake.kek.tmp.9999.abcd");
+        let sibling = primary.directory.join("unrelated.tmp");
+        fs::write(&stale_tmp, b"partial").unwrap();
+        fs::write(&sibling, b"keep").unwrap();
         assert_eq!(primary.destroy().unwrap_err().code, CODE_CONFLICT);
         drop((lease, second_lease));
         primary.destroy().unwrap();
         primary.destroy().unwrap();
         assert!(!primary.directory.join(KEY_FILE).exists());
+        assert!(!stale_tmp.exists());
+        assert!(sibling.exists());
         assert!(primary.load().is_err());
         assert!(neighbour.load().is_ok());
         drop(neighbour_lease);

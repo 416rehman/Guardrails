@@ -15,6 +15,7 @@ use super::super::organisation::OrganisationDirectory;
 
 const PER_ORG_STATE_FILES: &[&str] = &[
     state_layout::SIGNING_KEY_FILE,
+    state_layout::ENROLMENT_DIGEST_KEY_FILE,
     state_layout::FEDERATION_FILE,
     state_layout::DEPLOYMENT_ID_FILE,
     state_layout::RESPOND_FILE,

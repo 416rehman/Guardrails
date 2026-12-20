@@ -239,6 +239,7 @@ pub struct AppState {
     pub(crate) boot_ca_pem: Option<String>,
     pub(crate) boot_bus_credentials: Option<Arc<zeroize::Zeroizing<String>>>,
     pub(crate) boot_object_store_endpoint: Option<String>,
+    pub(crate) boot_keys_config: Option<Arc<zeroize::Zeroizing<String>>>,
     pub signing_key: SigningKeypair,
     /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
     pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,

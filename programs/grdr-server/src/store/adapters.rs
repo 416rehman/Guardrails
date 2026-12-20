@@ -41,6 +41,14 @@ impl ServerRelational {
         Ok(std::sync::Arc::new(store))
     }
 
+    /// The installation's key-value rows, for records every replica reads.
+    pub(crate) fn kv_repo(&self) -> &dyn KvSnapshotRepo {
+        match self {
+            Self::Sqlite(store) => store.as_ref(),
+            Self::Postgres(store) => store.as_ref(),
+        }
+    }
+
     pub(crate) fn schema_status(&self) -> Result<SchemaStatus, CodedError> {
         match self {
             Self::Sqlite(store) => store.schema_status(),
