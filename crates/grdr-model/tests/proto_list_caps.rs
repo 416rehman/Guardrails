@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use buffa::Message as _;
 use grdr_model::KeyPurpose;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::proto_conv::{
@@ -144,6 +145,28 @@ fn run_pack_caps() -> Result<(), String> {
             ..Default::default()
         }),
         "pack.rules",
+    )?;
+
+    let reads_cap = to_len(caps()?.pack_declared_reads)?;
+    let distinct_reads: Vec<String> = (0..reads_cap).map(|i| format!("r{i}")).collect();
+    let ok_reads = pb::PolicyPack {
+        declared_reads: distinct_reads,
+        ..Default::default()
+    };
+    let encoded = ok_reads.encode_to_vec();
+    let decoded = pb::PolicyPack::decode_from_slice(&encoded)
+        .map_err(|e| format!("PolicyPack buffa decode failed: {e}"))?;
+    check_len(
+        proto_to_pack(decoded)?.declared_reads.len(),
+        reads_cap,
+        "pack.declared_reads",
+    )?;
+    check_over_limit(
+        proto_to_pack(pb::PolicyPack {
+            declared_reads: vec!["resource.classes".into(); reads_cap.saturating_add(1)],
+            ..Default::default()
+        }),
+        "pack.declared_reads",
     )
 }
 

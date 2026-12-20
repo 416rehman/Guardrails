@@ -6974,6 +6974,16 @@ pub struct PolicyPack {
         skip_serializing_if = "::core::option::Option::is_none"
     )]
     pub signature: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Declared Cedar read paths required by rules in this pack.
+    ///
+    /// Field 9: `declared_reads`
+    #[serde(
+        rename = "declaredReads",
+        alias = "declared_reads",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub declared_reads: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -6989,6 +6999,7 @@ impl ::core::fmt::Debug for PolicyPack {
             .field("rules", &self.rules)
             .field("key_id", &self.key_id)
             .field("signature", &self.signature)
+            .field("declared_reads", &self.declared_reads)
             .finish()
     }
 }
@@ -7070,6 +7081,9 @@ impl ::buffa::Message for PolicyPack {
         if let Some(ref v) = self.signature {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        for v in &self.declared_reads {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -7108,6 +7122,9 @@ impl ::buffa::Message for PolicyPack {
         }
         if let Some(ref v) = self.signature {
             ::buffa::types::put_string_field(8u32, v, buf);
+        }
+        for v in &self.declared_reads {
+            ::buffa::types::put_string_field(9u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -7191,6 +7208,17 @@ impl ::buffa::Message for PolicyPack {
                     buf,
                 )?;
             }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.declared_reads.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -7207,6 +7235,7 @@ impl ::buffa::Message for PolicyPack {
         self.rules.clear();
         self.key_id = ::core::option::Option::None;
         self.signature = ::core::option::Option::None;
+        self.declared_reads.clear();
         self.__buffa_unknown_fields.clear();
     }
 }

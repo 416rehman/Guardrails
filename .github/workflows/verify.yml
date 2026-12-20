@@ -13,6 +13,7 @@ name: verify
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -28,6 +29,7 @@ concurrency:
 jobs:
   plan:
     name: Plan the run
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -81,13 +83,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
+          EVENT_VISIBILITY: ${{ github.event.repository.visibility }}
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           LINUX: '["ubuntu-26.04"]'
           ALL_SYSTEMS: '["ubuntu-26.04", "macos-26", "windows-2025"]'
         run: |
-          visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
+          visibility="$EVENT_VISIBILITY"
+          if [ -z "$visibility" ]; then
+            visibility=$(gh api "repos/$REPOSITORY" --jq .visibility)
+          fi
           systems="$LINUX"
           if [ "$visibility" = public ]; then systems="$ALL_SYSTEMS"; fi
           run=true
@@ -178,6 +184,7 @@ jobs:
 
   tree-paths:
     name: Tree, matcher and toolchain readers (seeded fixtures)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

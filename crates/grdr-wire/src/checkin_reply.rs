@@ -252,6 +252,7 @@ mod tests {
             version: "1.0.0".into(),
             channel: "test".into(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

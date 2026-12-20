@@ -129,6 +129,7 @@ fn engine_allows(rule_id: &str) -> EngineResultFrame {
         retry_token: None,
         required_grade: None,
         approval_context: None,
+        approval_denied: false,
         request_id: "req-floor-grant".to_owned(),
         attempt_id: "att-floor-grant".to_owned(),
         verdict: WireVerdict::Allow as i32,

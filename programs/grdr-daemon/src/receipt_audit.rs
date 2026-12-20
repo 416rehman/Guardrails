@@ -406,6 +406,37 @@ pub(crate) fn record_decision_audit_with_lineage(
     workload: Option<&grdr_model::Workload>,
     fsync_snapshots_on_allow: bool,
 ) -> Result<DecideVerdictFrame, String> {
+    record_decision_audit_with_trust(
+        guard,
+        attempt_id,
+        receipt_id,
+        req,
+        resolved,
+        out,
+        now,
+        principal,
+        origin,
+        crate::decision_mcp::TrustedMcpBroker::from_origin(origin),
+        workload,
+        fsync_snapshots_on_allow,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_decision_audit_with_trust(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    receipt_id: String,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    out: EngineOutcome,
+    now: Timestamp,
+    principal: CallerPrincipal,
+    origin: DecisionOrigin,
+    mcp_trust: crate::decision_mcp::TrustedMcpBroker,
+    workload: Option<&grdr_model::Workload>,
+    fsync_snapshots_on_allow: bool,
+) -> Result<DecideVerdictFrame, String> {
     if out.authored_records.len() > MAX_ENGINE_AUTHORED_RECORDS {
         return Err("GRDR-DAEM-0002: engine authored record count exceeded cap".to_string());
     }
@@ -450,8 +481,9 @@ pub(crate) fn record_decision_audit_with_lineage(
     let claimed_session = resolved.and_then(|r| r.claimed_session_id.clone());
     let root_session = resolved.map(|r| r.root_session_id.clone());
     let claimed_for_cp = crate::decision_outcome::claimed_session_for_payload(origin, resolved);
-    let control_point = crate::decision_outcome::effective_model_control_point_for_session(
+    let control_point = crate::decision_outcome::effective_model_control_point_with_trust(
         origin,
+        mcp_trust,
         req,
         claimed_for_cp,
     );
@@ -550,6 +582,7 @@ pub(crate) fn record_decision_audit_with_lineage(
         labels: out.labels,
         claimed_session_id: claimed_out,
         root_session_id: root_out,
+        approval_denied: out.approval_denied,
     })
 }
 
@@ -662,6 +695,7 @@ mod tests {
                 retry_token: None,
                 required_grade: None,
                 approval_context: None,
+                approval_denied: false,
                 request_id: "req-forged".to_string(),
                 attempt_id: "att-forged".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -691,6 +725,7 @@ mod tests {
                 retry_token: None,
                 required_grade: None,
                 approval_context: None,
+                approval_denied: false,
                 request_id: "req-mismatched".to_string(),
                 attempt_id: "att-mismatched".to_string(),
                 verdict: WireVerdict::Allow as i32,
@@ -760,6 +795,7 @@ mod tests {
             retry_token: None,
             required_grade: None,
             approval_context: None,
+            approval_denied: false,
             request_id: "req-ok".to_string(),
             attempt_id: "att-ok".to_string(),
             verdict: WireVerdict::Allow as i32,
@@ -960,6 +996,7 @@ mod tests {
                     retry_token: None,
                     required_grade: None,
                     approval_context: None,
+                    approval_denied: false,
                     request_id: "req-consume-once".to_string(),
                     attempt_id: "att-consume-once".to_string(),
                     verdict: WireVerdict::Allow as i32,
