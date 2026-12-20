@@ -29,8 +29,10 @@ use grdr_update::{
 use jiff::Timestamp;
 
 use crate::airgap::airgap_ceremony::{
-    CeremonyKindCli, CeremonyOutcome, CeremonyPhase, KeysCeremonyArgs, MirrorVouchArgs,
-    run_keys_ceremony, run_mirror_vouch, run_mirror_vouch_with, run_place,
+    CeremonyKindCli, CeremonyOutcome, CeremonyPhase, KeysCeremonyArgs, run_keys_ceremony, run_place,
+};
+use crate::airgap::airgap_mirror_vouch::{
+    MirrorVouchArgs, run_mirror_vouch, run_mirror_vouch_with,
 };
 use crate::airgap::server_keys::{
     KeyStore, KeysBackendArgs, KeysRotateRootArgs, ServerProfileArg, rotate_root,

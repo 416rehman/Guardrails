@@ -162,6 +162,7 @@ fn sample_req(
             sandbox_sid: "S-1-15-2-1001".into(),
             extra_allow_env: Vec::new(),
             macos_supervise: None,
+            trust_bundle: None,
         },
         guard,
     )
