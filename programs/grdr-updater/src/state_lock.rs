@@ -75,9 +75,7 @@ mod tests {
         std::fs::write(&target, b"keep").unwrap();
         std::os::unix::fs::symlink(&target, dir.join(LOCK_FILE)).unwrap();
 
-        let err = StateLock::acquire(&dir)
-            .err()
-            .expect("symlinked updater.lock must be refused");
+        let err = StateLock::acquire(&dir).expect_err("symlinked updater.lock must be refused");
         assert_eq!(err.code(), "GRDR-UPDATER-0011");
         assert_eq!(std::fs::read(&target).unwrap(), b"keep");
         let _ = std::fs::remove_dir_all(&dir);
