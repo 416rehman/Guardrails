@@ -560,6 +560,7 @@ mod tests {
             snapshot: WindowsTelemetryRegistrySnapshot::default(),
         };
         let processes = MockProcesses(Vec::new());
+        let install = plain_install();
         let failed = InstallApplyRecord::Failed {
             code: "GRDR-INST-0001".into(),
             reason: "GRDR-INST-0001: line 3: unknown field `key`".into(),
@@ -578,6 +579,7 @@ mod tests {
             install_apply: Some(&failed),
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &tls,
             telemetry_reader: &telemetry,
