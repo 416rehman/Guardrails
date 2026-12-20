@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "webhook_ed25519"
+transport = "http_post"
+codec = "standard_webhook"
+streams = ["finding", "decision", "approval", "audit"]
+
+[auth]
+schemes = ["none", "bearer", "api_key", "basic", "header", "oauth2_client_credentials"]

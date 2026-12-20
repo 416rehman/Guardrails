@@ -236,6 +236,10 @@ pub(crate) fn try_build_console_router_with_federation(
             get(rpc::inventory::list_artifacts).post(rpc::inventory::list_artifacts),
         )
         .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
+            get(rpc::inventory::get_inventory_summary).post(rpc::inventory::get_inventory_summary),
+        )
+        .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
             get(rpc::inventory::get_connect_config).post(rpc::inventory::get_connect_config),
         )
@@ -405,6 +409,9 @@ pub(crate) fn try_build_console_router_with_federation(
         .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             require_console_auth,
+        ))
+        .layer(middleware::from_fn(
+            crate::federation::scim_error_envelope_middleware,
         ));
 
     let browser_routes = Router::new()

@@ -16,13 +16,14 @@ pub enum LiveTopic {
     InventoryUpdateReport,
     ResponseAction,
     ScimSponsorDeprovisioned,
+    ScimSponsorDeleted,
     OperatorStateUpdated,
     UplinkBatch,
     Resync,
 }
 
 impl LiveTopic {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::SessionVerdict,
         Self::ApprovalDecided,
         Self::PolicyChanged,
@@ -34,6 +35,7 @@ impl LiveTopic {
         Self::InventoryUpdateReport,
         Self::ResponseAction,
         Self::ScimSponsorDeprovisioned,
+        Self::ScimSponsorDeleted,
         Self::OperatorStateUpdated,
         Self::UplinkBatch,
         Self::Resync,
@@ -53,6 +55,7 @@ impl LiveTopic {
             Self::InventoryUpdateReport => "inventory.update_report",
             Self::ResponseAction => "response.action",
             Self::ScimSponsorDeprovisioned => "scim.sponsor.deprovisioned",
+            Self::ScimSponsorDeleted => "scim.sponsor.deleted",
             Self::OperatorStateUpdated => "operator.state.updated",
             Self::UplinkBatch => "uplink.batch",
             Self::Resync => "resync",
@@ -73,6 +76,7 @@ impl LiveTopic {
             "inventory.update_report" => Some(Self::InventoryUpdateReport),
             "response.action" => Some(Self::ResponseAction),
             "scim.sponsor.deprovisioned" => Some(Self::ScimSponsorDeprovisioned),
+            "scim.sponsor.deleted" => Some(Self::ScimSponsorDeleted),
             "operator.state.updated" => Some(Self::OperatorStateUpdated),
             "uplink.batch" => Some(Self::UplinkBatch),
             "resync" => Some(Self::Resync),

@@ -18,8 +18,8 @@ use super::resources::{
 use super::resources_ops::{finding_to_proto, kill_switch_to_proto, user_to_proto};
 use crate::{
     BrowserAppPolicy, ConnectConfigResponse, DeploymentKey, HealthResponse, IntegrationEntry,
-    LiveEvent, MdmRenderResponse, OverviewResponse, QueryCellValue, QuerySampleResponse,
-    ReplaySummary, StorageMode, UserDetailResponse, UserIntentDescriptor,
+    InventorySummary, LiveEvent, MdmRenderResponse, OverviewResponse, QueryCellValue,
+    QuerySampleResponse, ReplaySummary, StorageMode, UserDetailResponse, UserIntentDescriptor,
 };
 
 pub fn health_to_proto(h: &HealthResponse) -> api_pb::overview::GetHealthResponse {
@@ -191,6 +191,35 @@ pub fn integration_to_proto(i: &IntegrationEntry) -> api_pb::inventory::Integrat
                 detail: c.detail.clone(),
             })
             .collect(),
+    }
+}
+
+pub fn inventory_summary_to_proto(
+    s: &InventorySummary,
+    revision: Option<pb::RevisionMeta>,
+) -> api_pb::inventory::GetInventorySummaryResponse {
+    api_pb::inventory::GetInventorySummaryResponse {
+        device_count: s.device_count,
+        online_device_count: s.online_device_count,
+        agent_count: s.agent_count,
+        agent_discovery_only_count: s.agent_discovery_only_count,
+        agent_hook_count: s.agent_hook_count,
+        agent_sandboxed_count: s.agent_sandboxed_count,
+        mcp_server_count: s.mcp_server_count,
+        mcp_pinned_count: s.mcp_pinned_count,
+        mcp_stdio_count: s.mcp_stdio_count,
+        artifact_count: s.artifact_count,
+        artifact_flagged_count: s.artifact_flagged_count,
+        artifact_pinned_count: s.artifact_pinned_count,
+        agent_kinds: s
+            .agent_kinds
+            .iter()
+            .map(|k| api_pb::inventory::AgentKindCount {
+                kind: k.kind.clone(),
+                count: k.count,
+            })
+            .collect(),
+        revision,
     }
 }
 

@@ -5,7 +5,7 @@
 import type { MessageKey } from "./generated";
 
 export type RouteScope = "device" | "operator" | "organisation" | "provider";
-export type LiveTopic = "session.verdict" | "approval.decided" | "policy.changed" | "inventory.device" | "finding.updated" | "kill_switch.updated" | "privacy.updated" | "support.access" | "inventory.update_report" | "response.action" | "scim.sponsor.deprovisioned" | "operator.state.updated" | "uplink.batch" | "resync";
+export type LiveTopic = "session.verdict" | "approval.decided" | "policy.changed" | "inventory.device" | "finding.updated" | "kill_switch.updated" | "privacy.updated" | "support.access" | "inventory.update_report" | "response.action" | "scim.sponsor.deprovisioned" | "scim.sponsor.deleted" | "operator.state.updated" | "uplink.batch" | "resync";
 export type AttentionKind = "approvals" | "incidents" | "unknown_agents";
 export type RouteRequirement = "daemon" | "server" | "provider" | "operator-api";
 
@@ -41,6 +41,7 @@ export const TOPIC_QUERY_KEYS: Readonly<Record<LiveTopic, readonly string[] | "a
   "inventory.update_report": ["devices", "devicesPage"],
   "response.action": ["killSwitch", "incidents", "incidentsPage", "overview"],
   "scim.sponsor.deprovisioned": ["users", "usersPage", "userDetail", "devices", "devicesPage", "overview"],
+  "scim.sponsor.deleted": ["users", "usersPage", "userDetail", "devices", "devicesPage", "overview"],
   "operator.state.updated": "all",
   "uplink.batch": "all",
   "resync": "all",

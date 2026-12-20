@@ -76,6 +76,10 @@ id = "scim.sponsor.deprovisioned"
 query_keys = ["users", "usersPage", "userDetail", "devices", "devicesPage", "overview"]
 
 [[topic]]
+id = "scim.sponsor.deleted"
+query_keys = ["users", "usersPage", "userDetail", "devices", "devicesPage", "overview"]
+
+[[topic]]
 id = "operator.state.updated"
 invalidates_all = true
 
