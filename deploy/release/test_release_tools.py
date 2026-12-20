@@ -1148,13 +1148,16 @@ class ReleaseToolsTests(unittest.TestCase):
         committed = (rt.ROOT / "deploy" / "packaging" / "install.toml").read_text("utf-8").replace("\r\n", "\n")
         self.assertEqual(committed, shipped_rendered)
         shipped_doc = tomllib.loads(shipped_rendered)
+        self.assertEqual(shipped_doc["schema"], "grdr.install.v1alpha1")
         self.assertEqual(shipped_doc["updates"]["channel"], "stable")
         self.assertEqual(len(shipped_doc["updates"]["sources"]), 3)
-        self.assertEqual(shipped_doc["trust"]["initial_root_path"], "deploy/release/tuf/1.root.json")
+        self.assertEqual(shipped_doc["updates"]["project_root"], "project-root.json")
+        self.assertNotIn("trust", shipped_doc)
 
         partner_dist = rt.ROOT / "tests" / "fixtures" / "partner-dist.toml"
         partner_rendered = rt.render_default_install_config(partner_dist)
         partner_doc = tomllib.loads(partner_rendered)
+        self.assertEqual(partner_doc["schema"], "grdr.install.v1alpha1")
         self.assertEqual(partner_doc["updates"]["channel"], "beta")
         self.assertEqual(
             partner_doc["updates"]["sources"],
@@ -1168,29 +1171,100 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertEqual(partner_doc["endpoints"]["status_origin"], "https://status.partner.example")
         self.assertEqual(partner_doc["endpoints"]["enrol_origin"], "https://enrol.partner.example")
         self.assertEqual(partner_doc["endpoints"]["telemetry_origin"], "https://telemetry.partner.example")
-        self.assertEqual(partner_doc["trust"]["initial_root_path"], "partner/tuf/1.root.json")
-        self.assertEqual(partner_doc["trust"]["trusted_root_path"], "partner/sigstore/trusted_root.json")
+        self.assertEqual(partner_doc["updates"]["project_root"], "project-root.json")
         self.assertEqual(
-            partner_doc["trust"]["linux_pgp_keyring_path"],
+            partner_doc["updates"]["pgp_keyring"],
             "/etc/partner-shield/release-signing.asc",
         )
         for forbidden in ("416rehman", "guardrailshq", "jsdelivr.net", "github.com"):
             self.assertNotIn(forbidden, partner_rendered)
 
+        base_dist = (rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8")
         with tempfile.TemporaryDirectory() as tmp:
-            dup_dist = Path(tmp) / "dist.toml"
-            dup_dist.write_text(
-                (rt.ROOT / "deploy" / "release" / "dist.toml")
-                .read_text("utf-8")
-                .replace(
-                    'docs_origin = "https://416rehman.github.io/Guardrails"',
-                    'release_origin = "https://dup.example"\ndocs_origin = "https://416rehman.github.io/Guardrails"',
-                    1,
+            for label, mutated, pattern in [
+                (
+                    "dup-key",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'release_origin = "https://dup.example"\ndocs_origin = "https://416rehman.github.io/Guardrails"',
+                        1,
+                    ),
+                    "must not duplicate update origin",
                 ),
+                (
+                    "http-source",
+                    base_dist.replace(
+                        'uri = "https://416rehman.github.io/Guardrails/tuf"',
+                        'uri = "http://416rehman.github.io/Guardrails/tuf"',
+                        1,
+                    ),
+                    "https://",
+                ),
+                (
+                    "userinfo",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://u:p@docs.example"',
+                        1,
+                    ),
+                    "userinfo",
+                ),
+                (
+                    "canonical-dup",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://416REHMAN.github.io.:443/Guardrails/tuf/"',
+                        1,
+                    ),
+                    "appears twice",
+                ),
+                (
+                    "dup-id",
+                    base_dist.replace(
+                        'id = "project-github-releases"',
+                        'id = "project-github-pages"',
+                        1,
+                    ),
+                    "duplicate",
+                ),
+                (
+                    "bool-priority",
+                    base_dist.replace("priority = 10", "priority = true", 1),
+                    "u32 integer",
+                ),
+                (
+                    "negative-priority",
+                    base_dist.replace("priority = 10", "priority = -1", 1),
+                    "u32 integer",
+                ),
+                (
+                    "traversal-trust",
+                    base_dist.replace(
+                        'initial_root_path = "deploy/release/tuf/1.root.json"',
+                        'initial_root_path = "../1.root.json"',
+                        1,
+                    ),
+                    "dot segments",
+                ),
+                (
+                    "missing-targets",
+                    base_dist.replace('role = "targets"', 'role = "mirror"'),
+                    "role = 'targets'",
+                ),
+            ]:
+                bad_dist = Path(tmp) / f"{label}.toml"
+                bad_dist.write_text(mutated, "utf-8")
+                with self.assertRaisesRegex(ValueError, pattern):
+                    rt.render_default_install_config(bad_dist)
+
+            unicode_dist = Path(tmp) / "unicode.toml"
+            unicode_dist.write_text(
+                base_dist.replace('channel_default = "stable"', 'channel_default = "café🔒"', 1),
                 "utf-8",
             )
-            with self.assertRaisesRegex(ValueError, "must not duplicate update origin"):
-                rt.render_default_install_config(dup_dist)
+            unicode_rendered = rt.render_default_install_config(unicode_dist)
+            self.assertNotIn("\\ud", unicode_rendered.lower())
+            self.assertEqual(tomllib.loads(unicode_rendered)["updates"]["channel"], "café🔒")
 
     def test_user_install_bundle_completeness_requires_install_script_and_sig(self) -> None:
         fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"

@@ -144,15 +144,22 @@ fn load_source_url(repo_root: &Path) -> Result<String, GenError> {
     let file = "deploy/release/dist.toml";
     let doc = parse_toml_file(&repo_root.join(file))?;
     let sources = req_table_array(&doc, "updates.sources", file)?;
-    let mut best: Option<(i64, String)> = None;
+    let mut best: Option<(u32, String)> = None;
     for source in sources {
         if opt_str(source, "role").as_deref() != Some("targets") {
             continue;
         }
-        let priority = source
-            .get("priority")
-            .and_then(TomlValue::as_i64)
-            .unwrap_or(i64::MAX);
+        let priority = match source.get("priority") {
+            None => 100_u32,
+            Some(value) => value
+                .as_i64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| GenError::Validation {
+                    file: file.to_owned(),
+                    detail: "updates.sources.priority must be a non-negative 32-bit integer"
+                        .to_owned(),
+                })?,
+        };
         let uri = req_str(source, "uri", file)?;
         if best.as_ref().is_none_or(|(cur, _)| priority < *cur) {
             best = Some((priority, uri));

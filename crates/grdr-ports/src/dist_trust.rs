@@ -96,13 +96,7 @@ fn validate_windows_subjects(values: &[String]) -> Result<(), CodedError> {
 }
 
 fn validate_repo_path(field: &str, path: &str) -> Result<(), CodedError> {
-    let parsed = Path::new(path);
-    let safe_relative = !path.trim().is_empty()
-        && !path.chars().any(char::is_control)
-        && parsed
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    if !safe_relative {
+    if !is_safe_posix_path(path, false) {
         return Err(cfg_err(format!("dist.toml invalid `trust.{field}`")));
     }
     Ok(())
@@ -112,15 +106,26 @@ fn validate_keyring_path(path: &str) -> Result<(), CodedError> {
     if path.is_empty() {
         return Ok(());
     }
-    if path.trim().is_empty() || has_unsafe_path_part(path) {
+    if !is_safe_posix_path(path, true) {
         return Err(cfg_err("dist.toml invalid `trust.linux_pgp_keyring_path`"));
     }
     Ok(())
 }
 
-fn has_unsafe_path_part(path: &str) -> bool {
-    path.chars().any(char::is_control)
-        || Path::new(path)
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
+fn is_safe_posix_path(path: &str, allow_absolute: bool) -> bool {
+    if path.trim().is_empty() || path.contains('\\') || path.chars().any(char::is_control) {
+        return false;
+    }
+    if path.split(['/', '\\']).any(|seg| seg == ".." || seg == ".") {
+        return false;
+    }
+    let parsed = Path::new(path);
+    if parsed.is_absolute() && !allow_absolute {
+        return false;
+    }
+    parsed.components().all(|c| match c {
+        Component::Normal(_) => true,
+        Component::RootDir => allow_absolute,
+        Component::CurDir | Component::ParentDir | Component::Prefix(_) => false,
+    })
 }

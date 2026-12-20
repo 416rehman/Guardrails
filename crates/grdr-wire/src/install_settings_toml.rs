@@ -1,61 +1,267 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Minimal bounded `install.toml` parser helpers for endpoint update configuration.
+//! Serde/TOML parser and path-safety helpers for endpoint `install.toml` settings.
 
 use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use grdr_model::{InstallProfile, UpdateAuthority};
+use serde::Deserialize;
 
-use crate::install_settings::{InstallNetworkMode, InstallSettings};
+use crate::install_settings::{
+    InstallEndpoints, InstallNetworkMode, InstallSettings, MAX_INSTALL_CONFIG_BYTES,
+    PROJECT_ROOT_FILENAME,
+};
 
-/// Parse strict minimal TOML keys defined by `install.toml` without pulling an extra parser crate.
+#[derive(Debug, Default, Deserialize)]
+struct RawInstallDoc {
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    update_authority: Option<String>,
+    #[serde(default)]
+    pgp_keyring: Option<String>,
+    #[serde(default)]
+    pgp_keyring_path: Option<String>,
+    #[serde(default)]
+    install: Option<RawInstallSection>,
+    #[serde(default)]
+    updates: Option<RawUpdatesSection>,
+    #[serde(default)]
+    network: Option<RawNetworkSection>,
+    #[serde(default)]
+    endpoints: Option<RawEndpointsSection>,
+    #[serde(default)]
+    trust: Option<RawTrustSection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawInstallSection {
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    update_authority: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawUpdatesSection {
+    #[serde(default)]
+    authority: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    pin: Option<String>,
+    #[serde(default)]
+    pin_version: Option<String>,
+    #[serde(default)]
+    paused: Option<bool>,
+    #[serde(default)]
+    consistent_snapshots: Option<bool>,
+    #[serde(default)]
+    sources: Option<Vec<String>>,
+    #[serde(default)]
+    project_root: Option<String>,
+    #[serde(default)]
+    project_root_path: Option<String>,
+    #[serde(default)]
+    pgp_keyring: Option<String>,
+    #[serde(default)]
+    pgp_keyring_path: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawNetworkSection {
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    allow: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawEndpointsSection {
+    #[serde(default)]
+    docs_origin: Option<String>,
+    #[serde(default)]
+    status_origin: Option<String>,
+    #[serde(default)]
+    enrol_origin: Option<String>,
+    #[serde(default)]
+    telemetry_origin: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawTrustSection {
+    #[serde(default)]
+    initial_root_path: Option<String>,
+    #[serde(default)]
+    trusted_root_path: Option<String>,
+    #[serde(default)]
+    linux_pgp_keyring_path: Option<String>,
+}
+
+/// Parses `install.toml` strictly via the shared `toml` crate, failing closed to
+/// `InstallNetworkMode::Isolated` with `parse_error` set on malformed or oversized input.
 #[must_use]
 pub fn parse_install_toml(raw: &str) -> InstallSettings {
-    let mut cfg = InstallSettings::default();
-    let mut section = String::new();
-    let mut lines = raw.lines();
-    while let Some(raw_line) = lines.next() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = sec.trim().to_ascii_lowercase();
-            continue;
-        }
-        let Some((lhs, rhs)) = line.split_once('=') else {
-            continue;
-        };
-        let key = lhs.trim().to_ascii_lowercase();
-        let mut val = rhs.trim().to_owned();
-        if val.starts_with('[') && array_bracket_depth(&val) > 0 {
-            for next_raw in lines.by_ref() {
-                let next_clean = strip_toml_comment(next_raw).trim();
-                if next_clean.is_empty() {
-                    continue;
-                }
-                val.push(' ');
-                val.push_str(next_clean);
-                if array_bracket_depth(&val) == 0 {
-                    break;
-                }
-            }
-        }
-        apply_install_kv(&mut cfg, &section, &key, &val);
+    parse_install_toml_strict(raw).unwrap_or_else(|detail| InstallSettings {
+        network_mode: Some(InstallNetworkMode::Isolated),
+        parse_error: Some(detail),
+        ..InstallSettings::default()
+    })
+}
+
+/// Parses and validates `install.toml` strictly via the shared `toml` crate.
+pub fn parse_install_toml_strict(raw: &str) -> Result<InstallSettings, String> {
+    if raw.len() > MAX_INSTALL_CONFIG_BYTES {
+        return Err(format!(
+            "install.toml exceeds {MAX_INSTALL_CONFIG_BYTES} bytes"
+        ));
     }
-    cfg
+    let doc: RawInstallDoc = toml::from_str(raw).map_err(|err| format_toml_err(raw, &err))?;
+    let mut cfg = InstallSettings::default();
+
+    let raw_profile = doc
+        .install
+        .as_ref()
+        .and_then(|s| s.profile.as_deref())
+        .or(doc.profile.as_deref());
+    if let Some(p) = raw_profile {
+        cfg.profile = Some(
+            p.trim()
+                .to_ascii_lowercase()
+                .parse::<InstallProfile>()
+                .map_err(|_| format!("invalid install profile `{p}`"))?,
+        );
+    }
+
+    let raw_authority = doc
+        .updates
+        .as_ref()
+        .and_then(|s| s.authority.as_deref())
+        .or_else(|| {
+            doc.install
+                .as_ref()
+                .and_then(|s| s.update_authority.as_deref())
+        })
+        .or(doc.update_authority.as_deref());
+    if let Some(a) = raw_authority {
+        cfg.update_authority = Some(
+            a.trim()
+                .parse::<UpdateAuthority>()
+                .map_err(|_| format!("invalid update authority `{a}`"))?,
+        );
+    }
+
+    if let Some(updates) = doc.updates {
+        cfg.updates_enabled = updates.enabled;
+        cfg.channel = clean_non_empty(updates.channel);
+        cfg.pin_version = clean_non_empty(updates.pin.or(updates.pin_version));
+        cfg.paused = updates.paused;
+        cfg.consistent_snapshots = updates.consistent_snapshots;
+        if let Some(sources) = updates.sources {
+            cfg.update_sources = validate_string_list("updates.sources", sources)?;
+            cfg.update_sources_set = true;
+        }
+        if let Some(root) = updates.project_root.or(updates.project_root_path) {
+            cfg.project_root_path = Some(parse_safe_path("updates.project_root", &root)?);
+        }
+        if let Some(keyring) = updates.pgp_keyring.or(updates.pgp_keyring_path) {
+            cfg.pgp_keyring_path = Some(parse_safe_path("updates.pgp_keyring", &keyring)?);
+        }
+    }
+
+    if cfg.pgp_keyring_path.is_none()
+        && let Some(keyring) = doc.pgp_keyring.or(doc.pgp_keyring_path)
+    {
+        cfg.pgp_keyring_path = Some(parse_safe_path("pgp_keyring", &keyring)?);
+    }
+
+    if let Some(trust) = doc.trust {
+        if cfg.project_root_path.is_none()
+            && let Some(root) = clean_non_empty(trust.initial_root_path)
+        {
+            cfg.project_root_path = Some(parse_safe_path("trust.initial_root_path", &root)?);
+        }
+        if let Some(trusted) = clean_non_empty(trust.trusted_root_path) {
+            cfg.trusted_root_path = Some(parse_safe_path("trust.trusted_root_path", &trusted)?);
+        }
+        if cfg.pgp_keyring_path.is_none()
+            && let Some(keyring) = clean_non_empty(trust.linux_pgp_keyring_path)
+        {
+            cfg.pgp_keyring_path = Some(parse_safe_path("trust.linux_pgp_keyring_path", &keyring)?);
+        }
+    }
+
+    if let Some(endpoints) = doc.endpoints {
+        cfg.endpoints = InstallEndpoints {
+            docs_origin: clean_non_empty(endpoints.docs_origin),
+            status_origin: clean_non_empty(endpoints.status_origin),
+            enrol_origin: clean_non_empty(endpoints.enrol_origin),
+            telemetry_origin: clean_non_empty(endpoints.telemetry_origin),
+        };
+    }
+
+    if let Some(network) = doc.network {
+        if let Some(mode) = network.mode {
+            cfg.network_mode = Some(match mode.trim().to_ascii_lowercase().as_str() {
+                "isolated" => InstallNetworkMode::Isolated,
+                "standard" => InstallNetworkMode::Standard,
+                other => return Err(format!("invalid network.mode `{other}`")),
+            });
+        }
+        if let Some(allow) = network.allow {
+            cfg.network_allow = validate_string_list("network.allow", allow)?;
+            cfg.network_allow_set = true;
+        }
+    }
+
+    Ok(cfg)
 }
 
 pub(crate) fn is_safe_path_str(raw: &str) -> bool {
-    !raw.is_empty()
-        && !raw.chars().any(char::is_control)
-        && !raw.contains('\0')
-        && !Path::new(raw)
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    if trimmed
+        .split(['/', '\\'])
+        .any(|seg| seg == ".." || seg == ".")
+    {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return !trimmed.contains('\\')
+            && path.components().all(|c| matches!(c, Component::Normal(_)));
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let mut saw_disk = false;
+        let mut saw_root = false;
+        for comp in path.components() {
+            match comp {
+                Component::Prefix(prefix) if matches!(prefix.kind(), Prefix::Disk(_)) => {
+                    saw_disk = true;
+                }
+                Component::RootDir => saw_root = true,
+                Component::Normal(_) => {}
+                _ => return false,
+            }
+        }
+        saw_disk && saw_root
+    }
+    #[cfg(not(windows))]
+    {
+        !trimmed.contains('\\')
+            && path
+                .components()
+                .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+    }
 }
 
 pub(crate) fn is_existing_regular_file(path: &Path) -> bool {
@@ -97,237 +303,89 @@ pub(crate) fn read_regular_bounded_utf8(path: &Path, max_bytes: usize) -> Option
     String::from_utf8(buf).ok()
 }
 
-fn parse_toml_bool(val: &str) -> Option<bool> {
-    match val {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
+fn clean_non_empty(value: Option<String>) -> Option<String> {
+    value.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+fn validate_string_list(field: &str, items: Vec<String>) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            return Err(format!("`{field}` must not contain empty entries"));
+        }
+        out.push(trimmed.to_owned());
+    }
+    Ok(out)
+}
+
+fn parse_safe_path(field: &str, raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if !is_safe_path_str(trimmed) {
+        return Err(format!("unsafe path in `{field}`"));
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
+fn format_toml_err(raw: &str, err: &toml::de::Error) -> String {
+    let line = err.span().map_or(0, |span| {
+        raw.get(..span.start)
+            .map_or(0, |head| head.matches('\n').count().saturating_add(1))
+    });
+    if line == 0 {
+        format!("install.toml: {}", err.message())
+    } else {
+        format!("install.toml line {line}: {}", err.message())
     }
 }
 
-fn apply_install_kv(cfg: &mut InstallSettings, section: &str, key: &str, val: &str) {
-    match (section, key) {
-        ("" | "install", "profile") => {
-            if let Some(s) = unquote_toml(val)
-                && let Ok(p) = s.trim().to_ascii_lowercase().parse::<InstallProfile>()
-            {
-                cfg.profile = Some(p);
-            }
-        }
-        ("" | "install", "update_authority")
-        | ("updates", "authority")
-        | ("" | "install", "updates.authority") => {
-            if let Some(s) = unquote_toml(val)
-                && let Ok(a) = s.parse::<UpdateAuthority>()
-            {
-                cfg.update_authority = Some(a);
-            }
-        }
-        ("updates", "enabled") | ("" | "install", "updates.enabled") => {
-            if let Some(flag) = parse_toml_bool(val) {
-                cfg.updates_enabled = Some(flag);
-            }
-        }
-        ("updates", "channel") | ("" | "install", "updates.channel") => {
-            if let Some(s) = unquote_toml(val)
-                && !s.trim().is_empty()
-            {
-                cfg.channel = Some(s.trim().to_owned());
-            }
-        }
-        ("updates", "pin") | ("updates", "pin_version") => {
-            if let Some(s) = unquote_toml(val)
-                && !s.trim().is_empty()
-            {
-                cfg.pin_version = Some(s.trim().to_owned());
-            }
-        }
-        ("updates", "paused") => {
-            if let Some(flag) = parse_toml_bool(val) {
-                cfg.paused = Some(flag);
-            }
-        }
-        ("updates", "consistent_snapshots") | ("" | "install", "updates.consistent_snapshots") => {
-            if let Some(flag) = parse_toml_bool(val) {
-                cfg.consistent_snapshots = Some(flag);
-            }
-        }
-        ("updates", "sources") | ("" | "install", "updates.sources") => {
-            let items = parse_toml_string_array(val);
-            if !items.is_empty() {
-                cfg.update_sources = items;
-            }
-        }
-        ("updates", "project_root")
-        | ("updates", "project_root_path")
-        | ("trust", "initial_root_path") => {
-            if let Some(s) = unquote_toml(val) {
-                let trimmed = s.trim();
-                if is_safe_path_str(trimmed) {
-                    cfg.project_root_path = Some(PathBuf::from(trimmed));
-                }
-            }
-        }
-        ("trust", "trusted_root_path") => {
-            if let Some(s) = unquote_toml(val) {
-                let trimmed = s.trim();
-                if is_safe_path_str(trimmed) {
-                    cfg.trusted_root_path = Some(PathBuf::from(trimmed));
-                }
-            }
-        }
-        ("updates", "pgp_keyring")
-        | ("updates", "pgp_keyring_path")
-        | ("trust", "linux_pgp_keyring_path")
-        | ("" | "install", "pgp_keyring")
-        | ("" | "install", "pgp_keyring_path")
-        | ("" | "install", "updates.pgp_keyring")
-        | ("" | "install", "updates.pgp_keyring_path") => {
-            if let Some(s) = unquote_toml(val) {
-                let trimmed = s.trim();
-                if is_safe_path_str(trimmed) {
-                    cfg.pgp_keyring_path = Some(PathBuf::from(trimmed));
-                }
-            }
-        }
-        ("endpoints", "docs_origin") => {
-            cfg.endpoints.docs_origin = non_empty_unquoted(val);
-        }
-        ("endpoints", "status_origin") => {
-            cfg.endpoints.status_origin = non_empty_unquoted(val);
-        }
-        ("endpoints", "enrol_origin") => {
-            cfg.endpoints.enrol_origin = non_empty_unquoted(val);
-        }
-        ("endpoints", "telemetry_origin") => {
-            cfg.endpoints.telemetry_origin = non_empty_unquoted(val);
-        }
-        ("network", "mode") | ("" | "install", "network.mode") => {
-            if let Some(s) = unquote_toml(val) {
-                cfg.network_mode = InstallNetworkMode::parse(&s).or(cfg.network_mode);
-            }
-        }
-        ("network", "allow") | ("" | "install", "network.allow") => {
-            let items = parse_toml_string_array(val);
-            if !items.is_empty() {
-                cfg.network_allow = items;
-            }
-        }
-        _ => {}
-    }
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_quotes = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_quotes && ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == '"' {
-            in_quotes = !in_quotes;
-            continue;
-        }
-        if !in_quotes && ch == '#' {
-            return line.get(..idx).unwrap_or(line);
-        }
-    }
-    line
-}
-
-fn unquote_toml(val: &str) -> Option<String> {
-    let trimmed = val.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return Some(inner.replace("\\\"", "\"").replace("\\\\", "\\"));
-    }
-    trimmed
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .map(str::to_owned)
-}
-
-fn non_empty_unquoted(val: &str) -> Option<String> {
-    unquote_toml(val)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-}
-
-fn array_bracket_depth(raw: &str) -> usize {
-    let mut depth: usize = 0;
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for ch in raw.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else if ch == '"' {
-            in_double = true;
-        } else if ch == '\'' {
-            in_single = true;
-        } else if ch == '[' {
-            depth = depth.saturating_add(1);
-        } else if ch == ']' {
-            depth = depth.saturating_sub(1);
-        }
-    }
-    depth
-}
-
-fn parse_toml_string_array(val: &str) -> Vec<String> {
-    let trimmed = val.trim();
-    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
-        return Vec::new();
-    };
+pub(crate) fn project_root_candidates_with_cfg_dir(
+    profile: InstallProfile,
+    data_dir: &Path,
+    cfg_dir: Option<&Path>,
+    custom_dir: bool,
+    settings: &InstallSettings,
+) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut start: usize = 0;
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in inner.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else if ch == '"' {
-            in_double = true;
-        } else if ch == '\'' {
-            in_single = true;
-        } else if ch == ',' {
-            if let Some(part) = inner.get(start..idx).and_then(non_empty_unquoted) {
-                out.push(part);
-            }
-            start = idx.saturating_add(1);
-        }
+    if let Some(dir) = cfg_dir {
+        push_unique_path(&mut out, dir.join(PROJECT_ROOT_FILENAME));
     }
-    if let Some(tail) = inner.get(start..).and_then(non_empty_unquoted) {
-        out.push(tail);
+    if let Some(explicit) = settings.project_root_path.as_ref() {
+        push_anchored_candidate(&mut out, explicit, cfg_dir, data_dir, custom_dir, profile);
     }
+    push_unique_path(&mut out, data_dir.join(PROJECT_ROOT_FILENAME));
     out
+}
+
+pub(crate) fn push_anchored_candidate(
+    out: &mut Vec<PathBuf>,
+    candidate: &Path,
+    cfg_dir: Option<&Path>,
+    data_dir: &Path,
+    custom_dir: bool,
+    profile: InstallProfile,
+) {
+    let Some(raw) = candidate.to_str().map(str::trim) else {
+        return;
+    };
+    if !is_safe_path_str(raw) {
+        return;
+    }
+    let pb = PathBuf::from(raw);
+    if pb.is_absolute() {
+        if !custom_dir || profile == InstallProfile::User || pb.starts_with(data_dir) {
+            push_unique_path(out, pb);
+        }
+    } else {
+        if let Some(dir) = cfg_dir {
+            push_unique_path(out, dir.join(&pb));
+        }
+        push_unique_path(out, data_dir.join(pb));
+    }
+}
+
+pub(crate) fn push_unique_path(out: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !out.contains(&candidate) {
+        out.push(candidate);
+    }
 }

@@ -1,5 +1,6 @@
 # Generated from dist.toml by deploy/release/release_tools.py render-default-install-config.
 # Do not edit by hand; change dist.toml and regenerate.
+schema = "grdr.install.v1alpha1"
 
 [endpoints]
 docs_origin = "https://416rehman.github.io/Guardrails"
@@ -14,8 +15,4 @@ sources = [
   "https://github.com/416rehman/Guardrails/releases/download",
   "https://cdn.jsdelivr.net/gh/416rehman/Guardrails@tuf",
 ]
-
-[trust]
-initial_root_path = "deploy/release/tuf/1.root.json"
-trusted_root_path = "deploy/release/sigstore/trusted_root.json"
-linux_pgp_keyring_path = ""
+project_root = "project-root.json"

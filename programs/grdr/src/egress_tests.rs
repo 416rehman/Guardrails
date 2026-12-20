@@ -76,20 +76,19 @@ fn isolated_mode_drops_defaults_and_enforces_allow_list() {
 }
 
 #[test]
-fn cli_egress_reports_installed_dist_defaults_and_drops_them_when_isolated() {
+fn cli_egress_reports_installed_dist_defaults_and_enforces_operator_dropins() {
     let dir = std::env::temp_dir().join(format!("grdr-egress-install-toml-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create temp state dir");
+    std::fs::create_dir_all(dir.join("config.d")).expect("create temp state dir");
     std::fs::write(
         dir.join("install.toml"),
         include_str!("../../../deploy/packaging/install.toml"),
     )
     .expect("write default install.toml");
 
-    let standard = evaluate_egress(&resolve_cli_egress_options(cli_args(
-        Some(dir.clone()),
-        false,
-    )))
+    let standard = evaluate_egress(
+        &resolve_cli_egress_options(cli_args(Some(dir.clone()), false)).expect("resolve standard"),
+    )
     .expect("standard egress report");
     assert_eq!(standard.network_mode, NetworkMode::Standard);
     let update_hosts: Vec<&str> = standard
@@ -100,7 +99,7 @@ fn cli_egress_reports_installed_dist_defaults_and_drops_them_when_isolated() {
         .collect();
     assert_eq!(
         update_hosts,
-        vec!["416rehman.github.io", "github.com", "cdn.jsdelivr.net",]
+        vec!["416rehman.github.io", "github.com", "cdn.jsdelivr.net"]
     );
     assert!(standard.destinations.iter().any(|d| {
         d.purpose == EgressPurpose::Docs
@@ -108,10 +107,9 @@ fn cli_egress_reports_installed_dist_defaults_and_drops_them_when_isolated() {
             && d.destination == "416rehman.github.io"
     }));
 
-    let isolated = evaluate_egress(&resolve_cli_egress_options(cli_args(
-        Some(dir.clone()),
-        true,
-    )))
+    let isolated = evaluate_egress(
+        &resolve_cli_egress_options(cli_args(Some(dir.clone()), true)).expect("resolve isolated"),
+    )
     .expect("isolated mode drops default install.toml origins");
     assert!(isolated.isolated);
     assert!(isolated.destinations.is_empty());
@@ -119,26 +117,54 @@ fn cli_egress_reports_installed_dist_defaults_and_drops_them_when_isolated() {
     let mut explicit_bad = cli_args(Some(dir.clone()), true);
     explicit_bad.update_sources = vec!["https://outside.example/updates".to_owned()];
     assert!(matches!(
-        evaluate_egress(&resolve_cli_egress_options(explicit_bad)),
+        evaluate_egress(&resolve_cli_egress_options(explicit_bad).expect("resolve explicit")),
         Err(EgressError::OutsideIsolatedAllowList { .. })
     ));
 
     std::fs::write(
-        dir.join("install.toml"),
-        concat!(
-            "[network]\nmode = \"isolated\"\n",
-            "[updates]\nchannel = \"beta\"\nsources = [\"https://updates.partner.example/tuf\"]\n",
-            "[endpoints]\ndocs_origin = \"https://docs.partner.example\"\n",
-        ),
+        dir.join("config.d/10-isolated.toml"),
+        "[network]\nmode = \"isolated\"\n",
     )
-    .expect("write isolated install.toml");
-    let config_isolated = evaluate_egress(&resolve_cli_egress_options(cli_args(
-        Some(dir.clone()),
-        false,
-    )))
-    .expect("install.toml network.mode=isolated drops defaults");
+    .expect("write isolated drop-in");
+    let config_isolated = evaluate_egress(
+        &resolve_cli_egress_options(cli_args(Some(dir.clone()), false))
+            .expect("resolve drop-in isolated"),
+    )
+    .expect("drop-in network.mode=isolated drops shipped defaults");
     assert!(config_isolated.isolated);
     assert!(config_isolated.destinations.is_empty());
 
+    std::fs::write(
+        dir.join("config.d/20-operator-endpoint.toml"),
+        "[endpoints]\ndocs_origin = \"https://outside.example\"\n",
+    )
+    .expect("write operator endpoint drop-in");
+    let op_ep_err = evaluate_egress(
+        &resolve_cli_egress_options(cli_args(Some(dir.clone()), false))
+            .expect("resolve operator endpoint"),
+    )
+    .expect_err("unallowed operator endpoint must fail closed");
+    assert_eq!(op_ep_err.code(), CODE_CFG_ISOLATED_EGRESS_REJECTED);
+
+    std::fs::write(dir.join("config.d/30-bad.toml"), "[broken\n").expect("write bad drop-in");
+    let bad_err = resolve_cli_egress_options(cli_args(Some(dir.clone()), false))
+        .expect_err("malformed drop-in fails closed");
+    assert_eq!(bad_err.code(), CODE_CFG_MALFORMED_DESTINATION);
+
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn host_port_parser_rejects_bad_ports_and_unicode_whitespace() {
+    for bad in [
+        "https://example.test:0",
+        "https://example.test:+443",
+        "https://[::1]:0",
+        "https://[::1]:+443",
+        "https://example.test\u{00a0}/x",
+        "https://example.test\u{0085}/x",
+    ] {
+        let err = parse_endpoint_host_port(bad).expect_err("expected malformed destination");
+        assert_eq!(err.code(), CODE_CFG_MALFORMED_DESTINATION, "{bad}");
+    }
 }

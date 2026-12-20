@@ -80,7 +80,7 @@
         <File Id="TufProjectRootJson" Source="$(var.TufProjectRoot)" Name="project-root.json" KeyPath="yes" />
       </Component>
 
-      <Component Id="DefaultInstallConfig" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560D" Directory="DataDir" NeverOverwrite="yes">
+      <Component Id="DefaultInstallConfig" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560D" Directory="DataDir" NeverOverwrite="yes" Permanent="yes">
         <File Id="DefaultInstallToml" Source="$(var.DefaultInstallConfig)" Name="install.toml" KeyPath="yes" />
       </Component>
 

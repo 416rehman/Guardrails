@@ -97,11 +97,12 @@ fn default_metadata_files() -> Vec<String> {
 }
 
 /// Resolve ordered update origins from `install.toml` `update_sources`, enrolled `server_url`,
-/// and `deploy/release/dist.toml` `[[updates.sources]]`.
+/// and (only for unconfigured standalone installs in `NetworkMode::Standard`) `deploy/release/dist.toml`.
 pub fn resolve_update_origins(
     install_sources: &[String],
     server_url: Option<&str>,
     resolved_ips: &[IpAddr],
+    network_mode: &NetworkMode,
 ) -> Result<Vec<UpdateOriginSpec>, UplinkError> {
     let mut out = Vec::new();
     for (idx, raw) in install_sources.iter().enumerate() {
@@ -139,12 +140,11 @@ pub fn resolve_update_origins(
             continue;
         }
         if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-            let kind =
-                if server_url.is_some_and(|srv| trimmed.starts_with(srv.trim_end_matches('/'))) {
-                    UpdateOriginKind::ServerMirror
-                } else {
-                    UpdateOriginKind::SiteMirror
-                };
+            let kind = if server_url.is_some_and(|srv| same_origin_or_subpath(trimmed, srv)) {
+                UpdateOriginKind::ServerMirror
+            } else {
+                UpdateOriginKind::SiteMirror
+            };
             out.push(UpdateOriginSpec {
                 kind,
                 id: format!("site-{idx}"),
@@ -172,21 +172,32 @@ pub fn resolve_update_origins(
         });
     }
 
-    let dist = load_embedded_dist_manifest().map_err(|e| UplinkError::InvalidEndpoint {
-        detail: format!("load embedded dist.toml update sources: {e}"),
-    })?;
-    for src in dist.update_sources_by_priority() {
-        let role_base = src.uri.trim_end_matches('/');
-        if !out.iter().any(|existing| existing.uri == role_base) {
-            out.push(UpdateOriginSpec {
-                kind: UpdateOriginKind::Vendor,
-                id: src.id.clone(),
-                uri: role_base.to_owned(),
-                resolved_ips: Vec::new(),
-            });
+    if install_sources.is_empty() && server_url.is_none() && *network_mode == NetworkMode::Standard
+    {
+        let dist = load_embedded_dist_manifest().map_err(|e| UplinkError::InvalidEndpoint {
+            detail: format!("load embedded dist.toml update sources: {e}"),
+        })?;
+        for src in dist.update_sources_by_priority() {
+            let role_base = src.uri.trim_end_matches('/');
+            if !out.iter().any(|existing| existing.uri == role_base) {
+                out.push(UpdateOriginSpec {
+                    kind: UpdateOriginKind::Vendor,
+                    id: src.id.clone(),
+                    uri: role_base.to_owned(),
+                    resolved_ips: Vec::new(),
+                });
+            }
         }
     }
     Ok(out)
+}
+
+fn same_origin_or_subpath(uri: &str, base: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    uri == base
+        || uri
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Poll candidate update origins in order through [`crate::dialer::Dialer`] (or confined `dir:` reads)
@@ -219,6 +230,7 @@ pub(crate) fn poll_and_stage_update(
         &directive.sources,
         directive.server_url.as_deref(),
         &directive.resolved_ips,
+        env.network_mode,
     )?;
     if origins.is_empty() {
         return Err(UplinkError::InvalidEndpoint {
@@ -505,16 +517,39 @@ mod tests {
                 "dir:/media/usb/grdr".to_owned(),
                 "https://mirror.corp.example/grdr".to_owned(),
                 "server".to_owned(),
+                "https://fleet.example.evil/grdr".to_owned(),
             ],
             Some("https://fleet.example"),
             &[],
+            &NetworkMode::Standard,
         )
         .expect("resolve origins");
 
         assert_eq!(origins[0].kind, UpdateOriginKind::OfflineBundle);
         assert_eq!(origins[1].kind, UpdateOriginKind::SiteMirror);
         assert_eq!(origins[2].kind, UpdateOriginKind::ServerMirror);
-        assert!(origins.iter().any(|o| o.kind == UpdateOriginKind::Vendor));
+        assert_eq!(origins[3].kind, UpdateOriginKind::SiteMirror);
+        assert!(!origins.iter().any(|o| o.kind == UpdateOriginKind::Vendor));
+
+        let isolated = resolve_update_origins(
+            &[],
+            None,
+            &[],
+            &NetworkMode::Isolated {
+                allow_list: Vec::new(),
+            },
+        )
+        .expect("resolve isolated");
+        assert!(isolated.is_empty());
+
+        let standalone = resolve_update_origins(&[], None, &[], &NetworkMode::Standard)
+            .expect("resolve standalone");
+        assert!(
+            standalone
+                .iter()
+                .all(|o| o.kind == UpdateOriginKind::Vendor)
+                && !standalone.is_empty()
+        );
 
         // 1. Offline dir: staging with zero trust verification in uplink (arbitrary bytes pass straight through).
         let base =

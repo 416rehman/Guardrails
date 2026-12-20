@@ -15,6 +15,7 @@ pub use crate::egress_host::{parse_endpoint_host_port, unwrap_embedded_ipv4};
 use crate::enrol::load_enrolment_summary;
 
 pub const CODE_CFG_ISOLATED_EGRESS_REJECTED: &str = "GRDR-CFG-0020";
+pub const CODE_CFG_MALFORMED_DESTINATION: &str = "GRDR-CFG-0021";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -120,13 +121,26 @@ pub enum EgressError {
         destination: String,
         config_key: String,
     },
-    #[error("GRDR-CFG-0021: malformed destination `{0}`")]
+    #[error("{CODE_CFG_MALFORMED_DESTINATION}: malformed destination `{0}`")]
     MalformedDestination(String),
+}
+
+impl EgressError {
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::OutsideIsolatedAllowList { .. } => CODE_CFG_ISOLATED_EGRESS_REJECTED,
+            Self::MalformedDestination(_) => CODE_CFG_MALFORMED_DESTINATION,
+        }
+    }
 }
 
 pub fn handle_egress_args(args: EgressCliArgs) -> ExitCode {
     let json = args.json;
-    run_egress_command(&resolve_cli_egress_options(args), json)
+    match resolve_cli_egress_options(args) {
+        Ok(opts) => run_egress_command(&opts, json),
+        Err(err) => print_egress_error(&err, json),
+    }
 }
 
 pub fn run_egress_command(opts: &EgressEvalOptions, json: bool) -> ExitCode {
@@ -165,21 +179,23 @@ pub fn run_egress_command(opts: &EgressEvalOptions, json: bool) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(err) => {
-            if json {
-                let err_doc = serde_json::json!({
-                    "apiVersion": "grdr.cli.v1alpha1",
-                    "type": "egress.error",
-                    "error_code": CODE_CFG_ISOLATED_EGRESS_REJECTED,
-                    "message": err.to_string(),
-                });
-                println!("{err_doc}");
-            } else {
-                eprintln!("{err}");
-            }
-            ExitCode::FAILURE
-        }
+        Err(err) => print_egress_error(&err, json),
     }
+}
+
+fn print_egress_error(err: &EgressError, json: bool) -> ExitCode {
+    if json {
+        let err_doc = serde_json::json!({
+            "apiVersion": "grdr.cli.v1alpha1",
+            "type": "egress.error",
+            "error_code": err.code(),
+            "message": err.to_string(),
+        });
+        println!("{err_doc}");
+    } else {
+        eprintln!("{err}");
+    }
+    ExitCode::FAILURE
 }
 
 pub fn evaluate_egress(opts: &EgressEvalOptions) -> Result<EgressReport, EgressError> {
@@ -245,39 +261,38 @@ pub fn evaluate_egress(opts: &EgressEvalOptions) -> Result<EgressReport, EgressE
         }
     }
 
-    if opts.network_mode != NetworkMode::Isolated {
-        for (purpose, config_key, maybe_origin) in [
-            (
-                EgressPurpose::Docs,
-                "endpoints.docs_origin",
-                opts.endpoints.docs_origin.as_deref(),
-            ),
-            (
-                EgressPurpose::Status,
-                "endpoints.status_origin",
-                opts.endpoints.status_origin.as_deref(),
-            ),
-            (
-                EgressPurpose::Enrol,
-                "endpoints.enrol_origin",
-                opts.endpoints.enrol_origin.as_deref(),
-            ),
-            (
-                EgressPurpose::Telemetry,
-                "endpoints.telemetry_origin",
-                opts.endpoints.telemetry_origin.as_deref(),
-            ),
-        ] {
-            if let Some(origin) = maybe_origin {
-                let (host, port) = parse_endpoint_host_port(origin)?;
-                destinations.push(EgressDestination {
-                    destination: host,
-                    port,
-                    purpose,
-                    config_key: config_key.into(),
-                    component: opts.component,
-                });
-            }
+    for (purpose, config_key, maybe_origin) in [
+        (
+            EgressPurpose::Docs,
+            "endpoints.docs_origin",
+            opts.endpoints.docs_origin.as_deref(),
+        ),
+        (
+            EgressPurpose::Status,
+            "endpoints.status_origin",
+            opts.endpoints.status_origin.as_deref(),
+        ),
+        (
+            EgressPurpose::Enrol,
+            "endpoints.enrol_origin",
+            opts.endpoints.enrol_origin.as_deref(),
+        ),
+        (
+            EgressPurpose::Telemetry,
+            "endpoints.telemetry_origin",
+            opts.endpoints.telemetry_origin.as_deref(),
+        ),
+    ] {
+        if let Some(origin) = maybe_origin {
+            let (host, port) = parse_endpoint_host_port(origin)?;
+            check_destination_allowed(opts.network_mode, &allow_patterns, &host, config_key)?;
+            destinations.push(EgressDestination {
+                destination: host,
+                port,
+                purpose,
+                config_key: config_key.into(),
+                component: opts.component,
+            });
         }
     }
 

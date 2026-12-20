@@ -276,6 +276,28 @@ fn strict_parser_rejects_unknown_keys_duplicate_origins_and_invalid_values() {
             "docs_origin = \"https://416rehman.github.io/Guardrails\"",
             "release_origin = \"https://dup.example\"\ndocs_origin = \"https://416rehman.github.io/Guardrails\"",
         ),
+        EMBEDDED_DIST_TOML.replace(
+            "docs_origin = \"https://416rehman.github.io/Guardrails\"",
+            "docs_origin = \"http://416rehman.github.io/Guardrails\"",
+        ),
+        EMBEDDED_DIST_TOML.replace(
+            "docs_origin = \"https://416rehman.github.io/Guardrails\"",
+            "docs_origin = \"https://user:pass@docs.example\"",
+        ),
+        EMBEDDED_DIST_TOML.replace(
+            "docs_origin = \"https://416rehman.github.io/Guardrails\"",
+            "docs_origin = \"https://docs.example:0\"",
+        ),
+        EMBEDDED_DIST_TOML.replace(
+            "docs_origin = \"https://416rehman.github.io/Guardrails\"",
+            "docs_origin = \"https://416REHMAN.github.io.:443/Guardrails/tuf\"",
+        ),
+        EMBEDDED_DIST_TOML.replace("role = \"targets\"", "role = \"mirror\""),
+        EMBEDDED_DIST_TOML.replace(
+            "sigstore_oidc_issuer = \"https://token.actions.githubusercontent.com\"",
+            "sigstore_oidc_issuer = \"http://token.actions.githubusercontent.com\"",
+        ),
+        "a".repeat(MAX_DIST_TOML_BYTES.saturating_add(1)),
     ];
     for bad in cases {
         let err = parse_dist_toml(&bad).expect_err("invalid dist.toml must be rejected");
@@ -341,8 +363,24 @@ fn dist_trust_pins_parse_strictly_and_reject_malformed_inputs() {
             "linux_pgp_keyring_path = \"../escape.asc\"",
         ),
         EMBEDDED_DIST_TOML.replace(
+            "linux_pgp_keyring_path = \"\"",
+            "linux_pgp_keyring_path = \"/etc/./escape.asc\"",
+        ),
+        EMBEDDED_DIST_TOML.replace(
+            "linux_pgp_keyring_path = \"\"",
+            "linux_pgp_keyring_path = \"etc\\\\escape.asc\"",
+        ),
+        EMBEDDED_DIST_TOML.replace(
             "initial_root_path = \"deploy/release/tuf/1.root.json\"",
             "initial_root_path = \"/abs/1.root.json\"",
+        ),
+        EMBEDDED_DIST_TOML.replace(
+            "initial_root_path = \"deploy/release/tuf/1.root.json\"",
+            "initial_root_path = \"./deploy/release/tuf/1.root.json\"",
+        ),
+        EMBEDDED_DIST_TOML.replace(
+            "initial_root_path = \"deploy/release/tuf/1.root.json\"",
+            "initial_root_path = \"deploy\\\\release\\\\1.root.json\"",
         ),
         EMBEDDED_DIST_TOML.replace(
             "require_platform_signature = false",

@@ -30,6 +30,16 @@
         "server_fingerprint": { "type": "string", "pattern": "^sha256:[0-9a-fA-F]{64}$" }
       }
     },
+    "endpoints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "docs_origin": { "type": "string" },
+        "status_origin": { "type": "string" },
+        "enrol_origin": { "type": "string" },
+        "telemetry_origin": { "type": "string" }
+      }
+    },
     "updates": {
       "type": "object",
       "additionalProperties": false,

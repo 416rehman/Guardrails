@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
+use url::{Host, Url};
 
 pub use crate::dist_closure::{
     ProfileAdapterRule, ProfileClosureRequest, ResolvedProfileClosure, resolve_profile_closure,
@@ -22,6 +23,8 @@ pub const CODE_CFG_PROFILE_CLOSURE: &str = "GRDR-CFG-0007";
 pub const EMBEDDED_DIST_TOML: &str = include_str!("../../../deploy/release/dist.toml");
 pub const EMBEDDED_SUPPORT_TOML: &str = include_str!("../../../contracts/support.toml");
 const EXPECTED_DIST_SCHEMA: &str = "grdr.dist.v1alpha1";
+const MAX_DIST_TOML_BYTES: usize = 256 * 1024;
+const DEFAULT_HTTPS_PORT: u16 = 443;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,6 +237,7 @@ impl DistManifest {
         }
         let mut ids = BTreeSet::new();
         let mut origins = BTreeSet::new();
+        let mut has_targets = false;
         for source in &self.updates.sources {
             require_non_empty("updates.sources.id", &source.id)?;
             if !ids.insert(source.id.as_str()) {
@@ -242,13 +246,21 @@ impl DistManifest {
                     source.id
                 )));
             }
-            require_http_origin("updates.sources.uri", &source.uri)?;
-            if !origins.insert(origin_key(&source.uri)) {
+            if source.role == DistSourceRole::Targets {
+                has_targets = true;
+            }
+            let parsed = require_https_url("updates.sources.uri", &source.uri)?;
+            if !origins.insert(origin_key(&parsed)) {
                 return Err(cfg_err(format!(
                     "dist.toml origin `{}` appears twice",
                     source.uri
                 )));
             }
+        }
+        if !has_targets {
+            return Err(cfg_err(
+                "dist.toml needs at least one [[updates.sources]] entry with role = \"targets\"",
+            ));
         }
         let endpoints = &self.endpoints;
         for (field, value) in [
@@ -260,8 +272,8 @@ impl DistManifest {
             if value.is_empty() {
                 continue;
             }
-            require_http_origin(field, value)?;
-            if !origins.insert(origin_key(value)) {
+            let parsed = require_https_url(field, value)?;
+            if !origins.insert(origin_key(&parsed)) {
                 return Err(cfg_err(format!(
                     "dist.toml origin `{value}` appears twice; write each origin once"
                 )));
@@ -276,6 +288,11 @@ pub fn load_embedded_dist_manifest() -> Result<DistManifest, CodedError> {
 }
 
 pub fn parse_dist_toml(raw: &str) -> Result<DistManifest, CodedError> {
+    if raw.len() > MAX_DIST_TOML_BYTES {
+        return Err(cfg_err(format!(
+            "dist.toml exceeds {MAX_DIST_TOML_BYTES} bytes"
+        )));
+    }
     let manifest: DistManifest =
         toml::from_str(raw).map_err(|err| toml_cfg_err("dist.toml", raw, &err))?;
     manifest.validate()?;
@@ -348,6 +365,13 @@ fn validate_signing(signing: &DistSigning) -> Result<(), CodedError> {
     ] {
         require_non_empty(field, value)?;
     }
+    for (field, value) in [
+        ("signing.sigstore_oidc_issuer", &signing.oidc_issuer),
+        ("signing.slsa_builder_id", &signing.slsa_builder_id),
+        ("signing.slsa_build_type", &signing.slsa_build_type),
+    ] {
+        require_https_url(field, value)?;
+    }
     Ok(())
 }
 
@@ -360,28 +384,53 @@ fn require_non_empty(field: &str, value: &str) -> Result<(), CodedError> {
     Ok(())
 }
 
-fn require_http_origin(field: &str, value: &str) -> Result<(), CodedError> {
-    let after_scheme = value
+fn require_https_url(field: &str, value: &str) -> Result<Url, CodedError> {
+    let authority = value
         .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"));
-    let authority = after_scheme
         .and_then(|rest| rest.split(['/', '?', '#']).next())
         .unwrap_or("");
-    if after_scheme.is_none()
-        || authority.is_empty()
+    if authority.is_empty()
         || value
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
     {
         return Err(cfg_err(format!(
-            "dist.toml field `{field}` must be an http(s) origin, got `{value}`"
+            "dist.toml field `{field}` must be an https:// URL, got `{value}`"
         )));
     }
-    Ok(())
+    let parsed = Url::parse(value).map_err(|err| {
+        cfg_err(format!(
+            "dist.toml field `{field}` must be a valid https:// URL, got `{value}`: {err}"
+        ))
+    })?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.host().is_none()
+        || parsed.port() == Some(0)
+    {
+        return Err(cfg_err(format!(
+            "dist.toml field `{field}` must be an https:// URL without userinfo or port 0, got `{value}`"
+        )));
+    }
+    Ok(parsed)
 }
 
-fn origin_key(origin: &str) -> String {
-    origin.trim_end_matches('/').to_ascii_lowercase()
+fn origin_key(url: &Url) -> String {
+    let host = match url.host() {
+        Some(Host::Domain(domain)) => domain.trim_end_matches('.').to_ascii_lowercase(),
+        Some(Host::Ipv4(ip)) => ip.to_string(),
+        Some(Host::Ipv6(ip)) => format!("[{ip}]"),
+        None => String::new(),
+    };
+    let port = url.port_or_known_default().unwrap_or(DEFAULT_HTTPS_PORT);
+    let path = url.path().trim_end_matches('/');
+    let mut key = format!("{}://{host}:{port}{path}", url.scheme());
+    if let Some(query) = url.query() {
+        key.push('?');
+        key.push_str(query);
+    }
+    key
 }
 
 pub(crate) fn cfg_err(detail: impl Into<String>) -> CodedError {

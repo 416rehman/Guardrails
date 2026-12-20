@@ -10,9 +10,7 @@ use crate::egress::EgressError;
 pub fn parse_endpoint_host_port(raw: &str) -> Result<(String, u16), EgressError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c.is_ascii_control() || c.is_ascii_whitespace())
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
         || trimmed.contains('\\')
     {
         return Err(EgressError::MalformedDestination(raw.to_owned()));
@@ -45,10 +43,7 @@ pub fn parse_endpoint_host_port(raw: &str) -> Result<(String, u16), EgressError>
     }
 
     let (host, port) = if let Some((h, p_str)) = authority.rsplit_once(':') {
-        let p = p_str
-            .parse::<u16>()
-            .map_err(|_| EgressError::MalformedDestination(raw.to_owned()))?;
-        (h, p)
+        (h, parse_port_str(p_str, raw)?)
     } else {
         (authority, default_port)
     };
@@ -164,9 +159,20 @@ fn parse_optional_port(rest: &str, default_port: u16) -> Result<u16, EgressError
     let Some(p_str) = rest.strip_prefix(':') else {
         return Err(EgressError::MalformedDestination(rest.to_owned()));
     };
-    p_str
+    parse_port_str(p_str, rest)
+}
+
+fn parse_port_str(p_str: &str, raw: &str) -> Result<u16, EgressError> {
+    if p_str.is_empty() || !p_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(EgressError::MalformedDestination(raw.to_owned()));
+    }
+    let port = p_str
         .parse::<u16>()
-        .map_err(|_| EgressError::MalformedDestination(rest.to_owned()))
+        .map_err(|_| EgressError::MalformedDestination(raw.to_owned()))?;
+    if port == 0 {
+        return Err(EgressError::MalformedDestination(raw.to_owned()));
+    }
+    Ok(port)
 }
 
 fn parse_cidr(raw: &str) -> Option<(IpAddr, u8)> {

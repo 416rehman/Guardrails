@@ -29,6 +29,7 @@ from component_tools import (
     support_triple_map,
 )
 from config_tools import SEMVER_RE, parse_semver
+from dist_tools import validate_dist_origins
 from trust_tools import _extract_dist_oidc
 
 PLACEHOLDER_TOKEN_RE = re.compile(r"@([A-Z0-9_]+)@")
@@ -377,65 +378,60 @@ def render_homebrew_formula(
     return rendered
 
 
+def _toml_basic_string(value: str) -> str:
+    out: list[str] = ['"']
+    for ch in value:
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\b":
+            out.append("\\b")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\f":
+            out.append("\\f")
+        elif ch == "\r":
+            out.append("\\r")
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
 def render_default_install_config(
     dist_path: Path = DEFAULT_DIST_TOML,
     out_path: Path | None = None,
 ) -> str:
     dist = tomllib.loads(dist_path.read_text("utf-8"))
-    if dist.get("schema") != "grdr.dist.v1alpha1":
-        raise ValueError(f"unsupported dist.toml schema: {dist.get('schema')!r}")
-    if dist.get("phone_home") is not False:
-        raise ValueError("dist.toml violates P16 invariant: phone_home must remain false")
     channel = str(dist.get("channel_default", "")).strip()
     if not channel:
         raise ValueError("dist.toml channel_default must be non-empty")
+    source_uris, endpoint_values, keyring = validate_dist_origins(dist)
 
-    dist_targets_origin(dist)
-    endpoints = dist.get("endpoints", {})
-    raw_sources = dist.get("updates", {}).get("sources", [])
-    ordered = sorted(raw_sources, key=lambda s: int(s.get("priority", 100)))
-    seen_origins: set[str] = set()
-    source_uris: list[str] = []
-    for src in ordered:
-        uri = str(src.get("uri", "")).strip()
-        if not uri:
-            raise ValueError("dist.toml updates.sources entry missing uri")
-        key = uri.rstrip("/").lower()
-        if key in seen_origins:
-            raise ValueError(f"dist.toml origin appears twice: {uri}")
-        seen_origins.add(key)
-        source_uris.append(uri)
-
-    endpoint_fields = ("docs_origin", "status_origin", "enrol_origin", "telemetry_origin")
-    endpoint_values: list[tuple[str, str]] = []
-    for field in endpoint_fields:
-        val = str(endpoints.get(field, "")).strip()
-        if val:
-            key = val.rstrip("/").lower()
-            if key in seen_origins:
-                raise ValueError(f"dist.toml origin appears twice: {val}")
-            seen_origins.add(key)
-        endpoint_values.append((field, val))
-
-    trust = dist.get("trust", {})
-    trust_fields = ("initial_root_path", "trusted_root_path", "linux_pgp_keyring_path")
     lines = [
         "# Generated from dist.toml by deploy/release/release_tools.py render-default-install-config.",
         "# Do not edit by hand; change dist.toml and regenerate.",
+        'schema = "grdr.install.v1alpha1"',
         "",
         "[endpoints]",
-        *(f"{field} = {json.dumps(val)}" for field, val in endpoint_values),
+        *(f"{field} = {_toml_basic_string(val)}" for field, val in endpoint_values),
         "",
         "[updates]",
-        f"channel = {json.dumps(channel)}",
+        f"channel = {_toml_basic_string(channel)}",
         "sources = [",
-        *(f"  {json.dumps(uri)}," for uri in source_uris),
+        *(f"  {_toml_basic_string(uri)}," for uri in source_uris),
         "]",
-        "",
-        "[trust]",
-        *(f"{field} = {json.dumps(str(trust.get(field, '')).strip())}" for field in trust_fields),
-        "",
+        'project_root = "project-root.json"',
     ]
+    if keyring:
+        lines.append(f"pgp_keyring = {_toml_basic_string(keyring)}")
+    lines.append("")
     rendered = "\n".join(lines)
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)

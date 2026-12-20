@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Resolves `grdr egress` CLI options against installed `install.toml` defaults.
+//! Resolves `grdr egress` CLI options against installed `install.toml` and `config.d/*.toml`.
 
 use std::path::Path;
 
@@ -9,14 +9,17 @@ use grdr_model::InstallProfile;
 use grdr_wire::data_dirs::{current_platform, data_dirs};
 use grdr_wire::install_settings::{
     InstallEndpoints, InstallNetworkMode, InstallSettings, load_install_settings,
+    merge_config_dropins,
 };
 use grdr_wire::peer_auth::Profile;
 
 use crate::egress::{
-    EgressCliArgs, EgressComponent, EgressEvalOptions, NetworkMode, UpdatesPolicyArg,
+    EgressCliArgs, EgressComponent, EgressError, EgressEvalOptions, NetworkMode, UpdatesPolicyArg,
 };
 
-pub(crate) fn resolve_cli_egress_options(args: EgressCliArgs) -> EgressEvalOptions {
+pub(crate) fn resolve_cli_egress_options(
+    args: EgressCliArgs,
+) -> Result<EgressEvalOptions, EgressError> {
     let install = load_effective_install_settings(args.state_dir.as_deref());
     resolve_egress_options_with_install(args, &install)
 }
@@ -24,7 +27,10 @@ pub(crate) fn resolve_cli_egress_options(args: EgressCliArgs) -> EgressEvalOptio
 pub(crate) fn resolve_egress_options_with_install(
     args: EgressCliArgs,
     install: &InstallSettings,
-) -> EgressEvalOptions {
+) -> Result<EgressEvalOptions, EgressError> {
+    if let Some(err) = install.parse_error.as_deref() {
+        return Err(EgressError::MalformedDestination(err.to_owned()));
+    }
     let network_mode = if args.isolated {
         NetworkMode::Isolated
     } else {
@@ -43,20 +49,20 @@ pub(crate) fn resolve_egress_options_with_install(
         Some(UpdatesPolicyArg::Disabled) => false,
         None => install.updates_enabled.unwrap_or(true),
     };
-    // Isolated mode drops default origins from install.toml while keeping explicit CLI flags strict.
+    // Isolated mode drops package defaults while keeping explicit CLI flags and drop-in origins strict.
     let update_sources = if !args.update_sources.is_empty() {
         args.update_sources
-    } else if network_mode != NetworkMode::Isolated {
+    } else if network_mode != NetworkMode::Isolated || install.operator_sources {
         install.update_sources.clone()
     } else {
         Vec::new()
     };
-    let endpoints = if network_mode != NetworkMode::Isolated {
+    let endpoints = if network_mode != NetworkMode::Isolated || install.operator_endpoints {
         install.endpoints.clone()
     } else {
         InstallEndpoints::default()
     };
-    EgressEvalOptions {
+    Ok(EgressEvalOptions {
         component: EgressComponent::Endpoint,
         network_mode,
         state_dir: args.state_dir,
@@ -67,13 +73,14 @@ pub(crate) fn resolve_egress_options_with_install(
         server_origin: args.server,
         export_sinks: args.sinks,
         updates_enabled,
-    }
+    })
 }
 
 fn load_effective_install_settings(state_dir: Option<&Path>) -> InstallSettings {
     let platform = current_platform();
     if let Some(dir) = state_dir {
-        return load_install_settings(InstallProfile::Protected, platform, dir, Some(dir));
+        let base = load_install_settings(InstallProfile::Protected, platform, dir, Some(dir));
+        return merge_config_dropins(base, &dir.join("config.d"));
     }
     for (install_profile, wire_profile) in [
         (InstallProfile::Protected, Profile::Protected),
@@ -81,7 +88,7 @@ fn load_effective_install_settings(state_dir: Option<&Path>) -> InstallSettings 
     ] {
         if let Some(dirs) = data_dirs(wire_profile) {
             let loaded = load_install_settings(install_profile, platform, &dirs.data_dir, None);
-            if loaded.config_path.is_some() {
+            if loaded.config_path.is_some() || loaded.has_dropin || loaded.parse_error.is_some() {
                 return loaded;
             }
         }

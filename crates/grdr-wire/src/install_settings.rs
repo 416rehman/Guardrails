@@ -12,15 +12,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::data_dirs::{DirEnv, brand_data_dirs, current_platform, protected_data_dir_for};
 use crate::endpoint::PlatformKind;
-pub use crate::install_settings_toml::parse_install_toml;
 use crate::install_settings_toml::{
     is_existing_bounded_regular_file, is_existing_regular_file, is_safe_path_str,
+    project_root_candidates_with_cfg_dir, push_anchored_candidate, push_unique_path,
     read_regular_bounded_utf8,
 };
+pub use crate::install_settings_toml::{parse_install_toml, parse_install_toml_strict};
 use crate::peer_auth::Profile;
 
-const MAX_INSTALL_CONFIG_BYTES: usize = 65_536;
-const PROJECT_ROOT_FILENAME: &str = "project-root.json";
+pub(crate) const MAX_INSTALL_CONFIG_BYTES: usize = 65_536;
+pub(crate) const PROJECT_ROOT_FILENAME: &str = "project-root.json";
 const DEPLOYMENT_ROOT_FILENAME: &str = "deployment-root.json";
 const INSTALL_TOML_FILENAME: &str = "install.toml";
 const CONFIG_DROPIN_DIR: &str = "config.d";
@@ -58,6 +59,16 @@ pub struct InstallEndpoints {
     pub telemetry_origin: Option<String>,
 }
 
+impl InstallEndpoints {
+    #[must_use]
+    pub fn has_any(&self) -> bool {
+        self.docs_origin.is_some()
+            || self.status_origin.is_some()
+            || self.enrol_origin.is_some()
+            || self.telemetry_origin.is_some()
+    }
+}
+
 /// Parsed endpoint `install.toml` settings (`docs/design/24` section 4).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallSettings {
@@ -69,22 +80,42 @@ pub struct InstallSettings {
     pub paused: Option<bool>,
     pub consistent_snapshots: Option<bool>,
     pub update_sources: Vec<String>,
+    pub update_sources_set: bool,
+    pub operator_sources: bool,
     pub endpoints: InstallEndpoints,
+    pub operator_endpoints: bool,
     pub network_mode: Option<InstallNetworkMode>,
     pub network_allow: Vec<String>,
+    pub network_allow_set: bool,
     pub project_root_path: Option<PathBuf>,
     pub trusted_root_path: Option<PathBuf>,
     pub pgp_keyring_path: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
+    pub has_dropin: bool,
+    pub parse_error: Option<String>,
 }
 
 impl InstallSettings {
     /// `higher` wins field by field: a value it sets replaces this one, an unset one keeps it.
-    /// A list replaces the whole list when `higher` names any entry.
+    /// Explicit lists (including empty `[]`) replace inherited lists; any parse error fails
+    /// closed to `InstallNetworkMode::Isolated`.
     #[must_use]
     pub fn overlaid_with(self, higher: Self) -> Self {
-        let list = |lower: Vec<String>, upper: Vec<String>| {
-            if upper.is_empty() { lower } else { upper }
+        let (update_sources, update_sources_set) = if higher.update_sources_set {
+            (higher.update_sources, true)
+        } else {
+            (self.update_sources, self.update_sources_set)
+        };
+        let (network_allow, network_allow_set) = if higher.network_allow_set {
+            (higher.network_allow, true)
+        } else {
+            (self.network_allow, self.network_allow_set)
+        };
+        let parse_error = higher.parse_error.or(self.parse_error);
+        let network_mode = if parse_error.is_some() {
+            Some(InstallNetworkMode::Isolated)
+        } else {
+            higher.network_mode.or(self.network_mode)
         };
         Self {
             profile: higher.profile.or(self.profile),
@@ -94,7 +125,9 @@ impl InstallSettings {
             pin_version: higher.pin_version.or(self.pin_version),
             paused: higher.paused.or(self.paused),
             consistent_snapshots: higher.consistent_snapshots.or(self.consistent_snapshots),
-            update_sources: list(self.update_sources, higher.update_sources),
+            update_sources,
+            update_sources_set,
+            operator_sources: self.operator_sources || higher.operator_sources,
             endpoints: InstallEndpoints {
                 docs_origin: higher.endpoints.docs_origin.or(self.endpoints.docs_origin),
                 status_origin: higher
@@ -110,12 +143,16 @@ impl InstallSettings {
                     .telemetry_origin
                     .or(self.endpoints.telemetry_origin),
             },
-            network_mode: higher.network_mode.or(self.network_mode),
-            network_allow: list(self.network_allow, higher.network_allow),
+            operator_endpoints: self.operator_endpoints || higher.operator_endpoints,
+            network_mode,
+            network_allow,
+            network_allow_set,
             project_root_path: higher.project_root_path.or(self.project_root_path),
             trusted_root_path: higher.trusted_root_path.or(self.trusted_root_path),
             pgp_keyring_path: higher.pgp_keyring_path.or(self.pgp_keyring_path),
             config_path: self.config_path.or(higher.config_path),
+            has_dropin: self.has_dropin || higher.has_dropin,
+            parse_error,
         }
     }
 }
@@ -167,7 +204,8 @@ pub fn install_config_candidates(
     out
 }
 
-/// Candidate `project-root.json` paths ordered from OS protected config dir to `data_dir`.
+/// Candidate `project-root.json` paths ordered with OS-protected `cfg_dir/project-root.json`
+/// authoritative ahead of any anchored explicit or `data_dir` fallback.
 #[must_use]
 pub fn project_root_candidates(
     profile: InstallProfile,
@@ -176,21 +214,18 @@ pub fn project_root_candidates(
     settings: &InstallSettings,
 ) -> Vec<PathBuf> {
     let custom_dir = is_custom_data_dir(profile, platform, data_dir);
-    let mut out = Vec::new();
-    if let Some(explicit) = settings.project_root_path.as_ref()
-        && (!custom_dir || profile == InstallProfile::User || explicit.starts_with(data_dir))
-    {
-        out.push(explicit.clone());
-    }
-    if !custom_dir && let Some(cfg_dir) = os_config_dir(profile, platform, &DirEnv::from_process())
-    {
-        out.push(cfg_dir.join(PROJECT_ROOT_FILENAME));
-    }
-    let data_candidate = data_dir.join(PROJECT_ROOT_FILENAME);
-    if !out.contains(&data_candidate) {
-        out.push(data_candidate);
-    }
-    out
+    let cfg_dir = if !custom_dir {
+        os_config_dir(profile, platform, &DirEnv::from_process())
+    } else {
+        None
+    };
+    project_root_candidates_with_cfg_dir(
+        profile,
+        data_dir,
+        cfg_dir.as_deref(),
+        custom_dir,
+        settings,
+    )
 }
 
 /// Candidate Linux release-signing PGP keyring paths in discovery priority order.
@@ -209,26 +244,28 @@ pub fn pgp_keyring_candidates(
     } else {
         None
     };
-    if let Some(explicit) = settings.pgp_keyring_path.as_ref()
-        && (!custom_dir || profile == InstallProfile::User || explicit.starts_with(data_dir))
-    {
-        push_unique_path(&mut out, explicit.clone());
+    if let Some(explicit) = settings.pgp_keyring_path.as_ref() {
+        push_anchored_candidate(
+            &mut out,
+            explicit,
+            cfg_dir.as_deref(),
+            data_dir,
+            custom_dir,
+            profile,
+        );
     }
     if let Some(raw_dist) = dist_pgp_keyring_path
         .map(str::trim)
         .filter(|s| is_safe_path_str(s))
     {
-        let dist_pb = PathBuf::from(raw_dist);
-        if dist_pb.is_absolute() {
-            if !custom_dir || profile == InstallProfile::User || dist_pb.starts_with(data_dir) {
-                push_unique_path(&mut out, dist_pb);
-            }
-        } else {
-            if let Some(dir) = cfg_dir.as_ref() {
-                push_unique_path(&mut out, dir.join(&dist_pb));
-            }
-            push_unique_path(&mut out, data_dir.join(&dist_pb));
-        }
+        push_anchored_candidate(
+            &mut out,
+            Path::new(raw_dist),
+            cfg_dir.as_deref(),
+            data_dir,
+            custom_dir,
+            profile,
+        );
     }
     if let Some(dir) = cfg_dir {
         push_unique_path(&mut out, dir.join(RELEASE_SIGNING_KEYRING_FILENAME));
@@ -310,7 +347,13 @@ pub fn merge_config_dropins(base: InstallSettings, dir: &Path) -> InstallSetting
     files.sort();
     files.into_iter().fold(base, |settings, path| {
         match read_regular_bounded_utf8(&path, MAX_INSTALL_CONFIG_BYTES) {
-            Some(raw) => settings.overlaid_with(parse_install_toml(&raw)),
+            Some(raw) => {
+                let mut dropin = parse_install_toml(&raw);
+                dropin.has_dropin = true;
+                dropin.operator_sources = dropin.update_sources_set;
+                dropin.operator_endpoints = dropin.endpoints.has_any();
+                settings.overlaid_with(dropin)
+            }
             None => settings,
         }
     })
@@ -438,12 +481,6 @@ fn is_custom_data_dir(profile: InstallProfile, platform: PlatformKind, data_dir:
         &names,
     );
     data_dir != expected.data_dir
-}
-
-fn push_unique_path(out: &mut Vec<PathBuf>, candidate: PathBuf) {
-    if !out.contains(&candidate) {
-        out.push(candidate);
-    }
 }
 
 #[cfg(test)]
@@ -662,6 +699,7 @@ mod tests {
     fn parses_generated_default_install_toml_with_multiline_sources_endpoints_and_trust() {
         let raw = include_str!("../../../deploy/packaging/install.toml");
         let parsed = parse_install_toml(raw);
+        assert!(parsed.parse_error.is_none());
         assert_eq!(parsed.channel.as_deref(), Some("stable"));
         assert_eq!(parsed.update_sources.len(), 3);
         assert_eq!(
@@ -673,12 +711,98 @@ mod tests {
         assert!(parsed.endpoints.telemetry_origin.is_none());
         assert_eq!(
             parsed.project_root_path.as_deref(),
-            Some(Path::new("deploy/release/tuf/1.root.json"))
+            Some(Path::new("project-root.json"))
         );
-        assert_eq!(
-            parsed.trusted_root_path.as_deref(),
-            Some(Path::new("deploy/release/sigstore/trusted_root.json"))
-        );
+        assert!(parsed.trusted_root_path.is_none());
         assert!(parsed.pgp_keyring_path.is_none());
+    }
+
+    #[test]
+    fn strict_toml_parser_fails_closed_and_handles_edge_cases() {
+        let unclosed = "[updates\n[network]\nmode = \"isolated\"\n";
+        let failed = parse_install_toml(unclosed);
+        assert_eq!(failed.network_mode, Some(InstallNetworkMode::Isolated));
+        assert!(failed.parse_error.is_some());
+
+        let dup = "[updates]\nchannel = \"a\"\nchannel = \"b\"\n";
+        assert!(parse_install_toml_strict(dup).is_err());
+
+        let arr_table = "[[updates]]\nchannel = \"a\"\n";
+        assert!(parse_install_toml_strict(arr_table).is_err());
+
+        let bad_mode = "[network]\nmode = \"isolatd\"\n";
+        let bad_mode_parsed = parse_install_toml(bad_mode);
+        assert_eq!(
+            bad_mode_parsed.network_mode,
+            Some(InstallNetworkMode::Isolated)
+        );
+        assert!(bad_mode_parsed.parse_error.is_some());
+
+        let huge = format!(
+            "[updates]\nchannel = \"{}\"\n",
+            "a".repeat(MAX_INSTALL_CONFIG_BYTES)
+        );
+        assert!(parse_install_toml_strict(&huge).is_err());
+
+        let tricky = concat!(
+            "[updates]\n",
+            "channel = \"quo\\\\\\\"ted\\u0021\"\n",
+            "sources = [\n",
+            "  'https://mirror.example/#frag',\n",
+            "]\n",
+        );
+        let ok = parse_install_toml_strict(tricky).expect("valid TOML");
+        assert_eq!(ok.channel.as_deref(), Some("quo\\\"ted!"));
+        assert_eq!(ok.update_sources, ["https://mirror.example/#frag"]);
+
+        let base = parse_install_toml(
+            "[updates]\nsources = [\"https://a.example\"]\n[network]\nallow = [\".a.example\"]\n",
+        );
+        let clear = parse_install_toml("[updates]\nsources = []\n[network]\nallow = []\n");
+        let merged = base.overlaid_with(clear);
+        assert!(merged.update_sources.is_empty());
+        assert!(merged.network_allow.is_empty());
+
+        let poisoned = parse_install_toml("[network]\nmode = \"standard\"\n")
+            .overlaid_with(parse_install_toml("[bad\n"));
+        assert_eq!(poisoned.network_mode, Some(InstallNetworkMode::Isolated));
+        assert!(poisoned.parse_error.is_some());
+    }
+
+    #[test]
+    fn relative_project_root_cannot_shadow_os_protected_config_dir() {
+        let cfg_dir = Path::new(if cfg!(windows) {
+            r"C:\ProgramData\grdr"
+        } else {
+            "/etc/grdr"
+        });
+        let data_dir = Path::new(if cfg!(windows) {
+            r"C:\ProgramData\grdr-data"
+        } else {
+            "/var/lib/grdr"
+        });
+        let settings = InstallSettings {
+            project_root_path: Some(PathBuf::from("deploy/release/tuf/1.root.json")),
+            ..InstallSettings::default()
+        };
+        let candidates = project_root_candidates_with_cfg_dir(
+            InstallProfile::Protected,
+            data_dir,
+            Some(cfg_dir),
+            false,
+            &settings,
+        );
+        assert_eq!(candidates[0], cfg_dir.join(PROJECT_ROOT_FILENAME));
+        assert!(candidates.iter().all(|c| c.is_absolute()));
+        assert!(!candidates.contains(&PathBuf::from("deploy/release/tuf/1.root.json")));
+
+        for unsafe_path in [
+            r"\\server\share\root.json",
+            "a\\b\\root.json",
+            "./root.json",
+            "sub/../root.json",
+        ] {
+            assert!(!is_safe_path_str(unsafe_path), "{unsafe_path}");
+        }
     }
 }

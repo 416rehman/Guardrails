@@ -64,7 +64,7 @@ fi
 INSTALL_TOML="/Library/Application Support/grdr/install.toml"
 refuse_if_symlink "${INSTALL_TOML}"
 if [ -f "${INSTALL_TOML}" ]; then
-  chmod 0644 "${INSTALL_TOML}"
+  chmod go-w "${INSTALL_TOML}"
   chown root:wheel "${INSTALL_TOML}"
 fi
 
