@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::error::Error;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 
 use grdr_crypto::SigningKeypair;
 use grdr_ipc_os::proto_io::{DuplexPipe, ProtoIpcStream};
@@ -15,8 +17,7 @@ use grdr_update::{
     canonical_sha256, sign_dsse_envelope, sign_metadata,
 };
 use grdr_updater::journal_key::{
-    JournalKeyStoreProbe, TEST_JOURNAL_KEY_STORE_ENV, platform_journal_key_store,
-    remove_journal_key,
+    JournalKeyStoreProbe, platform_journal_key_store, remove_journal_key,
 };
 use grdr_updater::slots::UpdateAuthority;
 use grdr_updater::worker::{UpdaterWorkerConfig, UpdaterWorkerState};
@@ -25,6 +26,9 @@ use grdr_wire::messages::{
     ChannelProfileKind, EndpointServiceKind, HeartbeatFrame, HelloFrame, UpdaterCommandFrame,
 };
 use grdr_wire::peer_auth::{ClientIdentityPolicy, OsPeerClaims, Profile, open};
+
+const TEST_JOURNAL_KEY_STORE_ENV: &str = "GRDR_TEST_JOURNAL_KEY_STORE";
+static TEST_UPDATER_EXE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
 struct ChildGuard(Child);
 
@@ -60,6 +64,76 @@ impl HostStore {
             Self::Platform => platform_journal_key_store(root),
         }
     }
+
+    fn exe(self) -> Result<PathBuf, Box<dyn Error>> {
+        match self {
+            Self::None => Ok(TEST_UPDATER_EXE
+                .get_or_init(build_test_store_updater_exe)
+                .clone()?),
+            Self::Platform => Ok(PathBuf::from(env!("CARGO_BIN_EXE_grdr-updater"))),
+        }
+    }
+}
+
+// Built on demand instead of through a Cargo self-dev-dependency: an aliased self-dev-dep panics
+// krates in cargo-deny 0.22.2 and an un-aliased one fails release-please cycle checks.
+fn build_test_store_updater_exe() -> Result<PathBuf, String> {
+    let base_exe = Path::new(env!("CARGO_BIN_EXE_grdr-updater"));
+    let bin_dir = base_exe
+        .parent()
+        .ok_or_else(|| "grdr-updater binary has no parent directory".to_owned())?;
+    let profile_name = bin_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "grdr-updater binary directory has no profile name".to_owned())?;
+    let profile_parent = bin_dir
+        .parent()
+        .ok_or_else(|| "grdr-updater binary directory has no target directory".to_owned())?;
+    let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cmd.args([
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "grdr-updater",
+        "--bin",
+        "grdr-updater",
+        "--features",
+        "test-journal-key-store",
+    ]);
+    match profile_name {
+        "debug" => {}
+        "release" => {
+            cmd.arg("--release");
+        }
+        other => {
+            cmd.args(["--profile", other]);
+        }
+    }
+    if let Ok(build_target) = std::env::var("CARGO_BUILD_TARGET")
+        && !build_target.is_empty()
+    {
+        cmd.args(["--target", &build_target]);
+        if let Some(root_target) = profile_parent.parent() {
+            cmd.arg("--target-dir").arg(root_target);
+        }
+    } else {
+        cmd.arg("--target-dir").arg(profile_parent);
+    }
+    if std::env::var_os("GRDR_NO_KACHE").is_some_and(|val| val == "1") {
+        cmd.args(["--config", "build.rustc-wrapper=\"\""]);
+    }
+    let output = cmd
+        .output()
+        .map_err(|err| format!("invoking cargo build for grdr-updater: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "building grdr-updater with test-journal-key-store failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(base_exe.to_path_buf())
 }
 
 /// Deletes the state and any journal key the worker put in the host's store, however the test
@@ -122,7 +196,8 @@ fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
 }
 
 fn run_updater_worker_test(store: HostStore) -> Result<(), Box<dyn Error>> {
-    let exe = env!("CARGO_BIN_EXE_grdr-updater");
+    let exe_path = store.exe()?;
+    let exe = exe_path.to_str().ok_or("grdr-updater path is not UTF-8")?;
     let root = unique_test_dir("grdr-updater-it");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root)?;

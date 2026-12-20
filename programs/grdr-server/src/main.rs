@@ -42,6 +42,9 @@ mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
 mod feed;
+mod fleet_key;
+#[cfg(test)]
+mod fleet_key_tests;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
@@ -81,7 +84,6 @@ mod wire_headers;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
 use grdr_server_config::BootReferences;
 use tracing::{error, info};
@@ -246,16 +248,7 @@ async fn main() -> ExitCode {
             }
         };
     }
-    info!(
-        deployment_id = %state.fleet_replies.deployment_id(),
-        fleet_key_id = %state.signing_key.key_id(),
-        fleet_key_fingerprint = %grdr_wire::enrolment_file::key_fingerprint(&state.signing_key.public_key_b64()).unwrap_or_default(),
-        pinned_key = %state
-            .signing_key
-            .public_info_for(&KeyPurpose::fleet_delegable())
-            .pinned_spec(),
-        "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
-    );
+    state.announce_fleet_trust();
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }

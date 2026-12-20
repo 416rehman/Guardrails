@@ -22,7 +22,6 @@ use super::decision_state::{
 };
 use super::device_credentials::{forbidden, invalid_proof};
 use super::device_inventory::grant_applies_to;
-use super::integrity::server_keys;
 use crate::device_auth::EndpointRequest;
 
 impl AppState {
@@ -476,7 +475,7 @@ impl AppState {
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
-        server_keys(&self.signing_key)
+        self.fleet_key.pinned_keys(&self.signing_key)
     }
 }
 
