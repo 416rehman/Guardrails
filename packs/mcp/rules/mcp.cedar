@@ -2,7 +2,7 @@
 // Guardrails ADR default MCP Server and Tool Security pack (D-53).
 
 @id("mcp.server-allow-list")
-@class("mcp")
+@class("out-of-boundary")
 @mode("Watch")
 @max_mode("Block")
 @min_grade("G1")
@@ -18,7 +18,7 @@ forbid (
 };
 
 @id("mcp.tool-pin")
-@class("mcp")
+@class("out-of-boundary")
 @mode("Watch")
 @max_mode("Block")
 @min_grade("G1")

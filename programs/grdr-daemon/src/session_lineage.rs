@@ -30,6 +30,12 @@ const MAX_PARENT_CHAIN_DEPTH: usize = 32;
 
 static BOOT_ID_CACHE: OnceLock<String> = OnceLock::new();
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifiedCallerKind {
+    General,
+    McpBroker,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedCallerSession {
     pub session_id: String,
@@ -139,11 +145,12 @@ pub(crate) fn validate_decide_control_point(
     guard: &DaemonData,
     req: &DecideRequestFrame,
     caller: &CallerPrincipal,
-) -> Result<(), String> {
+) -> Result<VerifiedCallerKind, String> {
     let cp = WireControlPoint::from_wire_i32(req.control_point);
+    let mut verified_kind = VerifiedCallerKind::General;
     let sibling_candidates: &[&str] = match cp {
         Some(WireControlPoint::Hook | WireControlPoint::PostHook | WireControlPoint::Connector) => {
-            return Ok(());
+            return Ok(VerifiedCallerKind::General);
         }
         Some(WireControlPoint::Sensor | WireControlPoint::Unspecified) | None => {
             return Err(
@@ -152,16 +159,15 @@ pub(crate) fn validate_decide_control_point(
             );
         }
         Some(WireControlPoint::McpBroker) => {
-            if !crate::decision_outcome::proxy_payload_is_mediated(DecisionOrigin::Interactive, req)
-            {
-                return Ok(());
+            if !crate::decision_outcome::payload_claims_mediated(req) {
+                return Ok(VerifiedCallerKind::General);
             }
+            verified_kind = VerifiedCallerKind::McpBroker;
             &["grdr-mcp"]
         }
         Some(WireControlPoint::Gateway) => {
-            if !crate::decision_outcome::proxy_payload_is_mediated(DecisionOrigin::Interactive, req)
-            {
-                return Ok(());
+            if !crate::decision_outcome::payload_claims_mediated(req) {
+                return Ok(VerifiedCallerKind::General);
             }
             &["grdr-acp"]
         }
@@ -215,7 +221,7 @@ pub(crate) fn validate_decide_control_point(
                 .into(),
         );
     }
-    Ok(())
+    Ok(verified_kind)
 }
 
 /// Resolves calling process tree to canonical root/child session IDs using OS peer credentials and `join.rs`.
@@ -863,7 +869,8 @@ mod tests {
                 raw_payload: serde_json::to_vec(&mediated_attempt).unwrap(),
                 ..Default::default()
             };
-            assert!(validate_decide_control_point(&guard, &mediated_req, &caller).is_ok());
+            let err = validate_decide_control_point(&guard, &mediated_req, &caller).unwrap_err();
+            assert!(err.starts_with("GRDR-DAEM-0004"), "{err}");
             assert_eq!(
                 crate::decision_outcome::effective_control_point(
                     DecisionOrigin::Interactive,

@@ -12,15 +12,17 @@ use uuid::Uuid;
 use grdr_broker::{BrokerOutcome, McpBroker};
 use grdr_core::analyze::effects::attach_tool_effects;
 use grdr_core::compile::evaluate_compiled_floor;
-use grdr_core::policy::{ReceiptDigestInput, compute_receipt_digest};
+use grdr_core::policy::{
+    ReceiptDigestInput, compute_receipt_digest, default_mcp_approval_rule_ids,
+};
 use grdr_mcp_proto::{
     McpAttemptContext, McpMethod, McpRequest, ToolDescriptor, mcp_call_to_attempt,
 };
 use grdr_model::eval::ObligationKind;
 use grdr_model::{
     ActionAttempt, ActionClass, CodedError, CompiledFloorTable, ControlPoint, DecisionReceipt,
-    Grant, MCP_APPROVAL_RULE_IDS, McpAttemptFacts, McpTransport, Mode, PolicyPack,
-    ProvenanceSource, SignatureStatus, TrustedKeyInfo, Verdict, verify_floor_table,
+    Grant, McpAttemptFacts, McpTransport, Mode, PolicyPack, ProvenanceSource, SignatureStatus,
+    TrustedKeyInfo, Verdict, canonicalize_mcp_server_id, verify_floor_table,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_ports::DecisionEnginePort;
@@ -37,6 +39,11 @@ pub type DecideFuture<'a> =
 
 pub trait AsyncDecisionSource: Send + Sync {
     fn evaluate_attempt<'a>(&'a self, attempt: &'a ActionAttempt) -> DecideFuture<'a>;
+
+    /// Dry-run approval probe used for `tools/list` filtering without recording call receipts.
+    fn check_mcp_listing_approval<'a>(&'a self, attempt: &'a ActionAttempt) -> DecideFuture<'a> {
+        self.evaluate_attempt(attempt)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +131,7 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
         req.target_hint.as_deref().unwrap_or(""),
         req.arguments
     );
+    let mut is_prod_target = false;
     if let Some(ctrl) = controls {
         let decoy_hit = ctrl
             .check_honeytokens(&arg_text)
@@ -180,15 +188,23 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
             }
         }
         let target_probe = req.target_hint.as_deref().unwrap_or(&attempt.target);
-        if ctrl.is_production_target(target_probe)
-            || json_has_production_target(&req.arguments, ctrl, 0)
-        {
-            attempt.action_class = ActionClass::DataFlow;
-            attempt.summary = format!("production-target {}", attempt.summary);
-        }
+        is_prod_target = ctrl.is_production_target(target_probe)
+            || json_has_production_target(&req.arguments, ctrl, 0);
     }
 
-    let (mut receipt, degraded) = resolve_with_floor_fallback(source, &attempt, floor).await?;
+    let (mut receipt, mut degraded) = resolve_with_floor_fallback(source, &attempt, floor).await?;
+    if is_prod_target && receipt.verdict != Verdict::Deny {
+        let mut df_attempt = attempt.clone();
+        df_attempt.id = format!("att_{}", Uuid::now_v7().simple());
+        df_attempt.action_class = ActionClass::DataFlow;
+        df_attempt.summary = format!("production-target {}", attempt.summary);
+        let (df_receipt, df_degraded) =
+            resolve_with_floor_fallback(source, &df_attempt, floor).await?;
+        degraded |= df_degraded;
+        if verdict_rank(df_receipt.verdict) > verdict_rank(receipt.verdict) {
+            receipt = df_receipt;
+        }
+    }
 
     let req_needs_snapshot = req
         .arguments
@@ -291,17 +307,53 @@ fn attempt_facts(
     transport: McpTransport,
     tool_approved: bool,
 ) -> McpAttemptFacts {
+    let server_id = canonicalize_mcp_server_id(&ctx.server_name)
+        .unwrap_or_else(|_| ctx.server_name.to_ascii_lowercase());
     McpAttemptFacts {
-        server_id: ctx.server_name.clone(),
+        server_id,
         transport,
-        server_approved: pins.is_manifest_pinned(&ctx.server_name),
+        server_pinned: pins.is_manifest_pinned(&ctx.server_name),
+        server_approved: pins.is_server_approved(&ctx.server_name),
         tool_approved,
+        manifest_hash: pins.manifest_hash(&ctx.server_name).map(str::to_owned),
     }
 }
 
-/// Whether policy denies a call to `tool` on a server whose tools are not approved, by one of the
-/// approval rules. The broker hides such tools from `tools/list`. An unreachable daemon answers
-/// `false`: the listing stays complete and every call is still decided on its own.
+const fn verdict_rank(verdict: Verdict) -> u8 {
+    match verdict {
+        Verdict::Allow => 0,
+        Verdict::Modify => 1,
+        Verdict::Defer => 2,
+        Verdict::StepUp => 3,
+        Verdict::Deny => 4,
+    }
+}
+
+/// Checks via a dry-run `tools/list` (`mcp.connect`) probe whether policy denies the server by
+/// one of the pack's approval rules. Fails closed on probe error.
+pub async fn denies_unapproved_server<S: AsyncDecisionSource>(
+    source: &S,
+    pins: &PinRegistry,
+    ctx: &McpAttemptContext,
+    transport: McpTransport,
+) -> bool {
+    let probe = McpRequest {
+        id: None,
+        method: McpMethod::ToolsList,
+        tool_name: None,
+        arguments: serde_json::Value::Null,
+        target_hint: None,
+    };
+    let Ok(mut attempt) = mcp_call_to_attempt(&probe, ctx) else {
+        return true;
+    };
+    attempt.summary = "MCP tools/list server approval check".to_owned();
+    attempt_facts(pins, ctx, transport, false).stamp(&mut attempt);
+    is_denied_by_approval_rule(source, &attempt).await
+}
+
+/// Checks via a dry-run probe whether policy denies calling `tool` on a server when the tool is
+/// not in the approved manifest. Fails closed on probe error so unapproved tools stay hidden.
 pub async fn denies_unapproved_tool<S: AsyncDecisionSource>(
     source: &S,
     pins: &PinRegistry,
@@ -317,20 +369,33 @@ pub async fn denies_unapproved_tool<S: AsyncDecisionSource>(
         target_hint: None,
     };
     let Ok(mut attempt) = mcp_call_to_attempt(&probe, ctx) else {
-        return false;
+        return true;
     };
+    attempt.summary = "MCP tools/list approval check".to_owned();
     attempt_facts(pins, ctx, transport, false).stamp(&mut attempt);
-    match source.evaluate_attempt(&attempt).await {
+    is_denied_by_approval_rule(source, &attempt).await
+}
+
+async fn is_denied_by_approval_rule<S: AsyncDecisionSource>(
+    source: &S,
+    attempt: &ActionAttempt,
+) -> bool {
+    let approval_rules = default_mcp_approval_rule_ids();
+    match source.check_mcp_listing_approval(attempt).await {
         Ok(receipt) => {
             receipt.verdict == Verdict::Deny
                 && receipt
                     .rule_id
                     .as_deref()
-                    .is_some_and(|rule| MCP_APPROVAL_RULE_IDS.contains(&rule))
+                    .is_some_and(|rule| approval_rules.contains(rule))
         }
         Err(err) => {
-            tracing::warn!(error = %err, "approval check for tools/list skipped; calls stay mediated");
-            false
+            tracing::warn!(
+                code = "GRDR-MCP-0007",
+                error = %err,
+                "approval check for tools/list failed; hiding unapproved tool"
+            );
+            true
         }
     }
 }

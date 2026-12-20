@@ -164,8 +164,18 @@ pub(crate) fn build_entities(
     push_skill_entity(attempt, opts, &mut entities)?;
 
     let resource_type = resource_entity_type_for_action(attempt.action_class.as_str());
-    let connected_server = (attempt.action_class == ActionClass::McpConnect)
-        .then(|| opts.effective_mcp(attempt).server_id);
+    let connected_server = if attempt.action_class == ActionClass::McpConnect {
+        let raw_server = opts.effective_mcp(attempt).server_id;
+        Some(
+            grdr_model::canonicalize_mcp_server_id(&raw_server).map_err(|err| {
+                PolicyError::RequestBuildFailed {
+                    detail: format!("invalid MCP server id: {err}"),
+                }
+            })?,
+        )
+    } else {
+        None
+    };
     let resource_id = connected_server
         .as_deref()
         .unwrap_or_else(|| non_empty_or(&attempt.id, "target"));
@@ -332,6 +342,7 @@ fn build_resource_entity(
             let mcp = opts.effective_mcp(attempt);
             attrs = entities_mcp::server_attrs(
                 &mcp.transport,
+                mcp.server_pinned.unwrap_or(false),
                 mcp.server_approved.unwrap_or(false),
                 &signals.resource_classes,
             );
@@ -423,7 +434,7 @@ fn append_baseline_resource_entities(
         entities.push(
             Entity::new(
                 srv_uid.clone(),
-                entities_mcp::server_attrs("stdio", false, &BTreeSet::new()),
+                entities_mcp::server_attrs("stdio", false, false, &BTreeSet::new()),
                 HashSet::new(),
             )
             .map_err(req_err)?,

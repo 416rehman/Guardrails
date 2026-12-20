@@ -344,6 +344,7 @@ fn exec_floor_pack(marker: &str) -> PolicyPack {
             reason_template: "blocked by compiled floor".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }
@@ -607,6 +608,7 @@ async fn daemon_gate_falls_back_to_signed_floor_and_rejects_tampered_floor() {
             reason_template: "blocked by compiled floor".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

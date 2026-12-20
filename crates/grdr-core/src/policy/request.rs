@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cedar_policy::{Entities, Request};
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, BoundaryObserver, ControlPoint, Grant, IdentityMode,
-    InstallProfile, McpAttemptFacts, Mode, PolicyPack, ProvenanceSource,
+    InstallProfile, Mode, PolicyPack, ProvenanceSource,
 };
 pub use grdr_model::{ActorKind, SessionFreezeState};
 use jiff::Timestamp;
@@ -15,8 +15,9 @@ use jiff::Timestamp;
 use super::PolicyError;
 use super::compiler::{CompiledRuleMeta, runtime_schema};
 use super::entities::{build_entities, entity_uid, req_err};
-use super::request_ctx::{build_context, non_empty_or, populate_uncertainty};
+use super::request_ctx::{build_context, populate_uncertainty};
 use super::request_effects::{EffectRequest, attempt_effects, build_effect_requests};
+pub use super::request_mcp::McpRequestHints;
 use super::signals::extract_cedar_signals;
 use crate::analyze::pack_lists::default_signal_pattern_catalog;
 use crate::analyze::{classify_target, normalize_attempt_target};
@@ -33,6 +34,7 @@ pub enum ContextField {
     CloudMeta,
     LlmTenant,
     McpServerPin,
+    McpServerApproval,
     McpToolPin,
     McpWriteCapable,
     McpArgs,
@@ -67,24 +69,6 @@ pub struct SkillRequestMeta {
     pub requests_broad_tools: bool,
     pub bidi_obfuscation: bool,
     pub classes: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct McpRequestHints {
-    pub server_pinned: Option<bool>,
-    pub tool_pinned: Option<bool>,
-    pub args_extracted: bool,
-    pub read_only_hint: Option<bool>,
-}
-
-/// The MCP server behind an attempt as policy sees it: the broker's mediated facts when it
-/// sent them, otherwise what the host put in `RequestBuildOptions`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EffectiveMcp {
-    pub server_id: String,
-    pub transport: String,
-    pub server_approved: Option<bool>,
-    pub tool_approved: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -251,27 +235,6 @@ impl RequestBuildOptions {
         proxy_bool_attribute(attempt, "cloud.verified").unwrap_or(self.verification.cloud_verified)
     }
 
-    /// Resolves the MCP server identity, transport and approval, trusting the facts of a
-    /// broker-mediated attempt over the host defaults. A caller that is not the mediating
-    /// broker cannot assert approval: its attempt falls back to the host's options.
-    #[must_use]
-    pub(crate) fn effective_mcp(&self, attempt: &ActionAttempt) -> EffectiveMcp {
-        match mediated_mcp_facts(attempt) {
-            Some(facts) => EffectiveMcp {
-                server_id: facts.server_id,
-                transport: facts.transport.as_str().to_owned(),
-                server_approved: Some(facts.server_approved),
-                tool_approved: Some(facts.tool_approved),
-            },
-            None => EffectiveMcp {
-                server_id: non_empty_or(&self.mcp_server_id, "default").to_owned(),
-                transport: non_empty_or(&self.mcp_transport, "stdio").to_owned(),
-                server_approved: self.mcp_hints.server_pinned,
-                tool_approved: self.mcp_hints.tool_pinned,
-            },
-        }
-    }
-
     /// Resolves whether LLM or SaaS tenant restriction headers are verified, trusting
     /// explicit proxy-mediated attributes over empty defaults.
     #[must_use]
@@ -289,15 +252,6 @@ impl RequestBuildOptions {
             _ => std::borrow::Cow::Borrowed(session_id),
         }
     }
-}
-
-fn mediated_mcp_facts(attempt: &ActionAttempt) -> Option<McpAttemptFacts> {
-    if attempt.control_point != ControlPoint::McpBroker
-        || attempt.provenance != ProvenanceSource::Mediated
-    {
-        return None;
-    }
-    McpAttemptFacts::read(&attempt.attributes)
 }
 
 fn proxy_bool_attribute(attempt: &ActionAttempt, key: &str) -> Option<bool> {

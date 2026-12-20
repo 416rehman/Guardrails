@@ -24,21 +24,24 @@ use grdr_mcp_relay::{
     ClientRequestOutcome, HookFuture, McpRelayError, McpRelayHook, McpServerIdentity, RelayChannel,
     ServerResponseOutcome, run_stdio_relay,
 };
-use grdr_model::{CompiledFloorTable, ControlPoint, McpTransport, TrustedKeyInfo, Verdict};
+use grdr_model::{
+    ActionAttempt, ActionClass, CompiledFloorTable, ControlPoint, McpTransport, ProvenanceSource,
+    TrustedKeyInfo, Verdict, canonicalize_mcp_server_id,
+};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_schema::limits::{EndpointMcpLimits, load_embedded_limits};
 
 use crate::McpBrokerError;
 use crate::decision::{
-    AsyncDecisionSource, MediationEnv, denies_unapproved_tool, mediate_mcp_request_with_controls,
-    synthetic_floor_receipt,
+    AsyncDecisionSource, MediationEnv, build_mcp_receipt, denies_unapproved_server,
+    denies_unapproved_tool, mediate_mcp_request_with_controls, synthetic_floor_receipt,
 };
 use crate::egress_controls::McpRuntimeControls;
 use crate::http_upstream::{
     HttpUpstreamConfig, handle_http_mcp_delete, handle_http_mcp_get, handle_http_mcp_post,
 };
 use crate::oauth::{OAuthIssuerPinRegistry, TokenDigestRegistry};
-use crate::pinning::PinRegistry;
+use crate::pinning::{PinRegistry, compute_manifest_hash};
 use crate::revisions::{McpProtocolRevision, McpSessionStore, format_mediated_method_response};
 use crate::sse_filter::mediate_server_payload;
 
@@ -70,7 +73,8 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         agent_name: impl Into<String>,
         session_id: impl Into<String>,
     ) -> Result<Self, McpBrokerError> {
-        let server_name_str = server_name.into();
+        let server_name_str = canonicalize_mcp_server_id(&server_name.into())
+            .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
         let mcp_limits = load_embedded_limits()
             .map_err(|e| McpBrokerError::FailClosed(format!("embedded limits.toml invalid: {e}")))?
             .endpoint
@@ -118,15 +122,7 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
     }
 
     pub fn record_tools_list(&mut self, tools: &[ToolDescriptor]) -> Result<Value, McpBrokerError> {
-        let mut combined = tools.to_vec();
-        if self.include_progressive_tools {
-            for ptool in progressive_read_tools() {
-                if !combined.iter().any(|t| t.name == ptool.name) {
-                    combined.push(ptool);
-                }
-            }
-        }
-        let inspected = self.pins.inspect_tools_list(&self.server_name, &combined)?;
+        let inspected = self.inspect_combined_tools_list(tools)?;
         for tool in &inspected.allowed_tools {
             self.descriptors.insert(tool.name.clone(), tool.clone());
         }
@@ -138,6 +134,86 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
                 "grdr/blocked_count": inspected.blocked_tools.len()
             }
         }))
+    }
+
+    /// Inspects `tools`, filters denied unapproved tools before inserting descriptors, emits a
+    /// `Modify` receipt when tools are removed, and returns the resulting `tools/list` payload.
+    pub async fn record_and_filter_tools_list(
+        &mut self,
+        tools: &[ToolDescriptor],
+    ) -> Result<Value, McpBrokerError> {
+        let mut inspected = self.inspect_combined_tools_list(tools)?;
+        let before_tools = inspected.allowed_tools.clone();
+        let before_digest = compute_manifest_hash(&before_tools);
+        let hidden = self
+            .hide_denied_unapproved_tools(&mut inspected.allowed_tools)
+            .await?;
+        for tool in &inspected.allowed_tools {
+            self.descriptors.insert(tool.name.clone(), tool.clone());
+        }
+        let mut meta = serde_json::Map::from_iter([
+            ("grdr/manifest_hash".into(), inspected.manifest_hash.into()),
+            (
+                "grdr/manifest_pinned".into(),
+                inspected.manifest_pinned.into(),
+            ),
+            (
+                "grdr/blocked_count".into(),
+                inspected.blocked_tools.len().into(),
+            ),
+        ]);
+        if hidden > 0 {
+            let after_digest = compute_manifest_hash(&inspected.allowed_tools);
+            let ctx = self.attempt_context()?;
+            let attempt = ActionAttempt {
+                id: ctx.attempt_id,
+                session_id: ctx.session_id,
+                device_id: ctx.device_id,
+                device_name: ctx.device_name,
+                agent_name: ctx.agent_name,
+                action_class: ActionClass::McpConnect,
+                control_point: ControlPoint::McpBroker,
+                target: format!("{}/tools/list", ctx.server_name),
+                summary: format!("MCP tools/list filtered ({hidden} unapproved tool(s) hidden)"),
+                timestamp: ctx.timestamp,
+                provenance: ProvenanceSource::Mediated,
+                ..Default::default()
+            };
+            let receipt = build_mcp_receipt(
+                &attempt,
+                Verdict::Modify,
+                Some("mcp.tools-list-filter"),
+                &format!(
+                    "filtered {hidden} unapproved tool(s) from tools/list (before={before_digest}, after={after_digest})"
+                ),
+                "Approve the server or tool manifest to expose hidden tools.",
+                None,
+                ctx.timestamp,
+            );
+            meta.insert("grdr/unapproved_hidden_count".into(), hidden.into());
+            meta.insert("grdr/before_manifest_hash".into(), before_digest.into());
+            meta.insert("grdr/after_manifest_hash".into(), after_digest.into());
+            meta.insert("grdr/modify_receipt_id".into(), receipt.receipt_id.into());
+        }
+        Ok(serde_json::json!({
+            "tools": inspected.allowed_tools,
+            "_meta": meta,
+        }))
+    }
+
+    fn inspect_combined_tools_list(
+        &mut self,
+        tools: &[ToolDescriptor],
+    ) -> Result<crate::pinning::InspectedCatalog, McpBrokerError> {
+        let mut combined = tools.to_vec();
+        if self.include_progressive_tools {
+            for ptool in progressive_read_tools() {
+                if !combined.iter().any(|t| t.name == ptool.name) {
+                    combined.push(ptool);
+                }
+            }
+        }
+        self.pins.inspect_tools_list(&self.server_name, &combined)
     }
 
     pub async fn handle_jsonrpc_request(
@@ -246,39 +322,43 @@ impl<S: AsyncDecisionSource> McpBrokerService<S> {
         }
     }
 
-    /// Removes tools outside the approved manifest from a recorded `tools/list` result when
-    /// policy denies calling them, so the agent is offered only what it may use.
-    async fn hide_denied_unapproved_tools(&self, result: &mut Value) -> Result<(), McpBrokerError> {
-        let Some(tools) = result.get("tools").and_then(Value::as_array) else {
-            return Ok(());
+    /// Removes tools denied by server allow-list or tool-pin rules, preserving order and
+    /// exempting broker-provided progressive read-only tools.
+    async fn hide_denied_unapproved_tools(
+        &self,
+        tools: &mut Vec<ToolDescriptor>,
+    ) -> Result<usize, McpBrokerError> {
+        let is_unapproved = |name: &str| {
+            let is_builtin = self.include_progressive_tools && is_progressive_read_tool(name);
+            !is_builtin && !self.pins.is_tool_approved(&self.server_name, name)
         };
-        let is_unapproved = |tool: &Value| {
-            tool.get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| !self.pins.is_tool_approved(&self.server_name, name))
-        };
-        let Some(sample) = tools
-            .iter()
-            .find(|tool| is_unapproved(tool))
-            .and_then(|tool| tool.get("name"))
-            .and_then(Value::as_str)
-        else {
-            return Ok(());
-        };
+        if !tools.iter().any(|tool| is_unapproved(&tool.name)) {
+            return Ok(0);
+        }
         let ctx = self.attempt_context()?;
-        if !denies_unapproved_tool(&self.source, &self.pins, &ctx, self.transport(), sample).await {
-            return Ok(());
-        }
-        let Some(tools) = result.get_mut("tools").and_then(Value::as_array_mut) else {
-            return Ok(());
-        };
+        let server_denied =
+            denies_unapproved_server(&self.source, &self.pins, &ctx, self.transport()).await;
         let before = tools.len();
-        tools.retain(|tool| !is_unapproved(tool));
-        let hidden = before.saturating_sub(tools.len());
-        if let Some(meta) = result.get_mut("_meta").and_then(Value::as_object_mut) {
-            meta.insert("grdr/unapproved_hidden_count".into(), hidden.into());
+        if server_denied {
+            tools.retain(|tool| {
+                self.include_progressive_tools && is_progressive_read_tool(&tool.name)
+            });
+            return Ok(before.saturating_sub(tools.len()));
         }
-        Ok(())
+        let mut denied_names = std::collections::BTreeSet::new();
+        let mut checked_names = std::collections::BTreeSet::new();
+        for tool in tools.iter() {
+            if !is_unapproved(&tool.name) || !checked_names.insert(tool.name.clone()) {
+                continue;
+            }
+            if denies_unapproved_tool(&self.source, &self.pins, &ctx, self.transport(), &tool.name)
+                .await
+            {
+                denied_names.insert(tool.name.clone());
+            }
+        }
+        tools.retain(|tool| !denied_names.contains(&tool.name));
+        Ok(before.saturating_sub(tools.len()))
     }
 
     fn ensure_progressive_descriptors(&mut self) {
@@ -357,10 +437,7 @@ pub(crate) async fn filter_tools_list_rpc_value<S: AsyncDecisionSource>(
         McpBrokerError::Transport(format!("malformed tools/list descriptor payload: {e}"))
     })?;
 
-    let mut filtered_result = service.record_tools_list(&tools)?;
-    service
-        .hide_denied_unapproved_tools(&mut filtered_result)
-        .await?;
+    let filtered_result = service.record_and_filter_tools_list(&tools).await?;
     if let Some(obj) = val.as_object_mut() {
         obj.insert("result".into(), filtered_result);
     }

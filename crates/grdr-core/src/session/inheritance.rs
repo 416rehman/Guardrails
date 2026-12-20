@@ -324,6 +324,7 @@ when { context.session.labels.containsAll(["untrusted", "sensitive"]) };"#
             version: "1.0.0".into(),
             channel: "local".into(),
             rules: vec![base_rule],
+            declared_reads: BTreeSet::from(["context.session.labels".into()]),
             key_id: None,
             signature: None,
         };

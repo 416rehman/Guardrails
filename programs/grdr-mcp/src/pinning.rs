@@ -4,7 +4,7 @@
 //! Manifest hash pinning, first-sight non-promotion, poisoning filtering, and
 //! NFKC/case-folded tool shadowing detection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -13,6 +13,7 @@ use grdr_mcp_proto::{
     PinVerification, ToolDescriptor, ToolPin, canonical_tool_digest, detect_tool_poisoning,
     verify_tool_pin,
 };
+use grdr_model::canonicalize_mcp_server_id;
 
 use crate::McpBrokerError;
 
@@ -35,6 +36,7 @@ pub struct InspectedCatalog {
 #[derive(Debug, Default, Clone)]
 pub struct PinRegistry {
     approved_manifests: BTreeMap<String, String>,
+    org_approved_servers: BTreeSet<String>,
     approved_tools: BTreeMap<(String, String), ToolPin>,
     first_seen_digests: BTreeMap<(String, String), String>,
     canonical_owners: BTreeMap<String, (String, String)>,
@@ -46,17 +48,18 @@ impl PinRegistry {
         Self::default()
     }
 
-    pub fn approve_manifest(&mut self, server_name: &str, tools: &[ToolDescriptor]) -> String {
+    /// Locally pins `server_name`'s manifest digest without granting org allow-list approval.
+    pub fn pin_manifest(&mut self, server_name: &str, tools: &[ToolDescriptor]) -> String {
+        let server = canonical_key_or_raw(server_name);
         let hash = compute_manifest_hash(tools);
-        self.approved_manifests
-            .insert(server_name.to_owned(), hash.clone());
+        self.approved_manifests.insert(server.clone(), hash.clone());
         for desc in tools {
-            let key = (server_name.to_owned(), desc.name.clone());
+            let key = (server.clone(), desc.name.clone());
             let digest = canonical_tool_digest(desc);
             self.approved_tools.insert(
                 key,
                 ToolPin {
-                    server_name: server_name.to_owned(),
+                    server_name: server.clone(),
                     tool_name: desc.name.clone(),
                     digest_sha256: digest,
                     schema_version: 1,
@@ -66,15 +69,48 @@ impl PinRegistry {
         hash
     }
 
+    /// Marks `server_name` as org-approved (`org.mcp-approved`) separately from local pinning.
+    pub fn approve_org_server(&mut self, server_name: &str) {
+        if let Ok(canon) = canonicalize_mcp_server_id(server_name) {
+            self.org_approved_servers.insert(canon);
+        }
+    }
+
+    /// Pins `server_name`'s manifest locally and records org approval for the server.
+    pub fn approve_manifest(&mut self, server_name: &str, tools: &[ToolDescriptor]) -> String {
+        let hash = self.pin_manifest(server_name, tools);
+        self.approve_org_server(server_name);
+        hash
+    }
+
     #[must_use]
     pub fn is_manifest_pinned(&self, server_name: &str) -> bool {
-        self.approved_manifests.contains_key(server_name)
+        canonicalize_mcp_server_id(server_name)
+            .ok()
+            .is_some_and(|server| self.approved_manifests.contains_key(&server))
+    }
+
+    #[must_use]
+    pub fn is_server_approved(&self, server_name: &str) -> bool {
+        canonicalize_mcp_server_id(server_name)
+            .ok()
+            .is_some_and(|server| self.org_approved_servers.contains(&server))
+    }
+
+    #[must_use]
+    pub fn manifest_hash(&self, server_name: &str) -> Option<&str> {
+        let server = canonicalize_mcp_server_id(server_name).ok()?;
+        self.approved_manifests.get(&server).map(String::as_str)
     }
 
     #[must_use]
     pub fn is_tool_approved(&self, server_name: &str, tool_name: &str) -> bool {
-        self.approved_tools
-            .contains_key(&(server_name.to_owned(), tool_name.to_owned()))
+        canonicalize_mcp_server_id(server_name)
+            .ok()
+            .is_some_and(|server| {
+                self.approved_tools
+                    .contains_key(&(server, tool_name.to_owned()))
+            })
     }
 
     /// Inspects a `tools/list` catalog from `server_name`:
@@ -87,6 +123,9 @@ impl PinRegistry {
         server_name: &str,
         tools: &[ToolDescriptor],
     ) -> Result<InspectedCatalog, McpBrokerError> {
+        let server_name = canonicalize_mcp_server_id(server_name)
+            .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
+        let server_name = server_name.as_str();
         let manifest_hash = compute_manifest_hash(tools);
         if let Some(expected_manifest) = self.approved_manifests.get(server_name)
             && expected_manifest != &manifest_hash
@@ -158,7 +197,10 @@ impl PinRegistry {
         tool_name: &str,
         desc: Option<&ToolDescriptor>,
     ) -> Result<PinApprovalState, McpBrokerError> {
-        if server_name.trim().is_empty() || tool_name.trim().is_empty() {
+        let server_name = canonicalize_mcp_server_id(server_name)
+            .map_err(|e| McpBrokerError::Transport(format!("invalid MCP server id: {e}")))?;
+        let server_name = server_name.as_str();
+        if tool_name.trim().is_empty() {
             return Err(McpBrokerError::Transport(
                 "server_name and tool_name cannot be empty".into(),
             ));
@@ -259,6 +301,10 @@ impl PinRegistry {
         }
         Ok(PinApprovalState::UnpinnedFirstSight)
     }
+}
+
+fn canonical_key_or_raw(server_name: &str) -> String {
+    canonicalize_mcp_server_id(server_name).unwrap_or_else(|_| server_name.to_ascii_lowercase())
 }
 
 #[must_use]

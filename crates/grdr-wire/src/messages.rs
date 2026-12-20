@@ -202,6 +202,9 @@ pub struct DecideRequestFrame {
     /// `LogSafe`: optional Windows security id attributed by the supervised proxy.
     #[prost(optional, string, tag = "16")]
     pub session_owner_windows_sid: Option<String>,
+    /// `LogSafe`: read-only listing approval probe; honored only for verified broker callers.
+    #[prost(bool, tag = "17")]
+    pub dry_run: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

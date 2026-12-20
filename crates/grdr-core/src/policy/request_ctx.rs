@@ -83,8 +83,11 @@ pub(crate) fn populate_uncertainty(
         ActionClass::McpConnect | ActionClass::McpCall
     ) {
         let mcp = opts.effective_mcp(attempt);
-        if mcp.server_approved.is_none() {
+        if mcp.server_pinned.is_none() {
             pending.insert(ContextField::McpServerPin);
+        }
+        if mcp.server_approved.is_none() {
+            pending.insert(ContextField::McpServerApproval);
         }
         if attempt.action_class == ActionClass::McpCall {
             if mcp.tool_approved.is_none() {

@@ -74,7 +74,10 @@ pub use install_profile::UnknownInstallProfile;
 pub use inventory_summary::{AgentKindCount, AgentProtection, InventorySummary};
 pub use key_purpose::*;
 pub use log_safe::*;
-pub use mcp_facts::{MCP_APPROVAL_RULE_IDS, McpAttemptFacts, McpTransport};
+pub use mcp_facts::{
+    MAX_MCP_ATTR_BYTES, McpAttemptFacts, McpFactsError, McpServerIdError, McpTransport,
+    canonicalize_mcp_server_id, target_matches_server_id,
+};
 pub use org_intel::*;
 pub use policy::*;
 pub use policy_floor::FloorPattern;

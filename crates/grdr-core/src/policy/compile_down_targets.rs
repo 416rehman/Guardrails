@@ -288,6 +288,7 @@ mod tests {
             version: "1.0.0".into(),
             channel: "custom".into(),
             rules: vec![rule],
+            declared_reads: std::collections::BTreeSet::from(["*".into()]),
             key_id: None,
             signature: None,
         }

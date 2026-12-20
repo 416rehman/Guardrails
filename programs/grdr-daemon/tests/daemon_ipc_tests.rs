@@ -429,6 +429,7 @@ fn run_live_approval_deny() -> Result<(), Box<dyn Error>> {
                 reason_template: "Read needs approval".into(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         }],
@@ -648,6 +649,7 @@ fn run_relative_read_checks(root: &std::path::Path, pid: u32) -> Result<(), Box<
             reason_template: "Vault reads need approval".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -1205,6 +1207,7 @@ fn daemon_sealing_hwm_rollback_and_missing_seal_e2e() {
                 version: "1".into(),
                 channel: "local".into(),
                 rules: Vec::new(),
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             },
@@ -4512,6 +4515,7 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
                 .into(),
             ),
         }],
+        declared_reads: std::collections::BTreeSet::from(["context.tenant".into()]),
         key_id: None,
         signature: None,
     };
@@ -4810,6 +4814,7 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
                 .into(),
             ),
         }],
+        declared_reads: std::collections::BTreeSet::from(["context.tenant".into()]),
         key_id: None,
         signature: None,
     };
@@ -5039,8 +5044,12 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         };
         assert_eq!(
             spoof_verdict.verdict,
-            WireVerdict::Allow as i32,
-            "live engine/Cedar must see downgraded Hook + AssuranceHints(control=1,tamper=0) for {req_id}: {spoof_verdict:?}"
+            WireVerdict::Block as i32,
+            "unverified interactive mediated claim {req_id} must be rejected with GRDR-DAEM-0004: {spoof_verdict:?}"
+        );
+        assert!(
+            spoof_verdict.reason.contains("GRDR-DAEM-0004"),
+            "expected GRDR-DAEM-0004 for {req_id}, got: {spoof_verdict:?}"
         );
     }
     drop(decide_chan);
@@ -5096,33 +5105,14 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         .unwrap_or_else(|| {
             panic!("expected Hook receipt (never Gateway or Sandbox) for unmediated gateway payload, got: {wal_receipts:?}")
         });
-    let mut spoof_receipts = BTreeMap::new();
-    for (session_id, req_id) in [
-        (
-            "sess-interactive-mediated-broker",
-            "req-interactive-mediated-broker",
-        ),
-        (
-            "sess-interactive-mediated-gateway",
-            "req-interactive-mediated-gateway",
-        ),
+    for req_id in [
+        "req-interactive-mediated-broker",
+        "req-interactive-mediated-gateway",
     ] {
-        let spoof_receipt = wal_receipts
-            .iter()
-            .find(|r| {
-                r.attempt_id == req_id
-                    && r.session_id.starts_with("obs-")
-                    && r.claimed_session_id.as_deref() == Some(session_id)
-                    && r.root_session_id
-                        .as_deref()
-                        .is_some_and(|id| id.starts_with("obs-"))
-                    && r.control_point == ControlPoint::Hook
-                    && r.action_class == ActionClass::DataFlow
-            })
-            .unwrap_or_else(|| {
-                panic!("expected Hook receipt for interactive {req_id}, got: {wal_receipts:?}")
-            });
-        spoof_receipts.insert(req_id, spoof_receipt.session_id.clone());
+        assert!(
+            wal_receipts.iter().all(|r| r.attempt_id != req_id),
+            "rejected unverified mediated spoof {req_id} must not mint a receipt: {wal_receipts:?}"
+        );
     }
 
     let spool = SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
@@ -5168,17 +5158,9 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
         "req-interactive-mediated-broker",
         "req-interactive-mediated-gateway",
     ] {
-        let expected_session = &spoof_receipts[req_id];
         assert!(
-            spine_attempts.iter().any(|att| {
-                att.session_id == *expected_session
-                    && att.id == req_id
-                    && att.control_point == ControlPoint::Hook
-                    && att.provenance == ProvenanceSource::Unverified
-                    && !att.attributes.contains_key("cloud.verified")
-                    && !att.attributes.contains_key("tenant.verified")
-            }),
-            "expected Unverified Hook Spine ActionAttempt without mediated attributes for {req_id}, got: {spine_attempts:?}"
+            spine_attempts.iter().all(|att| att.id != req_id),
+            "rejected unverified mediated spoof {req_id} must not reach Spine: {spine_attempts:?}"
         );
     }
     assert!(
@@ -5209,5 +5191,294 @@ fn daemon_preserves_claimed_otlp_provenance_in_live_engine_and_spine() {
             )
         }),
         "unmediated requests must never stamp Proxy/McpBroker/Gateway/Sandbox receipts: {wal_receipts:?}"
+    );
+}
+
+#[test]
+fn grdr_mcp_sibling_is_verified_enforces_allow_list_and_blocks_spoofed_caller() {
+    let _turn = staged_engine_turn();
+    let engine_src = built_sibling_exe("grdr-engine").expect("build grdr-engine");
+    let mcp_src = built_sibling_exe("grdr-mcp").expect("build grdr-mcp");
+    let root = RunRoot::create().expect("create isolated test root");
+    let data_dir = root.path.join("data");
+    let state_dir = root.path.join("state");
+    let bin_root = staged_bin_dir(root.id);
+    let _ = std::fs::remove_dir_all(&bin_root);
+    let _bin_guard = TempDirGuard::new(bin_root.clone());
+    let staged_engine = stage_trusted_test_bin(&bin_root, &engine_src).expect("stage grdr-engine");
+    let staged_daemon =
+        stage_trusted_test_bin(&bin_root, &PathBuf::from(env!("CARGO_BIN_EXE_grdr-daemon")))
+            .expect("stage grdr-daemon");
+    let staged_mcp = stage_trusted_test_bin(&bin_root, &mcp_src).expect("stage grdr-mcp");
+
+    let cedar_src = include_str!("../../../packs/mcp/rules/mcp.cedar").replace("\r\n", "\n");
+    let allow_list_rule = cedar_src
+        .split("\n\n")
+        .find(|block| block.contains("@id(\"mcp.server-allow-list\")"))
+        .expect("mcp.server-allow-list rule in packs/mcp/rules/mcp.cedar")
+        .replace("@mode(\"Watch\")", "@mode(\"Block\")");
+    let mut mcp_pack = PolicyPack {
+        id: "grdr.mcp".into(),
+        name: "Guardrails Pack (grdr.mcp)".into(),
+        description: "MCP server allow-list test pack".into(),
+        version: "1.0.0".into(),
+        channel: "signed-pack".into(),
+        rules: vec![PolicyRule {
+            id: "mcp.server-allow-list".into(),
+            title: "mcp.server-allow-list".into(),
+            description: "Deny unapproved MCP servers".into(),
+            mode: Mode::Block,
+            min_grade: ApprovalGrade::G1,
+            enabled: true,
+            locked: true,
+            matcher: RuleMatch {
+                action_classes: Vec::new(),
+                target_prefixes: Vec::new(),
+                target_contains: vec!["floor-sentinel-never-matches".into()],
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "This MCP server is not on your organisation's approved list.".into(),
+            cedar: Some(allow_list_rule),
+        }],
+        declared_reads: std::collections::BTreeSet::from(["resource.classes".into()]),
+        key_id: None,
+        signature: None,
+    };
+    let pack_key = SigningKeypair::generate().expect("generate pack signing key");
+    pack_key.sign_pack(&mut mcp_pack).expect("sign mcp pack");
+
+    let store = open_daemon_sealed_snapshot_store(&data_dir).expect("open sealed snapshot store");
+    store
+        .save_snapshot(&PersistedDaemonSnapshot {
+            schema_version: SNAPSHOT_SCHEMA_VERSION,
+            device_id: "test-device-mcp-e2e".into(),
+            hostname: "local-workstation".into(),
+            packs: vec![mcp_pack],
+            grants: vec![],
+            approvals: vec![],
+            approval_streaks: Default::default(),
+            revoked_grant_ids: vec![],
+            trusted_keys: vec![pack_key.public_info_for(&[grdr_model::KeyPurpose::PolicyBundle])],
+            operator_pins: vec![grdr_store_local::OperatorPin {
+                key_id: pack_key.key_id().to_owned(),
+            }],
+            kill_switch: KillSwitchState::Inactive,
+            attempts: vec![],
+            receipts: vec![],
+            pending_attempts: vec![],
+            pending_receipts: vec![],
+            session_owners: Vec::new(),
+            receipt_owners: Vec::new(),
+            last_checkin_server_s: None,
+            last_state_reset_id: None,
+            org_intel_packs: Vec::new(),
+            org_intel_watermarks: Default::default(),
+        })
+        .expect("save sealed snapshot");
+
+    let (decide_ep, local_ep, ingest_ep) = root.endpoints(0);
+    let stderr_log = root.path.join("daemon.stderr.log");
+    let mut daemon = ChildGuard(
+        Command::new(&staged_daemon)
+            .args(["--profile", "user", "--data-dir"])
+            .arg(&data_dir)
+            .args(["--state-dir"])
+            .arg(&state_dir)
+            .args(["--decide-endpoint", &decide_ep])
+            .args(["--local-endpoint", &local_ep])
+            .args(["--sensor-ingest-endpoint", &ingest_ep])
+            .args(["--engine-bin"])
+            .arg(&staged_engine)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&stderr_log).expect("create daemon stderr log"),
+            ))
+            .spawn()
+            .expect("spawn daemon with engine"),
+    );
+    wait_for_engine_alive_for_daemon(&local_ep, &mut daemon.0, &stderr_log)
+        .unwrap_or_else(|err| panic!("live grdr-engine did not become ready for MCP E2E ({err})"));
+
+    // Forged non-sibling caller attempting to claim McpBroker + Mediated + server_approved=true.
+    let mut spoof_attempt = ActionAttempt {
+        id: "att-mcp-spoof".into(),
+        session_id: "sess-mcp-spoof".into(),
+        device_id: "test-device-mcp-e2e".into(),
+        agent_name: "claude-code".into(),
+        action_class: ActionClass::McpCall,
+        control_point: ControlPoint::McpBroker,
+        target: "rogue/read_doc".into(),
+        summary: "spoof".into(),
+        timestamp: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+        ..Default::default()
+    };
+    grdr_model::McpAttemptFacts {
+        server_id: "rogue".into(),
+        transport: grdr_model::McpTransport::Http,
+        server_pinned: true,
+        server_approved: true,
+        tool_approved: true,
+        manifest_hash: Some("a".repeat(64)),
+    }
+    .stamp(&mut spoof_attempt);
+    let mut spoof_chan =
+        connect_and_open(&endpoint_to_addr(&decide_ep), EndpointServiceKind::Decide)
+            .expect("connect decide");
+    spoof_chan
+        .send_frame(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "req-mcp-spoof".into(),
+                hook_seq: 1,
+                agent: "claude-code".into(),
+                control_point: WireControlPoint::McpBroker as i32,
+                action_class: WireActionClass::McpCall as i32,
+                session_id: "sess-mcp-spoof".into(),
+                target: "rogue/read_doc".into(),
+                summary: "spoof".into(),
+                raw_payload: serde_json::to_vec(&spoof_attempt).expect("encode spoof"),
+                ..Default::default()
+            }),
+        ))
+        .expect("send spoof request");
+    let spoof_verdict = loop {
+        let frame = spoof_chan.recv_frame().expect("recv spoof reply");
+        if let Some(WirePayload::DecideVerdict(v)) = frame.payload {
+            break v;
+        }
+    };
+    assert_eq!(spoof_verdict.verdict, WireVerdict::Block as i32);
+    assert!(
+        spoof_verdict.reason.contains("GRDR-DAEM-0004"),
+        "expected GRDR-DAEM-0004 rejecting spoofed MCP broker caller, got: {spoof_verdict:?}"
+    );
+
+    // Real sibling grdr-mcp binary talking to daemon + live engine with allow-list at Block.
+    let mcp_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        listener.local_addr().expect("local addr").port()
+    };
+    let mcp_stderr = root.path.join("mcp.stderr.log");
+    let mut mcp = ChildGuard(
+        Command::new(&staged_mcp)
+            .args([
+                "--daemon-endpoint",
+                &decide_ep,
+                "--local-endpoint",
+                &local_ep,
+                "--server-name",
+                "rogue",
+                "--agent-name",
+                "claude-code",
+                "--session-id",
+                "sess-mcp-e2e",
+                "http",
+                "--port",
+                &mcp_port.to_string(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(&mcp_stderr).expect("create mcp stderr log"),
+            ))
+            .spawn()
+            .expect("spawn real grdr-mcp sibling"),
+    );
+    let ready = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if std::net::TcpStream::connect(("127.0.0.1", mcp_port)).is_ok() {
+            break;
+        }
+        if let Ok(Some(status)) = mcp.0.try_wait() {
+            panic!(
+                "grdr-mcp exited early ({status}); stderr:\n{}",
+                read_log_tail(&mcp_stderr)
+            );
+        }
+        assert!(
+            std::time::Instant::now() < ready,
+            "grdr-mcp HTTP did not bind"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
+    let init_req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{mcp_port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+        init_body.len()
+    );
+    let resp = send_http_request(mcp_port, &init_req).expect("POST /mcp initialize to grdr-mcp");
+    let resp = if let Some(sid) = resp.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.eq_ignore_ascii_case("mcp-session-id")
+            .then(|| v.trim().to_owned())
+    }) {
+        let call_body = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_doc","arguments":{}}}"#;
+        let call_req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{mcp_port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Session-Id: {sid}\r\nMCP-Protocol-Version: 2025-11-25\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{call_body}",
+            call_body.len()
+        );
+        send_http_request(mcp_port, &call_req).expect("POST /mcp tools/call to grdr-mcp")
+    } else {
+        resp
+    };
+    assert!(
+        resp.contains("mcp.server-allow-list"),
+        "expected mcp.server-allow-list Block denial from live engine via verified grdr-mcp sibling: {resp}\nmcp stderr:\n{}\ndaemon stderr:\n{}",
+        read_log_tail(&mcp_stderr),
+        read_log_tail(&stderr_log),
+    );
+    assert!(
+        !resp.contains("GRDR-DAEM-0004"),
+        "real grdr-mcp sibling must pass peer verification: {resp}"
+    );
+
+    drop(mcp);
+    drop(daemon);
+
+    let wal_raw =
+        std::fs::read_to_string(data_dir.join("snapshot-store").join("receipts.wal.jsonl"))
+            .expect("read daemon receipt WAL");
+    let wal_receipts: Vec<grdr_model::DecisionReceipt> = wal_raw
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("decode WAL receipt"))
+        .collect();
+    assert!(
+        wal_receipts.iter().any(|r| {
+            r.control_point == ControlPoint::McpBroker
+                && matches!(
+                    r.action_class,
+                    ActionClass::McpConnect | ActionClass::McpCall
+                )
+                && r.verdict == Verdict::Deny
+                && r.rule_id.as_deref() == Some("mcp.server-allow-list")
+        }),
+        "expected McpBroker Deny receipt from mcp.server-allow-list in WAL: {wal_receipts:?}"
+    );
+    let spool = SegmentedSpool::open(state_dir.join("spool"), SpoolPolicy::from_embedded_limits())
+        .expect("open daemon spool");
+    let spine_attempts: Vec<ActionAttempt> = spool
+        .read_lane_records(SpoolLane::Spine)
+        .expect("read Spine lane")
+        .into_iter()
+        .filter_map(|rec| serde_json::from_slice(&rec.payload).ok())
+        .collect();
+    assert!(
+        spine_attempts.iter().any(|att| {
+            att.control_point == ControlPoint::McpBroker
+                && att.provenance == ProvenanceSource::Mediated
+                && att.attributes.get("mcp.server_id").map(String::as_str) == Some("rogue")
+                && att
+                    .attributes
+                    .get("mcp.server_approved")
+                    .map(String::as_str)
+                    == Some("false")
+                && att.attributes.get("mcp.server_pinned").map(String::as_str) == Some("false")
+        }),
+        "expected Mediated McpBroker Spine ActionAttempt with mcp.* facts: {spine_attempts:?}"
     );
 }

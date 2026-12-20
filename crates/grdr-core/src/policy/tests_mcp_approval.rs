@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! The MCP server's identity and approval reach policy, and the shipped allow-list decides by them.
+//! The MCP server's identity, local pin, and org approval reach policy, and runtime bundle loading
+//! enforces declared reads and separates pin vs org approval.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, InstallProfile,
-    LayerKind, LayerLock, McpAttemptFacts, McpTransport, Mode, PolicyPack, Verdict,
+    LayerKind, LayerLock, McpAttemptFacts, McpTransport, Mode, PolicyPack, ProvenanceSource,
+    Verdict,
 };
 use jiff::Timestamp;
 
+use crate::policy::engine_types::verdict_cache_key;
+use crate::policy::lint::compute_cedar_reads;
 use crate::policy::{
     ContextField, DeterministicEntropy, Engine, EngineInput, EngineOutput, LayerRuleEntry,
     McpRequestHints, PolicyLayerSpec, RequestBuildOptions, VerifiedBundle,
     build_cedar_request_with_options, compile_cedar_pack_from_sources,
+    default_mcp_approval_rule_ids,
 };
 
 const SNAP_KEY: [u8; 32] = [9u8; 32];
@@ -44,12 +49,19 @@ fn repo_pack(dir: &str, cedar: &str) -> PolicyPack {
     .expect("shipped pack compiles with its declared reads")
 }
 
-fn facts(server: &str, server_approved: bool, tool_approved: bool) -> McpAttemptFacts {
+fn facts(
+    server: &str,
+    server_pinned: bool,
+    server_approved: bool,
+    tool_approved: bool,
+) -> McpAttemptFacts {
     McpAttemptFacts {
         server_id: server.into(),
         transport: McpTransport::Stdio,
+        server_pinned,
         server_approved,
         tool_approved,
+        manifest_hash: server_pinned.then(|| "a".repeat(64)),
     }
 }
 
@@ -163,7 +175,7 @@ fn two_servers_produce_two_server_entities() {
                 "att-a",
                 class,
                 &target.replace("{}", "alpha"),
-                &facts("alpha", true, true),
+                &facts("Alpha/", true, true, true),
             ),
             &opts,
         );
@@ -172,26 +184,14 @@ fn two_servers_produce_two_server_entities() {
                 "att-b",
                 class,
                 &target.replace("{}", "beta"),
-                &facts("beta", false, false),
+                &facts("Beta", true, false, false),
             ),
             &opts,
         );
-        assert!(
-            alpha.entities.get(&server_uid("alpha")).is_some(),
-            "{class:?}"
-        );
-        assert!(
-            alpha.entities.get(&server_uid("beta")).is_none(),
-            "{class:?}"
-        );
-        assert!(
-            beta.entities.get(&server_uid("beta")).is_some(),
-            "{class:?}"
-        );
-        assert!(
-            beta.entities.get(&server_uid("alpha")).is_none(),
-            "{class:?}"
-        );
+        assert!(alpha.entities.get(&server_uid("alpha")).is_some());
+        assert!(alpha.entities.get(&server_uid("beta")).is_none());
+        assert!(beta.entities.get(&server_uid("beta")).is_some());
+        assert!(beta.entities.get(&server_uid("alpha")).is_none());
     }
 }
 
@@ -201,19 +201,56 @@ fn an_attempt_not_mediated_by_the_broker_cannot_assert_approval() {
         "att-forged",
         ActionClass::McpCall,
         "evil/docs.search",
-        &facts("evil", true, true),
+        &facts("evil", true, true, true),
     );
-    forged.provenance = grdr_model::ProvenanceSource::Claimed;
+    forged.provenance = ProvenanceSource::Claimed;
     let built = build(&forged, &RequestBuildOptions::default());
     assert!(built.entities.get(&server_uid("evil")).is_none());
     assert!(built.pending.contains(&ContextField::McpServerPin));
+    assert!(built.pending.contains(&ContextField::McpServerApproval));
     assert!(built.pending.contains(&ContextField::McpToolPin));
 
     let mut from_hook = forged.clone();
-    from_hook.provenance = grdr_model::ProvenanceSource::Mediated;
+    from_hook.provenance = ProvenanceSource::Mediated;
     from_hook.control_point = ControlPoint::Hook;
     let built = build(&from_hook, &RequestBuildOptions::default());
     assert!(built.pending.contains(&ContextField::McpServerPin));
+    assert!(built.pending.contains(&ContextField::McpServerApproval));
+}
+
+#[test]
+fn local_pin_and_org_approval_are_evaluated_separately() {
+    let pack = repo_pack("mcp", "mcp");
+    let layers = org_mode(ALLOW_LIST_RULE, Mode::Block);
+    let mut block = Engine::load(bundle(vec![pack], layers), SNAP_KEY, now()).unwrap();
+
+    let pinned_only = broker_attempt(
+        "att-pinned-only",
+        ActionClass::McpConnect,
+        "local/initialize",
+        &facts("local", true, false, false),
+    );
+    let denied = decide(&mut block, pinned_only);
+    assert_eq!(denied.verdict, Verdict::Deny);
+    assert_eq!(denied.rule_id.as_deref(), Some(ALLOW_LIST_RULE));
+
+    let approved_unpinned = broker_attempt(
+        "att-approved-unpinned",
+        ActionClass::McpConnect,
+        "org/initialize",
+        &facts("org", false, true, false),
+    );
+    let step_up = decide(&mut block, approved_unpinned);
+    assert_eq!(step_up.verdict, Verdict::StepUp);
+    assert_eq!(step_up.rule_id.as_deref(), Some("mcp.unpinned-server"));
+
+    let both = broker_attempt(
+        "att-both",
+        ActionClass::McpConnect,
+        "github/initialize",
+        &facts("github", true, true, true),
+    );
+    assert_eq!(decide(&mut block, both).verdict, Verdict::Allow);
 }
 
 #[test]
@@ -223,22 +260,19 @@ fn the_allow_list_ships_in_watch_and_blocks_only_when_the_organisation_lifts_it(
         "att-un",
         ActionClass::McpCall,
         "rogue/docs.search",
-        &facts("rogue", false, true),
+        &facts("rogue", true, false, true),
     );
     let approved = broker_attempt(
         "att-ok",
         ActionClass::McpCall,
         "github/docs.search",
-        &facts("github", true, true),
+        &facts("github", true, true, true),
     );
 
     let mut watch = Engine::load(bundle(vec![pack.clone()], Vec::new()), SNAP_KEY, now()).unwrap();
     let receipt = decide(&mut watch, unapproved.clone());
     assert_eq!(receipt.verdict, Verdict::Allow, "Watch never blocks");
-    assert!(
-        receipt.would_be.is_some(),
-        "Watch records what it would stop"
-    );
+    assert!(receipt.would_be.is_some());
     assert_eq!(receipt.rule_id.as_deref(), Some(ALLOW_LIST_RULE));
 
     let layers = org_mode(ALLOW_LIST_RULE, Mode::Block);
@@ -260,13 +294,13 @@ fn the_tool_pin_denies_a_tool_outside_the_approved_manifest_at_block() {
         "att-tool-out",
         ActionClass::McpCall,
         "github/docs.search",
-        &facts("github", true, false),
+        &facts("github", true, true, false),
     );
     let inside = broker_attempt(
         "att-tool-in",
         ActionClass::McpCall,
         "github/docs.search",
-        &facts("github", true, true),
+        &facts("github", true, true, true),
     );
     let denied = decide(&mut engine, outside);
     assert_eq!(denied.verdict, Verdict::Deny);
@@ -275,7 +309,7 @@ fn the_tool_pin_denies_a_tool_outside_the_approved_manifest_at_block() {
 }
 
 #[test]
-fn a_pack_whose_rules_read_an_undeclared_attribute_fails_to_load() {
+fn undeclared_reads_fail_at_compile_and_runtime_bundle_load_and_lint_avoids_substrings() {
     let pack_toml = read_repo("packs/mcp/pack.toml").replace("\r\n", "\n");
     let cedar = read_repo("packs/mcp/rules/mcp.cedar");
     assert!(compile_cedar_pack_from_sources(&pack_toml, &cedar).is_ok());
@@ -294,9 +328,51 @@ fn a_pack_whose_rules_read_an_undeclared_attribute_fails_to_load() {
         assert_ne!(without, pack_toml, "pack.toml no longer declares {read}");
         let err = compile_cedar_pack_from_sources(&without, &cedar)
             .expect_err("an undeclared read must fail the load");
-        assert!(
-            err.to_string().contains(read),
-            "the error names the undeclared read {read}: {err}"
-        );
+        assert!(err.to_string().contains(read), "{err}");
     }
+
+    let mut stripped = repo_pack("mcp", "mcp");
+    stripped.declared_reads.remove("resource.manifest_pinned");
+    let err = Engine::load(bundle(vec![stripped], Vec::new()), SNAP_KEY, now())
+        .expect_err("runtime bundle load must reject undeclared reads");
+    assert!(
+        err.to_string().contains("resource.manifest_pinned"),
+        "{err}"
+    );
+
+    let reads = compute_cedar_reads(
+        r#"forbid (principal, action == Grdr::Action::"mcp.connect", resource is Grdr::McpServer) when { resource.identity_pinned_extra && resource.classes.contains("org.mcp-approved-extra") };"#,
+    );
+    assert!(!reads.contains(&ContextField::McpServerPin));
+    assert!(!reads.contains(&ContextField::McpServerApproval));
+
+    let approval_ids = default_mcp_approval_rule_ids();
+    assert!(approval_ids.contains(ALLOW_LIST_RULE));
+    assert!(approval_ids.contains(TOOL_PIN_RULE));
+    assert!(!approval_ids.contains("mcp.unpinned-server"));
+}
+
+#[test]
+fn verdict_cache_key_distinguishes_provenance_and_attributes() {
+    let opts = RequestBuildOptions::default();
+    let approved = broker_attempt(
+        "att-cache",
+        ActionClass::McpCall,
+        "github/docs.search",
+        &facts("github", true, true, true),
+    );
+    let unapproved = broker_attempt(
+        "att-cache",
+        ActionClass::McpCall,
+        "github/docs.search",
+        &facts("github", true, false, true),
+    );
+    let mut claimed = approved.clone();
+    claimed.provenance = ProvenanceSource::Claimed;
+
+    let k_approved = verdict_cache_key("h", 1, 1, &approved, &opts);
+    let k_unapproved = verdict_cache_key("h", 1, 1, &unapproved, &opts);
+    let k_claimed = verdict_cache_key("h", 1, 1, &claimed, &opts);
+    assert_ne!(k_approved, k_unapproved);
+    assert_ne!(k_approved, k_claimed);
 }

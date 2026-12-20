@@ -553,6 +553,7 @@ mod tests {
                 reason_template: "Approval needed".to_owned(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         }

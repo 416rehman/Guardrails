@@ -146,6 +146,7 @@ async fn floor_fallback_triggers_on_daemon_outage_and_rejects_tamper() {
             reason_template: "blocked by compiled floor".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

@@ -4,10 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_fastpath::FastVerdict;
-use grdr_model::{ControlPoint, McpAttemptFacts, ProvenanceSource};
+use grdr_model::{ControlPoint, ProvenanceSource};
 use grdr_wire::messages::{
     DecideRequestFrame, EngineAuthoredRecord, EngineResultFrame, WireControlPoint, WireVerdict,
 };
+
+pub(crate) use crate::decision_mcp::TrustedMcpBroker;
+use crate::decision_mcp::{collect_allowed_attributes, validate_mcp_attempt_facts};
 use jiff::Timestamp;
 
 use crate::approval_ops::available_step_up;
@@ -64,6 +67,7 @@ pub(crate) fn resolve_outcome(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_outcome_with_lineage(
     guard: &mut DaemonData,
@@ -73,6 +77,31 @@ pub(crate) fn resolve_outcome_with_lineage(
     engine_outcome: Result<EngineResultFrame, EngineMiss>,
     now: Timestamp,
     origin: DecisionOrigin,
+    caller: Option<&CallerPrincipal>,
+) -> EngineOutcome {
+    resolve_outcome_with_trust(
+        guard,
+        req,
+        resolved,
+        freeze,
+        engine_outcome,
+        now,
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        caller,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_outcome_with_trust(
+    guard: &mut DaemonData,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    freeze: Option<DecisionFreeze>,
+    engine_outcome: Result<EngineResultFrame, EngineMiss>,
+    now: Timestamp,
+    origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
     caller: Option<&CallerPrincipal>,
 ) -> EngineOutcome {
     if let Some(freeze) = freeze {
@@ -201,7 +230,7 @@ pub(crate) fn resolve_outcome_with_lineage(
         },
         Err(EngineMiss::Unavailable(err_reason)) => {
             let claimed = claimed_session_for_payload(origin, resolved);
-            let effective_cp = effective_control_point_for_session(origin, req, claimed);
+            let effective_cp = effective_control_point_with_trust(origin, mcp_trust, req, claimed);
             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
                 req.action_class,
                 effective_cp as i32,
@@ -325,10 +354,43 @@ fn parse_mediated_proxy_attempt(
     req: &DecideRequestFrame,
     claimed_session_id: Option<&str>,
 ) -> Option<grdr_model::ActionAttempt> {
-    if origin != DecisionOrigin::SupervisedProxy {
+    parse_mediated_attempt_with_trust(
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        req,
+        claimed_session_id,
+    )
+}
+
+fn parse_mediated_attempt_with_trust(
+    origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
+    req: &DecideRequestFrame,
+    claimed_session_id: Option<&str>,
+) -> Option<grdr_model::ActionAttempt> {
+    let cp = WireControlPoint::from_wire_i32(req.control_point)?;
+    let trusted = match cp {
+        WireControlPoint::McpBroker => {
+            origin == DecisionOrigin::SupervisedProxy || mcp_trust.is_trusted()
+        }
+        WireControlPoint::Proxy | WireControlPoint::Gateway => {
+            origin == DecisionOrigin::SupervisedProxy
+        }
+        _ => false,
+    };
+    if !trusted {
         return None;
     }
-    parse_proxy_attempt_with_provenance(req, ProvenanceSource::Mediated, claimed_session_id)
+    let attempt =
+        parse_proxy_attempt_with_provenance(req, ProvenanceSource::Mediated, claimed_session_id)?;
+    if cp == WireControlPoint::McpBroker {
+        validate_mcp_attempt_facts(origin, req, &attempt)?;
+    }
+    Some(attempt)
+}
+
+pub(crate) fn payload_claims_mediated(req: &DecideRequestFrame) -> bool {
+    parse_proxy_attempt_with_provenance(req, ProvenanceSource::Mediated, None).is_some()
 }
 
 pub(crate) fn proxy_payload_is_mediated(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
@@ -348,8 +410,23 @@ pub(crate) fn effective_control_point(
     effective_control_point_for_session(origin, req, None)
 }
 
+#[cfg(test)]
 pub(crate) fn effective_control_point_for_session(
     origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+    claimed_session_id: Option<&str>,
+) -> WireControlPoint {
+    effective_control_point_with_trust(
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        req,
+        claimed_session_id,
+    )
+}
+
+pub(crate) fn effective_control_point_with_trust(
+    origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
     req: &DecideRequestFrame,
     claimed_session_id: Option<&str>,
 ) -> WireControlPoint {
@@ -358,7 +435,7 @@ pub(crate) fn effective_control_point_for_session(
     if matches!(
         parsed,
         WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway
-    ) && parse_mediated_proxy_attempt(origin, req, claimed_session_id).is_none()
+    ) && parse_mediated_attempt_with_trust(origin, mcp_trust, req, claimed_session_id).is_none()
     {
         return if proxy_payload_is_claimed(req, claimed_session_id) {
             WireControlPoint::Connector
@@ -384,7 +461,21 @@ pub(crate) fn effective_model_control_point_for_session(
     req: &DecideRequestFrame,
     claimed_session_id: Option<&str>,
 ) -> ControlPoint {
-    effective_control_point_for_session(origin, req, claimed_session_id)
+    effective_model_control_point_with_trust(
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        req,
+        claimed_session_id,
+    )
+}
+
+pub(crate) fn effective_model_control_point_with_trust(
+    origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
+    req: &DecideRequestFrame,
+    claimed_session_id: Option<&str>,
+) -> ControlPoint {
+    effective_control_point_with_trust(origin, mcp_trust, req, claimed_session_id)
         .to_model()
         .unwrap_or(ControlPoint::Hook)
 }
@@ -397,8 +488,23 @@ pub(crate) fn verified_provenance_for_request(
     verified_provenance_for_request_for_session(origin, req, None)
 }
 
+#[cfg(test)]
 pub(crate) fn verified_provenance_for_request_for_session(
     origin: DecisionOrigin,
+    req: &DecideRequestFrame,
+    claimed_session_id: Option<&str>,
+) -> ProvenanceSource {
+    verified_provenance_with_trust(
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        req,
+        claimed_session_id,
+    )
+}
+
+pub(crate) fn verified_provenance_with_trust(
+    origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
     req: &DecideRequestFrame,
     claimed_session_id: Option<&str>,
 ) -> ProvenanceSource {
@@ -413,7 +519,9 @@ pub(crate) fn verified_provenance_for_request_for_session(
             ProvenanceSource::Claimed
         }
         Some(WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway) => {
-            if parse_mediated_proxy_attempt(origin, req, claimed_session_id).is_some() {
+            if parse_mediated_attempt_with_trust(origin, mcp_trust, req, claimed_session_id)
+                .is_some()
+            {
                 ProvenanceSource::Mediated
             } else if proxy_payload_is_claimed(req, claimed_session_id) {
                 ProvenanceSource::Claimed
@@ -441,39 +549,33 @@ pub(crate) fn extract_trusted_proxy_attributes(
     extract_trusted_proxy_attributes_for_session(req, origin, None)
 }
 
+#[cfg(test)]
 pub(crate) fn extract_trusted_proxy_attributes_for_session(
     req: &DecideRequestFrame,
     origin: DecisionOrigin,
     claimed_session_id: Option<&str>,
 ) -> BTreeMap<String, String> {
-    const PROXY_KEYS: &[&str] = &[
-        "content.secret",
-        "content.secret.rule",
-        "cloud.verified",
-        "cloud.provider",
-        "cloud.account",
-        "cloud.project",
-        "tenant.verified",
-        "tenant.provider",
-        "tenant.id",
-        "github.owner",
-    ];
-    let mut out = BTreeMap::new();
-    if origin != DecisionOrigin::SupervisedProxy {
-        return out;
-    }
-    let allowed_keys: &[&str] = match WireControlPoint::try_from(req.control_point) {
-        Ok(WireControlPoint::Proxy) => PROXY_KEYS,
-        Ok(WireControlPoint::McpBroker) => &McpAttemptFacts::ATTRIBUTE_KEYS,
-        _ => return out,
+    extract_trusted_attributes_with_trust(
+        req,
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        claimed_session_id,
+    )
+}
+
+pub(crate) fn extract_trusted_attributes_with_trust(
+    req: &DecideRequestFrame,
+    origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
+    claimed_session_id: Option<&str>,
+) -> BTreeMap<String, String> {
+    let Ok(cp) = WireControlPoint::try_from(req.control_point) else {
+        return BTreeMap::new();
     };
-    let Some(attempt) = parse_mediated_proxy_attempt(origin, req, claimed_session_id) else {
-        return out;
+    let Some(attempt) =
+        parse_mediated_attempt_with_trust(origin, mcp_trust, req, claimed_session_id)
+    else {
+        return BTreeMap::new();
     };
-    for (k, v) in attempt.attributes {
-        if allowed_keys.contains(&k.as_str()) && v.len() <= 256 {
-            out.insert(k, v);
-        }
-    }
-    out
+    collect_allowed_attributes(cp, origin, mcp_trust, attempt)
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The engine enforces the MCP server allow-list from the pack its policy bundle lists.
+//! The engine enforces `mcp.server-allow-list` and `mcp.tool-pin` independently from the pack its
+//! policy bundle lists.
 
 use grdr_core::policy::compile_cedar_pack_from_sources;
 use grdr_model::{
@@ -18,22 +19,26 @@ use crate::pipeline::StatelessEngine;
 const MCP_PACK_TOML: &str = include_str!("../../../packs/mcp/pack.toml");
 const MCP_RULES: &str = include_str!("../../../packs/mcp/rules/mcp.cedar");
 const ALLOW_LIST_RULE: &str = "mcp.server-allow-list";
+const TOOL_PIN_RULE: &str = "mcp.tool-pin";
 const SHIPPED_MODE: &str = "@mode(\"Watch\")";
 
 fn now() -> Timestamp {
     Timestamp::from_second(1_760_000_000).expect("timestamp")
 }
 
-/// The shipped pack with the allow-list at `mode`, as an organisation's policy layer would set
-/// it. `mcp.unextracted-args` is left out: nothing extracts arguments yet, so it asks on every call.
-fn mcp_pack_with_allow_list_at(mode: Mode) -> PolicyPack {
-    let rules = MCP_RULES.replace(SHIPPED_MODE, &format!("@mode(\"{mode:?}\")"));
+/// Compiles the shipped pack with only `target_rule` set to `mode`.
+/// `mcp.unextracted-args` is omitted until argument extraction lands (#1315).
+fn mcp_pack_with_rule_at(target_rule: &str, mode: Mode) -> PolicyPack {
+    let rules = MCP_RULES.replace(SHIPPED_MODE, "@mode(\"Watch\")");
     let mut pack =
         compile_cedar_pack_from_sources(MCP_PACK_TOML, &rules).expect("mcp pack compiles");
     pack.rules.retain(|rule| rule.id != "mcp.unextracted-args");
     for rule in &mut pack.rules {
-        if rule.id == ALLOW_LIST_RULE {
+        if rule.id == target_rule {
             rule.mode = mode;
+            if let Some(cedar) = rule.cedar.as_mut() {
+                *cedar = cedar.replace(SHIPPED_MODE, &format!("@mode(\"{mode:?}\")"));
+            }
         }
     }
     pack
@@ -76,14 +81,18 @@ fn mcp_call(
     engine: &StatelessEngine,
     id: &str,
     server: &str,
+    server_pinned: bool,
     server_approved: bool,
+    tool_approved: bool,
 ) -> EngineForwardFrame {
     let mut stamped = ActionAttempt::default();
     McpAttemptFacts {
         server_id: server.into(),
         transport: McpTransport::Stdio,
+        server_pinned,
         server_approved,
-        tool_approved: server_approved,
+        tool_approved,
+        manifest_hash: server_pinned.then(|| "a".repeat(64)),
     }
     .stamp(&mut stamped);
     EngineForwardFrame {
@@ -104,17 +113,26 @@ fn mcp_call(
 }
 
 #[test]
-fn a_bundle_that_lists_the_mcp_pack_makes_the_engine_decide_by_server_approval() {
+fn allow_list_rule_blocks_unapproved_server_even_when_pinned_and_tool_approved() {
     let mut engine = engine();
     let before = engine
-        .evaluate_forward(&mcp_call(&engine, "before", "rogue", false), now())
+        .evaluate_forward(
+            &mcp_call(&engine, "before", "rogue", true, false, true),
+            now(),
+        )
         .expect("evaluates");
     assert_eq!(before.verdict, WireVerdict::Allow as i32);
     assert!(before.rule_id.is_empty(), "no MCP rule is loaded at boot");
 
-    load_bundle(&mut engine, &[mcp_pack_with_allow_list_at(Mode::Block)]);
+    load_bundle(
+        &mut engine,
+        &[mcp_pack_with_rule_at(ALLOW_LIST_RULE, Mode::Block)],
+    );
     let denied = engine
-        .evaluate_forward(&mcp_call(&engine, "rogue", "rogue", false), now())
+        .evaluate_forward(
+            &mcp_call(&engine, "rogue", "rogue", true, false, true),
+            now(),
+        )
         .expect("evaluates");
     assert_eq!(
         denied.verdict,
@@ -124,8 +142,44 @@ fn a_bundle_that_lists_the_mcp_pack_makes_the_engine_decide_by_server_approval()
         denied.reason
     );
     assert_eq!(denied.rule_id, ALLOW_LIST_RULE);
+
     let allowed = engine
-        .evaluate_forward(&mcp_call(&engine, "github", "github", true), now())
+        .evaluate_forward(
+            &mcp_call(&engine, "github", "github", true, true, true),
+            now(),
+        )
+        .expect("evaluates");
+    assert_eq!(allowed.verdict, WireVerdict::Allow as i32);
+    assert!(allowed.rule_id.is_empty());
+}
+
+#[test]
+fn tool_pin_rule_blocks_unapproved_tool_independently_of_server_allow_list() {
+    let mut engine = engine();
+    load_bundle(
+        &mut engine,
+        &[mcp_pack_with_rule_at(TOOL_PIN_RULE, Mode::Block)],
+    );
+    let denied = engine
+        .evaluate_forward(
+            &mcp_call(&engine, "unpinned-tool", "github", true, true, false),
+            now(),
+        )
+        .expect("evaluates");
+    assert_eq!(
+        denied.verdict,
+        WireVerdict::Block as i32,
+        "rule `{}`: {}",
+        denied.rule_id,
+        denied.reason
+    );
+    assert_eq!(denied.rule_id, TOOL_PIN_RULE);
+
+    let allowed = engine
+        .evaluate_forward(
+            &mcp_call(&engine, "pinned-tool", "github", true, true, true),
+            now(),
+        )
         .expect("evaluates");
     assert_eq!(allowed.verdict, WireVerdict::Allow as i32);
     assert!(allowed.rule_id.is_empty());
@@ -134,9 +188,15 @@ fn a_bundle_that_lists_the_mcp_pack_makes_the_engine_decide_by_server_approval()
 #[test]
 fn the_shipped_mcp_pack_only_watches() {
     let mut engine = engine();
-    load_bundle(&mut engine, &[mcp_pack_with_allow_list_at(Mode::Watch)]);
+    load_bundle(
+        &mut engine,
+        &[mcp_pack_with_rule_at(ALLOW_LIST_RULE, Mode::Watch)],
+    );
     let watched = engine
-        .evaluate_forward(&mcp_call(&engine, "rogue", "rogue", false), now())
+        .evaluate_forward(
+            &mcp_call(&engine, "rogue", "rogue", true, false, true),
+            now(),
+        )
         .expect("evaluates");
     assert_eq!(
         watched.verdict,

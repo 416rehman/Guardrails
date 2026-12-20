@@ -120,6 +120,7 @@ pub fn proto_to_pack(p: pb::PolicyPack) -> Result<PolicyPack, String> {
         version: p.version,
         channel: p.channel,
         rules,
+        declared_reads: std::collections::BTreeSet::new(),
         key_id: p.key_id,
         signature: p.signature,
     })

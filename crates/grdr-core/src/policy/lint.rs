@@ -189,10 +189,7 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
             ],
             ContextField::LlmTenant,
         ),
-        (
-            &["resource.identity_pinned", MCP_APPROVED_CLASS],
-            ContextField::McpServerPin,
-        ),
+        (&["resource.identity_pinned"], ContextField::McpServerPin),
         (&["resource.manifest_pinned"], ContextField::McpToolPin),
         (&["resource.write_capable"], ContextField::McpWriteCapable),
         (
@@ -210,12 +207,41 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
     for &(needles, field) in pairs {
         if needles
             .iter()
-            .any(|needle| compact.contains(needle) || normalized.contains(needle))
+            .any(|needle| has_attr_token(&compact, needle) || has_attr_token(&normalized, needle))
         {
             reads.insert(field);
         }
     }
+    let approval_token = format!("\"{MCP_APPROVED_CLASS}\"");
+    let with_strings = strip_comments_and_strings(cedar_body_slice(cedar_source), true);
+    let with_strings_compact: String = with_strings
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if with_strings_compact.contains(&approval_token) {
+        reads.insert(ContextField::McpServerApproval);
+    }
     reads
+}
+
+fn has_attr_token(haystack: &str, needle: &str) -> bool {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut start = 0;
+    while let Some(rel) = haystack.get(start..).and_then(|s| s.find(needle)) {
+        let idx = start.saturating_add(rel);
+        let end = idx.saturating_add(needle.len());
+        let before_ok = idx == 0
+            || haystack
+                .as_bytes()
+                .get(idx.saturating_sub(1))
+                .is_none_or(|b| !is_ident(*b));
+        let after_ok = haystack.as_bytes().get(end).is_none_or(|b| !is_ident(*b));
+        if before_ok && after_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
 }
 
 pub(crate) fn body_has_unless_clause(policy_text: &str) -> bool {
@@ -284,6 +310,7 @@ fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static str> {
             ContextField::CloudMeta => "context.cloud",
             ContextField::LlmTenant => "context.tenant",
             ContextField::McpServerPin => "resource.identity_pinned",
+            ContextField::McpServerApproval => "resource.classes",
             ContextField::McpToolPin => "resource.manifest_pinned",
             ContextField::McpWriteCapable => "resource.write_capable",
             ContextField::McpArgs => "context.args",

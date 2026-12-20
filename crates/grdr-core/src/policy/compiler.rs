@@ -205,8 +205,14 @@ pub fn compile_packs_with_options(
                 .map(str::to_string)
                 .unwrap_or_else(|| render_rule_cedar(rule));
 
-            let _ =
-                lint_cedar_source_extended(&pack.id, &rule.id, &source, None, opts.identity_mode)?;
+            let declared_reads = rule.cedar.as_ref().map(|_| &pack.declared_reads);
+            let _ = lint_cedar_source_extended(
+                &pack.id,
+                &rule.id,
+                &source,
+                declared_reads,
+                opts.identity_mode,
+            )?;
             check_cedar_nesting_depth(&rule.id, &source)?;
             let parsed_set =
                 PolicySet::from_str(&source).map_err(|e| PolicyError::CompileFailed {
