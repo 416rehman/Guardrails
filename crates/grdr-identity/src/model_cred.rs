@@ -117,6 +117,14 @@ pub fn compile_model_credential_env(
                 "GRDR_MODEL_CRED_MODE".to_string(),
                 "vendor-login".to_string(),
             );
+            for flag in &spec.vendor_login_flags {
+                if flag.is_empty() || flag.chars().any(char::is_control) {
+                    return Err(IdentityError::CredentialHelper(
+                        "vendor-login flag cannot be empty or contain control characters"
+                            .to_string(),
+                    ));
+                }
+            }
             cli_flags.extend(spec.vendor_login_flags.iter().cloned());
         }
         ModelCredentialMode::Gateway => {
@@ -302,6 +310,21 @@ mod tests {
             assert!(
                 compile_model_credential_env(&spec, None, &BTreeMap::new()).is_err(),
                 "{k} must be refused"
+            );
+        }
+        for bad_flag in ["", "--ok\n--evil"] {
+            let spec = ModelCredentialSpec {
+                agent_family: "acme".into(),
+                mode: ModelCredentialMode::VendorLogin,
+                vendor_login_env: BTreeMap::new(),
+                vendor_login_flags: vec![bad_flag.into()],
+                gateway_base_url: None,
+                key_helper_command: None,
+                federated_audience: None,
+            };
+            assert!(
+                compile_model_credential_env(&spec, None, &BTreeMap::new()).is_err(),
+                "flag `{bad_flag}` must be refused"
             );
         }
     }
