@@ -125,6 +125,8 @@ Primitives are host code, reviewed as trust core where they touch secrets. A man
 
 Adding a primitive is a core change under the RFC rule of D-61; the trigger is two integrations that need it.
 
+The server's outbox applies this rule to its delivery destinations. A destination names a sink kind, and each kind is a manifest (`programs/grdr-server/sinks/*.toml` for the built-in kinds, `GRDR_OUTBOX_SINK_MANIFESTS_FILE` for an operator's own) that picks a transport, a codec, a response class, the streams it carries, the settings it takes and the authentication it allows. One executor per transport runs every kind, so SSRF rules, retry classification and redaction are the same for all of them, and a vendor that fits the existing primitives is added as data with no release. A destination's `auth` block chooses `none`, `bearer`, `api_key`, `basic`, `header` or `oauth2_client_credentials` (and `aws_sigv4` for object storage) with secrets only as references; reserved headers (`Host`, `Content-Length`, `webhook-*` and the other transport-owned headers) are refused at registration and secret references are left out of the route digest.
+
 ### 4. WebAssembly host and grants
 
 The host embeds wasmtime with the component model (version pinned when INT-6 starts; not verified in the briefs). The world `grdr:integration@0.1.0` exports one of `deliver(batch)`, `poll(cursor)`, `transform(record) -> list<record>`, `plan(desired) -> plan` and `apply(plan)`, and imports only host functions:

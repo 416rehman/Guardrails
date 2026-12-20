@@ -39,7 +39,7 @@ fn destination_using_env(key: &str) -> OutboxDestinationSpec {
         "paused": false,
         "sink_kind": {
             "kind": "splunk_hec",
-            "secret_ref": {"key": key, "store": "env"},
+            "auth": {"scheme": "bearer", "secret_ref": {"key": key, "store": "env"}},
             "index": "main"
         }
     }))

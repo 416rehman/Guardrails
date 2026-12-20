@@ -20,7 +20,8 @@ use tokio::net::TcpListener;
 
 use super::OutboxWorker;
 use super::bootstrap::{open_journal_and_store, resolve_org_id};
-use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
+use super::sink_spec::SinkSpec;
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 use crate::store::{AppState, StorageBackend};
 
@@ -123,7 +124,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
                 destination_id: "ciso-assistant".to_owned(),
                 endpoint_url: format!("http://{addr}/grc-hook"),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::WebhookEd25519,
+                sink_kind: SinkSpec::webhook_ed25519(),
                 paused: false,
                 feed: Default::default(),
             },
@@ -184,7 +185,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
                 destination_id: "probo".to_owned(),
                 endpoint_url: format!("http://{addr}/grc-reject"),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::WebhookEd25519,
+                sink_kind: SinkSpec::webhook_ed25519(),
                 paused: false,
                 feed: Default::default(),
             },
@@ -212,7 +213,7 @@ async fn live_outbox_delivers_signed_grc_webhook_and_handles_dead_letters() {
                 destination_id: "probo".to_owned(),
                 endpoint_url: format!("http://{addr}/grc-hook"),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::WebhookEd25519,
+                sink_kind: SinkSpec::webhook_ed25519(),
                 paused: false,
                 feed: Default::default(),
             },
@@ -280,14 +281,14 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                 destination_id: "siem".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::SplunkHec {
-                    secret_ref: SecretRef {
+                sink_kind: SinkSpec::splunk_hec(
+                    SecretRef {
                         key: "hec_tok".to_owned(),
                         store: "env".to_owned(),
                     },
-                    index: "main".to_owned(),
-                    use_ack: false,
-                },
+                    "main",
+                    false,
+                ),
                 paused: true,
                 feed: Default::default(),
             },
@@ -330,11 +331,7 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                 destination_id: "slack-quiet".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::Notification {
-                    channel: NotificationChannelKind::Slack,
-                    routing_key_secret: None,
-                    signing: None,
-                },
+                sink_kind: SinkSpec::notification(NotificationChannelKind::Slack, None, None),
                 paused: false,
                 feed: Default::default(),
             },
@@ -401,14 +398,14 @@ async fn outbox_enforces_tenant_isolation_sqlite_restart_secret_refs_and_quiet_h
                 destination_id: "siem".to_owned(),
                 endpoint_url: format!("http://{addr}/splunk"),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::SplunkHec {
-                    secret_ref: SecretRef {
+                sink_kind: SinkSpec::splunk_hec(
+                    SecretRef {
                         key: "hec_tok".to_owned(),
                         store: "env".to_owned(),
                     },
-                    index: "main".to_owned(),
-                    use_ack: false,
-                },
+                    "main",
+                    false,
+                ),
                 paused: false,
                 feed: Default::default(),
             },
@@ -470,7 +467,7 @@ async fn outbox_memory_multi_retry_and_org_scoped_sync_work() {
                 destination_id: "mem-dest".to_owned(),
                 endpoint_url: format!("http://{addr}/retry-then-ok"),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::WebhookEd25519,
+                sink_kind: SinkSpec::webhook_ed25519(),
                 paused: false,
                 feed: Default::default(),
             },
@@ -511,11 +508,7 @@ fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_upda
         destination_id: "paging".to_owned(),
         endpoint_url: "https://example.com/notification".to_owned(),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::Notification {
-            channel: NotificationChannelKind::SignedWebhook,
-            routing_key_secret: None,
-            signing: None,
-        },
+        sink_kind: SinkSpec::notification(NotificationChannelKind::SignedWebhook, None, None),
         paused: false,
         feed: Default::default(),
     };
@@ -536,11 +529,11 @@ fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_upda
         },
         previous: None,
     };
-    destination.sink_kind = OutboxSinkKind::Notification {
-        channel: NotificationChannelKind::SignedWebhook,
-        routing_key_secret: None,
-        signing: Some(signing.clone()),
-    };
+    destination.sink_kind = SinkSpec::notification(
+        NotificationChannelKind::SignedWebhook,
+        None,
+        Some(signing.clone()),
+    );
     let encoded = serde_json::to_string(&destination).expect("encode manifest");
     let decoded: OutboxDestinationSpec = serde_json::from_str(&encoded).expect("decode manifest");
     worker
@@ -563,10 +556,10 @@ fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_upda
     );
 
     let mut rotated = destination.clone();
-    rotated.sink_kind = OutboxSinkKind::Notification {
-        channel: NotificationChannelKind::SignedWebhook,
-        routing_key_secret: None,
-        signing: Some(NotificationSigningKeys {
+    rotated.sink_kind = SinkSpec::notification(
+        NotificationChannelKind::SignedWebhook,
+        None,
+        Some(NotificationSigningKeys {
             primary: NotificationSigningKeyRef {
                 secret_ref: SecretRef {
                     key: "paging_next".to_owned(),
@@ -576,7 +569,7 @@ fn signed_webhook_destination_requires_a_primary_secret_on_registration_and_upda
             },
             previous: None,
         }),
-    };
+    );
     assert_eq!(rotated.route_fingerprint(), destination.route_fingerprint());
     worker.register_destination(&org, rotated).expect("rotate");
 }

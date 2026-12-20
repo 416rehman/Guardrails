@@ -64,9 +64,70 @@ Provision a base64-encoded 32-byte Ed25519 seed for `v1a_ed25519` and give the r
 
 To rotate a key, provision the new secret first, make it `signing.primary`, and put the old reference under `signing.previous.key` with an RFC 3339 `signing.previous.expires_at`. During that overlap, `webhook-signature` includes both signatures. Receivers verify the exact request body with `webhook-id`, `webhook-timestamp` and `webhook-signature`. Remove the previous reference after the overlap.
 
+## Choose a sink kind
+
+A destination's `sink_kind.kind` names a sink kind. Each kind is a manifest, not code: it declares the transport, the codec that shapes the records, the streams it carries, the authentication it allows, the settings it takes, and how the receiver's answer is read. The server ships these:
+
+| Kind | Delivers | Authentication | Settings |
+|---|---|---|---|
+| `webhook_ed25519` | Signed JSON (Standard Webhooks `v1a`, the server's key) | any HTTP scheme | none |
+| `webhook_hmac` | Signed JSON (Standard Webhooks `v1`, your secret) | any HTTP scheme | `signing` (required) |
+| `splunk_hec` | Splunk HTTP Event Collector | `bearer` (sent as `Splunk <token>`) | `index` (required), `use_ack` |
+| `otlp_http_json`, `otlp_http_protobuf` | OTLP logs over HTTP | any HTTP scheme | none |
+| `elastic_bulk` | Elasticsearch bulk API, decisions only | any HTTP scheme | `index` (required) |
+| `chronicle_udm` | Google Chronicle UDM, decisions only | `bearer`, `oauth2_client_credentials` | none |
+| `sentinel_logs` | Microsoft Sentinel Logs Ingestion (ASIM rows), decisions only | `oauth2_client_credentials`, `bearer` | none |
+| `syslog_rfc5425`, `syslog_leef` | Syslog with CEF or LEEF bodies | none | `port`, `use_tls` (both required) |
+| `object_storage` | One compressed NDJSON object per batch to an S3-compatible bucket | `aws_sigv4` | none |
+| `notification` | Chat and paging channels | none | `channel` (required), `routing_key_secret`, `signing` |
+| `smtp_smart_host` | Mail through a smart host | none | `config` (required) |
+
+A destination that names a setting its kind does not declare, omits one it requires, or chooses an authentication its kind does not allow is refused when it is registered.
+
+## Authenticate
+
+Every HTTP kind takes an `auth` block next to `kind`. The value is always a reference to a secret in the keystore, never the secret itself, and the reference is left out of the route digest, so rotating a credential does not hold queued items.
+
+```json
+"sink_kind": {"kind": "elastic_bulk", "index": "grdr", "auth": {"scheme": "api_key", "secret_ref": {"store": "keystore", "key": "es_key"}}}
+```
+
+| `scheme` | Sends | Fields |
+|---|---|---|
+| `none` | nothing | none |
+| `bearer` | `Authorization: Bearer <secret>` (the word is the kind's own, `Splunk` for `splunk_hec`) | `secret_ref` |
+| `api_key` | `Authorization: ApiKey <secret>` (Elasticsearch) | `secret_ref` |
+| `basic` | `Authorization: Basic <user:secret>` | `username`, `secret_ref` |
+| `header` | `<name>: <secret>` (Datadog, Honeycomb, Grafana Cloud, New Relic and most webhooks) | `name`, `secret_ref` |
+| `oauth2_client_credentials` | `Authorization: Bearer <token>` from the token endpoint (Microsoft Entra) | `token_url`, `client_id`, `secret_ref`, optional `scope` |
+| `aws_sigv4` | An AWS Signature Version 4 signed request | `access_key_id`, `secret_access_key`, `region` |
+
+The server reuses an OAuth 2 token until half of its lifetime has passed, and reaches the token endpoint under the organisation's egress rules. A `header` name is checked when the destination is registered: `Host`, `Content-Length`, `Content-Type`, `Transfer-Encoding`, `Connection`, the `Webhook-*` signature headers and `Proxy-*` headers belong to the transport and are refused.
+
+## Declare your own sink kind
+
+Point `GRDR_OUTBOX_SINK_MANIFESTS_FILE` at a TOML file. It follows the same trust and size rules as the destinations file, and every replica needs it. Each `[[sink]]` table declares one kind, built from the transports and codecs the server provides. This example adds a receiver that takes OTLP logs and authenticates with a header:
+
+```toml
+[[sink]]
+kind = "acme_logs"
+transport = "http_post"            # http_post | s3_put | syslog | notification | smtp_smart_host
+codec = "otlp_json"                # standard_webhook | splunk_hec | otlp_json | otlp_protobuf | elastic_bulk | chronicle_udm | sentinel_logs | syslog_cef | syslog_leef | object_ndjson_zstd
+response = "otlp_partial_success"  # http_status | otlp_partial_success | elastic_bulk_items
+streams = ["finding", "decision", "approval", "audit"]
+
+[sink.headers]
+x-acme-region = "eu1"
+
+[sink.auth]
+schemes = ["header", "bearer"]
+```
+
+A destination then names `"kind": "acme_logs"`. A kind name already in use is refused unless the declaration is identical, so no file can replace a built-in kind. A vendor that needs a transport or codec the server does not have still needs code.
+
 ## Provide a secret (only for kinds that need one)
 
-Kinds such as `splunk_hec` name a `secret_ref`. Store its value in the OS keystore:
+An `auth` block, a `signing` setting or a `routing_key_secret` names a `secret_ref`. Store its value in the OS keystore:
 
 ```sh
 printf '%s' "$HEC_TOKEN" | grdr-server --provision-outbox-secret org_acme:hec-token

@@ -95,7 +95,8 @@ pub fn revision_for_ctx(
     seed: &str,
 ) -> RevisionMeta {
     let write_revision = state
-        .write_revision(&auth.tenant_id, collection)
+        .write_realm(auth.plane)
+        .revision(&auth.tenant_id, collection)
         .unwrap_or_else(|err| {
             // Reading the revision as 0 keeps the etag safe: it can only match a collection
             // that was never written, so a failed read never lets a stale If-Match through.

@@ -17,9 +17,9 @@ use tokio::sync::Mutex;
 
 use super::deliver::PendingAck;
 use super::dispatch::{
-    OutboxDestinationSpec, OutboxDispatchPayload, OutboxDrainSummary, OutboxSinkKind,
-    StoredJobEnvelope,
+    OutboxDestinationSpec, OutboxDispatchPayload, OutboxDrainSummary, StoredJobEnvelope,
 };
+use super::sink_spec::SinkSpec;
 use super::{OUTBOX_JOB_KIND, OutboxWorker};
 use crate::store::{AppState, StorageBackend};
 
@@ -254,14 +254,14 @@ async fn splunk_indexer_ack_is_persisted_polled_and_retried_on_expiry() {
         destination_id: "hec".into(),
         endpoint_url: format!("http://{address}/services/collector/event"),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::SplunkHec {
-            secret_ref: SecretRef {
+        sink_kind: SinkSpec::splunk_hec(
+            SecretRef {
                 store: "env".into(),
                 key: "HEC_TEST_TOKEN".into(),
             },
-            index: "main".into(),
-            use_ack: true,
-        },
+            "main",
+            true,
+        ),
         paused: false,
         feed: Default::default(),
     };
