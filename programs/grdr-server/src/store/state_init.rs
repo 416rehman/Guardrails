@@ -22,7 +22,8 @@ use crate::chat::ChatCallbacks;
 #[cfg(any(test, feature = "demo-seed"))]
 use crate::demo;
 use crate::feed::EventFeed;
-use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+use crate::fleet_key::FleetKey;
+use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 
 impl AppState {
@@ -105,6 +106,14 @@ impl AppState {
             data.respond = respond;
         }
         data.respond.validate_on_restore()?;
+        if let Some(store) = &storage {
+            let mut org_ids = std::collections::BTreeSet::new();
+            org_ids.insert(crate::auth::DEFAULT_TENANT.to_owned());
+            org_ids.extend(data.respond.device_orgs.values().cloned());
+            org_ids.extend(data.respond.session_orgs.values().cloned());
+            org_ids.extend(data.detections.org_layers.keys().cloned());
+            data.detections.detect = store.load_detect_states(&org_ids)?;
+        }
 
         match seed {
             SeedMode::Empty => {}
@@ -130,10 +139,9 @@ impl AppState {
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
-        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
-            identity_dir,
-            limits.server.keys.max_deployment_id_bytes,
-        )?));
+        let (fleet_key, deployment_id) =
+            FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
+        let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
         let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
             identity_dir,
         )?);
@@ -152,6 +160,7 @@ impl AppState {
         } else {
             Vec::new()
         };
+        let detect = Arc::new(crate::detect::DetectHost::load(&limits.server.detect)?);
         let state = Self {
             limits: Arc::new(limits),
             defaults,
@@ -164,6 +173,7 @@ impl AppState {
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            detect,
             activity_reads: Arc::default(),
             tail_polls: Arc::default(),
             #[cfg(test)]
@@ -182,6 +192,7 @@ impl AppState {
             outbox_key_file: None,
             signing_key,
             enrolment_digest_key,
+            fleet_key: Arc::new(fleet_key),
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),

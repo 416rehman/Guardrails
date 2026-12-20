@@ -21,8 +21,7 @@ use grdr_wire::floor_bin::{
 };
 use grdr_wire::messages::{WireActionClass, WireVerdict, resolved_decision_target};
 
-use crate::dialect::POST_ACTION_POINT;
-use crate::json_scan::ScannedHookInput;
+use crate::dialect::{POST_ACTION_POINT, ScannedHookInput};
 use crate::offline_spool::system_state_dir;
 
 const MAX_FLOOR_PUB_BYTES: usize = 512;
@@ -273,8 +272,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::dialect::{HookDialect, PRE_ACTION_POINT};
-    use crate::json_scan::scan_hook_json;
+    use crate::dialect::{HookDialect, PRE_ACTION_POINT, scan_hook_json};
 
     static UNIT_TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 

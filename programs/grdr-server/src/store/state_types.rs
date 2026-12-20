@@ -146,14 +146,6 @@ impl StoreData {
         self.held_ceiling.effective()
     }
 
-    /// Owning organisation for `device_id`, falling back to `DEFAULT_TENANT` for local/unbound records.
-    pub fn org_for_device(&self, device_id: &str) -> &str {
-        self.respond
-            .device_orgs
-            .get(device_id)
-            .map_or(crate::auth::DEFAULT_TENANT, String::as_str)
-    }
-
     /// Owning organisation for a session/device record, falling back to `DEFAULT_TENANT`.
     pub fn org_for_record(&self, session_id: &str, device_id: &str) -> &str {
         self.respond

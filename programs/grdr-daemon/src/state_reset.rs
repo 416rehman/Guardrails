@@ -140,19 +140,20 @@ fn apply_requested_state_reset(
     }
     let limits =
         grdr_wire::limits::embedded_limits().map_err(|e| format!("read the limits: {e}"))?;
-    let request_id = match read_verified_request(&request_path, signing_key, unix_now_s(), &limits)
-    {
-        Ok(request_id) => request_id,
-        Err(RequestError::Unreadable(detail)) => {
-            return Err(format!(
-                "could not check the reset request, kept for the next start: {detail}"
-            ));
-        }
-        Err(RequestError::Rejected(detail)) => {
-            remove_request(&request_path)?;
-            return Err(format!("ignored and removed a reset request: {detail}"));
-        }
-    };
+    let dir_trust = dir_trust_for_scope(key_scope);
+    let request_id =
+        match read_verified_request(&request_path, signing_key, unix_now_s(), &limits, dir_trust) {
+            Ok(request_id) => request_id,
+            Err(RequestError::Unreadable(detail)) => {
+                return Err(format!(
+                    "could not check the reset request, kept for the next start: {detail}"
+                ));
+            }
+            Err(RequestError::Rejected(detail)) => {
+                remove_request(&request_path)?;
+                return Err(format!("ignored and removed a reset request: {detail}"));
+            }
+        };
     let backup_dir = backup_dir(data_dir, &request_id);
     // A request left behind after its reset finished must not wipe the state saved since.
     let done_marker = backup_dir.join(RESET_DONE_FILE);
@@ -162,7 +163,6 @@ fn apply_requested_state_reset(
         remove_request(&request_path)?;
         return Ok(None);
     }
-    let dir_trust = dir_trust_for_scope(key_scope);
     let saved = saved_state(data_dir, signing_key, key_scope).map_err(|detail| {
         format!("could not read the last reset, kept the request for the next start: {detail}")
     })?;
@@ -261,9 +261,10 @@ fn read_verified_request(
     signing_key: &SigningKeypair,
     now_s: u64,
     limits: &EmbeddedLimits,
+    dir_trust: DirTrust,
 ) -> Result<String, RequestError> {
-    let text =
-        read_verified_private_text(path, MAX_HWM_FILE_BYTES).map_err(RequestError::Unreadable)?;
+    let text = read_verified_private_text(path, MAX_HWM_FILE_BYTES, dir_trust)
+        .map_err(RequestError::Unreadable)?;
     check_request(&text, signing_key, now_s, limits).map_err(RequestError::Rejected)
 }
 

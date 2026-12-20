@@ -30,9 +30,9 @@ use crate::dir_guard::{
 use crate::floor_compiler::CompiledFloorCache;
 use crate::ladder_codec::{load_ladder_state, load_prior_floor_rules};
 use crate::receipt_audit::{now_wall_checked, persist_snapshot};
+pub(crate) use crate::rule_state_backup::RuleStateBackup;
 use crate::sensor_ingest::SensorIngestLimiter;
 use crate::snapshot_custody::{AUDIT_CHECKPOINT_FILE, DAEMON_SIGNING_KEY_FILE, RECORDER_FILE};
-pub(crate) use crate::types::RuleStateBackup;
 pub use crate::types::{
     AuthenticatedClientInfo, CallerPrincipal, ChildSlot, DaemonData, DaemonLifecycle,
     DecisionOrigin, FleetEnrollment, ProcessIdentity, SupervisedProxyIdentity, UplinkState,
@@ -49,6 +49,7 @@ pub struct DaemonState {
     pub ipc_drops: Arc<AtomicU64>,
     pub(crate) supervised_proxy: Arc<Mutex<SupervisedProxyIdentity>>,
     pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
+    pub(crate) mcp_obs_limiter: Arc<Mutex<SensorIngestLimiter>>,
     /// Held from advancing the epoch, or reading a bundle, until the engine has it and its
     /// snapshot is saved, so bundles reach the engine in epoch order and a new epoch is never
     /// mistaken for a missed bundle. Supervision never takes it while it holds a slot.
@@ -144,6 +145,10 @@ impl DaemonState {
             .as_ref()
             .map(|s| (s.approvals.clone(), s.approval_streaks.clone()))
             .unwrap_or_default();
+        let (org_intel_packs, org_intel_watermarks) = snap
+            .as_ref()
+            .map(|s| (s.org_intel_packs.clone(), s.org_intel_watermarks.clone()))
+            .unwrap_or_default();
         let (
             device_id,
             packs,
@@ -219,6 +224,7 @@ impl DaemonState {
                 &state_dir,
                 &signing_key,
                 &device_id,
+                dir_trust,
             )?;
         }
         let hostname = platform_hostname();
@@ -249,18 +255,10 @@ impl DaemonState {
             ),
             None => (DaemonLifecycle::Healthy, String::new()),
         };
-        #[cfg(windows)]
-        let registry_auth = grdr_peer_os::win_registry::read_windows_update_authority();
-        #[cfg(not(windows))]
-        let registry_auth = None;
-        let env_auth = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
-        let update_env = grdr_wire::install_settings::resolve_update_environment(
-            profile,
-            &data_dir,
-            Some(&state_dir),
-            registry_auth,
-            env_auth.as_deref(),
-        );
+        let update_env = crate::managed_config::resolve_managed_update_environment(
+            profile, &data_dir, &state_dir, None,
+        )
+        .resolved;
         if let Some(ref reason) = update_env.missing_project_root_reason {
             tracing::warn!(%reason, "release TUF project-root.json absent");
         }
@@ -277,6 +275,10 @@ impl DaemonState {
             degraded_reason,
             sandbox_partial_reason: None,
             org_intel_degraded_reason: String::new(),
+            org_intel_packs,
+            org_intel_watermarks,
+            org_intel_finding_keys: Default::default(),
+            org_intel_active_on_engine: false,
             discovery,
             packs,
             grants,
@@ -347,6 +349,7 @@ impl DaemonState {
             sensor_ingest_limiter: Arc::new(
                 Mutex::new(SensorIngestLimiter::from_embedded_limits()),
             ),
+            mcp_obs_limiter: Arc::new(Mutex::new(SensorIngestLimiter::from_embedded_limits())),
             bundle_push: Arc::new(Mutex::new(())),
             bundle_resend: Arc::new(Mutex::new(None)),
             floor_meta,
@@ -640,6 +643,7 @@ mod tests {
             version: "1".to_owned(),
             channel: "local".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -674,6 +678,7 @@ mod tests {
             version: "2".to_owned(),
             channel: "local".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -833,6 +838,7 @@ mod tests {
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             let ask_err = crate::decision::commit_outcome_and_queue(
                 &mut guard,

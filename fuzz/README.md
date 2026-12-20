@@ -8,12 +8,13 @@ Contributors who change a parser, and CI.
 
 ## Targets
 
-Ten targets in `fuzz_targets/`, registered with their schedule in [`security/fuzz-targets.toml`](../security/fuzz-targets.toml):
+Sixteen targets in `fuzz_targets/`, registered with their schedule in [`security/fuzz-targets.toml`](../security/fuzz-targets.toml):
 
 | Target | What it exercises |
 | --- | --- |
 | `fuzz_normalizers` | Shell, PowerShell and path normalisation (also on every pull request) |
 | `fuzz_hook_codec` | Hook event formats and process parsers |
+| `fuzz_hook_capture` | Bounded capture-only hook JSON parser across all catalogued dialects |
 | `fuzz_wire_frame` | Wire frames between local programs |
 | `fuzz_cedar_compile` | Cedar policy compilation and layering |
 | `fuzz_mcp_jsonrpc` | Model Context Protocol (MCP) messages |
@@ -22,6 +23,11 @@ Ten targets in `fuzz_targets/`, registered with their schedule in [`security/fuz
 | `fuzz_otlp` | The OpenTelemetry receiver |
 | `fuzz_pack_manifest` | Pack manifest verification |
 | `fuzz_fastpath_scan` | The fast-path scanner |
+| `fuzz_sensor_linux_cri` | Linux sensor CRI container metadata decoder |
+| `fuzz_sensor_linux_dns` | Linux sensor DNS packet and label compression decoder |
+| `fuzz_sensor_linux_fanotify` | Linux sensor fanotify event framing |
+| `fuzz_sensor_linux_ring_frame` | Linux sensor eBPF ring-buffer wire decoder |
+| `fuzz_sensor_linux_seccheck` | Linux sensor gVisor seccheck wire decoder |
 
 ## Use it
 
