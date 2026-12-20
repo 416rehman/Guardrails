@@ -77,7 +77,7 @@ pub struct MacOsLiveCapabilities {
     pub es_status: EsClientStatus,
 }
 
-pub use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 pub fn inspect_macos_process(pid: u32) -> Result<Option<MacOsProcessIdentity>, MacOsSensorError> {
     #[cfg(target_os = "macos")]

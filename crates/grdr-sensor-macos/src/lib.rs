@@ -74,7 +74,11 @@ pub use es_tree::{
     EsClientStatus, EsEventPayload, EsTreeFollower, HealthGapEvent, ProcessTreeKey,
     SupervisorWatchdogOutcome, synthesize_denied_exec_audit,
 };
-pub use es_xpc::{EsAgentRootRegistration, EsXpcAttachmentState, EsXpcBridge, EsXpcClient};
+pub use es_xpc::{
+    EsAgentRootRegistration, EsXpcAttachmentState, EsXpcBridge, EsXpcClient,
+    MAX_DEGRADED_REASON_BYTES, REQUIRED_ES_CONCERN_KEYS, truncate_utf8_bytes,
+    validate_es_attachment,
+};
 pub use ffi::{
     grdr_macos_abi_version, grdr_macos_eval_es_event_bin_c, grdr_macos_eval_es_event_c,
     grdr_macos_follower_add_protected_path, grdr_macos_follower_add_self_path,

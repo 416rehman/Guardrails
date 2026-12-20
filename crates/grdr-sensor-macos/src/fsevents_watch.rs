@@ -72,8 +72,9 @@ impl FseventsDirectoryWatch {
         &self.roots
     }
 
-    /// Replaces the watched roots, dropping cached state for removed roots and
-    /// restarting the macOS FSEvents stream only when the root list changes.
+    /// Replaces the watched roots, draining and stopping any existing macOS FSEvents
+    /// stream before starting the replacement and clearing seed state so retained roots
+    /// are rescanned across the restart window.
     pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
         if self.roots == roots {
             return;
@@ -83,7 +84,22 @@ impl FseventsDirectoryWatch {
         self.stat_walks.retain(|root, _| roots.contains(root));
         #[cfg(target_os = "macos")]
         {
-            self.seeding.retain(|root, _| roots.contains(root));
+            if let Some(old_stream) = self.darwin_stream.take() {
+                if let Ok(limits) = &self.limits {
+                    let drained =
+                        old_stream.drain(limits.max_queued_events, limits.max_queued_events);
+                    let unbuffered = u64::try_from(drained.paths.len()).unwrap_or(u64::MAX);
+                    self.lost_events = self
+                        .lost_events
+                        .saturating_add(drained.lost_events)
+                        .saturating_add(unbuffered);
+                } else {
+                    self.lost_events = self.lost_events.saturating_add(1);
+                }
+                drop(old_stream);
+            }
+            // Clear seeding for retained roots too so changes during stream swap are seen.
+            self.seeding.clear();
             self.darwin_stream = self
                 .limits
                 .as_ref()

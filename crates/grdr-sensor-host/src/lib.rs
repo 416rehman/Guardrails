@@ -152,7 +152,14 @@ impl SensorHost {
 pub fn macos_es_coverage_for_attachment(
     state: &grdr_sensor_macos::EsXpcAttachmentState,
 ) -> SensorCoverage {
-    match state {
+    let checked = match state {
+        grdr_sensor_macos::EsXpcAttachmentState::Attached {
+            abi_version,
+            client_statuses,
+        } => grdr_sensor_macos::validate_es_attachment(*abi_version, client_statuses),
+        other => other.clone(),
+    };
+    match checked {
         grdr_sensor_macos::EsXpcAttachmentState::Attached { .. } => SensorCoverage::Full,
         grdr_sensor_macos::EsXpcAttachmentState::NotAttached => SensorCoverage::Reduced(
             SensorReason::new(SensorReasonCode::EndpointSecurityNotAttached),
@@ -164,7 +171,7 @@ pub fn macos_es_coverage_for_attachment(
             ))
         }
         grdr_sensor_macos::EsXpcAttachmentState::Degraded { reason } => SensorCoverage::Reduced(
-            SensorReason::with_detail(SensorReasonCode::EndpointSecurityDegraded, reason),
+            SensorReason::with_detail(SensorReasonCode::EndpointSecurityDegraded, &reason),
         ),
     }
 }
@@ -266,14 +273,39 @@ mod tests {
         );
 
         let mut statuses = BTreeMap::new();
-        statuses.insert("recorder".to_owned(), "active".to_owned());
+        for concern in grdr_sensor_macos::REQUIRED_ES_CONCERN_KEYS {
+            statuses.insert(concern.to_owned(), "active".to_owned());
+        }
         assert_eq!(
             macos_es_coverage_for_attachment(&EsXpcAttachmentState::Attached {
                 abi_version: grdr_sensor_macos::GRDR_MACOS_ABI_VERSION,
-                client_statuses: statuses,
+                client_statuses: statuses.clone(),
             }),
             SensorCoverage::Full
         );
+
+        let forged_abi = macos_es_coverage_for_attachment(&EsXpcAttachmentState::Attached {
+            abi_version: 99,
+            client_statuses: statuses.clone(),
+        });
+        assert!(matches!(
+            forged_abi,
+            SensorCoverage::Unavailable(reason)
+                if reason.code == SensorReasonCode::EndpointSecurityAbiMismatch
+        ));
+
+        let mut incomplete = statuses;
+        incomplete.remove("selfProtection");
+        let forged_missing = macos_es_coverage_for_attachment(&EsXpcAttachmentState::Attached {
+            abi_version: grdr_sensor_macos::GRDR_MACOS_ABI_VERSION,
+            client_statuses: incomplete,
+        });
+        assert!(matches!(
+            forged_missing,
+            SensorCoverage::Reduced(reason)
+                if reason.code == SensorReasonCode::EndpointSecurityDegraded
+                    && reason.detail.contains("selfProtection=missing")
+        ));
 
         let mismatch = macos_es_coverage_for_attachment(&EsXpcAttachmentState::AbiMismatch {
             expected: 2,

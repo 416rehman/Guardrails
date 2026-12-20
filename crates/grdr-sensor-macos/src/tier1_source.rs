@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use grdr_model::ActionClass;
 use jiff::Timestamp;
@@ -22,6 +23,8 @@ use crate::macos_probes::{
 use crate::tier1_tree::Tier1ProcessTree;
 use crate::transcript_tail::{TranscriptCanaryOutcome, TranscriptDeltaParser, TranscriptTailer};
 use crate::{MacOsEventSource, MacOsRawEvent, MacOsSensorError};
+
+const DEFAULT_CONSOLE_USER_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 pub trait ProcessDiscoveryProbe: Send {
     fn list_processes(&mut self) -> Result<Vec<MacOsProcessIdentity>, MacOsSensorError>;
@@ -43,6 +46,9 @@ pub struct MacOsTier1Config {
 pub struct MacOsTier1EventSource<P = LiveProcessProbe> {
     probe: P,
     console_user_probe: Option<Box<dyn ConsoleUserProbe>>,
+    console_user_refresh_interval: Duration,
+    last_console_user_refresh: Option<Instant>,
+    console_user_probe_failures: u64,
     catalogue: HarnessCatalogue,
     user_homes: Vec<PathBuf>,
     workspace_root: Option<PathBuf>,
@@ -177,6 +183,9 @@ impl<P: ProcessDiscoveryProbe> MacOsTier1EventSource<P> {
         Self {
             probe,
             console_user_probe: None,
+            console_user_refresh_interval: DEFAULT_CONSOLE_USER_REFRESH_INTERVAL,
+            last_console_user_refresh: None,
+            console_user_probe_failures: 0,
             catalogue,
             user_homes,
             workspace_root: config.workspace_root,
@@ -194,6 +203,44 @@ impl<P: ProcessDiscoveryProbe> MacOsTier1EventSource<P> {
     pub fn with_console_user_probe(mut self, probe: Box<dyn ConsoleUserProbe>) -> Self {
         self.console_user_probe = Some(probe);
         self
+    }
+
+    pub fn with_console_user_refresh_interval(mut self, interval: Duration) -> Self {
+        self.console_user_refresh_interval = interval;
+        self
+    }
+
+    pub fn console_user_probe_failures(&self) -> u64 {
+        self.console_user_probe_failures
+    }
+
+    pub fn dropped_tree_members(&self) -> u64 {
+        self.tree.dropped_members()
+    }
+
+    pub fn take_dropped_tree_members(&mut self) -> u64 {
+        self.tree.take_dropped_members()
+    }
+
+    fn refresh_console_users_if_due(&mut self) {
+        let should_refresh = self
+            .last_console_user_refresh
+            .is_none_or(|last| last.elapsed() >= self.console_user_refresh_interval);
+        if !should_refresh {
+            return;
+        }
+        let Some(probe) = self.console_user_probe.as_mut() else {
+            return;
+        };
+        self.last_console_user_refresh = Some(Instant::now());
+        match probe.list_console_users() {
+            Ok(users) => self.sync_console_users(&users),
+            Err(_) => {
+                // Keep the previous watch roots and let process/FSEvents polling proceed.
+                self.console_user_probe_failures =
+                    self.console_user_probe_failures.saturating_add(1);
+            }
+        }
     }
 
     pub fn watch_roots(&self) -> &[PathBuf] {
@@ -264,6 +311,10 @@ impl<P: ProcessDiscoveryProbe> MacOsEventSource for MacOsTier1EventSource<P> {
         }
         let limits = self.watch.limits()?;
         let now = Timestamp::now();
+        // Refresh console users before mutating tree or sequence state so a probe
+        // fault never discards already-polled process events.
+        self.refresh_console_users_if_due();
+
         let mut events = Vec::new();
         let live_procs = self.probe.list_processes()?;
         let mut seq_counter = self.seq_counter;
@@ -272,7 +323,7 @@ impl<P: ProcessDiscoveryProbe> MacOsEventSource for MacOsTier1EventSource<P> {
             seq_counter = seq_counter.saturating_add(1);
             seq
         };
-        let live_pids = self.tree.observe(
+        self.tree.observe(
             &self.catalogue,
             &live_procs,
             max_events,
@@ -280,14 +331,7 @@ impl<P: ProcessDiscoveryProbe> MacOsEventSource for MacOsTier1EventSource<P> {
             &mut next_seq,
             &mut events,
         );
-        self.tree
-            .emit_exits(&live_pids, max_events, now, &mut next_seq, &mut events);
         self.seq_counter = seq_counter;
-
-        if let Some(probe) = self.console_user_probe.as_mut() {
-            let users = probe.list_console_users()?;
-            self.sync_console_users(&users);
-        }
 
         if events.len() < max_events {
             let backlog_room = limits
@@ -683,7 +727,8 @@ mod tests {
             HarnessCatalogue::embedded().clone(),
             cfg,
         )
-        .with_console_user_probe(Box::new(user_probe));
+        .with_console_user_probe(Box::new(user_probe))
+        .with_console_user_refresh_interval(Duration::ZERO);
 
         let batch1 = src.poll_raw_events(64).expect("poll both users");
         assert!(batch1.iter().any(|ev| matches!(
@@ -870,5 +915,175 @@ mod tests {
                 payload: EsEventPayload::NotifyExec { executable_path, .. }, ..
             } if executable_path == "/usr/bin/unrelated"
         )));
+    }
+
+    fn agent_proc(pid: u32, pidversion: u32, exe: &str, signing_id: &str) -> MacOsProcessIdentity {
+        MacOsProcessIdentity {
+            key: ProcessTreeKey { pid, pidversion },
+            parent_pid: 1,
+            uid: 501,
+            executable_path: exe.to_string(),
+            team_id: Some("TEAM123456".to_string()),
+            signing_id: Some(signing_id.to_string()),
+            cdhash: None,
+            argv: vec![exe.to_string()],
+            adhoc_signed: false,
+        }
+    }
+
+    #[test]
+    fn recycled_child_pid_under_different_root_cannot_hijack_prior_session() {
+        let root_a = agent_proc(
+            4200,
+            1,
+            "/opt/homebrew/bin/claude",
+            "com.anthropic.claude-code",
+        );
+        let root_b = agent_proc(4300, 1, "/opt/homebrew/bin/codex", "com.openai.codex");
+        let child_a = proc_entry(4201, 1, 4200, "/bin/sh");
+        let recycled_under_b = proc_entry(4201, 2, 4300, "/usr/bin/python3");
+
+        let probe = ScriptedProcessProbe {
+            batches: VecDeque::from([
+                vec![root_a.clone(), root_b.clone(), child_a],
+                vec![root_a, root_b, recycled_under_b],
+            ]),
+        };
+        let cfg = MacOsTier1Config {
+            home_dir: None,
+            user_homes: Vec::new(),
+            workspace_root: None,
+            watch_roots: Vec::new(),
+            transcript_paths: Vec::new(),
+            max_transcript_bytes: 8_192,
+        };
+        let mut src = MacOsTier1EventSource::new(probe, HarnessCatalogue::embedded().clone(), cfg);
+
+        let _ = src.poll_raw_events(32).expect("poll 1");
+        let b2 = src.poll_raw_events(32).expect("poll 2");
+        assert!(b2.iter().any(|ev| matches!(
+            ev,
+            MacOsRawEvent::EsEvent {
+                payload: EsEventPayload::NotifyExit { key }, agent_name, ..
+            } if key.pid == 4201 && key.pidversion == 1 && agent_name == "claude-code"
+        )));
+        assert!(b2.iter().any(|ev| matches!(
+            ev,
+            MacOsRawEvent::EsEvent {
+                payload: EsEventPayload::NotifyFork { parent, child }, agent_name, ..
+            } if parent.pid == 4300 && child.key.pid == 4201 && child.key.pidversion == 2 && agent_name == "codex"
+        )));
+    }
+
+    #[test]
+    fn recycled_root_and_promoted_descendant_emit_exit_before_replacement() {
+        let root_v1 = agent_proc(
+            4400,
+            1,
+            "/opt/homebrew/bin/claude",
+            "com.anthropic.claude-code",
+        );
+        let root_v2 = agent_proc(
+            4400,
+            2,
+            "/opt/homebrew/bin/claude",
+            "com.anthropic.claude-code",
+        );
+        let child_v1 = proc_entry(4401, 1, 4400, "/bin/sh");
+        let promoted_v2 = MacOsProcessIdentity {
+            parent_pid: 4400,
+            ..agent_proc(4401, 2, "/opt/homebrew/bin/codex", "com.openai.codex")
+        };
+
+        let probe = ScriptedProcessProbe {
+            batches: VecDeque::from([vec![root_v1, child_v1], vec![root_v2, promoted_v2]]),
+        };
+        let cfg = MacOsTier1Config {
+            home_dir: None,
+            user_homes: Vec::new(),
+            workspace_root: None,
+            watch_roots: Vec::new(),
+            transcript_paths: Vec::new(),
+            max_transcript_bytes: 8_192,
+        };
+        let mut src = MacOsTier1EventSource::new(probe, HarnessCatalogue::embedded().clone(), cfg);
+
+        let _ = src.poll_raw_events(32).expect("poll 1");
+        let b2 = src.poll_raw_events(32).expect("poll 2");
+        let exit_idx = |pid: u32, pidversion: u32| {
+            b2.iter().position(|ev| {
+                matches!(
+                    ev,
+                    MacOsRawEvent::EsEvent {
+                        payload: EsEventPayload::NotifyExit { key }, ..
+                    } if key.pid == pid && key.pidversion == pidversion
+                )
+            })
+        };
+        let reg_idx = |pid: u32, pidversion: u32| {
+            b2.iter().position(|ev| {
+                matches!(
+                    ev,
+                    MacOsRawEvent::EsEvent {
+                        payload: EsEventPayload::RegisterAgentRoot { root, .. }, ..
+                    } if root.key.pid == pid && root.key.pidversion == pidversion
+                )
+            })
+        };
+        assert!(exit_idx(4400, 1).expect("old root exit") < reg_idx(4400, 2).expect("new root"));
+        assert!(
+            exit_idx(4401, 1).expect("old child exit") < reg_idx(4401, 2).expect("promoted root")
+        );
+    }
+
+    struct FailingThenCountingUserProbe {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ConsoleUserProbe for FailingThenCountingUserProbe {
+        fn list_console_users(&mut self) -> Result<Vec<ConsoleUserSession>, MacOsSensorError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(MacOsSensorError::Source("who timed out".to_string()))
+        }
+    }
+
+    #[test]
+    fn console_user_probe_failure_is_throttled_and_keeps_process_events() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let root = agent_proc(
+            4500,
+            1,
+            "/opt/homebrew/bin/claude",
+            "com.anthropic.claude-code",
+        );
+        let probe = ScriptedProcessProbe {
+            batches: VecDeque::from([vec![root.clone()], vec![root]]),
+        };
+        let cfg = MacOsTier1Config {
+            home_dir: None,
+            user_homes: Vec::new(),
+            workspace_root: None,
+            watch_roots: Vec::new(),
+            transcript_paths: Vec::new(),
+            max_transcript_bytes: 8_192,
+        };
+        let mut src = MacOsTier1EventSource::new(probe, HarnessCatalogue::embedded().clone(), cfg)
+            .with_console_user_probe(Box::new(FailingThenCountingUserProbe {
+                calls: std::sync::Arc::clone(&calls),
+            }))
+            .with_console_user_refresh_interval(Duration::from_secs(60));
+
+        let b1 = src
+            .poll_raw_events(8)
+            .expect("poll 1 succeeds despite user probe failure");
+        assert!(b1.iter().any(|ev| matches!(
+            ev,
+            MacOsRawEvent::EsEvent {
+                payload: EsEventPayload::RegisterAgentRoot { root, .. }, ..
+            } if root.key.pid == 4500
+        )));
+        let _ = src.poll_raw_events(8).expect("poll 2 throttled");
+        assert_eq!(src.console_user_probe_failures(), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

@@ -3,7 +3,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Typed Rust seam matching `platform/macos/EndpointSecurityExtension/XpcBridge.swift`
-//! (`GrdrSensorXpcProtocol`).
+//! (`GrdrSensorXpcProtocol`) and `GrdrEsConcern` raw values in `EsEventAdapter.swift`.
 //!
 //! No live `NSXPCConnection` transport is shipped in this crate yet; that transport
 //! requires macOS Xcode / `objc2` builds and Apple Endpoint Security entitlements.
@@ -13,7 +13,22 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::MacOsSensorError;
+use crate::brand::MacOsLimitsSnapshot;
 use crate::ffi_types::GRDR_MACOS_ABI_VERSION;
+
+/// Canonical camelCase raw values from Swift `enum GrdrEsConcern` in `EsEventAdapter.swift`.
+pub const REQUIRED_ES_CONCERN_KEYS: [&str; 4] = [
+    "recorder",
+    "execAuthorizer",
+    "protectedPathGuard",
+    "selfProtection",
+];
+/// Matches `GrdrMacTokenLookupOutC.session_id: [u8; 128]`.
+pub const MAX_REGISTER_SESSION_ID_BYTES: usize = 128;
+/// Matches `GrdrMacTokenLookupOutC.agent_name: [u8; 64]`.
+pub const MAX_REGISTER_AGENT_NAME_BYTES: usize = 64;
+/// Upper bound on human-readable degraded/error reason strings.
+pub const MAX_DEGRADED_REASON_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EsAgentRootRegistration {
@@ -59,8 +74,57 @@ pub trait EsXpcClient: Send {
     fn drain_telemetry(&mut self, max_events: u32) -> Result<Vec<Vec<u8>>, MacOsSensorError>;
 }
 
-/// Manages attachment verification and enforces ABI and client-health checks
-/// before forwarding mutations or telemetry drains to the ES extension.
+/// Truncates `input` on a UTF-8 character boundary to at most `max_bytes`.
+pub fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    for ch in input.chars() {
+        if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Shared validator ensuring ABI compatibility and that all four canonical
+/// `GrdrEsConcern` keys report `"active"` (with no inactive extra keys).
+pub fn validate_es_attachment(
+    abi_version: u32,
+    client_statuses: &BTreeMap<String, String>,
+) -> EsXpcAttachmentState {
+    if abi_version != GRDR_MACOS_ABI_VERSION {
+        return EsXpcAttachmentState::AbiMismatch {
+            expected: GRDR_MACOS_ABI_VERSION,
+            actual: abi_version,
+        };
+    }
+    let mut problems = Vec::new();
+    for required in REQUIRED_ES_CONCERN_KEYS {
+        match client_statuses.get(required).map(String::as_str) {
+            Some("active") => {}
+            Some(status) => problems.push(format!("{required}={status}")),
+            None => problems.push(format!("{required}=missing")),
+        }
+    }
+    for (concern, status) in client_statuses {
+        if !REQUIRED_ES_CONCERN_KEYS.contains(&concern.as_str()) && status != "active" {
+            problems.push(format!("{concern}={status}"));
+        }
+    }
+    if problems.is_empty() {
+        EsXpcAttachmentState::Attached {
+            abi_version,
+            client_statuses: client_statuses.clone(),
+        }
+    } else {
+        EsXpcAttachmentState::Degraded {
+            reason: truncate_utf8_bytes(&problems.join(", "), MAX_DEGRADED_REASON_BYTES),
+        }
+    }
+}
+
+/// Manages attachment verification and enforces ABI, client-health, and frame
+/// bounds before forwarding mutations or telemetry drains to the ES extension.
 #[derive(Debug)]
 pub struct EsXpcBridge<C> {
     client: C,
@@ -87,7 +151,7 @@ impl<C: EsXpcClient> EsXpcBridge<C> {
         self.state = EsXpcAttachmentState::NotAttached;
     }
 
-    /// Verifies reachability, ABI compatibility, and that every reported ES client is `active`.
+    /// Verifies reachability, ABI compatibility, and that all four ES clients are `active`.
     pub fn attach(&mut self) -> Result<EsXpcAttachmentState, MacOsSensorError> {
         let reachable = match self.client.ping() {
             Ok(ok) => ok,
@@ -123,7 +187,7 @@ impl<C: EsXpcClient> EsXpcBridge<C> {
                 return Err(err);
             }
         };
-        self.state = classify_client_statuses(actual_abi, client_statuses);
+        self.state = validate_es_attachment(actual_abi, &client_statuses);
         Ok(self.state.clone())
     }
 
@@ -134,8 +198,19 @@ impl<C: EsXpcClient> EsXpcBridge<C> {
         default_deny: bool,
     ) -> Result<(bool, u64), MacOsSensorError> {
         self.require_attached("push_binary_floor_table")?;
+        let limits = MacOsLimitsSnapshot::try_embedded()?;
+        if floor_bin.len() > limits.ipc_max_frame_bytes {
+            return Err(MacOsSensorError::Source(format!(
+                "binary floor table {} bytes exceeds IPC cap {}",
+                floor_bin.len(),
+                limits.ipc_max_frame_bytes
+            )));
+        }
         self.client
             .push_binary_floor_table(floor_bin, epoch, default_deny)
+            .inspect_err(|_| {
+                self.state = EsXpcAttachmentState::NotAttached;
+            })
     }
 
     pub fn register_agent_root(
@@ -143,12 +218,24 @@ impl<C: EsXpcClient> EsXpcBridge<C> {
         request: &EsAgentRootRegistration,
     ) -> Result<bool, MacOsSensorError> {
         self.require_attached("register_agent_root")?;
-        if request.pid == 0 || request.session_id.is_empty() || request.agent_name.is_empty() {
+        if request.pid == 0 {
             return Err(MacOsSensorError::Source(
-                "register_agent_root requires non-zero pid, session_id, and agent_name".to_string(),
+                "register_agent_root requires non-zero pid".to_string(),
             ));
         }
-        self.client.register_agent_root(request)
+        validate_registration_field(
+            "session_id",
+            &request.session_id,
+            MAX_REGISTER_SESSION_ID_BYTES,
+        )?;
+        validate_registration_field(
+            "agent_name",
+            &request.agent_name,
+            MAX_REGISTER_AGENT_NAME_BYTES,
+        )?;
+        self.client.register_agent_root(request).inspect_err(|_| {
+            self.state = EsXpcAttachmentState::NotAttached;
+        })
     }
 
     pub fn drain_telemetry(&mut self, max_events: u32) -> Result<Vec<Vec<u8>>, MacOsSensorError> {
@@ -156,9 +243,33 @@ impl<C: EsXpcClient> EsXpcBridge<C> {
         if max_events == 0 {
             return Ok(Vec::new());
         }
-        let mut records = self.client.drain_telemetry(max_events)?;
-        records.truncate(max_events as usize);
-        Ok(records)
+        let limits = MacOsLimitsSnapshot::try_embedded()?;
+        let batch_cap = u32::try_from(limits.max_callback_batch).unwrap_or(u32::MAX);
+        let effective_max = max_events.min(batch_cap);
+        let records = self
+            .client
+            .drain_telemetry(effective_max)
+            .inspect_err(|_| {
+                self.state = EsXpcAttachmentState::NotAttached;
+            })?;
+        let mut bounded = Vec::with_capacity(records.len().min(effective_max as usize));
+        let mut total_bytes = 0_usize;
+        for record in records.into_iter().take(effective_max as usize) {
+            let Some(next_total) = total_bytes.checked_add(record.len()) else {
+                return Err(MacOsSensorError::Source(
+                    "drained ES telemetry byte size overflow".to_string(),
+                ));
+            };
+            if next_total > limits.ipc_max_frame_bytes {
+                return Err(MacOsSensorError::Source(format!(
+                    "drained ES telemetry exceeds IPC cap {}",
+                    limits.ipc_max_frame_bytes
+                )));
+            }
+            total_bytes = next_total;
+            bounded.push(record);
+        }
+        Ok(bounded)
     }
 
     fn require_attached(&self, op: &str) -> Result<(), MacOsSensorError> {
@@ -179,30 +290,21 @@ impl<C: EsXpcClient> EsXpcBridge<C> {
     }
 }
 
-fn classify_client_statuses(
-    abi_version: u32,
-    client_statuses: BTreeMap<String, String>,
-) -> EsXpcAttachmentState {
-    if client_statuses.is_empty() {
-        return EsXpcAttachmentState::Degraded {
-            reason: "endpoint security extension reported no client statuses".to_string(),
-        };
+fn validate_registration_field(
+    field: &str,
+    value: &str,
+    max_bytes: usize,
+) -> Result<(), MacOsSensorError> {
+    if value.is_empty()
+        || value != value.trim()
+        || value.len() > max_bytes
+        || value.chars().any(char::is_control)
+    {
+        return Err(MacOsSensorError::Source(format!(
+            "register_agent_root field {field} must be trimmed, non-empty, control-free, and <= {max_bytes} bytes"
+        )));
     }
-    let inactive: Vec<String> = client_statuses
-        .iter()
-        .filter(|(_, status)| !status.trim().eq_ignore_ascii_case("active"))
-        .map(|(concern, status)| format!("{concern}={status}"))
-        .collect();
-    if inactive.is_empty() {
-        EsXpcAttachmentState::Attached {
-            abi_version,
-            client_statuses,
-        }
-    } else {
-        EsXpcAttachmentState::Degraded {
-            reason: inactive.join(", "),
-        }
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -219,17 +321,14 @@ mod tests {
         last_floor: Vec<u8>,
         last_default_deny: bool,
         telemetry: VecDeque<Vec<u8>>,
+        last_max_events: u32,
+        fail_next: bool,
     }
 
     impl FakeXpcListener {
         fn healthy() -> Self {
             let mut statuses = BTreeMap::new();
-            for concern in [
-                "recorder",
-                "exec_authorizer",
-                "protected_path_guard",
-                "self_protection",
-            ] {
+            for concern in REQUIRED_ES_CONCERN_KEYS {
                 statuses.insert(concern.to_string(), "active".to_string());
             }
             Self {
@@ -241,6 +340,8 @@ mod tests {
                 last_floor: Vec::new(),
                 last_default_deny: true,
                 telemetry: VecDeque::new(),
+                last_max_events: 0,
+                fail_next: false,
             }
         }
     }
@@ -266,6 +367,9 @@ mod tests {
             epoch: u64,
             default_deny: bool,
         ) -> Result<(bool, u64), MacOsSensorError> {
+            if self.fail_next {
+                return Err(MacOsSensorError::Source("xpc disconnected".to_string()));
+            }
             self.last_floor = floor_bin.to_vec();
             self.floor_epoch = self.floor_epoch.max(epoch);
             self.last_default_deny = default_deny;
@@ -276,11 +380,18 @@ mod tests {
             &mut self,
             request: &EsAgentRootRegistration,
         ) -> Result<bool, MacOsSensorError> {
+            if self.fail_next {
+                return Err(MacOsSensorError::Source("xpc disconnected".to_string()));
+            }
             self.registered_roots.push(request.clone());
             Ok(true)
         }
 
         fn drain_telemetry(&mut self, max_events: u32) -> Result<Vec<Vec<u8>>, MacOsSensorError> {
+            if self.fail_next {
+                return Err(MacOsSensorError::Source("xpc disconnected".to_string()));
+            }
+            self.last_max_events = max_events;
             let mut out = Vec::new();
             for _ in 0..max_events {
                 let Some(item) = self.telemetry.pop_front() else {
@@ -289,6 +400,16 @@ mod tests {
                 out.push(item);
             }
             Ok(out)
+        }
+    }
+
+    fn valid_req() -> EsAgentRootRegistration {
+        EsAgentRootRegistration {
+            pid: 4242,
+            pidversion: 7,
+            uid: 501,
+            session_id: "sess-1".to_string(),
+            agent_name: "claude-code".to_string(),
         }
     }
 
@@ -304,17 +425,12 @@ mod tests {
         let state = bridge.attach().expect("attach");
         assert!(matches!(
             state,
-            EsXpcAttachmentState::Attached { abi_version, .. } if abi_version == GRDR_MACOS_ABI_VERSION
+            EsXpcAttachmentState::Attached { abi_version, .. }
+                if abi_version == GRDR_MACOS_ABI_VERSION
         ));
         assert!(bridge.is_attached());
 
-        let req = EsAgentRootRegistration {
-            pid: 4242,
-            pidversion: 7,
-            uid: 501,
-            session_id: "sess-1".to_string(),
-            agent_name: "claude-code".to_string(),
-        };
+        let req = valid_req();
         assert!(bridge.register_agent_root(&req).expect("register"));
         assert_eq!(
             bridge
@@ -327,9 +443,16 @@ mod tests {
             vec![b"ev-1".to_vec()]
         );
         assert_eq!(
-            bridge.drain_telemetry(4).expect("drain rest"),
+            bridge.drain_telemetry(u32::MAX).expect("drain capped"),
             vec![b"ev-2".to_vec()]
         );
+        let batch_cap = u32::try_from(
+            MacOsLimitsSnapshot::try_embedded()
+                .expect("limits")
+                .max_callback_batch,
+        )
+        .expect("u32");
+        assert_eq!(bridge.client.last_max_events, batch_cap);
         assert!(bridge.drain_telemetry(0).expect("drain zero").is_empty());
 
         bridge.detach();
@@ -338,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_unreachable_abi_mismatch_and_degraded_listeners() {
+    fn refuses_unreachable_abi_mismatch_missing_snake_case_and_degraded() {
         let mut unreachable = FakeXpcListener::healthy();
         unreachable.reachable = false;
         let mut bridge = EsXpcBridge::new(unreachable);
@@ -346,7 +469,6 @@ mod tests {
             bridge.attach().expect("ping false"),
             EsXpcAttachmentState::NotAttached
         );
-        assert!(bridge.push_binary_floor_table(b"x", 1, true).is_err());
 
         let mut bad_abi = FakeXpcListener::healthy();
         bad_abi.abi_version = GRDR_MACOS_ABI_VERSION.saturating_add(1);
@@ -358,41 +480,100 @@ mod tests {
                 actual: GRDR_MACOS_ABI_VERSION.saturating_add(1),
             }
         );
-        assert!(bridge.drain_telemetry(4).is_err());
 
-        let mut empty_statuses = FakeXpcListener::healthy();
-        empty_statuses.statuses.clear();
-        let mut bridge = EsXpcBridge::new(empty_statuses);
+        let mut missing = FakeXpcListener::healthy();
+        missing.statuses.remove("selfProtection");
+        let mut bridge = EsXpcBridge::new(missing);
         assert!(matches!(
-            bridge.attach().expect("empty statuses"),
-            EsXpcAttachmentState::Degraded { .. }
+            bridge.attach().expect("missing"),
+            EsXpcAttachmentState::Degraded { reason } if reason.contains("selfProtection=missing")
         ));
-        assert!(bridge.push_binary_floor_table(b"x", 1, true).is_err());
+
+        let mut snake_case = FakeXpcListener::healthy();
+        snake_case.statuses.clear();
+        for k in [
+            "recorder",
+            "exec_authorizer",
+            "protected_path_guard",
+            "self_protection",
+        ] {
+            snake_case
+                .statuses
+                .insert(k.to_string(), "active".to_string());
+        }
+        let mut bridge = EsXpcBridge::new(snake_case);
+        assert!(matches!(
+            bridge.attach().expect("snake_case"),
+            EsXpcAttachmentState::Degraded { reason } if reason.contains("execAuthorizer=missing")
+        ));
 
         let mut stopped = FakeXpcListener::healthy();
         stopped
             .statuses
-            .insert("exec_authorizer".to_string(), "stopped".to_string());
+            .insert("execAuthorizer".to_string(), "x".repeat(400));
         let mut bridge = EsXpcBridge::new(stopped);
         assert!(matches!(
             bridge.attach().expect("degraded"),
-            EsXpcAttachmentState::Degraded { reason } if reason.contains("exec_authorizer=stopped")
+            EsXpcAttachmentState::Degraded { reason }
+                if reason.starts_with("execAuthorizer=") && reason.len() <= MAX_DEGRADED_REASON_BYTES
         ));
-        assert!(!bridge.is_attached());
-        assert!(bridge.drain_telemetry(2).is_err());
     }
 
     #[test]
-    fn rejects_invalid_agent_root_registration() {
+    fn detaches_on_transport_errors_and_enforces_frame_and_field_bounds() {
         let mut bridge = EsXpcBridge::new(FakeXpcListener::healthy());
         assert!(bridge.attach().is_ok());
-        let bad = EsAgentRootRegistration {
-            pid: 0,
-            pidversion: 1,
-            uid: 501,
-            session_id: "sess".to_string(),
-            agent_name: "claude-code".to_string(),
-        };
-        assert!(bridge.register_agent_root(&bad).is_err());
+        bridge.client.fail_next = true;
+        assert!(bridge.push_binary_floor_table(b"x", 1, true).is_err());
+        assert_eq!(bridge.state(), &EsXpcAttachmentState::NotAttached);
+
+        assert!(bridge.attach().is_ok());
+        assert!(bridge.register_agent_root(&valid_req()).is_err());
+        assert_eq!(bridge.state(), &EsXpcAttachmentState::NotAttached);
+
+        assert!(bridge.attach().is_ok());
+        assert!(bridge.drain_telemetry(1).is_err());
+        assert_eq!(bridge.state(), &EsXpcAttachmentState::NotAttached);
+
+        bridge.client.fail_next = false;
+        assert!(bridge.attach().is_ok());
+        let cap = MacOsLimitsSnapshot::try_embedded()
+            .expect("limits")
+            .ipc_max_frame_bytes;
+        assert!(
+            bridge
+                .push_binary_floor_table(&vec![0u8; cap.saturating_add(1)], 1, true)
+                .is_err()
+        );
+        bridge
+            .client
+            .telemetry
+            .push_back(vec![0u8; cap.saturating_add(1)]);
+        assert!(bridge.drain_telemetry(1).is_err());
+
+        for bad in [
+            EsAgentRootRegistration {
+                pid: 0,
+                ..valid_req()
+            },
+            EsAgentRootRegistration {
+                session_id: " sess".to_string(),
+                ..valid_req()
+            },
+            EsAgentRootRegistration {
+                session_id: "a\nb".to_string(),
+                ..valid_req()
+            },
+            EsAgentRootRegistration {
+                session_id: "s".repeat(MAX_REGISTER_SESSION_ID_BYTES.saturating_add(1)),
+                ..valid_req()
+            },
+            EsAgentRootRegistration {
+                agent_name: "a".repeat(MAX_REGISTER_AGENT_NAME_BYTES.saturating_add(1)),
+                ..valid_req()
+            },
+        ] {
+            assert!(bridge.register_agent_root(&bad).is_err());
+        }
     }
 }

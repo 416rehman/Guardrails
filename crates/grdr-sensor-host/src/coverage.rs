@@ -160,9 +160,12 @@ impl SensorReason {
 
     #[must_use]
     pub fn with_detail(code: SensorReasonCode, detail: &str) -> Self {
+        let max_len = detail
+            .len()
+            .min(grdr_sensor_macos::MAX_DEGRADED_REASON_BYTES);
         Self {
             code,
-            detail: sanitize_log_fragment(detail, detail.len()),
+            detail: sanitize_log_fragment(detail, max_len),
         }
     }
 }

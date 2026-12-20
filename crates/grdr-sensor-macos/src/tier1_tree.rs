@@ -2,10 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Tracks Tier 1 discovered agent roots and their descendant process trees so
-//! `MacOsTier1EventSource` emits fork, exec, and exit events without Endpoint Security.
+//! Tracks Tier 1 discovered agent roots and their descendant process trees by
+//! `(pid, pidversion)` so `MacOsTier1EventSource` emits fork, exec, and exit
+//! events without Endpoint Security or cross-session PID-reuse hijacking.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use jiff::Timestamp;
 
@@ -23,7 +24,7 @@ struct TrackedAgentRoot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TrackedDescendant {
     key: ProcessTreeKey,
-    parent_pid: u32,
+    parent_key: ProcessTreeKey,
     harness_id: String,
     exec_reported: bool,
 }
@@ -32,9 +33,18 @@ struct TrackedDescendant {
 pub(crate) struct Tier1ProcessTree {
     roots: BTreeMap<u32, TrackedAgentRoot>,
     descendants: BTreeMap<u32, TrackedDescendant>,
+    dropped_members: u64,
 }
 
 impl Tier1ProcessTree {
+    pub(crate) fn dropped_members(&self) -> u64 {
+        self.dropped_members
+    }
+
+    pub(crate) fn take_dropped_members(&mut self) -> u64 {
+        std::mem::take(&mut self.dropped_members)
+    }
+
     pub(crate) fn observe(
         &mut self,
         catalogue: &HarnessCatalogue,
@@ -43,11 +53,161 @@ impl Tier1ProcessTree {
         now: Timestamp,
         next_seq: &mut impl FnMut() -> u64,
         events: &mut Vec<MacOsRawEvent>,
-    ) -> BTreeSet<u32> {
-        let mut live_pids = BTreeSet::new();
+    ) {
+        let mut live_by_pid: BTreeMap<u32, &MacOsProcessIdentity> = BTreeMap::new();
+        let mut children_by_parent: BTreeMap<u32, Vec<&MacOsProcessIdentity>> = BTreeMap::new();
         for proc_id in live_procs {
-            live_pids.insert(proc_id.key.pid);
+            if proc_id.key.pid == 0 {
+                continue;
+            }
+            live_by_pid.entry(proc_id.key.pid).or_insert(proc_id);
+            if proc_id.parent_pid != 0 && proc_id.parent_pid != proc_id.key.pid {
+                children_by_parent
+                    .entry(proc_id.parent_pid)
+                    .or_default()
+                    .push(proc_id);
+            }
+        }
+
+        // Retire exited or recycled roots and descendants before registering or
+        // promoting replacements so an old ProcessTreeKey always receives NotifyExit.
+        self.retire_roots(&live_by_pid, max_events, now, next_seq, events);
+        self.update_or_retire_descendants(
+            catalogue,
+            &live_by_pid,
+            max_events,
+            now,
+            next_seq,
+            events,
+        );
+        self.register_roots(catalogue, live_procs, max_events, now, next_seq, events);
+        self.discover_descendants_bfs(&children_by_parent, max_events, now, next_seq, events);
+    }
+
+    fn member_count(&self) -> usize {
+        self.roots.len().saturating_add(self.descendants.len())
+    }
+
+    fn tracked_key_for_pid(&self, pid: u32) -> Option<ProcessTreeKey> {
+        if let Some(root) = self.roots.get(&pid) {
+            return Some(root.key);
+        }
+        self.descendants.get(&pid).map(|child| child.key)
+    }
+
+    fn retire_roots(
+        &mut self,
+        live_by_pid: &BTreeMap<u32, &MacOsProcessIdentity>,
+        max_events: usize,
+        now: Timestamp,
+        next_seq: &mut impl FnMut() -> u64,
+        events: &mut Vec<MacOsRawEvent>,
+    ) {
+        let stale: Vec<(u32, TrackedAgentRoot)> = self
+            .roots
+            .iter()
+            .filter(|(pid, root)| live_by_pid.get(pid).is_none_or(|live| live.key != root.key))
+            .map(|(pid, root)| (*pid, root.clone()))
+            .collect();
+        for (pid, root) in stale {
             if events.len() >= max_events {
+                return;
+            }
+            self.roots.remove(&pid);
+            events.push(exit_event(root.key, pid, root.harness_id, next_seq(), now));
+        }
+    }
+
+    fn update_or_retire_descendants(
+        &mut self,
+        catalogue: &HarnessCatalogue,
+        live_by_pid: &BTreeMap<u32, &MacOsProcessIdentity>,
+        max_events: usize,
+        now: Timestamp,
+        next_seq: &mut impl FnMut() -> u64,
+        events: &mut Vec<MacOsRawEvent>,
+    ) {
+        let current: Vec<(u32, TrackedDescendant)> = self
+            .descendants
+            .iter()
+            .map(|(pid, child)| (*pid, child.clone()))
+            .collect();
+        for (pid, prev) in current {
+            if events.len() >= max_events {
+                return;
+            }
+            let Some(live) = live_by_pid.get(&pid).copied() else {
+                self.descendants.remove(&pid);
+                events.push(exit_event(prev.key, pid, prev.harness_id, next_seq(), now));
+                continue;
+            };
+            if live.key == prev.key {
+                if !prev.exec_reported {
+                    events.push(notify_exec_event(
+                        prev.key,
+                        live,
+                        &prev.harness_id,
+                        next_seq(),
+                        now,
+                    ));
+                    if let Some(entry) = self.descendants.get_mut(&pid) {
+                        entry.exec_reported = true;
+                    }
+                }
+                continue;
+            }
+            let promoted_to_root = catalogue
+                .match_process(
+                    &live.executable_path,
+                    &live.argv,
+                    live.signing_id.as_deref(),
+                    live.team_id.as_deref(),
+                )
+                .is_some();
+            // Treat a changed pidversion as exec only when both parent_pid and
+            // parent_key still match the original tracked parent and it is not
+            // being promoted to a root agent entry.
+            let same_parent_instance = live.parent_pid == prev.parent_key.pid
+                && self.tracked_key_for_pid(prev.parent_key.pid) == Some(prev.parent_key);
+            if same_parent_instance && !promoted_to_root {
+                events.push(notify_exec_event(
+                    prev.key,
+                    live,
+                    &prev.harness_id,
+                    next_seq(),
+                    now,
+                ));
+                self.descendants.insert(
+                    pid,
+                    TrackedDescendant {
+                        key: live.key,
+                        parent_key: prev.parent_key,
+                        harness_id: prev.harness_id,
+                        exec_reported: true,
+                    },
+                );
+            } else {
+                self.descendants.remove(&pid);
+                events.push(exit_event(prev.key, pid, prev.harness_id, next_seq(), now));
+            }
+        }
+    }
+
+    fn register_roots(
+        &mut self,
+        catalogue: &HarnessCatalogue,
+        live_procs: &[MacOsProcessIdentity],
+        max_events: usize,
+        now: Timestamp,
+        next_seq: &mut impl FnMut() -> u64,
+        events: &mut Vec<MacOsRawEvent>,
+    ) {
+        for proc_id in live_procs {
+            if events.len() >= max_events {
+                return;
+            }
+            let pid = proc_id.key.pid;
+            if pid == 0 {
                 continue;
             }
             let Some(matched) = catalogue.match_process(
@@ -58,19 +218,31 @@ impl Tier1ProcessTree {
             ) else {
                 continue;
             };
-            let matched_id = matched.id.clone();
+            if self.roots.contains_key(&pid) {
+                continue;
+            }
+            // Wait for a prior descendant with a different pidversion to emit
+            // NotifyExit before promoting this PID.
             if self
-                .roots
-                .get(&proc_id.key.pid)
-                .is_some_and(|e| e.key == proc_id.key)
+                .descendants
+                .get(&pid)
+                .is_some_and(|prev| prev.key != proc_id.key)
             {
                 continue;
             }
-            self.descendants.remove(&proc_id.key.pid);
-            let seq = next_seq();
-            let session_id = format!("tier1-{matched_id}-{}", proc_id.key.pid);
+            let promoting_same_key = self
+                .descendants
+                .get(&pid)
+                .is_some_and(|prev| prev.key == proc_id.key);
+            if !promoting_same_key && self.member_count() >= MAX_TRACKED_TREE_MEMBERS {
+                self.dropped_members = self.dropped_members.saturating_add(1);
+                continue;
+            }
+            let matched_id = matched.id.clone();
+            self.descendants.remove(&pid);
+            let session_id = format!("tier1-{matched_id}-{pid}");
             self.roots.insert(
-                proc_id.key.pid,
+                pid,
                 TrackedAgentRoot {
                     key: proc_id.key,
                     harness_id: matched_id.clone(),
@@ -81,195 +253,88 @@ impl Tier1ProcessTree {
                     root: audit_token_for(proc_id),
                     session_id,
                 },
-                seq_num: seq,
+                seq_num: next_seq(),
                 agent_name: matched_id,
                 target: proc_id.executable_path.clone(),
                 timestamp: now,
             });
         }
-
-        // Fixed-point loop links grandchildren even when listed before their parent.
-        loop {
-            let mut progress = false;
-            for proc_id in live_procs {
-                if events.len() >= max_events {
-                    return live_pids;
-                }
-                if self.observe_descendant(proc_id, max_events, now, next_seq, events) {
-                    progress = true;
-                }
-            }
-            if !progress {
-                break;
-            }
-        }
-        live_pids
     }
 
-    pub(crate) fn emit_exits(
+    fn discover_descendants_bfs(
         &mut self,
-        live_pids: &BTreeSet<u32>,
+        children_by_parent: &BTreeMap<u32, Vec<&MacOsProcessIdentity>>,
         max_events: usize,
         now: Timestamp,
         next_seq: &mut impl FnMut() -> u64,
         events: &mut Vec<MacOsRawEvent>,
     ) {
-        let exited_roots: Vec<(u32, TrackedAgentRoot)> = self
-            .roots
-            .iter()
-            .filter(|(pid, _)| !live_pids.contains(pid))
-            .map(|(pid, root)| (*pid, root.clone()))
-            .collect();
-        for (pid, root) in exited_roots {
-            if events.len() >= max_events {
-                return;
+        let mut queue: VecDeque<(ProcessTreeKey, String)> = VecDeque::new();
+        let mut visited: BTreeSet<u32> = BTreeSet::new();
+        for root in self.roots.values() {
+            if visited.insert(root.key.pid) {
+                queue.push_back((root.key, root.harness_id.clone()));
             }
-            self.roots.remove(&pid);
-            events.push(exit_event(root.key, pid, root.harness_id, next_seq(), now));
+        }
+        for child in self.descendants.values() {
+            if visited.insert(child.key.pid) {
+                queue.push_back((child.key, child.harness_id.clone()));
+            }
         }
 
-        let exited_children: Vec<(u32, TrackedDescendant)> = self
-            .descendants
-            .iter()
-            .filter(|(pid, _)| !live_pids.contains(pid))
-            .map(|(pid, child)| (*pid, child.clone()))
-            .collect();
-        for (pid, child) in exited_children {
-            if events.len() >= max_events {
-                return;
+        while let Some((parent_key, harness_id)) = queue.pop_front() {
+            let Some(children) = children_by_parent.get(&parent_key.pid) else {
+                continue;
+            };
+            for child in children {
+                if events.len() >= max_events {
+                    return;
+                }
+                let child_pid = child.key.pid;
+                if self.roots.contains_key(&child_pid) || self.descendants.contains_key(&child_pid)
+                {
+                    continue;
+                }
+                if self.member_count() >= MAX_TRACKED_TREE_MEMBERS {
+                    self.dropped_members = self.dropped_members.saturating_add(1);
+                    return;
+                }
+                events.push(MacOsRawEvent::EsEvent {
+                    payload: EsEventPayload::NotifyFork {
+                        parent: parent_key,
+                        child: audit_token_for(child),
+                    },
+                    seq_num: next_seq(),
+                    agent_name: harness_id.clone(),
+                    target: child.executable_path.clone(),
+                    timestamp: now,
+                });
+                let exec_reported = if events.len() < max_events {
+                    events.push(notify_exec_event(
+                        child.key,
+                        child,
+                        &harness_id,
+                        next_seq(),
+                        now,
+                    ));
+                    true
+                } else {
+                    false
+                };
+                self.descendants.insert(
+                    child_pid,
+                    TrackedDescendant {
+                        key: child.key,
+                        parent_key,
+                        harness_id: harness_id.clone(),
+                        exec_reported,
+                    },
+                );
+                if visited.insert(child_pid) {
+                    queue.push_back((child.key, harness_id.clone()));
+                }
             }
-            self.descendants.remove(&pid);
-            events.push(exit_event(
-                child.key,
-                pid,
-                child.harness_id,
-                next_seq(),
-                now,
-            ));
         }
-    }
-
-    fn tracked_parent_for(&self, parent_pid: u32) -> Option<(ProcessTreeKey, String)> {
-        if parent_pid == 0 {
-            return None;
-        }
-        if let Some(root) = self.roots.get(&parent_pid) {
-            return Some((root.key, root.harness_id.clone()));
-        }
-        self.descendants
-            .get(&parent_pid)
-            .map(|child| (child.key, child.harness_id.clone()))
-    }
-
-    fn observe_descendant(
-        &mut self,
-        proc_id: &MacOsProcessIdentity,
-        max_events: usize,
-        now: Timestamp,
-        next_seq: &mut impl FnMut() -> u64,
-        events: &mut Vec<MacOsRawEvent>,
-    ) -> bool {
-        let pid = proc_id.key.pid;
-        if self.roots.contains_key(&pid) {
-            return false;
-        }
-        if let Some(prev) = self.descendants.get(&pid).cloned() {
-            return self.update_descendant(prev, proc_id, now, next_seq, events);
-        }
-        if proc_id.parent_pid == pid {
-            return false;
-        }
-        let Some((parent_key, harness_id)) = self.tracked_parent_for(proc_id.parent_pid) else {
-            return false;
-        };
-        if self.roots.len().saturating_add(self.descendants.len()) >= MAX_TRACKED_TREE_MEMBERS {
-            return false;
-        }
-        events.push(MacOsRawEvent::EsEvent {
-            payload: EsEventPayload::NotifyFork {
-                parent: parent_key,
-                child: audit_token_for(proc_id),
-            },
-            seq_num: next_seq(),
-            agent_name: harness_id.clone(),
-            target: proc_id.executable_path.clone(),
-            timestamp: now,
-        });
-        let exec_reported = if events.len() < max_events {
-            events.push(notify_exec_event(
-                proc_id.key,
-                proc_id,
-                &harness_id,
-                next_seq(),
-                now,
-            ));
-            true
-        } else {
-            false
-        };
-        self.descendants.insert(
-            pid,
-            TrackedDescendant {
-                key: proc_id.key,
-                parent_pid: proc_id.parent_pid,
-                harness_id,
-                exec_reported,
-            },
-        );
-        true
-    }
-
-    fn update_descendant(
-        &mut self,
-        prev: TrackedDescendant,
-        proc_id: &MacOsProcessIdentity,
-        now: Timestamp,
-        next_seq: &mut impl FnMut() -> u64,
-        events: &mut Vec<MacOsRawEvent>,
-    ) -> bool {
-        let pid = proc_id.key.pid;
-        if prev.key == proc_id.key {
-            if prev.exec_reported {
-                return false;
-            }
-            events.push(notify_exec_event(
-                prev.key,
-                proc_id,
-                &prev.harness_id,
-                next_seq(),
-                now,
-            ));
-            if let Some(entry) = self.descendants.get_mut(&pid) {
-                entry.exec_reported = true;
-            }
-            return true;
-        }
-        // A changed pidversion under the same or a tracked parent indicates exec;
-        // otherwise treat the PID as recycled and close the prior member cleanly.
-        if proc_id.parent_pid == prev.parent_pid
-            || self.tracked_parent_for(proc_id.parent_pid).is_some()
-        {
-            events.push(notify_exec_event(
-                prev.key,
-                proc_id,
-                &prev.harness_id,
-                next_seq(),
-                now,
-            ));
-            self.descendants.insert(
-                pid,
-                TrackedDescendant {
-                    key: proc_id.key,
-                    parent_pid: proc_id.parent_pid,
-                    harness_id: prev.harness_id,
-                    exec_reported: true,
-                },
-            );
-        } else {
-            self.descendants.remove(&pid);
-            events.push(exit_event(prev.key, pid, prev.harness_id, next_seq(), now));
-        }
-        true
     }
 }
 
