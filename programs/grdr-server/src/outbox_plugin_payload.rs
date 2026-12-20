@@ -28,7 +28,7 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::deliver::DispatchError;
-use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
 
 const METADATA_ONLY_SENSITIVE_KEYS: &[&str] = &[
     "text",
@@ -120,12 +120,12 @@ pub(super) fn build_delivery_items(
     dest: &OutboxDestinationSpec,
     now: Timestamp,
 ) -> Result<Vec<AdapterDeliveryItem>, DispatchError> {
-    let ceiling = match &dest.sink_kind {
-        OutboxSinkKind::GrpcPlugin {
-            capture_ceiling, ..
-        } => *capture_ceiling,
-        _ => CaptureCeiling::Metadata,
-    };
+    let ceiling = dest
+        .sink_kind
+        .settings
+        .plugin
+        .as_ref()
+        .map_or(CaptureCeiling::Metadata, |p| p.capture_ceiling);
     let max_chars = export_field_max_chars();
     match dispatch {
         OutboxDispatchPayload::ExportEnvelopes { envelopes } => envelopes

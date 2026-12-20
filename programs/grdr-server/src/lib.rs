@@ -46,6 +46,8 @@ mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
 mod http_routes;
+#[cfg(test)]
+mod inventory_totals_tests;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;
@@ -88,11 +90,9 @@ pub const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
 #[doc(hidden)]
 pub mod outbox_plugin_e2e {
     pub use crate::feed::FeedSubscription;
-    pub use crate::store::outbox::dispatch::{
-        OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind,
-    };
+    pub use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
     pub use crate::store::outbox::plugin::{
-        GrpcPluginCredentialSpec, GrpcPluginManager, dispatch_grpc_plugin,
+        GrpcPluginCredentialSpec, GrpcPluginManager, GrpcPluginSpec, dispatch_grpc_plugin,
     };
     #[cfg(windows)]
     pub use crate::store::outbox::plugin_ipc::bridge_windows_pipe_link_async;
@@ -100,6 +100,7 @@ pub mod outbox_plugin_e2e {
         connect_peer_verified_plugin_ipc, validate_and_build_endpoint,
     };
     pub use crate::store::outbox::plugin_platform::ServerOsPluginPlatform;
+    pub use crate::store::outbox::sink_spec::{SinkSettings, SinkSpec};
 }
 
 #[cfg(test)]

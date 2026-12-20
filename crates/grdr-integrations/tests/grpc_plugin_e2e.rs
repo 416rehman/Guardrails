@@ -58,10 +58,11 @@ use grdr_peer_os::binary_sig::{
     MAX_OPENPGP_KEYRING_BYTES, read_trusted_openpgp_sig, resolve_trusted_openpgp_keyring,
     verify_linux_openpgp_binary_pinned,
 };
+#[cfg(not(target_os = "linux"))]
+use grdr_peer_os::fs_open::verify_same_open_file_identity;
 use grdr_peer_os::fs_open::{
     OpenNofollowAccess, check_no_ancestor_symlinks, create_private_dir_all, open_nofollow_dir,
     open_nofollow_file, open_trusted_nofollow_file, verify_open_dir_trust,
-    verify_same_open_file_identity,
 };
 use grdr_peer_os::unix_parent_death::{ChildProcessLimits, install_child_containment};
 use grdr_ports::Clock;
@@ -76,6 +77,9 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
 
+#[cfg(unix)]
+const ALLOWED_PLUGIN_ENV_VARS: &[&str] = &["PATH", "LANG", "LC_ALL", "TZ"];
+#[cfg(windows)]
 const ALLOWED_PLUGIN_ENV_VARS: &[&str] = &[
     "PATH",
     "PATHEXT",
@@ -1161,10 +1165,13 @@ async fn reference_plugin_e2e_all_rpcs_root_secret_isolation_and_crash_recovery(
         .ok_or("observed state missing env_keys")?;
     for key_val in env_keys {
         if let Some(key) = key_val.as_str() {
+            // CoreFoundation synthesizes __CF_USER_TEXT_ENCODING in-process on macOS even after env_clear().
+            let macos_runtime_var = cfg!(target_os = "macos") && key == "__CF_USER_TEXT_ENCODING";
             check(
-                ALLOWED_PLUGIN_ENV_VARS
-                    .iter()
-                    .any(|allowed| key.eq_ignore_ascii_case(allowed)),
+                macos_runtime_var
+                    || ALLOWED_PLUGIN_ENV_VARS
+                        .iter()
+                        .any(|allowed| key.eq_ignore_ascii_case(allowed)),
                 &format!("unexpected non-allowlisted child env var `{key}` leaked"),
             )?;
             check(

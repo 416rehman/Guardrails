@@ -14,7 +14,7 @@ use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_ports::OrgId;
 use url::{Host, Url};
 
-use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+use super::dispatch::OutboxDestinationSpec;
 use super::engine::OrgOutboxState;
 use super::plugin::GrpcPluginCredentialSpec;
 use super::tuning::tuning;
@@ -33,26 +33,23 @@ pub(crate) fn check_unique_plugin_endpoint(
     org_id: &OrgId,
     spec: &OutboxDestinationSpec,
 ) -> Result<(), CodedError> {
-    let OutboxSinkKind::GrpcPlugin { ipc_endpoint, .. } = &spec.sink_kind else {
+    let Some(plugin) = &spec.sink_kind.settings.plugin else {
         return Ok(());
     };
-    let target = normalize_plugin_ipc_endpoint(ipc_endpoint);
+    let target = normalize_plugin_ipc_endpoint(&plugin.ipc_endpoint);
     for (other_org, other_state) in orgs {
         for other_spec in other_state.destinations.values() {
-            let OutboxSinkKind::GrpcPlugin {
-                ipc_endpoint: other_ep,
-                ..
-            } = &other_spec.sink_kind
-            else {
+            let Some(other_plugin) = &other_spec.sink_kind.settings.plugin else {
                 continue;
             };
-            if normalize_plugin_ipc_endpoint(other_ep) == target
+            if normalize_plugin_ipc_endpoint(&other_plugin.ipc_endpoint) == target
                 && (other_org != org_id || other_spec.destination_id != spec.destination_id)
             {
                 return Err(CodedError::new(
                     CODE_INVALID_INPUT,
                     format!(
-                        "Duplicate gRPC plugin ipc_endpoint `{ipc_endpoint}` shared with `{}/{}`.",
+                        "Duplicate gRPC plugin ipc_endpoint `{}` shared with `{}/{}`.",
+                        plugin.ipc_endpoint,
                         other_org.as_str(),
                         other_spec.destination_id
                     ),
@@ -65,19 +62,16 @@ pub(crate) fn check_unique_plugin_endpoint(
 }
 
 pub(crate) fn validate_grpc_plugin_spec(spec: &OutboxDestinationSpec) -> Result<(), CodedError> {
-    let OutboxSinkKind::GrpcPlugin {
-        plugin_id,
-        binary_path,
-        binary_sha256,
-        signing_identity,
-        ipc_endpoint,
-        pgp_keyring_path,
-        credential_flow,
-        ..
-    } = &spec.sink_kind
-    else {
+    let Some(plugin) = &spec.sink_kind.settings.plugin else {
         return Ok(());
     };
+    let plugin_id = &plugin.plugin_id;
+    let binary_path = &plugin.binary_path;
+    let binary_sha256 = &plugin.binary_sha256;
+    let signing_identity = &plugin.signing_identity;
+    let ipc_endpoint = &plugin.ipc_endpoint;
+    let pgp_keyring_path = &plugin.pgp_keyring_path;
+    let credential_flow = &plugin.credential_flow;
     let invalid = |msg: String| {
         CodedError::new(
             CODE_INVALID_INPUT,

@@ -6,6 +6,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::limits_parse::{SectionMap, req_u16, req_u32, req_u64, req_usize};
+use crate::limits_response_scan::{
+    ResponseScanLimits, parse_response_scan, validate_response_scan,
+};
 use crate::limits_types::LimitsError;
 
 pub(crate) const PROXY_MITM_SECTION: &str = "endpoint.proxy_mitm";
@@ -24,6 +27,14 @@ pub(crate) const PROXY_MITM_KEYS: &[&str] = &[
     "stream_channel_frames",
     "max_tunnels",
     "max_tunnels_per_session",
+    "markdown_text_window_bytes",
+    "markdown_text_tail_keep_bytes",
+    "max_open_tag_keep_bytes",
+    "max_checked_markdown_urls",
+    "max_parsed_url_len",
+    "max_ref_label_len",
+    "max_paren_span_len",
+    "blocking_unary_json_scan_threshold_bytes",
 ];
 
 const MAX_BODY_READ_DEADLINE_S: u64 = 3600;
@@ -66,6 +77,8 @@ pub struct EndpointProxyMitmLimits {
     pub max_tunnels: usize,
     /// Tunnels one agent session may hold at once; its next CONNECT is refused, not queued.
     pub max_tunnels_per_session: usize,
+    /// Bounds of the markdown image scan applied to responses.
+    pub response_scan: ResponseScanLimits,
 }
 
 pub(crate) fn parse_proxy_mitm(
@@ -87,6 +100,7 @@ pub(crate) fn parse_proxy_mitm(
         stream_channel_frames: req_usize(sections, s, "stream_channel_frames")?,
         max_tunnels: req_usize(sections, s, "max_tunnels")?,
         max_tunnels_per_session: req_usize(sections, s, "max_tunnels_per_session")?,
+        response_scan: parse_response_scan(sections)?,
     })
 }
 
@@ -162,7 +176,7 @@ pub(crate) fn validate_proxy_mitm(limits: &EndpointProxyMitmLimits) -> Result<()
             "must be at least 1 and no more than max_tunnels",
         ));
     }
-    Ok(())
+    validate_response_scan(&limits.response_scan)
 }
 
 #[cfg(test)]
@@ -187,6 +201,16 @@ mod tests {
             stream_channel_frames: 8,
             max_tunnels: 256,
             max_tunnels_per_session: 32,
+            response_scan: ResponseScanLimits {
+                markdown_text_window_bytes: 16_384,
+                markdown_text_tail_keep_bytes: 4_096,
+                max_open_tag_keep_bytes: 8_704,
+                max_checked_markdown_urls: 256,
+                max_parsed_url_len: 4_096,
+                max_ref_label_len: 1_024,
+                max_paren_span_len: 8_192,
+                blocking_unary_json_scan_threshold_bytes: 16_384,
+            },
         }
     }
 

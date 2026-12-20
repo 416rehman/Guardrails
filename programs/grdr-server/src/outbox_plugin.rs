@@ -17,11 +17,9 @@ use grdr_schema::limits::load_embedded_limits;
 use jiff::Timestamp;
 
 use super::deliver::DispatchError;
-use super::dispatch::{
-    DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind,
-};
-pub use super::plugin_creds::GrpcPluginCredentialSpec;
+use super::dispatch::{DestinationRuntimeSnapshot, OutboxDestinationSpec, OutboxDispatchPayload};
 use super::plugin_creds::{DeclaredPluginEntry, map_plugin_dispatch_err, undeclared_host_status};
+pub use super::plugin_creds::{GrpcPluginCredentialSpec, GrpcPluginSpec};
 use super::plugin_payload::{build_delivery_items, build_host_cache_digest, sanitize_error_text};
 use super::plugin_platform::ServerOsPluginPlatform;
 use super::secrets::secret_refs;
@@ -63,8 +61,8 @@ impl GrpcPluginManager {
     pub fn sync_destination(&self, org_id: &OrgId, spec: &OutboxDestinationSpec) {
         let key = (org_id.clone(), spec.destination_id.clone());
         let mut to_stop = Vec::new();
-        match &spec.sink_kind {
-            OutboxSinkKind::GrpcPlugin { plugin_id, .. } => {
+        match &spec.sink_kind.settings.plugin {
+            Some(plugin) => {
                 let fp = spec.route_fingerprint();
                 if let Ok(mut declared) = self.declared.lock() {
                     let prev_err = declared
@@ -75,7 +73,7 @@ impl GrpcPluginManager {
                         key.clone(),
                         DeclaredPluginEntry {
                             route_fingerprint: fp.clone(),
-                            plugin_id: plugin_id.clone(),
+                            plugin_id: plugin.plugin_id.clone(),
                             spec: spec.clone(),
                             probe_error: prev_err,
                         },
@@ -90,7 +88,7 @@ impl GrpcPluginManager {
                     to_stop.push(removed.host);
                 }
             }
-            _ => {
+            None => {
                 if let Ok(mut declared) = self.declared.lock() {
                     declared.remove(&key);
                 }
@@ -113,7 +111,7 @@ impl GrpcPluginManager {
                 return;
             };
             for (org_id, spec) in destinations {
-                let OutboxSinkKind::GrpcPlugin { plugin_id, .. } = &spec.sink_kind else {
+                let Some(plugin) = &spec.sink_kind.settings.plugin else {
                     continue;
                 };
                 let key = (org_id.clone(), spec.destination_id.clone());
@@ -126,7 +124,7 @@ impl GrpcPluginManager {
                     key,
                     DeclaredPluginEntry {
                         route_fingerprint: fp,
-                        plugin_id: plugin_id.clone(),
+                        plugin_id: plugin.plugin_id.clone(),
                         spec: spec.clone(),
                         probe_error: prev_err,
                     },
@@ -289,23 +287,21 @@ impl GrpcPluginManager {
             }
         }
 
-        let OutboxSinkKind::GrpcPlugin {
-            plugin_id,
-            binary_path,
-            binary_sha256,
-            signing_identity,
-            ipc_endpoint,
-            pgp_keyring_path,
-            credential_flow,
-            settings,
-            capture_ceiling,
-        } = &dest.sink_kind
-        else {
+        let Some(plugin) = &dest.sink_kind.settings.plugin else {
             self.evict_stale_entry(&key, &cache_digest, &fp);
             return Err(DispatchError::Permanent(
                 "destination is not a gRPC plugin sink".to_owned(),
             ));
         };
+        let plugin_id = &plugin.plugin_id;
+        let binary_path = &plugin.binary_path;
+        let binary_sha256 = &plugin.binary_sha256;
+        let signing_identity = &plugin.signing_identity;
+        let ipc_endpoint = &plugin.ipc_endpoint;
+        let pgp_keyring_path = &plugin.pgp_keyring_path;
+        let credential_flow = &plugin.credential_flow;
+        let settings = &plugin.settings;
+        let capture_ceiling = &plugin.capture_ceiling;
 
         if egress.host_constraints_blocked() {
             self.evict_stale_entry(&key, &cache_digest, &fp);

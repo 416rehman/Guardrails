@@ -19,11 +19,12 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::OutboxWorker;
-use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+use super::dispatch::OutboxDestinationSpec;
 use super::egress::DESTINATIONS_FILE_ACTOR;
 use super::engine::{OutboxEngineState, egress_policy_for};
-use super::plugin_validate::{normalize_plugin_ipc_endpoint, validate_grpc_plugin_spec};
-use super::secrets::{open_openbao, validate_secret_refs};
+use super::plugin_validate::normalize_plugin_ipc_endpoint;
+use super::secrets::open_openbao;
+use super::sink_registry::load_declared_sinks;
 use super::store::{OutboxStore, SharedMetadata};
 use super::tuning::tuning;
 use crate::store::{AppState, OutboxMode, StorageBackend};
@@ -298,6 +299,7 @@ pub fn resolve_org_id(raw: &str) -> Result<OrgId, CodedError> {
 }
 
 pub fn declared_outbox() -> Result<DeclaredOutbox, CodedError> {
+    load_declared_sinks()?;
     let Some(path) = std::env::var_os(DESTINATIONS_FILE_ENV) else {
         return Ok(DeclaredOutbox::default());
     };
@@ -306,6 +308,7 @@ pub fn declared_outbox() -> Result<DeclaredOutbox, CodedError> {
 }
 
 pub(super) fn shared_outbox_declaration() -> Result<DeclaredOutbox, CodedError> {
+    load_declared_sinks()?;
     let path = std::env::var_os(DESTINATIONS_FILE_ENV).ok_or_else(|| {
         CodedError::new(
             CODE_INVALID_INPUT,
@@ -382,18 +385,17 @@ pub(crate) fn parse_declared_outbox(text: &str) -> Result<DeclaredOutbox, CodedE
         .into_iter()
         .map(|d| {
             let org = resolve_org_id(&d.organisation_id)?;
-            validate_secret_refs(&d.destination)?;
-            d.destination.feed.validate(&d.destination.sink_kind)?;
-            validate_grpc_plugin_spec(&d.destination)?;
-            if let OutboxSinkKind::GrpcPlugin { ipc_endpoint, .. } = &d.destination.sink_kind {
-                let norm = normalize_plugin_ipc_endpoint(ipc_endpoint);
+            d.destination.validate()?;
+            if let Some(plugin) = &d.destination.sink_kind.settings.plugin {
+                let norm = normalize_plugin_ipc_endpoint(&plugin.ipc_endpoint);
                 if let Some((other_org, other_dest)) = seen_endpoints.get(&norm)
                     && (other_org != &org || other_dest != &d.destination.destination_id)
                 {
                     return Err(CodedError::new(
                         CODE_INVALID_INPUT,
                         format!(
-                            "Duplicate gRPC plugin ipc_endpoint `{ipc_endpoint}` shared with `{}/{}`.",
+                            "Duplicate gRPC plugin ipc_endpoint `{}` shared with `{}/{}`.",
+                            plugin.ipc_endpoint,
                             other_org.as_str(),
                             other_dest
                         ),

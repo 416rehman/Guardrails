@@ -231,10 +231,11 @@ impl OutboxWorker {
             {
                 return outcome;
             }
-            if matches!(
-                dest.sink_kind,
-                super::dispatch::OutboxSinkKind::GrpcPlugin { .. }
-            ) {
+            if dest
+                .sink_kind
+                .manifest()
+                .is_ok_and(|m| m.transport == super::sink_manifest::Transport::GrpcPlugin)
+            {
                 return super::plugin::dispatch_grpc_plugin(
                     &self.plugin_hosts,
                     org_id,

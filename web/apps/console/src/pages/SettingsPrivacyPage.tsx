@@ -12,6 +12,7 @@ import {
   type RetentionStateSummary,
   type SettingValueSource,
 } from "@grdr/api";
+import { t, type MessageKey } from "@grdr/i18n";
 import {
   Badge,
   Banner,
@@ -27,6 +28,7 @@ import {
   VStack,
 } from "@grdr/ui";
 import { consoleQueryKeys } from "../queries";
+import { ConsolePasskeysCard, useConsolePasskeys } from "./ConsolePasskeysCard";
 import {
   PrivacyDisclosureSection,
   type PrivacyFeedbackPhase,
@@ -34,6 +36,12 @@ import {
 import { StepUpConfirmDialog, type StepUpConfirmPhase } from "./StepUpConfirmDialog";
 import { SupportAccessSection } from "./SupportAccessSection";
 import { WorkloadTrustSection } from "./WorkloadTrustSection";
+
+const SOURCE_LABEL = new Map<string, MessageKey>([
+  ["organisation", "console.settings.source_organisation"],
+  ["install", "console.settings.source_install"],
+  ["distribution", "console.settings.source_distribution"],
+]);
 
 interface PolicyDraft {
   privacyProfile?: "standard" | "works-council";
@@ -72,6 +80,11 @@ function optionListWithCurrent(
   return currentValue ? [{ value: currentValue, label: currentValue.replace(/-/g, " ") }] : [];
 }
 
+function sourceLabel(source: string): string {
+  const key = SOURCE_LABEL.get(source);
+  return key ? t(key) : t("console.settings.source_other", { source });
+}
+
 function settingSourceMeta(
   sources: readonly SettingValueSource[] | undefined,
   key: string,
@@ -86,7 +99,7 @@ function settingSourceMeta(
         : entry.source === "distribution"
           ? "info"
           : "neutral";
-  return { label: `Source: ${entry.source}`, variant };
+  return { label: sourceLabel(entry.source), variant };
 }
 
 export function SettingsPrivacyPage({
@@ -125,7 +138,9 @@ export function SettingsPrivacyPage({
   const isWideningCapture =
     Boolean(retention) && serverCaptureLevel === "metadata-only" && captureLevel !== "metadata-only";
   const requiresEthicalStepUp = isDowngradingWorksCouncil || isWideningCapture;
-  const usesPasskey = canUseBrowserPasskey();
+  const passkeys = useConsolePasskeys();
+  const noPasskeyRegistered = passkeys.kind === "ready" && passkeys.passkeys.length === 0;
+  const usesPasskey = canUseBrowserPasskey() && !noPasskeyRegistered;
 
   async function refreshWorkspace() {
     await wsQuery.refetch();
@@ -334,6 +349,8 @@ export function SettingsPrivacyPage({
         onCompleted={refreshWorkspace}
       />
 
+      <ConsolePasskeysCard />
+
       <SupportAccessSection />
 
       <WorkloadTrustSection streamVersion={streamVersion} />
@@ -350,7 +367,7 @@ export function SettingsPrivacyPage({
         }
         usesPasskey={usesPasskey}
         passkeyPrompt="Verify this privacy regime change with your browser passkey."
-        cliFallbackDescription="Use a browser session with a registered passkey or apply this privacy ceiling change via grdrctl --step-up with an Ed25519 approval key."
+        cliFallbackDescription="Register an approval passkey under Approval passkeys on this page, or apply this privacy ceiling change via grdrctl --step-up with an Ed25519 approval key."
         confirmPasskeyLabel="Verify with passkey and apply"
         confirmFallbackLabel="Confirm and apply"
         onClose={() => setPolicyDialog({ kind: "closed" })}

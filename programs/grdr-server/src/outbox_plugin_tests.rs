@@ -39,10 +39,11 @@ use serde_json::json;
 use tower::ServiceExt as _;
 
 use super::OutboxWorker;
-use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
 use super::plugin::{GrpcPluginCredentialSpec, GrpcPluginManager, ManagedPluginEntry};
-use super::plugin_creds::DeclaredPluginEntry;
+use super::plugin_creds::{DeclaredPluginEntry, GrpcPluginSpec};
 use super::plugin_platform::ServerOsPluginPlatform;
+use super::sink_spec::SinkSpec;
 use crate::auth::{
     AuthContext, AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig,
 };
@@ -385,7 +386,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
         destination_id: "plugin-secret-missing".to_owned(),
         endpoint_url: "unix://plugin-secret-missing".to_owned(),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::GrpcPlugin {
+        sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
             plugin_id: "kafka-sink".to_owned(),
             binary_path: missing_bin,
             binary_sha256: "ab".repeat(32),
@@ -404,7 +405,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
             })),
             settings: BTreeMap::new(),
             capture_ceiling: CaptureCeiling::Metadata,
-        },
+        }),
         paused: false,
         feed: Default::default(),
     };
@@ -414,7 +415,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
     worker
         .register_destination(&org_id, missing_secret_spec.clone())
         .expect("register missing secret spec");
-    assert_eq!(missing_secret_spec.sink_kind.label(), "grpc_plugin");
+    assert_eq!(missing_secret_spec.sink_kind.kind, "grpc_plugin");
     // Eagerly listed before any delivery attempt.
     let pre_list = state.list_integrations(org_id.as_str()).await;
     assert!(pre_list.iter().any(|e| e.id == "plugin-secret-missing"));
@@ -444,7 +445,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
         destination_id: "ciso-assistant".to_owned(),
         endpoint_url: "unix://ciso-plugin".to_owned(),
         host_constraints: vec!["127.0.0.1".to_owned()],
-        sink_kind: OutboxSinkKind::GrpcPlugin {
+        sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
             plugin_id: "reference-plugin".to_owned(),
             binary_path: ref_bin.clone(),
             binary_sha256: "cd".repeat(32),
@@ -454,7 +455,7 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
             credential_flow: None,
             settings: BTreeMap::from([("mode".to_owned(), "strict".to_owned())]),
             capture_ceiling: CaptureCeiling::Metadata,
-        },
+        }),
         paused: false,
         feed: Default::default(),
     };
@@ -591,7 +592,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
         destination_id: dest_id.to_owned(),
         endpoint_url: format!("unix://{dest_id}"),
         host_constraints: vec!["127.0.0.1".to_owned()],
-        sink_kind: OutboxSinkKind::GrpcPlugin {
+        sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
             plugin_id: "siem-sync".to_owned(),
             binary_path: valid_bin.clone(),
             binary_sha256: "ab".repeat(32),
@@ -601,7 +602,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
             credential_flow: None,
             settings: BTreeMap::new(),
             capture_ceiling: ceiling,
-        },
+        }),
         paused: false,
         feed: Default::default(),
     };
@@ -615,18 +616,18 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
     ] {
         match bad.destination_id.as_str() {
             "bad-sha" => {
-                if let OutboxSinkKind::GrpcPlugin { binary_sha256, .. } = &mut bad.sink_kind {
-                    *binary_sha256 = "not-hex".to_owned();
+                if let Some(plugin) = &mut bad.sink_kind.settings.plugin {
+                    plugin.binary_sha256 = "not-hex".to_owned();
                 }
             }
             "bad-bin" => {
-                if let OutboxSinkKind::GrpcPlugin { binary_path, .. } = &mut bad.sink_kind {
-                    *binary_path = "relative/plugin".to_owned();
+                if let Some(plugin) = &mut bad.sink_kind.settings.plugin {
+                    plugin.binary_path = "relative/plugin".to_owned();
                 }
             }
             "bad-ep" => {
-                if let OutboxSinkKind::GrpcPlugin { ipc_endpoint, .. } = &mut bad.sink_kind {
-                    *ipc_endpoint = if cfg!(windows) {
+                if let Some(plugin) = &mut bad.sink_kind.settings.plugin {
+                    plugin.ipc_endpoint = if cfg!(windows) {
                         r"C:\wrong\pipe".to_owned()
                     } else {
                         "/tmp/bad.sock".to_owned()
@@ -634,11 +635,8 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                 }
             }
             "bad-url" => {
-                if let OutboxSinkKind::GrpcPlugin {
-                    credential_flow, ..
-                } = &mut bad.sink_kind
-                {
-                    *credential_flow =
+                if let Some(plugin) = &mut bad.sink_kind.settings.plugin {
+                    plugin.credential_flow =
                         Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
                             token_endpoint: "http://remote.example.com/token".to_owned(),
                             client_id: "cid".to_owned(),
@@ -670,12 +668,14 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                 "host_constraints": [],
                 "sink_kind": {
                     "kind": "grpc_plugin",
-                    "plugin_id": "p",
-                    "binary_path": valid_bin,
-                    "binary_sha256": "ab".repeat(32),
-                    "signing_identity": "ed25519:test",
-                    "ipc_endpoint": ep_a,
-                    "capture_ceiling": "metadata"
+                    "plugin": {
+                        "plugin_id": "p",
+                        "binary_path": valid_bin,
+                        "binary_sha256": "ab".repeat(32),
+                        "signing_identity": "ed25519:test",
+                        "ipc_endpoint": ep_a,
+                        "capture_ceiling": "metadata"
+                    }
                 },
                 "paused": false
             },
@@ -686,12 +686,14 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
                 "host_constraints": [],
                 "sink_kind": {
                     "kind": "grpc_plugin",
-                    "plugin_id": "p",
-                    "binary_path": valid_bin,
-                    "binary_sha256": "cd".repeat(32),
-                    "signing_identity": "ed25519:test",
-                    "ipc_endpoint": ep_a,
-                    "capture_ceiling": "metadata"
+                    "plugin": {
+                        "plugin_id": "p",
+                        "binary_path": valid_bin,
+                        "binary_sha256": "cd".repeat(32),
+                        "signing_identity": "ed25519:test",
+                        "ipc_endpoint": ep_a,
+                        "capture_ceiling": "metadata"
+                    }
                 },
                 "paused": false
             }
@@ -813,11 +815,8 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
     // 4. Cache invalidation & child stop on secret / egress rotation and eviction.
     let ep_rot = test_ipc_endpoint(&dir, "rot");
     let mut spec_rot = make_spec("dest-rot", &ep_rot, CaptureCeiling::Metadata);
-    if let OutboxSinkKind::GrpcPlugin {
-        credential_flow, ..
-    } = &mut spec_rot.sink_kind
-    {
-        *credential_flow = Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
+    if let Some(plugin) = &mut spec_rot.sink_kind.settings.plugin {
+        plugin.credential_flow = Some(Box::new(GrpcPluginCredentialSpec::OAuthClientCredentials {
             token_endpoint: "https://127.0.0.1:8443/token".to_owned(),
             client_id: "cid".to_owned(),
             client_secret_ref: SecretRef {
@@ -893,7 +892,7 @@ async fn plugin_declaration_validation_endpoint_isolation_clamping_rotation_and_
     worker.plugin_hosts.sync_destination(
         &org_a,
         &OutboxDestinationSpec {
-            sink_kind: OutboxSinkKind::OtlpHttpJson,
+            sink_kind: SinkSpec::otlp_http_json(),
             ..make_spec(
                 "dest-evict",
                 "https://example.test",
@@ -1033,7 +1032,7 @@ fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
         destination_id: id.to_owned(),
         endpoint_url: "unix://pgp".to_owned(),
         host_constraints: vec!["127.0.0.1".to_owned()],
-        sink_kind: OutboxSinkKind::GrpcPlugin {
+        sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
             plugin_id: "siem".to_owned(),
             binary_path: bin_path.clone(),
             binary_sha256: "ab".repeat(32),
@@ -1043,7 +1042,7 @@ fn pgp_keyring_path_validation_and_platform_attested_binary_check() {
             credential_flow: None,
             settings: BTreeMap::new(),
             capture_ceiling: CaptureCeiling::Metadata,
-        },
+        }),
         paused: false,
         feed: Default::default(),
     };
@@ -1291,7 +1290,7 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
         destination_id: "rot-plug".to_owned(),
         endpoint_url: "unix://rot-plug".to_owned(),
         host_constraints: vec!["idp.example.test".to_owned()],
-        sink_kind: OutboxSinkKind::GrpcPlugin {
+        sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
             plugin_id: "rot-siem".to_owned(),
             binary_path: bin,
             binary_sha256: "ef".repeat(32),
@@ -1310,7 +1309,7 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
             })),
             settings: BTreeMap::new(),
             capture_ceiling: CaptureCeiling::Metadata,
-        },
+        }),
         paused: false,
         feed: Default::default(),
     };
@@ -1400,7 +1399,7 @@ fn plugin_spec_validation_enforces_ttl_bounds_temp_paths_and_entra_dot_segments(
                 destination_id: "plug-validate".to_owned(),
                 endpoint_url: "unix://plug-validate".to_owned(),
                 host_constraints: vec!["idp.example.test".to_owned()],
-                sink_kind: OutboxSinkKind::GrpcPlugin {
+                sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
                     plugin_id: "siem".to_owned(),
                     binary_path: bin_path.to_owned(),
                     binary_sha256: "aa".repeat(32),
@@ -1414,7 +1413,7 @@ fn plugin_spec_validation_enforces_ttl_bounds_temp_paths_and_entra_dot_segments(
                     credential_flow: flow.map(Box::new),
                     settings: BTreeMap::new(),
                     capture_ceiling: CaptureCeiling::Metadata,
-                },
+                }),
                 paused: false,
                 feed: Default::default(),
             }
@@ -1664,25 +1663,29 @@ fn an_unknown_capture_ceiling_is_rejected_when_the_spec_is_parsed() {
             "host_constraints": [],
             "sink_kind": {
                 "kind": "grpc_plugin",
-                "plugin_id": "p",
-                "binary_path": "/opt/p",
-                "binary_sha256": "ab".repeat(32),
-                "signing_identity": "ed25519:test",
-                "ipc_endpoint": "/run/p.sock",
-                "capture_ceiling": ceiling
+                "plugin": {
+                    "plugin_id": "p",
+                    "binary_path": "/opt/p",
+                    "binary_sha256": "ab".repeat(32),
+                    "signing_identity": "ed25519:test",
+                    "ipc_endpoint": "/run/p.sock",
+                    "capture_ceiling": ceiling
+                }
             },
             "paused": false
         })
     };
     let parsed: OutboxDestinationSpec =
         serde_json::from_value(spec("redacted_arguments")).expect("known ceiling");
-    assert!(matches!(
-        parsed.sink_kind,
-        OutboxSinkKind::GrpcPlugin {
-            capture_ceiling: CaptureCeiling::RedactedArguments,
-            ..
-        }
-    ));
+    assert_eq!(
+        parsed
+            .sink_kind
+            .settings
+            .plugin
+            .as_ref()
+            .map(|p| p.capture_ceiling),
+        Some(CaptureCeiling::RedactedArguments)
+    );
     assert!(serde_json::from_value::<OutboxDestinationSpec>(spec("full_raw_dump")).is_err());
 }
 
@@ -1724,7 +1727,7 @@ async fn supervision_restarts_slow_plugins_concurrently() {
             destination_id: format!("slow-{n}"),
             endpoint_url: format!("unix://slow-{n}"),
             host_constraints: Vec::new(),
-            sink_kind: OutboxSinkKind::GrpcPlugin {
+            sink_kind: SinkSpec::grpc_plugin(GrpcPluginSpec {
                 plugin_id: plugin_id.clone(),
                 binary_path: "/opt/slow".to_owned(),
                 binary_sha256: "cd".repeat(32),
@@ -1734,7 +1737,7 @@ async fn supervision_restarts_slow_plugins_concurrently() {
                 credential_flow: None,
                 settings: BTreeMap::new(),
                 capture_ceiling: CaptureCeiling::Metadata,
-            },
+            }),
             paused: false,
             feed: Default::default(),
         };

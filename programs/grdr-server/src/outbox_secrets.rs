@@ -9,14 +9,13 @@ use grdr_identity::keystore::OsKeystore;
 use grdr_identity::openbao_store::OpenBaoSecretStore;
 use grdr_identity::secret_store::SecretStore;
 use grdr_integrations::CODE_WEBHOOK_SIGNING;
-use grdr_integrations::mailer::SmtpAuthMode;
 use grdr_integrations::manifest::SecretRef;
 use grdr_integrations::notifications::NotificationChannelKind;
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_ports::OrgId;
 
-use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+use super::dispatch::OutboxDestinationSpec;
 use crate::store::StorageBackend;
 
 pub(crate) use grdr_server_config::outbox_keystore::{
@@ -90,37 +89,35 @@ pub(crate) fn open_openbao() -> Result<Option<Arc<OpenBaoSecretStore>>, CodedErr
 
 /// Rejects destination secret references that cannot be resolved by the worker.
 pub(crate) fn validate_secret_refs(spec: &OutboxDestinationSpec) -> Result<(), CodedError> {
-    if let OutboxSinkKind::Notification {
-        channel, signing, ..
-    } = &spec.sink_kind
-    {
-        let detail = match (channel, signing) {
-            (NotificationChannelKind::SignedWebhook, None) => {
-                Some("a primary signing key reference is required")
-            }
-            (NotificationChannelKind::SignedWebhook, Some(keys))
-                if keys.previous.as_ref().is_some_and(|prior| {
-                    let previous = &prior.key.secret_ref;
-                    let primary = &keys.primary.secret_ref;
-                    previous.key == primary.key
-                        || (cfg!(windows)
-                            && previous.store == ENV_REF_STORE
-                            && primary.store == ENV_REF_STORE
-                            && previous.key.eq_ignore_ascii_case(&primary.key))
-                }) =>
-            {
-                Some("the primary and previous keys must have distinct reference names")
-            }
-            (NotificationChannelKind::SignedWebhook, Some(_)) | (_, None) => None,
-            (_, Some(_)) => Some("signing keys are only accepted for Signed webhook channels"),
-        };
-        if let Some(detail) = detail {
-            return Err(CodedError::new(
-                CODE_WEBHOOK_SIGNING,
-                detail,
-                "Configure the notification channel's signing key references.",
-            ));
+    let settings = &spec.sink_kind.settings;
+    let detail = match (settings.channel, &settings.signing) {
+        (Some(NotificationChannelKind::SignedWebhook), None) => {
+            Some("a primary signing key reference is required")
         }
+        (Some(NotificationChannelKind::SignedWebhook) | None, Some(keys))
+            if keys.previous.as_ref().is_some_and(|prior| {
+                let previous = &prior.key.secret_ref;
+                let primary = &keys.primary.secret_ref;
+                previous.key == primary.key
+                    || (cfg!(windows)
+                        && previous.store == ENV_REF_STORE
+                        && primary.store == ENV_REF_STORE
+                        && previous.key.eq_ignore_ascii_case(&primary.key))
+            }) =>
+        {
+            Some("the primary and previous keys must have distinct reference names")
+        }
+        (Some(_), Some(_)) if settings.channel != Some(NotificationChannelKind::SignedWebhook) => {
+            Some("signing keys are only accepted for Signed webhook channels")
+        }
+        _ => None,
+    };
+    if let Some(detail) = detail {
+        return Err(CodedError::new(
+            CODE_WEBHOOK_SIGNING,
+            detail,
+            "Configure the destination's signing key references.",
+        ));
     }
     for secret_ref in secret_refs(spec) {
         let key = &secret_ref.key;
@@ -165,44 +162,7 @@ pub(crate) async fn probe_keystore(store: &OsKeystore) -> Result<(), String> {
 }
 
 pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
-    match &spec.sink_kind {
-        OutboxSinkKind::SplunkHec { secret_ref, .. }
-        | OutboxSinkKind::ChronicleUdm { secret_ref } => vec![secret_ref],
-        OutboxSinkKind::SmtpSmartHost { config } => match &config.auth {
-            SmtpAuthMode::Plain { secret_ref, .. } | SmtpAuthMode::Login { secret_ref, .. } => {
-                vec![secret_ref]
-            }
-            SmtpAuthMode::None => Vec::new(),
-        },
-        OutboxSinkKind::Notification {
-            routing_key_secret,
-            signing,
-            ..
-        } => routing_key_secret
-            .iter()
-            .chain(signing.iter().map(|keys| &keys.primary.secret_ref))
-            .chain(
-                signing
-                    .iter()
-                    .filter_map(|keys| keys.previous.as_ref())
-                    .map(|prior| &prior.key.secret_ref),
-            )
-            .collect(),
-        OutboxSinkKind::ObjectStorage {
-            access_key_id,
-            secret_access_key,
-            ..
-        } => vec![access_key_id, secret_access_key],
-        OutboxSinkKind::GrpcPlugin {
-            credential_flow: Some(flow),
-            ..
-        } => {
-            let mut refs = Vec::new();
-            flow.push_secret_refs(&mut refs);
-            refs
-        }
-        _ => Vec::new(),
-    }
+    spec.sink_kind.secret_refs()
 }
 
 pub(crate) async fn resolve_destination_secrets(
@@ -369,8 +329,11 @@ mod tests {
     #[test]
     fn untyped_settings_name_the_same_secret_references_as_the_typed_sink() {
         for sink in [
-            r#"{"kind":"splunk_hec","secret_ref":{"key":"hec","store":"keystore"},"index":"main"}"#,
-            r#"{"kind":"object_storage","access_key_id":{"key":"ak","store":"keystore"},"secret_access_key":{"key":"sk","store":"env"},"region":"eu"}"#,
+            r#"{"kind":"splunk_hec","auth":{"scheme":"bearer","secret_ref":{"key":"hec","store":"keystore"}},"index":"main"}"#,
+            r#"{"kind":"object_storage","auth":{"scheme":"aws_sigv4","access_key_id":{"key":"ak","store":"keystore"},"secret_access_key":{"key":"sk","store":"env"},"region":"eu"}}"#,
+            r#"{"kind":"elastic_bulk","index":"x","auth":{"scheme":"api_key","secret_ref":{"key":"es","store":"openbao"}}}"#,
+            r#"{"kind":"sentinel_logs","auth":{"scheme":"oauth2_client_credentials","token_url":"https://login.example/token","client_id":"app","secret_ref":{"key":"cs","store":"env"}}}"#,
+            r#"{"kind":"webhook_hmac","signing":{"primary":{"scheme":"v1_hmac_sha256","secret_ref":{"key":"wh","store":"keystore"}}}}"#,
             r#"{"kind":"webhook_ed25519"}"#,
             r#"{"kind":"notification","channel":"signed_webhook","routing_key_secret":{"key":"rk","store":"env"},"signing":{"primary":{"scheme":"v1a_ed25519","secret_ref":{"key":"p","store":"keystore"}},"previous":{"key":{"scheme":"v1_hmac_sha256","secret_ref":{"key":"o","store":"openbao"}},"expires_at":"2030-01-01T00:00:00Z"}}}"#,
             r#"{"kind":"notification","channel":"slack","routing_key_secret":null,"signing":null}"#,

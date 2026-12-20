@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use grdr_integrations::IntegrationError;
 use grdr_integrations::adapter::AdapterHealthStatus;
-use grdr_integrations::manifest::{ConnectorHealth, SecretRef};
+use grdr_integrations::manifest::{CaptureCeiling, ConnectorHealth, SecretRef};
 use grdr_integrations::plugin_creds::{PluginCredentialKind, PluginRootCredential};
 use grdr_schema::limits::load_embedded_limits;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,25 @@ use zeroize::Zeroizing;
 use super::deliver::DispatchError;
 use super::dispatch::OutboxDestinationSpec;
 use super::plugin_payload::sanitize_error_text;
+
+/// Configuration for an out-of-process gRPC integration plugin hosted over local IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrpcPluginSpec {
+    pub plugin_id: String,
+    pub binary_path: String,
+    pub binary_sha256: String,
+    pub signing_identity: String,
+    pub ipc_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pgp_keyring_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_flow: Option<Box<GrpcPluginCredentialSpec>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, String>,
+    #[serde(default)]
+    pub capture_ceiling: CaptureCeiling,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "flow", rename_all = "snake_case")]

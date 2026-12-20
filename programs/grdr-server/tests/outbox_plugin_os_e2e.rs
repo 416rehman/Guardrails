@@ -41,9 +41,9 @@ use grdr_proto::canonical::plugin::{
 };
 use grdr_schema::limits::load_embedded_limits;
 use grdr_server::outbox_plugin_e2e::{
-    FeedSubscription, GrpcPluginManager, OutboxDestinationSpec, OutboxDispatchPayload,
-    OutboxSinkKind, ServerOsPluginPlatform, connect_peer_verified_plugin_ipc, dispatch_grpc_plugin,
-    validate_and_build_endpoint,
+    FeedSubscription, GrpcPluginManager, GrpcPluginSpec, OutboxDestinationSpec,
+    OutboxDispatchPayload, ServerOsPluginPlatform, SinkSettings, SinkSpec,
+    connect_peer_verified_plugin_ipc, dispatch_grpc_plugin, validate_and_build_endpoint,
 };
 use jiff::Timestamp;
 use serde_json::json;
@@ -480,16 +480,23 @@ async fn server_os_plugin_platform_end_to_end_host_and_manager() -> TestRes {
         destination_id: "dest-srv-os-e2e".to_owned(),
         endpoint_url: "unix://srv-plugin".to_owned(),
         host_constraints: vec!["127.0.0.1".to_owned(), "siem.example.test".to_owned()],
-        sink_kind: OutboxSinkKind::GrpcPlugin {
-            plugin_id: "server-ref-plugin".to_owned(),
-            binary_path: bin_path.display().to_string(),
-            binary_sha256: sha_hex,
-            signing_identity,
-            ipc_endpoint: mgr_endpoint,
-            pgp_keyring_path: None,
-            credential_flow: None,
-            settings: BTreeMap::new(),
-            capture_ceiling: CaptureCeiling::Metadata,
+        sink_kind: SinkSpec {
+            kind: "grpc_plugin".to_owned(),
+            auth: Default::default(),
+            settings: SinkSettings {
+                plugin: Some(GrpcPluginSpec {
+                    plugin_id: "server-ref-plugin".to_owned(),
+                    binary_path: bin_path.display().to_string(),
+                    binary_sha256: sha_hex,
+                    signing_identity,
+                    ipc_endpoint: mgr_endpoint,
+                    pgp_keyring_path: None,
+                    credential_flow: None,
+                    settings: BTreeMap::new(),
+                    capture_ceiling: CaptureCeiling::Metadata,
+                }),
+                ..SinkSettings::default()
+            },
         },
         paused: false,
         feed: FeedSubscription::default(),

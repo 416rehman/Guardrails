@@ -10,6 +10,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_broker::{BrokerOutcome, McpBroker};
+use grdr_core::analyze::effects::attach_tool_effects;
 use grdr_core::compile::evaluate_compiled_floor;
 use grdr_core::policy::{ReceiptDigestInput, compute_receipt_digest};
 use grdr_mcp_proto::{
@@ -98,6 +99,15 @@ pub async fn mediate_mcp_request_with_controls<S: AsyncDecisionSource>(
 
     let mut attempt =
         mcp_call_to_attempt(req, ctx).map_err(|e| McpBrokerError::Transport(e.to_string()))?;
+    if let (McpMethod::ToolsCall, Some(tool)) = (&req.method, req.tool_name.as_deref()) {
+        attach_tool_effects(
+            &mut attempt,
+            tool,
+            &req.arguments,
+            desc.map(|d| &d.input_schema),
+        )
+        .map_err(|e| McpBrokerError::FailClosed(e.to_string()))?;
+    }
 
     let arg_text = format!(
         "{} {} {}",

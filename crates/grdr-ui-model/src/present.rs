@@ -6,7 +6,7 @@
 
 use grdr_messages::present_enum;
 use grdr_model::{ActionClass, ApprovalGrade, GrantScope, Verdict};
-use grdr_strings::{Locale, MessageKey, english_by_id, format_for_locale, sanitize_untrusted_text};
+use grdr_strings::{Locale, MessageKey, sanitize_untrusted_text};
 use jiff::{Timestamp, tz::TimeZone};
 
 use crate::{ModeLevel, RulePreset, RuleRowVm, format_clock, say};
@@ -258,21 +258,13 @@ fn format_until_timestamp(locale: Locale, ends: Timestamp) -> String {
 
 #[must_use]
 pub fn approval_grade_label(locale: Locale, grade: ApprovalGrade) -> String {
-    match grade {
-        ApprovalGrade::G0 => format_for_locale(
-            locale,
-            english_by_id("approval.grade.g1").unwrap_or("Approval required"),
-        ),
-        ApprovalGrade::G1 => say(locale, MessageKey::UiApprovalPresence, &[]),
-        ApprovalGrade::G2 => format_for_locale(
-            locale,
-            english_by_id("approval.grade.g2").unwrap_or("Admin approval"),
-        ),
-        ApprovalGrade::G3 => format_for_locale(
-            locale,
-            english_by_id("approval.grade.g3").unwrap_or("Two approvers"),
-        ),
-    }
+    let key = match grade {
+        ApprovalGrade::G0 => MessageKey::ApprovalGradeG1,
+        ApprovalGrade::G1 => MessageKey::UiApprovalPresence,
+        ApprovalGrade::G2 => MessageKey::ApprovalGradeG2,
+        ApprovalGrade::G3 => MessageKey::ApprovalGradeG3,
+    };
+    say(locale, key, &[])
 }
 
 #[must_use]
@@ -340,6 +332,22 @@ mod tests {
         assert_eq!(
             assurance_label(Locale::EnUs, "AL4").as_deref(),
             Some("AL4 Enforced")
+        );
+    }
+
+    #[test]
+    fn an_approval_grade_is_worded_in_the_chosen_language() {
+        assert_eq!(
+            approval_grade_label(Locale::Ar, ApprovalGrade::G2),
+            "موافقة المسؤول"
+        );
+        assert_eq!(
+            approval_grade_label(Locale::Ar, ApprovalGrade::G3),
+            "موافقة ثنائية"
+        );
+        assert_eq!(
+            approval_grade_label(Locale::EnUs, ApprovalGrade::G3),
+            "Two approvers"
         );
     }
 
