@@ -250,14 +250,18 @@ pub(crate) async fn require_device_admin_for(
         ));
     }
     let owner = state.device_org_owner(device_id).await?;
+    let not_found = || {
+        CodedError::new(
+            grdr_model::error::CODE_NOT_FOUND,
+            "Device was not found in this organisation.",
+            "Check the device identifier in Inventory.",
+        )
+    };
     match owner {
         Some(org) if org == auth.tenant_id => Ok(()),
-        Some(_) => Err(CodedError::new(
-            grdr_model::error::CODE_NOT_FOUND,
-            format!("Device `{device_id}` was not found in this organisation."),
-            "Check the device identifier in Inventory.",
-        )),
-        None => require_tenant_console(auth),
+        Some(_) => Err(not_found()),
+        None if auth.tenant_id == DEFAULT_TENANT => Ok(()),
+        None => Err(not_found()),
     }
 }
 

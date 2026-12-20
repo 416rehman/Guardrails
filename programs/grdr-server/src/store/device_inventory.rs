@@ -24,7 +24,7 @@ use crate::rpc::check_filter_privacy;
 use super::device_admission::{LeftFrom, unaudited_change};
 use super::device_credentials::{
     CredentialIssuer, CredentialStatus, DeviceCredentials, EnrolRollback,
-    deployment_profile_from_str, forbidden, invalid_proof,
+    deployment_profile_from_str, forbidden, invalid_proof, is_active_credential,
 };
 use super::device_retirement::SilencePolicy;
 use super::users::{collect_sorted_artifacts, mask_devices};
@@ -551,8 +551,8 @@ impl AppState {
     }
 
     /// Server-trusted assurance state of every device `org_id` enrolled whose credential is
-    /// still active; revoked, retired, or re-enrolling devices attest nothing, and a device's
-    /// install profile comes exclusively from its issuing credential.
+    /// still active; revoked, retired, released, or re-enrolling devices attest nothing, and a
+    /// device's install profile comes exclusively from its issuing credential.
     pub(crate) fn measured_device_assurance(
         &self,
         store: &StoreData,
@@ -564,9 +564,7 @@ impl AppState {
             .iter()
             .filter_map(|device| {
                 let credential = credentials.devices.get(&device.id)?;
-                if credential.org_id != org_id
-                    || !matches!(credential.status, CredentialStatus::Active)
-                {
+                if credential.org_id != org_id || !is_active_credential(credential) {
                     return None;
                 }
                 let profile = match &credential.issuer {

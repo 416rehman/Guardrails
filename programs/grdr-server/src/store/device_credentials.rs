@@ -594,7 +594,7 @@ impl AppState {
     }
 }
 
-fn is_active_credential(device: &DeviceCredential) -> bool {
+pub(super) fn is_active_credential(device: &DeviceCredential) -> bool {
     matches!(device.status, CredentialStatus::Active)
         && device.admission != DeviceAdmission::Released
 }
@@ -616,35 +616,38 @@ pub(super) fn check_enrol_slot(
     max_devices: usize,
 ) -> Result<(), CodedError> {
     let previous = credentials.devices.get(device_id);
-    if let Some(device) = previous
-        && device.org_id == org_id
-        && keys_match(&device.key, key)
-        && (device.admission == DeviceAdmission::Released
-            && matches!(device.status, CredentialStatus::Active)
-            || matches!(
-                device.status,
-                CredentialStatus::Retired {
-                    prior_status: RetiredPriorStatus::Active,
-                    ..
-                }
-            ))
-    {
-        // A released machine or one retired from Active may join the same org again with the
-        // key it already holds; that key belongs to this device alone.
-        return Ok(());
-    }
-    match previous.map(|device| &device.status) {
-        Some(CredentialStatus::ReenrolmentAllowed(candidate))
-            if previous.is_some_and(|device| device.org_id == org_id)
-                && keys_match(candidate, key) => {}
-        None if !existing_inventory && device_id == device_id_for_key(&key.public_key_b64) => {
-            if active_org_device_count(credentials, org_id) >= max_devices {
-                return Err(forbidden("Organisation device limit reached."));
-            }
+    let same_key_rejoin = match previous {
+        Some(device)
+            if device.org_id == org_id
+                && keys_match(&device.key, key)
+                && ((device.admission == DeviceAdmission::Released
+                    && matches!(device.status, CredentialStatus::Active))
+                    || matches!(
+                        device.status,
+                        CredentialStatus::Retired {
+                            prior_status: RetiredPriorStatus::Active,
+                            ..
+                        }
+                    )) =>
+        {
+            true
         }
+        Some(device)
+            if device.org_id == org_id
+                && matches!(
+                    &device.status,
+                    CredentialStatus::ReenrolmentAllowed(candidate) if keys_match(candidate, key)
+                ) =>
+        {
+            false
+        }
+        None if !existing_inventory && device_id == device_id_for_key(&key.public_key_b64) => false,
         _ => return Err(forbidden("Device ID is unavailable for enrollment.")),
+    };
+    if active_org_device_count(credentials, org_id) >= max_devices {
+        return Err(forbidden("Organisation device limit reached."));
     }
-    if used_key(credentials, device_id, key) {
+    if !same_key_rejoin && used_key(credentials, device_id, key) {
         return Err(forbidden("The proposed device key is already registered."));
     }
     Ok(())

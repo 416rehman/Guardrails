@@ -589,3 +589,85 @@ async fn require_device_admin_for_prefers_credentials_over_device_orgs() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn inactive_reenrolment_respects_org_cap_and_released_devices_have_no_assurance() {
+    use grdr_model::SigningKeypairExt as _;
+
+    use super::super::device_credentials::{
+        CredentialStatus, RetiredPriorStatus, check_enrol_slot,
+    };
+
+    let fleet = Fleet::new();
+    let (retired, _) = enrol(&fleet, "cap-retired").await;
+    let (released, _) = enrol(&fleet, "cap-released").await;
+    let (reenrol, _) = enrol(&fleet, "cap-reenrol").await;
+    let (_active, _) = enrol(&fleet, "cap-active").await;
+    let replacement = grdr_crypto::SigningKeypair::generate()
+        .expect("replacement")
+        .public_info_for(&grdr_model::KeyPurpose::DEVICE_REPORTED);
+    let mut creds = fleet.state.credentials().expect("creds");
+    creds.devices.get_mut(&retired.id).expect("retired").status = CredentialStatus::Retired {
+        at: Timestamp::now(),
+        by: "admin".into(),
+        prior_status: RetiredPriorStatus::Active,
+    };
+    creds
+        .devices
+        .get_mut(&released.id)
+        .expect("released")
+        .admission = DeviceAdmission::Released;
+    creds.devices.get_mut(&reenrol.id).expect("reenrol").status =
+        CredentialStatus::ReenrolmentAllowed(replacement.clone());
+    fleet
+        .state
+        .update_credentials(|current| {
+            *current =
+                serde_json::from_value(serde_json::to_value(&creds).expect("ser")).expect("de");
+            Ok(())
+        })
+        .expect("persist");
+
+    let retired_key = creds.devices[&retired.id].key.clone();
+    let released_key = creds.devices[&released.id].key.clone();
+    assert!(check_enrol_slot(&creds, DEFAULT_TENANT, &retired.id, &retired_key, true, 1).is_err());
+    assert!(
+        check_enrol_slot(&creds, DEFAULT_TENANT, &released.id, &released_key, true, 1).is_err()
+    );
+    assert!(check_enrol_slot(&creds, DEFAULT_TENANT, &reenrol.id, &replacement, true, 1).is_err());
+    assert!(check_enrol_slot(&creds, DEFAULT_TENANT, &retired.id, &retired_key, true, 2).is_ok());
+
+    let guard = fleet.state.inner.read().await;
+    let assurance = fleet
+        .state
+        .measured_device_assurance(&guard, DEFAULT_TENANT)
+        .expect("assurance");
+    assert!(!assurance.contains_key(&released.id));
+    drop(guard);
+
+    let other_org_auth = crate::auth::AuthContext {
+        principal_id: "usr-other".into(),
+        tenant_id: "org-other".into(),
+        plane: crate::auth::AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: Vec::new(),
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::None,
+    };
+    let existing =
+        crate::device_auth::require_device_admin_for(&fleet.state, &other_org_auth, &released.id)
+            .await
+            .expect_err("other org existing");
+    let missing = crate::device_auth::require_device_admin_for(
+        &fleet.state,
+        &other_org_auth,
+        "dev-nonexistent-id",
+    )
+    .await
+    .expect_err("other org missing");
+    assert_eq!(existing.code, grdr_model::error::CODE_NOT_FOUND);
+    assert_eq!(existing.code, missing.code);
+    assert_eq!(existing.message, missing.message);
+    assert!(!existing.message.contains(&released.id));
+}
