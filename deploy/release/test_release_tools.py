@@ -1491,9 +1491,29 @@ class MsixToolsTests(unittest.TestCase):
         refuse(lambda c: c["applications"][1].update(app_list_entry="default"), "exactly one application")
         refuse(lambda c: c["applications"][1].update(startup_task="TrayStartup"), "startup task id")
         refuse(lambda c: c["descriptor"].update(update_authority="imaginary"), "update authority")
+        refuse(lambda c: c["descriptor"].update(install_method="deb"), "install_method")
+        refuse(lambda c: c["descriptor"].update(update_authority="self"), "managed update authority")
+        refuse(lambda c: c["descriptor"].update(file="../install-descriptor.toml"), "single file name")
+        refuse(lambda c: c["package"].update(assets_dir="../Assets"), "segments")
+        refuse(lambda c: c["app_installer"].update(stable_segment="latest/evil"), "safe segment")
+        refuse(lambda c: c["artefacts"].update(bundle="../{namespace}-{version}-windows.msixbundle"), "single file name")
         refuse(lambda c: c["architectures"].pop("aarch64"), "without an MSIX mapping")
         refuse(lambda c: c["artefacts"].update(bundle="{namespace}.msixbundle"), "artefacts.bundle")
         refuse(lambda c: c["latency_check"].update(program="grdr-daemon"), "console alias")
+        bad_origin_dist = copy.deepcopy(dist)
+        for src in bad_origin_dist["updates"]["sources"]:
+            if src["role"] == "targets":
+                src["uri"] = "http://insecure.example.test/rel/download"
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=bad_origin_dist):
+            with self.assertRaisesRegex(ValueError, "https://"):
+                mx.render_app_installer(self.PUBLISHER, "1.2.3")
+        bad_query_dist = copy.deepcopy(dist)
+        for src in bad_query_dist["updates"]["sources"]:
+            if src["role"] == "targets":
+                src["uri"] = "https://example.test/rel/download?token=abc"
+        with unittest.mock.patch.object(mx, "load_dist_contract", return_value=bad_query_dist):
+            with self.assertRaisesRegex(ValueError, "query or fragment"):
+                mx.render_app_installer(self.PUBLISHER, "1.2.3")
         bad_brand = copy.deepcopy(brand)
         bad_brand["os_identity"]["windows_package_name"] = "x"
         with self.assertRaisesRegex(ValueError, "package identity name"):
@@ -1587,7 +1607,7 @@ class MsixToolsTests(unittest.TestCase):
 
         def fake_run(argv: list[str], extra_env: dict[str, str] | None = None) -> str:
             calls.append(argv)
-            if argv[0] == "powershell":
+            if "GRDR_CERT_PATH" in (extra_env or {}):
                 Path(extra_env["GRDR_CERT_PATH"]).write_bytes(b"cer")
                 return f"noise\n{thumbprint}\n"
             if "pack" in argv:
@@ -1635,8 +1655,59 @@ class MsixToolsTests(unittest.TestCase):
             installer = ET.parse(tmp_path / "out" / "grdr.appinstaller").getroot()
             self.assertEqual(installer.find("{*}MainBundle").get("Publisher"), "CN=Loonaro MSIX test certificate")
         tools = [Path(c[0]).name if c[0] != "powershell" else "powershell" for c in calls]
-        self.assertEqual(tools, ["powershell", "makeappx.exe", "makeappx.exe", "makeappx.exe", "signtool.exe"])
-        self.assertEqual(calls[-1][-3:-1], ["/sha1", thumbprint])
+        self.assertEqual(tools, ["powershell", "makeappx.exe", "makeappx.exe", "makeappx.exe", "signtool.exe", "powershell"])
+        self.assertEqual(calls[-2][-3:-1], ["/sha1", thumbprint])
+
+    def test_sdk_lookup_requires_program_files_and_sorts_versions_numerically(self) -> None:
+        with self.assertRaisesRegex(FileNotFoundError, "ProgramFiles"):
+            mb.find_sdk_tool("makeappx.exe", {})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for ver in ("10.0.9.0", "10.0.10.0", "not-a-version"):
+                tool = root / "Windows Kits" / "10" / "bin" / ver / "x64" / "makeappx.exe"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"MZ")
+            picked = mb.find_sdk_tool("makeappx.exe", {"ProgramFiles(x86)": str(root)})
+            self.assertEqual(picked.parent.parent.name, "10.0.10.0")
+
+    def test_test_certificate_validation_escapes_rdn_and_cleans_up_on_failure(self) -> None:
+        self.assertEqual(mb._escape_rdn_value("Acme, Inc. <Dev>"), r"Acme\, Inc. \<Dev\>")
+        with self.assertRaises(ValueError):
+            mb._validate_valid_days(0)
+        with self.assertRaises(ValueError):
+            mb._validate_valid_days(True)
+        with self.assertRaises(ValueError):
+            mb._escape_rdn_value("Bad\nName")
+        calls: list[list[str]] = []
+
+        def fake_run(argv: list[str], extra_env: dict[str, str] | None = None) -> str:
+            calls.append(argv)
+            if "GRDR_CERT_PATH" in (extra_env or {}):
+                Path(extra_env["GRDR_CERT_PATH"]).write_bytes(b"cer")
+                return "C" * 40
+            if "pack" in argv:
+                raise RuntimeError("pack failed")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            archives = tmp_path / "archives"
+            archives.mkdir()
+            cfg = ct.load_components_config()
+            src = tmp_path / "src"
+            src.mkdir()
+            files = []
+            for stem in self.PROGRAMS:
+                (src / f"{stem}.exe").write_bytes(b"MZ")
+                files.append((f"{stem}.exe", src / f"{stem}.exe", 0o755))
+            stem_name = ct.archive_asset_stem("user", "0.1.0", "x86_64-pc-windows-msvc", True, components_cfg=cfg)
+            at.write_reproducible_archive(archives / f"{stem_name}.zip", "zip", stem_name, files, 1700000000)
+            with unittest.mock.patch.object(mb, "_run", fake_run), unittest.mock.patch.object(
+                mb, "find_sdk_tool", side_effect=lambda name: Path(name)
+            ):
+                with self.assertRaisesRegex(RuntimeError, "pack failed"):
+                    mb.build_msix_bundle("0.1.0", [("x86_64-pc-windows-msvc", True)], archives, tmp_path / "out")
+        self.assertEqual([Path(c[0]).name if c[0] != "powershell" else "powershell" for c in calls], ["powershell", "makeappx.exe", "powershell"])
 
     def test_bundle_build_refuses_when_dist_already_pins_a_production_subject(self) -> None:
         dist = copy.deepcopy(ct.load_dist_contract())
@@ -1653,7 +1724,7 @@ class MsixToolsTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(FileNotFoundError, "user archive missing"):
                     mb.build_msix_bundle("0.1.0", [("x86_64-pc-windows-msvc", True)], Path(tmp), Path(tmp) / "out")
-        self.assertEqual([c[0] for c in ran], ["powershell"])
+        self.assertEqual(ran, [])
 
 
 if __name__ == "__main__":

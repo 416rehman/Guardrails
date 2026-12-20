@@ -86,7 +86,7 @@ fn read_windows_session_host() -> Result<WindowsSessionHost, SessionHostError> {
     };
     Ok(WindowsSessionHost {
         terminal_services,
-        edition_id: read_edition_id(),
+        edition_id: read_edition_id()?,
     })
 }
 
@@ -134,33 +134,53 @@ fn suite_present(suite: u32) -> Result<bool, SessionHostError> {
     unsafe_code,
     reason = "RegGetValueW reads the Windows EditionID string from HKLM"
 )]
-fn read_edition_id() -> Option<String> {
+fn read_edition_id() -> Result<Option<String>, SessionHostError> {
     use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+    };
 
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
     let subkey = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
     let value = wide("EditionID");
     let mut buf = [0u16; 64];
-    let mut bytes = u32::try_from(std::mem::size_of_val(&buf)).ok()?;
+    let mut bytes = u32::try_from(std::mem::size_of_val(&buf))
+        .map_err(|_| SessionHostError::Query("EditionID buffer size overflow".to_owned()))?;
     // SAFETY: both names are NUL-terminated UTF-16 and `buf` holds `bytes` bytes.
     let rc = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
             subkey.as_ptr(),
             value.as_ptr(),
-            RRF_RT_REG_SZ,
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
             null_mut(),
             buf.as_mut_ptr().cast(),
             &mut bytes,
         )
     };
-    if rc != ERROR_SUCCESS {
-        return None;
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
     }
-    let end = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
-    String::from_utf16(buf.get(..end)?).ok()
+    if rc != ERROR_SUCCESS {
+        return Err(SessionHostError::Query(format!(
+            "RegGetValueW(EditionID) failed with Win32 status {rc}"
+        )));
+    }
+    let text = decode_registry_sz_bytes(&buf, bytes)
+        .ok_or_else(|| SessionHostError::Query("EditionID is not valid UTF-16".to_owned()))?;
+    Ok(Some(text))
+}
+
+#[cfg(any(windows, test))]
+fn decode_registry_sz_bytes(buf: &[u16], bytes: u32) -> Option<String> {
+    let used_units = usize::try_from(bytes).ok()?.checked_div(2)?;
+    let bounded = buf.get(..used_units.min(buf.len()))?;
+    let end = bounded
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(bounded.len());
+    String::from_utf16(bounded.get(..end)?).ok()
 }
 
 #[cfg(test)]
@@ -228,5 +248,16 @@ mod tests {
     #[test]
     fn other_hosts_are_never_multi_session() {
         assert!(matches!(detect_multi_session_host(), Ok(None)));
+    }
+
+    #[test]
+    fn registry_edition_decoding_is_bounded_by_returned_bytes() {
+        let mut buf = [b'X' as u16; 8];
+        for (slot, unit) in buf.iter_mut().zip("Pro\0".encode_utf16()) {
+            *slot = unit;
+        }
+        assert_eq!(decode_registry_sz_bytes(&buf, 8).as_deref(), Some("Pro"));
+        assert_eq!(decode_registry_sz_bytes(&buf, 4).as_deref(), Some("Pr"));
+        assert_eq!(decode_registry_sz_bytes(&buf, 0).as_deref(), Some(""));
     }
 }

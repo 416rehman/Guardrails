@@ -76,7 +76,7 @@ function Invoke-InPackage {
     param($Installed, [string]$Program, [string]$Arguments, [int]$WaitSeconds)
     $log = Join-Path $env:TEMP ("msix-e2e-" + [guid]::NewGuid().ToString("N") + ".log")
     $programPath = Join-Path $Installed.InstallLocation $Program
-    $cmdArguments = '/c ""{0}"" {1} > {2} 2>&1' -f $programPath, $Arguments, $log
+    $cmdArguments = '/c ""{0}"" {1} > "{2}" 2>&1' -f $programPath, $Arguments, $log
     Invoke-CommandInDesktopPackage -PackageFamilyName $Installed.PackageFamilyName -AppId $DaemonApplicationId `
         -Command "$env:SystemRoot\System32\cmd.exe" -Args $cmdArguments -PreventBreakaway
     Start-Sleep -Seconds $WaitSeconds

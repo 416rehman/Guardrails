@@ -360,17 +360,24 @@ pub fn autostart_spec(binary_path: &str) -> Result<AutostartSpec, TrayError> {
     autostart_spec_for_platform(binary_path, current_os_target())
 }
 
-/// The autostart of `os_target`: the package's startup task when the tray runs with package
-/// identity on Windows, else the tray's own entry.
+/// The autostart of `os_target`: the package's startup task when the tray runs with verified
+/// brand package identity on Windows, else the tray's own entry.
 pub fn autostart_plan(
     binary_path: &str,
     os_target: &str,
     package_full_name: Option<&str>,
 ) -> Result<AutostartPlan, TrayError> {
     match package_full_name {
-        Some(name) if os_target == "windows" => Ok(AutostartPlan::Package {
-            package_full_name: name.to_owned(),
-        }),
+        Some(name)
+            if os_target == "windows"
+                && grdr_wire::install_descriptor::has_verified_brand_package_identity(Some(
+                    name,
+                )) =>
+        {
+            Ok(AutostartPlan::Package {
+                package_full_name: name.to_owned(),
+            })
+        }
         _ => autostart_spec_for_platform(binary_path, os_target).map(AutostartPlan::Tray),
     }
 }

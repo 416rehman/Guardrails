@@ -9,8 +9,9 @@ use std::path::{Component, Path};
 
 use crate::PeerError;
 pub use crate::fs_open_trust::{
-    open_private_key_file, verify_open_boot_file_trust, verify_open_dir_trust,
-    verify_open_file_trust, verify_open_private_file, verify_open_private_file_for_profile,
+    is_admin_protected_dir, open_private_key_file, verify_open_boot_file_trust,
+    verify_open_dir_trust, verify_open_file_trust, verify_open_private_file,
+    verify_open_private_file_for_profile,
 };
 
 #[cfg(windows)]

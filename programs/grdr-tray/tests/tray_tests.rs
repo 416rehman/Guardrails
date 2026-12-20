@@ -432,12 +432,16 @@ fn macos_autostart_spec_uses_brand_agent_label() {
 #[test]
 fn a_packaged_windows_tray_leaves_autostart_to_the_package_startup_task() {
     let exe = r"C:\Program Files\WindowsApps\pkg\grdr-tray.exe";
-    let packaged = autostart_plan(exe, "windows", Some("Vendor.Product_1.0.0.0_x64__abc"))
-        .expect("packaged plan");
+    let pkg_name = &grdr_schema::brand::embedded()
+        .expect("embedded brand")
+        .os_identity
+        .windows_package_name;
+    let full_name = format!("{pkg_name}_1.0.0.0_x64__abc");
+    let packaged = autostart_plan(exe, "windows", Some(&full_name)).expect("packaged plan");
     assert_eq!(
         packaged,
         AutostartPlan::Package {
-            package_full_name: "Vendor.Product_1.0.0.0_x64__abc".to_owned()
+            package_full_name: full_name
         }
     );
     let json = serde_json::to_value(&packaged).expect("plan json");
@@ -446,6 +450,19 @@ fn a_packaged_windows_tray_leaves_autostart_to_the_package_startup_task() {
         json.get("payload").is_none(),
         "no registry entry is described"
     );
+
+    for bad in [
+        "Other.Vendor_1.0.0.0_x64__abc",
+        pkg_name.as_str(),
+        &format!("{pkg_name}_"),
+        &format!("{pkg_name}Evil_1.0.0.0_x64__abc"),
+    ] {
+        let fallback = autostart_plan(exe, "windows", Some(bad)).expect("spoofed fallback");
+        assert!(
+            matches!(fallback, AutostartPlan::Tray(_)),
+            "spoofed identity {bad:?} must not claim package ownership"
+        );
+    }
 
     let unpackaged = autostart_plan(exe, "windows", None).expect("unpackaged plan");
     let AutostartPlan::Tray(spec) = unpackaged else {

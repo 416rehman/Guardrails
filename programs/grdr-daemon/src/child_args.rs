@@ -150,10 +150,17 @@ pub(crate) fn build_updater_args(
             .is_some_and(|s| s.parse::<grdr_model::UpdateAuthority>().is_ok());
     let effective_authority = match authority {
         UpdaterAuthority::Package(kind) => kind.as_str(),
-        UpdaterAuthority::Settings(_) if explicit_authority_override => {
-            update_env.authority.as_str()
+        UpdaterAuthority::Settings(kind) => {
+            if install_profile == InstallProfile::User
+                && let Some(reg) = registry_authority
+            {
+                reg.as_str()
+            } else if explicit_authority_override {
+                update_env.authority.as_str()
+            } else {
+                kind.as_str()
+            }
         }
-        UpdaterAuthority::Settings(kind) => kind.as_str(),
     };
 
     let updater_root = state_dir.join("updater-slots");

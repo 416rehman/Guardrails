@@ -11,21 +11,29 @@ use grdr_peer_os::win_session_host::{MultiSessionReason, SessionHostError};
 use grdr_wire::host_refusal::{HostRefusal, clear_host_refusal, write_host_refusal};
 
 use crate::DaemonError;
+use crate::dir_guard::{DirTrust, ensure_dir_secure};
 
 /// Checks this host against the multi-session rule; see [`refuse_multi_session_host_with`].
-pub(crate) fn refuse_multi_session_host(state_dir: &Path) -> Result<(), DaemonError> {
+pub(crate) fn refuse_multi_session_host(
+    state_dir: &Path,
+    trust: DirTrust,
+) -> Result<(), DaemonError> {
     refuse_multi_session_host_with(
         grdr_peer_os::win_session_host::detect_multi_session_host,
         state_dir,
+        trust,
     )
 }
 
-/// A multi-session host is refused with a coded error that is also written to `state_dir`; any
-/// other host clears an earlier record. A host that cannot be read is refused too.
+/// Ensures `state_dir` exists securely, then refuses a multi-session host with a coded error
+/// written to `state_dir`; any other host clears an earlier record. A host that cannot be read
+/// is refused too.
 pub(crate) fn refuse_multi_session_host_with(
     detect: impl FnOnce() -> Result<Option<MultiSessionReason>, SessionHostError>,
     state_dir: &Path,
+    trust: DirTrust,
 ) -> Result<(), DaemonError> {
+    ensure_dir_secure(state_dir, true, trust).map_err(DaemonError::InitFailed)?;
     let detected = detect().map_err(|err| DaemonError::InitFailed(err.to_string()))?;
     let Some(reason) = detected else {
         if let Err(err) = clear_host_refusal(state_dir) {
@@ -49,11 +57,11 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::dir_guard::private_ephemeral_base_dir().join(format!(
             "grdr-session-host-{tag}-{}",
             uuid::Uuid::now_v7().simple()
         ));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let _ = std::fs::remove_dir_all(&dir);
         dir
     }
 
@@ -63,6 +71,7 @@ mod tests {
         let err = refuse_multi_session_host_with(
             || Ok(Some(MultiSessionReason::MultiSessionEdition)),
             &dir,
+            DirTrust::UserOwned,
         )
         .expect_err("refused");
         assert!(matches!(err, DaemonError::UnsupportedHost(_)));
@@ -70,17 +79,41 @@ mod tests {
         assert_eq!(record.code, "GRDR-DAEM-0023");
         assert!(record.detail.contains("multi-session Windows edition"));
 
-        assert_eq!(refuse_multi_session_host_with(|| Ok(None), &dir), Ok(()));
+        assert_eq!(
+            refuse_multi_session_host_with(|| Ok(None), &dir, DirTrust::UserOwned),
+            Ok(())
+        );
         assert_eq!(read_host_refusal(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
+    fn fresh_missing_state_dir_is_created_before_persisting_refusal() {
+        let root = scratch("fresh");
+        let missing_state = root.join("nested").join("state");
+        assert!(!missing_state.exists());
+        let err = refuse_multi_session_host_with(
+            || Ok(Some(MultiSessionReason::MultiSessionEdition)),
+            &missing_state,
+            DirTrust::UserOwned,
+        )
+        .expect_err("refused");
+        assert!(matches!(err, DaemonError::UnsupportedHost(_)));
+        assert!(missing_state.is_dir());
+        let record = read_host_refusal(&missing_state).expect("record written in fresh state_dir");
+        assert_eq!(record.code, "GRDR-DAEM-0023");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn terminal_server_hosts_name_their_role() {
         let dir = scratch("terminal");
-        let err =
-            refuse_multi_session_host_with(|| Ok(Some(MultiSessionReason::TerminalServer)), &dir)
-                .expect_err("refused");
+        let err = refuse_multi_session_host_with(
+            || Ok(Some(MultiSessionReason::TerminalServer)),
+            &dir,
+            DirTrust::UserOwned,
+        )
+        .expect_err("refused");
         assert!(err.to_string().contains("Remote Desktop Session Host"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -91,6 +124,7 @@ mod tests {
         let err = refuse_multi_session_host_with(
             || Err(SessionHostError::Query("probe failed".to_owned())),
             &dir,
+            DirTrust::UserOwned,
         )
         .expect_err("refused");
         assert!(matches!(err, DaemonError::InitFailed(_)));

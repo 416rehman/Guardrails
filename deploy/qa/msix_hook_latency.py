@@ -29,8 +29,19 @@ LIMITS_REL = "contracts/limits.toml"
 LATENCY_SECTION = ("endpoint", "latency_ms")
 INSTALL_SCRIPT = (
     "$ErrorActionPreference = 'Stop';"
-    "Import-Certificate -FilePath $env:GRDR_MSIX_CERTIFICATE -CertStoreLocation Cert:\\LocalMachine\\TrustedPeople | Out-Null;"
-    "Add-AppxPackage -Path $env:GRDR_MSIX_BUNDLE"
+    "$certObj = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 $env:GRDR_MSIX_CERTIFICATE;"
+    "$thumb = $certObj.Thumbprint;"
+    "$storePath = \"Cert:\\LocalMachine\\TrustedPeople\\$thumb\";"
+    "$existed = Test-Path -LiteralPath $storePath;"
+    "if (-not $existed) { Import-Certificate -FilePath $env:GRDR_MSIX_CERTIFICATE -CertStoreLocation Cert:\\LocalMachine\\TrustedPeople | Out-Null };"
+    "try { Add-AppxPackage -Path $env:GRDR_MSIX_BUNDLE } "
+    "catch { if (-not $existed -and (Test-Path -LiteralPath $storePath)) { Remove-Item -LiteralPath $storePath -Force -ErrorAction SilentlyContinue }; throw };"
+    "if (-not $existed) { $thumb }"
+)
+REMOVE_TRUSTED_CERT_SCRIPT = (
+    "$ErrorActionPreference = 'Stop';"
+    "$storePath = \"Cert:\\LocalMachine\\TrustedPeople\\$env:GRDR_MSIX_THUMBPRINT\";"
+    "if (Test-Path -LiteralPath $storePath) { Remove-Item -LiteralPath $storePath -Force }"
 )
 WINDOWS_APPS_PARTS = ("Microsoft", "WindowsApps")
 
@@ -72,7 +83,11 @@ def alias_path(program: str, exe_ext: str, env: dict[str, str] | None = None) ->
     return Path(local_app_data).joinpath(*WINDOWS_APPS_PARTS, f"{program}{exe_ext}")
 
 
-def install_bundle(bundle: Path, certificate: Path) -> None:
+def _is_hex_thumbprint(value: str) -> bool:
+    return len(value) == 40 and all(ch in "0123456789abcdefABCDEF" for ch in value)
+
+
+def install_bundle(bundle: Path, certificate: Path) -> str | None:
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", INSTALL_SCRIPT],
         capture_output=True,
@@ -82,6 +97,22 @@ def install_bundle(bundle: Path, certificate: Path) -> None:
     )
     if proc.returncode != 0:
         raise RuntimeError(f"installing the bundle failed ({proc.returncode}): {(proc.stderr or proc.stdout).strip()}")
+    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if lines and _is_hex_thumbprint(lines[-1]):
+        return lines[-1]
+    return None
+
+
+def remove_trusted_certificate(thumbprint: str) -> None:
+    if not _is_hex_thumbprint(thumbprint):
+        return
+    subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", REMOVE_TRUSTED_CERT_SCRIPT],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        env={**os.environ, "GRDR_MSIX_THUMBPRINT": thumbprint},
+    )
 
 
 def time_invocations(
@@ -104,23 +135,26 @@ def time_invocations(
 def run(args: argparse.Namespace, root: Path = ROOT) -> int:
     contents = msix_tools.load_msix_contents(root)
     check = contents["latency_check"]
-    if not args.no_install:
-        install_bundle(args.bundle, args.certificate)
-    program = str(check["program"])
-    exe_ext = str(component_tools.load_components_config(root)["targets"]["windows"]["exe_ext"])
-    alias = alias_path(program, exe_ext)
-    if not alias.is_file():
-        raise FileNotFoundError(f"the package did not create the alias {alias}")
-    budgets = load_budgets(root)
-    argv = [str(alias), *[str(item) for item in check["hook_arguments"]]]
-    timings = time_invocations(argv, int(check["warmup"]), int(check["samples"]), budgets["watchdog"] / 1000.0)
-    summary = f"p50={percentile(timings, 0.50):.1f} ms p99={percentile(timings, 0.99):.1f} ms over {len(timings)} runs"
-    failures = check_budgets(timings, budgets)
-    if failures:
-        print(f"msix-hook-latency FAIL ({summary}): {'; '.join(failures)}", file=sys.stderr)
-        return 1
-    print(f"msix-hook-latency PASS ({summary}; budgets p50 {budgets['p50']:.0f} ms, p99 {budgets['p99']:.0f} ms)")
-    return 0
+    imported_thumbprint = None if args.no_install else install_bundle(args.bundle, args.certificate)
+    try:
+        program = str(check["program"])
+        exe_ext = str(component_tools.load_components_config(root)["targets"]["windows"]["exe_ext"])
+        alias = alias_path(program, exe_ext)
+        if not alias.is_file():
+            raise FileNotFoundError(f"the package did not create the alias {alias}")
+        budgets = load_budgets(root)
+        argv = [str(alias), *[str(item) for item in check["hook_arguments"]]]
+        timings = time_invocations(argv, int(check["warmup"]), int(check["samples"]), budgets["watchdog"] / 1000.0)
+        summary = f"p50={percentile(timings, 0.50):.1f} ms p99={percentile(timings, 0.99):.1f} ms over {len(timings)} runs"
+        failures = check_budgets(timings, budgets)
+        if failures:
+            print(f"msix-hook-latency FAIL ({summary}): {'; '.join(failures)}", file=sys.stderr)
+            return 1
+        print(f"msix-hook-latency PASS ({summary}; budgets p50 {budgets['p50']:.0f} ms, p99 {budgets['p99']:.0f} ms)")
+        return 0
+    finally:
+        if imported_thumbprint is not None:
+            remove_trusted_certificate(imported_thumbprint)
 
 
 def main(argv: list[str] | None = None) -> int:

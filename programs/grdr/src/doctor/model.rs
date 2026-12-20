@@ -4,7 +4,7 @@
 
 //! Data model, probe traits, and versioned JSON contract types for `grdr doctor`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use grdr_agents::{
     AgentExecutionSurface, DoctorSeverity, HookFormatState, HookHealthState, ProcessSnapshotSource,
@@ -355,6 +355,7 @@ pub trait DaemonProbePort {
     fn probe_daemon(
         &self,
         profile: InstallProfile,
+        state_dir_override: Option<&Path>,
         endpoint_override: Option<&str>,
     ) -> DaemonProbeResult;
 }

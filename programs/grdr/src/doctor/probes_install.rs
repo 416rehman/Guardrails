@@ -6,7 +6,8 @@
 //! (`docs/design/24` section 5).
 
 use grdr_wire::install_descriptor::{
-    DescriptorState, InstallMethod, detect_install_method, read_descriptor_beside,
+    DescriptorState, InstallMethod, detect_install_method, has_verified_brand_package_identity,
+    read_descriptor_beside,
 };
 use grdr_wire::install_layout::{install_layout_for, load_brand_install_names};
 
@@ -25,18 +26,28 @@ impl InstallFacts {
         let descriptor = exe
             .as_deref()
             .map_or(DescriptorState::Absent, read_descriptor_beside);
+        let package_full_name = grdr_peer_os::win_package::current_package_full_name();
+        let effective_descriptor = match descriptor {
+            DescriptorState::Present(d)
+                if d.install_method == InstallMethod::Msix
+                    && !has_verified_brand_package_identity(package_full_name.as_deref()) =>
+            {
+                DescriptorState::Absent
+            }
+            other => other,
+        };
         let install_method = match (exe.as_deref(), load_brand_install_names()) {
             (Some(exe), Some(names)) => detect_install_method(
                 exe,
                 &install_layout_for(grdr_wire::data_dirs::current_platform(), &names),
-                descriptor,
+                effective_descriptor,
             ),
             _ => InstallMethod::Unknown,
         };
         Self {
             install_method,
             descriptor,
-            package_full_name: grdr_peer_os::win_package::current_package_full_name(),
+            package_full_name,
         }
     }
 }
@@ -60,12 +71,14 @@ fn install_section(
         },
         _ => InstallSlotState::None,
     };
+    let verified_msix = has_verified_brand_package_identity(facts.package_full_name.as_deref());
     let package = facts
         .package_full_name
         .as_deref()
+        .filter(|_| verified_msix)
         .map_or_else(String::new, |name| format!(" (package {name})"));
     let packaged_without_identity = facts.descriptor.descriptor().is_some_and(|descriptor| {
-        descriptor.install_method == InstallMethod::Msix && facts.package_full_name.is_none()
+        descriptor.install_method == InstallMethod::Msix && !verified_msix
     });
 
     let (state, reason_code, summary, fix) = if facts.descriptor == DescriptorState::Invalid {
@@ -141,20 +154,40 @@ mod tests {
         }
     }
 
+    fn brand_package_full_name() -> String {
+        format!(
+            "{}_1.0.0.0_x64__abc",
+            grdr_schema::brand::embedded()
+                .expect("embedded brand")
+                .os_identity
+                .windows_package_name
+        )
+    }
+
     #[test]
     fn a_packaged_install_reports_msix_managed_and_no_slots() {
-        let facts = msix_facts(Some("Vendor.Product_1.0.0.0_x64__abc"));
+        let pkg = brand_package_full_name();
+        let facts = msix_facts(Some(&pkg));
         let section = install_section(&facts, UpdateAuthorityKind::Managed, None);
         assert_eq!(section.state, DoctorSectionState::Pass);
         assert_eq!(section.reason_code, CODE_DOC_INSTALL_OK);
         assert!(section.summary.contains("msix"));
-        assert!(section.summary.contains("Vendor.Product_1.0.0.0_x64__abc"));
+        assert!(section.summary.contains(&pkg));
         let json = serde_json::to_value(&section.details).expect("details json");
         assert_eq!(json["kind"], "install");
         assert_eq!(json["install_method"], "msix");
-        assert_eq!(json["package_full_name"], "Vendor.Product_1.0.0.0_x64__abc");
+        assert_eq!(json["package_full_name"], pkg);
         assert_eq!(json["update_authority"], "managed");
         assert_eq!(json["slot_state"]["kind"], "none");
+    }
+
+    #[test]
+    fn a_mismatched_package_identity_is_refused_as_advisory() {
+        let facts = msix_facts(Some("Other.Vendor_1.0.0.0_x64__abc"));
+        let section = install_section(&facts, UpdateAuthorityKind::Managed, None);
+        assert_eq!(section.state, DoctorSectionState::Advisory);
+        assert_eq!(section.reason_code, CODE_DOC_INSTALL_ATTENTION);
+        assert!(!section.summary.contains("Other.Vendor"));
     }
 
     #[test]

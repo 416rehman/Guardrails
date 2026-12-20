@@ -13,6 +13,7 @@ import shutil
 import sys
 import tomllib
 from typing import Any
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 import xml.etree.ElementTree as ET
 
@@ -38,6 +39,9 @@ CHECK_PUBLISHER = "CN=render-check"
 IDENTITY_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{1,48}[A-Za-z0-9]$")
 APPLICATION_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,63}\Z")
 RELEASE_VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+ALLOWED_INSTALL_METHODS = frozenset({"msix", "msi", "archive", "source"})
+INVALID_REL_CHARS = set('*?<>|":')
 MSIX_VERSION_PART_MAX = 65535
 ARTEFACT_PLACEHOLDERS = {
     "package": {"namespace", "version", "arch"},
@@ -68,8 +72,36 @@ def msix_version(bundle_version: str) -> str:
     return ".".join([*(str(part) for part in parts), "0"])
 
 
+def _safe_rel_path(raw: str, label: str, *, single_segment: bool = False) -> str:
+    if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(f"{label} must be a non-empty relative path without control characters")
+    if raw.startswith(("/", "\\")) or any(ch in INVALID_REL_CHARS for ch in raw):
+        raise ValueError(f"{label} must be a safe relative path: {raw!r}")
+    parts = re.split(r"[\\/]", raw)
+    if single_segment and len(parts) != 1:
+        raise ValueError(f"{label} must be a single file name: {raw!r}")
+    if any(not part or part in (".", "..") for part in parts):
+        raise ValueError(f"{label} must not contain empty, `.` or `..` segments: {raw!r}")
+    return "/".join(parts)
+
+
+def _validate_https_origin(origin: str) -> str:
+    if not origin or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in origin):
+        raise ValueError(f"update source origin must be a clean https URL: {origin!r}")
+    parsed = urlsplit(origin)
+    if parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment:
+        raise ValueError(f"update source origin must be https:// without query or fragment: {origin!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"update source origin must not embed credentials: {origin!r}")
+    stripped_path = parsed.path.rstrip("/")
+    if not stripped_path:
+        raise ValueError(f"update source origin must include a release path segment: {origin!r}")
+    return origin.rstrip("/")
+
+
 def artefact_name(contents: dict[str, Any], kind: str, **values: str) -> str:
-    return str(contents["artefacts"][kind]).format(**values)
+    rendered = str(contents["artefacts"][kind]).format(**values)
+    return _safe_rel_path(rendered, f"artefacts.{kind}", single_segment=True)
 
 
 def _program_filename(components_cfg: dict[str, Any], stem: str) -> str:
@@ -122,15 +154,27 @@ def validate_msix_contents(
     if str(contents["latency_check"]["program"]) not in aliased:
         raise ValueError("latency_check.program must be a program started through a console alias")
 
+    install_method = str(contents["descriptor"]["install_method"])
+    if install_method not in ALLOWED_INSTALL_METHODS:
+        raise ValueError(f"descriptor install_method {install_method!r} is not supported")
     authority = str(contents["descriptor"]["update_authority"])
     if authority not in dist["updates"]["authorities"]:
         raise ValueError(f"descriptor authority {authority!r} is not a dist.toml update authority")
+    if install_method == "msix" and authority != "managed":
+        raise ValueError("msix descriptor must pair with managed update authority")
+    _safe_rel_path(str(contents["package"]["assets_dir"]), "package.assets_dir")
+    _safe_rel_path(str(contents["descriptor"]["file"]), "descriptor.file", single_segment=True)
+    stable_segment = str(contents["app_installer"]["stable_segment"])
+    if not SAFE_SEGMENT_RE.match(stable_segment) or stable_segment in (".", ".."):
+        raise ValueError(f"app_installer.stable_segment must be a single safe segment: {stable_segment!r}")
     arches = {arch for triple, (os_name, arch) in support_triple_map(root).items() if os_name == "windows"}
     unmapped = sorted(arches - set(contents["architectures"]))
     if unmapped:
         raise ValueError(f"supported Windows architectures without an MSIX mapping: {unmapped}")
     for kind, required in ARTEFACT_PLACEHOLDERS.items():
-        found = set(re.findall(r"\{(\w+)\}", str(contents["artefacts"][kind])))
+        template = str(contents["artefacts"][kind])
+        _safe_rel_path(template, f"artefacts.{kind}", single_segment=True)
+        found = set(re.findall(r"\{(\w+)\}", template))
         if found != required:
             raise ValueError(f"artefacts.{kind} must use exactly {sorted(required)}, uses {sorted(found)}")
 
@@ -290,11 +334,18 @@ def stage_msix_layout(
         shutil.copy2(programs_dir / name, out_dir / name)
         written.append(out_dir / name)
     logo_src = confine_repo_path(root, str(brand["assets"]["icon_desktop_png"]))
-    logo_dest = out_dir / contents["package"]["assets_dir"] / logo_src.name
+    out_resolved = out_dir.resolve()
+    assets_rel = _safe_rel_path(str(contents["package"]["assets_dir"]), "package.assets_dir")
+    logo_dest = (out_dir / assets_rel / logo_src.name).resolve()
+    if not logo_dest.is_relative_to(out_resolved):
+        raise ValueError("MSIX logo destination escapes output directory")
     logo_dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(logo_src, logo_dest)
     written.append(logo_dest)
-    descriptor_path = out_dir / str(contents["descriptor"]["file"])
+    descriptor_rel = _safe_rel_path(str(contents["descriptor"]["file"]), "descriptor.file", single_segment=True)
+    descriptor_path = (out_dir / descriptor_rel).resolve()
+    if not descriptor_path.is_relative_to(out_resolved):
+        raise ValueError("MSIX install descriptor escapes output directory")
     descriptor_path.write_text(render_install_descriptor(contents), "utf-8", newline="\n")
     written.append(descriptor_path)
     manifest_path = out_dir / "AppxManifest.xml"
@@ -308,13 +359,15 @@ def render_app_installer(publisher: str, bundle_version: str, root: Path = ROOT)
     sources = [item for item in dist["updates"]["sources"] if item["role"] == "targets"]
     if not sources:
         raise ValueError("dist.toml has no [[updates.sources]] with role = \"targets\"")
-    origin = str(min(sources, key=lambda item: int(item["priority"]))["uri"]).rstrip("/")
+    origin = _validate_https_origin(str(min(sources, key=lambda item: int(item["priority"]))["uri"]))
     namespace = str(brand["identity"]["namespace"])
     version = msix_version(bundle_version)
     bundle = artefact_name(contents, "bundle", namespace=namespace, version=bundle_version)
     installer = artefact_name(contents, "app_installer", namespace=namespace)
     head, _, tail = origin.rpartition("/")
     stable_segment = str(contents["app_installer"]["stable_segment"])
+    if not SAFE_SEGMENT_RE.match(stable_segment) or stable_segment in (".", ".."):
+        raise ValueError(f"app_installer.stable_segment must be a single safe segment: {stable_segment!r}")
     tag = bundle_tag_for_version(bundle_version, root=root, components_cfg=components_cfg)
     text = _render_token_template(
         _template(contents, "app_installer", root),

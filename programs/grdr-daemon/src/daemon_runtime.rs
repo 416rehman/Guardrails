@@ -75,13 +75,10 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     let engine_bin =
         resolve_engine_bin(args.engine_bin.clone(), install_profile, Some(&state_dir))?;
     let key_scope = crate::dir_guard::key_scope_for_profile(install_profile);
-    crate::dir_guard::ensure_data_dir_for_state(
-        &data_dir,
-        &state_dir,
-        crate::dir_guard::DirTrust::for_profile(install_profile),
-    )
-    .map_err(DaemonError::InitFailed)?;
-    crate::session_host::refuse_multi_session_host(&state_dir)?;
+    let dir_trust = crate::dir_guard::DirTrust::for_profile(install_profile);
+    crate::dir_guard::ensure_data_dir_for_state(&data_dir, &state_dir, dir_trust)
+        .map_err(DaemonError::InitFailed)?;
+    crate::session_host::refuse_multi_session_host(&state_dir, dir_trust)?;
     let data_dir_lock = crate::data_dir_lock::lock_data_dir(
         &data_dir,
         crate::dir_guard::DirTrust::for_profile(install_profile),

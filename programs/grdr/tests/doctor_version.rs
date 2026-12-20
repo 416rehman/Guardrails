@@ -563,12 +563,40 @@ fn doctor_reads_the_package_descriptor_beside_the_program() -> Result<(), Box<dy
     )?;
 
     let details = doctor_install_details(&program, &dir, &state_dir)?;
-    assert_eq!(details["install_method"], "msix");
+    assert_ne!(
+        details["install_method"], "msix",
+        "an unverified descriptor without matching package identity is not trusted as msix"
+    );
     assert_eq!(
-        details["update_authority"], "managed",
-        "the package decides, not the install settings"
+        details["update_authority"], "self",
+        "an unverified descriptor in a user-writable dir does not override install settings"
     );
     assert_eq!(details["slot_state"]["kind"], "none");
+
+    fs::write(
+        state_dir.join("host-refusal.txt"),
+        "GRDR-DAEM-0023\nmulti-session\u{1b}[31m host\n",
+    )?;
+    let daemon_out = Command::new(&program)
+        .args(["doctor", "daemon", "--json", "--state-dir"])
+        .arg(&state_dir)
+        .current_dir(&dir)
+        .env("HOME", &dir)
+        .env("USERPROFILE", &dir)
+        .env("LOCALAPPDATA", &dir)
+        .env("APPDATA", &dir)
+        .env("GRDR_TEST_CALLER", "person")
+        .output()?;
+    let daemon_env: Value = serde_json::from_slice(&daemon_out.stdout)?;
+    let daemon_details = &daemon_env["data"]["sections"][0]["details"];
+    assert_eq!(daemon_details["kind"], "host_refused");
+    assert_eq!(daemon_details["error_code"], "GRDR-DAEM-0023");
+    assert!(
+        !daemon_details["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains('\u{1b}')
+    );
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

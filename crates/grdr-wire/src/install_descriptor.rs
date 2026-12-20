@@ -10,8 +10,8 @@ use serde::Serialize;
 
 use crate::endpoint::PlatformKind;
 use crate::install_layout::{
-    InstallLayout, MAX_INSTALL_META_BYTES, UpdateAuthorityKind, parse_update_authority_toml,
-    read_bounded_regular_file, strip_toml_comment, unquote_toml_scalar,
+    BoundedReadError, InstallLayout, MAX_INSTALL_META_BYTES, UpdateAuthorityKind,
+    read_bounded_regular_file_checked, strip_toml_comment,
 };
 
 /// File name of the descriptor, written by the MSIX renderer (`deploy/packaging/msix/contents.toml`).
@@ -81,19 +81,52 @@ impl DescriptorState {
     }
 }
 
-/// Reads the descriptor in the directory of `exe_path`. A file that is not a small regular file,
-/// or that names no valid method and authority, is [`DescriptorState::Invalid`].
+/// Returns whether `package_full_name` starts with `<expected_package_name>_` and has a non-empty suffix.
+#[must_use]
+pub fn matches_brand_package_identity(
+    package_full_name: &str,
+    expected_package_name: &str,
+) -> bool {
+    let expected = expected_package_name.trim();
+    if expected.is_empty() {
+        return false;
+    }
+    let prefix_len = expected.len();
+    let Some((head, tail)) = package_full_name
+        .get(..prefix_len)
+        .zip(package_full_name.get(prefix_len..))
+    else {
+        return false;
+    };
+    head.eq_ignore_ascii_case(expected)
+        && tail.strip_prefix('_').is_some_and(|rest| !rest.is_empty())
+}
+
+/// Returns whether `package_full_name` matches the embedded brand's `os_identity.windows_package_name`.
+#[must_use]
+pub fn has_verified_brand_package_identity(package_full_name: Option<&str>) -> bool {
+    let Some(full_name) = package_full_name else {
+        return false;
+    };
+    grdr_schema::brand::embedded().ok().is_some_and(|brand| {
+        matches_brand_package_identity(full_name, &brand.os_identity.windows_package_name)
+    })
+}
+
+/// Reads the descriptor in the directory of `exe_path`. Only `NotFound` is [`DescriptorState::Absent`];
+/// permission, symlink/reparse, IO, size, and parse errors fail closed to [`DescriptorState::Invalid`].
 #[must_use]
 pub fn read_descriptor_beside(exe_path: &Path) -> DescriptorState {
     let Some(path) = exe_path.parent().map(|dir| dir.join(DESCRIPTOR_FILENAME)) else {
         return DescriptorState::Absent;
     };
-    if std::fs::symlink_metadata(&path).is_err() {
-        return DescriptorState::Absent;
+    match read_bounded_regular_file_checked(&path, MAX_INSTALL_META_BYTES) {
+        Ok(raw) => {
+            parse_descriptor(&raw).map_or(DescriptorState::Invalid, DescriptorState::Present)
+        }
+        Err(BoundedReadError::NotFound) => DescriptorState::Absent,
+        Err(BoundedReadError::Invalid) => DescriptorState::Invalid,
     }
-    read_bounded_regular_file(&path, MAX_INSTALL_META_BYTES)
-        .and_then(|raw| parse_descriptor(&raw))
-        .map_or(DescriptorState::Invalid, DescriptorState::Present)
 }
 
 /// The authority the package beside `exe_path` fixes for its own updates. A descriptor that
@@ -107,15 +140,66 @@ pub fn packaged_update_authority(exe_path: &Path) -> Option<UpdateAuthorityKind>
     }
 }
 
-/// Parses `install_method = "<method>"` and `[updates] authority = "<authority>"`; both are required.
+/// Strictly parses root `install_method` and `[updates] authority` with no extra sections, keys,
+/// or duplicates. `msix` must pair with `managed`.
 #[must_use]
 pub fn parse_descriptor(raw: &str) -> Option<InstallDescriptor> {
-    let install_method = parse_install_method_toml(raw)?;
-    let update_authority = parse_update_authority_toml(raw)?;
+    let mut section = "";
+    let mut seen_updates = false;
+    let mut install_method: Option<InstallMethod> = None;
+    let mut update_authority: Option<UpdateAuthorityKind> = None;
+
+    for raw_line in raw.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            let name = rest.strip_suffix(']')?.trim();
+            if name != "updates" || seen_updates {
+                return None;
+            }
+            seen_updates = true;
+            section = "updates";
+            continue;
+        }
+        let (raw_key, raw_value) = line.split_once('=')?;
+        let key = raw_key.trim();
+        let scalar = parse_strict_toml_string(raw_value)?;
+        match (section, key) {
+            ("", "install_method") if install_method.is_none() => {
+                install_method = Some(InstallMethod::parse(scalar)?);
+            }
+            ("updates", "authority") if update_authority.is_none() => {
+                update_authority = Some(UpdateAuthorityKind::parse(scalar)?);
+            }
+            _ => return None,
+        }
+    }
+
+    let install_method = install_method?;
+    let update_authority = update_authority?;
+    if install_method == InstallMethod::Msix && update_authority != UpdateAuthorityKind::Managed {
+        return None;
+    }
     Some(InstallDescriptor {
         install_method,
         update_authority,
     })
+}
+
+fn parse_strict_toml_string(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return (!inner.contains('"') && !inner.contains('\\')).then_some(inner);
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return (!inner.contains('\'')).then_some(inner);
+    }
+    None
 }
 
 /// How the programs at `exe_path` were installed: what a package declares, else what the layout shows.
@@ -150,24 +234,6 @@ pub fn detect_install_method(
     } else {
         InstallMethod::Unknown
     }
-}
-
-fn parse_install_method_toml(raw: &str) -> Option<InstallMethod> {
-    let mut in_root = true;
-    for raw_line in raw.lines() {
-        let line = strip_toml_comment(raw_line).trim();
-        if line.starts_with('[') {
-            in_root = false;
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if in_root && key.trim() == "install_method" {
-            return InstallMethod::parse(&unquote_toml_scalar(value));
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -246,6 +312,76 @@ mod tests {
             parse_descriptor("[updates]\ninstall_method = \"msix\"\nauthority = \"managed\"\n"),
             None
         );
+        for invalid in [
+            "install_method = \"msix\"\nextra = \"1\"\n[updates]\nauthority = \"managed\"\n",
+            "install_method = \"msix\"\n[updates]\nauthority = \"managed\"\nchannel = \"stable\"\n",
+            "install_method = \"msix\"\n[extra]\nk = \"v\"\n[updates]\nauthority = \"managed\"\n",
+            "install_method = \"msix\"\ninstall_method = \"msix\"\n[updates]\nauthority = \"managed\"\n",
+            "install_method = \"msix\"\n[updates]\nauthority = \"managed\"\n[updates]\nauthority = \"managed\"\n",
+            "install_method = \"msix\"\n[updates]\nauthority = \"managed\"\nauthority = \"managed\"\n",
+            "install_method = msix\n[updates]\nauthority = \"managed\"\n",
+            "install_method = \"msix\" trailing\n[updates]\nauthority = \"managed\"\n",
+            "install_method = \"msix\"\n[updates]\nauthority = \"self\"\n",
+            "install_method = \"msix\"\n[updates]\nauthority = \"image\"\n",
+            "install_method = \"msix\"\n[updates] junk\nauthority = \"managed\"\n",
+        ] {
+            assert_eq!(parse_descriptor(invalid), None, "must reject: {invalid:?}");
+        }
+    }
+
+    #[test]
+    fn brand_package_identity_requires_prefix_underscore_and_suffix() {
+        assert!(matches_brand_package_identity(
+            "Vendor.Product_1.0.0.0_x64__abc",
+            "Vendor.Product"
+        ));
+        assert!(matches_brand_package_identity(
+            "vendor.product_1.0.0.0_x64__abc",
+            "Vendor.Product"
+        ));
+        for wrong in [
+            "Vendor.Product",
+            "Vendor.Product_",
+            "Vendor.ProductEvil_1.0.0.0_x64__abc",
+            "Other.Product_1.0.0.0_x64__abc",
+            "",
+        ] {
+            assert!(
+                !matches_brand_package_identity(wrong, "Vendor.Product"),
+                "must reject: {wrong:?}"
+            );
+        }
+        assert!(!matches_brand_package_identity("Vendor.Product_1.0", ""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_descriptor_is_invalid() {
+        let dir = scratch("symlink");
+        let target = dir.join("real.toml");
+        fs::write(&target, MSIX_DESCRIPTOR).expect("target");
+        std::os::unix::fs::symlink(&target, dir.join(DESCRIPTOR_FILENAME)).expect("symlink");
+        assert_eq!(
+            read_descriptor_beside(&dir.join("grdr-daemon")),
+            DescriptorState::Invalid
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reparse_or_unreadable_descriptor_fails_closed() {
+        let dir = scratch("win-invalid");
+        let target = dir.join("real.toml");
+        fs::write(&target, MSIX_DESCRIPTOR).expect("target");
+        let link = dir.join(DESCRIPTOR_FILENAME);
+        if std::os::windows::fs::symlink_file(&target, &link).is_ok() {
+            assert_eq!(
+                read_descriptor_beside(&dir.join("grdr-daemon.exe")),
+                DescriptorState::Invalid
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

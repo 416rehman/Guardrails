@@ -220,7 +220,11 @@ pub fn collect_doctor_report_with_options(opts: &DoctorProbeOptions) -> DoctorRe
     let process_source = PeerOsWindowsProcessSource;
 
     let service_result = service_probe.probe_service(opts.profile);
-    let daemon_result = daemon_probe.probe_daemon(opts.profile, opts.endpoint_override.as_deref());
+    let daemon_result = daemon_probe.probe_daemon(
+        opts.profile,
+        opts.state_dir.as_deref(),
+        opts.endpoint_override.as_deref(),
+    );
     let daemon_version = match &daemon_result {
         DaemonProbeResult::Reachable { daemon_version, .. } => daemon_version.as_deref(),
         _ => None,

@@ -95,6 +95,17 @@ class RunTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             latency.main([])
 
+    def test_imported_certificate_is_removed_even_when_alias_is_missing(self) -> None:
+        removed: list[str] = []
+        thumb = "D" * 40
+        args = argparse.Namespace(no_install=False, bundle=Path("b.msixbundle"), certificate=Path("c.cer"))
+        with unittest.mock.patch.object(latency, "install_bundle", return_value=thumb), unittest.mock.patch.object(
+            latency, "remove_trusted_certificate", side_effect=removed.append
+        ), unittest.mock.patch.object(latency, "alias_path", return_value=Path("missing-alias.exe")):
+            with self.assertRaisesRegex(FileNotFoundError, "did not create the alias"):
+                latency.run(args)
+        self.assertEqual(removed, [thumb])
+
 
 @contextlib.contextmanager
 def tempfile_alias():

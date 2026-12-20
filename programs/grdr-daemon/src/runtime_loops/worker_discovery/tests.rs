@@ -14,7 +14,8 @@ use grdr_wire::install_layout::{
 use super::{
     WorkerOverrides, discover_trusted_worker_result_with_layout,
     discover_trusted_worker_with_layout, resolve_worker_bins_for_exe,
-    resolve_worker_lookup_context_for_exe,
+    resolve_worker_bins_for_exe_with_identity, resolve_worker_lookup_context_for_exe,
+    resolve_worker_lookup_context_for_exe_with_identity,
 };
 use crate::child_args::UpdaterAuthority;
 use crate::child_loop::build_child_command;
@@ -571,12 +572,44 @@ fn msix_package_folder_finds_engine_and_updater_and_keeps_its_authority() {
     assert_eq!(without_descriptor.updater, None);
 
     std::fs::write(package_dir.join(DESCRIPTOR_FILENAME), MSIX_DESCRIPTOR).expect("descriptor");
-    let packaged = resolve_worker_bins_for_exe(
+    let unverified = resolve_worker_bins_for_exe_with_identity(
         Some(&daemon_exe),
         no_overrides(),
         false,
         &data_dir,
         &state_dir,
+        None,
+        false,
+    );
+    assert_eq!(unverified.engine, None);
+    assert_eq!(unverified.updater, None);
+    let wrong_pkg = resolve_worker_bins_for_exe_with_identity(
+        Some(&daemon_exe),
+        no_overrides(),
+        false,
+        &data_dir,
+        &state_dir,
+        Some("Other.Vendor_1.0.0.0_x64__abc"),
+        false,
+    );
+    assert_eq!(wrong_pkg.engine, None);
+    assert_eq!(wrong_pkg.updater, None);
+
+    let brand_pkg = format!(
+        "{}_1.0.0.0_x64__abc",
+        grdr_schema::brand::embedded()
+            .expect("embedded brand")
+            .os_identity
+            .windows_package_name
+    );
+    let packaged = resolve_worker_bins_for_exe_with_identity(
+        Some(&daemon_exe),
+        no_overrides(),
+        false,
+        &data_dir,
+        &state_dir,
+        Some(&brand_pkg),
+        false,
     );
     assert_eq!(packaged.engine.as_deref(), Some(engine_exe.as_path()));
     assert_eq!(packaged.updater.as_deref(), Some(updater_exe.as_path()));
@@ -587,11 +620,27 @@ fn msix_package_folder_finds_engine_and_updater_and_keeps_its_authority() {
         "update_authority = \"self\"\n",
     )
     .expect("user install.toml");
-    let ctx = resolve_worker_lookup_context_for_exe(
+    let unverified_ctx = resolve_worker_lookup_context_for_exe_with_identity(
         Some(&daemon_exe),
         false,
         Some(&data_dir),
         Some(&state_dir),
+        Some("Other.Vendor_1.0.0.0_x64__abc"),
+        false,
+    )
+    .expect("unverified lookup context");
+    assert_eq!(
+        unverified_ctx.updater_authority(),
+        UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged)
+    );
+
+    let ctx = resolve_worker_lookup_context_for_exe_with_identity(
+        Some(&daemon_exe),
+        false,
+        Some(&data_dir),
+        Some(&state_dir),
+        Some(&brand_pkg),
+        false,
     )
     .expect("lookup context");
     assert_eq!(
@@ -599,6 +648,38 @@ fn msix_package_folder_finds_engine_and_updater_and_keeps_its_authority() {
         UpdaterAuthority::Package(UpdateAuthorityKind::Managed)
     );
     assert_eq!(ctx.active_slot, None);
+
+    std::fs::write(
+        package_dir.join(DESCRIPTOR_FILENAME),
+        "install_method = \"archive\"\n\n[updates]\nauthority = \"managed\"\n",
+    )
+    .expect("archive descriptor");
+    let user_dir_ctx = resolve_worker_lookup_context_for_exe_with_identity(
+        Some(&daemon_exe),
+        false,
+        Some(&data_dir),
+        Some(&state_dir),
+        None,
+        false,
+    )
+    .expect("user dir lookup context");
+    assert_eq!(
+        user_dir_ctx.updater_authority(),
+        UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged)
+    );
+    let admin_dir_ctx = resolve_worker_lookup_context_for_exe_with_identity(
+        Some(&daemon_exe),
+        false,
+        Some(&data_dir),
+        Some(&state_dir),
+        None,
+        true,
+    )
+    .expect("admin dir lookup context");
+    assert_eq!(
+        admin_dir_ctx.updater_authority(),
+        UpdaterAuthority::Package(UpdateAuthorityKind::Managed)
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }

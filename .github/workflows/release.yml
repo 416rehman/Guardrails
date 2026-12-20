@@ -371,8 +371,13 @@ jobs:
             --out-dir msix-out
       - name: Install the bundle for the runner user and hold grdr-hook to the Windows latency budget
         run: |
+          shopt -s nullglob
           bundle=(msix-out/*.msixbundle)
           certificate=(msix-out/*-test-certificate.cer)
+          if [ "${#bundle[@]}" -ne 1 ] || [ "${#certificate[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one .msixbundle and one -test-certificate.cer in msix-out (got ${#bundle[@]} bundle(s), ${#certificate[@]} certificate(s))"
+            exit 1
+          fi
           python3 -I -B deploy/qa/msix_hook_latency.py --bundle "${bundle[0]}" --certificate "${certificate[0]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
