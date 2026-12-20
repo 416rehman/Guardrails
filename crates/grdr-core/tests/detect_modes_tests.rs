@@ -219,6 +219,14 @@ fn watch_ask_block_off_and_sigma_statuses_enforce_exact_semantics() {
     watch_eng.on_event(&ev, &mut watch_out);
     assert_eq!(watch_out.experimental_hits.get("r.exp"), Some(&1));
     assert_eq!(watch_eng.experimental_hits().get("r.exp"), Some(&1));
+    let mut second_out = DetectOutput::default();
+    watch_eng.on_event(&make_event(1_700_000_120, "echo hi"), &mut second_out);
+    assert_eq!(
+        second_out.experimental_hits.get("r.exp"),
+        Some(&1),
+        "DetectOutput::experimental_hits emits per-event deltas, not cumulative totals"
+    );
+    assert_eq!(watch_eng.experimental_hits().get("r.exp"), Some(&2));
     assert!(
         !watch_out
             .findings

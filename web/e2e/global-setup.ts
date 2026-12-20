@@ -3,7 +3,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,6 +14,28 @@ const EVALUATE_PATH = "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate";
 const LIST_APPROVALS_PATH = "/grdr.api.response.v1alpha1.ResponseService/ListApprovals";
 const STARTUP_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 250;
+const E2E_TARGET_RELEASE = "0.3.0";
+
+function seedE2eReleaseCatalogue(dataDir: string, repoRoot: string): void {
+  const upgradePath = JSON.parse(
+    readFileSync(join(repoRoot, "contracts", "upgrade-path.json"), "utf8"),
+  ) as { wire_major: number; schema_rev: number };
+  const releasesDir = join(dataDir, "releases");
+  mkdirSync(releasesDir, { recursive: true });
+  writeFileSync(
+    join(releasesDir, `${E2E_TARGET_RELEASE}.json`),
+    JSON.stringify({
+      schema_version: "grdr.release-manifest.v1",
+      bundle_version: E2E_TARGET_RELEASE,
+      channel: "stable",
+      released_at: "2026-12-01T00:00:00Z",
+      avoid: false,
+      wire_major: upgradePath.wire_major,
+      schema_rev: upgradePath.schema_rev,
+    }),
+    "utf8",
+  );
+}
 
 function resolveServerBinary(repoRoot: string): string {
   const fromEnv = process.env.GRDR_SERVER_BIN?.trim();
@@ -210,6 +232,7 @@ async function startEphemeralServer(
   const consoleToken = `e2e-console-${randomBytes(16).toString("hex")}`;
   const operatorToken = `e2e-operator-${randomBytes(16).toString("hex")}`;
   const dataDir = mkdtempSync(join(tmpdir(), "grdr-e2e-"));
+  seedE2eReleaseCatalogue(dataDir, repoRoot);
   const stderrTail: string[] = [];
 
   const cliArgs = [
@@ -298,6 +321,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   if (hasOperatorDist) {
     process.env.GRDR_E2E_OPERATOR_BASE_URL = srv.operatorBaseUrl;
     process.env.GRDR_E2E_OPERATOR_TOKEN = srv.operatorToken;
+    process.env.GRDR_E2E_TARGET_VERSION = E2E_TARGET_RELEASE;
   }
 
   return async () => {

@@ -16,12 +16,12 @@ use crate::server_lake::{LakeCommand, handle_lake_command};
 use crate::server_migrate::schema::{SchemaCliOptions, SchemaMode, run_cli_schema_command};
 use crate::server_migrate::trust::TargetFlags;
 use crate::server_migrate::{CODE_MIGRATE_SOURCE_INVALID, MigrateOptions, run_migrate_command};
-use crate::server_preflight::boot::{PreflightArgs, run_preflight_command};
+use crate::server_preflight::boot::{PreflightArgs, SecretDsn, run_preflight_command};
 
 /// Cluster settings a host exports for every server, which `--schema` does not use. A value
 /// read from the environment is ignored with `--schema`; the same value passed as a flag is
 /// refused, since it would have no effect.
-const IGNORED_WITH_SCHEMA: [&str; 2] = ["nats_url", "outbox_key_file"];
+const IGNORED_WITH_SCHEMA: [&str; 3] = ["nats_url", "outbox_key_file", "operator_postgres_dsn"];
 
 /// The migrate flags, with a flag that `--schema` would ignore refused at parse time.
 #[derive(Debug)]
@@ -65,7 +65,13 @@ struct MigrateFlags {
     target_data_dir: Option<PathBuf>,
 
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
-    postgres_dsn: Option<String>,
+    postgres_dsn: Option<SecretDsn>,
+
+    /// The cluster's operator realm DSN (the `grdr_operator` role), which receives the operator
+    /// records the migration moves. --schema ignores GRDR_OPERATOR_POSTGRES_DSN, which cluster
+    /// hosts set, and refuses the flag.
+    #[arg(long, env = "GRDR_OPERATOR_POSTGRES_DSN", hide_env_values = true)]
+    operator_postgres_dsn: Option<SecretDsn>,
 
     /// NATS JetStream URL for `--to distributed`. --schema ignores GRDR_NATS_URL, which
     /// cluster hosts set, and refuses the flag.
@@ -90,7 +96,7 @@ struct MigrateFlags {
         requires = "schema",
         conflicts_with = "data_dir"
     )]
-    migration_dsn: Option<String>,
+    migration_dsn: Option<SecretDsn>,
 
     #[arg(long, default_value_t = false)]
     dry_run: bool,
@@ -217,6 +223,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 target_object_store_dir,
                 target_data_dir,
                 postgres_dsn,
+                operator_postgres_dsn,
                 nats_url,
                 outbox_key_file,
                 resume,
@@ -228,8 +235,8 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                 (true, _) => run_cli_schema_command(
                     &SchemaCliOptions {
                         config: config.as_deref(),
-                        postgres_dsn: postgres_dsn.as_deref(),
-                        migration_dsn: migration_dsn.as_deref(),
+                        postgres_dsn: postgres_dsn.as_ref().map(SecretDsn::as_str),
+                        migration_dsn: migration_dsn.as_ref().map(SecretDsn::as_str),
                         data_dir: data_dir.as_deref(),
                         mode: SchemaMode::from_flags(dry_run, contract),
                     },
@@ -243,6 +250,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             data_dir: target_data_dir,
                             object_store_dir: target_object_store_dir,
                             postgres_dsn,
+                            operator_postgres_dsn,
                             nats_url,
                             outbox_key_file,
                         },
@@ -260,9 +268,14 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                             target_data_dir: target.data_dir.as_deref(),
                             target_object_store_dir: target.object_store_dir.as_deref(),
                             postgres_dsn: target.postgres_dsn.as_deref().map(String::as_str),
+                            operator_postgres_dsn: target
+                                .operator_postgres_dsn
+                                .as_deref()
+                                .map(String::as_str),
                             nats_url: target.bus_url.as_deref(),
                             nats_credentials: target.bus_credentials.as_deref().map(String::as_str),
                             ca_pem: target.ca_pem.as_deref(),
+                            keys_config: target.keys_config.as_deref(),
                             outbox_key_file: target.outbox_key_file.as_deref(),
                             dry_run,
                             resume,
@@ -858,6 +871,85 @@ mod tests {
         io.flush().unwrap();
         serve_pg_version(&mut io);
         serve_empty_pg_ledger(&mut io);
+        serve_pg_pairing(&mut io, &["guardrails", "public", "16384", "grdr", "grdr"]);
+        read_pg_terminate(&mut io);
+    }
+
+    fn serve_operator_pg(
+        listener: &std::net::TcpListener,
+        server: std::sync::Arc<rustls::ServerConfig>,
+    ) {
+        use std::io::{Read, Write};
+
+        let (mut tcp, mut tls) = accept_pg_ssl_connection(listener, server).unwrap();
+        let mut io = rustls::Stream::new(&mut tls, &mut tcp);
+        let mut header = [0; 4];
+        io.read_exact(&mut header).unwrap();
+        let len = u32::from_be_bytes(header) as usize;
+        io.read_exact(&mut vec![0; len.saturating_sub(4)]).unwrap();
+        io.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
+            .unwrap();
+        io.flush().unwrap();
+        loop {
+            let mut qhdr = [0; 5];
+            if io.read_exact(&mut qhdr).is_err() {
+                break;
+            }
+            if qhdr[0] == b'X' {
+                break;
+            }
+            assert_eq!(qhdr[0], b'Q');
+            let qlen = u32::from_be_bytes(qhdr[1..].try_into().unwrap()) as usize;
+            let mut query = vec![0; qlen.saturating_sub(4)];
+            io.read_exact(&mut query).unwrap();
+            let sql = std::str::from_utf8(&query).unwrap();
+            if sql.contains("pg_roles AS target_role") {
+                write_pg_row(&mut io, &["true"]);
+            } else if sql.contains("current_database()") {
+                write_pg_row(
+                    &mut io,
+                    &[
+                        "guardrails",
+                        "public",
+                        "16384",
+                        "grdr_operator",
+                        "grdr_operator",
+                    ],
+                );
+            }
+            io.write_all(&[b'Z', 0, 0, 0, 5, b'I']).unwrap();
+            io.flush().unwrap();
+        }
+    }
+
+    fn write_pg_row(io: &mut (impl std::io::Read + std::io::Write), cells: &[&str]) {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(cells.len() as u16).to_be_bytes());
+        for cell in cells {
+            body.extend_from_slice(&(cell.len() as i32).to_be_bytes());
+            body.extend_from_slice(cell.as_bytes());
+        }
+        let len = (4usize.saturating_add(body.len())) as u32;
+        io.write_all(b"D").unwrap();
+        io.write_all(&len.to_be_bytes()).unwrap();
+        io.write_all(&body).unwrap();
+    }
+
+    fn serve_pg_pairing(io: &mut (impl std::io::Read + std::io::Write), cells: &[&str]) {
+        let mut header = [0; 5];
+        io.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], b'Q');
+        let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let mut query = vec![0; len.saturating_sub(4)];
+        io.read_exact(&mut query).unwrap();
+        assert!(
+            std::str::from_utf8(&query)
+                .unwrap()
+                .contains("current_database()")
+        );
+        write_pg_row(io, cells);
+        io.write_all(&[b'Z', 0, 0, 0, 5, b'I']).unwrap();
+        io.flush().unwrap();
     }
 
     fn serve_pg_version(io: &mut (impl std::io::Read + std::io::Write)) {
@@ -916,6 +1008,10 @@ mod tests {
         ])
         .unwrap();
         io.flush().unwrap();
+    }
+
+    fn read_pg_terminate(io: &mut impl std::io::Read) {
+        let mut header = [0; 5];
         io.read_exact(&mut header).unwrap();
         assert_eq!(header[0], b'X');
     }
@@ -970,6 +1066,10 @@ mod tests {
         for (flag, value) in [
             ("--outbox-key-file", "outbox.key"),
             ("--nats-url", "nats://bus:4222"),
+            (
+                "--operator-postgres-dsn",
+                "postgres://grdr_operator@db/grdr",
+            ),
         ] {
             let explicit = cmd
                 .clone()
@@ -1013,10 +1113,24 @@ mod tests {
         let mut dist_opts = PreflightOptions::for_profile("distributed");
         dist_opts.postgres_dsn =
             Some("postgres://grdr@pg.example.test:5432/guardrails?sslmode=verify-full");
+        dist_opts.operator_postgres_dsn =
+            Some("postgres://grdr_operator@pg.example.test:5432/guardrails?sslmode=verify-full");
         dist_opts.nats_url = Some("tls://nats.example.test:4222");
         dist_opts.object_store_dir = Some(&obj_dir);
         let dist_ok = build_preflight_report(&dist_opts);
         assert_eq!(dist_ok.overall, CheckOutcome::Pass, "{:?}", dist_ok.checks);
+
+        let mut missing_op = PreflightOptions::for_profile("ha");
+        missing_op.postgres_dsn =
+            Some("postgres://grdr@pg.example.test:5432/guardrails?sslmode=verify-full");
+        missing_op.object_store_dir = Some(&obj_dir);
+        let missing_op_rep = build_preflight_report(&missing_op);
+        assert_eq!(missing_op_rep.overall, CheckOutcome::Fail);
+        assert!(missing_op_rep.checks.iter().any(|c| {
+            c.id.as_deref() == Some("PF-06")
+                && c.name == "postgres_operator_dsn"
+                && c.outcome == CheckOutcome::Fail
+        }));
 
         // Plain nats:// and non-verify-full sslmodes (require/verify-ca/prefer) must Fail.
         for bad_ssl in ["disable", "prefer", "require", "verify-ca"] {
@@ -1046,8 +1160,11 @@ mod tests {
         let pg_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let pg_addr = pg_listener.local_addr().unwrap();
         let srv_cfg_pg = srv_cfg.clone();
+        let srv_cfg_op = srv_cfg.clone();
+        let pg_listener_op = pg_listener.try_clone().unwrap();
         let pg_thread = std::thread::spawn(move || {
             serve_fresh_pg(&pg_listener, srv_cfg_pg);
+            serve_operator_pg(&pg_listener_op, srv_cfg_op);
         });
 
         let nats_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1104,10 +1221,13 @@ mod tests {
         });
 
         let live_pg = format!("postgres://grdr@{pg_addr}/guardrails?sslmode=verify-full");
+        let live_op_pg =
+            format!("postgres://grdr_operator@{pg_addr}/guardrails?sslmode=verify-full");
         let live_nats = format!("tls://{nats_addr}");
         let certs = vec![ca_path];
         let mut live_opts = PreflightOptions::for_profile("distributed");
         live_opts.postgres_dsn = Some(&live_pg);
+        live_opts.operator_postgres_dsn = Some(&live_op_pg);
         live_opts.nats_url = Some(&live_nats);
         live_opts.nats_credentials = Some(&credentials);
         live_opts.object_store_dir = Some(&obj_dir);
@@ -1328,12 +1448,17 @@ mod tests {
         std::fs::write(&ca_path, &pki.ca_pem).unwrap();
 
         let srv_cfg = tls_server_cfg(&pki);
+        let srv_cfg_op = srv_cfg.clone();
         let pg_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let pg_listener_op = pg_listener.try_clone().unwrap();
         let pg_addr = pg_listener.local_addr().unwrap();
         let pg_thread = std::thread::spawn(move || {
             serve_fresh_pg(&pg_listener, srv_cfg);
+            serve_operator_pg(&pg_listener_op, srv_cfg_op);
         });
         let pg_dsn = format!("postgres://grdr@{pg_addr}/guardrails?sslmode=verify-full");
+        let op_pg_dsn =
+            format!("postgres://grdr_operator@{pg_addr}/guardrails?sslmode=verify-full");
 
         let (s3_addr, s3_ok_thread) = spawn_s3_mock(
             tls_server_cfg(&pki),
@@ -1351,6 +1476,7 @@ mod tests {
         let certs = vec![ca_path];
         let mut ok_opts = PreflightOptions::for_profile("ha");
         ok_opts.postgres_dsn = Some(&pg_dsn);
+        ok_opts.operator_postgres_dsn = Some(&op_pg_dsn);
         ok_opts.boot_ca_pem = Some(&pki.ca_pem);
         ok_opts.object_store_endpoint = Some(&endpoint);
         ok_opts.object_store_bucket = Some("grdr-lake");
@@ -2525,6 +2651,7 @@ mod tests {
                 io.write_all(&row).unwrap();
                 io.flush().unwrap();
                 serve_empty_pg_ledger(&mut io);
+                read_pg_terminate(&mut io);
             });
 
             let certs = vec![ca_path.clone()];
@@ -2565,5 +2692,50 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn migrate_flags_debug_redacts_dsns() {
+        use clap::Parser;
+
+        #[derive(Debug, Parser)]
+        struct TestCli {
+            #[command(flatten)]
+            migrate: ServerMigrateArgs,
+        }
+
+        let mut pw_raw = [0u8; 12];
+        grdr_crypto::fill_random(&mut pw_raw).unwrap();
+        let pw = grdr_crypto::encode_lower_hex(&pw_raw);
+        let op_pw = format!("op-{pw}");
+        let mig_pw = format!("mig-{pw}");
+        let parsed = TestCli::parse_from([
+            "migrate",
+            "--schema",
+            "--postgres-dsn",
+            &format!("postgres://grdr_runtime:{pw}@db.example.invalid/grdr?sslmode=verify-full"),
+            "--migration-dsn",
+            &format!("postgres://grdr_owner:{mig_pw}@db.example.invalid/grdr?sslmode=verify-full"),
+        ]);
+        let dbg = format!("{parsed:?}");
+        assert!(!dbg.contains(&pw));
+        assert!(!dbg.contains(&mig_pw));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let parsed_import = TestCli::parse_from([
+            "migrate",
+            "--from-data-dir",
+            "/tmp/src",
+            "--postgres-dsn",
+            &format!("postgres://grdr_runtime:{pw}@db.example.invalid/grdr?sslmode=verify-full"),
+            "--operator-postgres-dsn",
+            &format!(
+                "postgres://grdr_operator:{op_pw}@db.example.invalid/grdr?sslmode=verify-full"
+            ),
+        ]);
+        let dbg_import = format!("{parsed_import:?}");
+        assert!(!dbg_import.contains(&pw));
+        assert!(!dbg_import.contains(&op_pw));
+        assert!(dbg_import.contains("[REDACTED]"));
     }
 }

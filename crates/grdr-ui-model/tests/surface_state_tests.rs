@@ -59,6 +59,7 @@ fn snapshot(agent_scan: AgentScanState) -> LiveSyncInput {
         kill_switch_active: false,
         daemon_degraded_reason: None,
         stale_bundle: None,
+        active_pack_ids: Vec::new(),
         spool_backlog: 0,
         receipts_total: 0,
         cluster_cap: 25,
@@ -127,6 +128,44 @@ fn figures_the_daemon_does_not_report_are_unavailable_never_invented() {
 }
 
 #[test]
+fn the_pack_figure_is_the_packs_the_daemon_reports_not_the_rule_list() {
+    let mut vm = user_vm();
+    let mut input = snapshot(AgentScanState::Complete);
+    input.rules = vec![RuleRowVm {
+        id: "listed.rule".to_owned(),
+        pack_id: "listed.pack".to_owned(),
+        title: "Listed".to_owned(),
+        description: String::new(),
+        target_pattern: "*".to_owned(),
+        mode: ModeLevel::Ask,
+        floor_mode: ModeLevel::Off,
+        locked: false,
+        effective_note: String::new(),
+    }];
+    input.active_pack_ids = vec!["org.team".to_owned()];
+    hydrate_from_live(&mut vm, input);
+    let pack = vm
+        .home
+        .tiles
+        .iter()
+        .find(|t| t.id == "tile-rules")
+        .expect("pack tile");
+    assert!(pack.metric.contains("org.team"), "{}", pack.metric);
+    assert!(!pack.metric.contains("listed.pack"), "{}", pack.metric);
+}
+
+#[test]
+fn the_version_and_stale_flag_the_daemon_reports_reach_the_screens() {
+    let mut vm = user_vm();
+    let mut input = snapshot(AgentScanState::Complete);
+    input.daemon_version = Some("1.4.2".to_owned());
+    input.stale_bundle = Some(true);
+    hydrate_from_live(&mut vm, input);
+    assert_eq!(vm.home.daemon_version, "1.4.2");
+    assert_eq!(vm.home.view_state, ViewState::Stale);
+}
+
+#[test]
 fn a_scanning_device_shows_no_coverage_figure() {
     let mut vm = user_vm();
     hydrate_from_live(&mut vm, snapshot(AgentScanState::Scanning));
@@ -163,8 +202,7 @@ fn setup_never_marks_a_step_done_that_the_screen_cannot_read() {
             .find(|step| step.id == id)
             .map(|step| step.state)
     };
-    assert_eq!(state_of("baseline-pack"), Some(SetupStepState::NotChecked));
-    assert_eq!(state_of("local-receipts"), Some(SetupStepState::NotChecked));
+    assert_eq!(state_of("policy-reached"), Some(SetupStepState::NotChecked));
     let done = vm
         .first_run
         .steps

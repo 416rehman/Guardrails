@@ -13,7 +13,7 @@ use serde_json::Value;
 use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 
 use crate::canary::HookHealthState;
-use crate::catalogue::{AgentCatalogue, AgentManifest};
+use crate::catalogue::{AgentCatalogue, AgentManifest, HookInstallLayout};
 use crate::hook_dialects::HookFormatState;
 use crate::install_entries::{
     HookTimeoutRounding, MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview,
@@ -24,6 +24,7 @@ use crate::install_journal::{
     PriorFile, detect_state_dir, read_journal_hook_command, restore_from_journal,
     write_journal_if_absent,
 };
+use crate::install_layout;
 use crate::parse::{json_contains_hook_command, read_json};
 
 static EMBEDDED_HOOK_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
@@ -186,32 +187,14 @@ pub fn hook_status_with_catalogue(
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
-    let mut candidates = vec![config_path.clone()];
-    for rel in &manifest.routes.config_paths {
-        if !rel.starts_with('$') && rel != &manifest.hook.config_rel && rel.ends_with(".json") {
-            candidates.push(safe_join_home(home_dir, rel)?);
+    let installed = match manifest.hook.install_layout {
+        HookInstallLayout::JsonFile => {
+            json_config_installed(manifest, home_dir, &config_path, hook_command, fs)?
         }
-    }
-
-    let mut installed = false;
-    for path in &candidates {
-        match fs.inspect_nofollow(path)? {
-            RegularEntryKind::Missing => continue,
-            RegularEntryKind::File => {
-                let val = read_json(path, fs).map_err(|e| format!("GRDR-AGENTS-0002: {e}"))?;
-                if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
-                    installed = true;
-                    break;
-                }
-            }
-            RegularEntryKind::Dir | RegularEntryKind::UnsafeOrOther => {
-                return Err(format!(
-                    "GRDR-AGENTS-0002: refusing symlink or non-regular hook config at {}",
-                    path.display()
-                ));
-            }
+        HookInstallLayout::PerEventExecutable | HookInstallLayout::PluginModule => {
+            install_layout::status_installed(manifest, home_dir, hook_command, fs)?
         }
-    }
+    };
 
     let (state, health) = match (HookFormatState::of(manifest), installed) {
         (HookFormatState::Declared { .. }, true) => {
@@ -234,6 +217,39 @@ pub fn hook_status_with_catalogue(
         installed,
         config_path,
     })
+}
+
+fn json_config_installed(
+    manifest: &AgentManifest,
+    home_dir: &Path,
+    config_path: &Path,
+    hook_command: &str,
+    fs: &dyn LocalFsPort,
+) -> Result<bool, String> {
+    let mut candidates = vec![config_path.to_path_buf()];
+    for rel in &manifest.routes.config_paths {
+        if !rel.starts_with('$') && rel != &manifest.hook.config_rel && rel.ends_with(".json") {
+            candidates.push(safe_join_home(home_dir, rel)?);
+        }
+    }
+    for path in &candidates {
+        match fs.inspect_nofollow(path)? {
+            RegularEntryKind::Missing => continue,
+            RegularEntryKind::File => {
+                let val = read_json(path, fs).map_err(|e| format!("GRDR-AGENTS-0002: {e}"))?;
+                if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
+                    return Ok(true);
+                }
+            }
+            RegularEntryKind::Dir | RegularEntryKind::UnsafeOrOther => {
+                return Err(format!(
+                    "GRDR-AGENTS-0002: refusing symlink or non-regular hook config at {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub fn hook_status_with_canary(
@@ -270,6 +286,9 @@ pub fn dry_run_hook_diff(
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
     HookFormatState::require(manifest)?;
+    if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+        return install_layout::dry_run_diff(manifest, home_dir, hook_command, fs);
+    }
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
     let before_content = read_existing_regular_config(&config_path, fs)?;
 
@@ -330,6 +349,9 @@ pub fn install_hook_with_catalogue(
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
     HookFormatState::require(manifest)?;
+    if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+        return install_layout::install(manifest, home_dir, state_dir, hook_command, dry_run, fs);
+    }
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
     let journal_path = HookTargetKind::from_manifest(manifest).journal_path(state_dir);
 
@@ -424,6 +446,9 @@ pub fn uninstall_hook_with_catalogue(
     fs: &dyn LocalFsPort,
 ) -> Result<HookInstallReport, String> {
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
+    if manifest.hook.install_layout != HookInstallLayout::JsonFile {
+        return install_layout::uninstall(manifest, home_dir, state_dir, hook_command, fs);
+    }
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
     let journal_path = HookTargetKind::from_manifest(manifest).journal_path(state_dir);
 

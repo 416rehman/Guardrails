@@ -6,6 +6,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::UpdateError;
+use crate::ceremony_custody::KeyCustody;
 pub use crate::mirror::{
     MirrorConvergenceReport, MirrorExportKind, MirrorExportPlan, evaluate_mirror_convergence,
     evaluate_mirror_convergence_scoped, plan_mirror_export,
@@ -21,6 +22,8 @@ pub struct CeremonyParticipant {
     pub participant_id: String,
     pub role: String,
     pub environment: String,
+    /// How the private key is held; hardware and KMS keys are named by their Keys back end.
+    pub custody: KeyCustody,
     pub key_id: String,
     pub public_key_b64: String,
     pub algorithm: SignatureAlgorithm,
