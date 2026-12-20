@@ -53,7 +53,7 @@ pub use openbao_http::{HttpTransit, OpenBaoEndpoint};
 pub use pkcs11::{Pkcs11Endpoint, Pkcs11Helper};
 pub use server_secrets::{
     KvSecretRecords, SERVER_SECRETS_NAMESPACE, SecretRecords, ServerSecret, ServerSecrets,
-    import_secret,
+    import_secret, open_secret_record,
 };
 pub use slot::OrgKeyState;
 

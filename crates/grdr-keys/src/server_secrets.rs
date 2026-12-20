@@ -119,6 +119,15 @@ impl ServerSecrets {
     }
 }
 
+/// Opens a wrapped record previously read from [`SecretRecords::read`].
+pub fn open_secret_record(
+    port: &dyn KeyPort,
+    secret: ServerSecret,
+    record: &str,
+) -> Result<SigningKeypair, KeyError> {
+    open_record(port, secret, record)
+}
+
 /// Stores `keypair` as `secret` unless a record already exists, and returns the key the store
 /// holds. The caller compares its key id with `keypair`'s to tell a repeat of the same import
 /// from a store that holds another key.

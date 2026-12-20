@@ -95,8 +95,19 @@ impl KeyBackendConfig {
     /// Reads the settings document `keys.config_file` and `grdr server keys --keys-config` name.
     pub fn from_json(text: &str) -> Result<Self, KeyError> {
         serde_json::from_str(text).map_err(|e| {
+            // serde_json diagnostics can echo raw field values from the settings file.
+            let kind = match e.classify() {
+                serde_json::error::Category::Io => "I/O error",
+                serde_json::error::Category::Syntax => "invalid JSON syntax",
+                serde_json::error::Category::Data => "invalid value or unknown key",
+                serde_json::error::Category::Eof => "unexpected end of input",
+            };
             KeyError::invalid(
-                format!("The Keys back end settings are not valid: {e}"),
+                format!(
+                    "The Keys back end settings are not valid ({kind} near line {}, column {}).",
+                    e.line(),
+                    e.column()
+                ),
                 "Fix the settings file; its form is in the grdr-keys README.",
             )
         })
@@ -276,5 +287,26 @@ mod tests {
     fn credential_names_cannot_traverse() {
         assert!(credential_path("../etc/shadow").is_err());
         assert!(credential_path("").is_err());
+    }
+
+    #[test]
+    fn from_json_error_does_not_echo_input_values() {
+        let probe = "sk-value-never-echo";
+        let err = KeyBackendConfig::from_json(&format!(r#"{{"backend":"{probe}"}}"#)).unwrap_err();
+        assert_eq!(err.failure, grdr_ports::KeyFailure::Invalid);
+        assert!(err.error.message.contains("invalid value or unknown key"));
+        assert!(err.error.message.contains("line 1"));
+        assert!(err.error.message.contains("column"));
+        assert!(!err.error.message.contains(probe), "{:?}", err.failure);
+
+        let syntax = KeyBackendConfig::from_json(&format!(r#"{{"backend":"local","x":{probe}"#))
+            .unwrap_err();
+        assert_eq!(syntax.failure, grdr_ports::KeyFailure::Invalid);
+        assert!(syntax.error.message.contains("invalid JSON syntax"));
+        assert!(
+            !syntax.error.message.contains(probe),
+            "{:?}",
+            syntax.failure
+        );
     }
 }

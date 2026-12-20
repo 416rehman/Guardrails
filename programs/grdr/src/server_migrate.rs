@@ -93,6 +93,7 @@ struct Plan {
     /// Read when `outbox_import` is set, and handed to the outbox import when the run
     /// connects.
     outbox_key: Option<AeadKey>,
+    keys: keys::PreparedKeys,
     dirs: ClusterDirs,
     chunk_bytes: usize,
     bus_batch: usize,
@@ -200,24 +201,25 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     } else {
         None
     };
+    let key_bounds = state::KeyFileBounds {
+        deployment_key_set_bytes: usize::try_from(limits.server.keys.max_deployment_key_set_bytes)
+            .unwrap_or(usize::MAX),
+        root_key_bytes: grdr_keys::max_root_key_file_bytes(
+            limits.server.keys.max_root_key_versions,
+        ),
+    };
+    let keys = keys::prepare(opts.keys_config, limits.server.keys)?;
     let plan = Plan {
         profile,
         inventory,
         outbox,
         outbox_import,
         outbox_key,
+        keys,
         dirs,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
         bus_batch: limits.server.relational.migration_bus_batch,
-        key_bounds: state::KeyFileBounds {
-            deployment_key_set_bytes: usize::try_from(
-                limits.server.keys.max_deployment_key_set_bytes,
-            )
-            .unwrap_or(usize::MAX),
-            root_key_bytes: grdr_keys::max_root_key_file_bytes(
-                limits.server.keys.max_root_key_versions,
-            ),
-        },
+        key_bounds,
     };
     copy::check_source_tables(plan.source(RELATIONAL_FILE)?)?;
     Ok(plan)
@@ -323,9 +325,9 @@ fn write_targets(
             "Inspect the target.",
         )));
     }
-    // Last before the commit, so a run that stops earlier has stored no key wrapped by a root
-    // key that only the discarded staging directory held.
-    match keys::import_into(plan, opts, t, &staged) {
+    // Last before the commit, so a run that stops earlier creates no root key and stores no
+    // wrapped server secret; once import begins, any generated root.key lives in state_dir.
+    match keys::import_into(plan, t, &staged) {
         Ok(imported) => verification.extend(imported),
         Err(err) => {
             staged.discard();

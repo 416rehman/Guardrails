@@ -872,6 +872,123 @@ fn migrate_interrupted_after_the_database_is_marked_resumes_only_from_the_same_i
 }
 
 #[test]
+fn failure_on_second_source_key_writes_no_server_secret_or_root_key() {
+    use grdr_keys::{KvSecretRecords, SecretRecords, ServerSecret};
+
+    let fx = Fixture::new("second-key-missing");
+    let targets = offline();
+    let plan = plan(&fx.opts("ha")).unwrap();
+    let staged = StagedPair::create(&fx.bucket, &fx.state(), &plan.inventory.fingerprint).unwrap();
+    std::fs::remove_file(fx.src.join("lake.kek")).unwrap();
+
+    let err = keys::import_into(&plan, &targets, &staged).unwrap_err();
+    staged.discard();
+    assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{err:?}");
+    let records = KvSecretRecords::new(targets.relational.as_ref(), ctx());
+    assert_eq!(records.read(ServerSecret::SigningKey).unwrap(), None);
+    assert_eq!(records.read(ServerSecret::LakeKek).unwrap(), None);
+    assert!(!fx.state().exists());
+}
+
+#[test]
+fn conflicting_second_target_secret_writes_no_first_secret() {
+    use grdr_keys::{KvSecretRecords, SecretRecords, ServerSecret};
+
+    let fx = Fixture::new("second-key-conflict");
+    let targets = offline();
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .keys;
+    let state_dir = fx.state();
+    let fingerprint = source::inspect_source(&fx.src).unwrap().fingerprint;
+    stage::prepare_stamped_target(&state_dir, &fingerprint).unwrap();
+    let port = grdr_keys::open_key_port(
+        &grdr_keys::KeyBackendConfig::default(),
+        &state_dir.join("root.key"),
+        &limits,
+    )
+    .unwrap();
+    let records = KvSecretRecords::new(targets.relational.as_ref(), ctx());
+    let other_kek = grdr_crypto::SigningKeypair::generate().unwrap();
+    grdr_keys::import_secret(port.as_ref(), &records, ServerSecret::LakeKek, other_kek).unwrap();
+    drop(port);
+
+    let mut resume = fx.opts("ha");
+    resume.resume = true;
+    let plan = plan(&resume).unwrap();
+    let staged = StagedPair::create(&fx.bucket, &state_dir, &plan.inventory.fingerprint).unwrap();
+    let err = keys::import_into(&plan, &targets, &staged).unwrap_err();
+    staged.discard();
+    assert_eq!(err.code, CODE_MIGRATE_TARGET_NOT_EMPTY, "{err:?}");
+    assert_eq!(records.read(ServerSecret::SigningKey).unwrap(), None);
+}
+
+#[test]
+fn resume_after_staged_commit_reuses_target_root_key_without_foreign_key_error() {
+    let fx = Fixture::new("resume-root-key");
+    let targets = offline();
+    let first_plan = plan(&fx.opts("ha")).unwrap();
+    let fingerprint = first_plan.inventory.fingerprint.clone();
+    let lease = target::take_import_lease(targets.leases.as_ref(), &fingerprint).unwrap();
+    assert!(lease.fresh);
+    target::write_marker(
+        &targets.relational,
+        &ctx(),
+        MarkerState::InProgress,
+        &fx.src.display().to_string(),
+        &fingerprint,
+    )
+    .unwrap();
+    let staged = StagedPair::create(&fx.bucket, &fx.state(), &fingerprint).unwrap();
+    let orgs = vec![ctx()];
+    copy_everything(&first_plan, &orgs, Some(&targets), Some(&staged)).unwrap();
+    keys::import_into(&first_plan, &targets, &staged).unwrap();
+    staged.commit().unwrap();
+    assert!(fx.state().join("root.key").is_file());
+
+    // Simulate a crash after staged.commit() before MarkerState::Complete and lease release.
+    let mut resume = fx.opts("ha");
+    resume.resume = true;
+    let report = migrate_with_targets(&resume, &targets).unwrap();
+    assert!(
+        report.verification.iter().all(ParityRecord::matches),
+        "{report:?}"
+    );
+    assert_keys_imported(&fx, &targets, &fx.state());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
+fn bad_or_unreachable_keys_config_fails_before_mutating_targets() {
+    let fx = Fixture::new("bad-keys-config");
+    let targets = offline();
+
+    let mut malformed = fx.opts("ha");
+    malformed.keys_config = Some(r#"{"backend":"sk-should-not-echo"}"#);
+    let err = migrate_with_targets(&malformed, &targets).unwrap_err();
+    assert_eq!(err.code, grdr_ports::CODE_KEYS_CONFIG, "{err:?}");
+    assert!(!err.message.contains("sk-should-not-echo"), "{err:?}");
+    assert!(!fx.bucket.exists());
+    assert!(!fx.state().exists());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+
+    let missing_socket = fx.base.join("missing-pkcs11.sock");
+    let cfg = serde_json::json!({
+        "backend": "pkcs11",
+        "socket": missing_socket,
+    })
+    .to_string();
+    let mut unreachable = fx.opts("ha");
+    unreachable.keys_config = Some(&cfg);
+    let err = migrate_with_targets(&unreachable, &targets).unwrap_err();
+    assert!(err.code.starts_with("GRDR-KEYS-"), "{err:?}");
+    assert!(!fx.bucket.exists());
+    assert!(!fx.state().exists());
+    assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
+}
+
+#[test]
 fn staged_pair_rolls_back_the_object_store_when_the_state_dir_cannot_move() {
     let fx = Fixture::new("commit");
     let earlier = fx.bucket.join("earlier.json");
