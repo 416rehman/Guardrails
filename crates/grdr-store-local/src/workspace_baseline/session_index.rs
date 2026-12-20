@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use super::blobs::io_error;
 use super::error::BaselineError;
 use super::records::Lifecycle;
-use super::store::{BLOBS_DIR, CAPTURES_DIR, WorkspaceBaselineStore};
+use super::store::{BLOBS_DIR, CAPTURES_DIR, SNAPSHOT_ID_PREFIX, WorkspaceBaselineStore};
 use crate::fs_hardening::is_symlink_or_reparse;
 
-const MAX_SNAPSHOT_DIRS_SCAN: usize = 1_024;
+pub(super) const MAX_SNAPSHOT_DIRS_SCAN: usize = 1_024;
 
 pub(crate) struct RecordingSnapshot {
     pub snapshot_id: String,
@@ -53,6 +53,29 @@ impl SessionIndex {
 }
 
 impl WorkspaceBaselineStore {
+    /// Rejects creating another snapshot when the store already holds `MAX_SNAPSHOT_DIRS_SCAN`
+    /// `wb_*` entries, so `adopt_recording` never silently outgrows its scan ceiling.
+    pub(super) fn ensure_snapshot_dir_capacity(&self) -> Result<(), BaselineError> {
+        let entries = fs::read_dir(&self.dir).map_err(|err| io_error("list", &self.dir, &err))?;
+        let mut count: usize = 0;
+        for entry in entries {
+            let entry = entry.map_err(|err| io_error("list", &self.dir, &err))?;
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(SNAPSHOT_ID_PREFIX)
+            {
+                count = count.saturating_add(1);
+                if count >= MAX_SNAPSHOT_DIRS_SCAN {
+                    return Err(BaselineError::Record(format!(
+                        "store exceeds {MAX_SNAPSHOT_DIRS_SCAN} snapshot directories"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Scans published `wb_*` snapshot directories into the index on cache miss, bounded by
     /// `MAX_SNAPSHOT_DIRS_SCAN`. Does not skip scans based on coarse directory mtime ticks.
     pub(super) fn adopt_recording(
@@ -70,7 +93,7 @@ impl WorkspaceBaselineStore {
             let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            if !id.starts_with("wb_") {
+            if !id.starts_with(SNAPSHOT_ID_PREFIX) {
                 continue;
             }
             scanned = scanned.saturating_add(1);

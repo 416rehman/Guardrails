@@ -212,31 +212,16 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         )));
     }
     if final_verdict == Verdict::Allow
-        && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
-            || receipt.reason.contains("obligation:snapshot"))
+        && let Err(reason) = crate::egress_controls::enforce_relay_snapshot_obligation(
+            &state,
+            &reg.session_id,
+            &receipt,
+            parsed_req.as_ref(),
+        )
+        .await
     {
-        let extracted = parsed_req.as_ref().map_or(Ok(Vec::new()), |r| {
-            grdr_llm_proto::egress_controls::extract_file_targets_from_json(&r.arguments)
-        });
-        match extracted {
-            Ok(snapshot_targets) => {
-                if let Err((rule_code, detail)) =
-                    crate::egress_controls::enforce_snapshot_for_state(
-                        &state,
-                        &reg.session_id,
-                        &snapshot_targets,
-                    )
-                    .await
-                {
-                    final_verdict = Verdict::Deny;
-                    denial_reason = format!("{rule_code}: {detail}");
-                }
-            }
-            Err(reason) => {
-                final_verdict = Verdict::Deny;
-                denial_reason = format!("policy.obligation-unmet: GRDR-PROXY-0003: {reason}");
-            }
-        }
+        final_verdict = Verdict::Deny;
+        denial_reason = reason;
     }
     if final_verdict != Verdict::Allow {
         return (

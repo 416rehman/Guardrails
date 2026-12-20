@@ -311,11 +311,11 @@ fn restore_needs_a_frozen_snapshot_and_a_frozen_snapshot_stops_recording() -> Te
 #[test]
 fn capture_refuses_what_it_cannot_keep() -> TestResult {
     let sandbox = Sandbox::seeded()?;
-    sandbox.write("big.bin", &"x".repeat(64))?;
     let mut small = limits()?;
     small.file_max_bytes = 32;
     let store = sandbox.store_with(small)?;
     store.create("sess-1", &sandbox.workspace(), 10)?;
+    sandbox.write("big.bin", &"x".repeat(64))?;
 
     let too_large = store.capture("sess-1", &names(&["big.bin"])).err();
     assert!(matches!(

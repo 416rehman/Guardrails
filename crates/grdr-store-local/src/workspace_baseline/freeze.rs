@@ -68,7 +68,7 @@ impl WorkspaceBaselineStore {
             excluded_keys: &self.excluded_keys,
             store_dir: &self.dir,
             files_max: self.limits.files_max,
-            max_hash_bytes: self.limits.snapshot_max_bytes,
+            max_hash_bytes: self.limits.file_max_bytes,
         })?;
         let frozen = Lifecycle::Frozen {
             frozen_at_ms: now_ms(),

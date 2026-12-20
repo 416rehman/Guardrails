@@ -16,6 +16,7 @@ const SINGLE_FILE_TARGET_KEYS: &[&str] = &[
     "path",
     "file_path",
     "file",
+    "target",
     "target_path",
     "source_path",
     "dest_path",
@@ -185,8 +186,9 @@ pub fn is_synthetic_or_url_target(raw: &str) -> bool {
 }
 
 /// Extracts concrete file path targets structurally from a JSON tool argument payload.
-/// Skips URLs, synthetic prefixes, and empty strings, preserving order without duplicates.
-/// Returns an error if nesting depth or distinct target count exceeds the safety bound.
+/// Skips non-file URLs, synthetic prefixes, and empty strings, preserving order without duplicates.
+/// Returns an error on `file://` URIs or when nesting depth or distinct target count exceeds the
+/// safety bound.
 pub fn extract_file_targets_from_json(
     value: &serde_json::Value,
 ) -> Result<Vec<String>, &'static str> {
@@ -204,10 +206,13 @@ fn push_file_target(
     seen: &mut BTreeSet<String>,
     out: &mut Vec<String>,
 ) -> Result<(), &'static str> {
-    if is_synthetic_or_url_target(raw) {
+    let trimmed = raw.trim();
+    if trimmed.to_ascii_lowercase().starts_with("file://") {
+        return Err("file:// URI targets are unsupported for snapshot capture");
+    }
+    if is_synthetic_or_url_target(trimmed) {
         return Ok(());
     }
-    let trimmed = raw.trim();
     if seen.contains(trimmed) {
         return Ok(());
     }
@@ -446,5 +451,25 @@ mod tests {
         assert!(is_synthetic_or_url_target("production-target:foo"));
         assert!(is_synthetic_or_url_target("  "));
         assert!(!is_synthetic_or_url_target("src/lib.rs"));
+    }
+
+    #[test]
+    fn file_target_extraction_includes_target_key_and_rejects_file_uris() {
+        let with_target = serde_json::json!({
+            "path": "src/ok.rs",
+            "target": "src/secret.rs",
+        });
+        assert_eq!(
+            extract_file_targets_from_json(&with_target),
+            Ok(vec!["src/ok.rs".to_owned(), "src/secret.rs".to_owned()])
+        );
+        let with_file_uri = serde_json::json!({
+            "paths": ["src/ok.rs", "file:///workspace/secret.txt"],
+        });
+        assert!(extract_file_targets_from_json(&with_file_uri).is_err());
+        let with_upper_file_uri = serde_json::json!({
+            "target": "FILE://localhost/etc/passwd",
+        });
+        assert!(extract_file_targets_from_json(&with_upper_file_uri).is_err());
     }
 }

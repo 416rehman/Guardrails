@@ -52,7 +52,7 @@ impl WorkspaceBaselineStore {
                 reason,
             }))
         };
-        let current = match current_state(abs, self.limits.snapshot_max_bytes) {
+        let current = match current_state(abs, self.limits.file_max_bytes) {
             Ok(state) => state,
             Err(BaselineError::NotRegular(_)) => return Ok(PathOutcome::ChangedAfterFreeze),
             Err(BaselineError::FileTooLarge { .. }) => {
@@ -118,7 +118,7 @@ impl WorkspaceBaselineStore {
                     root,
                     abs,
                     expected_current,
-                    self.limits.snapshot_max_bytes,
+                    self.limits.file_max_bytes,
                 )?;
                 if !still_matches {
                     return Ok(PathOutcome::ChangedAfterFreeze);

@@ -325,3 +325,65 @@ fn restore_strips_setuid_and_setgid_bits() -> TestResult {
     assert_eq!(mode, 0o0755);
     Ok(())
 }
+
+#[test]
+fn create_rejects_at_snapshot_dir_limit_without_leaving_staging_dir() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "alpha")?;
+    let store_dir = sandbox.root.join("store");
+    for i in 0..1_024_usize {
+        fs::create_dir(store_dir.join(format!("wb_{i:032x}")))?;
+    }
+    let store = sandbox.store_with(limits()?)?;
+    let err = store
+        .create("sess-full", &sandbox.ws(), 10)
+        .expect_err("1025th snapshot must be rejected before staging");
+    assert!(matches!(err, BaselineError::Record(_)), "got {err:?}");
+    let staging_left = fs::read_dir(&store_dir)?
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().starts_with(".staging-"));
+    assert!(!staging_left, "no staging dir may be created when full");
+    Ok(())
+}
+
+#[test]
+fn create_freeze_and_restore_enforce_file_max_bytes() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut lim = limits()?;
+    lim.file_max_bytes = 64;
+    lim.snapshot_max_bytes = 4_096;
+    let store = sandbox.store_with(lim)?;
+
+    let oversized = "x".repeat(128);
+    sandbox.write("big.txt", &oversized)?;
+    let create_err = store
+        .create("sess-big", &sandbox.ws(), 10)
+        .expect_err("create must reject file over file_max_bytes");
+    assert!(matches!(
+        create_err,
+        BaselineError::FileTooLarge { max: 64, .. }
+    ));
+
+    sandbox.write("big.txt", "small")?;
+    let snap = store.create("sess-big", &sandbox.ws(), 11)?;
+    store.capture("sess-big", &["big.txt".to_owned()])?;
+    sandbox.write("big.txt", &oversized)?;
+    let freeze_err = store
+        .freeze(&snap.snapshot_id)
+        .expect_err("freeze must reject file over file_max_bytes");
+    assert!(matches!(
+        freeze_err,
+        BaselineError::FileTooLarge { max: 64, .. }
+    ));
+
+    sandbox.write("big.txt", "changed")?;
+    store.freeze(&snap.snapshot_id)?;
+    sandbox.write("big.txt", &oversized)?;
+    let receipt = store.restore(&snap.snapshot_id, &[])?;
+    assert_eq!(receipt.not_restorable.len(), 1);
+    assert_eq!(
+        receipt.not_restorable[0].reason,
+        NotRestorableReason::TooLargeToKeep
+    );
+    Ok(())
+}

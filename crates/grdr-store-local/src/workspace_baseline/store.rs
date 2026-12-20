@@ -41,7 +41,7 @@ pub(super) const BLOBS_DIR: &str = "blobs";
 pub(super) const RESTORES_DIR: &str = "restores";
 pub(super) const SMALL_RECORD_MAX_BYTES: u64 = 65_536;
 const MAX_SESSION_ID_BYTES: usize = 128;
-const SNAPSHOT_ID_PREFIX: &str = "wb_";
+pub(super) const SNAPSHOT_ID_PREFIX: &str = "wb_";
 const SNAPSHOT_ID_RANDOM_BYTES: usize = 16;
 
 pub(super) struct StoreGuard<'a> {
@@ -117,6 +117,7 @@ impl WorkspaceBaselineStore {
         if let Some(existing) = guard.index.recording_id(session_id) {
             return Err(BaselineError::SessionHasSnapshot(existing.to_owned()));
         }
+        self.ensure_snapshot_dir_capacity()?;
         verify_root_dir(root_path)?;
         let root = fs::canonicalize(root_path)
             .map_err(|_| BaselineError::Root(redact_path_label(root_path)))?;
@@ -132,7 +133,7 @@ impl WorkspaceBaselineStore {
             excluded_keys: &self.excluded_keys,
             store_dir: &self.dir,
             files_max: self.limits.files_max,
-            max_hash_bytes: self.limits.snapshot_max_bytes,
+            max_hash_bytes: self.limits.file_max_bytes,
         })?;
         let header = Header {
             snapshot_id: new_snapshot_id()?,
@@ -144,7 +145,7 @@ impl WorkspaceBaselineStore {
         };
         let snapshot_dir = self.snapshot_path(&header.snapshot_id)?;
         let staging_dir = self.dir.join(format!(".staging-{}", header.snapshot_id));
-        fs::create_dir(&staging_dir).map_err(|err| io_error("create", &staging_dir, &err))?;
+        ensure_private_dir_all(&staging_dir).map_err(BaselineError::Io)?;
         let init_res = (|| -> Result<(), BaselineError> {
             for sub in [CAPTURES_DIR, BLOBS_DIR, RESTORES_DIR] {
                 let sub_path = staging_dir.join(sub);

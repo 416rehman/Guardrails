@@ -134,7 +134,7 @@ impl WorkspaceBaselineStore {
             &receipt.restored,
             &manifest,
             &captures,
-            self.limits.snapshot_max_bytes,
+            self.limits.file_max_bytes,
         ) {
             Ok(digest) => digest,
             Err(err) => {

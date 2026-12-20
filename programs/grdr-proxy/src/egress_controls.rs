@@ -320,3 +320,29 @@ pub(crate) async fn enforce_snapshot_for_state<C: crate::ProxyDecisionClient + '
         )
     })?
 }
+
+/// Checks whether a relay receipt demands a snapshot obligation and enforces it over any JSON
+/// file targets extracted from `parsed_req`. Returns `Err(reason)` when the action must be denied.
+pub(crate) async fn enforce_relay_snapshot_obligation<C: crate::ProxyDecisionClient + 'static>(
+    state: &crate::router::ProxyGatewayState<C>,
+    session_id: &str,
+    receipt: &grdr_model::DecisionReceipt,
+    parsed_req: Option<&grdr_mcp_proto::McpRequest>,
+) -> Result<(), String> {
+    if receipt.rule_id.as_deref() != Some("obligation.snapshot")
+        && !receipt.reason.contains("obligation:snapshot")
+    {
+        return Ok(());
+    }
+    let extracted = parsed_req.map_or(Ok(Vec::new()), |r| {
+        grdr_llm_proto::egress_controls::extract_file_targets_from_json(&r.arguments)
+    });
+    match extracted {
+        Ok(snapshot_targets) => enforce_snapshot_for_state(state, session_id, &snapshot_targets)
+            .await
+            .map_err(|(rule_code, detail)| format!("{rule_code}: {detail}")),
+        Err(reason) => Err(format!(
+            "policy.obligation-unmet: GRDR-PROXY-0003: {reason}"
+        )),
+    }
+}
