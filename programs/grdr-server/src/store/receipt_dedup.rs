@@ -117,6 +117,21 @@ impl AppState {
                     tracing::error!(code = %err.code, session_id = %summary.id, "failed to delete session summary during ingest rollback");
                 }
             }
+            for (org_id, next_state) in &staged.detections.detect {
+                match guard.detections.detect.get(org_id) {
+                    None => {
+                        if let Err(err) = storage.delete_detect_state(org_id) {
+                            tracing::error!(code = %err.code, org_id = %org_id, "failed to delete detect state during ingest rollback");
+                        }
+                    }
+                    Some(prior_state) if prior_state != next_state => {
+                        if let Err(err) = storage.persist_detect_state(org_id, prior_state) {
+                            tracing::error!(code = %err.code, org_id = %org_id, "failed to restore detect state during ingest rollback");
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
         }
         dedup.rollback(self);
     }

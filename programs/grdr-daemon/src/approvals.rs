@@ -597,6 +597,7 @@ pub(crate) mod tests {
                 reason_template: String::new(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         });
@@ -800,6 +801,7 @@ pub(crate) mod tests {
                     reason_template: String::new(),
                     cedar: None,
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             });
@@ -1191,6 +1193,7 @@ pub(crate) mod tests {
                     reason_template: String::new(),
                     cedar: None,
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             });
@@ -1561,6 +1564,7 @@ pub(crate) mod tests {
                     reason_template: String::new(),
                     cedar: None,
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             });
@@ -2054,6 +2058,7 @@ pub(crate) mod tests {
                     reason_template: String::new(),
                     cedar: None,
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             });
@@ -2238,6 +2243,7 @@ pub(crate) mod tests {
                         "@id(\"local.sub.child\")\nforbid(principal, action, resource);".into(),
                     ),
                 }],
+                declared_reads: Default::default(),
                 key_id: None,
                 signature: None,
             };

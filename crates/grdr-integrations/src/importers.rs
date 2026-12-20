@@ -304,6 +304,7 @@ fn watch_pack(id: &str, name: &str, rules: Vec<PolicyRule>) -> PolicyPack {
         version: "0.1.0-draft".to_owned(),
         channel: "organisation".to_owned(),
         rules,
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }

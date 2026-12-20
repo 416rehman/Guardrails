@@ -58,6 +58,10 @@ pub mod key_purpose;
 #[cfg(feature = "runtime")]
 pub mod log_safe;
 #[cfg(feature = "runtime")]
+pub mod mcp_facts;
+#[cfg(feature = "runtime")]
+pub mod org_intel;
+#[cfg(feature = "runtime")]
 pub mod policy;
 #[cfg(feature = "runtime")]
 mod policy_audit;
@@ -126,6 +130,13 @@ pub use inventory_summary::{AgentKindCount, AgentProtection, InventorySummary};
 pub use key_purpose::*;
 #[cfg(feature = "runtime")]
 pub use log_safe::*;
+#[cfg(feature = "runtime")]
+pub use mcp_facts::{
+    MAX_MCP_ATTR_BYTES, McpAttemptFacts, McpFactsError, McpServerIdError, McpTransport,
+    canonicalize_mcp_server_id, has_url_userinfo, target_matches_server_id,
+};
+#[cfg(feature = "runtime")]
+pub use org_intel::*;
 #[cfg(feature = "runtime")]
 pub use policy::*;
 #[cfg(feature = "runtime")]

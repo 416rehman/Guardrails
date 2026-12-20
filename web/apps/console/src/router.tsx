@@ -221,6 +221,7 @@ function FirstRunRouteView() {
       devices={snapshot.devices}
       onOpenEntity={onOpenEntity}
       onNavigateCompliance={() => onNavigateRoute("settings.frameworks")}
+      onNavigate={onNavigateRoute}
       onChanged={invalidateAll}
     />
   );
