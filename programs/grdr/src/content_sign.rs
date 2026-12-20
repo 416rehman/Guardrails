@@ -5,18 +5,17 @@
 
 use std::path::{Path, PathBuf};
 
-use grdr_crypto::SigningKeypair;
+use grdr_crypto::{KeyFileScope, SigningKeypair, read_verified_key_bytes};
 use grdr_identity::keystore::OsKeystore;
 use grdr_identity::secret_store::SecretStore as _;
 use serde::Serialize;
 use zeroize::Zeroize as _;
 
-use grdr_core::detect::pack_lint::load_detection_pack_manifest;
+use grdr_core::detect::pack_lint::{cli_limits, load_detection_pack_manifest};
 use grdr_core::detect::pack_sig::{
     build_signed_pack_document, is_project_release_signer, is_reserved_official_pack_id,
     verify_pack_signature_json, verify_pack_signature_json_with_trust_file,
 };
-use grdr_schema::limits::load_embedded_limits;
 
 use crate::fs_safe;
 
@@ -60,6 +59,7 @@ pub fn sign_detection_pack(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or(default_signer_ref);
+    validate_signer_ref(&signer_ref)?;
     ensure_signer_may_sign(&manifest.id, &signer_ref, &keypair.public_key_b64())?;
     let out_path = resolve_signature_path(pack_dir, out_override)?;
 
@@ -76,10 +76,8 @@ pub fn sign_detection_pack(
         .map_err(|e| format!("failed serializing signature.json: {e}"))?;
     json_text.push('\n');
 
-    let self_trust_roots = format!(
-        "format = \"grdr.trust-roots.v1\"\n\n[[signers]]\nsigner_ref = \"{}\"\nverifier_ed25519_b64 = \"{}\"\nstatus = \"active\"\n",
-        sig_doc.signer_ref, sig_doc.verifier_ed25519_b64
-    );
+    let self_trust_roots =
+        serialize_self_trust_roots(&sig_doc.signer_ref, &sig_doc.verifier_ed25519_b64)?;
     verify_pack_signature_json(&json_text, &self_trust_roots, &manifest.id)
         .map_err(|e| format!("self-verification failed: {e}"))?;
     // The document and the file digests it covers were built from the same read of the pack, so
@@ -101,6 +99,46 @@ pub fn sign_detection_pack(
         files_signed: sig_doc.files.len(),
         signature_path: out_path.display().to_string(),
     })
+}
+
+const MAX_SIGNER_REF_CHARS: usize = 128;
+
+fn validate_signer_ref(signer_ref: &str) -> Result<(), String> {
+    if signer_ref.is_empty()
+        || signer_ref.len() > MAX_SIGNER_REF_CHARS
+        || !signer_ref
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err("signer_ref must be 1-128 ASCII letters, digits, '.', '_', or '-'".to_owned());
+    }
+    Ok(())
+}
+
+fn serialize_self_trust_roots(
+    signer_ref: &str,
+    verifier_ed25519_b64: &str,
+) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct SignerEntry<'a> {
+        signer_ref: &'a str,
+        verifier_ed25519_b64: &'a str,
+        status: &'static str,
+    }
+    #[derive(Serialize)]
+    struct SelfRoots<'a> {
+        format: &'static str,
+        signers: Vec<SignerEntry<'a>>,
+    }
+    toml::to_string(&SelfRoots {
+        format: "grdr.trust-roots.v1",
+        signers: vec![SignerEntry {
+            signer_ref,
+            verifier_ed25519_b64,
+            status: "active",
+        }],
+    })
+    .map_err(|e| format!("failed serializing self trust-roots TOML: {e}"))
 }
 
 /// Reserved official pack ids are signed only by the project release signer.
@@ -146,11 +184,18 @@ fn resolve_signature_path(pack_dir: &Path, out_override: Option<&Path>) -> Resul
         .file_name()
         .ok_or_else(|| format!("`--out` `{}` has no file name", out.display()))?;
     let target = parent_real.join(file_name);
-    if target.starts_with(&pack_real) && target != pack_real.join(SIGNATURE_FILE_NAME) {
-        return Err(format!(
-            "`--out` inside the pack directory must be `{SIGNATURE_FILE_NAME}`, not `{}`",
-            out.display()
-        ));
+    if target.starts_with(&pack_real) {
+        let name_utf8 = file_name
+            .to_str()
+            .ok_or_else(|| format!("`--out` `{}` filename is not valid UTF-8", out.display()))?;
+        let is_exact_sig =
+            target == pack_real.join(SIGNATURE_FILE_NAME) && name_utf8 == SIGNATURE_FILE_NAME;
+        if !is_exact_sig {
+            return Err(format!(
+                "`--out` inside the pack directory must be `{SIGNATURE_FILE_NAME}`, not `{}`",
+                out.display()
+            ));
+        }
     }
     Ok(out.to_path_buf())
 }
@@ -183,13 +228,18 @@ fn classify_key_reference(key_ref: &str) -> Result<KeyOrigin, String> {
         || trimmed.starts_with('.')
         || trimmed.ends_with(".key")
         || trimmed.ends_with(".b64")
-        || trimmed.ends_with(".seed")
-        || fs_safe::path_exists_nofollow(path).unwrap_or(false);
+        || trimmed.ends_with(".seed");
     if looks_like_file {
-        Ok(KeyOrigin::File(path.to_path_buf()))
-    } else {
-        Ok(KeyOrigin::OsKeystore(trimmed.to_owned()))
+        return Ok(KeyOrigin::File(path.to_path_buf()));
     }
+    if fs_safe::path_exists_nofollow(path)
+        .map_err(|e| format!("cannot inspect `--key` path `{trimmed}`: {e}"))?
+    {
+        return Err(format!(
+            "ambiguous `--key` reference `{trimmed}` matches an existing local path; pass `file:{trimmed}` or `keystore:{trimmed}`"
+        ));
+    }
+    Ok(KeyOrigin::OsKeystore(trimmed.to_owned()))
 }
 
 fn load_signing_key(
@@ -210,29 +260,12 @@ fn load_signing_key(
 }
 
 fn load_keypair_from_file(path: &Path) -> Result<SigningKeypair, String> {
-    fs_safe::verify_regular_non_reparse(path)
-        .map_err(|e| format!("signing key `{}` is missing or unsafe: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let meta = std::fs::symlink_metadata(path)
-            .map_err(|e| format!("cannot inspect `{}`: {e}", path.display()))?;
-        if (meta.permissions().mode() & 0o077) != 0 {
-            return Err(format!(
-                "signing key `{}` must restrict group/other access (0600)",
-                path.display()
-            ));
-        }
-    }
-    let max_key_bytes = load_embedded_limits()
-        .map_err(|e| format!("embedded limits unavailable: {e}"))?
-        .cli
-        .content_sign_key_max_bytes;
-    let mut raw = fs_safe::read_bounded_regular(path, max_key_bytes)
-        .map_err(|e| format!("cannot read signing key `{}`: {e}", path.display()))?;
-    let res = decode_seed_bytes(&raw);
-    raw.zeroize();
-    res
+    let max_key_bytes = usize::try_from(cli_limits()?.content_sign_key_max_bytes)
+        .map_err(|_| "content_sign_key_max_bytes exceeds platform usize".to_owned())?;
+    let raw = read_verified_key_bytes(path, max_key_bytes, KeyFileScope::User)
+        .map_err(|e| format!("signing key `{}` is missing or unsafe: {e}", path.display()))?
+        .ok_or_else(|| format!("signing key `{}` does not exist", path.display()))?;
+    decode_seed_bytes(&raw)
 }
 
 fn load_keypair_from_keystore(
@@ -323,4 +356,73 @@ pub(crate) fn store_signing_key_in_keystore(
     let res = runtime.block_on(store.store_secret(key_name, seed_b64.as_bytes()));
     runtime.shutdown_background();
     res.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::{
+        KeyOrigin, classify_key_reference, load_keypair_from_file, resolve_signature_path,
+        serialize_self_trust_roots, validate_signer_ref,
+    };
+
+    #[test]
+    fn key_reference_rejects_ambiguous_bare_file_and_propagates_symlink_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-sign-keyref-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let prev = std::env::current_dir().ok();
+        let _ = std::env::set_current_dir(&dir);
+
+        assert_eq!(
+            classify_key_reference("missing-key-name").ok(),
+            Some(KeyOrigin::OsKeystore("missing-key-name".to_owned()))
+        );
+        assert_eq!(
+            classify_key_reference("keystore:bare").ok(),
+            Some(KeyOrigin::OsKeystore("bare".to_owned()))
+        );
+        assert_eq!(
+            classify_key_reference("file:bare").ok(),
+            Some(KeyOrigin::File("bare".into()))
+        );
+
+        let _ = fs::write(dir.join("bare"), b"placeholder");
+        let err = classify_key_reference("bare").unwrap_err();
+        assert!(err.contains("ambiguous"), "unexpected error: {err}");
+
+        #[cfg(unix)]
+        {
+            let link_path = dir.join("linkkey");
+            let _ = std::os::unix::fs::symlink(dir.join("bare"), &link_path);
+            assert!(classify_key_reference("linkkey").is_err());
+        }
+
+        if let Some(p) = prev {
+            let _ = std::env::set_current_dir(p);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signer_ref_and_out_path_enforce_safe_identifiers_and_casing() {
+        assert!(validate_signer_ref("org-signer_v1.2").is_ok());
+        assert!(validate_signer_ref("bad\"quote").is_err());
+        assert!(validate_signer_ref("bad\nline").is_err());
+        assert!(validate_signer_ref("").is_err());
+        let toml_out = serialize_self_trust_roots("org-v1", "AAAA").unwrap_or_default();
+        assert!(grdr_core::detect::pack_sig::parse_trust_roots_toml(&toml_out).is_err());
+
+        let dir =
+            std::env::temp_dir().join(format!("grdr-sign-out-{}", uuid::Uuid::now_v7().simple()));
+        let _ = fs::create_dir_all(&dir);
+        let mixed = dir.join("Signature.json");
+        assert!(resolve_signature_path(&dir, Some(&mixed)).is_err());
+        assert!(resolve_signature_path(&dir, Some(&dir.join("signature.json"))).is_ok());
+        assert!(load_keypair_from_file(&dir.join("nope.key")).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

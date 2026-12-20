@@ -120,7 +120,7 @@ pub fn parse_detection_fixtures_yaml(
         let map = item.as_map().ok_or_else(|| {
             DetectError::InvalidRule(format!("fixture entry must be mapping in `{source_label}`"))
         })?;
-        for key in map.keys().filter(|_| !flat) {
+        for key in map.keys().filter(|_| !flat || map.contains_key("events")) {
             if !matches!(
                 key.as_str(),
                 "id" | "rule_id" | "expect_match" | "payload" | "events" | "description"

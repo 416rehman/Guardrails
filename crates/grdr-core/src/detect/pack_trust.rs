@@ -157,14 +157,24 @@ pub(crate) fn verify_pack_ed25519_strict(
             "signature domain contains NUL byte".into(),
         ));
     }
+    if public_key_b64.trim() != public_key_b64 {
+        return Err(DetectError::ResponseBreaker(
+            "Ed25519 key contains surrounding whitespace".into(),
+        ));
+    }
     let pub_vec = B64
-        .decode(public_key_b64.trim())
+        .decode(public_key_b64)
         .map_err(|e| DetectError::ResponseBreaker(format!("invalid Ed25519 key base64: {e}")))?;
     let pub_arr: [u8; 32] = pub_vec
         .try_into()
         .map_err(|_| DetectError::ResponseBreaker("Ed25519 key must be 32 bytes".into()))?;
+    if signature_b64.trim() != signature_b64 {
+        return Err(DetectError::ResponseBreaker(
+            "Ed25519 signature contains surrounding whitespace".into(),
+        ));
+    }
     let sig_vec = B64
-        .decode(signature_b64.trim())
+        .decode(signature_b64)
         .map_err(|e| DetectError::ResponseBreaker(format!("invalid Ed25519 sig base64: {e}")))?;
     let sig_arr: [u8; 64] = sig_vec
         .try_into()

@@ -422,7 +422,7 @@ Outside contributors require the contributor skills and templates (E5.4).
 | Findings, risk, labels | `finding.state`, `session.label` (04) | 18, 20, 25 |
 | Response binding | `ResponseAction` verbs and blast-radius block | 18 |
 | Pack kinds `detection`, `detector`, `analyser-vocab`, `tripwire`, `l0` | `pack.toml`; channel per section 1 | 22, 11 |
-| CLI | `grdr content` (`lint`, `test`, `replay`, `explain`, `l0`), `grdr detect status`, `grdr scan repo`, `grdr hunt` (requires the server) | Contributors, CI |
+| CLI | `grdr content` (`lint`, `test`, `sign`, `replay`, `explain`, `l0`), `grdr detect status`, `grdr scan repo`, `grdr hunt` (requires the server) | Contributors, CI |
 | `content-report.json` | Section 15 | 27; the public scorecard (spine D-45) |
 
 ## Behaviour by deployment shape

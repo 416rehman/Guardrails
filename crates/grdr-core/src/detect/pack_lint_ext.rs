@@ -15,12 +15,12 @@ use crate::detect::fixtures::DetectionFixtureSpec;
 use crate::detect::fixtures_eval::build_event_view;
 use crate::detect::pack_lint::{CheckOutcome, CheckStatus, LintDiagnostic};
 use crate::detect::pack_lint_toml::{
-    collect_sorted_pack_yaml_files, load_detection_pack_manifest, load_pack_id,
+    collect_sorted_pack_yaml_files, load_detection_pack_manifest, parse_mapping_pack_toml,
 };
-use crate::detect::pack_sig::{load_signed_pack_yaml_documents, pack_file_read_cap};
+use crate::detect::pack_sig::{load_signed_pack_files, pack_file_read_cap};
 use crate::detect::sigma::parse_sigma_rule_for_pack;
 use crate::detect::types::{DetectOutput, SigmaRule};
-use grdr_discover::yaml::{YamlValue, parse_yaml};
+use grdr_discover::yaml::parse_yaml;
 
 /// Unmeasured rounds that warm caches before timing starts.
 const BENCH_WARMUP_ROUNDS: usize = 5;
@@ -31,10 +31,26 @@ const COST_CHECK_NAME: &str = "Evaluation latency meets the p99 match and miss t
 pub(crate) fn check_mappings(
     parsed_rules: &[(String, SigmaRule)],
     mappings_dir: Option<&Path>,
-    trust_roots: Option<&Path>,
+    mappings_pack_id: Option<&str>,
+    explicit_trust_roots: Option<&Path>,
     rule_files_by_id: &BTreeMap<String, String>,
     diagnostics: &mut Vec<LintDiagnostic>,
 ) -> CheckOutcome {
+    let fail = |diagnostics: &mut Vec<LintDiagnostic>, file: Option<String>, msg: String| {
+        diagnostics.push(LintDiagnostic {
+            check: "mappings_resolve".into(),
+            rule_id: None,
+            file,
+            message: msg.clone(),
+        });
+        CheckOutcome {
+            id: "mappings_resolve".into(),
+            name: "Taxonomy mappings resolve in signed mapping pack".into(),
+            status: CheckStatus::Fail,
+            summary: msg,
+            reason: None,
+        }
+    };
     let Some(dir) = mappings_dir else {
         return CheckOutcome {
             id: "mappings_resolve".into(),
@@ -44,31 +60,30 @@ pub(crate) fn check_mappings(
             reason: Some("no signed mapping pack installed or supplied via --mappings".into()),
         };
     };
-    let Some(tr) = trust_roots else {
-        return CheckOutcome {
-            id: "mappings_resolve".into(),
-            name: "Taxonomy mappings resolve in signed mapping pack".into(),
-            status: CheckStatus::NotRun,
-            summary: "not run".into(),
-            reason: Some("mapping pack trust-roots.toml missing (pass --trust-roots)".into()),
-        };
+    let Some(tr) = explicit_trust_roots else {
+        return fail(
+            diagnostics,
+            Some(dir.display().to_string()),
+            "mapping verification requires explicit --trust-roots".into(),
+        );
+    };
+    let Some(expected_pack_id) = mappings_pack_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fail(
+            diagnostics,
+            Some(dir.display().to_string()),
+            "mapping verification requires explicit --mappings-pack-id".into(),
+        );
     };
     let mut allowed_atlas = BTreeSet::new();
     let mut allowed_asi = BTreeSet::new();
-    if let Err(err) = load_signed_mappings(dir, tr, &mut allowed_atlas, &mut allowed_asi) {
-        diagnostics.push(LintDiagnostic {
-            check: "mappings_resolve".into(),
-            rule_id: None,
-            file: Some(dir.display().to_string()),
-            message: err.clone(),
-        });
-        return CheckOutcome {
-            id: "mappings_resolve".into(),
-            name: "Taxonomy mappings resolve in signed mapping pack".into(),
-            status: CheckStatus::Fail,
-            summary: err,
-            reason: None,
-        };
+    if let Err(err) = load_signed_mappings(
+        dir,
+        tr,
+        expected_pack_id,
+        &mut allowed_atlas,
+        &mut allowed_asi,
+    ) {
+        return fail(diagnostics, Some(dir.display().to_string()), err);
     }
 
     let mut failures = 0_usize;
@@ -116,28 +131,51 @@ pub(crate) fn check_mappings(
 fn load_signed_mappings(
     dir: &Path,
     trust_roots: &Path,
+    expected_pack_id: &str,
     atlas_out: &mut BTreeSet<String>,
     asi_out: &mut BTreeSet<String>,
 ) -> Result<(), String> {
-    let pack_id = load_pack_id(dir).map_err(|e| e.to_string())?;
-    let documents =
-        load_signed_pack_yaml_documents(dir, trust_roots, &pack_id).map_err(|e| e.to_string())?;
-    for (_, raw) in documents {
-        let doc = parse_yaml(&raw).map_err(|e| e.to_string())?;
-        if let Some(list) = doc.get("atlas").and_then(YamlValue::as_seq) {
-            for item in list {
-                if let Some(s) = item.as_str() {
-                    atlas_out.insert(s.to_owned());
+    let (verified, files) =
+        load_signed_pack_files(dir, trust_roots, expected_pack_id).map_err(|e| e.to_string())?;
+    let (_, manifest_bytes) = files
+        .iter()
+        .find(|(rel, _)| rel == "pack.toml")
+        .ok_or_else(|| "signed mapping pack is missing `pack.toml`".to_owned())?;
+    let manifest_raw = std::str::from_utf8(manifest_bytes)
+        .map_err(|_| "signed mapping pack `pack.toml` is not valid UTF-8".to_owned())?;
+    let manifest = parse_mapping_pack_toml(manifest_raw).map_err(|e| e.to_string())?;
+    if manifest.id != verified.pack_id || manifest.id != expected_pack_id {
+        return Err(format!(
+            "mapping pack manifest id `{}` disagrees with expected `{expected_pack_id}`",
+            manifest.id
+        ));
+    }
+    let mut mapping_files = 0_usize;
+    for (rel, bytes) in files {
+        if !rel.starts_with("mappings/") || !rel.ends_with(".yaml") {
+            continue;
+        }
+        mapping_files = mapping_files.saturating_add(1);
+        let raw = std::str::from_utf8(&bytes)
+            .map_err(|_| format!("signed mapping file `{rel}` is not valid UTF-8"))?;
+        let doc = parse_yaml(raw).map_err(|e| format!("`{rel}`: {e}"))?;
+        for (key, out) in [("atlas", &mut *atlas_out), ("owasp_asi", &mut *asi_out)] {
+            if let Some(node) = doc.get(key) {
+                let list = node
+                    .as_seq()
+                    .ok_or_else(|| format!("`{key}` in `{rel}` must be a YAML sequence"))?;
+                for item in list {
+                    let s = item
+                        .as_str()
+                        .filter(|v| !v.trim().is_empty())
+                        .ok_or_else(|| format!("invalid `{key}` entry in `{rel}`"))?;
+                    out.insert(s.to_owned());
                 }
             }
         }
-        if let Some(list) = doc.get("owasp_asi").and_then(YamlValue::as_seq) {
-            for item in list {
-                if let Some(s) = item.as_str() {
-                    asi_out.insert(s.to_owned());
-                }
-            }
-        }
+    }
+    if mapping_files == 0 {
+        return Err("signed mapping pack contains no YAML files under `mappings/`".into());
     }
     Ok(())
 }
@@ -168,7 +206,15 @@ pub(crate) fn check_cost_target(
     }
     let limits = match cli_limits() {
         Ok(limits) => limits,
-        Err(err) => return outcome(CheckStatus::Fail, err, None),
+        Err(err) => {
+            diagnostics.push(LintDiagnostic {
+                check: "cost_target".into(),
+                rule_id: None,
+                file: None,
+                message: err.clone(),
+            });
+            return outcome(CheckStatus::Fail, err, None);
+        }
     };
     let rules: BTreeMap<String, SigmaRule> = engine
         .loaded_rules()
@@ -182,10 +228,23 @@ pub(crate) fn check_cost_target(
         let Some(rule) = rules.get(&fixture.rule_id) else {
             continue;
         };
-        let Some(p99_ns) =
-            measure_fixture_p99_ns(engine, rule, fixture, limits.content_bench_min_iterations)
-        else {
-            continue;
+        let p99_ns = match measure_fixture_p99_ns(
+            engine,
+            rule,
+            fixture,
+            limits.content_bench_min_iterations,
+        ) {
+            Ok(ns) => ns,
+            Err(err) => {
+                failures = failures.saturating_add(1);
+                diagnostics.push(LintDiagnostic {
+                    check: "cost_target".into(),
+                    rule_id: Some(fixture.rule_id.clone()),
+                    file: rule_files_by_id.get(&fixture.rule_id).cloned(),
+                    message: format!("cannot benchmark fixture `{}`: {err}", fixture.id),
+                });
+                continue;
+            }
         };
         measured = measured.saturating_add(1);
         let (worst, limit_ns, kind) = if fixture.expect_match {
@@ -211,7 +270,7 @@ pub(crate) fn check_cost_target(
             });
         }
     }
-    if measured == 0 {
+    if measured == 0 && failures == 0 {
         return outcome(
             CheckStatus::NotRun,
             "not run".into(),
@@ -240,10 +299,10 @@ fn measure_fixture_p99_ns(
     rule: &SigmaRule,
     fixture: &DetectionFixtureSpec,
     iterations: usize,
-) -> Option<u64> {
+) -> Result<u64, String> {
     let mut built = Vec::with_capacity(fixture.events.len());
     for (idx, payload) in fixture.events.iter().enumerate() {
-        built.push(build_event_view(rule, &fixture.id, idx, payload).ok()?);
+        built.push(build_event_view(rule, &fixture.id, idx, payload)?);
     }
     let list_refs: Vec<BTreeMap<&str, Vec<&str>>> = fixture
         .events
@@ -262,9 +321,11 @@ fn measure_fixture_p99_ns(
         .map(|(event, lists)| event.as_view(lists))
         .collect();
     if views.is_empty() {
-        return None;
+        return Err("fixture contains zero events".into());
     }
-    let position = engine.rule_position(&rule.rule_id)?;
+    let position = engine
+        .rule_position(&rule.rule_id)
+        .ok_or_else(|| format!("rule `{}` is not indexed in engine", rule.rule_id))?;
     let mut samples = Vec::with_capacity(iterations.saturating_mul(views.len()));
     for round in 0..iterations.saturating_add(BENCH_WARMUP_ROUNDS) {
         let mut best = vec![u64::MAX; views.len()];
@@ -284,7 +345,10 @@ fn measure_fixture_p99_ns(
     }
     samples.sort_unstable();
     let rank = samples.len().saturating_mul(99).div_ceil(100);
-    samples.get(rank.saturating_sub(1)).copied()
+    samples
+        .get(rank.saturating_sub(1))
+        .copied()
+        .ok_or_else(|| "benchmark produced zero samples".into())
 }
 
 /// Orders two dotted numeric versions (`1.2.0` vs `1.10.0`), padding the shorter with zeros.
@@ -342,20 +406,40 @@ pub(crate) fn check_version_bump(
         });
         return outcome(CheckStatus::Fail, "baseline pack unreadable".into(), None);
     };
-    let Ok(base_raw_rules) =
-        pack_file_read_cap().and_then(|cap| collect_sorted_pack_yaml_files(base_dir, "rules", cap))
-    else {
-        return outcome(CheckStatus::Fail, "baseline rules unreadable".into(), None);
+    let base_raw_rules = match pack_file_read_cap()
+        .and_then(|cap| collect_sorted_pack_yaml_files(base_dir, "rules", cap))
+    {
+        Ok(list) => list,
+        Err(err) => {
+            diagnostics.push(LintDiagnostic {
+                check: "version_bumped".into(),
+                rule_id: None,
+                file: Some(base_dir.display().to_string()),
+                message: format!("failed reading baseline rules: {err}"),
+            });
+            return outcome(CheckStatus::Fail, "baseline rules unreadable".into(), None);
+        }
     };
     let base_digests =
         authoring_rule_digests(base_raw_rules.iter().map(|(_, _, raw)| raw.as_str()), None);
     let mut base_rules: BTreeMap<String, SigmaRule> = BTreeMap::new();
-    for (_, _, raw) in &base_raw_rules {
-        if let Ok(r) = parse_sigma_rule_for_pack(raw, &base_manifest.id, Some(&base_digests)) {
-            base_rules.insert(r.rule_id.clone(), r);
+    let mut unbumped = 0_usize;
+    for (rel, _, raw) in &base_raw_rules {
+        match parse_sigma_rule_for_pack(raw, &base_manifest.id, Some(&base_digests)) {
+            Ok(r) => {
+                base_rules.insert(r.rule_id.clone(), r);
+            }
+            Err(err) => {
+                unbumped = unbumped.saturating_add(1);
+                diagnostics.push(LintDiagnostic {
+                    check: "version_bumped".into(),
+                    rule_id: None,
+                    file: Some(base_dir.join(rel).display().to_string()),
+                    message: format!("failed parsing baseline rule `{rel}`: {err}"),
+                });
+            }
         }
     }
-    let mut unbumped = 0_usize;
     let mut any_logic_change = false;
     for (_, cur) in parsed_rules {
         let Some(prev) = base_rules.get(&cur.rule_id) else {
@@ -364,7 +448,9 @@ pub(crate) fn check_version_bump(
         let logic_changed = cur.logsource != prev.logsource
             || cur.selections != prev.selections
             || cur.condition_ast != prev.condition_ast
-            || cur.correlation != prev.correlation;
+            || cur.correlation != prev.correlation
+            || cur.min_provenance != prev.min_provenance
+            || cur.scope != prev.scope;
         if !logic_changed {
             continue;
         }

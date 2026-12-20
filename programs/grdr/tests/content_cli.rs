@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 
 use grdr_core::detect::engine::SigmaDetectionEngine;
 use grdr_core::detect::types::{DeploymentScope, HostProfile};
-use grdr_crypto::SigningKeypair;
+use grdr_crypto::{KeyFileScope, SigningKeypair, write_private_key_bytes};
 use grdr_identity::keystore::OsKeystore;
 use grdr_identity::secret_store::SecretStore as _;
 use grdr_model::{Mode, ProvenanceSource};
@@ -145,12 +145,12 @@ fn write_file_key_and_trust_roots(
 ) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
     let kp = SigningKeypair::from_seed([seed; 32]);
     let key_file = work.join(format!("{signer_ref}.key"));
-    fs::write(&key_file, kp.seed_b64())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))?;
-    }
+    write_private_key_bytes(
+        &key_file,
+        kp.seed_b64().as_bytes(),
+        KeyFileScope::User,
+        true,
+    )?;
     let trust_roots = work.join(format!("{signer_ref}-trust-roots.toml"));
     fs::write(
         &trust_roots,

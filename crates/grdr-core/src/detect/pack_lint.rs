@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use grdr_model::{Mode, ProvenanceSource};
 
+pub use crate::analyze::pack_io::cli_limits;
 use crate::detect::engine::SigmaDetectionEngine;
 use crate::detect::engine_authoring::authoring_rule_digests;
 use crate::detect::fixtures::{
@@ -18,7 +19,6 @@ use crate::detect::fixtures::{
 };
 use crate::detect::l0::{
     L0Portability, L0Target, classify_l0_portability, compile_l0_target_with_vars,
-    load_l0_vars_from_packs_dir,
 };
 use crate::detect::l0_vars::embedded_l0_expand_vars;
 use crate::detect::pack_lint_corpus::{
@@ -82,6 +82,7 @@ pub struct ContentLintReport {
 pub struct ContentLintOptions {
     pub trust_roots: Option<PathBuf>,
     pub mappings_dir: Option<PathBuf>,
+    pub mappings_pack_id: Option<String>,
     pub baseline_dir: Option<PathBuf>,
     pub corpus_path: Option<PathBuf>,
     pub run_benchmark: bool,
@@ -96,16 +97,15 @@ pub fn lint_detection_pack(
     let per_file_cap = pack_file_read_cap()?;
     let raw_rules = collect_sorted_pack_yaml_files(pack_dir, "rules", per_file_cap)?;
 
-    let host = default_lint_host(pack_dir);
+    let host = default_lint_host();
     let mut diagnostics = Vec::new();
     let mut checks = Vec::new();
     let mut parsed_rules = Vec::new();
 
-    let resolved_trust_roots = resolve_trust_roots(pack_dir, opts.trust_roots.as_deref());
     let (sig_check, verified_digests) = verify_optional_signature(
         pack_dir,
         &manifest.id,
-        resolved_trust_roots.as_deref(),
+        opts.trust_roots.as_deref(),
         &mut diagnostics,
     );
     let authoring_digests = authoring_rule_digests(
@@ -229,7 +229,8 @@ pub fn lint_detection_pack(
     checks.push(check_mappings(
         &parsed_rules,
         opts.mappings_dir.as_deref(),
-        resolved_trust_roots.as_deref(),
+        opts.mappings_pack_id.as_deref(),
+        opts.trust_roots.as_deref(),
         &rule_files_by_id,
         &mut diagnostics,
     ));
@@ -304,13 +305,12 @@ pub fn test_detection_pack(
         let (_, specs) = parse_detection_fixtures_yaml(&raw, Some(&manifest.id), &rel)?;
         parsed_fixtures.push((rel, specs));
     }
-    let host = default_lint_host(pack_dir);
+    let host = default_lint_host();
     let mut signature_diagnostics = Vec::new();
-    let resolved_trust_roots = resolve_trust_roots(pack_dir, trust_roots);
     let (signature, verified_digests) = verify_optional_signature(
         pack_dir,
         &manifest.id,
-        resolved_trust_roots.as_deref(),
+        trust_roots,
         &mut signature_diagnostics,
     );
     let content = VerifiedDetectionContent {
@@ -467,12 +467,8 @@ fn compute_l0_portability_check(
     (outcome, portability)
 }
 
-fn default_lint_host(pack_dir: &Path) -> HostProfile {
-    let expand_vars = pack_dir
-        .parent()
-        .and_then(|packs_root| load_l0_vars_from_packs_dir(packs_root).ok())
-        .or_else(|| embedded_l0_expand_vars().ok())
-        .unwrap_or_default();
+fn default_lint_host() -> HostProfile {
+    let expand_vars = embedded_l0_expand_vars().unwrap_or_default();
     HostProfile {
         device_id: "lint-device".into(),
         device_name: "lint-host".into(),
@@ -483,12 +479,4 @@ fn default_lint_host(pack_dir: &Path) -> HostProfile {
         model_audit_passed: true,
         remediate_approvers: BTreeMap::new(),
     }
-}
-
-fn resolve_trust_roots(pack_dir: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = explicit {
-        return Some(p.to_path_buf());
-    }
-    let candidate = pack_dir.parent().map(|p| p.join("trust-roots.toml"));
-    candidate.filter(|p| p.is_file())
 }

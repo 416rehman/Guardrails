@@ -4,9 +4,11 @@
 //! SARIF 2.1.0 serialization for `grdr content lint` and `grdr content test`.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::ExitCode;
 
 use serde::Serialize;
+use url::Url;
 
 use grdr_core::detect::fixtures::FixtureSuiteReport;
 use grdr_core::detect::pack_lint::{CheckStatus, ContentLintReport};
@@ -167,6 +169,16 @@ fn emit_sarif_doc(doc: &SarifDocument<'_>, status: ExitStatusCode) -> ExitCode {
     }
 }
 
+fn artifact_uri(raw: &str) -> String {
+    let path = Path::new(raw);
+    if path.is_absolute()
+        && let Ok(url) = Url::from_file_path(path)
+    {
+        return url.into();
+    }
+    raw.replace('\\', "/")
+}
+
 fn build_lint_sarif(report: &ContentLintReport) -> SarifDocument<'static> {
     let mut rules_by_id: BTreeMap<String, SarifRuleDescriptor> = BTreeMap::new();
     for check in &report.checks {
@@ -210,7 +222,9 @@ fn build_lint_sarif(report: &ContentLintReport) -> SarifDocument<'static> {
                 .map(|uri| {
                     vec![SarifLocation {
                         physical_location: SarifPhysicalLocation {
-                            artifact_location: SarifArtifactLocation { uri: uri.clone() },
+                            artifact_location: SarifArtifactLocation {
+                                uri: artifact_uri(uri),
+                            },
                         },
                     }]
                 })
@@ -316,7 +330,7 @@ fn build_test_sarif(report: &FixtureSuiteReport) -> SarifDocument<'static> {
                 locations: vec![SarifLocation {
                     physical_location: SarifPhysicalLocation {
                         artifact_location: SarifArtifactLocation {
-                            uri: item.source_file.clone(),
+                            uri: artifact_uri(&item.source_file),
                         },
                     },
                 }],

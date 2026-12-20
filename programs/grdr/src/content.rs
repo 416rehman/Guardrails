@@ -37,6 +37,8 @@ pub struct ContentLintArgs {
     #[arg(long)]
     pub mappings: Option<PathBuf>,
     #[arg(long)]
+    pub mappings_pack_id: Option<String>,
+    #[arg(long)]
     pub baseline: Option<PathBuf>,
     #[arg(long)]
     pub corpus: Option<PathBuf>,
@@ -116,6 +118,7 @@ fn run_lint(args: ContentLintArgs) -> ExitCode {
     let opts = ContentLintOptions {
         trust_roots: args.trust_roots,
         mappings_dir: args.mappings,
+        mappings_pack_id: args.mappings_pack_id,
         baseline_dir: args.baseline,
         corpus_path: args.corpus,
         run_benchmark: args.benchmark,

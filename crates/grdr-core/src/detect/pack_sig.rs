@@ -15,6 +15,7 @@ use crate::analyze::pack_io::{
     read_bounded_regular_bytes, read_bounded_regular_text, safe_pack_child_path,
 };
 use crate::detect::json_strict::reject_duplicate_json_keys;
+use crate::detect::pack_lint_toml::{SIGNABLE_PACK_KINDS, parse_pack_toml_with_kinds};
 pub use crate::detect::pack_trust::parse_trust_roots_toml;
 use crate::detect::pack_trust::{is_lower_hex_sha256, verify_pack_ed25519_strict};
 use crate::detect::types::{DetectError, VerifiedDetectionContent};
@@ -102,6 +103,23 @@ pub fn build_signed_pack_document(
         return Err(DetectError::ResponseBreaker(
             "signed pack directory contains no regular files".into(),
         ));
+    }
+    if let Some((_, expected_sha, expected_len)) = digests.iter().find(|(p, _, _)| p == "pack.toml")
+    {
+        let pack_toml_path =
+            safe_pack_child_path(pack_dir, "pack.toml").map_err(DetectError::ResponseBreaker)?;
+        let pack_toml_bytes = read_bounded_regular_bytes(&pack_toml_path, per_file_cap)
+            .map_err(DetectError::ResponseBreaker)?;
+        verify_pack_file("pack.toml", &pack_toml_bytes, expected_sha, *expected_len)?;
+        let pack_toml_text = String::from_utf8(pack_toml_bytes)
+            .map_err(|_| DetectError::ResponseBreaker("pack.toml is not valid UTF-8".into()))?;
+        let manifest = parse_pack_toml_with_kinds(&pack_toml_text, SIGNABLE_PACK_KINDS)?;
+        if manifest.id != pack_id || manifest.version != version {
+            return Err(DetectError::ResponseBreaker(format!(
+                "pack.toml identity ({}, {}) disagrees with requested ({pack_id}, {version})",
+                manifest.id, manifest.version
+            )));
+        }
     }
     let raw_files: Vec<RawPackFileDigest> = digests
         .iter()
@@ -201,7 +219,9 @@ fn verify_pack_manifest(
             sig.signer_ref
         ))
     })?;
-    if trusted_pub.trim() != sig.verifier_ed25519_b64.trim() {
+    if sig.verifier_ed25519_b64.trim() != sig.verifier_ed25519_b64
+        || trusted_pub != &sig.verifier_ed25519_b64
+    {
         return Err(DetectError::ResponseBreaker(
             "signature verifier key disagrees with trust-roots.toml".into(),
         ));
@@ -305,13 +325,22 @@ pub fn load_signed_detection_pack_from_dir(
     Ok((content, verified))
 }
 
+/// Returns every signed file in a verified pack after checking bytes, length, and directory parity.
+pub(crate) fn load_signed_pack_files(
+    pack_dir: &Path,
+    trust_roots_path: &Path,
+    expected_pack_id: &str,
+) -> Result<(VerifiedSignedPack, VerifiedFiles), DetectError> {
+    read_verified_pack_files(pack_dir, trust_roots_path, expected_pack_id)
+}
+
 /// Returns the text of every signed `.yaml` file in a verified pack, read once and checked against the signature.
 pub fn load_signed_pack_yaml_documents(
     pack_dir: &Path,
     trust_roots_path: &Path,
     expected_pack_id: &str,
 ) -> Result<Vec<(String, String)>, DetectError> {
-    let (_, files) = read_verified_pack_files(pack_dir, trust_roots_path, expected_pack_id)?;
+    let (_, files) = load_signed_pack_files(pack_dir, trust_roots_path, expected_pack_id)?;
     let mut out = Vec::new();
     for (rel_path, bytes) in files {
         if rel_path.ends_with(".yaml") {
@@ -397,10 +426,14 @@ pub(crate) fn pack_file_read_cap() -> Result<u64, DetectError> {
 /// Whether a pack id is reserved for the signed official detection packs shipped with the product.
 #[must_use]
 pub fn is_reserved_official_pack_id(pack_id: &str) -> bool {
-    matches!(
-        pack_id,
-        "grdr.det.core" | "grdr.det.experimental" | "grdr.det.tripwires"
-    )
+    let normalized = pack_id.trim();
+    [
+        "grdr.det.core",
+        "grdr.det.experimental",
+        "grdr.det.tripwires",
+    ]
+    .into_iter()
+    .any(|reserved| normalized.eq_ignore_ascii_case(reserved))
 }
 
 /// Whether a signer is the project release signer pinned in the embedded trust roots.
@@ -409,7 +442,7 @@ pub fn is_project_release_signer(signer_ref: &str, verifier_ed25519_b64: &str) -
     parse_trust_roots_toml(EMBEDDED_TRUST_ROOTS_TOML)
         .ok()
         .and_then(|active| active.get(signer_ref).cloned())
-        .is_some_and(|pinned| pinned.trim() == verifier_ed25519_b64.trim())
+        .is_some_and(|pinned| pinned == verifier_ed25519_b64)
 }
 
 pub(crate) fn shipped_core_verified_rule_digests() -> Result<&'static BTreeSet<String>, DetectError>
