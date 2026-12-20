@@ -229,7 +229,7 @@ pub fn build_checkin_request(data: &DaemonData) -> DeviceCheckinRequest {
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         install_profile: data.install_profile,
-        daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+        daemon_version: crate::state_health::DAEMON_VERSION.to_owned(),
         hook_effective: true,
         agents: data.discovery.agents.clone(),
         mcp_servers: data.discovery.mcp_servers.clone(),

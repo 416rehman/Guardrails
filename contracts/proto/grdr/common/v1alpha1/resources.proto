@@ -105,17 +105,17 @@ message ArtifactEntry {
   // Host path of the artifact manifest or file.
   string path = 6 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   // SHA-256 content digest.
-  string content_digest = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
+  string content_digest = 7 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // File count inside the artifact directory.
   uint64 file_count = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Total byte size.
   uint64 total_bytes = 9 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Observed invocation count.
-  uint32 usage_count = 10 [(data_class) = DATA_CLASS_STRUCTURAL, (sortable) = true];
+  uint32 usage_count = 10 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true, (sortable) = true];
   // True when pinned by policy or digest.
   bool pinned = 11 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Automated risk flags detected on inspection.
-  repeated ArtifactRiskFlag risk_flags = 12 [(data_class) = DATA_CLASS_DERIVED];
+  repeated ArtifactRiskFlag risk_flags = 12 [(data_class) = DATA_CLASS_DERIVED, (filterable) = true];
   // Owning endpoint device identifier.
   string device_id = 13 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
   // Owning endpoint hostname.

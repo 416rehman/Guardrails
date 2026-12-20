@@ -150,13 +150,13 @@ msg = "وضع {$modeLabel}: {$boundaryDevicesText} و{$requestAgentsText}."
 ["kit.mode_control.scope_boundary_only"]
 msg = "يطبق وضع {$modeLabel}: {$boundaryDevicesText}."
 
-["kit.view_state.empty"]
+["kit.view-state.empty"]
 msg = "لا توجد سجلات بعد"
 
-["kit.view_state.error"]
+["kit.view-state.error"]
 msg = "فشل الاتصال"
 
-["kit.view_state.read_only"]
+["kit.view-state.read_only"]
 msg = "عرض للقراءة فقط"
 
 ["kit.why.default_title"]
