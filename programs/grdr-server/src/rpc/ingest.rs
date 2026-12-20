@@ -15,10 +15,7 @@ use grdr_model::proto_conv::{
 use grdr_proto::canonical::common_types::ProtoTimestamp;
 use grdr_proto::canonical::feed::GapRecord;
 use grdr_proto::canonical::ingest::{LaneAck, LaneAckStatus, PushBatchRequest, PushBatchResponse};
-use grdr_proto::common::{
-    AuditClass, CollectionKind, ConfirmClass, IdempotencyLevel, MethodDescriptor, RateClass,
-};
-use grdr_wire::device_request::PUSH_BATCH_PATH;
+use grdr_proto::common::{CollectionKind, PUSH_BATCH_METHOD};
 use jiff::Timestamp;
 
 use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
@@ -29,19 +26,6 @@ use crate::store::AppState;
 use crate::store::lane_stream::{ExplicitGap, SeqRange};
 use crate::store::push_batch::{PushContent, SequencedBatch, WindowRecords};
 
-static PUSH_BATCH_DESC: MethodDescriptor = MethodDescriptor {
-    service: "grdr.ingest.v1alpha1.IngestService",
-    method: "PushBatch",
-    path: PUSH_BATCH_PATH,
-    idempotency: IdempotencyLevel::Unknown,
-    permission: crate::access::perm::DEVICE_SELF_INGEST,
-    audit: AuditClass::None,
-    rate_class: RateClass::Ingest,
-    confirm: ConfirmClass::None,
-    mcp_exposed: false,
-    collection: None,
-};
-
 pub async fn push_batch(
     State(state): State<AppState>,
     Extension(endpoint): Extension<Arc<EndpointRequest>>,
@@ -51,7 +35,7 @@ pub async fn push_batch(
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
     let reply = run_rpc_descriptor(
-        &PUSH_BATCH_DESC,
+        &PUSH_BATCH_METHOD,
         state,
         request,
         move |state, _auth, req: PushBatchRequest| async move {

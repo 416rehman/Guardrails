@@ -463,9 +463,6 @@ async fn foreign_org_gap_is_refused_and_gap_only_batch_persists_on_disk() {
     let app = routes::build_router(disk_state.clone(), None);
     let ep = TestEndpoint::named(&disk_state, "disk-gap");
     ep.enrol(&app, &disk_state, "disk-gap-host").await;
-    let org_id = disk_state.credentials().unwrap().devices[&ep.id]
-        .org_id
-        .clone();
     let outcome = disk_state
         .push_batch(
             &proof(&disk_state, &ep),
@@ -476,7 +473,7 @@ async fn foreign_org_gap_is_refused_and_gap_only_batch_persists_on_disk() {
                 content: PushContent::Window(WindowRecords {
                     range: SeqRange::new(3, 3).unwrap(),
                     gaps: vec![ExplicitGap {
-                        org_id,
+                        org_id: String::new(),
                         range: SeqRange::new(1, 2).unwrap(),
                         reason: GapReason::SpoolFull,
                         detected_at: Timestamp::now(),
@@ -490,6 +487,16 @@ async fn foreign_org_gap_is_refused_and_gap_only_batch_persists_on_disk() {
         .unwrap();
     assert_eq!(outcome.status, LaneAckStatus::Durable);
     assert_eq!(outcome.acked_through, 3);
+    assert_eq!(
+        disk_state
+            .storage
+            .as_ref()
+            .unwrap()
+            .flush_lake(Timestamp::now().as_millisecond())
+            .unwrap()
+            .rows_flushed,
+        1
+    );
 
     // Standby replica skips sweep_gap_findings without mutating findings.
     push(&disk_state, &ep, 5, &["g5"]).await;

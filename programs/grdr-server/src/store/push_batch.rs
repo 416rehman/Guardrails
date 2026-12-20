@@ -264,7 +264,13 @@ impl AppState {
                     storage.append_and_commit_batch(&batch)?;
                 }
                 if !window.gaps.is_empty() {
-                    storage.append_and_commit_gap_records(device_id, epoch, lane, &window.gaps)?;
+                    storage.append_and_commit_gap_records(
+                        device_id,
+                        &org_id,
+                        epoch,
+                        lane,
+                        &window.gaps,
+                    )?;
                 }
             }
             self.persist_store_snapshot(&staged)?;

@@ -15,8 +15,8 @@ use grdr_ports::{
     LakeRecord, RetentionClass, SingleCtx,
 };
 
-use crate::store::lane_stream::ExplicitGap;
 use super::{EVENTS_STREAM, EmbeddedStorage, STORE_CONSUMER_GROUP};
+use crate::store::lane_stream::ExplicitGap;
 
 impl EmbeddedStorage {
     pub(crate) fn append_and_commit_event(
@@ -30,33 +30,12 @@ impl EmbeddedStorage {
     pub(crate) fn append_and_commit_gap_records(
         &self,
         device_id: &str,
+        org_id: &str,
         epoch: u64,
         lane: TelemetryLane,
         gaps: &[ExplicitGap],
     ) -> Result<(), CodedError> {
-        let records: Vec<Value> = gaps
-            .iter()
-            .map(|gap| {
-                serde_json::json!({
-                    "kind": "gap_record",
-                    "device_id": device_id,
-                    "org_id": gap.org_id,
-                    "epoch": epoch,
-                    "lane": lane.as_str(),
-                    "start_seq": gap.range.start,
-                    "end_seq": gap.range.end,
-                    "reason": gap.reason,
-                    "detected_at": gap.detected_at.to_string(),
-                })
-            })
-            .collect();
-        let archive = serde_json::to_vec(&records).map_err(|_| {
-            CodedError::new(
-                CODE_STORE_IO,
-                "Could not encode gap records.",
-                "Retry sending the telemetry batch.",
-            )
-        })?;
+        let archive = encode_gap_archive(device_id, org_id, epoch, lane, gaps)?;
         self.append_events(device_id, Vec::new(), &archive)
     }
 
@@ -236,9 +215,56 @@ fn build_record_from_payload(
     }
 }
 
+fn encode_gap_archive(
+    device_id: &str,
+    org_id: &str,
+    epoch: u64,
+    lane: TelemetryLane,
+    gaps: &[ExplicitGap],
+) -> Result<Vec<u8>, CodedError> {
+    let records: Vec<Value> = gaps
+        .iter()
+        .map(|gap| {
+            serde_json::json!({
+                "kind": "gap_record",
+                "device_id": device_id,
+                "org_id": org_id,
+                "epoch": epoch,
+                "lane": lane.as_str(),
+                "start_seq": gap.range.start,
+                "end_seq": gap.range.end,
+                "reason": gap.reason,
+                "detected_at": gap.detected_at.to_string(),
+            })
+        })
+        .collect();
+    serde_json::to_vec(&records).map_err(|_| {
+        CodedError::new(
+            CODE_STORE_IO,
+            "Could not encode gap records.",
+            "Retry sending the telemetry batch.",
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_archive_uses_resolved_org_id_when_gap_omits_it() {
+        let gap = ExplicitGap {
+            org_id: String::new(),
+            range: crate::store::lane_stream::SeqRange::new(1, 2).unwrap(),
+            reason: grdr_model::GapReason::SpoolFull,
+            detected_at: Timestamp::UNIX_EPOCH,
+        };
+        let bytes =
+            encode_gap_archive("dev-1", "org-resolved", 1, TelemetryLane::Spine, &[gap]).unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["org_id"], "org-resolved");
+    }
 
     #[test]
     fn trace_record_uses_unverified_when_origin_is_missing() {

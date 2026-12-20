@@ -197,13 +197,12 @@ fn client_ip(
 
 pub(crate) fn device_scope(path: &str) -> Option<&'static str> {
     match path {
-        PUSH_BATCH_PATH => return Some(crate::access::perm::DEVICE_SELF_INGEST),
         REPORT_UPDATE_PATH => return Some(crate::access::perm::DEVICE_SELF_REPORT_UPDATE),
         PENDING_COMMANDS_PATH => return Some(crate::access::perm::DEVICE_SELF_PENDING_COMMANDS),
         _ => {}
     }
     let method = match path {
-        ENROL_DEVICE_PATH | CHECKIN_PATH | ROTATE_DEVICE_KEY_PATH => path,
+        ENROL_DEVICE_PATH | CHECKIN_PATH | ROTATE_DEVICE_KEY_PATH | PUSH_BATCH_PATH => path,
         _ => return None,
     };
     find_method(method).map(|descriptor| descriptor.permission)

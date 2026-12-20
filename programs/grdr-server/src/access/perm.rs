@@ -8,7 +8,6 @@
 
 pub(crate) const ACCESS_EVALUATE_ANY: &str = "access.evaluate.any";
 pub(crate) const ACCOUNT_READ: &str = "account.read";
-pub(crate) const DEVICE_SELF_INGEST: &str = "device.self.ingest";
 pub(crate) const DEVICE_SELF_PENDING_COMMANDS: &str = "device.self.pending_commands";
 pub(crate) const DEVICE_SELF_REPORT_UPDATE: &str = "device.self.report_update";
 pub(crate) const EXCEPTION_APPROVE: &str = "exception.approve";

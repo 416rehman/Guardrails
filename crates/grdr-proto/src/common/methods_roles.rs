@@ -3,6 +3,7 @@
 
 use super::methods::{ALL_METHODS, IdempotencyLevel, MethodDescriptor};
 use super::methods_activity::ACTIVITY_METHODS;
+use super::methods_ingest::INGEST_METHODS;
 use super::methods_operations::OPERATIONS_METHODS;
 use super::methods_operator::OPERATOR_METHODS;
 use super::methods_support::SUPPORT_ACCESS_METHODS;
@@ -83,6 +84,7 @@ pub fn served_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
         .chain(ROLE_METHODS.iter())
         .chain(OPERATIONS_METHODS.iter())
         .chain(SUPPORT_ACCESS_METHODS.iter())
+        .chain(INGEST_METHODS.iter())
 }
 
 pub fn find_method(path: &str) -> Option<&'static MethodDescriptor> {
