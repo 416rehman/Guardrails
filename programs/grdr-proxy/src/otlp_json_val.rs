@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 
 use crate::ProxyError;
 use crate::otlp_redact::{
-    MAX_OTLP_DEPTH, OtlpExtractAcc, check_otlp_depth, matches_any_ci, record_attr_for_acc,
-    redact_otlp_attr_key, redact_otlp_text, scrub_json_bytes_value,
+    MAX_OTLP_DEPTH, OtlpExtractAcc, check_otlp_depth, record_attr_for_acc, redact_otlp_attr_key,
+    redact_otlp_text, scrub_json_bytes_value,
 };
 
 pub(crate) fn sanitize_json_attrs(
@@ -54,7 +54,7 @@ pub(crate) fn sanitize_json_any_value(
     let Some(obj) = val.as_object() else {
         return Ok(Value::Null);
     };
-    let is_secret_key = parent_key.is_some_and(|k| matches_any_ci(&acc.cfg.secret_key_names, k));
+    let is_secret_key = parent_key.is_some_and(|k| acc.cfg.is_secret_key(k));
     let next_depth = depth.saturating_add(1);
     let mut out = Map::new();
     for (k, v) in obj {
@@ -146,7 +146,7 @@ pub(crate) fn sanitize_generic_json_value(
         Value::Object(map) => {
             let mut out = Map::new();
             for (k, v) in map {
-                let clean_v = if matches_any_ci(&acc.cfg.secret_key_names, k) {
+                let clean_v = if acc.cfg.is_secret_key(k) {
                     Value::String(acc.cfg.redacted_marker.clone())
                 } else {
                     sanitize_generic_json_value(v, acc, next_depth)?
