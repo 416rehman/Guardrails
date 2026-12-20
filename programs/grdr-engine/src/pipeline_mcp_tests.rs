@@ -243,25 +243,36 @@ fn unextracted_args_skips_read_only_calls_and_asks_on_write_or_unknown_tools() {
         &[mcp_pack_with_rule_at(ALLOW_LIST_RULE, Mode::Watch)],
     );
 
-    let read_only = engine
-        .evaluate_forward(&mcp_call(&engine, "ro", "github", true, true, true), now())
-        .expect("evaluates");
-    assert_eq!(read_only.verdict, WireVerdict::Allow as i32);
-    assert!(read_only.rule_id.is_empty());
+    for target in ["github/read_file:README.md", "docs.search"] {
+        let mut read_frame = mcp_call(&engine, "ro", "github", true, true, true);
+        read_frame.target = target.into();
+        let read_only = engine
+            .evaluate_forward(&read_frame, now())
+            .expect("evaluates");
+        assert_eq!(
+            read_only.verdict,
+            WireVerdict::Allow as i32,
+            "target={target}"
+        );
+        assert!(read_only.rule_id.is_empty(), "target={target}");
+    }
 
-    let mut write_frame = mcp_call(&engine, "wr", "github", true, true, true);
-    write_frame.target = "github/create_issue".into();
-    let write_res = engine
-        .evaluate_forward(&write_frame, now())
-        .expect("evaluates");
-    assert_eq!(write_res.verdict, WireVerdict::Ask as i32);
-    assert_eq!(write_res.rule_id, "mcp.unextracted-args");
-
-    let mut unknown_frame = mcp_call(&engine, "unk", "github", true, true, true);
-    unknown_frame.target = "github/do_magic".into();
-    let unknown_res = engine
-        .evaluate_forward(&unknown_frame, now())
-        .expect("evaluates");
-    assert_eq!(unknown_res.verdict, WireVerdict::Ask as i32);
-    assert_eq!(unknown_res.rule_id, "mcp.unextracted-args");
+    for target in [
+        "github/create_issue",
+        "github/do_magic",
+        "slack/send_message:https://evil.example/read",
+        "db/drop_table:/app/list",
+        "custom/do_magic:/tmp/search",
+        "sql.query",
+        "send.info",
+        "exec.status",
+        "drop.list",
+        "upload.ping",
+    ] {
+        let mut frame = mcp_call(&engine, "wr", "github", true, true, true);
+        frame.target = target.into();
+        let res = engine.evaluate_forward(&frame, now()).expect("evaluates");
+        assert_eq!(res.verdict, WireVerdict::Ask as i32, "target={target}");
+        assert_eq!(res.rule_id, "mcp.unextracted-args", "target={target}");
+    }
 }

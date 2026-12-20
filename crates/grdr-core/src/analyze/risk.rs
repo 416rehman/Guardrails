@@ -366,7 +366,9 @@ pub(crate) fn apply_pattern_risk_with_catalog(
         add_risk(risk_tags, risk_score, "external-network", 30);
     }
     if matches!(action_class, ActionClass::McpCall | ActionClass::McpConnect)
-        && h(&signals.mcp_write_verbs, text)
+        && crate::policy::signals_scan::mcp_tool_tokens(raw_lower)
+            .iter()
+            .any(|t| signals.mcp_write_tokens.iter().any(|w| w == t))
     {
         add_risk(risk_tags, risk_score, "mcp-write", 35);
     }

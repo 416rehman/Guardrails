@@ -33,7 +33,7 @@ mod request_effects;
 mod request_mcp;
 mod session_eval;
 mod signals;
-mod signals_scan;
+pub(crate) mod signals_scan;
 mod verdict;
 mod views;
 

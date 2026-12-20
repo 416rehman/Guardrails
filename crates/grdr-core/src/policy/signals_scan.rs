@@ -335,6 +335,23 @@ fn split_camel_and_sep(raw: &str) -> Vec<String> {
     tokens
 }
 
+/// Tokenizes only the `{tool}` segment of an MCP target, stripping any leading URL scheme,
+/// trailing `:{hint}`, and server prefix before splitting across separators and camelCase.
+pub(crate) fn mcp_tool_tokens(raw_target: &str) -> Vec<String> {
+    let trimmed = raw_target.trim();
+    let without_scheme = match trimmed.split_once("://") {
+        Some((prefix, rest)) if !prefix.is_empty() && !prefix.contains(['/', ':']) => rest,
+        _ => trimmed,
+    };
+    let without_hint = without_scheme
+        .split_once(':')
+        .map_or(without_scheme, |(head, _)| head);
+    let tool_name = without_hint
+        .rsplit_once('/')
+        .map_or(without_hint, |(_, after_slash)| after_slash);
+    split_camel_and_sep(tool_name)
+}
+
 pub(crate) fn is_mcp_write_capable_with_catalog(
     raw_target: &str,
     read_only_hint: Option<bool>,
@@ -344,24 +361,12 @@ pub(crate) fn is_mcp_write_capable_with_catalog(
     if has_write_risk_tag || read_only_hint == Some(false) {
         return true;
     }
-    let trimmed = raw_target.trim();
-    let without_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
-    let tool_name = if let Some((_, after_slash)) = without_scheme.rsplit_once('/') {
-        after_slash.split(':').next().unwrap_or(after_slash)
-    } else if let Some((_, after_dot)) = without_scheme.rsplit_once('.') {
-        after_dot
-    } else {
-        without_scheme
-    };
-    let tokens = split_camel_and_sep(tool_name);
+    let tokens = mcp_tool_tokens(raw_target);
     if tokens
         .iter()
         .any(|t| signals.mcp_write_tokens.iter().any(|w| w == t))
     {
         return true;
-    }
-    if read_only_hint == Some(true) {
-        return false;
     }
     !tokens
         .iter()

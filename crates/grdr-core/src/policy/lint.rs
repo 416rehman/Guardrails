@@ -192,10 +192,9 @@ pub fn compute_cedar_reads(cedar_source: &str) -> BTreeSet<ContextField> {
         (&["resource.identity_pinned"], ContextField::McpServerPin),
         (&["resource.manifest_pinned"], ContextField::McpToolPin),
         (&["resource.write_capable"], ContextField::McpWriteCapable),
-        (
-            &["context.args.classes", "context.args.extracted"],
-            ContextField::McpArgs,
-        ),
+        // `context.args.extracted` is always a known boolean, never absent.
+        (&["context.args.classes"], ContextField::McpArgs),
+        (&["context.args.extracted"], ContextField::McpArgsExtracted),
         (&["context.child"], ContextField::ChildAgentMeta),
         (&["context.change_classes"], ContextField::ConfigClasses),
         (&["Grdr::User"], ContextField::UserIdentity),
@@ -313,7 +312,7 @@ pub(crate) fn read_field_names(reads: &BTreeSet<ContextField>) -> Vec<&'static s
             ContextField::McpServerApproval => "resource.classes",
             ContextField::McpToolPin => "resource.manifest_pinned",
             ContextField::McpWriteCapable => "resource.write_capable",
-            ContextField::McpArgs => "context.args",
+            ContextField::McpArgs | ContextField::McpArgsExtracted => "context.args",
             ContextField::ChildAgentMeta => "context.child",
             ContextField::ConfigClasses => "config.change_classes",
             ContextField::UserIdentity => "user.identity",

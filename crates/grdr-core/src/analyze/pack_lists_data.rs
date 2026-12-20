@@ -96,7 +96,6 @@ pub struct SignalPatternCatalog {
     pub destructive_risk_patterns: Vec<String>,
     pub privilege_escalation_patterns: Vec<String>,
     pub external_network_risk_patterns: Vec<String>,
-    pub mcp_write_verbs: Vec<String>,
     pub mcp_write_tokens: Vec<String>,
     pub mcp_read_tokens: Vec<String>,
     pub bypass_permission_flags: Vec<String>,

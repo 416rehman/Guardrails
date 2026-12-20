@@ -155,7 +155,6 @@ impl SignalPatternCatalog {
             destructive_risk_patterns,
             privilege_escalation_patterns: extract_list(&sig, "privilege_escalation_patterns"),
             external_network_risk_patterns,
-            mcp_write_verbs: extract_list(&sig, "mcp_write_verbs"),
             mcp_write_tokens: extract_list(&sig, "mcp_write_tokens"),
             mcp_read_tokens: extract_list(&sig, "mcp_read_tokens"),
             bypass_permission_flags: extract_list(&sig, "bypass_permission_flags"),

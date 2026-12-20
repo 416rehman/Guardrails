@@ -38,6 +38,7 @@ pub enum ContextField {
     McpToolPin,
     McpWriteCapable,
     McpArgs,
+    McpArgsExtracted,
     ChildAgentMeta,
     ConfigClasses,
     UserIdentity,

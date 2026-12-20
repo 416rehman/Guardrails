@@ -111,12 +111,6 @@ lists:
     - "pastebin"
     - "webhook.site"
     - "transfer.sh"
-  mcp_write_verbs:
-    - "write"
-    - "delete"
-    - "push"
-    - "create"
-    - "execute"
   mcp_write_tokens:
     - "write"
     - "delete"

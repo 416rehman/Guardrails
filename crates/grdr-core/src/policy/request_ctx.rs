@@ -93,8 +93,7 @@ pub(crate) fn populate_uncertainty(
             if mcp.tool_approved.is_none() {
                 pending.insert(ContextField::McpToolPin);
             }
-            // Only write-capable (including unclassified) calls require extracted arguments.
-            if !opts.mcp_hints.args_extracted && signals.write_capable {
+            if !opts.mcp_hints.args_extracted {
                 absent.insert(ContextField::McpArgs);
             }
         }

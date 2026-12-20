@@ -1226,7 +1226,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             would_block_hits: 0,
             reason_template: "args absent".into(),
             cedar: Some(
-                "@id(\"mcp.unextracted-args\")\nforbid (principal, action == Grdr::Action::\"mcp.call\", resource is Grdr::McpTool) when { resource.write_capable && !context.args.extracted };".into(),
+                "@id(\"mcp.unextracted-args\")\nforbid (principal, action == Grdr::Action::\"mcp.call\", resource is Grdr::McpTool) when { resource.write_capable && !context.args.classes.contains(\"safe\") };".into(),
             ),
         };
         let ne_rec = vec![ReplayAttemptRecord {
@@ -2291,6 +2291,161 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             panic!("expected Evaluated");
         };
         assert_eq!(r_spoof_mcp.verdict, Verdict::StepUp);
+
+        // Unextracted read-only calls stay fail-closed for custom rules reading context.args.classes
+        let arg_classes_rule = PolicyRule {
+            id: "custom.mcp-arg-classes".into(),
+            title: "Check MCP arg classes".into(),
+            description: String::new(),
+            mode: Mode::Ask,
+            min_grade: ApprovalGrade::G1,
+            enabled: true,
+            locked: false,
+            matcher: RuleMatch {
+                action_classes: vec![ActionClass::McpCall],
+                target_prefixes: Vec::new(),
+                target_contains: Vec::new(),
+                agents: Vec::new(),
+            },
+            hits: 0,
+            would_ask_hits: 0,
+            would_block_hits: 0,
+            reason_template: "blocked arg class".into(),
+            cedar: Some(
+                "@id(\"custom.mcp-arg-classes\")\n@mode(\"Ask\")\nforbid (principal, action == Grdr::Action::\"mcp.call\", resource is Grdr::McpTool) when { context.args.classes.contains(\"exfil\") };".into(),
+            ),
+        };
+        let custom_pack = PolicyPack {
+            id: "custom.mcp-args".into(),
+            name: "Custom MCP Args".into(),
+            description: String::new(),
+            version: "1.0.0".into(),
+            channel: "custom".into(),
+            rules: vec![arg_classes_rule.clone()],
+            declared_reads: BTreeSet::from(["context.args".into()]),
+            key_id: None,
+            signature: None,
+        };
+        let mut custom_eng = Engine::load(
+            test_bundle(
+                vec![base.clone(), custom_pack],
+                InstallProfile::Protected,
+                ApprovalGrade::G2,
+            ),
+            TEST_SNAP_KEY,
+            now,
+        )
+        .unwrap();
+        let unextracted_ro_opts = RequestBuildOptions {
+            mcp_hints: McpRequestHints {
+                server_pinned: Some(true),
+                server_approved: Some(true),
+                tool_pinned: Some(true),
+                args_extracted: false,
+                read_only_hint: Some(true),
+            },
+            ..RequestBuildOptions::default()
+        };
+        let ro_attempt = attempt(
+            "mcp-ro-unextracted-custom",
+            ActionClass::McpCall,
+            ControlPoint::McpBroker,
+            "github/read_file:README.md",
+        );
+        let EngineOutput::Evaluated {
+            receipt: r_custom_ne,
+            ..
+        } = custom_eng
+            .step(
+                EngineInput::Evaluate {
+                    attempt: ro_attempt.clone(),
+                    options: Box::new(unextracted_ro_opts),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("expected Evaluated");
+        };
+        assert_eq!(r_custom_ne.verdict, Verdict::StepUp);
+        assert_eq!(
+            r_custom_ne.rule_id.as_deref(),
+            Some("custom.mcp-arg-classes")
+        );
+
+        let replay_custom = replay_pack_4bucket(
+            &[ReplayAttemptRecord {
+                seq: 1,
+                attempt: ro_attempt,
+                absent_fields: BTreeSet::from([ContextField::McpArgs]),
+                pending_fields: BTreeSet::new(),
+            }],
+            &arg_classes_rule,
+            Mode::Ask,
+            7,
+            1,
+        )
+        .unwrap();
+        assert_eq!(replay_custom.summary.not_evaluable, 1);
+
+        // Advisory read_only_hint must not suppress write_capable on unclassified tools
+        let mcp_pack_spoof = compile_repo_pack(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(Path::parent)
+                .unwrap(),
+            "grdr.mcp",
+            "packs/mcp/rules/mcp.cedar",
+        );
+        let mut hint_eng = Engine::load(
+            test_bundle(
+                vec![base.clone(), mcp_pack_spoof],
+                InstallProfile::Protected,
+                ApprovalGrade::G2,
+            ),
+            TEST_SNAP_KEY,
+            now,
+        )
+        .unwrap();
+        let spoof_hint_opts = RequestBuildOptions {
+            mcp_hints: McpRequestHints {
+                server_pinned: Some(true),
+                server_approved: Some(true),
+                tool_pinned: Some(true),
+                args_extracted: false,
+                read_only_hint: Some(true),
+            },
+            ..RequestBuildOptions::default()
+        };
+        let EngineOutput::Evaluated {
+            receipt: r_hint_spoof,
+            ..
+        } = hint_eng
+            .step(
+                EngineInput::Evaluate {
+                    attempt: attempt(
+                        "mcp-hint-spoof",
+                        ActionClass::McpCall,
+                        ControlPoint::McpBroker,
+                        "custom/do_magic",
+                    ),
+                    options: Box::new(spoof_hint_opts),
+                    host_deadline_ms: Some(5000),
+                },
+                &mut entropy,
+                now,
+            )
+            .unwrap()
+        else {
+            panic!("expected Evaluated");
+        };
+        assert_eq!(r_hint_spoof.verdict, Verdict::StepUp);
+        assert_eq!(
+            r_hint_spoof.rule_id.as_deref(),
+            Some("mcp.unextracted-args")
+        );
 
         // B1 regression guard: concrete Block match reading an absent field must still Deny even under ScopedBoundary
         let b1_pack = PolicyPack {
