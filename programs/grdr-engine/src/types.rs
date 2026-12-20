@@ -20,7 +20,6 @@ use grdr_wire::frame::DEFAULT_INITIAL_CREDIT;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub(crate) const DEFAULT_MAX_ENGINE_SESSIONS: usize = 256;
 // Tolerates 4-vCPU CI scheduling stalls and initial daemon listener/sensor startup while still reaping orphaned engines promptly.
 pub(crate) const DAEMON_HEARTBEAT_TIMEOUT_MS: u64 = 15_000;
 pub(crate) const CREDIT_REPLENISH_BATCH: u32 = DEFAULT_INITIAL_CREDIT / 2;
@@ -62,6 +61,8 @@ pub(crate) enum EngineError {
     DaemonHeartbeatLost { elapsed_ms: u64 },
     #[error("GRDR-ENGINE-0006: engine self-test failed: {0}")]
     SelfTestFailed(String),
+    #[error("GRDR-ENGINE-0009: embedded limits unavailable: {0}")]
+    LimitsUnavailable(String),
 }
 
 #[derive(Debug, Parser)]
@@ -72,8 +73,9 @@ pub(crate) enum EngineError {
 pub(crate) struct Args {
     #[arg(long)]
     pub(crate) self_test: bool,
-    #[arg(long, default_value_t = DEFAULT_MAX_ENGINE_SESSIONS)]
-    pub(crate) max_sessions: usize,
+    /// Step counters kept in memory; defaults to `endpoint.session.hot_engine_counters`.
+    #[arg(long)]
+    pub(crate) max_sessions: Option<usize>,
     #[arg(long, default_value = "local-endpoint")]
     pub(crate) device_id: String,
     #[arg(long)]
@@ -115,6 +117,7 @@ pub(crate) struct TrustKeysSyncEnvelope {
 pub(crate) struct IntelPackSource {
     pub(crate) name: String,
     pub(crate) pack_json: String,
+    pub(crate) mode: grdr_model::Mode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,9 +126,15 @@ pub(crate) struct IntelPacksSyncEnvelope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RefusedOrgIntelPack {
+    pub(crate) name: String,
+    pub(crate) reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IntelPacksSyncReport {
     pub(crate) loaded: usize,
-    pub(crate) refused: Vec<String>,
+    pub(crate) refused: Vec<RefusedOrgIntelPack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +165,15 @@ pub(crate) struct CompiledDownPayload {
     pub(crate) codex_requirements_toml: String,
     pub(crate) claude_rules: usize,
     pub(crate) codex_rules: usize,
+}
+
+pub(crate) fn resolve_max_sessions(requested: Option<usize>) -> Result<usize, EngineError> {
+    match requested {
+        Some(cap) => Ok(cap),
+        None => grdr_schema::limits::embedded_limits()
+            .map(|limits| limits.endpoint.session.hot_engine_counters)
+            .map_err(|err| EngineError::LimitsUnavailable(err.to_string())),
+    }
 }
 
 pub(crate) fn parse_install_profile(

@@ -4,6 +4,7 @@ classification:
     - "mcp__"
   mcp_events:
     - beforeMCPExecution
+    - pre_mcp_tool_use
   prompt_events:
     - beforeSubmitPrompt
     - PromptSubmit
@@ -33,6 +34,7 @@ classification:
     - command
   exec_events:
     - beforeShellExecution
+    - pre_run_command
   delete_exact:
     - unlink
   delete_substrings:
@@ -46,13 +48,18 @@ classification:
     - edit
     - patch
     - replace_file
+    - replace_in
   write_events:
     - afterFileEdit
+    - pre_write_code
   read_substrings:
     - read
     - view
+    - list_files
+    - search_files
   read_events:
     - beforeReadFile
+    - pre_read_code
   net_substrings:
     - fetch
     - web
@@ -61,13 +68,17 @@ classification:
     - mcp
 fields:
   tool_input:
-    root: [tool_input, toolInput, toolArgs, tool_args, arguments, args]
+    root: [tool_input, toolInput, toolArgs, tool_args, arguments, args, tool_info, preToolUse]
+    tool_input: [parameters]
   event:
-    root: [hook_event_name, hookEventName, event_name, eventName]
+    root: [hook_event_name, hookEventName, event_name, eventName, agent_action_name, hookName]
   fallback_event:
     root: [event]
   tool:
     root: [tool_name, toolName, tool]
+    tool_input: [toolName, mcp_tool_name]
+  mcp_server:
+    tool_input: [mcp_server_name, server_name]
   session:
     root: [session_id, sessionId]
   command:

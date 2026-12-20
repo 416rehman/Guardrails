@@ -1828,6 +1828,12 @@ components:
           title: enrolment
           description: The machine's enrolment as the server records it.
           $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceEnrolment'
+        orgIntelPacks:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SignedOrgIntelPack'
+          title: org_intel_packs
+          description: Signed organisation threat-intelligence packs delivered to this device.
       title: DeviceCheckinResponse
       additionalProperties: false
       description: Response for DeviceCheckin.
@@ -3282,6 +3288,14 @@ components:
         - ON_FAILURE_OPEN
         - ON_FAILURE_CLOSED
       description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.OrgIntelSignerRole:
+      type: string
+      title: OrgIntelSignerRole
+      enum:
+        - ORG_INTEL_SIGNER_ROLE_UNSPECIFIED
+        - ORG_INTEL_SIGNER_ROLE_DEPLOYMENT
+        - ORG_INTEL_SIGNER_ROLE_ORGANISATION
+      description: Authorised signer role for an organisation intel pack.
     grdr.common.v1alpha1.PageInfo:
       type: object
       properties:
@@ -3457,6 +3471,49 @@ components:
       title: RuleMatch
       additionalProperties: false
       description: Structured matcher criteria for a declarative policy rule.
+    grdr.common.v1alpha1.SignedOrgIntelPack:
+      type: object
+      properties:
+        kind:
+          type: string
+          title: kind
+          description: Envelope kind tag ("org-intel").
+        id:
+          type: string
+          title: id
+          description: Stable organisation intel pack identifier.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Monotonic positive pack version for rollback protection.
+        expiresAt:
+          type: string
+          title: expires_at
+          description: RFC 3339 expiration timestamp after which the pack stops loading.
+        mode:
+          title: mode
+          description: Declared enforcement mode (watch, ask, or block) within signer authority.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        signerRole:
+          title: signer_role
+          description: Signer role whose key signed the envelope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OrgIntelSignerRole'
+        keyId:
+          type: string
+          title: key_id
+          description: Trusted key identifier of the signer.
+        signature:
+          type: string
+          title: signature
+          description: Base64 Ed25519 signature over the canonical envelope and pack payload.
+        pack:
+          type: string
+          title: pack
+          description: Exact UTF-8 JSON text of the inner intel pack.
+      title: SignedOrgIntelPack
+      additionalProperties: false
+      description: Signed organisation threat-intelligence pack envelope.
     grdr.common.v1alpha1.TamperGrade:
       type: string
       title: TamperGrade
@@ -3483,9 +3540,10 @@ components:
             type: string
           title: purposes
           description: |-
-            What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-             kernel-object, envelope, evidence or model-pack. A name a reader does not know
-             grants nothing, and a key with no purposes is trusted for nothing.
+            What the key may verify: policy-bundle, grant, receipt, org-intel,
+             org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+             model-pack. A name a reader does not know grants nothing, and a key with no
+             purposes is trusted for nothing.
       title: TrustedKeyInfo
       additionalProperties: false
       description: Ed25519 trusted verification public key record.

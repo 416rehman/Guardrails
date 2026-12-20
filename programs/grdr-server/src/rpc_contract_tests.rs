@@ -1957,7 +1957,12 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         .await;
         assert_eq!(
             rev_denied.status,
-            StatusCode::NOT_FOUND,
+            StatusCode::FORBIDDEN,
+            "{tok}: {}",
+            rev_denied.body
+        );
+        assert!(
+            rev_denied.body.to_string().contains("GRDR-ENROL-0005"),
             "{tok}: {}",
             rev_denied.body
         );
@@ -1971,7 +1976,12 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         .await;
         assert_eq!(
             reenrol_denied.status,
-            StatusCode::NOT_FOUND,
+            StatusCode::FORBIDDEN,
+            "{tok}: {}",
+            reenrol_denied.body
+        );
+        assert!(
+            reenrol_denied.body.to_string().contains("GRDR-ENROL-0005"),
             "{tok}: {}",
             reenrol_denied.body
         );

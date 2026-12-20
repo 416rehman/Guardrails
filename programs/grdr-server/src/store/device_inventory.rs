@@ -273,6 +273,9 @@ impl AppState {
         };
 
         drop(guard);
+        let org_intel_packs = self
+            .checkin_org_intel_packs(admitted, &device_org, &device.id, now)
+            .await;
         if let Err(err) = self.record_device_tls_pins(&device.id, server_tls.as_ref()) {
             tracing::warn!(code = %err.code, message = %err.message, "Could not store the server certificate keys a device accepts");
         }
@@ -297,6 +300,7 @@ impl AppState {
             trusted_keys,
             tls_pins: self.tls_rotation.published_pins(),
             enrolment: Some(enrolment),
+            org_intel_packs,
         })
     }
 
@@ -586,7 +590,6 @@ impl AppState {
             .collect())
     }
 }
-
 fn active_devices(rows: Vec<DeviceRow>) -> Vec<Device> {
     rows.into_iter()
         .filter(|row| row.lifecycle.is_active())

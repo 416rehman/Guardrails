@@ -7,8 +7,8 @@ use crate::{
     ActionClass, ApprovalGrade, AssuranceLevel, BrowserDlpClass, ControlPoint, ControlStrength,
     DeploymentKeyStatus, DeviceLifecycle, GrantScope, IdentityMode, InstallProfile,
     IntegrationCategory, IntegrationHealthState, KillAction, KillScope, MdmFormat, Mode, OnFailure,
-    ProvenanceSource, RiskTier, SchemaDataClass, ServerHealth, SessionLabel, SpanKind, TamperGrade,
-    Verdict, Visibility,
+    OrgIntelSignerRole, ProvenanceSource, RiskTier, SchemaDataClass, ServerHealth, SessionLabel,
+    SpanKind, TamperGrade, Verdict, Visibility,
 };
 
 pub use super::enums_ops::*;
@@ -454,5 +454,20 @@ pub fn server_health_to_proto(val: ServerHealth) -> i32 {
         ServerHealth::Healthy => pb::ServerHealth::Healthy as i32,
         ServerHealth::Degraded => pb::ServerHealth::Degraded as i32,
         ServerHealth::Unavailable => pb::ServerHealth::Unavailable as i32,
+    }
+}
+
+pub fn org_intel_signer_role_to_proto(val: OrgIntelSignerRole) -> i32 {
+    match val {
+        OrgIntelSignerRole::Deployment => pb::OrgIntelSignerRole::Deployment as i32,
+        OrgIntelSignerRole::Organisation => pb::OrgIntelSignerRole::Organisation as i32,
+    }
+}
+
+pub fn proto_to_org_intel_signer_role(val: i32) -> Option<OrgIntelSignerRole> {
+    match pb::OrgIntelSignerRole::try_from(val).ok()? {
+        pb::OrgIntelSignerRole::Deployment => Some(OrgIntelSignerRole::Deployment),
+        pb::OrgIntelSignerRole::Organisation => Some(OrgIntelSignerRole::Organisation),
+        pb::OrgIntelSignerRole::Unspecified => None,
     }
 }

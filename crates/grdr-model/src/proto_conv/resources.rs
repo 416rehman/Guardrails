@@ -7,7 +7,7 @@ use grdr_proto::common as pb;
 
 use super::bounds::{
     capped_collect, capped_collect_from_embedded, check_embedded_list_len,
-    model_repeated_item_limits,
+    model_repeated_item_limits, validate_optional_event_id,
 };
 use super::enums::{
     action_class_to_proto, artifact_kind_to_proto, artifact_risk_to_proto, artifact_scope_to_proto,
@@ -306,6 +306,7 @@ pub fn attempt_to_proto(a: &ActionAttempt) -> pb::ActionAttempt {
 }
 
 pub fn proto_to_attempt(a: pb::ActionAttempt) -> Result<ActionAttempt, String> {
+    validate_optional_event_id(&a.id, "attempt.id")?;
     let secondary = capped_collect_from_embedded(
         a.secondary_actions,
         |l| l.attempt_secondary_actions,
@@ -374,6 +375,7 @@ pub fn receipt_to_proto(r: &DecisionReceipt) -> pb::DecisionReceipt {
 }
 
 pub fn proto_to_receipt(r: pb::DecisionReceipt) -> Result<DecisionReceipt, String> {
+    validate_optional_event_id(&r.attempt_id, "receipt.attempt_id")?;
     Ok(DecisionReceipt {
         receipt_id: r.receipt_id,
         attempt_id: r.attempt_id,

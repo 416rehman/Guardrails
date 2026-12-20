@@ -1556,6 +1556,23 @@ pub static ON_FAILURE_VALUES: EnumValueTable = EnumValueTable {
     ],
 };
 
+pub static ORG_INTEL_SIGNER_ROLE_VALUES: EnumValueTable = EnumValueTable {
+    enum_name: "OrgIntelSignerRole",
+    unspecified_name: "ORG_INTEL_SIGNER_ROLE_UNSPECIFIED",
+    entries: &[
+        EnumValueEntry {
+            number: 1,
+            proto_name: "ORG_INTEL_SIGNER_ROLE_DEPLOYMENT",
+            wire_name: "deployment",
+        },
+        EnumValueEntry {
+            number: 2,
+            proto_name: "ORG_INTEL_SIGNER_ROLE_ORGANISATION",
+            wire_name: "organisation",
+        },
+    ],
+};
+
 pub static PATH_CLASS_VALUES: EnumValueTable = EnumValueTable {
     enum_name: "PathClass",
     unspecified_name: "PATH_CLASS_UNSPECIFIED",
@@ -2146,6 +2163,7 @@ pub static COMMON_ENUM_TABLES: &[&EnumValueTable] = &[
     &MDM_FORMAT_VALUES,
     &MODE_VALUES,
     &ON_FAILURE_VALUES,
+    &ORG_INTEL_SIGNER_ROLE_VALUES,
     &PATH_CLASS_VALUES,
     &PROVENANCE_KIND_VALUES,
     &PROVENANCE_SOURCE_VALUES,
