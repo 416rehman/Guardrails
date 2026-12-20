@@ -307,6 +307,9 @@ Generated automatically from `contracts/codes/registry.toml` (754 registered cod
 | `GRDR-ENROL-0008` | `grdr-daemon` | `programs/grdr-daemon/src/enrol_join.rs` |
 | `GRDR-ENROL-0009` | `grdr-daemon` | `programs/grdr-daemon/src/enrol_join.rs` |
 | `GRDR-ENROL-0010` | `grdr-server` | `programs/grdr-server/src/store/device_admission.rs` |
+| `GRDR-ENROL-0011` | `grdr-server` | `programs/grdr-server/src/federation/enrol_gate.rs` |
+| `GRDR-ENROL-0012` | `grdr-server` | `programs/grdr-server/src/federation/enrol_gate.rs` |
+| `GRDR-ENROL-0013` | `grdr-server` | `programs/grdr-server/src/federation/enrol_gate.rs` |
 | `GRDR-EXP-0001` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0002` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0003` | `grdr-export` | `crates/grdr-export/src/lib.rs` |

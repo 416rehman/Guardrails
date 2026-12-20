@@ -318,6 +318,9 @@ GRDR-ENROL-0007 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/enro
 GRDR-ENROL-0008 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/enrol_join.rs" }
 GRDR-ENROL-0009 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/enrol_join.rs", shared_with = ["grdr"] }
 GRDR-ENROL-0010 = { owner = "grdr-server", file = "programs/grdr-server/src/store/device_admission.rs" }
+GRDR-ENROL-0011 = { owner = "grdr-server", file = "programs/grdr-server/src/federation/enrol_gate.rs" }
+GRDR-ENROL-0012 = { owner = "grdr-server", file = "programs/grdr-server/src/federation/enrol_gate.rs" }
+GRDR-ENROL-0013 = { owner = "grdr-server", file = "programs/grdr-server/src/federation/enrol_gate.rs" }
 GRDR-EXP-0001 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0002 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0003 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }

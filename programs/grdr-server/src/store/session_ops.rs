@@ -132,10 +132,12 @@ impl AppState {
         let org_id: String;
 
         {
+            org_id = self
+                .org_for_device_or_credential(&endpoint.proof.device_id)
+                .await?;
             let mut guard = self.inner.write().await;
             let (_, device_keys) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             let device_id = endpoint.proof.device_id.as_str();
-            org_id = guard.org_for_device(device_id).to_owned();
             if batch.device_id != device_id
                 || batch
                     .attempts
