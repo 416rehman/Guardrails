@@ -115,46 +115,106 @@ fn apply_vector_field(
                 builder.agent = Some(val.to_owned());
             }
         }
-        "port" => builder.options.parsed_port = val.parse().ok(),
-        "server_pinned" => builder.options.mcp_hints.server_pinned = val.parse().ok(),
-        "tool_pinned" => builder.options.mcp_hints.tool_pinned = val.parse().ok(),
-        "args_extracted" => builder.options.mcp_hints.args_extracted = val == "true",
-        "read_only_hint" => builder.options.mcp_hints.read_only_hint = val.parse().ok(),
+        "port" => {
+            let port: u16 = val.parse().map_err(|_| PolicyError::ValidationFailed {
+                rule_id: builder.id.clone(),
+                detail: format!("invalid `port` value `{val}`"),
+            })?;
+            builder.options.parsed_port = Some(i64::from(port));
+        }
+        "server_pinned" => {
+            builder.options.mcp_hints.server_pinned =
+                Some(parse_strict_bool(val, "server_pinned", &builder.id)?);
+        }
+        "tool_pinned" => {
+            builder.options.mcp_hints.tool_pinned =
+                Some(parse_strict_bool(val, "tool_pinned", &builder.id)?);
+        }
+        "args_extracted" => {
+            builder.options.mcp_hints.args_extracted =
+                parse_strict_bool(val, "args_extracted", &builder.id)?;
+        }
+        "read_only_hint" => {
+            builder.options.mcp_hints.read_only_hint =
+                Some(parse_strict_bool(val, "read_only_hint", &builder.id)?);
+        }
         "child_depth" => {
-            if let Ok(depth) = val.parse() {
-                builder.options.child_depth = depth;
+            builder.options.child_depth =
+                val.parse().map_err(|_| PolicyError::ValidationFailed {
+                    rule_id: builder.id.clone(),
+                    detail: format!("invalid `child_depth` value `{val}`"),
+                })?;
+        }
+        "actor_kind" => match val {
+            "undetermined" => builder.options.actor_kind = ActorKind::Undetermined,
+            "agent" => {}
+            other => {
+                return Err(PolicyError::ValidationFailed {
+                    rule_id: builder.id.clone(),
+                    detail: format!("unknown `actor_kind` `{other}`"),
+                });
             }
-        }
-        "actor_kind" if val == "undetermined" => {
-            builder.options.actor_kind = ActorKind::Undetermined;
-        }
+        },
         "attribution_grade" => {
             builder.options.attribution_grade = match val {
                 "G0" => ApprovalGrade::G0,
                 "G1" => ApprovalGrade::G1,
                 "G2" => ApprovalGrade::G2,
                 "G3" => ApprovalGrade::G3,
-                _ => builder.options.attribution_grade,
+                other => {
+                    return Err(PolicyError::ValidationFailed {
+                        rule_id: builder.id.clone(),
+                        detail: format!("invalid `attribution_grade` `{other}`"),
+                    });
+                }
             };
         }
-        "cloud_verified" => builder.options.verification.cloud_verified = val == "true",
-        "llm_tenant_verified" => builder.options.verification.llm_tenant_verified = val == "true",
-        "taint_cred" if val == "true" => {
-            builder
-                .fixtures
-                .insert(VectorSessionFixture::TaintCredentialRead);
+        "cloud_verified" => {
+            builder.options.verification.cloud_verified =
+                parse_strict_bool(val, "cloud_verified", &builder.id)?;
         }
-        "taint_web" if val == "true" => {
-            builder
-                .fixtures
-                .insert(VectorSessionFixture::TaintUntrustedWeb);
+        "llm_tenant_verified" => {
+            builder.options.verification.llm_tenant_verified =
+                parse_strict_bool(val, "llm_tenant_verified", &builder.id)?;
         }
-        "session_frozen" if val == "true" => {
-            builder.fixtures.insert(VectorSessionFixture::SessionFrozen);
+        "taint_cred" => {
+            if parse_strict_bool(val, "taint_cred", &builder.id)? {
+                builder
+                    .fixtures
+                    .insert(VectorSessionFixture::TaintCredentialRead);
+            }
         }
-        _ => {}
+        "taint_web" => {
+            if parse_strict_bool(val, "taint_web", &builder.id)? {
+                builder
+                    .fixtures
+                    .insert(VectorSessionFixture::TaintUntrustedWeb);
+            }
+        }
+        "session_frozen" => {
+            if parse_strict_bool(val, "session_frozen", &builder.id)? {
+                builder.fixtures.insert(VectorSessionFixture::SessionFrozen);
+            }
+        }
+        other => {
+            return Err(PolicyError::ValidationFailed {
+                rule_id: builder.id.clone(),
+                detail: format!("unknown test vector field `{other}`"),
+            });
+        }
     }
     Ok(())
+}
+
+fn parse_strict_bool(raw: &str, field: &str, vector_id: &str) -> Result<bool, PolicyError> {
+    match raw {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(PolicyError::ValidationFailed {
+            rule_id: vector_id.to_owned(),
+            detail: format!("invalid boolean `{other}` for `{field}`"),
+        }),
+    }
 }
 
 fn parse_verdict(raw: &str, vector_id: &str) -> Result<Verdict, PolicyError> {
@@ -195,8 +255,41 @@ fn parse_action(raw: &str, vector_id: &str) -> Result<ActionClass, PolicyError> 
     }
 }
 
+fn strip_inline_yaml_comment(raw: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => return raw.get(..idx).unwrap_or(raw).trim_end(),
+            _ => {}
+        }
+    }
+    raw
+}
+
 fn unquote_yaml(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let trimmed = strip_inline_yaml_comment(raw.trim()).trim();
     if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         return inner.replace("\\\"", "\"").replace("\\\\", "\\");
     }

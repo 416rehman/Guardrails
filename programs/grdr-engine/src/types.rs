@@ -29,6 +29,7 @@ pub(crate) const LOCAL_CMD_SNAPSHOT_SYNC: &str = "snapshot_sync";
 pub(crate) const LOCAL_CMD_SNAPSHOT_EXPORT: &str = "snapshot_export";
 pub(crate) const LOCAL_CMD_TRUST_KEYS_SYNC: &str = "trust_keys_sync";
 pub(crate) const LOCAL_CMD_INTEL_PACKS_SYNC: &str = "intel_packs_sync";
+pub(crate) const LOCAL_CMD_POLICY_PACKS_VALIDATE: &str = "policy_packs_validate";
 pub(crate) const LOCAL_CMD_SPAWN_QUARANTINED_CHILD: &str = "spawn_quarantined_child";
 pub(crate) const LOCAL_CMD_BIND_BASELINE: &str = "bind_workspace_baseline";
 pub(crate) const LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT: &str = "issue_declassification_grant";

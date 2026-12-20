@@ -948,10 +948,11 @@ fn policy_server_context_creates_policy_changes_and_rejects_plaintext_remote()
     });
 
     let ctx = format!("http://{addr}");
+    let srv_env = [("GRDR_SERVER_URL", ctx.as_str())];
     let status_out = run_human(
         &["policy", "status", "--context", &ctx, "--json"],
         &dir,
-        &[],
+        &srv_env,
     )?;
     assert!(status_out.status.success());
 
@@ -966,7 +967,7 @@ fn policy_server_context_creates_policy_changes_and_rejects_plaintext_remote()
             "--json",
         ],
         &dir,
-        &[],
+        &srv_env,
     )?;
     assert!(
         set_out.status.success(),
@@ -990,17 +991,32 @@ fn policy_server_context_creates_policy_changes_and_rejects_plaintext_remote()
             &ctx,
         ],
         &dir,
-        &[],
+        &srv_env,
     )?;
     assert!(rep_out.status.success());
     let rep_text = String::from_utf8_lossy(&rep_out.stdout);
     assert!(rep_text.contains("Matched") && rep_text.contains("3"));
 
-    let undo_out = run_human(&["policy", "undo", "--context", &ctx, "--json"], &dir, &[])?;
+    let undo_out = run_human(
+        &["policy", "undo", "--context", &ctx, "--json"],
+        &dir,
+        &srv_env,
+    )?;
     assert!(undo_out.status.success());
 
-    // Agent caller against server context creates PolicyChange with proposerKind=agent_session and exits 3.
-    let (agent_code, agent_out) = run_under_simulated_agent(
+    // B3: unconfigured arbitrary URL is refused before sending any request or bearer token.
+    let rogue_ctx = run_human(
+        &["policy", "status", "--context", "http://127.0.0.1:9"],
+        &dir,
+        &[
+            ("GRDR_SERVER_URL", ctx.as_str()),
+            ("GRDR_API_TOKEN", "tok-secret"),
+        ],
+    )?;
+    assert_eq!(rogue_ctx.status.code(), Some(2));
+
+    // Agent caller against configured server context creates PolicyChange with proposerKind=agent_session and exits 3.
+    let (agent_code, agent_out) = run_under_simulated_agent_with_env(
         &[
             "policy",
             "apply",
@@ -1011,6 +1027,7 @@ fn policy_server_context_creates_policy_changes_and_rejects_plaintext_remote()
             "--json",
         ],
         &dir,
+        &srv_env,
     )?;
     assert_eq!(agent_code, 3, "agent server apply must exit 3: {agent_out}");
 
@@ -1089,6 +1106,14 @@ fn agent_parent_helper_for_policy_tests() -> Result<(), Box<dyn Error>> {
 }
 
 fn run_under_simulated_agent(args: &[&str], dir: &Path) -> Result<(i32, String), Box<dyn Error>> {
+    run_under_simulated_agent_with_env(args, dir, &[])
+}
+
+fn run_under_simulated_agent_with_env(
+    args: &[&str],
+    dir: &Path,
+    extra_env: &[(&str, &str)],
+) -> Result<(i32, String), Box<dyn Error>> {
     let exe_name = if cfg!(windows) {
         "claude.exe"
     } else {
@@ -1097,22 +1122,25 @@ fn run_under_simulated_agent(args: &[&str], dir: &Path) -> Result<(i32, String),
     let parent = dir.join(exe_name);
     fs::copy(std::env::current_exe()?, &parent)?;
     let result = dir.join("agent-result.txt");
-    let status = Command::new(&parent)
-        .args([
-            "--exact",
-            "agent_parent_helper_for_policy_tests",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(AGENT_ARGS_ENV, args.join(&SEPARATOR.to_string()))
-        .env(AGENT_RES_ENV, &result)
-        .env("HOME", dir)
-        .env("USERPROFILE", dir)
-        .env("LOCALAPPDATA", dir)
-        .env("XDG_STATE_HOME", dir)
-        .env("XDG_DATA_HOME", dir)
-        .env("GRDR_STATE_DIR", dir)
-        .status()?;
+    let mut cmd = Command::new(&parent);
+    cmd.args([
+        "--exact",
+        "agent_parent_helper_for_policy_tests",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env(AGENT_ARGS_ENV, args.join(&SEPARATOR.to_string()))
+    .env(AGENT_RES_ENV, &result)
+    .env("HOME", dir)
+    .env("USERPROFILE", dir)
+    .env("LOCALAPPDATA", dir)
+    .env("XDG_STATE_HOME", dir)
+    .env("XDG_DATA_HOME", dir)
+    .env("GRDR_STATE_DIR", dir);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let status = cmd.status()?;
     assert!(status.success(), "simulated agent parent failed");
     let text = fs::read_to_string(&result)?;
     let (code_str, rest) = text.split_once('\n').ok_or("missing exit code line")?;

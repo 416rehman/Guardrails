@@ -7,7 +7,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use grdr_core::policy::run_pack_vectors_dir;
 use grdr_model::PolicyPack;
 use grdr_store_local::policy_revisions::{
     LocalPolicyMutationResult, PolicyRevisionOrigin, compute_local_packs_hash,
@@ -36,6 +35,7 @@ use crate::policy_cmd::query::usage_err;
 use crate::policy_cmd::server_ops::{
     apply_on_server, parse_cli_mode, run_server_undo, submit_server_policy_change,
 };
+use crate::policy_cmd::verify::run_draft_vectors_if_present;
 
 const UNDO_RULE_ID: &str = "policy.undo";
 const APPLY_RULE_ID: &str = "policy.apply";
@@ -286,21 +286,8 @@ fn apply_local_draft(
         Ok(l) => l,
         Err(err) => return emit_validation_err("DRAFT_INVALID", err, output.json),
     };
-    if draft_has_vector_tests(draft_dir) {
-        match run_pack_vectors_dir(draft_dir) {
-            Ok(report) if !report.all_passed() => {
-                return emit_validation_err(
-                    "VECTORS_FAILED",
-                    format!(
-                        "draft pack `{}` failed {}/{} test vectors",
-                        report.pack_id, report.failed, report.total
-                    ),
-                    output.json,
-                );
-            }
-            Err(err) => return emit_validation_err("VECTORS_ERROR", err.to_string(), output.json),
-            Ok(_) => {}
-        }
+    if let Err(exit) = run_draft_vectors_if_present(draft_dir, output.json) {
+        return exit;
     }
 
     let packs: Vec<PolicyPack> = loaded.into_iter().map(|l| l.pack).collect();
@@ -371,19 +358,6 @@ fn apply_local_draft(
         result.layer, result.revision, result.effective_hash
     );
     ExitStatusCode::Success.into_exit_code()
-}
-
-fn draft_has_vector_tests(draft_dir: &Path) -> bool {
-    let tests_dir = draft_dir.join("tests");
-    let Ok(entries) = std::fs::read_dir(&tests_dir) else {
-        return false;
-    };
-    entries.flatten().any(|ent| {
-        ent.path()
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e == "yaml" || e == "yml")
-    })
 }
 
 fn confirm_target_step_up(

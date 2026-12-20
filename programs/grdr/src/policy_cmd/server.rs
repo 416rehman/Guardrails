@@ -5,21 +5,25 @@
 //! Remote server context client for `grdr policy` using `/v1/packs` and `/v1/policy-changes`.
 
 use std::io::Read as _;
+use std::net::IpAddr;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use grdr_model::PolicyPack;
 use grdr_model::eval::FourBucketSummary;
-use grdr_model::{ApprovalGrade, Mode, PolicyPack, PolicyRule, RuleMatch};
 use reqwest::blocking::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use reqwest::redirect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use url::Url;
 use uuid::Uuid;
 
 use crate::cli_contract::CliErrorDetail;
 use crate::cli_ops::emit_cli_err;
 use crate::cli_term::ExitStatusCode;
+use crate::enrol_state::load_enrolled_server;
+use crate::enrol_tls::{OriginTrust, https_origin};
 
 const SERVER_HTTP_TIMEOUT_SECS: u64 = 15;
 const MAX_SERVER_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -59,17 +63,23 @@ pub(crate) struct ServerPolicyClient {
 
 impl ServerPolicyClient {
     pub(crate) fn new(base_url: &str) -> Result<Self, ServerClientError> {
+        let normalized = validate_policy_server_url(base_url).map_err(ServerClientError::Decode)?;
         let http = Client::builder()
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(SERVER_HTTP_TIMEOUT_SECS))
             .build()
             .map_err(|e| ServerClientError::Unreachable(format!("HTTP client init failed: {e}")))?;
-        let bearer_token = std::env::var(API_TOKEN_ENV)
-            .ok()
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty());
+        let token_allowed = configured_server_origin().as_deref() == Some(normalized.as_str());
+        let bearer_token = if token_allowed {
+            std::env::var(API_TOKEN_ENV)
+                .ok()
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+        } else {
+            None
+        };
         Ok(Self {
-            base_url: base_url.trim_end_matches('/').to_owned(),
+            base_url: normalized,
             http,
             bearer_token,
         })
@@ -128,6 +138,7 @@ impl ServerPolicyClient {
         &self,
         change_id: &str,
     ) -> Result<ServerPolicyChangeRef, ServerClientError> {
+        validate_change_id(change_id)?;
         let path = format!("/v1/policy-changes/{change_id}:check");
         let val = self.post_json(&path, &json!({}), false)?;
         let env: ChangeEnvelope = serde_json::from_value(val)
@@ -139,6 +150,7 @@ impl ServerPolicyClient {
         &self,
         change_id: &str,
     ) -> Result<ServerPolicyChangeRef, ServerClientError> {
+        validate_change_id(change_id)?;
         let path = format!("/v1/policy-changes/{change_id}:simulate");
         let val = self.post_json(&path, &json!({}), false)?;
         let env: ChangeEnvelope = serde_json::from_value(val)
@@ -150,6 +162,7 @@ impl ServerPolicyClient {
         &self,
         change_id: &str,
     ) -> Result<ServerPolicyChangeRef, ServerClientError> {
+        validate_change_id(change_id)?;
         let path = format!("/v1/policy-changes/{change_id}:apply");
         let val = self.post_json(&path, &json!({}), true)?;
         let env: ChangeEnvelope = serde_json::from_value(val)
@@ -161,6 +174,7 @@ impl ServerPolicyClient {
         &self,
         change_id: &str,
     ) -> Result<ServerPolicyChangeRef, ServerClientError> {
+        validate_change_id(change_id)?;
         let path = format!("/v1/policy-changes/{change_id}:cancel");
         let val = self.post_json(&path, &json!({}), true)?;
         let env: ChangeEnvelope = serde_json::from_value(val)
@@ -280,110 +294,86 @@ fn parse_change_ref(v: &Value) -> ServerPolicyChangeRef {
     }
 }
 
-fn parse_server_pack(v: &Value) -> Result<PolicyPack, ServerClientError> {
-    if let Ok(direct) = serde_json::from_value::<PolicyPack>(v.clone()) {
-        return Ok(direct);
-    }
-    let id = v
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let name = v
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or(&id)
-        .to_owned();
-    let description = v
-        .get("description")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let version = v
-        .get("version")
-        .and_then(Value::as_str)
-        .unwrap_or("0.0.0")
-        .to_owned();
-    let channel = v
-        .get("channel")
-        .and_then(Value::as_str)
-        .unwrap_or("server")
-        .to_owned();
-    let mut rules = Vec::new();
-    if let Some(arr) = v.get("rules").and_then(Value::as_array) {
-        for r in arr {
-            let rule_id = r
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let title = r
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or(&rule_id)
-                .to_owned();
-            let mode = parse_mode_value(r.get("mode"));
-            rules.push(PolicyRule {
-                id: rule_id,
-                title,
-                description: r
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                mode,
-                min_grade: ApprovalGrade::G1,
-                enabled: r.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                locked: r.get("locked").and_then(Value::as_bool).unwrap_or(false),
-                matcher: RuleMatch {
-                    action_classes: Vec::new(),
-                    target_prefixes: Vec::new(),
-                    target_contains: Vec::new(),
-                    agents: Vec::new(),
-                },
-                hits: 0,
-                would_ask_hits: 0,
-                would_block_hits: 0,
-                reason_template: r
-                    .get("reasonTemplate")
-                    .or_else(|| r.get("reason_template"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                cedar: r.get("cedar").and_then(Value::as_str).map(str::to_owned),
-            });
+pub(crate) fn configured_server_origin() -> Option<String> {
+    if let Ok(env_url) = std::env::var("GRDR_SERVER_URL") {
+        let trimmed = env_url.trim();
+        if !trimmed.is_empty() {
+            return validate_policy_server_url(trimmed).ok();
         }
     }
-    Ok(PolicyPack {
-        id,
-        name,
-        description,
-        version,
-        channel,
-        rules,
-        declared_reads: std::collections::BTreeSet::new(),
-        key_id: None,
-        signature: None,
-    })
+    load_enrolled_server(None).and_then(|url| validate_policy_server_url(&url).ok())
 }
 
-fn parse_mode_value(v: Option<&Value>) -> Mode {
-    if let Some(s) = v.and_then(Value::as_str) {
-        return match s.to_ascii_lowercase().as_str() {
-            "off" | "mode_off" => Mode::Off,
-            "watch" | "mode_watch" => Mode::Watch,
-            "ask" | "mode_ask" => Mode::Ask,
-            "block" | "mode_block" => Mode::Block,
-            _ => Mode::Watch,
-        };
+pub(crate) fn validate_policy_server_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let parsed =
+        Url::parse(trimmed).map_err(|e| format!("invalid server context URL `{raw}`: {e}"))?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (parsed.path() != "/" && !parsed.path().is_empty())
+        || parsed.port() == Some(0)
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return Err(
+            "server context URL must be a bare origin without credentials, path, query, or fragment"
+                .to_owned(),
+        );
     }
-    match v.and_then(Value::as_i64) {
-        Some(1) => Mode::Off,
-        Some(2) => Mode::Watch,
-        Some(3) => Mode::Ask,
-        Some(4) => Mode::Block,
-        _ => Mode::Watch,
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("server context URL `{raw}` is missing a host"))?;
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match parsed.scheme() {
+        "https" => {
+            let trust = if is_loopback {
+                OriginTrust::PinnedRoots
+            } else {
+                OriginTrust::PublicRoots
+            };
+            https_origin(trimmed, trust).map_err(|e| e.to_string())?;
+            Ok(trimmed.to_owned())
+        }
+        "http" if is_loopback => Ok(trimmed.to_owned()),
+        _ => Err(format!(
+            "server context URL `{raw}` must use https:// (http:// is allowed only for loopback)"
+        )),
     }
+}
+
+fn validate_change_id(change_id: &str) -> Result<(), ServerClientError> {
+    if change_id.is_empty()
+        || change_id.len() > 128
+        || change_id.starts_with('.')
+        || change_id.contains("..")
+        || !change_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(ServerClientError::Decode(
+            "invalid server PolicyChange identifier".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_server_pack(v: &Value) -> Result<PolicyPack, ServerClientError> {
+    let pack: PolicyPack = serde_json::from_value(v.clone()).map_err(|e| {
+        ServerClientError::Decode(format!("invalid server PolicyPack payload: {e}"))
+    })?;
+    if pack.id.trim().is_empty() {
+        return Err(ServerClientError::Decode(
+            "server PolicyPack is missing a non-empty `id`".into(),
+        ));
+    }
+    Ok(pack)
 }
 
 pub(crate) fn server_err_to_exit(cmd: &str, err: ServerClientError, json: bool) -> ExitCode {
@@ -434,5 +424,22 @@ pub(crate) fn server_err_to_exit(cmd: &str, err: ServerClientError, json: bool) 
             ExitStatusCode::NegativeAnswer,
             json,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_change_id_traversal_and_lossy_server_packs() {
+        assert!(validate_change_id("chg-1").is_ok());
+        assert!(validate_change_id("chg_abc.1").is_ok());
+        for bad in [
+            "", "../admin", "chg/1", "chg\\1", "chg?x=1", "chg#f", ".hidden", "chg 1",
+        ] {
+            assert!(validate_change_id(bad).is_err(), "expected err for `{bad}`");
+        }
+        assert!(parse_server_pack(&json!({ "id": "p1", "rules": [{ "id": "r1" }] })).is_err());
     }
 }

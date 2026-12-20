@@ -317,3 +317,51 @@ pub(crate) fn run_test(
     }
     exit.into_exit_code()
 }
+
+pub(crate) fn run_draft_vectors_if_present(draft_dir: &Path, json: bool) -> Result<(), ExitCode> {
+    let tests_dir = draft_dir.join("tests");
+    let Ok(entries) = std::fs::read_dir(&tests_dir) else {
+        return Ok(());
+    };
+    let has_vectors = entries.flatten().any(|ent| {
+        ent.path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e == "yaml" || e == "yml")
+    });
+    if !has_vectors {
+        return Ok(());
+    }
+    match run_pack_vectors_dir(draft_dir) {
+        Ok(report) if !report.all_passed() => Err(emit_cli_err(
+            "policy.apply",
+            CliErrorDetail {
+                code: "GRDR-CLI-0004",
+                reason: "VECTORS_FAILED",
+                class: "VALIDATION",
+                message: format!(
+                    "draft pack `{}` failed {}/{} test vectors",
+                    report.pack_id, report.failed, report.total
+                ),
+                message_id: "VECTORS_FAILED",
+                fix: "Run `grdr policy check` and `grdr policy test` on the draft directory.",
+            },
+            ExitStatusCode::NegativeAnswer,
+            json,
+        )),
+        Err(err) => Err(emit_cli_err(
+            "policy.apply",
+            CliErrorDetail {
+                code: "GRDR-CLI-0004",
+                reason: "VECTORS_ERROR",
+                class: "VALIDATION",
+                message: err.to_string(),
+                message_id: "VECTORS_ERROR",
+                fix: "Run `grdr policy check` and `grdr policy test` on the draft directory.",
+            },
+            ExitStatusCode::NegativeAnswer,
+            json,
+        )),
+        Ok(_) => Ok(()),
+    }
+}

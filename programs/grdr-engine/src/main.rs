@@ -45,11 +45,11 @@ use crate::types::{
     Args, BindWorkspaceBaselineEnvelope, CREDIT_REPLENISH_BATCH, DAEMON_HEARTBEAT_TIMEOUT_MS,
     ERROR_CODE_INVALID_BUNDLE, EngineError, IntelPacksSyncEnvelope, LOCAL_CMD_BIND_BASELINE,
     LOCAL_CMD_INTEL_PACKS_SYNC, LOCAL_CMD_ISSUE_DECLASSIFICATION_GRANT,
-    LOCAL_CMD_RECORD_MCP_OBSERVATION, LOCAL_CMD_SNAPSHOT_EXPORT, LOCAL_CMD_SNAPSHOT_SYNC,
-    LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC, RECORD_TYPE_COMPILED_DOWN,
-    RecordMcpObservationEnvelope, SnapshotRestoreEnvelope, SpawnQuarantinedChildEnvelope,
-    TrustKeysSyncEnvelope, parse_install_profile, resolve_default_detect_mode,
-    resolve_max_sessions,
+    LOCAL_CMD_POLICY_PACKS_VALIDATE, LOCAL_CMD_RECORD_MCP_OBSERVATION, LOCAL_CMD_SNAPSHOT_EXPORT,
+    LOCAL_CMD_SNAPSHOT_SYNC, LOCAL_CMD_SPAWN_QUARANTINED_CHILD, LOCAL_CMD_TRUST_KEYS_SYNC,
+    RECORD_TYPE_COMPILED_DOWN, RecordMcpObservationEnvelope, SnapshotRestoreEnvelope,
+    SpawnQuarantinedChildEnvelope, TrustKeysSyncEnvelope, parse_install_profile,
+    resolve_default_detect_mode, resolve_max_sessions,
 };
 
 fn main() -> ExitCode {
@@ -291,12 +291,17 @@ fn run_inherited_loop(
                 let (ok, error_code, message, payload) =
                     match handle_control_request(&mut engine, &req, now_wall) {
                         Ok((message, payload)) => (true, String::new(), message, payload),
-                        Err(err) if req.argument == LOCAL_CMD_INTEL_PACKS_SYNC => (
-                            false,
-                            ERROR_CODE_INVALID_BUNDLE.to_owned(),
-                            err.to_string(),
-                            Vec::new(),
-                        ),
+                        Err(err)
+                            if req.argument == LOCAL_CMD_INTEL_PACKS_SYNC
+                                || req.argument == LOCAL_CMD_POLICY_PACKS_VALIDATE =>
+                        {
+                            (
+                                false,
+                                ERROR_CODE_INVALID_BUNDLE.to_owned(),
+                                err.to_string(),
+                                Vec::new(),
+                            )
+                        }
                         Err(err) => return Err(err),
                     };
                 let reply = WireFrame::with_payload(
@@ -356,6 +361,7 @@ fn handle_control_request(
             Ok((engine.sync_trust_keys(env), Vec::new()))
         }
         LOCAL_CMD_INTEL_PACKS_SYNC => sync_intel_packs(engine, &req.payload),
+        LOCAL_CMD_POLICY_PACKS_VALIDATE => validate_policy_packs(&req.payload, now_wall),
         LOCAL_CMD_SPAWN_QUARANTINED_CHILD => {
             let env: SpawnQuarantinedChildEnvelope =
                 serde_json::from_slice(&req.payload).map_err(|e| {
@@ -418,6 +424,24 @@ fn handle_control_request(
             "unsupported engine control request `{other}`"
         ))),
     }
+}
+
+fn validate_policy_packs(
+    payload: &[u8],
+    now_wall: jiff::Timestamp,
+) -> Result<(String, Vec<u8>), EngineError> {
+    let packs: Vec<grdr_model::PolicyPack> = serde_json::from_slice(payload)
+        .map_err(|e| EngineError::InvalidBundle(format!("decode policy_packs_validate: {e}")))?;
+    grdr_core::policy::compile_packs_with_options(
+        &packs,
+        &grdr_model::KillSwitchState::Inactive,
+        "draft-validate",
+        "local",
+        &grdr_core::policy::CompileOptions::default(),
+        now_wall,
+    )
+    .map_err(|e| EngineError::InvalidBundle(format!("policy pack validation failed: {e}")))?;
+    Ok(("valid".to_owned(), Vec::new()))
 }
 
 fn sync_intel_packs(

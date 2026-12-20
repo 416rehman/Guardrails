@@ -20,6 +20,7 @@ use crate::fs_safe::{atomic_write_bytes, ensure_safe_dir_all};
 use crate::policy_cmd::local::{load_packs_from_draft_path, mode_from_cli, mode_str};
 use crate::policy_cmd::query::usage_err;
 use crate::policy_cmd::server::{ServerPolicyChangeRef, ServerPolicyClient, server_err_to_exit};
+use crate::policy_cmd::verify::run_draft_vectors_if_present;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,6 +185,9 @@ pub(crate) fn apply_on_server(
             Ok(l) => l,
             Err(e) => return usage_err("policy.apply", e, output.json),
         };
+        if let Err(exit) = run_draft_vectors_if_present(dir, output.json) {
+            return exit;
+        }
         let packs: Vec<PolicyPack> = loaded.into_iter().map(|l| l.pack).collect();
         let pack_id = packs
             .first()
@@ -321,6 +325,11 @@ pub(crate) fn run_server_undo(base_url: &str, output: &OutputFlags) -> ExitCode 
         Ok(c) => c,
         Err(e) => return server_err_to_exit("policy.undo", e, output.json),
     };
+    if !output.json {
+        eprintln!(
+            "Note: server undo cancels pending/rolling-out changes only; already-applied changes require a new PolicyChange."
+        );
+    }
     emit_server_change(
         "policy.undo",
         base_url,

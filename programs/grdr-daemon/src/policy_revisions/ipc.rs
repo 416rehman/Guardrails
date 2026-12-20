@@ -169,6 +169,9 @@ pub(crate) fn handle_apply_policy_draft(
             "policy draft payload is empty or exceeds size cap",
         );
     }
+    if let Err(err) = crate::policy_revisions::validate_draft_reason(&frame.reason) {
+        return local_err_for_message(req, "GRDR-DAEM-0004", &err);
+    }
     let Ok(draft_packs) = decode_pack_list_json(&frame.packs_json) else {
         return local_err(
             req,
@@ -176,6 +179,11 @@ pub(crate) fn handle_apply_policy_draft(
             "invalid PolicyPack JSON list in policy draft",
         );
     };
+    if let Err(err) =
+        grdr_store_local::policy_revisions::validate_policy_pack_structure(&draft_packs)
+    {
+        return local_err(req, "GRDR-DAEM-0004", &scrub_p8_text(&err));
+    }
     match state.apply_policy_draft(draft_packs, &frame.reason, Some(caller)) {
         Ok(result) => match encode_policy_mutation_json(&result) {
             Ok(bytes) => local_ok(

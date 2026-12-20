@@ -328,9 +328,13 @@ fn apply_session_fixtures(
 fn elevate_rules_to_max_mode(pack: &PolicyPack) -> Result<PolicyPack, PolicyError> {
     let mut elevated = pack.clone();
     for rule in &mut elevated.rules {
-        if let Some(src) = rule.cedar.as_deref()
-            && let Ok(parsed) = cedar_policy::Policy::parse(None, src)
-        {
+        if let Some(src) = rule.cedar.as_deref() {
+            let parsed = cedar_policy::Policy::parse(None, src).map_err(|err| {
+                PolicyError::CompileFailed {
+                    rule_id: rule.id.clone(),
+                    detail: format!("invalid Cedar source: {err}"),
+                }
+            })?;
             let max_mode =
                 parse_optional_mode(&rule.id, parsed.annotation("max_mode"), Mode::Block)?;
             rule.mode = max_mode;

@@ -132,7 +132,7 @@ pub enum PolicyCommand {
         #[command(flatten)]
         output: OutputFlags,
     },
-    /// Roll back local policy to the previous revision (or --to <rev>) as a new revision.
+    /// Roll back local policy as a new revision (on server context, cancels pending/rolling-out change only).
     Undo {
         #[arg(long)]
         to: Option<u64>,
@@ -299,6 +299,10 @@ mod tests {
         );
         assert!(validate_policy_server_url("https://api.guardrails.example").is_ok());
         assert!(validate_policy_server_url("http://127.0.0.1:8080").is_ok());
+        assert!(validate_policy_server_url("http://127.0.0.1:8080/path").is_err());
+        assert!(validate_policy_server_url("http://127.0.0.1:8080?x=1").is_err());
+        assert!(validate_policy_server_url("http://127.0.0.1:8080#frag").is_err());
+        assert!(validate_policy_server_url("https://127.0.0.1:8443/sub").is_err());
         assert!(validate_policy_server_url("http://api.guardrails.example").is_err());
         assert!(validate_policy_server_url("https://169.254.169.254").is_err());
         assert!(validate_policy_server_url("https://user:pass@api.guardrails.example").is_err());

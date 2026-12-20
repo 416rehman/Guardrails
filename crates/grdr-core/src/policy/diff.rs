@@ -64,12 +64,17 @@ pub const fn classify_mode_change(previous: Mode, next: Mode) -> PolicyDiffEffec
 /// Computes the deterministic structural diff between `current` and `candidate` policy pack sets.
 #[must_use]
 pub fn diff_policy_packs(current: &[PolicyPack], candidate: &[PolicyPack]) -> PolicyPackDiff {
-    let before_map = index_rules(current);
-    let after_map = index_rules(candidate);
     let mut entries = Vec::new();
     let mut risk_reasons = Vec::new();
     let mut is_widening = false;
     let mut promotes_enforcement = false;
+
+    let (before_map, before_dups) = index_rules(current);
+    let (after_map, after_dups) = index_rules(candidate);
+    for dup in before_dups.into_iter().chain(after_dups) {
+        is_widening = true;
+        risk_reasons.push(format!("Duplicate rule id `{dup}`"));
+    }
 
     for (rule_id, (pack_id, prev)) in &before_map {
         match after_map.get(rule_id) {
@@ -154,7 +159,8 @@ fn diff_existing_rule(
     let body_changed = prev.cedar != next.cedar
         || prev.matcher != next.matcher
         || prev.min_grade != next.min_grade
-        || prev.enabled != next.enabled;
+        || prev.enabled != next.enabled
+        || prev.locked != next.locked;
     let mode_changed = prev.mode != next.mode;
     if !body_changed && !mode_changed {
         return None;
@@ -163,16 +169,23 @@ fn diff_existing_rule(
     let mode_effect = classify_mode_change(prev.mode, next.mode);
     let disabled = prev.enabled && !next.enabled;
     let grade_lowered = next.min_grade < prev.min_grade;
+    let unlocked = prev.locked && !next.locked;
     let widening = mode_effect == PolicyDiffEffect::Widening
         || disabled
         || grade_lowered
-        || (body_changed && (prev.cedar != next.cedar || prev.matcher != next.matcher));
+        || unlocked
+        || prev.cedar != next.cedar
+        || prev.matcher != next.matcher;
     let effect = if widening {
         *is_widening = true;
-        risk_reasons.push(format!(
-            "Widening change on `{rule_id}` ({:?} -> {:?})",
-            prev.mode, next.mode
-        ));
+        if unlocked {
+            risk_reasons.push(format!("Unlocked rule `{rule_id}`"));
+        } else {
+            risk_reasons.push(format!(
+                "Widening change on `{rule_id}` ({:?} -> {:?})",
+                prev.mode, next.mode
+            ));
+        }
         PolicyDiffEffect::Widening
     } else if mode_effect == PolicyDiffEffect::Narrowing || (!prev.enabled && next.enabled) {
         if next.enabled && matches!(next.mode, Mode::Ask | Mode::Block) {
@@ -211,14 +224,20 @@ fn diff_existing_rule(
     })
 }
 
-fn index_rules(packs: &[PolicyPack]) -> BTreeMap<&str, (&str, &PolicyRule)> {
+fn index_rules(packs: &[PolicyPack]) -> (BTreeMap<&str, (&str, &PolicyRule)>, Vec<String>) {
     let mut map = BTreeMap::new();
+    let mut duplicates = Vec::new();
     for pack in packs {
         for rule in &pack.rules {
-            map.insert(rule.id.as_str(), (pack.id.as_str(), rule));
+            if map
+                .insert(rule.id.as_str(), (pack.id.as_str(), rule))
+                .is_some()
+            {
+                duplicates.push(rule.id.clone());
+            }
         }
     }
-    map
+    (map, duplicates)
 }
 
 const fn mode_rank(mode: Mode) -> u8 {

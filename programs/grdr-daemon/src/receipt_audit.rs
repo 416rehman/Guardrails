@@ -126,7 +126,18 @@ pub(crate) fn restore_daemon_snapshot(
                 s.device_id
             },
             s.packs,
-            s.policy_revisions,
+            match grdr_store_local::policy_revisions::validate_restored_revisions(
+                &s.policy_revisions,
+            ) {
+                Ok(()) => s.policy_revisions,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "dropping invalid persisted policy_revisions; baseline will be rebuilt"
+                    );
+                    Vec::new()
+                }
+            },
             s.grants,
             s.revoked_grant_ids,
             s.trusted_keys,

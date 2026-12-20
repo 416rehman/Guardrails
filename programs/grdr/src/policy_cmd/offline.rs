@@ -46,7 +46,7 @@ struct FmtSummaryPayload {
 pub(crate) fn run_init(
     dir: PathBuf,
     id: Option<String>,
-    _name: Option<String>,
+    name: Option<String>,
     context_arg: Option<String>,
     output: OutputFlags,
 ) -> ExitCode {
@@ -68,16 +68,61 @@ pub(crate) fn run_init(
             );
         }
     };
-    if dir.join("pack.toml").exists() {
+    if let Ok(meta) = std::fs::symlink_metadata(&dir)
+        && meta.file_type().is_symlink()
+    {
         return emit_cli_err(
             "policy.init",
             CliErrorDetail {
                 code: "GRDR-CLI-0002",
-                reason: "PACK_ALREADY_EXISTS",
-                class: "CONFLICT",
-                message: format!("`{}` already contains pack.toml", dir.display()),
-                message_id: "PACK_ALREADY_EXISTS",
-                fix: "Choose an empty directory or edit the existing pack directly.",
+                reason: "INVALID_PATH",
+                class: "USAGE",
+                message: format!("refusing symlink policy directory `{}`", dir.display()),
+                message_id: "INVALID_PATH",
+                fix: "Pass a real non-symlink directory.",
+            },
+            ExitStatusCode::Usage,
+            output.json,
+        );
+    }
+    for existing in [
+        dir.join("pack.toml"),
+        dir.join("rules").join("custom.cedar"),
+        dir.join("tests").join("vectors.yaml"),
+    ] {
+        if std::fs::symlink_metadata(&existing).is_ok() {
+            return emit_cli_err(
+                "policy.init",
+                CliErrorDetail {
+                    code: "GRDR-CLI-0002",
+                    reason: "PACK_ALREADY_EXISTS",
+                    class: "CONFLICT",
+                    message: format!("`{}` already exists", existing.display()),
+                    message_id: "PACK_ALREADY_EXISTS",
+                    fix: "Choose an empty directory or edit the existing pack directly.",
+                },
+                ExitStatusCode::Usage,
+                output.json,
+            );
+        }
+    }
+    let display_name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(ref dn) = display_name
+        && dn.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return emit_cli_err(
+            "policy.init",
+            CliErrorDetail {
+                code: "GRDR-CLI-0002",
+                reason: "INVALID_PACK_NAME",
+                class: "USAGE",
+                message: "pack display name must not contain control characters".to_owned(),
+                message_id: "INVALID_PACK_NAME",
+                fix: "Pass a plain single-line --name value.",
             },
             ExitStatusCode::Usage,
             output.json,
@@ -140,8 +185,9 @@ pub(crate) fn run_init(
          data_class = \"structural\"\n"
     );
     let brand = grdr_strings::BRAND_SHORT_NAME;
+    let header_title = display_name.as_deref().unwrap_or(pack_id.as_str());
     let cedar = format!(
-        "// Starter local {brand} policy pack.\n\n\
+        "// Starter local {brand} policy pack: {header_title}\n\n\
          @id(\"{rule_id}\")\n\
          @class(\"egress\")\n\
          @max_mode(\"Block\")\n\
@@ -413,5 +459,9 @@ fn sanitize_pack_id(raw: &str) -> String {
             }
         })
         .collect();
-    cleaned.trim_matches(['.', '-', '_']).to_owned()
+    let trimmed = cleaned.trim_matches(['.', '-', '_']);
+    if trimmed.contains("..") {
+        return String::new();
+    }
+    trimmed.to_owned()
 }

@@ -5,7 +5,6 @@
 //! Policy contexts, daemon requests, and local replay history.
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -21,7 +20,6 @@ use grdr_store_local::policy_revisions::{
 use grdr_wire::messages::{LocalCommandKind, LocalResponseFrame};
 use grdr_wire::peer_auth::Profile;
 use jiff::{SignedDuration, Timestamp};
-use url::Url;
 
 use crate::brand::{ipc_budget_ms, sanitize_endpoint_override};
 use crate::check::active_default_profile;
@@ -30,9 +28,9 @@ use crate::cli_contract::{CliErrorDetail, emit_json_error};
 use crate::cli_inspect::default_data_dir;
 use crate::cli_ops::emit_cli_err;
 use crate::cli_term::{ExitStatusCode, detect_install_profile};
-use crate::enrol_state::load_enrolled_server;
-use crate::enrol_tls::{OriginTrust, https_origin};
 use crate::fs_safe::read_bounded_utf8;
+use crate::policy_cmd::server::configured_server_origin;
+pub(crate) use crate::policy_cmd::server::validate_policy_server_url;
 use crate::status::{IpcCallError, query_local_command};
 
 const MAX_HISTORY_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -97,57 +95,25 @@ pub(crate) fn resolve_policy_context(raw: Option<&str>) -> Result<PolicyTargetCo
     if matches!(val, "local" | "user" | "device") {
         return Ok(PolicyTargetContext::Local);
     }
-    let candidate = if matches!(val, "server" | "fleet") {
-        resolve_enrolled_or_env_server_url()?
-    } else {
-        val.to_owned()
-    };
-    let validated = validate_policy_server_url(&candidate)?;
+    let configured = configured_server_origin().ok_or_else(|| {
+        "server context requested but GRDR_SERVER_URL is not set and endpoint is not enrolled"
+            .to_owned()
+    })?;
+    if matches!(val, "server" | "fleet") {
+        return Ok(PolicyTargetContext::Server {
+            base_url: configured,
+        });
+    }
+    let validated = validate_policy_server_url(val)?;
+    if validated != configured {
+        return Err(
+            "server context URL must match the configured GRDR_SERVER_URL or enrolled server origin"
+                .to_owned(),
+        );
+    }
     Ok(PolicyTargetContext::Server {
         base_url: validated,
     })
-}
-
-fn resolve_enrolled_or_env_server_url() -> Result<String, String> {
-    if let Ok(env_url) = std::env::var("GRDR_SERVER_URL") {
-        let trimmed = env_url.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_owned());
-        }
-    }
-    load_enrolled_server(None).ok_or_else(|| {
-        "server context requested but GRDR_SERVER_URL is not set and endpoint is not enrolled"
-            .to_owned()
-    })
-}
-
-pub(crate) fn validate_policy_server_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let parsed =
-        Url::parse(trimmed).map_err(|e| format!("invalid server context URL `{raw}`: {e}"))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("server context URL must not embed credentials".to_owned());
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| format!("server context URL `{raw}` is missing a host"))?;
-    let is_loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    match parsed.scheme() {
-        "https" => {
-            if !is_loopback {
-                https_origin(trimmed, OriginTrust::PublicRoots).map_err(|e| e.to_string())?;
-            }
-            Ok(trimmed.to_owned())
-        }
-        "http" if is_loopback => Ok(trimmed.to_owned()),
-        _ => Err(format!(
-            "server context URL `{raw}` must use https:// (http:// is allowed only for loopback)"
-        )),
-    }
 }
 
 pub(crate) fn parse_window_duration(raw: &str) -> Result<(SignedDuration, u32), String> {
@@ -441,29 +407,51 @@ pub(crate) fn find_rule_in_packs<'a>(
 }
 
 pub(crate) fn collect_cedar_files(path: &Path) -> Result<Vec<PathBuf>, String> {
-    if path.is_file() {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("failed inspecting `{}`: {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("refusing symlink `{}`", path.display()));
+    }
+    if meta.is_file() {
         if path.extension().and_then(|e| e.to_str()) == Some("cedar") {
             return Ok(vec![path.to_path_buf()]);
         }
         return Err(format!("`{}` is not a .cedar file", path.display()));
     }
-    if !path.is_dir() {
+    if !meta.is_dir() {
         return Err(format!("path `{}` does not exist", path.display()));
     }
     let mut files = Vec::new();
     let rules_sub = path.join("rules");
-    if rules_sub.is_dir() {
-        collect_cedar_in_dir(&rules_sub, &mut files)?;
-    } else {
-        for pack_dir in discover_policy_pack_dirs(path).map_err(|e| e.to_string())? {
-            let rd = pack_dir.join("rules");
-            if rd.is_dir() {
+    if let Ok(rmeta) = std::fs::symlink_metadata(&rules_sub) {
+        if rmeta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing symlink `{}` in policy directory",
+                rules_sub.display()
+            ));
+        }
+        if rmeta.is_dir() {
+            collect_cedar_in_dir(&rules_sub, &mut files)?;
+            files.sort();
+            return Ok(files);
+        }
+    }
+    for pack_dir in discover_policy_pack_dirs(path).map_err(|e| e.to_string())? {
+        let rd = pack_dir.join("rules");
+        if let Ok(rmeta) = std::fs::symlink_metadata(&rd) {
+            if rmeta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing symlink `{}` in policy directory",
+                    rd.display()
+                ));
+            }
+            if rmeta.is_dir() {
                 collect_cedar_in_dir(&rd, &mut files)?;
             }
         }
-        if files.is_empty() {
-            collect_cedar_in_dir(path, &mut files)?;
-        }
+    }
+    if files.is_empty() {
+        collect_cedar_in_dir(path, &mut files)?;
     }
     files.sort();
     Ok(files)
