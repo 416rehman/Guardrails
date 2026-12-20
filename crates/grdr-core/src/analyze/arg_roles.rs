@@ -19,7 +19,7 @@ const ARGUMENT_ROLES_FORMAT: &str = "grdr.argument-roles.v1";
 const MAX_PROGRAMS: usize = 1_024;
 const MAX_ROLES_PER_PROGRAM: usize = 64;
 const MAX_CODE_PATTERNS: usize = 256;
-const CODE_REGEX_SIZE_LIMIT: usize = 256 * 1024;
+pub(crate) const CODE_REGEX_SIZE_LIMIT: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FlagSpelling {
@@ -191,12 +191,16 @@ impl Program {
     }
 
     fn matches_name(&self, name: &str) -> bool {
-        self.names.iter().any(|pattern| {
-            pattern
-                .strip_suffix('*')
-                .map_or(pattern == name, |prefix| name.starts_with(prefix))
-        })
+        pattern_matches_name(&self.names, name)
     }
+}
+
+pub(crate) fn pattern_matches_name(patterns: &[String], name: &str) -> bool {
+    patterns.iter().any(|pattern| {
+        pattern
+            .strip_suffix('*')
+            .map_or(pattern == name, |prefix| name.starts_with(prefix))
+    })
 }
 
 impl ToolCallRoles {
@@ -284,6 +288,29 @@ impl ArgumentRoleCatalog {
             .chain(tools)
             .map(|(class, recursive)| (class.as_str(), recursive))
             .collect()
+    }
+
+    pub(crate) fn canonical_program_name(&self, raw: &str) -> String {
+        let base = raw
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(raw)
+            .to_ascii_lowercase();
+        let stripped = self
+            .executable_suffixes
+            .iter()
+            .find_map(|suffix| base.strip_suffix(suffix.as_str()))
+            .map(str::to_owned);
+        stripped.unwrap_or(base)
+    }
+
+    pub(crate) fn is_network_program(&self, raw: &str) -> bool {
+        let name = self.canonical_program_name(raw);
+        self.programs_named(&name).any(|program| {
+            program.roles.iter().any(|role| {
+                role.effect == ActionClass::DataFlow && role.operands == OperandSelector::Hosts
+            })
+        })
     }
 
     pub(crate) fn programs_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Program> {
