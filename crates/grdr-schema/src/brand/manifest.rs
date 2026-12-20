@@ -78,9 +78,6 @@ pub struct BrandOsIdentity {
     pub macos_esext_bundle_id: String,
     pub windows_service_prefix: String,
     pub windows_daemon_service: String,
-    pub windows_engine_service: String,
-    pub windows_uplink_service: String,
-    pub windows_proxy_service: String,
     pub windows_program_dir: String,
     pub windows_data_dir: String,
     pub windows_driver_altitude: String,
@@ -187,17 +184,12 @@ impl BrandManifest {
         }
     }
 
-    /// The Windows services the installer creates (`deploy/packaging/wix/Package.wxs`), in the
-    /// order a client probes them. Only these names are trusted to host the product's pipe.
+    /// The Windows services the installer creates (`deploy/packaging/wix/Package.wxs`): only the
+    /// daemon, which starts every other program itself. Only this name is trusted to host the
+    /// product's pipe.
     #[must_use]
     pub fn windows_scm_services(&self) -> Vec<String> {
-        let os = &self.os_identity;
-        vec![
-            os.windows_daemon_service.clone(),
-            os.windows_engine_service.clone(),
-            os.windows_uplink_service.clone(),
-            os.windows_proxy_service.clone(),
-        ]
+        vec![self.os_identity.windows_daemon_service.clone()]
     }
 
     /// Registry subkey under `HKLM` where the Windows installer stores product settings
@@ -211,5 +203,16 @@ impl BrandManifest {
             .filter(char::is_ascii_alphanumeric)
             .collect();
         (!compact.is_empty()).then(|| format!("SOFTWARE\\{compact}"))
+    }
+
+    /// Registry subkey under `HKLM` where an administrator's policy for this product lives
+    /// (Group Policy, Intune or any registry-based manager): `SOFTWARE\Policies\<compact product name>`.
+    #[must_use]
+    pub fn windows_policy_registry_subkey(&self) -> Option<String> {
+        self.windows_product_registry_subkey().and_then(|product| {
+            product
+                .strip_prefix("SOFTWARE\\")
+                .map(|name| format!("SOFTWARE\\Policies\\{name}"))
+        })
     }
 }
