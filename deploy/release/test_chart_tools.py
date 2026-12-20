@@ -141,6 +141,17 @@ class StampChartDigestsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deploy/helm/"):
             ch.stamp_chart_digests(path, self.root)
 
+    def test_duplicate_aliased_chart_path_is_refused(self) -> None:
+        (self.root / "deploy/release/components.toml").write_text(
+            'schema = "grdr.release-components.v1alpha1"\n'
+            '[[charts]]\npath = "deploy/helm/grdr-server"\ncomponent = "grdr-server"\n'
+            '[[charts]]\npath = "deploy/helm/./grdr-server"\ncomponent = "grdr-server"\n',
+            "utf-8",
+        )
+        path = self.write_manifest(manifest(**{"grdr-server": {"oci_digest": SERVER_DIGEST}}))
+        with self.assertRaisesRegex(ValueError, "duplicate values path"):
+            ch.stamp_chart_digests(path, self.root)
+
     def test_the_release_cli_has_the_stamp_command(self) -> None:
         parsed = rt._build_parser().parse_args(["stamp-chart-digests", "--manifest", "m.json"])
         self.assertEqual(parsed.cmd, "stamp-chart-digests")

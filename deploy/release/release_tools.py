@@ -22,6 +22,10 @@ from archive_tools import (
     stage_release_dist as stage_release_dist,
     verify_rebuilder_pairs as verify_rebuilder_pairs,
 )
+from asset_kind_tools import (
+    binaries_target_component as binaries_target_component,
+    validate_binaries_targets as validate_binaries_targets,
+)
 from chart_tools import stamp_chart_digests as stamp_chart_digests
 from component_tools import (
     REPO_SLUG_RE as REPO_SLUG_RE,
@@ -203,6 +207,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     vr = sub.add_parser("verify-rebuilder")
     vr.add_argument("--version", required=True)
+    vr.add_argument("--source-date-epoch", type=int, required=True)
     vr.add_argument("--pair", action="append", required=True)
     vr.add_argument("--out", type=Path, required=True)
 
@@ -239,6 +244,9 @@ def _build_parser() -> argparse.ArgumentParser:
     cg = sub.add_parser("check-grype-report")
     cg.add_argument("--report", type=Path, required=True)
 
+    dv = sub.add_parser("dist-value", help="print one string of dist.toml, named by its dotted key")
+    dv.add_argument("--key", required=True)
+
     hf = sub.add_parser("homebrew-formula")
     hf.add_argument("--manifest", type=Path, required=True)
     hf.add_argument("--out", type=Path, required=True)
@@ -271,6 +279,8 @@ def _cmd_build_manifest(args: argparse.Namespace) -> int:
         if "=" not in raw:
             raise ValueError(f"--component-digest must be COMPONENT=SHA256, got {raw!r}")
         comp, digest = raw.split("=", 1)
+        if not comp or comp != comp.strip():
+            raise ValueError(f"--component-digest component name must not be empty or whitespace-padded: {comp!r}")
         if comp in component_digests:
             raise ValueError(f"duplicate --component-digest for component {comp!r}")
         component_digests[comp] = digest
@@ -319,6 +329,18 @@ def _cmd_homebrew_formula(args: argparse.Namespace) -> int:
     else:
         print(f"homebrew-formula PASS ({formula_name} {manifest_doc['bundle_version']} -> {args.out})")
     return 0
+
+
+def dist_value(dotted_key: str) -> str:
+    """The string at `dotted_key` of dist.toml, so a workflow never spells an origin or a path."""
+    node: object = tomllib.loads(DEFAULT_DIST_TOML.read_text("utf-8"))
+    for part in dotted_key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            raise ValueError(f"dist.toml has no `{dotted_key}`")
+        node = node[part]
+    if not isinstance(node, str) or not node:
+        raise ValueError(f"dist.toml `{dotted_key}` is not a non-empty string")
+    return node
 
 
 def _dispatch(args: argparse.Namespace) -> int:
@@ -419,7 +441,9 @@ def _dispatch(args: argparse.Namespace) -> int:
             if len(parts) != 3 or parts[1] not in ("true", "false"):
                 raise ValueError(f"invalid --pair {raw!r}; expected <triple>:<true|false>:<dir>")
             parsed_pairs.append((parts[0], parts[1] == "true", Path(parts[2])))
-        verify_rebuilder_pairs(args.version, parsed_pairs, out_file=args.out)
+        verify_rebuilder_pairs(
+            args.version, parsed_pairs, source_date_epoch=args.source_date_epoch, out_file=args.out
+        )
         print(f"verify-rebuilder PASS ({len(parsed_pairs)} targets -> {args.out})")
         return 0
     if args.cmd == "stage-release-dist":
@@ -458,6 +482,9 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "homebrew-formula":
         return _cmd_homebrew_formula(args)
+    if args.cmd == "dist-value":
+        print(dist_value(args.key))
+        return 0
     if args.cmd == "render-user-install":
         script_out, unit_out = render_user_install(
             args.manifest,

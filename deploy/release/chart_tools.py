@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 from typing import Any
@@ -116,6 +117,8 @@ def _write_atomic(target: Path, text: str) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        if target.exists():
+            os.chmod(tmp_path, stat.S_IMODE(target.stat().st_mode))
         os.replace(tmp_path, target)
     except BaseException:
         if tmp_path is not None:
@@ -133,6 +136,8 @@ def stamp_chart_digests(manifest_path: Path, root: Path = ROOT) -> list[Path]:
             values.relative_to(helm_root)
         except ValueError as err:
             raise ValueError(f"chart path must stay under deploy/helm/: {target.path!r}") from err
+        if values in stamped:
+            raise ValueError(f"components.toml [[charts]] resolves to duplicate values path: {target.path!r}")
         digest = component_digest(manifest, target.component)
         stamped[values] = stamp_values_text(values.read_text("utf-8"), digest)
     for values, text in stamped.items():

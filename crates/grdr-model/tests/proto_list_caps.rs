@@ -9,6 +9,7 @@ use grdr_model::proto_conv::{
 };
 use grdr_proto::common as pb;
 use grdr_schema::limits::{ModelRepeatedItemLimits, load_embedded_limits};
+use prost::Message as _;
 
 fn caps() -> Result<ModelRepeatedItemLimits, String> {
     load_embedded_limits()
@@ -143,6 +144,28 @@ fn run_pack_caps() -> Result<(), String> {
             ..Default::default()
         }),
         "pack.rules",
+    )?;
+
+    let reads_cap = to_len(caps()?.pack_declared_reads)?;
+    let distinct_reads: Vec<String> = (0..reads_cap).map(|i| format!("r{i}")).collect();
+    let ok_reads = pb::PolicyPack {
+        declared_reads: distinct_reads,
+        ..Default::default()
+    };
+    let encoded = ok_reads.encode_to_vec();
+    let decoded = pb::PolicyPack::decode(encoded.as_slice())
+        .map_err(|e| format!("PolicyPack prost decode failed: {e}"))?;
+    check_len(
+        proto_to_pack(decoded)?.declared_reads.len(),
+        reads_cap,
+        "pack.declared_reads",
+    )?;
+    check_over_limit(
+        proto_to_pack(pb::PolicyPack {
+            declared_reads: vec!["resource.classes".into(); reads_cap.saturating_add(1)],
+            ..Default::default()
+        }),
+        "pack.declared_reads",
     )
 }
 

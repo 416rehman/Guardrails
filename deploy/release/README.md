@@ -9,10 +9,11 @@ Release engineers, and operators who want to know where Guardrails fetches updat
 ## What is here
 
 - `release-please-config.json` and `.release-please-manifest.json`: settings for release-please, which opens a release pull request and builds the changelog and version numbers from the Conventional Commit messages on `main`. It uses the `rust` release type and tags with a `v` prefix. Before 1.0 a breaking change bumps the minor version and a feature bumps the patch version.
-- `components.toml`: the data-driven inventory of released endpoint programs, desktop app, shared libraries, server binary, archive formats (`tar.zst` on Linux and macOS, `zip` on Windows), and packaging manifest drift targets.
+- `components.toml`: the data-driven inventory of released endpoint programs, desktop app, shared libraries, server binary, archive formats (`tar.zst` on Linux and macOS, `zip` on Windows), and packaging manifest drift targets. Every asset kind says whether it is a TUF `binaries` target (`binaries_target`), and a kind that is one names its `component`; `asset_kind_tools.py` reads and checks that, and `release-manifest.json` repeats the answer for each asset.
 - `dist.toml`: the distribution registry. It lists the release download address, the update metadata and mirror addresses, the container, Helm, crate, apt, RPM, winget and Homebrew locations, the update trust mode (`tuf`) and the update authorities (`self`, `managed` or `image`). It sets `phone_home = false`.
 - `chart_tools.py`: the `stamp-chart-digests` command, which writes the release image digest of each chart listed under `[[charts]]` in `components.toml` into that chart's `values.yaml`.
 - `release-manifest.schema.json`: the JSON schema of the signed release manifest that lists a release's files, digests and compatibility.
+- `ceremony_tools.py` and `workflow_checks.py`: plan the root ceremony, and check that only the workflows and jobs `ceremony.toml` lists use a custodian environment.
 
 ## Kernel objects
 
@@ -21,6 +22,22 @@ Each release carries the Linux kernel object for x86_64 and aarch64: `grdr-kerne
 ## Use it
 
 Nothing here is run by hand. Release engineers use the pull request that release-please opens. To check the schema, the files that refer to it and that every path in `dist.toml` exists, run `node scripts/verify-deploy-artifacts.mjs`.
+
+## Update records for self-updating installs
+
+An install whose update authority is `self` (the Linux user archive, and Protected installs left on self-updating) updates only from TUF records that the release publishes. For each asset that `components.toml` marks as a `binaries` target (today the user archive and the server binary), `.github/workflows/release.yml` publishes a target that two keys sign, the release signer's and the independent rebuilder's, so the updater refuses a file whose bytes differ by one. Installs that a package manager or device management tool updates (MSIX, Homebrew, apt, dnf, Intune, Jamf) keep updating through it and read the same records only to confirm that what is installed matches the release.
+
+The release runs these jobs after the release files are signed and attached:
+
+1. `tuf-build` builds `grdr` and, with `grdr release tuf build`, the unsigned metadata of every marked asset that the `rebuilder` job reproduced byte for byte. An asset it did not reproduce is left out and named in the job summary as not self-updatable this release; the job does not fail. Every version is one above the last published one, and a file over its budget in `contracts/limits.toml` (`[release_tuf]`) fails the build.
+2. `tuf-sign-release` runs in the `release-signer` environment. It checks each target against the release files and their SLSA provenance, then signs `binaries`, `targets`, `snapshot` and `timestamp`, each with the key `ceremony.toml` names for that role.
+3. `tuf-cosign-rebuilder` runs in the `rebuilder` environment. It adds the second signature to `binaries`, to each target's DSSE envelope and to `targets`, for the digests the rebuilder reproduced only.
+4. `tuf-check` runs `grdr release tuf check`: the chain must verify under the pinned root exactly as the updater verifies it, each target must match the release manifest and the URL its source's `target_template` in `dist.toml` gives, and no version may go down.
+5. `tuf-publish` writes the `tuf` branch in the order targets, delegated metadata, snapshot, timestamp, and waits for `endpoints.tuf_metadata_origin` to serve each stage before the next.
+
+Only `tuf-sign-release` and `tuf-cosign-rebuilder` name a custodian environment, and both run only on `refs/heads/main` of the public repository. Keys reach `grdr release tuf sign` through standard input; no step prints one or writes one to disk.
+
+To exercise the chain without touching the published channel, dispatch `release.yml` with `tuf_mode` set to `dry-run` and `tuf_dry_run_root_run` set to the id of a root ceremony dry run. The jobs then sign with the `GRDR_TUF_DRYRUN_*` keys against that run's `ceremony-output` root, publish no Release assets, tap or branch, and keep the metadata as the `tuf-metadata` artefact. The ceremony deletes its throwaway keys when it ends, so a dry run of the release needs those secrets put back in both environments first. To try the result, pin the dry-run root in a user-profile build, put the metadata and the archive of the machine's triple in one directory laid out as the mirror layout (`tuf/` and `targets/`), and run `grdr update import <dir>`.
 
 ## Root ceremony
 
@@ -36,7 +53,7 @@ Before the first run:
 - Create the `release-signer` and `rebuilder` environments with deployment branches limited to `main`.
 - Create a GitHub App installed on this repository only, with the repository permissions Environments (read and write), Contents (read and write) and Pull requests (read and write). In each environment, set the variable `GRDR_CEREMONY_APP_CLIENT_ID` to its client id and the secret `GRDR_CEREMONY_APP_KEY` to its private key. Each job mints a token that lasts one hour, stores and reads only its own environment's secrets, and the `release-signer` environment's token opens the pull request.
 
-The workflow refuses to run if an environment is missing or admits another branch, if a workflow other than those `ceremony.toml` lists can run in a custodian environment (`ceremony_tools.py check-workflows`, also run by `verify` and `release`), and refuses a second ceremony once a transcript is committed (a new root is a rotation). If a run stores keys but its root is never committed, delete that run's `GRDR_TUF_*_KEY` secrets from both environments by hand before running it again.
+The workflow refuses to run if an environment is missing or admits another branch, if a workflow or job other than those `ceremony.toml` lists (`[[workflows]]`, with a `jobs` list for a workflow that only some jobs may use) can run in a custodian environment (`ceremony_tools.py check-workflows`, also run by `verify` and `release`), and refuses a second ceremony once a transcript is committed (a new root is a rotation). If a run stores keys but its root is never committed, delete that run's `GRDR_TUF_*_KEY` secrets from both environments by hand before running it again.
 
 Dispatching the workflow by hand is always a dry run, for example on a fork: it runs every round with throwaway keys in `GRDR_TUF_DRYRUN_*` secrets, deletes them when the run ends whatever its result, uploads the root and transcript as the `ceremony-output` artefact and opens no pull request. A dry run needs the environments and the app but not the branch limit.
 

@@ -10,6 +10,7 @@ pub mod lifecycle;
 mod lifecycle_parse;
 pub mod manifest_compat;
 pub mod preflight;
+pub mod release;
 pub mod support;
 mod support_parse;
 mod support_parse_values;
@@ -21,7 +22,8 @@ use serde::{Deserialize, Serialize};
 
 pub use codes::{
     CODE_COMPAT_FORBIDDEN_JUMP, CODE_COMPAT_INVALID_CONTRACT, CODE_COMPAT_INVALID_RANGE,
-    CODE_COMPAT_INVALID_SEMVER, CODE_COMPAT_UNSUPPORTED_VERSION, CompatError,
+    CODE_COMPAT_INVALID_SEMVER, CODE_COMPAT_UNKNOWN_RELEASE, CODE_COMPAT_UNSUPPORTED_VERSION,
+    CompatError,
 };
 pub use lifecycle::{
     EMBEDDED_LIFECYCLE_TOML, LifecycleChannels, LifecycleContract, LifecycleCurrent,
@@ -35,6 +37,9 @@ pub use manifest_compat::{
 pub use preflight::{
     UpgradePreflightCheck, UpgradePreflightEvaluation, UpgradePreflightStatus,
     evaluate_upgrade_preflight, evaluate_upgrade_preflight_with_contracts,
+};
+pub use release::{
+    ReleaseCatalogue, ReleaseRecord, evaluate_release_upgrade, parse_release_manifest,
 };
 pub use support::{
     CompatibilityMatrixContract, ContractCompatSpec, DeviceKeySupportStatus, DeviceKeysSupport,
