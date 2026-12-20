@@ -222,6 +222,8 @@ pub fn redact_secret_tokens(input: &str) -> Result<String, ProxyError> {
 mod tests {
     use super::*;
     use crate::otlp_json::{OtlpExportOutcome, parse_otlp_partial_success};
+    use crate::otlp_proto::OtlpSecretPatternsManifest;
+    use crate::otlp_redact::redact_otlp_attr_key;
     use crate::otlp_wire::{
         AnyValue, Exemplar, ExponentialHistogramDataPoint, ExponentialHistogramDataPoints,
         ExportLogsServiceRequest, ExportMetricsServiceRequest, ExportTraceServiceRequest,
@@ -379,14 +381,12 @@ mod tests {
     }
 
     #[test]
-    fn value_shapes_come_from_the_shared_recogniser_pack_not_the_local_manifest() {
+    fn secret_names_and_shapes_come_from_the_shared_lists_not_the_local_manifest() {
         let local: serde_json::Value =
             serde_json::from_str(include_str!("../manifests/otlp_secret_patterns.json")).unwrap();
-        assert_eq!(
-            local["secret_prefixes"],
-            serde_json::json!(["grdr_wk_", "grdr_ph_", "ya29.", "pypi-"]),
-            "the proxy manifest keeps only the shapes the shared pack lacks"
-        );
+        for key in ["secret_prefixes", "secret_key_names", "auth_scheme_tokens"] {
+            assert!(local.get(key).is_none(), "{key} is a shared pack list now");
+        }
         let aws_key = format!("AKIA{}", "ABCDEFGHIJKLMNOP");
         let scrubbed =
             redact_secret_tokens(&format!("id={aws_key} tok=ghs_abcdefghijklmnopqrstuvwxyz"))
@@ -396,12 +396,13 @@ mod tests {
     }
 
     #[test]
-    fn token_shapes_missing_from_the_shared_pack_are_still_redacted() {
+    fn token_shapes_the_proxy_used_to_list_are_redacted_by_the_shared_recognisers() {
+        let pypi = format!("pypi-{}", "AgEIcHlwaS5vcmc".repeat(4));
         for secret in [
             "grdr_wk_Zm9vYmFyYmF6cXV4",
             "grdr_ph_Zm9vYmFyYmF6cXV4",
             "ya29.a0AfH6SMBxExampleOAuthAccessToken",
-            "pypi-AgEIcHlwaS5vcmcCExampleUploadToken",
+            pypi.as_str(),
         ] {
             for text in [
                 format!("tok={secret}"),
@@ -416,6 +417,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn names_and_schemes_of_the_shared_marker_list_drive_attribute_redaction() {
+        let hdrs = pb_headers();
+        let logs = ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                resource: Some(Resource {
+                    attributes: vec![
+                        kv_str("dd-api-key", "rawvalue-dd-1"),
+                        kv_str("authorization", "Splunk rawvalue-splunk-2"),
+                    ],
+                }),
+                scope_logs: vec![],
+                schema_url: String::new(),
+            }],
+        };
+        let ev = ingest_otlp_payload(&hdrs, OtlpSignalKind::Logs, &logs.encode_to_vec()).unwrap();
+        for raw in ["rawvalue-dd-1", "rawvalue-splunk-2"] {
+            assert!(!ev.attempt.summary.contains(raw), "{raw}");
+        }
+        let text = redact_secret_tokens("authorization: token opaquevalue99").unwrap();
+        assert!(!text.contains("opaquevalue99"));
+    }
+
+    #[test]
+    fn an_unavailable_secret_list_hides_every_value() {
+        let cfg = OtlpSecretPatternsManifest {
+            redacted_marker: "[REDACTED_TOKEN]".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            redact_otlp_text("plain harmless text", &cfg),
+            "[REDACTED_TOKEN]"
+        );
+        assert!(cfg.is_secret_key("service.name"));
+        assert_eq!(
+            redact_otlp_attr_key("service.name", &cfg),
+            "[REDACTED_TOKEN]"
+        );
     }
 
     #[test]

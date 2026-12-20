@@ -15,10 +15,10 @@ use grdr_proto::api::activity::{
 use grdr_proto::api::inventory::{
     AllowDeviceReenrolmentRequest, ApproveDeviceAdmissionRequest, CheckIntegrationReadinessRequest,
     CreateDeploymentKeyRequest, DeleteSuppressedAddressRequest, DeviceCheckinRequest,
-    EnrolDeviceRequest, GetConnectConfigRequest, ListAgentsRequest, ListArtifactsRequest,
-    ListDeviceAdmissionsRequest, ListDevicesRequest, ListIntegrationsRequest,
-    ListMcpServersRequest, ListSuppressedAddressesRequest, ReleaseDeviceRequest,
-    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest,
+    EnrolDeviceRequest, GetConnectConfigRequest, GetInventorySummaryRequest, ListAgentsRequest,
+    ListArtifactsRequest, ListDeviceAdmissionsRequest, ListDevicesRequest,
+    ListIntegrationsRequest, ListMcpServersRequest, ListSuppressedAddressesRequest,
+    ReleaseDeviceRequest, RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeviceRequest,
     RotateDeviceKeyRequest,
 };
 use grdr_proto::api::operations::{
@@ -165,6 +165,7 @@ impl_non_typed_confirm_target!(
     ListMcpServersRequest,
     ListArtifactsRequest,
     GetConnectConfigRequest,
+    GetInventorySummaryRequest,
     CreateDeploymentKeyRequest,
     RenderMdmConfigRequest,
     ListIntegrationsRequest,
