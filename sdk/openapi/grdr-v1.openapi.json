@@ -3489,6 +3489,14 @@
     },
     {
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "GetInventorySummary",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
+      "permission": "inventory.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "GetConnectConfig",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
       "permission": "inventory.read",

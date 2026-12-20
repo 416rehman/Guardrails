@@ -12,6 +12,11 @@ pub mod airgap_bundle_tuf;
 pub mod airgap_ceremony;
 #[path = "airgap_cli_args.rs"]
 pub mod airgap_cli_args;
+#[path = "airgap_custody.rs"]
+pub mod airgap_custody;
+#[cfg(test)]
+#[path = "airgap_custody_tests.rs"]
+mod airgap_custody_tests;
 #[path = "airgap_import.rs"]
 pub mod airgap_import;
 #[path = "airgap_import_ops.rs"]
@@ -24,6 +29,8 @@ pub mod airgap_mirror_export;
 pub mod airgap_mirror_origin;
 #[path = "airgap_mirror_sync.rs"]
 pub mod airgap_mirror_sync;
+#[path = "airgap_mirror_vouch.rs"]
+pub mod airgap_mirror_vouch;
 #[path = "airgap_org_policy.rs"]
 pub mod airgap_org_policy;
 #[path = "airgap_policy.rs"]
