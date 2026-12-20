@@ -44,9 +44,11 @@ pub(crate) struct SessionReconciler {
     default_child_max_depth: u8,
     graph: LineageGraph,
     sessions: BTreeMap<String, SessionRecord>,
+    session_last_seen: BTreeMap<String, u64>,
     hooks: BTreeMap<String, HookObservation>,
     sensors: VecDeque<SensorObservation>,
     emitted: BTreeSet<(DivergenceKind, String)>,
+    emitted_order: VecDeque<(DivergenceKind, String)>,
 }
 
 impl SessionReconciler {
@@ -70,9 +72,11 @@ impl SessionReconciler {
             default_child_max_depth,
             graph,
             sessions: BTreeMap::new(),
+            session_last_seen: BTreeMap::new(),
             hooks: BTreeMap::new(),
             sensors: VecDeque::new(),
             emitted: BTreeSet::new(),
+            emitted_order: VecDeque::new(),
         }
     }
 
@@ -161,8 +165,10 @@ impl SessionReconciler {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
-        if let Some(ref s) = sid {
-            self.ensure_session_record(s, "os-sensor", observed_at_ms);
+        if let Some(ref s) = sid
+            && let Some(last) = self.session_last_seen.get_mut(s)
+        {
+            *last = (*last).max(observed_at_ms);
         }
         let effect_digest = (!target.is_empty()).then(|| sha256_hex(target.as_bytes()));
         self.sensors.push_back(SensorObservation {
@@ -211,12 +217,15 @@ impl SessionReconciler {
         let mut out = Vec::new();
         for item in raw_findings {
             let key = (item.kind, item.session_id.clone());
-            if self.emitted.len() >= MAX_EMITTED_DEDUPE_KEYS {
-                self.emitted.clear();
-            }
-            if !self.emitted.insert(key) {
+            if !self.emitted.insert(key.clone()) {
                 continue;
             }
+            if self.emitted_order.len() >= MAX_EMITTED_DEDUPE_KEYS
+                && let Some(evicted) = self.emitted_order.pop_front()
+            {
+                self.emitted.remove(&evicted);
+            }
+            self.emitted_order.push_back(key);
             out.push(to_daemon_finding(&item, device_id, device_name, now_wall));
         }
         out
@@ -224,18 +233,26 @@ impl SessionReconciler {
 
     fn ensure_session_record(&mut self, session_id: &str, agent_id: &str, opened_at_ms: u64) {
         if self.sessions.contains_key(session_id) {
+            let last = self
+                .session_last_seen
+                .entry(session_id.to_owned())
+                .or_insert(opened_at_ms);
+            *last = (*last).max(opened_at_ms);
             return;
         }
         if self.sessions.len() >= self.max_sessions
             && let Some(oldest_key) = self
-                .sessions
+                .session_last_seen
                 .iter()
-                .min_by_key(|(_, rec)| rec.opened_at_ms)
+                .min_by_key(|(_, ts)| **ts)
                 .map(|(k, _)| k.clone())
         {
             self.sessions.remove(&oldest_key);
+            self.session_last_seen.remove(&oldest_key);
             self.hooks.remove(&oldest_key);
         }
+        self.session_last_seen
+            .insert(session_id.to_owned(), opened_at_ms);
         self.sessions.insert(
             session_id.to_owned(),
             SessionRecord {
@@ -265,6 +282,16 @@ impl SessionReconciler {
         }
         self.hooks
             .retain(|_, obs| obs.last_hook_ms.is_none_or(|last_ms| last_ms >= cutoff));
+        let mut idle_sessions = Vec::new();
+        for (sid, &last_ms) in &self.session_last_seen {
+            if last_ms < cutoff && !self.hooks.contains_key(sid) {
+                idle_sessions.push(sid.clone());
+            }
+        }
+        for sid in idle_sessions {
+            self.session_last_seen.remove(&sid);
+            self.sessions.remove(&sid);
+        }
     }
 }
 

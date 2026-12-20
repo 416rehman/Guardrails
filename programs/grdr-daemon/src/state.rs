@@ -57,7 +57,7 @@ pub struct DaemonState {
     /// The worker sending the engine a bundle it missed; supervision runs one at a time and
     /// shutdown waits for it.
     pub(crate) bundle_resend: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
-    pub(crate) provider_broker: Arc<Mutex<Option<grdr_broker::HookBrokerEngine>>>,
+    pub(crate) provider_broker: Arc<Mutex<Option<Arc<grdr_broker::HookBrokerEngine>>>>,
     floor_meta: FastFloorMeta,
     interactive_decides_in_flight: Arc<AtomicUsize>,
 }
@@ -389,8 +389,11 @@ impl DaemonState {
     }
 
     #[must_use]
-    pub(crate) fn has_provider_broker(&self) -> bool {
-        self.provider_broker.lock().is_ok_and(|slot| slot.is_some())
+    pub(crate) fn snapshot_provider_broker(&self) -> Option<Arc<grdr_broker::HookBrokerEngine>> {
+        self.provider_broker
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     pub(crate) fn reload_provider_broker(&self) {
@@ -568,20 +571,25 @@ impl DaemonState {
     }
 }
 
-fn load_and_record_provider_broker(data: &DaemonData) -> Option<grdr_broker::HookBrokerEngine> {
+fn load_and_record_provider_broker(
+    data: &DaemonData,
+) -> Option<Arc<grdr_broker::HookBrokerEngine>> {
     let keys = crate::provider_ipc::provider_trust_keys(data);
     let product_name = grdr_broker::BrokerBrand::workspace_default().product_name;
-    let (broker, refusal) = crate::provider_ipc::load_hook_broker_from_dir(
+    let (broker, findings) = crate::provider_ipc::load_hook_broker_from_dir(
         &data.data_dir,
         &keys,
         data.install_profile,
         &product_name,
+        &data.device_id,
+        &data.hostname,
     );
-    if let Some(finding) = refusal
-        && let Err(err) =
+    for finding in findings {
+        if let Err(err) =
             crate::engine_findings::append_daemon_finding(&data.state_dir, data.dir_trust, &finding)
-    {
-        tracing::warn!(error = %err, "provider refusal finding not recorded");
+        {
+            tracing::warn!(error = %err, "provider finding not recorded");
+        }
     }
     broker
 }

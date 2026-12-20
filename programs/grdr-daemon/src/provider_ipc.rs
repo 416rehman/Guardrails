@@ -6,10 +6,9 @@
 //! `grdr-daemon` (`docs/design/07` section 7, `docs/design/26`).
 
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use grdr_broker::{
     BrokerBrand, DEFAULT_PROVIDER_DEADLINE_MS, HookBrokerEngine, IpcVerdictProvider,
@@ -33,8 +32,9 @@ use crate::state::{ChildSlot, DaemonData, now_wall};
 const MAX_PROVIDER_REQUEST_BYTES: usize = 65_536;
 
 /// OS peer-authenticated local IPC transport (`SO_PEERCRED` / `getpeereid` on Unix domain
-/// sockets, `GetNamedPipeServerProcessId` + owner SID check on Windows named pipes).
-/// Rejects unauthenticated HTTP and refuses `mtls://` until mTLS client identity is configured.
+/// sockets, overlapped `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` named pipes with server
+/// process token + owner SID verification on Windows). Rejects unauthenticated HTTP and refuses
+/// `mtls://` until mTLS client identity is configured.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OsIpcTransport {
     profile: InstallProfile,
@@ -64,13 +64,16 @@ impl PeerAuthenticatedTransport for OsIpcTransport {
                 "mTLS provider transport is not configured on this daemon".to_owned(),
             ));
         }
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return Err(ProviderEvalError::Timeout);
+        };
         #[cfg(unix)]
         if let Some(rest) = endpoint.strip_prefix("unix:///") {
             return call_unix_socket(
                 rest,
                 self.profile,
                 request_bytes,
-                timeout,
+                deadline,
                 max_response_bytes,
             );
         }
@@ -81,39 +84,37 @@ impl PeerAuthenticatedTransport for OsIpcTransport {
                 self.profile,
                 request_bytes,
                 timeout,
+                deadline,
                 max_response_bytes,
             );
         }
-        let _ = (timeout, max_response_bytes);
+        let _ = (timeout, deadline, max_response_bytes);
         Err(ProviderEvalError::Unavailable(
             "unsupported peer-authenticated provider endpoint on this OS".to_owned(),
         ))
     }
 }
 
-fn write_length_prefixed(stream: &mut impl Write, payload: &[u8]) -> Result<(), ProviderEvalError> {
-    let len = u32::try_from(payload.len())
-        .map_err(|_| ProviderEvalError::MalformedResponse("request exceeds u32 length".into()))?;
-    stream
-        .write_all(&len.to_be_bytes())
-        .and_then(|()| stream.write_all(payload))
-        .and_then(|()| stream.flush())
-        .map_err(|err| ProviderEvalError::Unavailable(format!("provider IPC write failed: {err}")))
+fn map_ipc_err(err: grdr_ipc_os::IpcError) -> ProviderEvalError {
+    match err {
+        grdr_ipc_os::IpcError::DeadlineExceeded { .. } => ProviderEvalError::Timeout,
+        other => ProviderEvalError::Unavailable(other.to_string()),
+    }
 }
 
-fn read_length_prefixed(
-    stream: &mut impl Read,
+fn encode_length_prefixed(payload: &[u8]) -> Result<Vec<u8>, ProviderEvalError> {
+    let len = u32::try_from(payload.len())
+        .map_err(|_| ProviderEvalError::MalformedResponse("request exceeds u32 length".into()))?;
+    let mut out = Vec::with_capacity(payload.len().saturating_add(4));
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+fn validate_response_len(
+    len_buf: [u8; 4],
     max_response_bytes: usize,
-) -> Result<Vec<u8>, ProviderEvalError> {
-    let mut len_buf = [0u8; 4];
-    stream
-        .read_exact(&mut len_buf)
-        .map_err(|err| match err.kind() {
-            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
-                ProviderEvalError::Timeout
-            }
-            _ => ProviderEvalError::Unavailable(format!("provider IPC read failed: {err}")),
-        })?;
+) -> Result<usize, ProviderEvalError> {
     let resp_len = usize::try_from(u32::from_be_bytes(len_buf)).map_err(|_| {
         ProviderEvalError::MalformedResponse("provider IPC response length invalid".into())
     })?;
@@ -122,16 +123,7 @@ fn read_length_prefixed(
             "provider IPC response empty or exceeds bound".into(),
         ));
     }
-    let mut buf = vec![0u8; resp_len];
-    stream
-        .read_exact(&mut buf)
-        .map_err(|err| match err.kind() {
-            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
-                ProviderEvalError::Timeout
-            }
-            _ => ProviderEvalError::Unavailable(format!("provider IPC body read failed: {err}")),
-        })?;
-    Ok(buf)
+    Ok(resp_len)
 }
 
 #[cfg(unix)]
@@ -139,21 +131,20 @@ fn call_unix_socket(
     path_without_leading_slash: &str,
     profile: InstallProfile,
     request_bytes: &[u8],
-    timeout: Duration,
+    deadline: Instant,
     max_response_bytes: usize,
 ) -> Result<Vec<u8>, ProviderEvalError> {
-    use std::os::fd::AsFd as _;
-    use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
 
     let path = PathBuf::from(format!("/{path_without_leading_slash}"));
     grdr_peer_os::fs_open::check_no_ancestor_symlinks(&path).map_err(|err| {
         ProviderEvalError::Unavailable(format!("provider socket path rejected: {err}"))
     })?;
-    let mut stream = UnixStream::connect(&path).map_err(|err| {
-        ProviderEvalError::Unavailable(format!("connect provider socket failed: {err}"))
-    })?;
-    let (peer_uid, _) = grdr_peer_os::unix_peer::read_unix_socket_peer_ids(stream.as_fd())
+    let stream = grdr_ipc_os::unix_domain_connect::connect_unix_deadline(&path, deadline)
+        .map_err(map_ipc_err)?;
+    let mut link =
+        grdr_ipc_os::UnixDomainLink::from_stream(stream, now_wall()).map_err(map_ipc_err)?;
+    let (peer_uid, _) = grdr_peer_os::unix_peer::read_unix_socket_peer_ids(link.borrowed_fd())
         .map_err(|err| {
             ProviderEvalError::Unavailable(format!("read provider peer credentials failed: {err}"))
         })?;
@@ -171,10 +162,17 @@ fn call_unix_socket(
             "provider socket peer uid {peer_uid} rejected"
         )));
     }
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    write_length_prefixed(&mut stream, request_bytes)?;
-    read_length_prefixed(&mut stream, max_response_bytes)
+    let framed = encode_length_prefixed(request_bytes)?;
+    link.write_all_raw_until(&framed, deadline)
+        .map_err(map_ipc_err)?;
+    let mut len_buf = [0u8; 4];
+    link.read_exact_raw_until(&mut len_buf, deadline)
+        .map_err(map_ipc_err)?;
+    let resp_len = validate_response_len(len_buf, max_response_bytes)?;
+    let mut buf = vec![0u8; resp_len];
+    link.read_exact_raw_until(&mut buf, deadline)
+        .map_err(map_ipc_err)?;
+    Ok(buf)
 }
 
 #[cfg(windows)]
@@ -182,56 +180,75 @@ fn call_windows_pipe(
     endpoint: &str,
     profile: InstallProfile,
     request_bytes: &[u8],
-    _timeout: Duration,
+    timeout: Duration,
+    deadline: Instant,
     max_response_bytes: usize,
 ) -> Result<Vec<u8>, ProviderEvalError> {
-    use std::os::windows::io::AsHandle as _;
-
-    let mut pipe = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(endpoint)
-        .map_err(|err| {
-            ProviderEvalError::Unavailable(format!("open provider named pipe failed: {err}"))
-        })?;
-    let wire_profile = match profile {
-        InstallProfile::User => grdr_wire::peer_auth::Profile::User,
-        InstallProfile::Protected => grdr_wire::peer_auth::Profile::Protected,
+    use grdr_ipc_os::{
+        Connector as _, FixedTimestampSource, IpcDeadline, LocalEndpointAddress,
+        WindowsNamedPipeConnector,
     };
-    let claims =
-        grdr_peer_os::win_peer::read_windows_pipe_server(pipe.as_handle(), wire_profile, &[], &[])
-            .map_err(|err| {
-                ProviderEvalError::Unavailable(format!(
-                    "verify provider named pipe peer failed: {err}"
-                ))
-            })?;
+
+    let timeout_ms = u64::try_from(timeout.as_millis().max(1)).unwrap_or(u64::MAX);
+    let ipc_deadline = IpcDeadline::from_millis_capped(timeout_ms, timeout_ms);
+    let addr = LocalEndpointAddress::WindowsPipe {
+        pipe_name: endpoint.to_owned(),
+    };
+    let clock = FixedTimestampSource::new(now_wall());
+    let link = WindowsNamedPipeConnector::default()
+        .connect(&addr, ipc_deadline, &clock)
+        .map_err(map_ipc_err)?;
+    // Use Profile::User here so win_peer always inspects the live server process token and
+    // is_app_container flag (Profile::Protected skips token inspection when service_names is empty).
+    let claims = grdr_peer_os::win_peer::read_windows_pipe_server(
+        link.borrowed_handle(),
+        grdr_wire::peer_auth::Profile::User,
+        &[],
+        &[],
+    )
+    .map_err(|err| {
+        ProviderEvalError::Unavailable(format!("verify provider named pipe peer failed: {err}"))
+    })?;
+    if claims.is_app_container {
+        return Err(ProviderEvalError::Unavailable(
+            "provider named pipe server running in AppContainer rejected".to_owned(),
+        ));
+    }
     let my_sid = grdr_peer_os::win_peer::current_process_sid().map_err(|err| {
         ProviderEvalError::Unavailable(format!("resolve current process SID failed: {err}"))
     })?;
     let owner_sid = claims.pipe_owner_sid.as_deref().unwrap_or("");
-    let trusted_owner = match profile {
-        InstallProfile::User => owner_sid == my_sid,
-        InstallProfile::Protected => {
-            owner_sid == my_sid || owner_sid == "S-1-5-18" || owner_sid == "S-1-5-32-544"
-        }
+    let proc_sid = claims.peer_sid.as_str();
+    let sid_trusted = |sid: &str| match profile {
+        InstallProfile::User => sid == my_sid,
+        InstallProfile::Protected => sid == my_sid || sid == "S-1-5-18" || sid == "S-1-5-32-544",
     };
-    if !trusted_owner {
+    if !sid_trusted(owner_sid) || !sid_trusted(proc_sid) {
         return Err(ProviderEvalError::Unavailable(format!(
-            "provider named pipe owner SID `{owner_sid}` rejected"
+            "provider named pipe identity rejected (owner={owner_sid}, proc={proc_sid})"
         )));
     }
-    write_length_prefixed(&mut pipe, request_bytes)?;
-    read_length_prefixed(&mut pipe, max_response_bytes)
+    let framed = encode_length_prefixed(request_bytes)?;
+    link.write_all_raw_until(&framed, deadline)
+        .map_err(map_ipc_err)?;
+    let mut len_buf = [0u8; 4];
+    link.read_exact_raw_until(&mut len_buf, deadline)
+        .map_err(map_ipc_err)?;
+    let resp_len = validate_response_len(len_buf, max_response_bytes)?;
+    let mut buf = vec![0u8; resp_len];
+    link.read_exact_raw_until(&mut buf, deadline)
+        .map_err(map_ipc_err)?;
+    Ok(buf)
 }
 
-/// Collect pinned trusted keys that may verify `providers.d/` manifests.
+/// Collect explicitly pinned operator/fleet keys that may verify `providers.d/` manifests.
 pub(crate) fn provider_trust_keys(data: &DaemonData) -> Vec<TrustedKeyInfo> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for key in data
         .operator_pinned_keys
         .iter()
-        .chain(data.trusted_keys.iter())
+        .chain(data.fleet_pinned_keys.iter())
     {
         if seen.insert(key.key_id.clone()) {
             out.push(key.clone());
@@ -240,63 +257,122 @@ pub(crate) fn provider_trust_keys(data: &DaemonData) -> Vec<TrustedKeyInfo> {
     out
 }
 
-/// Load signed `providers.d/` manifests under `data_dir` and build a `HookBrokerEngine`.
-/// Any signature or schema error refuses the entire set and returns a `CoverageGap` finding.
+/// Load signed `providers.d/` manifests under `data_dir` and build a shared `HookBrokerEngine`.
+/// Any signature or schema error refuses the entire set and returns `CoverageGap` findings.
 pub(crate) fn load_hook_broker_from_dir(
     data_dir: &Path,
     trusted_keys: &[TrustedKeyInfo],
     profile: InstallProfile,
     product_name: &str,
-) -> (Option<HookBrokerEngine>, Option<Finding>) {
+    device_id: &str,
+    device_name: &str,
+) -> (Option<Arc<HookBrokerEngine>>, Vec<Finding>) {
     let dir = data_dir.join("providers.d");
     let manifests = match load_providers_dir(&dir, &OsLocalFs, trusted_keys) {
         Ok(list) => list,
         Err(err) => {
             tracing::warn!(code = %err.code, detail = %err.message, "providers.d rejected");
-            return (None, Some(provider_load_gap_finding(&err, now_wall())));
+            return (
+                None,
+                vec![provider_gap_finding(
+                    &err.code,
+                    "providers-d-rejected",
+                    &err.message,
+                    "providers.d",
+                    device_id,
+                    device_name,
+                    now_wall(),
+                )],
+            );
         }
     };
     if manifests.is_empty() {
-        return (None, None);
+        return (None, Vec::new());
     }
+    let mut findings = Vec::new();
     let transport = OsIpcTransport::new(profile);
     let mut providers: Vec<Arc<dyn grdr_broker::VerdictProvider>> = Vec::new();
     for manifest in &manifests {
-        if matches!(manifest.kind, ProviderKind::Native | ProviderKind::Acs) {
-            match IpcVerdictProvider::new(manifest, transport) {
-                Ok(prov) => providers.push(Arc::new(prov)),
-                Err(err) => {
-                    tracing::warn!(code = %err.code, id = %manifest.id, "provider manifest skipped");
-                    return (None, Some(provider_load_gap_finding(&err, now_wall())));
+        match manifest.kind {
+            ProviderKind::Native | ProviderKind::Acs => {
+                match IpcVerdictProvider::new(manifest, transport) {
+                    Ok(prov) => providers.push(Arc::new(prov)),
+                    Err(err) => {
+                        tracing::warn!(code = %err.code, id = %manifest.id, "provider manifest rejected");
+                        findings.push(provider_gap_finding(
+                            &err.code,
+                            "providers-d-rejected",
+                            &err.message,
+                            &manifest.id,
+                            device_id,
+                            device_name,
+                            now_wall(),
+                        ));
+                        return (None, findings);
+                    }
                 }
+            }
+            ProviderKind::CommandHook => {
+                tracing::warn!(
+                    id = %manifest.id,
+                    "signed command-hook manifest not executed directly by grdr-daemon"
+                );
+                findings.push(provider_gap_finding(
+                    "GRDR-DAEM-0004",
+                    "provider-command-hook-unsupported",
+                    "daemon does not execute command-hook providers directly",
+                    &manifest.id,
+                    device_id,
+                    device_name,
+                    now_wall(),
+                ));
             }
         }
     }
     if providers.is_empty() {
-        return (None, None);
+        return (None, findings);
     }
     let brand = BrokerBrand::with_product_name(product_name);
     match HookBrokerEngine::with_deadline(providers, brand, DEFAULT_PROVIDER_DEADLINE_MS) {
-        Ok(engine) => (Some(engine), None),
-        Err(err) => (None, Some(provider_load_gap_finding(&err, now_wall()))),
+        Ok(engine) => (Some(Arc::new(engine)), findings),
+        Err(err) => {
+            findings.push(provider_gap_finding(
+                &err.code,
+                "providers-d-rejected",
+                &err.message,
+                "providers.d",
+                device_id,
+                device_name,
+                now_wall(),
+            ));
+            (None, findings)
+        }
     }
 }
 
-fn provider_load_gap_finding(err: &CodedError, detected_at: Timestamp) -> Finding {
+fn provider_gap_finding(
+    code: &str,
+    title: &str,
+    detail: &str,
+    target: &str,
+    device_id: &str,
+    device_name: &str,
+    detected_at: Timestamp,
+) -> Finding {
     Finding {
         id: format!("find-provider-load-{}", uuid::Uuid::now_v7().simple()),
         session_id: String::new(),
-        device_id: String::new(),
-        device_name: String::new(),
+        device_id: device_id.to_owned(),
+        device_name: device_name.to_owned(),
         agent_name: String::new(),
         class: FindingClass::CoverageGap,
         finding_class_other: None,
         severity: FindingSeverity::High,
         lifecycle: FindingLifecycle::Open,
-        rule_id: Some(err.code.clone()),
-        title: "providers-d-rejected".to_owned(),
-        summary: scrub_p8_text(&err.message),
-        target: "providers.d".to_owned(),
+        rule_id: Some(code.to_owned()),
+        title: title.to_owned(),
+        summary: scrub_p8_text(detail),
+        target: target.to_owned(),
         detected_at,
     }
 }
@@ -386,24 +462,18 @@ fn receipt_from_wire(
     }
 }
 
+/// Evaluates `broker` without holding any daemon state or broker-slot mutex across blocking IPC.
+/// When a provider tightens `Allow` to `Ask` or `Block`, claimed single-use grants are cleared so
+/// blocked/held actions never burn grants. Note: `Ask` leaves `out.approval = None` intentionally
+/// (fail-safe: no interactive approval prompt binding is minted without a governing policy rule).
 pub(crate) fn evaluate_with_broker(
-    broker_slot: &Mutex<Option<HookBrokerEngine>>,
+    broker: &HookBrokerEngine,
     engine_slot: &Mutex<ChildSlot>,
     attempt: &ActionAttempt,
     fwd_template: &EngineForwardFrame,
     out: &mut EngineOutcome,
     now_mono_ms: u64,
 ) {
-    let Ok(mut guard) = broker_slot.lock() else {
-        out.verdict = WireVerdict::Block;
-        out.rule_id = "GRDR-DAEM-0004".to_owned();
-        out.reason = "provider broker lock poisoned; failing closed".to_owned();
-        out.approval = None;
-        return;
-    };
-    let Some(broker) = guard.as_mut() else {
-        return;
-    };
     let mut scrubbed_attempt = attempt.clone();
     scrubbed_attempt.target = scrub_p8_text(&attempt.target);
     let mut adapter = DaemonCoreReceiptAdapter {
@@ -432,6 +502,7 @@ pub(crate) fn evaluate_with_broker(
         if !decision.message.is_empty() {
             out.reason = decision.message;
         }
+        out.consumed_grant_ids.clear();
         if broker_wire == WireVerdict::Block {
             out.approval = None;
         }
@@ -461,7 +532,12 @@ pub(crate) fn action_class_from_wire(raw: i32) -> ActionClass {
 
 #[cfg(test)]
 mod tests {
-    use grdr_broker::{ProviderVerdictResponse, sign_provider_manifest_dsse};
+    use std::io::{Read, Write};
+
+    use grdr_broker::{
+        ProviderCapabilities, ProviderCaptureCeiling, ProviderOnFailure, ProviderTrustModel,
+        ProviderVerdictResponse, VerdictProvider, sign_provider_manifest_dsse,
+    };
     use grdr_crypto::SigningKeypair;
     use grdr_model::{ControlPoint, KeyPurpose};
 
@@ -532,14 +608,16 @@ mod tests {
         )
         .expect("write sig");
 
-        let (broker, refusal) = load_hook_broker_from_dir(
+        let (broker, findings) = load_hook_broker_from_dir(
             &root,
             &trusted_keys,
             InstallProfile::User,
             &BrokerBrand::workspace_default().product_name,
+            "dev-test",
+            "host-test",
         );
-        assert!(refusal.is_none(), "unexpected refusal: {refusal:?}");
-        let broker_slot = Mutex::new(broker);
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
+        let broker = broker.expect("broker loaded");
         let engine_slot = Mutex::new(ChildSlot::empty());
         let mut out = EngineOutcome {
             verdict: WireVerdict::Allow,
@@ -548,13 +626,13 @@ mod tests {
             labels: Vec::new(),
             floor_fallback: false,
             degraded_reason: String::new(),
-            consumed_grant_ids: Vec::new(),
+            consumed_grant_ids: vec!["grant-once-1".to_owned()],
             authored_records: Vec::new(),
             approval: None,
             approval_denied: false,
         };
         evaluate_with_broker(
-            &broker_slot,
+            &broker,
             &engine_slot,
             &sample_attempt("echo hello"),
             &EngineForwardFrame::default(),
@@ -563,7 +641,69 @@ mod tests {
         );
         assert_eq!(out.verdict, WireVerdict::Ask);
         assert_eq!(out.rule_id, "provider/com.example.live/review");
+        assert!(out.consumed_grant_ids.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn provider_tightening_allow_to_block_clears_consumed_grant_ids() {
+        struct DenyProvider(ProviderCapabilities);
+        impl VerdictProvider for DenyProvider {
+            fn capabilities(&self) -> &ProviderCapabilities {
+                &self.0
+            }
+            fn evaluate(
+                &self,
+                _request: &grdr_broker::ProviderEvalRequest,
+            ) -> Result<ProviderVerdictResponse, ProviderEvalError> {
+                Ok(ProviderVerdictResponse {
+                    provider_id: self.0.provider_id.clone(),
+                    verdict: ProviderVerdictKind::Deny,
+                    reason_code: "provider/p.block/deny".to_owned(),
+                    reason: "blocked".to_owned(),
+                    rewritten_target: None,
+                    latency_ms: 1,
+                })
+            }
+        }
+        let caps = ProviderCapabilities {
+            provider_id: "p.block".to_owned(),
+            action_classes: ["exec".to_owned()].into_iter().collect(),
+            max_capture_level: ProviderCaptureCeiling::MetadataOnly,
+            on_failure: ProviderOnFailure::FailClosed,
+            trust_model: ProviderTrustModel::DeterministicRule,
+            may_modify: false,
+            timeout_ms: 200,
+            priority: 10,
+        };
+        let broker = HookBrokerEngine::new(
+            vec![Arc::new(DenyProvider(caps))],
+            BrokerBrand::workspace_default(),
+        )
+        .expect("broker");
+        let engine_slot = Mutex::new(ChildSlot::empty());
+        let mut out = EngineOutcome {
+            verdict: WireVerdict::Allow,
+            rule_id: "policy.allow".to_owned(),
+            reason: "ok".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: vec!["grant-once-1".to_owned()],
+            authored_records: Vec::new(),
+            approval: None,
+            approval_denied: false,
+        };
+        evaluate_with_broker(
+            &broker,
+            &engine_slot,
+            &sample_attempt("echo ok"),
+            &EngineForwardFrame::default(),
+            &mut out,
+            1_000,
+        );
+        assert_eq!(out.verdict, WireVerdict::Block);
+        assert!(out.consumed_grant_ids.is_empty());
     }
 
     #[cfg(windows)]
@@ -587,12 +727,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn live_unix_socket_provider_tightens_allow_with_peer_auth() {
-        let base = std::env::var_os("HOME")
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(std::path::PathBuf::from)
+            .filter(|p| {
+                let s = p.to_string_lossy().to_ascii_lowercase();
+                !s.starts_with("/tmp") && !s.starts_with("/var/tmp") && !s.starts_with("/dev/shm")
+            })
+            .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
             .unwrap_or_else(|| std::path::PathBuf::from("/var/run"));
         let sock_dir = base.join(format!(".grdr-brk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sock_dir);
-        std::fs::create_dir_all(&sock_dir).expect("create sock dir");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&sock_dir)
+            .expect("create private sock dir");
         let sock_path = sock_dir.join("p.sock");
         let listener = std::os::unix::net::UnixListener::bind(&sock_path).expect("bind unix sock");
         let srv = std::thread::spawn(move || {

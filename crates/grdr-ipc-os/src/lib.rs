@@ -10,6 +10,8 @@ pub mod transport;
 pub mod unix_domain;
 #[cfg(unix)]
 mod unix_domain_bind;
+#[cfg(unix)]
+pub mod unix_domain_connect;
 #[cfg(windows)]
 pub mod windows_pipe;
 #[cfg(windows)]

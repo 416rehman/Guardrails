@@ -300,7 +300,7 @@ fn fanout_merges_conservatively_clamps_model_backed_and_reevaluates_modify() {
 
     let brand =
         BrokerBrand::from_brand_toml_str(&shipped_brand_named("Contoso Guard").unwrap()).unwrap();
-    let mut broker = HookBrokerEngine::new(vec![allow_prov, ml_deny_prov], brand).unwrap();
+    let broker = HookBrokerEngine::new(vec![allow_prov, ml_deny_prov], brand).unwrap();
     let mut engine = CorePolicyAdapter::default();
     engine.load_packs(vec![essentials_pack()]).unwrap();
 
@@ -332,7 +332,7 @@ fn fanout_merges_conservatively_clamps_model_backed_and_reevaluates_modify() {
             latency_ms: 5,
         }),
     });
-    let mut mod_broker =
+    let mod_broker =
         HookBrokerEngine::new(vec![mod_prov], BrokerBrand::workspace_default()).unwrap();
     let reeval = mod_broker.evaluate_action(&sample_attempt("echo ok"), Some(&mut engine), 2_000);
     assert!(reeval.reevaluated_after_modify);
@@ -390,8 +390,7 @@ fn circuit_breaker_trips_on_error_rate_over_five_percent_in_rolling_window() {
         fail_from: 19,
         calls: std::sync::atomic::AtomicUsize::new(0),
     });
-    let mut broker =
-        HookBrokerEngine::new(vec![rate_prov], BrokerBrand::workspace_default()).unwrap();
+    let broker = HookBrokerEngine::new(vec![rate_prov], BrokerBrand::workspace_default()).unwrap();
     let mut engine = CorePolicyAdapter::default();
     engine.load_packs(vec![essentials_pack()]).unwrap();
 
@@ -422,7 +421,7 @@ fn deadline_fail_closed_and_circuit_breaker_suspend_after_consecutive_failures()
         ),
         outcome: Err(ProviderEvalError::Timeout),
     });
-    let mut broker =
+    let broker =
         HookBrokerEngine::new(vec![failing_prov], BrokerBrand::workspace_default()).unwrap();
     let mut engine = CorePolicyAdapter::default();
     engine.load_packs(vec![essentials_pack()]).unwrap();
@@ -652,7 +651,7 @@ fn broker_rejects_ssrf_endpoints_short_circuits_core_deny_and_handles_panics_and
     let mut inner = CorePolicyAdapter::default();
     inner.load_packs(vec![essentials_pack()]).unwrap();
     let mut engine = DenyTriggerEngine { inner };
-    let mut rec_broker =
+    let rec_broker =
         HookBrokerEngine::new(vec![rec_meta, rec_arg], BrokerBrand::workspace_default()).unwrap();
 
     // Core Verdict::Deny short-circuits BEFORE providers see anything.
@@ -677,7 +676,7 @@ fn broker_rejects_ssrf_endpoints_short_circuits_core_deny_and_handles_panics_and
         false,
         ProviderOnFailure::FailClosed,
     )));
-    let mut panic_broker =
+    let panic_broker =
         HookBrokerEngine::with_deadline(vec![panicking], BrokerBrand::workspace_default(), 50)
             .unwrap();
     let panic_dec = panic_broker.evaluate_action(&sample_attempt("ls"), Some(&mut engine), 2_000);
@@ -689,7 +688,7 @@ fn broker_rejects_ssrf_endpoints_short_circuits_core_deny_and_handles_panics_and
         false,
         ProviderOnFailure::FailClosed,
     ));
-    let mut stall_broker =
+    let stall_broker =
         HookBrokerEngine::with_deadline(vec![stalling], BrokerBrand::workspace_default(), 40)
             .unwrap();
     let stall_dec = stall_broker.evaluate_action(&sample_attempt("ls"), Some(&mut engine), 3_000);
@@ -845,7 +844,7 @@ capabilities:
     });
     let mut engine = CorePolicyAdapter::default();
     engine.load_packs(vec![essentials_pack()]).unwrap();
-    let mut spoof_broker =
+    let spoof_broker =
         HookBrokerEngine::new(vec![spoofing], BrokerBrand::workspace_default()).unwrap();
     let spoof_dec = spoof_broker.evaluate_action(&sample_attempt("ls"), Some(&mut engine), 10_000);
     assert_eq!(spoof_dec.verdict, ProviderVerdictKind::Deny);
@@ -866,7 +865,7 @@ capabilities:
             latency_ms: 1,
         }),
     });
-    let mut ctrl_broker =
+    let ctrl_broker =
         HookBrokerEngine::new(vec![ctrl_rewrite], BrokerBrand::workspace_default()).unwrap();
     let ctrl_dec = ctrl_broker.evaluate_action(&sample_attempt("ls"), Some(&mut engine), 10_100);
     assert_eq!(ctrl_dec.verdict, ProviderVerdictKind::Deny);
@@ -901,7 +900,7 @@ capabilities:
     );
     full_caps.max_capture_level = ProviderCaptureCeiling::FullMinimised;
     let seen_full = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let mut scrub_broker = HookBrokerEngine::new(
+    let scrub_broker = HookBrokerEngine::new(
         vec![
             Arc::new(CaptureRecorder(
                 caps(
@@ -1010,7 +1009,7 @@ capabilities:
         }),
     });
     let mut mod_engine = ModifyEngine;
-    let mut b2_broker =
+    let b2_broker =
         HookBrokerEngine::new(vec![modifier], BrokerBrand::workspace_default()).unwrap();
     let b2_dec = b2_broker.evaluate_action(&sample_attempt("orig"), Some(&mut mod_engine), 10_400);
     assert_eq!(b2_dec.verdict, ProviderVerdictKind::StepUp);
@@ -1027,7 +1026,7 @@ capabilities:
     );
     short_caps.timeout_ms = 40;
     let (short_stall, short_probe) = stalled_provider(short_caps);
-    let mut capped_broker =
+    let capped_broker =
         HookBrokerEngine::with_deadline(vec![short_stall], BrokerBrand::workspace_default(), 600)
             .unwrap();
     let cap_dec = capped_broker.evaluate_action(&sample_attempt("ls"), Some(&mut engine), 10_450);
@@ -1049,7 +1048,7 @@ capabilities:
             latency_ms: 1,
         }),
     });
-    let mut pool_broker =
+    let pool_broker =
         HookBrokerEngine::new(vec![quick_prov], BrokerBrand::workspace_default()).unwrap();
     let cap = pool_broker.worker_pool_capacity();
     assert!((1..=64).contains(&cap));
@@ -1347,8 +1346,7 @@ capabilities:
         }
     }
     let mut engine = AllowEngine;
-    let mut broker =
-        HookBrokerEngine::new(vec![rec_prov], BrokerBrand::workspace_default()).unwrap();
+    let broker = HookBrokerEngine::new(vec![rec_prov], BrokerBrand::workspace_default()).unwrap();
     broker.evaluate_action(
         &sample_attempt("echo asian market report"),
         Some(&mut engine),

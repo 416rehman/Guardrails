@@ -269,6 +269,10 @@ fn validate_ipc_endpoint_rejects_plain_loopback_http_and_accepts_peer_auth_trans
         "mtls://localhost:8443",
         "mtls://127.0.0.1:0",
         "unix:///tmp/untrusted.sock",
+        "unix:///./tmp/a.sock",
+        "unix:///var/./tmp/a.sock",
+        "unix:///var//tmp/a.sock",
+        "unix:///run/grdr/",
         "unix:///run/grdr/../evil.sock",
     ] {
         let err = ProviderManifest::from_yaml_str(&native_yaml("com.example.ep", rejected))
@@ -305,8 +309,7 @@ fn missing_core_receipt_fails_closed_even_when_providers_allow_or_ignore() {
         ..Default::default()
     };
 
-    let mut empty_broker =
-        HookBrokerEngine::new(Vec::new(), BrokerBrand::workspace_default()).unwrap();
+    let empty_broker = HookBrokerEngine::new(Vec::new(), BrokerBrand::workspace_default()).unwrap();
     let empty_dec = empty_broker.evaluate_action::<UnusedEngine>(&attempt, None, 1_000);
     assert_eq!(empty_dec.verdict, ProviderVerdictKind::Deny);
     assert_eq!(empty_dec.reason_code, "GRDR-BRK-0001");
@@ -328,7 +331,7 @@ fn missing_core_receipt_fails_closed_even_when_providers_allow_or_ignore() {
         },
         verdict: ProviderVerdictKind::Allow,
     });
-    let mut allow_broker =
+    let allow_broker =
         HookBrokerEngine::new(vec![allow_prov], BrokerBrand::workspace_default()).unwrap();
     let allow_dec = allow_broker.evaluate_action::<UnusedEngine>(&attempt, None, 1_000);
     assert_eq!(allow_dec.verdict, ProviderVerdictKind::Deny);
@@ -347,7 +350,7 @@ fn missing_core_receipt_fails_closed_even_when_providers_allow_or_ignore() {
         },
         verdict: ProviderVerdictKind::Deny,
     });
-    let mut deny_broker =
+    let deny_broker =
         HookBrokerEngine::new(vec![deny_prov], BrokerBrand::workspace_default()).unwrap();
     let deny_dec = deny_broker.evaluate_action::<UnusedEngine>(&attempt, None, 1_000);
     assert_eq!(deny_dec.verdict, ProviderVerdictKind::Deny);
@@ -433,4 +436,97 @@ fn ipc_verdict_provider_validates_framing_bounds_and_provider_id() {
         bad_json.evaluate(&req),
         Err(ProviderEvalError::MalformedResponse(_))
     ));
+
+    // Unknown field inside ProviderDsseSignature must be rejected.
+    let signer = SigningKeypair::generate().unwrap();
+    let trusted = vec![trusted_info(&signer, KeyPurpose::ConnectorPlugin)];
+    let raw = native_yaml("com.example.sig", "unix:///run/grdr/p.sock");
+    let sig_json = sign_provider_manifest_dsse(raw.as_bytes(), &signer).unwrap();
+    let mut sig_val: serde_json::Value = serde_json::from_str(&sig_json).unwrap();
+    sig_val["signatures"][0]["extra"] = serde_json::json!(true);
+    let extra_err = grdr_broker::verify_provider_manifest_dsse(
+        raw.as_bytes(),
+        &serde_json::to_string(&sig_val).unwrap(),
+        &trusted,
+    )
+    .unwrap_err();
+    assert_eq!(extra_err.code, CODE_BRK_SIGNATURE);
+
+    // Oversized reason_code from provider is capped to 128 chars by HookBrokerEngine.
+    let long_reason_code = "r".repeat(256);
+    let long_resp = serde_json::to_vec(&ProviderVerdictResponse {
+        provider_id: "com.example.ipc".into(),
+        verdict: ProviderVerdictKind::StepUp,
+        reason_code: long_reason_code,
+        reason: "needs review".into(),
+        rewritten_target: None,
+        latency_ms: 1,
+    })
+    .unwrap();
+    let long_prov: Arc<dyn VerdictProvider> = Arc::new(
+        IpcVerdictProvider::new(
+            &manifest,
+            StubTransport {
+                response: Ok(long_resp),
+            },
+        )
+        .unwrap(),
+    );
+    struct AllowCore;
+    impl DecisionEnginePort for AllowCore {
+        fn load_packs(&mut self, _packs: Vec<PolicyPack>) -> Result<(), CodedError> {
+            Ok(())
+        }
+        fn add_grant(&mut self, _grant: Grant) -> Result<(), CodedError> {
+            Ok(())
+        }
+        fn evaluate(&mut self, attempt: &ActionAttempt) -> Result<DecisionReceipt, CodedError> {
+            Ok(DecisionReceipt {
+                receipt_id: "r".into(),
+                attempt_id: attempt.id.clone(),
+                session_id: attempt.session_id.clone(),
+                device_id: attempt.device_id.clone(),
+                agent_name: attempt.agent_name.clone(),
+                action_class: attempt.action_class,
+                control_point: attempt.control_point,
+                target: attempt.target.clone(),
+                verdict: grdr_model::Verdict::Allow,
+                would_be: None,
+                rule_id: None,
+                pack_id: None,
+                mode_applied: None,
+                grant_id: None,
+                reason: "ok".into(),
+                next_step: String::new(),
+                receipt_digest: String::new(),
+                decided_at: Timestamp::UNIX_EPOCH,
+                key_id: None,
+                signature: None,
+                signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
+            })
+        }
+    }
+    let broker = HookBrokerEngine::new(vec![long_prov], BrokerBrand::workspace_default()).unwrap();
+    let mut core = AllowCore;
+    let dec = broker.evaluate_action(
+        &ActionAttempt {
+            id: "a1".into(),
+            session_id: "s1".into(),
+            device_id: "d1".into(),
+            device_name: "host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "ls".into(),
+            summary: "ls".into(),
+            timestamp: Timestamp::UNIX_EPOCH,
+            ..Default::default()
+        },
+        Some(&mut core),
+        1_000,
+    );
+    assert_eq!(dec.verdict, ProviderVerdictKind::StepUp);
+    assert_eq!(dec.reason_code.chars().count(), 128);
 }

@@ -22,6 +22,8 @@ use crate::providers_sig::{
 
 pub const PROVIDER_MANIFEST_SCHEMA: &str = "grdr.hook-broker.provider/v1alpha1";
 const MAX_PROVIDER_MANIFEST_BYTES: u64 = 262_144;
+const MAX_PROVIDER_DIR_ENTRIES: usize = 256;
+const MAX_PROVIDER_MANIFEST_ENTRIES: usize = 64;
 pub const DEFAULT_PROVIDER_DEADLINE_MS: u64 = 150;
 pub const MAX_PROVIDER_DEADLINE_MS: u64 = 1000;
 const ALLOWED_MANIFEST_KEYS: &[&str] = &[
@@ -285,9 +287,14 @@ pub fn load_providers_dir(
         }
     }
 
-    let paths: Vec<_> = fs
-        .read_dir_entries(dir)
-        .map_err(brk_manifest_err)?
+    let dir_entries = fs.read_dir_entries(dir).map_err(brk_manifest_err)?;
+    if dir_entries.len() > MAX_PROVIDER_DIR_ENTRIES {
+        return Err(brk_manifest_err(format!(
+            "providers.d contains {} entries, exceeding limit {MAX_PROVIDER_DIR_ENTRIES}",
+            dir_entries.len()
+        )));
+    }
+    let paths: Vec<_> = dir_entries
         .into_iter()
         .filter(|p| {
             p.extension()
@@ -295,6 +302,12 @@ pub fn load_providers_dir(
                 .is_some_and(|ext| matches!(ext, "yaml" | "yml" | "json"))
         })
         .collect();
+    if paths.len() > MAX_PROVIDER_MANIFEST_ENTRIES {
+        return Err(brk_manifest_err(format!(
+            "providers.d contains {} manifests, exceeding limit {MAX_PROVIDER_MANIFEST_ENTRIES}",
+            paths.len()
+        )));
+    }
 
     let mut manifests = Vec::with_capacity(paths.len());
     for path in paths {

@@ -16,6 +16,7 @@ pub const MAX_PROVIDER_SIGNATURE_BYTES: u64 = 393_216;
 const MAX_PROVIDER_SIGNATURES: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderDsseSignature {
     pub keyid: String,
     pub sig: String,

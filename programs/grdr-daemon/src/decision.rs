@@ -230,7 +230,9 @@ impl DaemonState {
             forward_to_engine_slot(&self.engine, fwd)
         };
 
-        let run_broker = self.has_provider_broker() && origin == DecisionOrigin::Interactive;
+        let broker = (origin == DecisionOrigin::Interactive)
+            .then(|| self.snapshot_provider_broker())
+            .flatten();
         let (frame, spent_grants) = {
             let (mut out, attempt_opt, fwd_opt) = {
                 let mut guard = self
@@ -313,7 +315,7 @@ impl DaemonState {
                         approval_denied: out.approval_denied,
                     });
                 }
-                if !run_broker || out.verdict == WireVerdict::Block {
+                if broker.is_none() || out.verdict == WireVerdict::Block {
                     let committed = commit_outcome_and_queue_with_trust(
                         &mut guard,
                         &attempt_id,
@@ -359,9 +361,11 @@ impl DaemonState {
                 );
                 (out, Some(attempt), Some(fwd))
             };
-            if let (Some(attempt), Some(fwd)) = (attempt_opt, fwd_opt) {
+            if let (Some(broker), Some(attempt), Some(fwd)) =
+                (broker.as_deref(), attempt_opt, fwd_opt)
+            {
                 crate::provider_ipc::evaluate_with_broker(
-                    &self.provider_broker,
+                    broker,
                     &self.engine,
                     &attempt,
                     &fwd,
@@ -489,15 +493,36 @@ pub(crate) fn commit_outcome_and_queue_with_trust(
         guard.approval_streaks.clone(),
         guard.approval_targets.clone(),
     );
-    let approval_requirement = out.approval.take();
+    let mut approval_requirement = out.approval.take();
     if origin == DecisionOrigin::Interactive
         && (out.verdict == WireVerdict::Ask || approval_requirement.is_some())
         && let Some(reason) = guard.lifecycle.recovery_reason_string()
     {
         return Err(reason);
     }
-    let spent_grants =
-        origin_may_spend_grants(origin, req) && stage_grant_spends(guard, &out.consumed_grant_ids);
+    let spent_grants = if origin_may_spend_grants(origin, req) && !out.consumed_grant_ids.is_empty()
+    {
+        let all_valid = out.consumed_grant_ids.iter().all(|id| {
+            !guard.revoked_grant_ids.iter().any(|rev| rev == id)
+                && guard.grants.iter().any(|g| {
+                    g.grant_id == *id
+                        && (g.scope != grdr_model::GrantScope::Once
+                            || g.remaining_uses.is_some_and(|n| n > 0))
+                })
+        });
+        if all_valid {
+            stage_grant_spends(guard, &out.consumed_grant_ids)
+        } else {
+            out.verdict = WireVerdict::Block;
+            out.rule_id = "system.invalid-grant-claim".to_owned();
+            out.reason = "claimed grant revoked or unavailable before commit".to_owned();
+            out.consumed_grant_ids.clear();
+            approval_requirement = None;
+            false
+        }
+    } else {
+        false
+    };
     let receipt_id = format!("rcp-{}", uuid::Uuid::now_v7().simple());
     let mut queued_approval = None;
     if origin == DecisionOrigin::Interactive
@@ -2434,5 +2459,84 @@ mod tests {
             verified_provenance_for_request(DecisionOrigin::Interactive, &claimed_mcp_req),
             ProvenanceSource::Claimed
         );
+    }
+
+    #[test]
+    fn revoked_grant_claimed_after_ipc_fails_closed_without_burning_other_grants() {
+        let base = crate::dir_guard::private_ephemeral_base_dir()
+            .join(format!("grdr-r2-grant-{}", uuid::Uuid::now_v7().simple()));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init state");
+        let now = now_wall_checked().expect("now");
+        let active_id = "grant-active-once".to_owned();
+        let revoked_id = "grant-revoked-once".to_owned();
+        let mut guard = state.inner.lock().expect("lock state");
+        let device_id = guard.device_id.clone();
+        guard.grants.push(grdr_model::Grant {
+            grant_id: active_id.clone(),
+            rule_id: "rule.ask".to_owned(),
+            session_id: "sess-r2".to_owned(),
+            device_id,
+            action_class: grdr_model::ActionClass::Exec,
+            target_pattern: "echo ok".to_owned(),
+            scope: grdr_model::GrantScope::Once,
+            grade: ApprovalGrade::G1,
+            granted_at: now,
+            expires_at: None,
+            remaining_uses: Some(1),
+            note: String::new(),
+            key_id: None,
+            signature: None,
+        });
+        guard.revoked_grant_ids.push_back(revoked_id.clone());
+
+        let req = DecideRequestFrame {
+            request_id: "req-r2".to_owned(),
+            session_id: "sess-r2".to_owned(),
+            agent: "claude-code".to_owned(),
+            control_point: WireControlPoint::Hook as i32,
+            action_class: WireActionClass::Exec as i32,
+            target: "echo ok".to_owned(),
+            ..Default::default()
+        };
+        let out = crate::decision_outcome::EngineOutcome {
+            verdict: WireVerdict::Allow,
+            rule_id: "rule.ask".to_owned(),
+            reason: "allowed by grant".to_owned(),
+            labels: Vec::new(),
+            floor_fallback: false,
+            degraded_reason: String::new(),
+            consumed_grant_ids: vec![active_id.clone(), revoked_id],
+            authored_records: Vec::new(),
+            approval: None,
+            approval_denied: false,
+        };
+        let (frame, spent) = commit_outcome_and_queue(
+            &mut guard,
+            "att-r2",
+            &req,
+            out,
+            now,
+            default_principal(),
+            DecisionOrigin::Interactive,
+            None,
+        )
+        .expect("commit fails closed cleanly");
+        assert_eq!(frame.verdict, WireVerdict::Block as i32);
+        assert_eq!(frame.rule_id, "system.invalid-grant-claim");
+        assert!(!spent);
+        assert!(
+            guard
+                .grants
+                .iter()
+                .any(|g| g.grant_id == active_id && g.remaining_uses == Some(1)),
+            "unrevoked sibling grant must not be burned"
+        );
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
