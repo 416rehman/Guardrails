@@ -250,18 +250,10 @@ impl DaemonState {
             ),
             None => (DaemonLifecycle::Healthy, String::new()),
         };
-        #[cfg(windows)]
-        let registry_auth = grdr_peer_os::win_registry::read_windows_update_authority();
-        #[cfg(not(windows))]
-        let registry_auth = None;
-        let env_auth = std::env::var("GRDR_UPDATE_AUTHORITY").ok();
-        let update_env = grdr_wire::install_settings::resolve_update_environment(
-            profile,
-            &data_dir,
-            Some(&state_dir),
-            registry_auth,
-            env_auth.as_deref(),
-        );
+        let update_env = crate::managed_config::resolve_managed_update_environment(
+            profile, &data_dir, &state_dir, None,
+        )
+        .resolved;
         if let Some(ref reason) = update_env.missing_project_root_reason {
             tracing::warn!(%reason, "release TUF project-root.json absent");
         }

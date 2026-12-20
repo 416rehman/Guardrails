@@ -97,4 +97,11 @@ if [ -f "${PLIST}" ]; then
   /bin/launchctl bootout system/com.guardrailshq.grdr.daemon >/dev/null 2>&1 || true
   /bin/launchctl bootstrap system "${PLIST}"
 fi
+
+INSTALL_FILE="/Library/Application Support/grdr/install.toml"
+CLI="/Library/Application Support/grdr/bin/grdr"
+if [ -x "${CLI}" ] && [ -f "${INSTALL_FILE}" ] && [ ! -L "${INSTALL_FILE}" ]; then
+  "${CLI}" install apply --install-file "${INSTALL_FILE}" ||
+    echo "The install settings file was not applied and this machine stays standalone; run 'grdr doctor' for the reason." >&2
+fi
 exit 0
