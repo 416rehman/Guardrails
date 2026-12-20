@@ -34,6 +34,7 @@ export const CONNECT_PATHS = {
   listAgents: "/grdr.api.inventory.v1alpha1.InventoryService/ListAgents",
   listMcpServers: "/grdr.api.inventory.v1alpha1.InventoryService/ListMcpServers",
   listArtifacts: "/grdr.api.inventory.v1alpha1.InventoryService/ListArtifacts",
+  getInventorySummary: "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
   getConnectConfig: "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
   createDeploymentKey: "/grdr.api.inventory.v1alpha1.InventoryService/CreateDeploymentKey",
   revokeDeploymentKey: "/grdr.api.inventory.v1alpha1.InventoryService/RevokeDeploymentKey",

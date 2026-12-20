@@ -347,7 +347,7 @@ impl Call {
         let _write_lock = match writes {
             Some(collection) => Some(
                 state
-                    .write_gate
+                    .write_realm(self.auth.plane)
                     .lock(&self.auth.tenant_id, collection)
                     .await,
             ),
@@ -378,7 +378,9 @@ impl Call {
             .map_err(ExecuteFailure::Handler)?;
 
         if let Some(collection) = writes
-            && let Err(err) = state.advance_write_revision(&self.auth.tenant_id, collection)
+            && let Err(err) = state
+                .write_realm(self.auth.plane)
+                .advance(&self.auth.tenant_id, collection)
         {
             tracing::error!(code = %err.code, method = desc.method, "write revision not advanced");
         }

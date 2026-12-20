@@ -69,6 +69,7 @@ grdr-sensor-linux = { version = "0.1.0", path = "crates/grdr-sensor-linux" }
 grdr-sensor-macos = { version = "0.1.0", path = "crates/grdr-sensor-macos" }
 grdr-sensor-windows = { version = "0.1.0", path = "crates/grdr-sensor-windows" }
 grdr-server-config = { version = "0.1.0", path = "crates/grdr-server-config" }
+grdr-session-join = { version = "0.1.0", path = "crates/grdr-session-join" }
 grdr-store-local = { version = "0.1.0", path = "crates/grdr-store-local" }
 grdr-strings = { version = "0.1.0", path = "crates/grdr-strings" }
 grdr-ui-model = { version = "0.1.0", path = "crates/grdr-ui-model" }

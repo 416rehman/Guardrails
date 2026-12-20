@@ -6991,6 +6991,773 @@ pub const __LIST_ARTIFACTS_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEnt
     from_json: ::buffa::type_registry::any_from_json::<ListArtifactsResponse>,
     is_wkt: false,
 };
+/// Request for GetInventorySummary.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct GetInventorySummaryRequest {
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for GetInventorySummaryRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("GetInventorySummaryRequest").finish()
+    }
+}
+impl GetInventorySummaryRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.GetInventorySummaryRequest";
+}
+::buffa::impl_default_instance!(GetInventorySummaryRequest);
+impl ::buffa::MessageName for GetInventorySummaryRequest {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "GetInventorySummaryRequest";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.GetInventorySummaryRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.GetInventorySummaryRequest";
+}
+impl ::buffa::Message for GetInventorySummaryRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for GetInventorySummaryRequest {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.GetInventorySummaryRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for GetInventorySummaryRequest {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __GET_INVENTORY_SUMMARY_REQUEST_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.GetInventorySummaryRequest",
+    to_json: ::buffa::type_registry::any_to_json::<GetInventorySummaryRequest>,
+    from_json: ::buffa::type_registry::any_from_json::<GetInventorySummaryRequest>,
+    is_wkt: false,
+};
+/// How many discovered agents belong to one agent harness kind.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct AgentKindCount {
+    /// Agent harness family kind, in the spelling first seen.
+    ///
+    /// Field 1: `kind`
+    #[serde(
+        rename = "kind",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub kind: ::buffa::alloc::string::String,
+    /// Agents of this kind across all devices.
+    ///
+    /// Field 2: `count`
+    #[serde(
+        rename = "count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub count: u64,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for AgentKindCount {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("AgentKindCount")
+            .field("kind", &self.kind)
+            .field("count", &self.count)
+            .finish()
+    }
+}
+impl AgentKindCount {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.AgentKindCount";
+}
+::buffa::impl_default_instance!(AgentKindCount);
+impl ::buffa::MessageName for AgentKindCount {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "AgentKindCount";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.AgentKindCount";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.AgentKindCount";
+}
+impl ::buffa::Message for AgentKindCount {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.kind.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.kind) as u64;
+        }
+        if self.count != 0u64 {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(self.count) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.kind.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.kind, buf);
+        }
+        if self.count != 0u64 {
+            ::buffa::types::put_uint64_field(2u32, self.count, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.kind, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.count = ::buffa::types::decode_uint64(buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.kind.clear();
+        self.count = 0u64;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for AgentKindCount {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.AgentKindCount";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for AgentKindCount {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __AGENT_KIND_COUNT_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.AgentKindCount",
+    to_json: ::buffa::type_registry::any_to_json::<AgentKindCount>,
+    from_json: ::buffa::type_registry::any_from_json::<AgentKindCount>,
+    is_wkt: false,
+};
+/// Fleet-wide inventory totals for the caller's organisation, counted over every machine and
+/// independent of any list filter or page.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct GetInventorySummaryResponse {
+    /// Enrolled devices.
+    ///
+    /// Field 1: `device_count`
+    #[serde(
+        rename = "deviceCount",
+        alias = "device_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub device_count: u64,
+    /// Devices that checked in recently.
+    ///
+    /// Field 2: `online_device_count`
+    #[serde(
+        rename = "onlineDeviceCount",
+        alias = "online_device_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub online_device_count: u64,
+    /// Discovered agents across all devices.
+    ///
+    /// Field 3: `agent_count`
+    #[serde(
+        rename = "agentCount",
+        alias = "agent_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub agent_count: u64,
+    /// Agents with no hook installed and no containment boundary.
+    ///
+    /// Field 4: `agent_discovery_only_count`
+    #[serde(
+        rename = "agentDiscoveryOnlyCount",
+        alias = "agent_discovery_only_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub agent_discovery_only_count: u64,
+    /// Agents with a hook installed and no containment boundary.
+    ///
+    /// Field 5: `agent_hook_count`
+    #[serde(
+        rename = "agentHookCount",
+        alias = "agent_hook_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub agent_hook_count: u64,
+    /// Agents running inside a containment boundary (AL3 or AL4).
+    ///
+    /// Field 6: `agent_sandboxed_count`
+    #[serde(
+        rename = "agentSandboxedCount",
+        alias = "agent_sandboxed_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub agent_sandboxed_count: u64,
+    /// Discovered MCP servers across all devices.
+    ///
+    /// Field 7: `mcp_server_count`
+    #[serde(
+        rename = "mcpServerCount",
+        alias = "mcp_server_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub mcp_server_count: u64,
+    /// MCP servers pinned to an approved digest or manifest.
+    ///
+    /// Field 8: `mcp_pinned_count`
+    #[serde(
+        rename = "mcpPinnedCount",
+        alias = "mcp_pinned_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub mcp_pinned_count: u64,
+    /// MCP servers reached over the stdio transport.
+    ///
+    /// Field 9: `mcp_stdio_count`
+    #[serde(
+        rename = "mcpStdioCount",
+        alias = "mcp_stdio_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub mcp_stdio_count: u64,
+    /// Discovered skills, rules, plugins, commands and subagents.
+    ///
+    /// Field 10: `artifact_count`
+    #[serde(
+        rename = "artifactCount",
+        alias = "artifact_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub artifact_count: u64,
+    /// Artifacts carrying at least one risk flag.
+    ///
+    /// Field 11: `artifact_flagged_count`
+    #[serde(
+        rename = "artifactFlaggedCount",
+        alias = "artifact_flagged_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub artifact_flagged_count: u64,
+    /// Artifacts pinned by policy or digest.
+    ///
+    /// Field 12: `artifact_pinned_count`
+    #[serde(
+        rename = "artifactPinnedCount",
+        alias = "artifact_pinned_count",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub artifact_pinned_count: u64,
+    /// Agent harness kinds with their agent counts, most common first.
+    ///
+    /// Field 13: `agent_kinds`
+    #[serde(
+        rename = "agentKinds",
+        alias = "agent_kinds",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub agent_kinds: ::buffa::alloc::vec::Vec<AgentKindCount>,
+    /// Revision and ETag metadata.
+    ///
+    /// Field 14: `revision`
+    #[serde(
+        rename = "revision",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub revision: ::buffa::MessageField<
+        super::super::super::common::v1alpha1::RevisionMeta,
+        ::buffa::Inline<super::super::super::common::v1alpha1::RevisionMeta>,
+    >,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for GetInventorySummaryResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("GetInventorySummaryResponse")
+            .field("device_count", &self.device_count)
+            .field("online_device_count", &self.online_device_count)
+            .field("agent_count", &self.agent_count)
+            .field("agent_discovery_only_count", &self.agent_discovery_only_count)
+            .field("agent_hook_count", &self.agent_hook_count)
+            .field("agent_sandboxed_count", &self.agent_sandboxed_count)
+            .field("mcp_server_count", &self.mcp_server_count)
+            .field("mcp_pinned_count", &self.mcp_pinned_count)
+            .field("mcp_stdio_count", &self.mcp_stdio_count)
+            .field("artifact_count", &self.artifact_count)
+            .field("artifact_flagged_count", &self.artifact_flagged_count)
+            .field("artifact_pinned_count", &self.artifact_pinned_count)
+            .field("agent_kinds", &self.agent_kinds)
+            .field("revision", &self.revision)
+            .finish()
+    }
+}
+impl GetInventorySummaryResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.GetInventorySummaryResponse";
+}
+::buffa::impl_default_instance!(GetInventorySummaryResponse);
+impl ::buffa::MessageName for GetInventorySummaryResponse {
+    const PACKAGE: &'static str = "grdr.api.inventory.v1alpha1";
+    const NAME: &'static str = "GetInventorySummaryResponse";
+    const FULL_NAME: &'static str = "grdr.api.inventory.v1alpha1.GetInventorySummaryResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.inventory.v1alpha1.GetInventorySummaryResponse";
+}
+impl ::buffa::Message for GetInventorySummaryResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.device_count != 0u64 {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(self.device_count) as u64;
+        }
+        if self.online_device_count != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.online_device_count)
+                        as u64;
+        }
+        if self.agent_count != 0u64 {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(self.agent_count) as u64;
+        }
+        if self.agent_discovery_only_count != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.agent_discovery_only_count)
+                        as u64;
+        }
+        if self.agent_hook_count != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.agent_hook_count) as u64;
+        }
+        if self.agent_sandboxed_count != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.agent_sandboxed_count)
+                        as u64;
+        }
+        if self.mcp_server_count != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.mcp_server_count) as u64;
+        }
+        if self.mcp_pinned_count != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.mcp_pinned_count) as u64;
+        }
+        if self.mcp_stdio_count != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.mcp_stdio_count) as u64;
+        }
+        if self.artifact_count != 0u64 {
+            size
+                += 1u64 + ::buffa::types::uint64_encoded_len(self.artifact_count) as u64;
+        }
+        if self.artifact_flagged_count != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.artifact_flagged_count)
+                        as u64;
+        }
+        if self.artifact_pinned_count != 0u64 {
+            size
+                += 1u64
+                    + ::buffa::types::uint64_encoded_len(self.artifact_pinned_count)
+                        as u64;
+        }
+        for v in &self.agent_kinds {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if self.revision.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.revision.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.device_count != 0u64 {
+            ::buffa::types::put_uint64_field(1u32, self.device_count, buf);
+        }
+        if self.online_device_count != 0u64 {
+            ::buffa::types::put_uint64_field(2u32, self.online_device_count, buf);
+        }
+        if self.agent_count != 0u64 {
+            ::buffa::types::put_uint64_field(3u32, self.agent_count, buf);
+        }
+        if self.agent_discovery_only_count != 0u64 {
+            ::buffa::types::put_uint64_field(4u32, self.agent_discovery_only_count, buf);
+        }
+        if self.agent_hook_count != 0u64 {
+            ::buffa::types::put_uint64_field(5u32, self.agent_hook_count, buf);
+        }
+        if self.agent_sandboxed_count != 0u64 {
+            ::buffa::types::put_uint64_field(6u32, self.agent_sandboxed_count, buf);
+        }
+        if self.mcp_server_count != 0u64 {
+            ::buffa::types::put_uint64_field(7u32, self.mcp_server_count, buf);
+        }
+        if self.mcp_pinned_count != 0u64 {
+            ::buffa::types::put_uint64_field(8u32, self.mcp_pinned_count, buf);
+        }
+        if self.mcp_stdio_count != 0u64 {
+            ::buffa::types::put_uint64_field(9u32, self.mcp_stdio_count, buf);
+        }
+        if self.artifact_count != 0u64 {
+            ::buffa::types::put_uint64_field(10u32, self.artifact_count, buf);
+        }
+        if self.artifact_flagged_count != 0u64 {
+            ::buffa::types::put_uint64_field(11u32, self.artifact_flagged_count, buf);
+        }
+        if self.artifact_pinned_count != 0u64 {
+            ::buffa::types::put_uint64_field(12u32, self.artifact_pinned_count, buf);
+        }
+        for v in &self.agent_kinds {
+            ::buffa::types::put_len_delimited_header(
+                13u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        if self.revision.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                14u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.revision.write_to(__cache, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.device_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.online_device_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.agent_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.agent_discovery_only_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.agent_hook_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.agent_sandboxed_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.mcp_server_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.mcp_pinned_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.mcp_stdio_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.artifact_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.artifact_flagged_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            12u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.artifact_pinned_count = ::buffa::types::decode_uint64(buf)?;
+            }
+            13u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.agent_kinds.push(elem);
+            }
+            14u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.revision.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.device_count = 0u64;
+        self.online_device_count = 0u64;
+        self.agent_count = 0u64;
+        self.agent_discovery_only_count = 0u64;
+        self.agent_hook_count = 0u64;
+        self.agent_sandboxed_count = 0u64;
+        self.mcp_server_count = 0u64;
+        self.mcp_pinned_count = 0u64;
+        self.mcp_stdio_count = 0u64;
+        self.artifact_count = 0u64;
+        self.artifact_flagged_count = 0u64;
+        self.artifact_pinned_count = 0u64;
+        self.agent_kinds.clear();
+        self.revision = ::buffa::MessageField::none();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for GetInventorySummaryResponse {
+    const PROTO_FQN: &'static str = "grdr.api.inventory.v1alpha1.GetInventorySummaryResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for GetInventorySummaryResponse {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __GET_INVENTORY_SUMMARY_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.inventory.v1alpha1.GetInventorySummaryResponse",
+    to_json: ::buffa::type_registry::any_to_json::<GetInventorySummaryResponse>,
+    from_json: ::buffa::type_registry::any_from_json::<GetInventorySummaryResponse>,
+    is_wkt: false,
+};
 /// Request for GetConnectConfig.
 #[derive(Clone, PartialEq, Default)]
 #[derive(::serde::Serialize, ::serde::Deserialize)]

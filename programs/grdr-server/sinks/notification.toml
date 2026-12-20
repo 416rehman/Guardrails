@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "notification"
+transport = "notification"
+feed_preferences = "notify"
+streams = ["finding", "approval"]
+settings = ["channel", "routing_key_secret", "signing"]
+required_settings = ["channel"]
+
+[auth]
+schemes = ["none"]

@@ -33,6 +33,8 @@ mod endpoint_parity_tests;
 mod sensitive_read_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod write_realm_tests;
 
 use axum::RequestExt as _;
 use axum::Router;
@@ -261,15 +263,16 @@ async fn if_match_middleware(
         return next.run(request).await;
     };
     let (collection, _) = source_collection(source);
-    let _write_lock = app.write_gate.lock(&auth.tenant_id, collection).await;
+    let realm = app.write_realm(auth.plane);
+    let _write_lock = realm.lock(&auth.tenant_id, collection).await;
     if let Err(err) =
-        crate::rpc::contract::if_match_holds(&app, &auth.tenant_id, collection, request.headers())
+        crate::rpc::contract::if_match_holds(realm, &auth.tenant_id, collection, request.headers())
     {
         return authz::reject_pre_execution(&err);
     }
     let response = next.run(request).await;
     if response.status().is_success()
-        && let Err(err) = app.advance_write_revision(&auth.tenant_id, collection)
+        && let Err(err) = realm.advance(&auth.tenant_id, collection)
     {
         tracing::error!(code = %err.code, "write revision not advanced");
     }

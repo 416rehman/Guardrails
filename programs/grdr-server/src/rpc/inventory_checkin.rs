@@ -183,7 +183,7 @@ pub(crate) fn decode_checkin_request(
         req.mcp_servers,
         item_limits.device_mcp_servers,
         "device.mcp_servers",
-        |s| Ok(proto_to_mcp(s)),
+        proto_to_mcp,
     )
     .map_err(|msg| {
         bad_checkin_field(

@@ -608,7 +608,7 @@ pub struct McpServerEntry {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub command: ::buffa::alloc::string::String,
-    /// Agent harness that declared this MCP server.
+    /// First of source_agents: the agent harness that declared this MCP server.
     ///
     /// Field 4: `source_agent`
     #[serde(
@@ -637,6 +637,16 @@ pub struct McpServerEntry {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
     )]
     pub pinned: bool,
+    /// Every agent harness that declares this server in the same configuration file, sorted by name.
+    ///
+    /// Field 7: `source_agents`
+    #[serde(
+        rename = "sourceAgents",
+        alias = "source_agents",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub source_agents: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -650,6 +660,7 @@ impl ::core::fmt::Debug for McpServerEntry {
             .field("source_agent", &self.source_agent)
             .field("config_path", &self.config_path)
             .field("pinned", &self.pinned)
+            .field("source_agents", &self.source_agents)
             .finish()
     }
 }
@@ -698,6 +709,9 @@ impl ::buffa::Message for McpServerEntry {
         if self.pinned {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        for v in &self.source_agents {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -725,6 +739,9 @@ impl ::buffa::Message for McpServerEntry {
         }
         if self.pinned {
             ::buffa::types::put_bool_field(6u32, self.pinned, buf);
+        }
+        for v in &self.source_agents {
+            ::buffa::types::put_string_field(7u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -781,6 +798,17 @@ impl ::buffa::Message for McpServerEntry {
                 )?;
                 self.pinned = ::buffa::types::decode_bool(buf)?;
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.source_agents.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -795,6 +823,7 @@ impl ::buffa::Message for McpServerEntry {
         self.source_agent.clear();
         self.config_path.clear();
         self.pinned = false;
+        self.source_agents.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -1217,7 +1246,7 @@ pub const __DISCOVERED_AGENT_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::
 #[derive(::serde::Serialize, ::serde::Deserialize)]
 #[serde(default)]
 pub struct ArtifactEntry {
-    /// Unique artifact identifier.
+    /// Stable identity over install scope, route and relative path; content_digest is the version.
     ///
     /// Field 1: `id`
     #[serde(
@@ -1253,7 +1282,7 @@ pub struct ArtifactEntry {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
     )]
     pub scope: ::buffa::EnumValue<ArtifactScope>,
-    /// Originating agent harness.
+    /// First of source_agents: the originating agent harness.
     ///
     /// Field 5: `source_agent`
     #[serde(
@@ -1379,6 +1408,16 @@ pub struct ArtifactEntry {
         skip_serializing_if = "::core::option::Option::is_none"
     )]
     pub kind_other: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Every agent harness whose route leads to this artifact, sorted by name.
+    ///
+    /// Field 18: `source_agents`
+    #[serde(
+        rename = "sourceAgents",
+        alias = "source_agents",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub source_agents: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -1403,6 +1442,7 @@ impl ::core::fmt::Debug for ArtifactEntry {
             .field("user_id", &self.user_id)
             .field("detected_at", &self.detected_at)
             .field("kind_other", &self.kind_other)
+            .field("source_agents", &self.source_agents)
             .finish()
     }
 }
@@ -1519,6 +1559,9 @@ impl ::buffa::Message for ArtifactEntry {
         if let Some(ref v) = self.kind_other {
             size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        for v in &self.source_agents {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -1593,6 +1636,9 @@ impl ::buffa::Message for ArtifactEntry {
         }
         if let Some(ref v) = self.kind_other {
             ::buffa::types::put_string_field(17u32, v, buf);
+        }
+        for v in &self.source_agents {
+            ::buffa::types::put_string_field(18u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -1767,6 +1813,17 @@ impl ::buffa::Message for ArtifactEntry {
                     buf,
                 )?;
             }
+            18u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.source_agents.push(__elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -1792,6 +1849,7 @@ impl ::buffa::Message for ArtifactEntry {
         self.user_id = ::core::option::Option::None;
         self.detected_at.clear();
         self.kind_other = ::core::option::Option::None;
+        self.source_agents.clear();
         self.__buffa_unknown_fields.clear();
     }
 }

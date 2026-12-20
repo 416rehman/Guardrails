@@ -44,6 +44,9 @@ pub mod __buffa {
         reg.register_json_any(super::__LIST_MCP_SERVERS_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__LIST_ARTIFACTS_REQUEST_JSON_ANY);
         reg.register_json_any(super::__LIST_ARTIFACTS_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__GET_INVENTORY_SUMMARY_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__AGENT_KIND_COUNT_JSON_ANY);
+        reg.register_json_any(super::__GET_INVENTORY_SUMMARY_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__GET_CONNECT_CONFIG_REQUEST_JSON_ANY);
         reg.register_json_any(super::__GET_CONNECT_CONFIG_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__CREATE_DEPLOYMENT_KEY_REQUEST_JSON_ANY);
