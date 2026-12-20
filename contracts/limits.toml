@@ -163,6 +163,8 @@ detections_max_mb = 4
 intel_base_max_mb = 24
 intel_daily_segment_max_kb = 100
 max_pack_bundle_mb = 32
+org_intel_max_kb = 512
+org_intel_max_files = 32
 
 [uplink.schedule]
 spine_interval_s = 10
@@ -807,6 +809,20 @@ sse_stream_max_bytes = 16777216
 sse_chunk_idle_timeout_s = 30
 http_request_timeout_s = 30
 diagnostic_max_chars = 256
+
+[endpoint.session]
+# Lineage edges the session graph keeps in memory; the oldest spill to the local store past this.
+hot_lineage_edges = 8192
+# Sessions the registry and the policy engine keep in memory; ended ones spill, labelled ones stay.
+hot_tracked_sessions = 4096
+# Per-session step counters the engine process keeps; the least recently used is dropped.
+hot_engine_counters = 256
+# Records moved to the local store in one spill, so a full cache does not write per record.
+spill_batch = 512
+# Spilled lineage edges kept on disk (about 50 MiB); past this the oldest are deleted.
+cold_lineage_edges_max = 262144
+# Spilled ended sessions kept on disk (about 30 MiB); past this the oldest are deleted.
+cold_sessions_max = 65536
 
 [cli]
 lineage_query_timeout_ms = 5000

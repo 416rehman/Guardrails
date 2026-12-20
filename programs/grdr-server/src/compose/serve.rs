@@ -340,9 +340,16 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
     let brand_name = grdr_schema::brand::embedded().map_or(grdr_strings::BRAND_NAME, |b| {
         b.identity.product_name.as_str()
     });
+    let console_bind_field = console_address.map_or_else(|| "none".to_owned(), |a| a.to_string());
+    let operator_bind_field = operator_address.map_or_else(|| "none".to_owned(), |a| a.to_string());
+    let ready_message = if serves_console && serves_operator {
+        format!("{brand_name} Console and isolated Operator Plane listeners ready")
+    } else {
+        format!("{brand_name} server target listeners ready")
+    };
     info!(
-        bind = ?console_address,
-        operator_bind = ?operator_address,
+        bind = %console_bind_field,
+        operator_bind = %operator_bind_field,
         management_bind = ?boot.management_listen,
         profile = %profile.as_str(),
         storage = %storage_mode.label(),
@@ -350,7 +357,7 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
         web_dir = ?boot.api.web_dir,
         operator_web_dir = ?boot.operator.web_dir,
         targets = %selection.describe(),
-        "{brand_name} server targets ready"
+        "{ready_message}"
     );
     if let Some(notice) = bootstrap_notice {
         notice.announce();

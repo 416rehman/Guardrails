@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! Hook format and action classification table, compiled by `build.rs` from the catalogue agent
-//! entries and `packs/catalogue/hook-classification.yaml`. There is no default format: a name or
-//! payload no entry declares resolves to nothing.
+//! Hook format and action classification table, generated into `hook_dialects.generated.rs`
+//! from the catalogue agent entries and `packs/catalogue/hook-classification.yaml` (the drift test
+//! in `tests/table_drift_tests.rs` keeps it equal). There is no default format: a name or payload
+//! no entry declares resolves to nothing.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResponseEnvelope {
@@ -14,15 +15,23 @@ pub enum ResponseEnvelope {
     PermissionDecision,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeResponse {
+    pub stdout: &'static str,
+    pub exit_code: i32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DialectSpec {
     pub id: &'static str,
     pub aliases: &'static [&'static str],
     pub session_keys: &'static [&'static str],
     pub events: &'static [&'static str],
+    pub hook_events: &'static [&'static str],
     pub event_hints: &'static [&'static str],
     pub tool_hints: &'static [&'static str],
     pub response_format: ResponseEnvelope,
+    pub observe_response: NativeResponse,
     pub modify_field: &'static str,
     pub default_event: &'static str,
 }
@@ -55,6 +64,8 @@ pub struct ActionClassificationSpec {
     pub mcp_prefixes: &'static [&'static str],
     pub mcp_events: &'static [&'static str],
     pub prompt_events: &'static [&'static str],
+    pub session_start_events: &'static [&'static str],
+    pub session_end_events: &'static [&'static str],
     pub post_event_prefixes: &'static [&'static str],
     pub exec_exact: &'static [&'static str],
     pub exec_substrings: &'static [&'static str],
@@ -78,7 +89,7 @@ pub struct DialectRegistry {
     pub unformatted_supported_events: &'static [&'static str],
 }
 
-include!(concat!(env!("OUT_DIR"), "/hook_dialects.rs"));
+include!("hook_dialects.generated.rs");
 
 static EMBEDDED_REGISTRY: DialectRegistry = DialectRegistry {
     classification: &CLASSIFICATION,
@@ -197,6 +208,7 @@ mod tests {
 
     #[test]
     fn infer_respects_unique_events_and_unformatted_supported_agents() {
+        let reg = DialectRegistry::embedded();
         static EMPTY_LIST: &[&str] = &[];
         static CLINE_EVENTS: &[&str] = &["PreToolUse", "TaskStart"];
         static SHARED_HINT: &[&str] = &["UniqueHint"];
@@ -207,9 +219,14 @@ mod tests {
                 aliases: EMPTY_LIST,
                 session_keys: EMPTY_LIST,
                 events: CLINE_EVENTS,
+                hook_events: &["PreToolUse"],
                 event_hints: EMPTY_LIST,
                 tool_hints: EMPTY_LIST,
                 response_format: ResponseEnvelope::DecisionReason,
+                observe_response: NativeResponse {
+                    stdout: "",
+                    exit_code: 0,
+                },
                 modify_field: "",
                 default_event: "PreToolUse",
             },
@@ -218,16 +235,21 @@ mod tests {
                 aliases: EMPTY_LIST,
                 session_keys: EMPTY_LIST,
                 events: &["PreToolUse", "UnformattedSharedEvent"],
+                hook_events: &["PreToolUse"],
                 event_hints: SHARED_HINT,
                 tool_hints: EMPTY_LIST,
                 response_format: ResponseEnvelope::DecisionReason,
+                observe_response: NativeResponse {
+                    stdout: "",
+                    exit_code: 0,
+                },
                 modify_field: "",
                 default_event: "PreToolUse",
             },
         ];
         let reg = DialectRegistry {
-            classification: &CLASSIFICATION,
-            fields: FIELD_KEYS,
+            classification: reg.classification,
+            fields: reg.fields,
             dialects: TEST_DIALECTS,
             unformatted_supported_events: UNFORMATTED_EVENTS,
         };
