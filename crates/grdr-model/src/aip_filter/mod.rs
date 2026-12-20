@@ -18,6 +18,9 @@ pub enum FilterFieldType {
     U64,
     Timestamp,
     Enum(&'static EnumValueTable),
+    /// A repeated enum field: `field:value` matches when the value is in the set, and
+    /// `field:*` matches when the set is not empty.
+    EnumSet(&'static EnumValueTable),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +37,9 @@ pub enum FilterValue {
     U64(u64),
     Timestamp(Timestamp),
     Enum(i32),
+    EnumSet(Vec<i32>),
+    /// The `*` operand of `field:*`, which tests that the field holds a value.
+    Present,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,5 +270,63 @@ mod tests {
             parse_filter(&wrapped("(", 100_000), specs(), &long_allowed),
             Err(FilterError::TooDeep { max_depth: 16 })
         ));
+    }
+
+    const SET_SPECS: &[FilterFieldSpec] = &[FilterFieldSpec {
+        name: "risk_flags",
+        ty: FilterFieldType::EnumSet(&grdr_proto::common::ARTIFACT_RISK_FLAG_VALUES),
+    }];
+
+    fn set_record(flags: &[&str]) -> MapFilterRecord {
+        let numbers = flags
+            .iter()
+            .filter_map(|flag| {
+                grdr_proto::common::ARTIFACT_RISK_FLAG_VALUES.from_proto_or_wire(flag)
+            })
+            .collect();
+        MapFilterRecord(BTreeMap::from([(
+            "risk_flags",
+            FilterValue::EnumSet(numbers),
+        )]))
+    }
+
+    fn matches_set(filter: &str, flags: &[&str]) -> bool {
+        let expr = parse_filter(filter, SET_SPECS, &LIMITS).unwrap().unwrap();
+        eval_filter(&expr, &set_record(flags))
+    }
+
+    #[test]
+    fn enum_set_matches_membership_and_presence() {
+        assert!(matches_set(
+            "risk_flags:has_scripts",
+            &["has_scripts", "bidi_obfuscation"]
+        ));
+        assert!(matches_set("risk_flags = has_scripts", &["has_scripts"]));
+        assert!(!matches_set(
+            "risk_flags:has_scripts",
+            &["bidi_obfuscation"]
+        ));
+        assert!(matches_set(
+            "risk_flags != has_scripts",
+            &["bidi_obfuscation"]
+        ));
+        assert!(!matches_set("risk_flags != has_scripts", &["has_scripts"]));
+        assert!(matches_set("risk_flags:*", &["unpinned_digest"]));
+        assert!(!matches_set("risk_flags:*", &[]));
+        assert!(matches_set("NOT risk_flags:*", &[]));
+    }
+
+    #[test]
+    fn enum_set_refuses_unknown_values_and_ordering() {
+        for filter in [
+            "risk_flags:nonsense",
+            "risk_flags > has_scripts",
+            "risk_flags = *",
+        ] {
+            assert!(
+                parse_filter(filter, SET_SPECS, &LIMITS).is_err(),
+                "{filter} must be refused"
+            );
+        }
     }
 }

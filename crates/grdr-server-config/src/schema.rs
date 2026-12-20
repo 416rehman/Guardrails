@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use grdr_ports::ProfileKind;
 use serde::Deserialize;
 
+use crate::allowed_origin::AllowedOrigin;
+
 pub(crate) struct BootKey {
     pub(crate) key: &'static str,
     pub(crate) env: &'static str,
@@ -55,6 +57,8 @@ pub(crate) struct ApiKeys {
     pub(crate) listen: Option<String>,
     pub(crate) web_dir: Option<PathBuf>,
     pub(crate) token_file: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -162,6 +166,8 @@ pub struct ListenerConfig {
     pub listen: String,
     pub web_dir: Option<PathBuf>,
     pub token_file: Option<PathBuf>,
+    /// Browser pages that may call the API with a bearer token; empty means none.
+    pub allowed_origins: Vec<AllowedOrigin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +264,15 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         key: "server.api.token_file",
         env: "GRDR_API_TOKEN_FILE",
         apply: |f, v| set_path(&mut f.server.api.token_file, v),
+    },
+    BootKey {
+        key: "server.api.allowed_origins",
+        env: "GRDR_API_ALLOWED_ORIGINS",
+        apply: |f, v| {
+            f.server.api.allowed_origins =
+                v.split(',').map(|entry| entry.trim().to_owned()).collect();
+            Ok(())
+        },
     },
     BootKey {
         key: "server.operator.host",

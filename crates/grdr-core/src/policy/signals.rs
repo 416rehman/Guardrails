@@ -10,12 +10,14 @@ use grdr_model::{
 };
 
 use super::request::RequestBuildOptions;
+use super::request_effects::attempt_effects;
 use super::signals_scan::{
     contains_any, contains_path_segment, detect_cloud_provider_with_catalog,
     detect_llm_provider_with_catalog, has_destructive_command, has_pipe_to_shell,
     has_traversal_segment, is_mcp_write_capable_with_catalog,
 };
 use crate::analyze::TargetAnalysis;
+use crate::analyze::effects::{is_network_effect, is_recursive_effect};
 use crate::analyze::pack_lists::{
     NetEndpointCatalog, SignalPatternCatalog, default_net_endpoint_catalog,
     default_signal_pattern_catalog,
@@ -74,6 +76,12 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
         .normalized_target
         .replace('\\', "/")
         .to_ascii_lowercase();
+
+    let effects = attempt_effects(attempt, analysis);
+    let sends_data = effects.iter().any(is_network_effect);
+    let deletes_tree = effects
+        .iter()
+        .any(|e| e.action_class == ActionClass::FileDelete && is_recursive_effect(e));
 
     let mut resource_classes = BTreeSet::new();
     let mut facts = BTreeSet::new();
@@ -166,6 +174,7 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
     if contains_any(&raw_lower, &norm_lower, &signals.destructive_patterns)
         || has_destructive_command(&raw_lower)
         || has_destructive_command(&norm_lower)
+        || deletes_tree
     {
         resource_classes.insert("destructive-delete".into());
         command_classes.insert("destructive-delete".into());
@@ -208,6 +217,7 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
 
     if contains_any(&raw_lower, &norm_lower, &signals.egress_exfil_patterns)
         || contains_any(&raw_lower, &norm_lower, &endpoints.cloud_aws_ips)
+        || sends_data
     {
         resource_classes.insert("egress-exfil".into());
         command_classes.insert("egress-exfil".into());
@@ -281,7 +291,8 @@ pub(crate) fn extract_cedar_signals_with_catalogs(
         &raw_lower,
         &norm_lower,
         &["-rf", "-fr", "-r ", "--recursive", "-recurse"],
-    ) || norm_lower.trim().ends_with(" -r");
+    ) || norm_lower.trim().ends_with(" -r")
+        || deletes_tree;
     let in_workspace = target_is_in_workspace(&raw_lower, &norm_lower);
     let mut extra_pack_matches = Vec::new();
     for pack in packs {

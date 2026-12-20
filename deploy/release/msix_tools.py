@@ -264,8 +264,6 @@ def render_manifest(arch: str, publisher: str, bundle_version: str, root: Path =
 def render_install_descriptor(contents: dict[str, Any]) -> str:
     descriptor = contents["descriptor"]
     return (
-        "# SPDX-License-Identifier: Apache-2.0\n"
-        "# SPDX-FileCopyrightText: The Guardrails ADR Authors\n"
         f'install_method = "{descriptor["install_method"]}"\n\n'
         "[updates]\n"
         f'authority = "{descriptor["update_authority"]}"\n'

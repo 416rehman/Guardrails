@@ -847,7 +847,7 @@ async fn a_revoked_sponsor_or_instance_cannot_mint_fresh_tokens_on_another_repli
     assert_eq!(auth_st, StatusCode::OK);
 
     // Provision and SCIM-delete usr_carol on replica A (replica B still sees agi_rep_3 Active).
-    let (scim_add, _) = send_json(
+    let (scim_add, carol) = send_json(
         &revoking.app,
         "POST",
         "/scim/v2/Users",
@@ -860,17 +860,18 @@ async fn a_revoked_sponsor_or_instance_cannot_mint_fresh_tokens_on_another_repli
         })),
     )
     .await;
-    assert_eq!(scim_add, StatusCode::OK);
+    assert_eq!(scim_add, StatusCode::CREATED);
+    let carol_path = format!("/scim/v2/Users/{}", carol["id"].as_str().expect("carol id"));
     let (scim_del, _) = send_json(
         &revoking.app,
         "DELETE",
-        "/scim/v2/Users/usr_carol",
+        &carol_path,
         Some("console-secret"),
         &[],
         None,
     )
     .await;
-    assert_eq!(scim_del, StatusCode::OK);
+    assert_eq!(scim_del, StatusCode::NO_CONTENT);
 
     // Simulate sponsor and instance revocations recorded on replica A past the 60 s skew window.
     let now_sec = Timestamp::now().as_second();

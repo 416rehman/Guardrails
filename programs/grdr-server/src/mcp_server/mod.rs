@@ -317,44 +317,16 @@ pub(crate) fn canonical_mcp_origins(
 ) -> Vec<String> {
     let mut origins = vec![public_url.to_owned()];
     if let Some(sec) = security {
-        for raw in &sec.cors_origins {
-            if let Some(norm) = normalize_origin(raw)
-                && !origins
-                    .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(&norm))
+        for listed in &sec.allowed_origins {
+            if !origins
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(listed.as_str()))
             {
-                origins.push(norm);
+                origins.push(listed.as_str().to_owned());
             }
         }
     }
     origins
-}
-
-fn normalize_origin(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() || trimmed.contains('#') {
-        return None;
-    }
-    let parsed: axum::http::Uri = trimmed.parse().ok()?;
-    let scheme = parsed.scheme_str()?;
-    if !matches!(scheme, "https" | "http") {
-        return None;
-    }
-    if parsed.query().is_some() || !matches!(parsed.path(), "" | "/") {
-        return None;
-    }
-    let authority = parsed.authority()?;
-    if authority.as_str().contains('@') {
-        return None;
-    }
-    let host = authority.host();
-    if host.is_empty() {
-        return None;
-    }
-    if scheme == "http" && !matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1") {
-        return None;
-    }
-    Some(format!("{scheme}://{authority}"))
 }
 
 pub(crate) fn resolve_request_origin(
