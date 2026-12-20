@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use grdr_core::analyze::effects::attach_tool_effects;
 use grdr_core::policy::{ReceiptDigestInput, compute_receipt_digest};
 use grdr_llm_proto::LlmRequestMeta;
 use grdr_mcp_proto::{
@@ -202,7 +203,16 @@ impl<E: DecisionEnginePort> McpBroker<E> {
             }
         }
 
-        let attempt = mcp_call_to_attempt(req, ctx)?;
+        let mut attempt = mcp_call_to_attempt(req, ctx)?;
+        if let (McpMethod::ToolsCall, Some(tool)) = (&req.method, req.tool_name.as_deref()) {
+            attach_tool_effects(
+                &mut attempt,
+                tool,
+                &req.arguments,
+                desc.map(|d| &d.input_schema),
+            )
+            .map_err(|e| BrokerError::InvalidFrame(e.to_string()))?;
+        }
         let mut receipt = self.engine.evaluate(&attempt)?;
         if self.state == BrokerState::DegradedOffline && receipt.verdict == Verdict::Allow {
             escalate_degraded_receipt(&mut receipt);

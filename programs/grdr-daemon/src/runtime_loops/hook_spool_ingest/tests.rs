@@ -273,6 +273,8 @@ fn a_shim_holding_the_lock_defers_the_pass_and_leaves_the_spool_untouched() {
     assert!(!pending_path(&fx.state_dir, HOOK_OFFLINE_SPOOL_FILE).exists());
     assert!(fx.spine().iter().all(|r| r["record_type"] != OPEN_TYPE));
 
+    // Unlock explicitly before drop so a concurrent fork in another test cannot pin the flock.
+    lock.unlock().expect("release lock");
     drop(lock);
     assert_eq!(
         ingest_hook_offline_spool(&fx.state, &fx.state_dir)
@@ -1107,6 +1109,7 @@ fn protected_scheduler_cadence_rotates_and_reaps_across_multiple_passes() {
         );
     }
 
+    clock.unlock().expect("release canonical lock");
     drop(clock);
     scheduler.tick(91, &fx.state, &fx.state_dir);
     scheduler.finish_hook_spool_ingest();

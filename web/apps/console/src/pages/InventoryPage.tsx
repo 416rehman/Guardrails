@@ -119,7 +119,6 @@ export function InventoryPage({
 
       {page === "inventory.agents" && (
         <InventoryAgentsSection
-          devices={devices}
           globalQuery={searchQuery}
           initialAgentFilter={agentFilter}
           urlSearch={urlSearch}
@@ -132,7 +131,6 @@ export function InventoryPage({
       {(page === "inventory.mcp_servers" || page === "inventory.skills") && (
         <InventoryMcpAndSkills
           mode={page === "inventory.skills" ? "skills" : "mcps"}
-          devices={devices}
           globalQuery={searchQuery}
           urlSearch={urlSearch}
           onUpdateSearch={onUpdateSearch}

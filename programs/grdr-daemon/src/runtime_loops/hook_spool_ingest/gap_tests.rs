@@ -6,10 +6,12 @@ use std::io::Write as _;
 use grdr_model::{Finding, FindingClass, FindingSeverity};
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
 use grdr_peer_os::hook_spool_fs::{
-    current_spool_principal_key, prepare_hook_offline_spool_dir, set_offline_spool_file_mode,
+    current_spool_principal_key, inspect_protected_bucket_owner, prepare_hook_offline_spool_dir,
+    set_offline_spool_file_mode,
 };
 use grdr_wire::hook_spool::{
     HOOK_OFFLINE_DROPBOX_DIR, HOOK_OFFLINE_DROPS_FILE, HOOK_OFFLINE_SPOOL_FILE, offline_spool_dir,
+    parse_protected_bucket_name,
 };
 use grdr_wire::peer_auth::Profile;
 
@@ -111,11 +113,12 @@ fn a_protected_batch_is_sealed_to_the_account_that_wrote_it_and_foreign_buckets_
     writeln!(file, "{}", shim_line(1, "block")).expect("write own");
     drop(file);
 
-    let foreign = dropbox.join(if cfg!(unix) {
+    let foreign_key = if cfg!(unix) {
         "u-999999999"
     } else {
         "s-S-1-5-21-999-888-777-4242"
-    });
+    };
+    let foreign = dropbox.join(foreign_key);
     std::fs::create_dir_all(&foreign).expect("foreign bucket");
     std::fs::write(
         foreign.join(HOOK_OFFLINE_SPOOL_FILE),
@@ -123,17 +126,31 @@ fn a_protected_batch_is_sealed_to_the_account_that_wrote_it_and_foreign_buckets_
     )
     .expect("foreign spool");
 
+    // Elevated Windows processes append `-admin` to the bucket name while the verified OS owner
+    // key omits elevation so fairness grouping and account attribution match the owning account.
+    let parsed = parse_protected_bucket_name(&principal).expect("parse principal");
+    let expected_account =
+        inspect_protected_bucket_owner(&own, &parsed.owner).expect("verified owner");
+    assert_ne!(expected_account, foreign_key);
+
     ingest_hook_offline_sweep_with_budget(&fx.state, &fx.state_dir, default_test_budget(), 0)
         .expect("sweep");
 
     let sealed = fx.of_type(RECORD_TYPE);
     assert_eq!(sealed.len(), 1, "{sealed:?}");
-    assert_eq!(sealed[0]["account"], principal.as_str());
-    assert_eq!(fx.of_type(SUMMARY_TYPE)[0]["account"], principal.as_str());
+    assert_eq!(sealed[0]["account"], expected_account.as_str());
+    assert_eq!(
+        fx.of_type(SUMMARY_TYPE)[0]["account"],
+        expected_account.as_str()
+    );
     assert!(foreign.join(HOOK_OFFLINE_SPOOL_FILE).exists());
     let gaps = offline_findings(&fx);
     assert_eq!(gaps.len(), 1);
-    assert!(gaps[0].summary.ends_with(&format!("account={principal}")));
+    assert!(
+        gaps[0]
+            .summary
+            .ends_with(&format!("account={expected_account}"))
+    );
     assert!(!own.join(HOOK_OFFLINE_SPOOL_FILE).exists());
     let _ = std::fs::remove_dir_all(&fx.base);
 }

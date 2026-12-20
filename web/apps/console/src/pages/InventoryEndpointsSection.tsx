@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
-import { api, type Device } from "@grdr/api";
+import { api, type Device, type DiscoveredAgent, type InventorySummary } from "@grdr/api";
 import { pluralize, type ConsoleRouteId } from "@grdr/i18n";
 import { EntityLink, OsLabel } from "@grdr/kit";
 import {
@@ -22,9 +22,46 @@ import {
 } from "@grdr/ui";
 import { CursorPagerBar, formatRangeLabel } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
+import {
+  detailText,
+  type InventorySummaryState,
+  totalText,
+  useInventorySummary,
+} from "../components/useInventorySummary";
 import type { ConsoleSearchParams } from "../searchSchema";
 
 type InventoryView = "hexmap" | "table";
+
+const PROTECTION_SEGMENTS = [
+  { color: "var(--tone-allow)", count: (t: InventorySummary) => t.agent_sandboxed_count },
+  { color: "var(--tone-ask)", count: (t: InventorySummary) => t.agent_hook_count },
+  { color: "var(--ink-muted)", count: (t: InventorySummary) => t.agent_discovery_only_count },
+];
+
+function agentMatches(agent: DiscoveredAgent, term: string): boolean {
+  return agent.name.toLowerCase().includes(term) || agent.kind.toLowerCase().includes(term);
+}
+
+function onlinePct(state: InventorySummaryState): number {
+  if (state.kind !== "ready" || state.summary.device_count === 0) return 0;
+  return Math.round((state.summary.online_device_count / state.summary.device_count) * 100);
+}
+
+function ProtectionBar({ summary }: { summary: InventorySummaryState }) {
+  const counts = summary.kind === "ready" ? summary.summary : null;
+  const total = counts ? Math.max(1, counts.agent_count) : 1;
+  return (
+    <div className="kpi-bar" style={{ height: 4, marginTop: 2 }} aria-hidden="true">
+      {counts &&
+        PROTECTION_SEGMENTS.map((segment) => (
+          <div
+            key={segment.color}
+            style={{ width: `${(segment.count(counts) / total) * 100}%`, background: segment.color }}
+          />
+        ))}
+    </div>
+  );
+}
 
 export function InventoryEndpointsSection({
   devices,
@@ -114,6 +151,8 @@ export function InventoryEndpointsSection({
       : { resource: "devicesPage" },
   );
 
+  const summary = useInventorySummary();
+
   const filteredDevices = useMemo(
     () =>
       devices.filter((d) => {
@@ -121,43 +160,17 @@ export function InventoryEndpointsSection({
           !query ||
           d.hostname.toLowerCase().includes(query) ||
           d.os.toLowerCase().includes(query) ||
-          d.agents.some((a) => a.name.toLowerCase().includes(query));
+          d.agents.some((a) => agentMatches(a, query));
         const matchesOs = osFilter === "all" || d.os.toLowerCase().includes(osFilter);
         const matchesAgent =
-          agentFilter === "all" || d.agents.some((a) => a.name.toLowerCase().includes(agentFilter));
+          agentFilter === "all" || d.agents.some((a) => agentMatches(a, agentFilter));
         const hasOutlier = !d.online || !d.hook_effective || d.mcp_servers.some((m) => !m.pinned);
         return matchesQuery && matchesOs && matchesAgent && (!outliersOnly || hasOutlier);
       }),
     [devices, query, osFilter, agentFilter, outliersOnly],
   );
 
-  const agents = filteredDevices.flatMap((device) =>
-    device.agents
-      .filter((a) => agentFilter === "all" || a.name.toLowerCase().includes(agentFilter))
-      .map((agent) => ({ deviceId: device.id, agent })),
-  );
-  const mcps = filteredDevices.flatMap((device) => device.mcp_servers);
-  const activeDevices = filteredDevices.filter((d) => d.online).length;
-  const activePct = filteredDevices.length === 0 ? 0 : Math.round((activeDevices / filteredDevices.length) * 100);
-  const dormantDevices = Math.max(0, filteredDevices.length - activeDevices);
-
-  const agentTypeBuckets = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const row of agents) map.set(row.agent.name, (map.get(row.agent.name) ?? 0) + 1);
-    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
-  }, [agents]);
-
-  const assuranceCounts = useMemo(() => {
-    let al34 = 0;
-    let al2 = 0;
-    let al01 = 0;
-    for (const row of agents) {
-      if (row.agent.assurance_level === "AL3" || row.agent.assurance_level === "AL4") al34 += 1;
-      else if (row.agent.assurance_level === "AL2") al2 += 1;
-      else al01 += 1;
-    }
-    return { al34, al2, al01, total: Math.max(1, agents.length) };
-  }, [agents]);
+  const agentKinds = summary.kind === "ready" ? summary.summary.agent_kinds : [];
 
   const pagedDevices =
     devicePage.items.length > 0 || devicePage.pageInfo.total_size_estimate > 0
@@ -186,19 +199,20 @@ export function InventoryEndpointsSection({
     });
   }, [filteredDevices]);
 
-  const pinnedMcps = mcps.filter((m) => m.pinned).length;
-  const unpinnedMcps = mcps.length - pinnedMcps;
-
   return (
     <>
       <div className="fleet-strip" aria-label="Fleet telemetry distribution">
         <div className="fleet-card">
           <HStack gap={2} align="center">
-            <GrdrCoverageRing valuePct={activePct} size={56} tone="allow" compact />
+            <GrdrCoverageRing valuePct={onlinePct(summary)} size={56} tone="allow" compact />
             <VStack gap={0}>
               <Text size="sm" color="secondary">Active endpoints</Text>
-              <strong style={{ fontSize: 20, whiteSpace: "nowrap" }} className="tabular">{`${activeDevices} online`}</strong>
-              <Text size="sm" color="secondary" className="tabular">{`${dormantDevices} dormant`}</Text>
+              <strong style={{ fontSize: 20, whiteSpace: "nowrap" }} className="tabular">
+                {totalText(summary, (t) => `${t.online_device_count} online`)}
+              </strong>
+              <Text size="sm" color="secondary" className="tabular">
+                {detailText(summary, (t) => `${t.device_count - t.online_device_count} dormant`)}
+              </Text>
             </VStack>
           </HStack>
         </div>
@@ -210,9 +224,11 @@ export function InventoryEndpointsSection({
               <Button size="sm" variant="ghost" label="Reset" onClick={() => onAgentFilterChange("all")} />
             )}
           </HStack>
-          <strong style={{ fontSize: 22 }} className="tabular">{agentTypeBuckets.length}</strong>
+          <strong style={{ fontSize: 22 }} className="tabular">
+            {totalText(summary, (t) => t.agent_kinds.length)}
+          </strong>
           <HStack gap={2} align="center" style={{ flexWrap: "wrap" }}>
-            {agentTypeBuckets.slice(0, 3).map(([name, count]) => {
+            {agentKinds.slice(0, 3).map(({ kind: name, count }) => {
               const isSelected = agentFilter === name.toLowerCase();
               return (
                 <button
@@ -244,15 +260,17 @@ export function InventoryEndpointsSection({
         <div className="fleet-card">
           <Text size="sm" color="secondary">Protection breakdown</Text>
           <strong style={{ fontSize: 18 }} className="tabular">
-            {`${assuranceCounts.al34} Sandboxed · ${assuranceCounts.al01 + assuranceCounts.al2} Hook only`}
+            {totalText(
+              summary,
+              (t) =>
+                `${t.agent_sandboxed_count} Sandboxed · ${t.agent_hook_count} Hook · ${t.agent_discovery_only_count} Discovery only`,
+            )}
           </strong>
-          <div className="kpi-bar" style={{ height: 4, marginTop: 2 }}>
-            <div style={{ width: `${(assuranceCounts.al34 / assuranceCounts.total) * 100}%`, background: "var(--tone-allow)" }} />
-            <div style={{ width: `${((assuranceCounts.al01 + assuranceCounts.al2) / assuranceCounts.total) * 100}%`, background: "var(--tone-ask)" }} />
-          </div>
+          <ProtectionBar summary={summary} />
           <HStack gap={3} align="center" style={{ marginTop: 2 }}>
             <StatusInline tone="allow" dot label="Sandboxed" />
-            <StatusInline tone="ask" dot label="Hook only" />
+            <StatusInline tone="ask" dot label="Hook" />
+            <StatusInline tone="neutral" dot label="Discovery only" />
           </HStack>
         </div>
 
@@ -261,8 +279,15 @@ export function InventoryEndpointsSection({
             <Text size="sm" color="secondary">Discovered MCP servers</Text>
             <Button size="sm" variant="ghost" label="View all" onClick={() => onNavigatePage("inventory.mcp_servers")} />
           </HStack>
-          <strong style={{ fontSize: 22 }} className="tabular">{mcps.length}</strong>
-          <Text size="sm" color="secondary" className="tabular">{`${pinnedMcps} pinned · ${unpinnedMcps} unpinned`}</Text>
+          <strong style={{ fontSize: 22 }} className="tabular">
+            {totalText(summary, (t) => t.mcp_server_count)}
+          </strong>
+          <Text size="sm" color="secondary" className="tabular">
+            {detailText(
+              summary,
+              (t) => `${t.mcp_pinned_count} pinned · ${t.mcp_server_count - t.mcp_pinned_count} unpinned`,
+            )}
+          </Text>
         </div>
       </div>
 
@@ -291,7 +316,7 @@ export function InventoryEndpointsSection({
             value={agentFilter}
             options={[
               { value: "all", label: "Agent type: All" },
-              ...agentTypeBuckets.map(([name]) => ({ value: name.toLowerCase(), label: name })),
+              ...agentKinds.map(({ kind }) => ({ value: kind.toLowerCase(), label: kind })),
             ]}
             onChange={(val) => onAgentFilterChange(val)}
           />
@@ -328,7 +353,7 @@ export function InventoryEndpointsSection({
             </VStack>
             <HStack gap={3} align="center">
               <StatusInline tone="allow" dot label="Sandboxed" />
-              <StatusInline tone="ask" dot label="Hook only" />
+              <StatusInline tone="ask" dot label="Partly protected" />
               <StatusInline tone="block" dot label="Attention needed" />
             </HStack>
           </HStack>
