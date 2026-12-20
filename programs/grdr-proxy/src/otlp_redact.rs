@@ -9,6 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use grdr_core::analyze::content::redact_sensitive_text;
 use grdr_llm_proto::strict_json::MAX_JSON_DEPTH;
+use grdr_model::{SecretMarkerPack, default_secret_markers};
 use grdr_strings::sanitize_untrusted_text;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,23 +26,27 @@ const MAX_SUMMARY_ITEMS: usize = 64;
 
 static CACHED_OTLP_PATTERNS: OnceLock<Result<OtlpSecretPatternsManifest, String>> = OnceLock::new();
 
+/// The shared secret marker list (`packs/lists/secret-markers.yaml`) as the redactor sees it.
+/// `Unavailable` is the default, so a config built without the list hides every value.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum SecretLists {
+    Loaded(&'static SecretMarkerPack),
+    #[default]
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct OtlpSecretPatternsManifest {
     #[serde(default = "default_redacted_marker")]
     pub redacted_marker: String,
-    /// Token prefixes the shared recogniser pack does not cover yet.
-    #[serde(default)]
-    pub secret_prefixes: Vec<String>,
-    #[serde(default)]
-    pub secret_key_names: Vec<String>,
-    #[serde(default)]
-    pub auth_scheme_tokens: Vec<String>,
     #[serde(default)]
     pub otlp_session_attr_keys: Vec<String>,
     #[serde(default)]
     pub otlp_agent_attr_keys: Vec<String>,
     #[serde(default)]
     pub otlp_model_attr_keys: Vec<String>,
+    #[serde(skip)]
+    pub secret_lists: SecretLists,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,15 +101,50 @@ impl<'a> OtlpExtractAcc<'a> {
     }
 }
 
+impl OtlpSecretPatternsManifest {
+    /// With the list unavailable every name counts as secret, so no value is kept.
+    pub(crate) fn is_secret_key(&self, name: &str) -> bool {
+        match self.secret_lists {
+            SecretLists::Loaded(pack) => pack.is_secret_key_name(name),
+            SecretLists::Unavailable => true,
+        }
+    }
+
+    fn is_auth_scheme(&self, word: &str) -> bool {
+        match self.secret_lists {
+            SecretLists::Loaded(pack) => pack.is_auth_scheme(word),
+            SecretLists::Unavailable => false,
+        }
+    }
+
+    fn keeps_secret_key_name(&self, name: &str) -> bool {
+        matches!(self.secret_lists, SecretLists::Loaded(_)) && self.is_secret_key(name)
+    }
+}
+
 fn default_redacted_marker() -> String {
     "[REDACTED_TOKEN]".to_owned()
 }
 
-pub fn try_otlp_secret_patterns() -> Result<&'static OtlpSecretPatternsManifest, ProxyError> {
-    let cached = CACHED_OTLP_PATTERNS.get_or_init(|| {
+fn load_otlp_patterns() -> Result<OtlpSecretPatternsManifest, String> {
+    let mut manifest =
         serde_json::from_str::<OtlpSecretPatternsManifest>(EMBEDDED_OTLP_PATTERNS_JSON)
-            .map_err(|e| format!("invalid embedded OTLP secret patterns manifest: {e}"))
-    });
+            .map_err(|e| format!("invalid embedded OTLP secret patterns manifest: {e}"))?;
+    manifest.secret_lists = match default_secret_markers() {
+        Ok(pack) => SecretLists::Loaded(pack),
+        Err(err) => {
+            tracing::error!(
+                code = err.code(),
+                "secret marker list unavailable, OTLP text is hidden"
+            );
+            SecretLists::Unavailable
+        }
+    };
+    Ok(manifest)
+}
+
+pub fn try_otlp_secret_patterns() -> Result<&'static OtlpSecretPatternsManifest, ProxyError> {
+    let cached = CACHED_OTLP_PATTERNS.get_or_init(load_otlp_patterns);
     match cached {
         Ok(cfg) => Ok(cfg),
         Err(err) => Err(ProxyError::Sr39Rejected(err.clone())),
@@ -130,6 +170,9 @@ pub fn redact_otlp_text(input: &str, cfg: &OtlpSecretPatternsManifest) -> String
     } else {
         cfg.redacted_marker.as_str()
     };
+    if matches!(cfg.secret_lists, SecretLists::Unavailable) {
+        return marker.to_owned();
+    }
     let url_scrubbed = redact_url_userinfo_and_query(input, cfg, marker);
 
     let mut tokens: Vec<String> = Vec::new();
@@ -156,7 +199,7 @@ pub fn redact_otlp_text(input: &str, cfg: &OtlpSecretPatternsManifest) -> String
         }
         let lower = trimmed.to_ascii_lowercase();
         let key_stem = lower.trim_end_matches([':', '=']);
-        if redact_next && matches_any_ci(&cfg.auth_scheme_tokens, key_stem) {
+        if redact_next && cfg.is_auth_scheme(key_stem) {
             tokens.push(trimmed.to_owned());
             continue;
         }
@@ -165,10 +208,7 @@ pub fn redact_otlp_text(input: &str, cfg: &OtlpSecretPatternsManifest) -> String
             redact_next = false;
             continue;
         }
-        if matches_any_ci(&cfg.secret_key_names, key_stem)
-            && !lower.contains('=')
-            && !lower.contains(':')
-        {
+        if cfg.is_secret_key(key_stem) && !lower.contains('=') && !lower.contains(':') {
             tokens.push(trimmed.to_owned());
             redact_next = true;
             continue;
@@ -180,12 +220,12 @@ pub fn redact_otlp_text(input: &str, cfg: &OtlpSecretPatternsManifest) -> String
             )
         {
             let k_lower = k.trim().to_ascii_lowercase();
-            if matches_any_ci(&cfg.secret_key_names, &k_lower) {
+            if cfg.is_secret_key(&k_lower) {
                 let v_trim = v.trim();
                 if v_trim.is_empty() {
                     tokens.push(trimmed.to_owned());
                     redact_next = true;
-                } else if matches_any_ci(&cfg.auth_scheme_tokens, &v_trim.to_ascii_lowercase()) {
+                } else if cfg.is_auth_scheme(v_trim) {
                     tokens.push(format!("{k}{sep}{v_trim}"));
                     redact_next = true;
                 } else {
@@ -198,7 +238,7 @@ pub fn redact_otlp_text(input: &str, cfg: &OtlpSecretPatternsManifest) -> String
                 continue;
             }
         }
-        if value_looks_secret(trimmed, cfg) {
+        if value_looks_secret(trimmed) {
             tokens.push(marker.to_owned());
         } else {
             tokens.push(trimmed.to_owned());
@@ -211,7 +251,7 @@ pub fn redact_otlp_text(input: &str, cfg: &OtlpSecretPatternsManifest) -> String
 #[must_use]
 pub(crate) fn redact_otlp_attr_key(raw_key: &str, cfg: &OtlpSecretPatternsManifest) -> String {
     let cleaned = sanitize_untrusted_text(raw_key);
-    if matches_any_ci(&cfg.secret_key_names, &cleaned) {
+    if cfg.keeps_secret_key_name(&cleaned) {
         return cleaned;
     }
     redact_otlp_text(&cleaned, cfg)
@@ -283,7 +323,7 @@ pub(crate) fn record_attr_for_acc(raw_key: &str, raw_val: &str, acc: &mut OtlpEx
         acc.agent_name = Some(raw_val.trim().to_owned());
         return;
     }
-    let scrubbed_val = if matches_any_ci(&acc.cfg.secret_key_names, raw_key) {
+    let scrubbed_val = if acc.cfg.is_secret_key(raw_key) {
         acc.cfg.redacted_marker.clone()
     } else {
         redact_otlp_text(raw_val, acc.cfg)
@@ -328,7 +368,7 @@ pub(crate) fn push_summary(acc: &mut OtlpExtractAcc<'_>, piece: &str) {
     }
 }
 
-pub(crate) fn matches_any_ci(candidates: &[String], needle: &str) -> bool {
+fn matches_any_ci(candidates: &[String], needle: &str) -> bool {
     let n = needle.trim().to_ascii_lowercase();
     candidates.iter().any(|c| c.to_ascii_lowercase() == n)
 }
@@ -341,20 +381,16 @@ fn is_exact_redacted_marker(token: &str, cfg_marker: &str) -> bool {
         || token == "[REDACTED_PEM_PRIVATE_KEY]"
 }
 
-fn value_looks_secret(val: &str, cfg: &OtlpSecretPatternsManifest) -> bool {
+fn value_looks_secret(val: &str) -> bool {
     let lower = val.to_ascii_lowercase();
     let matches_secret_pack = redact_sensitive_text(val) != val;
-    let has_gap_prefix = cfg
-        .secret_prefixes
-        .iter()
-        .any(|pfx| !pfx.is_empty() && lower.contains(&pfx.to_ascii_lowercase()));
     let looks_like_jwt = lower.starts_with("eyj") && val.matches('.').count() >= 2;
     let inline_auth = (lower.starts_with("bearer:")
         || lower.starts_with("basic:")
         || lower.starts_with("bearer=")
         || lower.starts_with("basic="))
         && val.len() > 7;
-    matches_secret_pack || has_gap_prefix || looks_like_jwt || inline_auth
+    matches_secret_pack || looks_like_jwt || inline_auth
 }
 
 fn first_kv_separator(s: &str) -> Option<(char, usize)> {
@@ -456,12 +492,12 @@ fn scrub_query_pairs(query: &str, cfg: &OtlpSecretPatternsManifest, marker: &str
         .split('&')
         .map(|pair| {
             if let Some((k, v)) = pair.split_once('=') {
-                if matches_any_ci(&cfg.secret_key_names, k) || value_looks_secret(v, cfg) {
+                if cfg.is_secret_key(k) || value_looks_secret(v) {
                     format!("{k}={marker}")
                 } else {
                     format!("{k}={}", redact_sensitive_text(v))
                 }
-            } else if value_looks_secret(pair, cfg) {
+            } else if value_looks_secret(pair) {
                 marker.to_owned()
             } else {
                 pair.to_owned()

@@ -13,6 +13,7 @@ The desktop app ([`desktop/grdr-desktop`](../../desktop/grdr-desktop/)), the tra
 - User choices: theme, install profile, Mode level and rule presets (`Preferences`).
 - `reduce`: takes the current state and an `Intent` (a user action) and returns the new state plus the effects to run.
 - Paging for long lists (`PagingStore`).
+- `LiveSyncInput`: what a client takes from the daemon. Each figure is shown only when the daemon reported it (version, stale bundle, kill switch, active packs); an unreported figure reads `unavailable` or `Not reported`, never a guess.
 - `RouteId`: every device-scope console route, generated from [`contracts/interface/routes.toml`](../../contracts/interface/routes.toml). `Screen::for_route` picks the desktop screen that shows a route, so `grdr-desktop --route`, `grdr console open --route` and `grdr://open/<id>` links all take a registry id (for example `settings.privacy` or `activity.sessions`).
 
 Strings come from [`grdr-strings`](../grdr-strings/) by key: view-state labels and banners, hook-health lines and the read-only refusals are tokens too. Only the fixture text of `AppVm::demo()` (behind the `demo` feature, for tests and previews) is written here.

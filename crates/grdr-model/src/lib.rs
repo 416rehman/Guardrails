@@ -30,6 +30,7 @@ mod huffman;
 pub mod identity;
 pub mod install_profile;
 pub mod inventory_delta;
+pub mod inventory_summary;
 pub mod key_purpose;
 pub mod log_safe;
 pub mod policy;
@@ -73,6 +74,7 @@ pub use install_profile::UnknownInstallProfile;
 pub use inventory_delta::{
     DigestMismatch, Inventory, InventoryDelta, InventoryIndex, is_valid_sha256_hex,
 };
+pub use inventory_summary::{AgentKindCount, AgentProtection, InventorySummary};
 pub use key_purpose::*;
 pub use log_safe::*;
 pub use policy::*;
