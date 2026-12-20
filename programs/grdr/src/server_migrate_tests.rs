@@ -661,7 +661,7 @@ fn a_source_key_other_users_can_read_is_refused_before_anything_moves() {
         let targets = offline();
         let err = migrate_with_targets(&fx.opts("ha"), &targets).unwrap_err();
         assert_eq!(err.code, CODE_MIGRATE_SOURCE_INVALID, "{name}: {err:?}");
-        assert!(err.message.contains(name), "{}", err.message);
+        assert!(err.message.contains(name), "{name}: {err:?}");
         assert!(!fx.bucket.exists() && !fx.state().exists());
         assert!(matches!(import_lease_state(&targets), LeaseState::Vacant));
     }
