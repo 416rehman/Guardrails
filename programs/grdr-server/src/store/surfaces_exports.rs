@@ -101,8 +101,25 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
         kill_switch: data.kill_switch_for(org).clone(),
         integrations: data.integrations_for(org).to_vec(),
         held_ceiling: data.held_ceiling,
+        identity_vault_root: std::sync::Arc::clone(&data.identity_vault_root),
+        org_vault_keys: data
+            .org_vault_keys
+            .get(org)
+            .map(|k| std::collections::BTreeMap::from([(org.to_owned(), *k)]))
+            .unwrap_or_default(),
+        org_vault_epochs: data
+            .org_vault_epochs
+            .get(org)
+            .map(|e| std::collections::BTreeMap::from([(org.to_owned(), *e)]))
+            .unwrap_or_default(),
         ..StoreData::default()
     };
+    if let Some(comp) = data.surfaces.compliance_by_org.get(org) {
+        scoped
+            .surfaces
+            .compliance_by_org
+            .insert(org.to_owned(), comp.clone());
+    }
     scoped.devices.extend(
         data.devices
             .iter()
@@ -166,6 +183,13 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
             })
             .cloned(),
     );
+    for user in &scoped.user_directory {
+        if let Some(sealed) = data.identity_vault_subjects.get(&user.id) {
+            scoped
+                .identity_vault_subjects
+                .insert(user.id.clone(), sealed.clone());
+        }
+    }
     scoped
 }
 

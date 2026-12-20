@@ -10,7 +10,7 @@ use grdr_model::{
 };
 use grdr_ports::SingleCtx;
 
-use super::users::{build_user_profiles_for, mask_attempts, mask_sessions};
+use super::users::{build_user_profiles_for, mask_attempts, mask_sessions, pseudonym_for_id};
 use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
 
 const UNTRUSTED_DATA_WARNING: &str =
@@ -114,20 +114,14 @@ impl AppState {
                         let p = s
                             .user_id
                             .as_deref()
-                            .and_then(|uid| {
-                                owned
-                                    .user_directory
-                                    .iter()
-                                    .find(|u| u.id == uid)
-                                    .map(|u| u.pseudonym_id.clone())
-                            })
+                            .map(|uid| pseudonym_for_id(&owned, org_id, uid))
                             .or_else(|| {
                                 s.user_display
                                     .as_deref()
                                     .filter(|d| d.starts_with("prn_"))
                                     .map(str::to_string)
                             })
-                            .unwrap_or_else(|| "prn_unknown".into());
+                            .unwrap_or_else(|| pseudonym_for_id(&owned, org_id, &s.id));
                         (s.id.clone(), p)
                     })
                     .collect();
@@ -137,7 +131,7 @@ impl AppState {
                         let pseudo = pseudo_by_session
                             .get(&s.id)
                             .cloned()
-                            .unwrap_or_else(|| "prn_unknown".into());
+                            .unwrap_or_else(|| pseudonym_for_id(&owned, org_id, &s.id));
                         let mut m = BTreeMap::new();
                         m.insert("id".into(), QueryCellValue::Text(s.id));
                         m.insert("device_id".into(), QueryCellValue::Text(s.device_id));

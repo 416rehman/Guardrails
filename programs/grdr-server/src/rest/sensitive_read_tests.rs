@@ -1072,10 +1072,7 @@ async fn rest_list_devices_and_artifacts_enforce_pseudonymous_mode_and_etag() {
     let devs = full_pseudo.body["devices"].as_array().unwrap();
     let def_dev = devs.iter().find(|d| d["id"] == "dev-rest-default").unwrap();
     assert_eq!(def_dev["userDisplay"], "prn_rest_def");
-    assert!(
-        def_dev.get("userId").is_none_or(Value::is_null),
-        "{def_dev}"
-    );
+    assert_eq!(def_dev["userId"], "prn_rest_def");
     assert!(
         def_dev["artifacts"][0]
             .get("userId")
@@ -1083,11 +1080,12 @@ async fn rest_list_devices_and_artifacts_enforce_pseudonymous_mode_and_etag() {
         "{def_dev}"
     );
     let sec_dev = devs.iter().find(|d| d["id"] == "dev-rest-second").unwrap();
-    assert_eq!(sec_dev["userDisplay"], "prn_masked");
+    let sec_pseudo = sec_dev["userDisplay"].as_str().unwrap_or_default();
     assert!(
-        sec_dev.get("userId").is_none_or(Value::is_null),
-        "{sec_dev}"
+        sec_pseudo.starts_with("prn_org_"),
+        "unlisted device should use keyed org pseudonym: {sec_dev}"
     );
+    assert_eq!(sec_dev["userId"], sec_pseudo, "{sec_dev}");
 
     let replay = rest_get(
         &app,

@@ -1511,8 +1511,15 @@ async fn pseudonymous_mode_omits_user_ids_and_rejects_user_id_filters_on_session
     .await;
     assert_eq!(status, StatusCode::OK, "{det_resp}");
     assert!(!det_resp.to_string().contains("usr_"), "{det_resp}");
-    assert!(
-        det_resp.get("user").is_none_or(Value::is_null),
+    assert!(!det_resp.to_string().contains("Alice Pseudo"), "{det_resp}");
+    assert_eq!(det_resp["user"]["id"], "prn_alice_pseudo", "{det_resp}");
+    assert_eq!(
+        det_resp["user"]["displayName"], "prn_alice_pseudo",
+        "{det_resp}"
+    );
+    assert_eq!(
+        det_resp["user"]["email"],
+        crate::store::identity_vault::MASKED_EMAIL,
         "{det_resp}"
     );
 
@@ -1523,8 +1530,15 @@ async fn pseudonymous_mode_omits_user_ids_and_rejects_user_id_filters_on_session
     let (status, rest_det) = get_as(&app, ALICE, "/v1/sessions/ses_0").await;
     assert_eq!(status, StatusCode::OK, "{rest_det}");
     assert!(!rest_det.to_string().contains("usr_"), "{rest_det}");
-    assert!(
-        rest_det.get("user").is_none_or(Value::is_null),
+    assert!(!rest_det.to_string().contains("Alice Pseudo"), "{rest_det}");
+    assert_eq!(rest_det["user"]["id"], "prn_alice_pseudo", "{rest_det}");
+    assert_eq!(
+        rest_det["user"]["displayName"], "prn_alice_pseudo",
+        "{rest_det}"
+    );
+    assert_eq!(
+        rest_det["user"]["email"],
+        crate::store::identity_vault::MASKED_EMAIL,
         "{rest_det}"
     );
 
@@ -2009,10 +2023,7 @@ async fn inventory_connect_list_devices_and_artifacts_enforce_pseudonymous_mode(
     let devices = pseudo_page["devices"].as_array().unwrap();
     let dev_default = devices.iter().find(|d| d["id"] == "dev_default").unwrap();
     assert_eq!(dev_default["userDisplay"], "prn_default_dev");
-    assert!(
-        dev_default.get("userId").is_none_or(Value::is_null),
-        "{dev_default}"
-    );
+    assert_eq!(dev_default["userId"], "prn_default_dev");
     assert!(
         dev_default["artifacts"][0]
             .get("userId")
@@ -2020,11 +2031,12 @@ async fn inventory_connect_list_devices_and_artifacts_enforce_pseudonymous_mode(
         "{dev_default}"
     );
     let dev_unlisted = devices.iter().find(|d| d["id"] == "dev_unlisted").unwrap();
-    assert_eq!(dev_unlisted["userDisplay"], "prn_masked");
+    let unlisted_pseudo = dev_unlisted["userDisplay"].as_str().unwrap();
     assert!(
-        dev_unlisted.get("userId").is_none_or(Value::is_null),
-        "{dev_unlisted}"
+        unlisted_pseudo.starts_with("prn_org_"),
+        "expected vault pseudonym, got {unlisted_pseudo}"
     );
+    assert_eq!(dev_unlisted["userId"], unlisted_pseudo);
 
     let (status, stale_cursor_err) = post_as(
         &app,

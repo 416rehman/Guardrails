@@ -23,6 +23,7 @@ use crate::store::users::DirectoryUserRecord;
 
 const KV_NAMESPACE_DETECT_STATE: &str = "detect_state";
 const KV_KEY_DETECT_ORG: &str = "org_state";
+const KV_KEY_IDENTITY_VAULT_SUBJECTS: &str = "identity_vault_subjects";
 
 pub(in crate::store) fn signed_packs_by_org(
     by_org: &BTreeMap<String, Vec<PolicyPack>>,
@@ -122,6 +123,10 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "detections")? {
             data.detections = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, KV_KEY_IDENTITY_VAULT_SUBJECTS)?
+        {
+            data.identity_vault_subjects = v;
+        }
         Ok(data)
     }
 
@@ -136,19 +141,37 @@ impl EmbeddedStorage {
         for finding in &data.findings {
             self.relational.upsert_finding(&self.org_ctx, finding)?;
         }
+        let vault_org = self.org_ctx.organisation_id().as_str();
+        let vault_keys = crate::store::identity_vault::org_vault_keys(data, vault_org);
+        let mut sealed_subjects = data.identity_vault_subjects.clone();
         for user in &data.user_directory {
+            let (masked, token) = crate::store::identity_vault::seal_directory_user(
+                &vault_keys,
+                vault_org,
+                user,
+                data.identity_vault_subjects
+                    .get(&user.id)
+                    .map(String::as_str),
+            )?;
+            sealed_subjects.insert(user.id.clone(), token);
             self.relational.upsert_user(
                 &self.org_ctx,
                 &TenantUserRecord {
-                    id: user.id.clone(),
-                    display_name: user.display_name.clone(),
-                    email: user.email.clone(),
-                    department: user.department.clone(),
-                    idp_source: user.idp_source.clone(),
-                    pseudonym_id: user.pseudonym_id.clone(),
+                    id: masked.id,
+                    display_name: masked.display_name,
+                    email: masked.email,
+                    department: masked.department,
+                    idp_source: masked.idp_source,
+                    pseudonym_id: masked.pseudonym_id,
                 },
             )?;
         }
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            KV_KEY_IDENTITY_VAULT_SUBJECTS,
+            &sealed_subjects,
+        )?;
         for summary in summarize_sessions(&data.attempts, &data.receipts) {
             self.relational
                 .upsert_session_summary(&self.org_ctx, &summary)?;

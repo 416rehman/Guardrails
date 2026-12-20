@@ -11,11 +11,16 @@ use grdr_core::session::replay_session_states;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_model::{
     ActionAttempt, ArtifactEntry, AuditEntry, CodedError, Device, Finding, FindingSeverity,
-    IdentityMode, OrgPrivacyConfig, RiskTier, SessionSummary, UpdatePrivacyConfigInput,
-    UserDetailResponse, UserProfile, Verdict, compute_user_risk, summarize_sessions,
+    IdentityMode, OrgPrivacyConfig, UpdatePrivacyConfigInput, UserDetailResponse, UserProfile,
+    Verdict, compute_user_risk, summarize_sessions,
 };
 
 use super::device_credentials::DeviceCredentials;
+use super::identity_vault::{open_directory_user_identity, org_vault_keys};
+use super::users_mask::{
+    apply_privacy_mask_with_reid, fallback_record, has_approved_reidentification,
+};
+pub(crate) use super::users_mask::{mask_attempts, mask_devices, mask_sessions, pseudonym_for_id};
 use super::{AppState, StoreData};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,22 +34,36 @@ pub struct DirectoryUserRecord {
 }
 
 pub(crate) fn build_user_profiles_for(data: &StoreData, org_id: &str) -> Vec<UserProfile> {
+    build_user_profiles_inner(data, org_id, None)
+}
+
+fn build_user_profiles_inner(
+    data: &StoreData,
+    org_id: &str,
+    reid_target: Option<&str>,
+) -> Vec<UserProfile> {
+    let privacy = data.effective_privacy_for(org_id);
+    let keys = org_vault_keys(data, org_id);
     let mut records: BTreeMap<String, DirectoryUserRecord> = BTreeMap::new();
     for rec in &data.user_directory {
-        records.insert(rec.id.clone(), rec.clone());
+        let mut entry = rec.clone();
+        if data.org_vault_keys.contains_key(org_id) || entry.pseudonym_id.trim().is_empty() {
+            entry.pseudonym_id = keys.pseudonym_for(&entry.id);
+        }
+        records.insert(entry.id.clone(), entry);
     }
     for dev in &data.devices {
         if let Some(uid) = &dev.user_id {
             records
                 .entry(uid.clone())
-                .or_insert_with(|| fallback_record(uid, dev.user_display.as_deref()));
+                .or_insert_with(|| fallback_record(data, org_id, uid, dev.user_display.as_deref()));
         }
     }
     for att in &data.attempts {
         if let Some(uid) = &att.user_id {
             records
                 .entry(uid.clone())
-                .or_insert_with(|| fallback_record(uid, att.user_display.as_deref()));
+                .or_insert_with(|| fallback_record(data, org_id, uid, att.user_display.as_deref()));
         }
     }
 
@@ -172,10 +191,33 @@ pub(crate) fn build_user_profiles_for(data: &StoreData, org_id: &str) -> Vec<Use
                 unpinned_mcps,
             );
 
+            let mut display_name = rec.display_name.clone();
+            let mut email = rec.email.clone();
+            let allow_reid = reid_target.is_some_and(|target| {
+                (target == rec.id || target == rec.pseudonym_id)
+                    && has_approved_reidentification(data, org_id, &rec.id, &rec.pseudonym_id)
+            });
+            let named_mode = privacy.identity_mode == IdentityMode::Named;
+            if (named_mode || allow_reid)
+                && let Ok(Some((opened_name, opened_email))) = open_directory_user_identity(
+                    &keys,
+                    org_id,
+                    &rec.pseudonym_id,
+                    data.identity_vault_subjects
+                        .get(&rec.id)
+                        .map(String::as_str),
+                    named_mode,
+                    allow_reid,
+                )
+            {
+                display_name = opened_name;
+                email = opened_email;
+            }
+
             let mut profile = UserProfile {
                 id: rec.id.clone(),
-                display_name: rec.display_name.clone(),
-                email: rec.email.clone(),
+                display_name,
+                email,
                 department: rec.department.clone(),
                 idp_source: rec.idp_source.clone(),
                 pseudonym_id: rec.pseudonym_id.clone(),
@@ -193,7 +235,7 @@ pub(crate) fn build_user_profiles_for(data: &StoreData, org_id: &str) -> Vec<Use
                 last_active,
             };
 
-            apply_privacy_mask(&mut profile, &data.effective_privacy_for(org_id));
+            apply_privacy_mask_with_reid(&mut profile, &privacy, allow_reid);
             profile
         })
         .collect();
@@ -205,80 +247,6 @@ pub(crate) fn build_user_profiles_for(data: &StoreData, org_id: &str) -> Vec<Use
             .then_with(|| a.id.cmp(&b.id))
     });
     profiles
-}
-
-pub(crate) fn apply_privacy_mask(profile: &mut UserProfile, privacy: &OrgPrivacyConfig) {
-    if privacy.identity_mode == IdentityMode::Pseudonymous {
-        profile.display_name = profile.pseudonym_id.clone();
-        profile.email = "masked@works-council.invalid".into();
-        profile.department = "Protected group".into();
-        profile.idp_source = "vault-sealed".into();
-    }
-    if !privacy.user_risk_scoring || privacy.identity_mode == IdentityMode::Pseudonymous {
-        profile.risk_score = 0;
-        profile.risk_tier = RiskTier::Low;
-        profile.risk_factors.clear();
-    }
-}
-
-fn pseudonym_map(data: &StoreData) -> BTreeMap<&str, &str> {
-    data.user_directory
-        .iter()
-        .map(|u| (u.id.as_str(), u.pseudonym_id.as_str()))
-        .collect()
-}
-
-fn mask_person_pair(
-    user_id: &mut Option<String>,
-    user_display: &mut Option<String>,
-    pseudo_by_id: &BTreeMap<&str, &str>,
-) {
-    if let Some(uid) = user_id.take() {
-        let masked = pseudo_by_id
-            .get(uid.as_str())
-            .copied()
-            .unwrap_or("prn_masked");
-        *user_display = Some(masked.to_string());
-    } else if user_display.is_some() {
-        *user_display = Some("prn_masked".to_string());
-    }
-}
-
-pub(crate) fn mask_sessions(sessions: &mut [SessionSummary], data: &StoreData, org_id: &str) {
-    if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
-        return;
-    }
-    let pseudo_by_id = pseudonym_map(data);
-    for s in sessions {
-        mask_person_pair(&mut s.user_id, &mut s.user_display, &pseudo_by_id);
-    }
-}
-
-pub(crate) fn mask_attempts(attempts: &mut [ActionAttempt], data: &StoreData, org_id: &str) {
-    if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
-        return;
-    }
-    let pseudo_by_id = pseudonym_map(data);
-    for a in attempts {
-        mask_person_pair(&mut a.user_id, &mut a.user_display, &pseudo_by_id);
-    }
-}
-
-fn clear_artifact_user_ids(artifacts: &mut [ArtifactEntry]) {
-    for artifact in artifacts {
-        artifact.user_id = None;
-    }
-}
-
-pub(crate) fn mask_devices(devices: &mut [Device], data: &StoreData, org_id: &str) {
-    if data.effective_privacy_for(org_id).identity_mode != IdentityMode::Pseudonymous {
-        return;
-    }
-    let pseudo_by_id = pseudonym_map(data);
-    for d in devices {
-        mask_person_pair(&mut d.user_id, &mut d.user_display, &pseudo_by_id);
-        clear_artifact_user_ids(&mut d.artifacts);
-    }
 }
 
 impl AppState {
@@ -297,10 +265,32 @@ impl AppState {
         let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let guard = self.inner.read().await;
         let owned = super::surfaces_exports::tenant_evidence_for_org(&guard, org_id, local);
-        let users = build_user_profiles_for(&owned, org_id);
+        let raw_uid = owned
+            .user_directory
+            .iter()
+            .find(|u| u.id == user_id || u.pseudonym_id == user_id)
+            .map(|u| u.id.clone())
+            .or_else(|| {
+                owned
+                    .devices
+                    .iter()
+                    .filter_map(|d| d.user_id.as_deref())
+                    .chain(owned.attempts.iter().filter_map(|a| a.user_id.as_deref()))
+                    .find(|uid| *uid == user_id || pseudonym_for_id(&owned, org_id, uid) == user_id)
+                    .map(str::to_owned)
+            })
+            .ok_or_else(|| {
+                CodedError::new(
+                    CODE_NOT_FOUND,
+                    format!("User `{user_id}` was not found."),
+                    "Pick an active user from Users.",
+                )
+            })?;
+        let target_pseudo = pseudonym_for_id(&owned, org_id, &raw_uid);
+        let users = build_user_profiles_inner(&owned, org_id, Some(&target_pseudo));
         let user = users
             .into_iter()
-            .find(|u| u.id == user_id || u.pseudonym_id == user_id)
+            .find(|u| u.id == raw_uid || u.pseudonym_id == target_pseudo)
             .ok_or_else(|| {
                 CodedError::new(
                     CODE_NOT_FOUND,
@@ -309,7 +299,7 @@ impl AppState {
                 )
             })?;
 
-        let uid = user.id.clone();
+        let uid = raw_uid;
         let mut devices: Vec<Device> = owned
             .devices
             .iter()
@@ -457,21 +447,6 @@ pub(super) fn collect_sorted_artifacts(devices: &[grdr_model::Device]) -> Vec<Ar
             .then_with(|| a.name.cmp(&b.name))
     });
     list
-}
-
-fn fallback_record(user_id: &str, display: Option<&str>) -> DirectoryUserRecord {
-    let label = display
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(user_id)
-        .to_string();
-    DirectoryUserRecord {
-        id: user_id.to_string(),
-        display_name: label,
-        email: format!("{user_id}@local.invalid"),
-        department: "Unassigned".into(),
-        idp_source: "local-observed".into(),
-        pseudonym_id: format!("prn_{}", user_id.trim_start_matches("usr_")),
-    }
 }
 
 pub(super) fn collect_enrolled_devices(

@@ -41,6 +41,7 @@ pub mod ssh_agent;
 pub mod standards_adapters;
 pub mod token_exchange;
 pub mod vault;
+mod vault_seal;
 pub mod vault_types;
 
 #[cfg(windows)]

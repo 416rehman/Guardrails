@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use grdr_model::{
-    ActionAttempt, AuditEntry, DecisionReceipt, Finding, FindingClass, FindingSeverity, Incident,
-    PolicyAuditChange, Verdict,
+    ActionAttempt, AuditEntry, DecisionReceipt, Finding, FindingClass, FindingSeverity,
+    IdentityMode, Incident, PolicyAuditChange, Verdict,
 };
 
 use crate::store::StoreData;
+use crate::store::users::pseudonym_for_id;
 
 const OCSF_VERSION: &str = "1.9.0";
 
@@ -174,12 +175,14 @@ fn attempt_key(attempt: &ActionAttempt) -> (&str, &str, &str) {
     (&attempt.device_id, &attempt.session_id, &attempt.id)
 }
 
-pub fn build_ocsf_events(data: &StoreData, audit: &[AuditEntry]) -> Vec<OcsfEvent> {
+pub fn build_ocsf_events(data: &StoreData, audit: &[AuditEntry], org_id: &str) -> Vec<OcsfEvent> {
     let receipts_by_attempt: HashMap<_, _> = data
         .receipts
         .iter()
         .map(|receipt| (receipt_attempt_key(receipt), receipt))
         .collect();
+    let pseudonymous =
+        data.effective_privacy_for(org_id).identity_mode == IdentityMode::Pseudonymous;
 
     let mut events = Vec::with_capacity(
         data.attempts
@@ -190,7 +193,13 @@ pub fn build_ocsf_events(data: &StoreData, audit: &[AuditEntry]) -> Vec<OcsfEven
 
     for attempt in &data.attempts {
         let receipt = receipts_by_attempt.get(&attempt_key(attempt)).copied();
-        events.push(attempt_to_ocsf(attempt, receipt));
+        events.push(attempt_to_ocsf(
+            attempt,
+            receipt,
+            data,
+            org_id,
+            pseudonymous,
+        ));
     }
     for finding in &data.findings {
         events.push(finding_to_ocsf(finding));
@@ -199,17 +208,24 @@ pub fn build_ocsf_events(data: &StoreData, audit: &[AuditEntry]) -> Vec<OcsfEven
         entry
             .policy_change
             .as_deref()
-            .map(|change| policy_to_ocsf(entry, change))
+            .map(|change| policy_to_ocsf(entry, change, data, org_id, pseudonymous))
     }));
     events
 }
 
-pub fn build_audit_jsonl(data: &StoreData, incidents: &[Incident], audit: &[AuditEntry]) -> String {
+pub fn build_audit_jsonl(
+    data: &StoreData,
+    incidents: &[Incident],
+    audit: &[AuditEntry],
+    org_id: &str,
+) -> String {
     let summary_by_attempt: HashMap<_, _> = data
         .attempts
         .iter()
         .map(|attempt| (attempt_key(attempt), attempt.summary.as_str()))
         .collect();
+    let pseudonymous =
+        data.effective_privacy_for(org_id).identity_mode == IdentityMode::Pseudonymous;
 
     let mut lines = Vec::with_capacity(
         data.receipts
@@ -238,7 +254,18 @@ pub fn build_audit_jsonl(data: &StoreData, incidents: &[Incident], audit: &[Audi
     }
 
     for entry in audit {
-        let record = AuditJsonlRecord::AuditEntry { entry };
+        let masked_actor = mask_actor_if_pseudonymous(&entry.actor, data, org_id, pseudonymous);
+        let masked_entry;
+        let entry_ref = if masked_actor == entry.actor {
+            entry
+        } else {
+            masked_entry = AuditEntry {
+                actor: masked_actor,
+                ..entry.clone()
+            };
+            &masked_entry
+        };
+        let record = AuditJsonlRecord::AuditEntry { entry: entry_ref };
         if let Ok(line) = serde_json::to_string(&record) {
             lines.push(line);
         }
@@ -251,7 +278,30 @@ pub fn build_audit_jsonl(data: &StoreData, incidents: &[Incident], audit: &[Audi
     output
 }
 
-fn attempt_to_ocsf(attempt: &ActionAttempt, receipt: Option<&DecisionReceipt>) -> OcsfEvent {
+fn mask_actor_if_pseudonymous(
+    actor: &str,
+    data: &StoreData,
+    org_id: &str,
+    pseudonymous: bool,
+) -> String {
+    if !pseudonymous {
+        return actor.to_owned();
+    }
+    let is_known_user = data.user_directory.iter().any(|u| u.id == actor);
+    if is_known_user || actor.starts_with("usr_") {
+        pseudonym_for_id(data, org_id, actor)
+    } else {
+        actor.to_owned()
+    }
+}
+
+fn attempt_to_ocsf(
+    attempt: &ActionAttempt,
+    receipt: Option<&DecisionReceipt>,
+    data: &StoreData,
+    org_id: &str,
+    pseudonymous: bool,
+) -> OcsfEvent {
     let verdict = receipt.map(|r| r.verdict);
     let (severity_id, severity, status_id, status_code, status_detail) = match verdict {
         Some(Verdict::Deny) => (
@@ -321,7 +371,13 @@ fn attempt_to_ocsf(attempt: &ActionAttempt, receipt: Option<&DecisionReceipt>) -
         src_endpoint: None,
         actor: Some(OcsfActor {
             app_name: Some(attempt.agent_name.clone()),
-            user: None,
+            user: attempt.user_id.as_deref().map(|uid| OcsfUid {
+                uid: if pseudonymous {
+                    pseudonym_for_id(data, org_id, uid)
+                } else {
+                    uid.to_owned()
+                },
+            }),
             session: Some(OcsfUid {
                 uid: attempt.session_id.clone(),
             }),
@@ -416,7 +472,13 @@ fn finding_to_ocsf(finding: &Finding) -> OcsfEvent {
     }
 }
 
-fn policy_to_ocsf(entry: &AuditEntry, change: &PolicyAuditChange) -> OcsfEvent {
+fn policy_to_ocsf(
+    entry: &AuditEntry,
+    change: &PolicyAuditChange,
+    data: &StoreData,
+    org_id: &str,
+    pseudonymous: bool,
+) -> OcsfEvent {
     let (activity_id, activity_name) = match (&change.before, &change.after) {
         (None, Some(_)) => (1, "Create"),
         (Some(_), None) => (4, "Delete"),
@@ -451,7 +513,7 @@ fn policy_to_ocsf(entry: &AuditEntry, change: &PolicyAuditChange) -> OcsfEvent {
         actor: Some(OcsfActor {
             app_name: None,
             user: Some(OcsfUid {
-                uid: entry.actor.clone(),
+                uid: mask_actor_if_pseudonymous(&entry.actor, data, org_id, pseudonymous),
             }),
             session: None,
         }),

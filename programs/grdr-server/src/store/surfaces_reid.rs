@@ -139,8 +139,11 @@ impl AppState {
         ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
         let ceiling = guard.operator_ceiling();
 
-        let directory_clone =
-            tenant_evidence_for_org(&guard, &auth.tenant_id, local).user_directory;
+        let scoped_evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        let directory_clone = scoped_evidence.user_directory.clone();
+        let vault_keys =
+            crate::store::identity_vault::org_vault_keys(&scoped_evidence, &auth.tenant_id);
+        let sealed_subjects = scoped_evidence.identity_vault_subjects;
         let comp = guard.compliance_mut(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(
                 CODE_NOT_FOUND,
@@ -210,7 +213,20 @@ impl AppState {
                 .find(|u| {
                     u.pseudonym_id == updated_rec.pseudonym_id || u.id == updated_rec.pseudonym_id
                 })
-                .map(|u| format!("{} <{}>", u.display_name, u.email))
+                .map(|u| {
+                    let (name, email) = crate::store::identity_vault::open_directory_user_identity(
+                        &vault_keys,
+                        &auth.tenant_id,
+                        &u.pseudonym_id,
+                        sealed_subjects.get(&u.id).map(String::as_str),
+                        false,
+                        true,
+                    )
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| (u.display_name.clone(), u.email.clone()));
+                    format!("{name} <{email}>")
+                })
                 .unwrap_or_else(|| format!("Resolved Principal ({})", updated_rec.pseudonym_id));
             updated_rec.resolved_identity = Some(matched);
             newly_resolved = true;
