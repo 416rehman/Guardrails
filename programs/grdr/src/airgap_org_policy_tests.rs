@@ -93,6 +93,7 @@ fn policy_tree_at(signer: &SigningKeypair, revision: u64, mode: Mode) -> PolicyT
         version: "1.0.0".into(),
         channel: "gitops".into(),
         rules: vec![rule],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }];
