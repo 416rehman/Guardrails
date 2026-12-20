@@ -15,7 +15,7 @@ use grdr_core::detect::types::{
     VerifiedDetectionContent,
 };
 use grdr_crypto::fill_random;
-use grdr_intel::index::{IntelCircuitBreaker, IntelIndex};
+use grdr_intel::index::IntelCircuitBreaker;
 use grdr_model::{
     ActionAttempt, ActionClass, CodedError, ControlPoint, DataClass, Finding, FindingClass,
     FindingLifecycle, FindingSeverity, InstallProfile, Mode, ProvenanceSource, Verdict,
@@ -29,8 +29,8 @@ use jiff::Timestamp;
 
 use crate::infer_client::run_advisory_infer_check;
 use crate::intel_match::{
-    derive_target_classes, evaluate_intel_observables, load_intel_index, load_intel_indexes,
-    pick_stricter, redact_target_for_finding,
+    LoadedIntelIndex, derive_target_classes, evaluate_intel_observables, load_intel_indexes,
+    pick_stricter, redact_target_for_finding, sync_org_intel_indexes,
 };
 use crate::types::{EngineError, IntelPackSource, IntelPacksSyncReport};
 
@@ -48,6 +48,7 @@ pub(crate) struct DetectionOutcome {
     pub(crate) override_rule_id: Option<String>,
     pub(crate) override_reason: Option<String>,
     pub(crate) findings: Vec<Finding>,
+    pub(crate) advisory_labels: Vec<String>,
 }
 
 pub(crate) struct DetectorBridge {
@@ -58,8 +59,10 @@ pub(crate) struct DetectorBridge {
     rule_overrides: BTreeMap<String, Mode>,
     content_detector: ContentGuardDetector,
     sigma: SigmaDetectionEngine,
-    intel_indexes: Vec<IntelIndex>,
-    org_intel_indexes: Vec<IntelIndex>,
+    intel_indexes: Vec<LoadedIntelIndex>,
+    org_intel_indexes: Vec<LoadedIntelIndex>,
+    org_intel_epoch: u64,
+    last_org_intel_digest: String,
     breaker: IntelCircuitBreaker,
     agent_ids: BTreeSet<String>,
     infer_bin: Option<PathBuf>,
@@ -166,6 +169,8 @@ impl DetectorBridge {
             sigma,
             intel_indexes,
             org_intel_indexes: Vec::new(),
+            org_intel_epoch: 1,
+            last_org_intel_digest: String::new(),
             breaker: IntelCircuitBreaker::default(),
             agent_ids,
             infer_bin,
@@ -199,18 +204,11 @@ impl DetectorBridge {
     }
 
     pub(crate) fn sync_org_intel(&mut self, packs: &[IntelPackSource]) -> IntelPacksSyncReport {
-        let mut indexes = Vec::with_capacity(packs.len());
-        let mut refused = Vec::new();
-        for pack in packs {
-            match load_intel_index(&pack.name, &pack.pack_json) {
-                Ok(index) => indexes.push(index),
-                Err(_) => refused.push(pack.name.clone()),
-            }
-        }
-        let report = IntelPacksSyncReport {
-            loaded: indexes.len(),
-            refused,
-        };
+        let (indexes, report) = sync_org_intel_indexes(
+            packs,
+            &mut self.org_intel_epoch,
+            &mut self.last_org_intel_digest,
+        );
         self.org_intel_indexes = indexes;
         report
     }
@@ -281,6 +279,7 @@ impl DetectorBridge {
                 now_wall,
                 &self.host.device_name,
                 &mut outcome.findings,
+                &mut outcome.advisory_labels,
             );
         }
 

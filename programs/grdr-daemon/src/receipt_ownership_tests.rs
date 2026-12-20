@@ -50,6 +50,7 @@ fn outcome(authored_records: Vec<EngineAuthoredRecord>) -> EngineOutcome {
         consumed_grant_ids: Vec::new(),
         authored_records,
         approval: None,
+        approval_denied: false,
     }
 }
 

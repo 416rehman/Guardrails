@@ -55,6 +55,10 @@ fn a_rebranded_manifest_changes_every_name_and_keeps_the_namespace() {
         rebuilt.windows_product_registry_subkey().as_deref(),
         Some("SOFTWARE\\AcmeSentinel")
     );
+    assert_eq!(
+        rebuilt.windows_policy_registry_subkey().as_deref(),
+        Some("SOFTWARE\\Policies\\AcmeSentinel")
+    );
     let uninstall_toml = include_str!("../../../../deploy/packaging/uninstall.toml");
     let subkey = brand
         .windows_product_registry_subkey()
@@ -179,9 +183,6 @@ fn trusted_windows_services_are_the_installer_services() {
                 .find_map(|attr| attr.strip_prefix("Name=\"")?.split('"').next())?;
             Some(match name {
                 "$(var.DaemonServiceName)" => brand.os_identity.windows_daemon_service.clone(),
-                "$(var.EngineServiceName)" => brand.os_identity.windows_engine_service.clone(),
-                "$(var.UplinkServiceName)" => brand.os_identity.windows_uplink_service.clone(),
-                "$(var.ProxyServiceName)" => brand.os_identity.windows_proxy_service.clone(),
                 other => other.to_owned(),
             })
         })

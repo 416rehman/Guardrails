@@ -28,6 +28,9 @@ pub struct DistUpdateSource {
     pub uri: String,
     pub priority: u32,
     pub immutable_cache: bool,
+    /// How a release target maps to a path under `uri` when the source's file names are flat, as
+    /// GitHub Release assets are; see [`crate::dist_target::TargetFile`] for the tokens.
+    pub target_template: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

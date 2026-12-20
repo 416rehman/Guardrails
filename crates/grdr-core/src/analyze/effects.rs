@@ -120,12 +120,22 @@ fn effect_bound() -> usize {
 /// targets read from `raw` when the command could not be parsed into clauses.
 #[must_use]
 pub fn analyze_command(tree: Option<&CommandTree>, raw: &str) -> EffectAnalysis {
+    analyze_command_with_status(tree, raw, tree.is_some())
+}
+
+/// Like `analyze_command`, also scanning redirection targets when the tree is partial.
+#[must_use]
+pub fn analyze_command_with_status(
+    tree: Option<&CommandTree>,
+    raw: &str,
+    fully_resolved: bool,
+) -> EffectAnalysis {
     default_argument_role_catalog().map_or_else(
         |_| EffectAnalysis {
             actions: Vec::new(),
             overflow: true,
         },
-        |catalog| analyze_command_with(catalog, tree, raw),
+        |catalog| analyze_command_with_status_and_catalog(catalog, tree, raw, fully_resolved),
     )
 }
 
@@ -136,22 +146,29 @@ pub fn analyze_command_with(
     tree: Option<&CommandTree>,
     raw: &str,
 ) -> EffectAnalysis {
+    analyze_command_with_status_and_catalog(catalog, tree, raw, tree.is_some())
+}
+
+fn analyze_command_with_status_and_catalog(
+    catalog: &ArgumentRoleCatalog,
+    tree: Option<&CommandTree>,
+    raw: &str,
+    fully_resolved: bool,
+) -> EffectAnalysis {
     let mut set = EffectSet::default();
-    match tree {
-        Some(tree) => {
-            for clause in &tree.clauses {
-                clause_effects(catalog, unwrap_prefix_command(&clause.argv), &mut set);
-            }
+    if let Some(tree) = tree {
+        for clause in &tree.clauses {
+            clause_effects(catalog, unwrap_prefix_command(&clause.argv), &mut set);
         }
-        None => {
-            for target in redirect_targets(raw, &catalog.redirect_operators) {
-                set.push(Effect {
-                    class: ActionClass::FileWrite,
-                    target,
-                    program: REDIRECT_COMMAND.into(),
-                    recursive: false,
-                });
-            }
+    }
+    if !fully_resolved {
+        for target in redirect_targets(raw, &catalog.redirect_operators) {
+            set.push(Effect {
+                class: ActionClass::FileWrite,
+                target,
+                program: REDIRECT_COMMAND.into(),
+                recursive: false,
+            });
         }
     }
     set.finish()
@@ -256,17 +273,7 @@ fn name_words(tool_name: &str) -> Vec<String> {
 }
 
 fn canonical_program(catalog: &ArgumentRoleCatalog, raw: &str) -> String {
-    let base = raw
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(raw)
-        .to_ascii_lowercase();
-    let stripped = catalog
-        .executable_suffixes
-        .iter()
-        .find_map(|suffix| base.strip_suffix(suffix.as_str()))
-        .map(str::to_owned);
-    stripped.unwrap_or(base)
+    catalog.canonical_program_name(raw)
 }
 
 fn is_flag(catalog: &ArgumentRoleCatalog, arg: &str) -> bool {
@@ -426,9 +433,7 @@ fn is_url(text: &str) -> bool {
 }
 
 fn is_bare_host(text: &str) -> bool {
-    !text.starts_with(['/', '.', '~', '$', '@', '+'])
-        && !text.contains(['\\', '='])
-        && text.contains(['.', ':'])
+    crate::analyze::risk::is_bare_host_or_ipv4(text)
 }
 
 fn flag_values(
