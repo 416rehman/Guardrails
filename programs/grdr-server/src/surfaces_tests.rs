@@ -119,7 +119,7 @@ pub(crate) fn test_security() -> ServerSecurityConfig {
         api_token: Some(CONSOLE_TOK.into()),
         operator_token: Some(OP_TOK.into()),
         enroll_token: Some("enroll-tok-test".into()),
-        cors_origins: Vec::new(),
+        allowed_origins: Vec::new(),
         operator_cors_origins: Vec::new(),
         max_body_bytes: 1024 * 1024,
         principal_tokens,
