@@ -2880,12 +2880,29 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
             )?;
         }
         let out = hcmd.wait_with_output()?;
-        if out.status.code() != Some(2) {
+        // Claude Code declares block_signal: reply, so denials return exit 0 with a deny JSON reply.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if out.status.code() != Some(0) {
             return Err(format!(
-                "expected live grdr-hook exit 2, got {:?}",
+                "expected live grdr-hook exit 0 with deny reply, got {:?}: {stdout}",
                 out.status.code()
             )
             .into());
+        }
+        let reply: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .map_err(|e| format!("invalid grdr-hook JSON reply ({e}): {stdout}"))?;
+        let decision = reply
+            .get("hookSpecificOutput")
+            .and_then(|v| v.get("permissionDecision"))
+            .and_then(serde_json::Value::as_str);
+        if decision != Some("deny") {
+            return Err(format!(
+                "expected permissionDecision=deny from live grdr-hook, got {reply}"
+            )
+            .into());
+        }
+        if out.stderr.is_empty() {
+            return Err("expected live grdr-hook denial reason on stderr".into());
         }
     }
 

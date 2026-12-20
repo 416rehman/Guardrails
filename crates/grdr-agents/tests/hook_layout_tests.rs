@@ -62,9 +62,13 @@ fn cline_answers_with_cancel_true_and_loads_its_hook_from_a_per_event_executable
     assert_eq!(report.config_path, home.root.join("Documents/Cline/Hooks"));
     let script_path = report.config_path.join("PreToolUse");
     let script = fs::read_to_string(&script_path).unwrap();
-    assert_eq!(
-        script,
-        "#!/bin/sh\nexec grdr-hook --agent cline --event PreToolUse\n"
+    let expected = include_str!("../../../packs/catalogue/hook-scripts/per-event-shell.sh")
+        .replace("{command}", "grdr-hook --agent cline --event PreToolUse");
+    assert_eq!(script, expected);
+    assert!(script.starts_with("#!/bin/sh\n"), "{script}");
+    assert!(
+        script.ends_with("\nexec grdr-hook --agent cline --event PreToolUse\n"),
+        "{script}"
     );
     #[cfg(unix)]
     {
