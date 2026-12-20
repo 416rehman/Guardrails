@@ -241,7 +241,7 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-os-service"
 file = "crates/grdr-os-service/src/win_scm_config.rs"
 symbol = "query_and_verify_service_config"
-lines = "104-185"
+lines = "104-187"
 invariant = "Allocates bounded 8-byte aligned storage sized from QueryServiceConfigW ERROR_INSUFFICIENT_BUFFER, checks size >= QUERY_SERVICE_CONFIGW, and bounds UTF-16 pointer reads inside buffer."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]
@@ -250,7 +250,7 @@ verification = ["cargo test -p grdr-os-service"]
 crate = "grdr-os-service"
 file = "crates/grdr-os-service/src/win_scm_config.rs"
 symbol = "read_bounded_wide_string"
-lines = "199-231"
+lines = "201-233"
 invariant = "Verifies pointer alignment and bounds inside allocated QueryServiceConfigW buffer before scanning for NUL terminator."
 owner = "endpoint"
 verification = ["cargo test -p grdr-os-service"]

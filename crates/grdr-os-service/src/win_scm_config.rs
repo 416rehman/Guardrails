@@ -157,7 +157,9 @@ pub(crate) fn query_and_verify_service_config(
     }
     let min_bytes = std::mem::size_of::<QUERY_SERVICE_CONFIGW>();
     let total_bytes = buf.len().saturating_mul(std::mem::size_of::<u64>());
-    if total_bytes < min_bytes {
+    let written_bytes = usize::try_from(written)
+        .map_err(|_| ServiceError::NotifyFailed("QueryServiceConfigW size overflow".to_owned()))?;
+    if written_bytes < min_bytes || total_bytes < min_bytes {
         return Err(ServiceError::NotifyFailed(
             "QueryServiceConfigW returned truncated struct".to_owned(),
         ));
@@ -166,7 +168,7 @@ pub(crate) fn query_and_verify_service_config(
     // SAFETY: `buf` is 8-byte aligned and holds at least `size_of::<QUERY_SERVICE_CONFIGW>()`.
     let cfg = unsafe { cfg_ptr.read() };
     let buf_start = buf.as_ptr() as usize;
-    let buf_end = buf_start.saturating_add(total_bytes);
+    let buf_end = buf_start.saturating_add(written_bytes.min(total_bytes));
     let raw_bin = read_bounded_wide_string(cfg.lpBinaryPathName, buf_start, buf_end)?;
     let raw_account = read_bounded_wide_string(cfg.lpServiceStartName, buf_start, buf_end)?;
     let expected_bin_str = expected.binary_path.to_string_lossy();

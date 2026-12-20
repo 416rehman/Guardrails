@@ -25,6 +25,7 @@ jobs:
       contents: read
     outputs:
       present: ${{ steps.check.outputs.present }}
+      run_fuzz: ${{ steps.scope.outputs.run_fuzz }}
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -32,6 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: toolchain
         uses: $/.github/actions/tree-paths
         with:
@@ -45,10 +47,34 @@ jobs:
         run: |
           python3 -I -B deploy/release/release_tools.py check-fuzz-parity --targets security/fuzz-targets.toml --build-script .clusterfuzzlite/build.sh
           echo "present=$([ -f .clusterfuzzlite/project.yaml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          run_fuzz=true
+          if [ "$EVENT" = pull_request ]; then
+            scope_out=""
+            status=0
+            scope_out=$(python3 -I -B .github/actions/ci-scope/ci_scope.py \
+              --mode fuzz \
+              --diff "$PR_BASE" "$PR_HEAD") || status=$?
+            if [ "$status" -eq 0 ]; then
+              case "$scope_out" in
+                run_fuzz=true) run_fuzz=true ;;
+                run_fuzz=false) run_fuzz=false ;;
+                *) echo "::warning::Unexpected ci_scope fuzz output; running fuzz" ;;
+              esac
+            else
+              echo "::warning::Cannot evaluate PR paths for fuzz scope (exit $status); running fuzz"
+            fi
+          fi
+          echo "run_fuzz=$run_fuzz" >> "$GITHUB_OUTPUT"
 
   fuzz:
     needs: targets
-    if: needs.targets.outputs.present == 'true'
+    if: needs.targets.outputs.present == 'true' && needs.targets.outputs.run_fuzz == 'true'
     name: ClusterFuzzLite (once fuzz targets exist)
     runs-on: ubuntu-26.04
     timeout-minutes: 90

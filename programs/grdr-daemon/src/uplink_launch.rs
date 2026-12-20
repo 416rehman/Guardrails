@@ -320,6 +320,7 @@ impl UplinkLauncher {
             link.trust.deployment_id.clone(),
             link.server_org_id.clone(),
         );
+        drain_pending_uplink_restart(state);
         let spawned = SupervisedChild::spawn(&spec, now_wall());
         let start_failure = {
             let Ok(mut slot) = state.uplink_child.lock() else {
@@ -483,6 +484,19 @@ fn retire_if_leaving_or_settled(state: &DaemonState, prev: Option<&FleetLink>, n
     };
     if should_retire {
         retire_uplink(state);
+    }
+}
+
+fn drain_pending_uplink_restart(state: &DaemonState) {
+    let pending = state
+        .uplink_child
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.pending_restart.take());
+    if let Some(Ok(mut child)) =
+        pending.and_then(crate::child_loop::slot_restart::PendingRestart::join)
+    {
+        child.kill_and_wait();
     }
 }
 
@@ -921,5 +935,37 @@ mod tests {
                 "user start must fail closed for `{bad:?}`"
             );
         }
+    }
+
+    #[test]
+    fn launch_joins_pending_uplink_restart_before_spawning() {
+        let daemon = TestDaemon::new();
+        daemon.write_record(&enrolled(SERVER, trusted()));
+        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_flag = std::sync::Arc::clone(&finished);
+        {
+            let mut slot = daemon.state.uplink_child.lock().expect("uplink slot");
+            slot.pending_restart =
+                crate::child_loop::slot_restart::PendingRestart::start(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    done_flag.store(true, std::sync::atomic::Ordering::Release);
+                    None
+                });
+        }
+        let mut uplink = launcher(Some("grdr-uplink-missing"));
+        uplink.start(&daemon.state, &[]).expect("start");
+        assert!(
+            finished.load(std::sync::atomic::Ordering::Acquire),
+            "launch must join pending_restart before spawning a new uplink"
+        );
+        assert!(
+            daemon
+                .state
+                .uplink_child
+                .lock()
+                .expect("uplink slot")
+                .pending_restart
+                .is_none()
+        );
     }
 }

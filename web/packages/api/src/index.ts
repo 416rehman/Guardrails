@@ -21,3 +21,4 @@ export {
   type UpdateRolePayload,
 } from "./client-roles";
 export type * from "./client-support";
+export type { AgentKindCount, InventorySummary } from "./client-inventory";
