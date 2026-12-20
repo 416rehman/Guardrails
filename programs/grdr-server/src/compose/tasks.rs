@@ -15,7 +15,7 @@ pub(super) fn start(
     state: &AppState,
     services: RuntimeServices,
     browser: &Listeners,
-    federation: &FederationState,
+    federation: Option<&FederationState>,
 ) -> Option<Notice> {
     let notice = services.start(state, starter);
     if let Some(operator) = &browser.operator {
@@ -29,7 +29,9 @@ pub(super) fn start(
     if let Some(console) = &browser.console {
         starter.start(Task::ConsoleSessionExpiry, || console.start_expiry_worker());
     }
-    starter.start(Task::FederationPrune, || federation.start_prune_worker());
+    if let Some(federation) = federation {
+        starter.start(Task::FederationPrune, || federation.start_prune_worker());
+    }
     starter.start(Task::StorageSchemaMonitor, || {
         state.monitor_storage_schema()
     });

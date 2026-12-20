@@ -9,7 +9,7 @@ use tracing::{error, info};
 
 use super::boot::Prepared;
 use crate::auth::AuthPlane;
-use crate::targets::{ListenerRole, TierRuntimes};
+use crate::targets::{ListenerRole, Task, TierRuntimes};
 use crate::tls_listener::Transport;
 use crate::{
     CODE_STARTUP_AUTH, access, console_launch, federation, listeners, router, shutdown, startup,
@@ -28,11 +28,23 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
         storage_mode,
         fips_report,
         tls_policy,
+        ca_pem,
         router: router_flags,
         federation_limits_file,
         console_url,
         _release_writer,
     } = prepared;
+    let serves_console = selection.runs_listener(ListenerRole::Api);
+    let serves_operator = selection.runs_listener(ListenerRole::Operator);
+    let runs_outbox = selection.runs_task(Task::OutboxDelivery);
+    let runs_pollers = selection.runs_task(Task::Pollers);
+    let runs_operator_bootstrap = selection.runs_task(Task::OperatorBootstrap);
+    let needs_console_browser = serves_console || selection.runs_task(Task::ConsoleSessionExpiry);
+    let needs_operator_browser = serves_operator
+        || runs_operator_bootstrap
+        || selection.runs_task(Task::OperatorSessionExpiry);
+    let needs_federation = serves_console || selection.runs_task(Task::FederationPrune);
+
     let tiers = match start_tiers(&selection, &state) {
         Ok(tiers) => tiers,
         Err(code) => return code,
@@ -42,32 +54,61 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
         Err(failure) => return failure.refuse("Failed resolving a listen address"),
     };
 
-    let (console_transport, operator_transport) = match startup::configure_transports(
-        &boot,
-        planned.console.addr(),
-        planned.operator.addr(),
-        &fips_report,
-        &tls_policy,
-    ) {
-        Ok((console, operator)) => match startup::gate_console_transport(&state, &boot, console) {
-            Ok(console) => (console, operator),
+    let console_transport = if serves_console {
+        match startup::configure_console_transport(
+            &boot,
+            planned.console.addr(),
+            &fips_report,
+            &tls_policy,
+        ) {
+            Ok(console) => match startup::gate_console_transport(&state, &boot, console) {
+                Ok(console) => console,
+                Err(code) => return code,
+            },
             Err(code) => return code,
-        },
-        Err(code) => return code,
+        }
+    } else {
+        Transport::LoopbackHttp
+    };
+    let operator_transport = if serves_operator {
+        match startup::configure_operator_transport(
+            &boot,
+            planned.operator.addr(),
+            &fips_report,
+            &tls_policy,
+        ) {
+            Ok(operator) => operator,
+            Err(code) => return code,
+        }
+    } else {
+        Transport::LoopbackHttp
     };
 
-    let allows_launch =
-        profile == ProfileKind::Embedded && matches!(console_transport, Transport::LoopbackHttp);
+    let allows_launch = serves_console
+        && profile == ProfileKind::Embedded
+        && matches!(console_transport, Transport::LoopbackHttp);
     let has_console_credential = startup::has_credential(&security, AuthPlane::Console);
     let local_launch = allows_launch && !has_console_credential;
-    let mut browser = match browser_cfg.build(
-        &state,
-        profile,
-        planned.console.addr(),
-        planned.operator.addr(),
-    ) {
-        Ok(browser) => browser,
-        Err(_) => return startup::invalid_browser_sign_in(),
+    let mut browser = if needs_console_browser || needs_operator_browser {
+        match browser_cfg.build(
+            &state,
+            profile,
+            planned.console.addr(),
+            planned.operator.addr(),
+        ) {
+            Ok(mut browser) => {
+                if !needs_console_browser {
+                    browser.console = None;
+                }
+                if !needs_operator_browser {
+                    browser.operator = None;
+                }
+                browser
+            }
+            Err(_) => return startup::invalid_browser_sign_in(),
+        }
+    } else {
+        crate::bff::config::Listeners::default()
     };
     if local_launch
         && browser
@@ -77,32 +118,47 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
         return startup::invalid_browser_sign_in();
     }
     let sign_in = startup::SignIn::of(&browser);
-    if let Err(code) =
-        startup::check_credentials(&security, sign_in, allows_launch, planned.operator.addr())
-    {
+    if let Err(code) = startup::check_credentials_for(
+        &security,
+        sign_in,
+        allows_launch,
+        planned.operator.addr(),
+        serves_console,
+        serves_operator,
+    ) {
         return code;
     }
-    let serves_console = selection.runs_listener(ListenerRole::Api);
     let needs_launch_link = local_launch && !sign_in.console && serves_console;
     if needs_launch_link
         && let Err(code) = startup::check_console_launch(&browser, &planned.console)
     {
         return code;
     }
-    let public_origin = match startup::console_origin(&browser, &boot, &planned.console) {
-        Ok(origin) => origin,
-        Err(code) => return code,
-    };
-    let federation =
-        match federation::load_limits(federation_limits_file.as_deref()).and_then(|limits| {
-            federation::FederationState::try_new(state.clone(), public_origin.url, limits)
-        }) {
-            Ok(federation) => federation,
-            Err(err) => return startup::federation_failure(&err),
+    let (public_origin, federation) = if needs_federation {
+        let public_origin = match startup::console_origin(&browser, &boot, &planned.console) {
+            Ok(origin) => origin,
+            Err(code) => return code,
         };
-    let feed_console_url = console_url.as_deref().or_else(|| boot.public_url_https());
-    if let Err(code) = startup::set_console_url(&state, feed_console_url) {
-        return code;
+        let federation =
+            match federation::load_limits(federation_limits_file.as_deref()).and_then(|limits| {
+                federation::FederationState::try_new(
+                    state.clone(),
+                    public_origin.url.clone(),
+                    limits,
+                )
+            }) {
+                Ok(federation) => federation,
+                Err(err) => return startup::federation_failure(&err),
+            };
+        (Some(public_origin), Some(federation))
+    } else {
+        (None, None)
+    };
+    if serves_console {
+        let feed_console_url = console_url.as_deref().or_else(|| boot.public_url_https());
+        if let Err(code) = startup::set_console_url(&state, feed_console_url) {
+            return code;
+        }
     }
     let launch_code = if needs_launch_link {
         match console_launch::LaunchCode::new(&state.limits.server.rest) {
@@ -119,27 +175,41 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
         None
     };
     // Opening the delivery store writes, so it comes after every step that only checks.
-    let integrations = match startup::prepare_integrations(
+    let integration_scope = startup::IntegrationScope {
+        check_operator_bootstrap: runs_operator_bootstrap,
+        check_device_credentials: serves_console,
+        load_pollers: runs_pollers,
+        load_hooks_and_callbacks: serves_console,
+        open_outbox: runs_outbox || runs_pollers,
+    };
+    let integrations = match startup::prepare_integrations_for(
         &state,
         browser.operator.as_deref(),
         security.enroll_token.as_deref(),
+        integration_scope,
     ) {
         Ok(integrations) => integrations,
         Err(code) => return code,
     };
 
-    let router_listener =
-        match router::bind_embedded(&selection, &router_flags, &boot, &fips_report, &tls_policy)
-            .await
-        {
-            Ok(listener) => listener,
-            Err(code) => return code,
-        };
+    let router_listener = match router::bind_embedded(
+        &selection,
+        &router_flags,
+        &security.trusted_proxies,
+        &boot,
+        &fips_report,
+        &tls_policy,
+    )
+    .await
+    {
+        Ok(listener) => listener,
+        Err(code) => return code,
+    };
     let bound = match listeners::bind(
         &planned,
         listeners::Serves {
             console: serves_console,
-            operator: selection.runs_listener(ListenerRole::Operator),
+            operator: serves_operator,
         },
     )
     .await
@@ -148,7 +218,7 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
         Err(failure) => return failure.refuse("Failed binding a listener"),
     };
     let console_address = match bound.console.as_ref().map(|l| l.local_addr()).transpose() {
-        Ok(address) => address.unwrap_or_else(|| planned.console.addr()),
+        Ok(address) => address,
         Err(_) => {
             error!(
                 code = CODE_STARTUP_AUTH,
@@ -158,7 +228,7 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
         }
     };
     let operator_address = match bound.operator.as_ref().map(|l| l.local_addr()).transpose() {
-        Ok(address) => address.unwrap_or_else(|| planned.operator.addr()),
+        Ok(address) => address,
         Err(_) => {
             error!(
                 code = CODE_STARTUP_AUTH,
@@ -167,22 +237,28 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // A port-0 listen learns its port once bound, and a listen name may bind a later address.
-    // The checks judged every such address, and the launch realm was proved movable.
-    match startup::follow_bound_console(
-        &mut browser,
-        &boot,
-        public_origin.follows_listen,
-        planned.console.addr(),
-        console_address,
-    ) {
-        Ok(Some(issuer)) => federation.set_issuer(issuer).await,
-        Ok(None) => {}
-        Err(code) => return code,
+    if let (Some(bound_console), Some(origin)) = (console_address, public_origin.as_ref()) {
+        // A port-0 listen learns its port once bound, and a listen name may bind a later address.
+        // The checks judged every such address, and the launch realm was proved movable.
+        match startup::follow_bound_console(
+            &mut browser,
+            &boot,
+            origin.follows_listen,
+            planned.console.addr(),
+            bound_console,
+        ) {
+            Ok(Some(issuer)) => {
+                if let Some(federation) = federation.as_ref() {
+                    federation.set_issuer(issuer).await;
+                }
+            }
+            Ok(None) => {}
+            Err(code) => return code,
+        }
     }
-    let launch_link = if let Some(code) = launch_code {
+    let launch_link = if let (Some(code), Some(bound_console)) = (launch_code, console_address) {
         let Some((launch, link)) = console_launch::ConsoleLaunch::prepare_for_server(
-            console_address,
+            bound_console,
             code,
             boot.api.web_dir.as_deref(),
             browser.console.clone(),
@@ -198,50 +274,75 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
     } else {
         None
     };
-    let services = match startup::prepare_runtime_services(
+    let service_scope = startup::RuntimeServiceScope {
+        register_deployment_key: serves_console,
+        install_outbox: runs_outbox || integrations.outbox.is_some(),
+        build_pollers: runs_pollers,
+        start_event_feed: serves_console || runs_outbox,
+        issue_operator_bootstrap: runs_operator_bootstrap,
+    };
+    let services = match startup::prepare_runtime_services_for(
         &state,
         browser.operator.as_deref(),
         security.enroll_token.as_deref(),
         integrations,
+        service_scope,
     )
     .await
     {
         Ok(services) => services,
         Err(code) => return code,
     };
-    access::custom_roles::recover_pending_audit(&state).await;
-    access::custom_roles::warn_unresolved(&state);
+    if serves_console {
+        access::custom_roles::recover_pending_audit(&state).await;
+        access::custom_roles::warn_unresolved(&state);
+    }
     let starter = crate::targets::TaskStarter::new(Arc::clone(&selection), tiers.clone());
-    let bootstrap_notice = super::tasks::start(&starter, &state, services, &browser, &federation);
-    let cell_guard = match router::cell_guard(&router_flags) {
-        Ok(guard) => guard,
-        Err(err) => {
-            error!(code = %err.code, message = %err.message, "Invalid cell router configuration");
-            return ExitCode::FAILURE;
+    let bootstrap_notice =
+        super::tasks::start(&starter, &state, services, &browser, federation.as_ref());
+    let cell_guard = if serves_console {
+        match router::cell_guard(router::CellGuardSettings {
+            flags: &router_flags,
+            profile,
+            ca_pem: ca_pem.as_deref().map(str::as_bytes),
+            fips_mode: fips_report.startup_mode,
+            trusted_proxies: &security.trusted_proxies,
+            table: Arc::new(selection.table().clone()),
+        }) {
+            Ok(guard) => guard,
+            Err(err) => {
+                error!(code = %err.code, message = %err.message, "Invalid cell router configuration");
+                return ExitCode::FAILURE;
+            }
         }
+    } else {
+        None
     };
-    let (console_router, operator_router) = match startup::build_server_routers(
+    let tiers_for_shutdown = tiers.clone();
+    let layers = crate::targets::TargetLayers::new(Arc::clone(&selection), tiers);
+    let (console_router, operator_router) = match startup::build_server_routers_for(
         &state,
         &boot,
         browser,
         security,
-        federation,
-        &crate::targets::TargetLayers::new(Arc::clone(&selection), tiers),
+        startup::RouterBuildOptions {
+            serves_console,
+            serves_operator,
+            federation,
+            cell_guard,
+            layers: &layers,
+        },
     ) {
         Ok(routers) => routers,
         Err(code) => return code,
-    };
-    let console_router = match &cell_guard {
-        Some(guard) => guard.wrap(console_router),
-        None => console_router,
     };
 
     let brand_name = grdr_schema::brand::embedded().map_or(grdr_strings::BRAND_NAME, |b| {
         b.identity.product_name.as_str()
     });
     info!(
-        bind = %console_address,
-        operator_bind = %operator_address,
+        bind = ?console_address,
+        operator_bind = ?operator_address,
         management_bind = ?boot.management_listen,
         profile = %profile.as_str(),
         storage = %storage_mode.label(),
@@ -249,7 +350,7 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
         web_dir = ?boot.api.web_dir,
         operator_web_dir = ?boot.operator.web_dir,
         targets = %selection.describe(),
-        "{brand_name} Console and isolated Operator Plane listeners ready"
+        "{brand_name} server targets ready"
     );
     if let Some(notice) = bootstrap_notice {
         notice.announce();
@@ -286,6 +387,9 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
     };
     let drain = std::time::Duration::from_millis(state.limits.server.rest.shutdown_drain_ms);
     let served = shutdown.serve(servers, drain).await;
+    if let Some(tiers) = tiers_for_shutdown {
+        tiers.shutdown_async(drain).await;
+    }
     if let Err(err) = served {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;

@@ -489,3 +489,25 @@ test("ARCH-014 scans every non-test line of a tier 0 module", () => {
   assert.equal(errors.length, 1);
   assert.match(errors[0], /decide\.rs is a tier 0 module and names crate::store/);
 });
+
+test("ARCH-014 checks every matching fn declaration and requires tier 0 path coverage", () => {
+  const duplicate = src([
+    "#[cfg(unix)]",
+    "fn decide() {}",
+    "#[cfg(windows)]",
+    "fn decide() {",
+    "    let _ = grdr_lake::open();",
+    "}",
+  ]);
+  const errors = tier0Errors(duplicate, {});
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /names grdr_lake/);
+
+  const uncovered = validateTier0NoPort(
+    { forbidden: TIER0_FORBIDDEN, handler: [{ file: TIER0_FILE, name: "decide", path: "/a" }] },
+    [{ file: TIER0_FILE, content: "fn decide() {}\n" }],
+    [{ name: "decide", tier: 0, paths: ["/a", "/b"] }],
+  );
+  assert.equal(uncovered.length, 1);
+  assert.match(uncovered[0], /path \/b has no handler entry/);
+});

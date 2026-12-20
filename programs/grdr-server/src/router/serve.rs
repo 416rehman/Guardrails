@@ -1,34 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fs::File;
 use std::future::Future;
-use std::io;
+use std::io::{self, Read as _};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use grdr_crypto::{FipsSelfTestReport, FipsTlsPolicy};
+use grdr_crypto::{FipsSelfTestReport, FipsStartupMode, FipsTlsPolicy};
 use grdr_model::CodedError;
+use grdr_ports::ProfileKind;
 use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
-use grdr_server_config::BootConfig;
+use grdr_server_config::{BootConfig, BootFileKind};
 use tokio::net::TcpListener;
 use tracing::{error, info};
+use zeroize::Zeroizing;
 
-use super::client::RouterClient;
+use super::CODE_ROUTER_CONFIG;
+use super::client::{RouterClient, RouterClientConfig};
 use super::declaration::DirectoryDeclaration;
 use super::directory::Directory;
 use super::fanout::{DirectoryShard, FanOut, FanOutBounds};
 use super::flags::RouterFlags;
-use super::guard::CellGuard;
+use super::guard::{CellGuard, CellGuardControls};
 use super::route::RouteSigner;
-use super::service::{Caching, RouterState, router_app};
-use super::{CODE_ROUTER_CONFIG, CODE_ROUTER_DIRECTORY};
+use super::service::{Caching, RouterState, ShardedLimiter, router_app};
+use crate::auth::SecretToken;
+use crate::device_auth::{TrustedProxyCidr, parse_trusted_proxies};
 use crate::listeners;
-use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::shutdown::Shutdown;
-use crate::targets::{ListenerRole, Selection};
+use crate::targets::{ListenerRole, Selection, TargetTable};
 use crate::tls_listener::Transport;
+
+const PROVIDER_TOKEN_MAX_BYTES: u64 = 4096;
 
 /// The router target bound to its listener inside a process that also runs other targets.
 pub(crate) struct EmbeddedRouter {
@@ -41,6 +48,7 @@ pub(crate) struct EmbeddedRouter {
 pub(crate) async fn bind_embedded(
     selection: &Selection,
     flags: &RouterFlags,
+    trusted_proxies: &[String],
     boot: &BootConfig,
     fips_report: &FipsSelfTestReport,
     tls_policy: &FipsTlsPolicy,
@@ -48,16 +56,25 @@ pub(crate) async fn bind_embedded(
     if !selection.runs_listener(ListenerRole::Router) {
         return Ok(None);
     }
+    if let Err(err) = flags.validate_partial() {
+        return Err(refuse(&err));
+    }
     let limits = load_limits().map_err(|err| refuse(&err))?;
-    let app = build_app(flags, &limits).map_err(|err| refuse(&err))?;
+    let proxies = parse_proxies(trusted_proxies).map_err(|err| refuse(&err))?;
+    let app = build_app(flags, &limits, proxies).map_err(|err| refuse(&err))?;
     let Some(bind) = flags.router_bind.as_deref() else {
         return Err(refuse(&missing("--router-bind")));
     };
     let address = listeners::resolve_listen("server.router.listen", bind)
         .await
         .map_err(|failure| failure.refuse("Failed resolving the router listen address"))?;
-    let transport =
-        crate::startup::configure_router_transport(boot, address.addr(), fips_report, tls_policy)?;
+    let transport = crate::startup::configure_router_transport(
+        boot,
+        flags,
+        address.addr(),
+        fips_report,
+        tls_policy,
+    )?;
     let listener = listeners::bind_listen("server.router.listen", &address)
         .await
         .map_err(|failure| failure.refuse("Failed binding the router listener"))?;
@@ -90,6 +107,7 @@ pub(crate) async fn serve_embedded(
 /// and signing key.
 pub(crate) async fn run_standalone(
     flags: &RouterFlags,
+    trusted_proxies: &[String],
     boot: &BootConfig,
     fips_report: &FipsSelfTestReport,
     tls_policy: &FipsTlsPolicy,
@@ -99,7 +117,16 @@ pub(crate) async fn run_standalone(
             Ok(selection) => selection,
             Err(err) => return refuse(&err),
         };
-    let router = match bind_embedded(&selection, flags, boot, fips_report, tls_policy).await {
+    let router = match bind_embedded(
+        &selection,
+        flags,
+        trusted_proxies,
+        boot,
+        fips_report,
+        tls_policy,
+    )
+    .await
+    {
         Ok(router) => router,
         Err(code) => return code,
     };
@@ -121,10 +148,7 @@ pub(crate) async fn run_standalone(
 }
 
 /// Replaces the first directory shard with the declaration file, then ends the process.
-pub(crate) fn import_directory(
-    flags: &RouterFlags,
-    declaration_file: &std::path::Path,
-) -> ExitCode {
+pub(crate) fn import_directory(flags: &RouterFlags, declaration_file: &Path) -> ExitCode {
     let result = load_limits().and_then(|limits| {
         let shard = flags
             .router_directory
@@ -133,14 +157,8 @@ pub(crate) fn import_directory(
         let declaration = DirectoryDeclaration::read(
             declaration_file,
             limits.server.router.directory_file_max_bytes,
+            limits.server.router.directory_organisations_max,
         )?;
-        if declaration.organisation.len() > limits.server.router.directory_organisations_max {
-            return Err(CodedError::new(
-                CODE_ROUTER_DIRECTORY,
-                "The directory declaration holds more organisations than the router allows.",
-                "Split the directory into shards, one per region.",
-            ));
-        }
         Directory::open(shard)?.replace(&declaration)
     });
     match result {
@@ -152,29 +170,70 @@ pub(crate) fn import_directory(
     }
 }
 
-/// The check a cell runs on every request that names an organisation, when the operator set
-/// this cell up behind a router.
-pub(crate) fn cell_guard(flags: &RouterFlags) -> Result<Option<CellGuard>, CodedError> {
+/// What a cell needs to configure its [`CellGuard`] against a router.
+pub(crate) struct CellGuardSettings<'a> {
+    pub(crate) flags: &'a RouterFlags,
+    pub(crate) profile: ProfileKind,
+    pub(crate) ca_pem: Option<&'a [u8]>,
+    pub(crate) fips_mode: FipsStartupMode,
+    pub(crate) trusted_proxies: &'a [String],
+    pub(crate) table: Arc<TargetTable>,
+}
+
+/// The check a cell runs on authenticated non-Tier-0 requests that name an organisation, when
+/// the operator set this cell up behind a router.
+pub(crate) fn cell_guard(settings: CellGuardSettings<'_>) -> Result<Option<CellGuard>, CodedError> {
+    settings.flags.validate_partial()?;
     let (Some(cell_id), Some(origin), Some(key)) = (
-        flags.cell_id.as_deref(),
-        flags.cell_router_url.as_deref(),
-        flags.cell_router_key.as_deref(),
+        settings.flags.cell_id.as_deref(),
+        settings.flags.cell_router_url.as_deref(),
+        settings.flags.cell_router_key.as_deref(),
     ) else {
         return Ok(None);
     };
     let limits = load_limits()?;
     let router = &limits.server.router;
-    let client = RouterClient::new(
+    let rest = &limits.server.rest;
+    let client = RouterClient::new(RouterClientConfig {
         origin,
-        key,
-        Duration::from_millis(router.fanout_timeout_ms),
-        router.route_cache_entries,
-        router.route_stale_if_error_secs,
-    )?;
-    Ok(Some(CellGuard::new(cell_id, Arc::new(client))))
+        public_key_b64: key,
+        timeout: Duration::from_millis(router.fanout_timeout_ms),
+        max_response_bytes: router.response_max_bytes,
+        max_clock_skew_secs: router.max_clock_skew_secs,
+        max_ttl_secs: router.route_ttl_secs,
+        negative_ttl_secs: router.negative_cache_ttl_secs,
+        capacity: router.route_cache_entries,
+        stale_if_error_s: router.route_stale_if_error_secs,
+        ca_pem: settings.ca_pem,
+        fips_mode: settings.fips_mode,
+        allow_plaintext_loopback: settings.profile == ProfileKind::Embedded,
+    })?;
+    let window_secs = i64::try_from(router.lookup_rate_window_secs).unwrap_or(i64::MAX);
+    let limiter = ShardedLimiter::new(
+        "_cell_guard",
+        router.lookup_rate_per_window,
+        window_secs,
+        rest.rate_limit_buckets,
+        rest.shed_bulk_percent,
+        rest.shed_standard_percent,
+    );
+    let trusted_proxies = Arc::new(parse_proxies(settings.trusted_proxies)?);
+    Ok(Some(CellGuard::with_controls(
+        cell_id,
+        Arc::new(client),
+        CellGuardControls {
+            table: settings.table,
+            limiter,
+            trusted_proxies,
+        },
+    )))
 }
 
-pub(super) fn build_app(flags: &RouterFlags, limits: &LimitsConfig) -> Result<Router, CodedError> {
+pub(super) fn build_app(
+    flags: &RouterFlags,
+    limits: &LimitsConfig,
+    trusted_proxies: Vec<TrustedProxyCidr>,
+) -> Result<Router, CodedError> {
     let router = &limits.server.router;
     let rest = &limits.server.rest;
     let key_file = flags
@@ -190,9 +249,15 @@ pub(super) fn build_app(flags: &RouterFlags, limits: &LimitsConfig) -> Result<Ro
         .map(|path| Directory::open(path).map(|d| Arc::new(d) as Arc<dyn DirectoryShard>))
         .collect::<Result<Vec<_>, _>>()?;
     let signer = RouteSigner::open(key_file, router.route_ttl_secs)?;
+    let provider_token = flags
+        .router_provider_token_file
+        .as_deref()
+        .map(read_provider_token)
+        .transpose()?;
     info!(
         router_key = %signer.public_key_b64(),
         shards = shards.len(),
+        provider_lookup_enabled = provider_token.is_some(),
         "Pin this router key in every cell with --cell-router-key"
     );
     let window_secs = i64::try_from(router.lookup_rate_window_secs).unwrap_or(i64::MAX);
@@ -205,21 +270,70 @@ pub(super) fn build_app(flags: &RouterFlags, limits: &LimitsConfig) -> Result<Ro
             },
         )),
         signer: Arc::new(signer),
-        limiter: TenantRateLimiter::new(RateLimitConfig {
-            window_seconds: window_secs,
-            default_limit: router.lookup_rate_per_window,
-            max_buckets: rest.rate_limit_buckets,
-            bulk_shed_percent: rest.shed_bulk_percent,
-            standard_shed_percent: rest.shed_standard_percent,
-        }),
+        limiter: ShardedLimiter::new(
+            "_router_lookup",
+            router.lookup_rate_per_window,
+            window_secs,
+            rest.rate_limit_buckets,
+            rest.shed_bulk_percent,
+            rest.shed_standard_percent,
+        ),
+        trusted_proxies: Arc::new(trusted_proxies),
+        provider_token,
+        provider_routes_max: router.provider_routes_max,
         caching: Caching {
             max_age_s: router.route_ttl_secs,
             stale_if_error_s: router.route_stale_if_error_secs,
         },
-        lookup_rate_per_window: router.lookup_rate_per_window,
-        window_secs,
-        max_body_bytes: rest.min_body_bytes,
+        max_body_bytes: router.request_max_bytes,
     }))
+}
+
+fn read_provider_token(path: &Path) -> Result<SecretToken, CodedError> {
+    let file = File::open(path).map_err(|err| {
+        CodedError::new(
+            CODE_ROUTER_CONFIG,
+            format!("The router provider token file could not be opened: {err}."),
+            "Check that --router-provider-token-file is readable and private to the router.",
+        )
+    })?;
+    crate::boot_config::verify_boot_file_trust(&file, path, BootFileKind::Secret)?;
+    let mut text = Zeroizing::new(String::new());
+    file.take(PROVIDER_TOKEN_MAX_BYTES.saturating_add(1))
+        .read_to_string(&mut text)
+        .map_err(|err| {
+            CodedError::new(
+                CODE_ROUTER_CONFIG,
+                format!("The router provider token file could not be read: {err}."),
+                "Check that --router-provider-token-file contains a valid UTF-8 bearer token.",
+            )
+        })?;
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > PROVIDER_TOKEN_MAX_BYTES {
+        return Err(CodedError::new(
+            CODE_ROUTER_CONFIG,
+            "The router provider token file exceeds 4096 bytes.",
+            "Store a single bearer token in --router-provider-token-file.",
+        ));
+    }
+    let trimmed = Zeroizing::new(text.trim().to_owned());
+    if !grdr_server_config::valid_bearer_token(&trimmed) {
+        return Err(CodedError::new(
+            CODE_ROUTER_CONFIG,
+            "The router provider token file does not contain a valid bearer token.",
+            "Write a valid bearer token with no whitespace to --router-provider-token-file.",
+        ));
+    }
+    Ok(SecretToken::from_zeroizing(trimmed))
+}
+
+fn parse_proxies(raw: &[String]) -> Result<Vec<TrustedProxyCidr>, CodedError> {
+    parse_trusted_proxies(raw).map_err(|reason| {
+        CodedError::new(
+            CODE_ROUTER_CONFIG,
+            format!("Invalid --trusted-proxies entry: {reason}."),
+            "Provide CIDR entries or IP addresses for trusted proxies.",
+        )
+    })
 }
 
 fn load_limits() -> Result<LimitsConfig, CodedError> {

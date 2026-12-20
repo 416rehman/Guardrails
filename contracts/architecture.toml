@@ -130,13 +130,21 @@ os_adapters = [
 # target; `all` runs every target that is not `optional`, plus an optional one when it is
 # configured. `tier` picks the runtime of the `all` shape and the admission budget of
 # `[server.tier<N>]` in limits.toml. `listener` names the listener the target's `paths` are served
-# on, and a request belongs to the target whose longest path prefix matches it. `tasks` are the
-# background tasks the target owns: a task runs only in a process that runs its target.
+# on; entries ending in `/` or `.` are prefix matches and all other entries are exact matches. A
+# request belongs to the target whose longest matching path wins. `tasks` are the background tasks
+# the target owns: a task runs only in a process that runs its target.
+#
+# Phased subset: this table covers the targets currently wired in `grdr-server`. Future targets
+# named in docs/design/20 section 1 (`gateway`, `content`, `detect`, `identity`, `keys`, `audit`,
+# `review`) remain deferred until their subsystems split out.
 [[server_target]]
 name = "decide"
 tier = 0
 listener = "api"
-paths = ["/grdr.api.verdict.v1alpha1.VerdictService/Evaluate"]
+paths = [
+  "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+  "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
+]
 tasks = []
 
 [[server_target]]
@@ -200,6 +208,8 @@ listener = "api"
 paths = ["/grdr.api.activity.v1alpha1.", "/grdr.api.surfaces.v1alpha1."]
 tasks = []
 
+# Catch-all for Console/API routes, including all `/v1/` REST endpoints other than
+# `/v1/enrolment/verify`, which intentionally fall back to tier 2 until split by handler class.
 [[server_target]]
 name = "api"
 tier = 2
@@ -216,11 +226,12 @@ tasks = []
 optional = true
 
 # ARCH-014 `tier0-no-port` (docs/design/03 register, docs/design/20 section 1): no relational,
-# bus, lake or blob port handle is reachable from a tier 0 request handler; its writes go to the
-# tier 1 outbox. `forbidden` lists identifiers by prefix. `modules` are source prefixes whose
-# non-test code may name none of them (a tier 0 target module goes here when it holds handlers). Each `handler` is one function whose signature and body
-# may name none of them; a handler that still does carries the issue that removes the coupling in
-# `tracked`, and the check fails once a tracked handler is clean, so the list only shrinks.
+# bus, lake, blob, network, egress or filesystem handle is reachable from a tier 0 request handler;
+# its writes go to the tier 1 outbox. `forbidden` lists identifiers by prefix. `modules` are source
+# prefixes whose non-test code may name none of them (a tier 0 target module goes here when it holds
+# handlers). Each `handler` covers one function (all matching `fn` declarations in `file`) and its
+# tier 0 `path`; a handler that still names a forbidden API carries the issue removing the coupling
+# in `tracked`, and the check fails once it is clean, so the list only shrinks.
 [tier0_no_port]
 forbidden = [
   "AppState",
@@ -229,6 +240,12 @@ forbidden = [
   "grdr_bus_",
   "grdr_lake",
   "grdr_blob",
+  "grdr_egress",
+  "reqwest",
+  "tokio::net",
+  "std::net",
+  "std::fs",
+  "tokio::fs",
   "crate::store",
 ]
 modules = []
@@ -236,29 +253,35 @@ modules = []
 [[tier0_no_port.handler]]
 file = "programs/grdr-server/src/rpc/verdict.rs"
 name = "evaluate"
+path = "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate"
 tracked = "#1225"
 
 [[tier0_no_port.handler]]
 file = "programs/grdr-server/src/rpc/verdict.rs"
 name = "evaluate_browser"
+path = "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser"
 tracked = "#1225"
 
 [[tier0_no_port.handler]]
 file = "programs/grdr-server/src/rpc/response.rs"
 name = "decide_approval"
+path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval"
 tracked = "#1225"
 
 [[tier0_no_port.handler]]
 file = "programs/grdr-server/src/rpc/response.rs"
 name = "list_approvals"
+path = "/grdr.api.response.v1alpha1.ResponseService/ListApprovals"
 tracked = "#1225"
 
 [[tier0_no_port.handler]]
 file = "programs/grdr-server/src/rpc/response.rs"
 name = "get_kill_switch"
+path = "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch"
 tracked = "#1225"
 
 [[tier0_no_port.handler]]
 file = "programs/grdr-server/src/rpc/response.rs"
 name = "set_kill_switch"
+path = "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch"
 tracked = "#1225"

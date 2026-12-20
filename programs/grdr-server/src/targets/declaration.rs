@@ -111,11 +111,18 @@ impl Tier {
 }
 
 impl TargetDecl {
-    /// The length of the longest of this target's path prefixes that `path` starts with.
+    /// The length of the longest declared path entry that matches `path`. Entries ending with
+    /// `/` or `.` match by prefix; all other entries require an exact match.
     fn claim_len(&self, path: &str) -> Option<usize> {
         self.paths
             .iter()
-            .filter(|prefix| path.starts_with(prefix.as_str()))
+            .filter(|entry| {
+                if entry.ends_with('/') || entry.ends_with('.') {
+                    path.starts_with(entry.as_str())
+                } else {
+                    path == entry.as_str()
+                }
+            })
             .map(String::len)
             .max()
     }

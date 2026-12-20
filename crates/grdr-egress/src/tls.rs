@@ -121,6 +121,30 @@ pub fn tls_client_config_with_roots(
     Ok(Arc::new(cfg))
 }
 
+/// Builds TLS client settings for `startup_mode`, trusting only `ca_pem` when supplied and
+/// platform roots otherwise.
+pub fn tls_client_config_for_mode(
+    startup_mode: FipsStartupMode,
+    ca_pem: Option<&[u8]>,
+) -> Result<Arc<ClientConfig>, EgressError> {
+    let provider = rustls_provider_for_mode(startup_mode)?;
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| EgressError::Settings(format!("TLS protocol setup failed: {e}")))?;
+    let cfg = match ca_pem {
+        Some(pem) => {
+            let certs = parse_pem_ca_roots(pem)?;
+            let roots = root_store_from_certs(&certs)?;
+            builder.with_root_certificates(roots).with_no_client_auth()
+        }
+        None => builder
+            .with_platform_verifier()
+            .map_err(|e| EgressError::Settings(format!("TLS verifier setup failed: {e}")))?
+            .with_no_client_auth(),
+    };
+    Ok(Arc::new(cfg))
+}
+
 /// Connects to the first pinned address.
 pub async fn connect_tcp(
     target: &PinnedSocket,

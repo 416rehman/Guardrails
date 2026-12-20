@@ -8,7 +8,9 @@ use std::time::Duration;
 use grdr_model::CodedError;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use tracing::warn;
 
+use super::declaration::ShardState;
 use super::directory::{Directory, OrganisationRoute};
 
 /// A directory shard a router reads. A shard is one region's directory; the router never
@@ -16,7 +18,11 @@ use super::directory::{Directory, OrganisationRoute};
 pub(crate) trait DirectoryShard: Send + Sync + 'static {
     fn name(&self) -> &str;
     fn home_route(&self, organisation_id: &str) -> Result<Option<OrganisationRoute>, CodedError>;
-    fn provider_routes(&self, provider_id: &str) -> Result<Vec<OrganisationRoute>, CodedError>;
+    fn provider_routes(
+        &self,
+        provider_id: &str,
+        limit: usize,
+    ) -> Result<Vec<OrganisationRoute>, CodedError>;
 }
 
 /// The bounds of one read across shards, from `[server.router]` of `contracts/limits.toml`.
@@ -34,11 +40,13 @@ pub(crate) struct Gathered {
     pub(crate) unavailable: Vec<String>,
 }
 
-/// A read of every shard at once, at most `parallel_max` in flight.
+/// Reads across shards with separate concurrency budgets so provider fan-out cannot starve
+/// single-organisation lookups.
 pub(crate) struct FanOut {
     shards: Vec<Arc<dyn DirectoryShard>>,
     bounds: FanOutBounds,
-    slots: Arc<Semaphore>,
+    org_slots: Arc<Semaphore>,
+    provider_slots: Arc<Semaphore>,
 }
 
 impl DirectoryShard for Directory {
@@ -50,15 +58,21 @@ impl DirectoryShard for Directory {
         Directory::home_route(self, organisation_id)
     }
 
-    fn provider_routes(&self, provider_id: &str) -> Result<Vec<OrganisationRoute>, CodedError> {
-        Directory::provider_routes(self, provider_id)
+    fn provider_routes(
+        &self,
+        provider_id: &str,
+        limit: usize,
+    ) -> Result<Vec<OrganisationRoute>, CodedError> {
+        Directory::provider_routes(self, provider_id, limit)
     }
 }
 
 impl FanOut {
     pub(crate) fn new(shards: Vec<Arc<dyn DirectoryShard>>, bounds: FanOutBounds) -> Self {
+        let parallel = bounds.parallel_max.max(1);
         Self {
-            slots: Arc::new(Semaphore::new(bounds.parallel_max)),
+            org_slots: Arc::new(Semaphore::new(parallel)),
+            provider_slots: Arc::new(Semaphore::new(parallel)),
             shards,
             bounds,
         }
@@ -66,7 +80,7 @@ impl FanOut {
 
     pub(crate) async fn organisation(&self, organisation_id: &str) -> Gathered {
         let id = organisation_id.to_owned();
-        self.gather(move |shard| {
+        self.gather(&self.org_slots, move |shard| {
             shard
                 .home_route(&id)
                 .map(|route| route.into_iter().collect())
@@ -74,12 +88,15 @@ impl FanOut {
         .await
     }
 
-    pub(crate) async fn provider(&self, provider_id: &str) -> Gathered {
+    pub(crate) async fn provider(&self, provider_id: &str, limit: usize) -> Gathered {
         let id = provider_id.to_owned();
-        self.gather(move |shard| shard.provider_routes(&id)).await
+        self.gather(&self.provider_slots, move |shard| {
+            shard.provider_routes(&id, limit)
+        })
+        .await
     }
 
-    async fn gather<F>(&self, read: F) -> Gathered
+    async fn gather<F>(&self, pool: &Arc<Semaphore>, read: F) -> Gathered
     where
         F: Fn(&dyn DirectoryShard) -> Result<Vec<OrganisationRoute>, CodedError>
             + Clone
@@ -89,7 +106,7 @@ impl FanOut {
         let mut reads = JoinSet::new();
         for (index, shard) in self.shards.iter().enumerate() {
             let shard = Arc::clone(shard);
-            let slots = Arc::clone(&self.slots);
+            let slots = Arc::clone(pool);
             let read = read.clone();
             let timeout = self.bounds.timeout;
             reads.spawn(async move {
@@ -128,19 +145,46 @@ impl FanOut {
     }
 }
 
-/// Merges shard answers, given in shard order, on `organisation_id`: the first shard to name an
-/// organisation owns it.
+/// Merges shard answers on `organisation_id`, keeping the highest `directory_rev` and preferring
+/// `active` over `draining` when revisions match. Logs conflicts across shards.
 fn merge(answers: Vec<(usize, String, Option<Vec<OrganisationRoute>>)>) -> Gathered {
     let mut merged: BTreeMap<String, OrganisationRoute> = BTreeMap::new();
     let mut unavailable = Vec::new();
-    for (_, name, rows) in answers {
+    for (_, shard_name, rows) in answers {
         match rows {
             Some(rows) => {
                 for route in rows {
-                    merged.entry(route.organisation_id.clone()).or_insert(route);
+                    match merged.get_mut(&route.organisation_id) {
+                        None => {
+                            merged.insert(route.organisation_id.clone(), route);
+                        }
+                        Some(existing) => {
+                            let same_target = existing.cell_id == route.cell_id
+                                && existing.cell_origin == route.cell_origin
+                                && existing.state == route.state;
+                            if !same_target {
+                                warn!(
+                                    organisation_id = %route.organisation_id,
+                                    shard = %shard_name,
+                                    existing_cell = %existing.cell_id,
+                                    existing_rev = existing.directory_rev,
+                                    candidate_cell = %route.cell_id,
+                                    candidate_rev = route.directory_rev,
+                                    "Conflicting organisation routes across directory shards"
+                                );
+                            }
+                            let newer = route.directory_rev > existing.directory_rev;
+                            let active_tiebreak = route.directory_rev == existing.directory_rev
+                                && existing.state == ShardState::Draining
+                                && route.state == ShardState::Active;
+                            if newer || active_tiebreak {
+                                *existing = route;
+                            }
+                        }
+                    }
                 }
             }
-            None => unavailable.push(name),
+            None => unavailable.push(shard_name),
         }
     }
     Gathered {

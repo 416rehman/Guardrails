@@ -10,6 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::post;
+use grdr_crypto::FipsStartupMode;
 use grdr_model::CodedError;
 use grdr_proto::canonical::fleet::{
     LookupOrganisationRouteResponse, LookupProviderRoutesResponse, Route,
@@ -17,8 +18,8 @@ use grdr_proto::canonical::fleet::{
 use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
 use tower::ServiceExt as _;
 
-use super::client::RouterClient;
-use super::declaration::DirectoryDeclaration;
+use super::client::{RouterClient, RouterClientConfig};
+use super::declaration::{DirectoryDeclaration, ShardState, validate_origin};
 use super::directory::{Directory, OrganisationRoute};
 use super::fanout::{DirectoryShard, FanOut, FanOutBounds};
 use super::flags::RouterFlags;
@@ -26,6 +27,9 @@ use super::guard::{CellGuard, ORGANISATION_HEADER};
 use super::route::{RouteRefusal, RouteSigner, verify_route};
 use super::serve::build_app;
 use super::service::{LOOKUP_ORGANISATION_ROUTE_PATH, LOOKUP_PROVIDER_ROUTES_PATH};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
+
+const TEST_PROVIDER_TOKEN: &str = "provider-router-secret-token-for-tests-1234";
 
 const DECLARATION: &str = r#"
 [[cell]]
@@ -81,6 +85,13 @@ impl Scratch {
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
+
+    fn write_secret(&self, name: &str, content: &str) -> PathBuf {
+        let path = self.path(name);
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(&path, content.as_bytes())
+            .expect("write secret");
+        path
+    }
 }
 
 impl Drop for Scratch {
@@ -104,11 +115,17 @@ fn directory(scratch: &Scratch, name: &str) -> Directory {
 }
 
 fn flags(scratch: &Scratch, shards: &[&str]) -> RouterFlags {
+    let token_file = scratch.write_secret("provider.token", TEST_PROVIDER_TOKEN);
     RouterFlags {
         router_bind: None,
         router_directory: shards.iter().map(|name| scratch.path(name)).collect(),
         router_key_file: Some(scratch.path("router.key")),
         router_directory_import: None,
+        router_tls_host: None,
+        router_tls_cert_file: None,
+        router_tls_key_file: None,
+        router_client_ca_file: None,
+        router_provider_token_file: Some(token_file),
         cell_id: None,
         cell_router_url: None,
         cell_router_key: None,
@@ -128,6 +145,14 @@ fn lookup(path: &str, body: &str) -> Request<Body> {
         .expect("request")
 }
 
+fn lookup_authed(path: &str, body: &str, token: &str) -> Request<Body> {
+    Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_owned()))
+        .expect("request")
+}
+
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
     let response = app.clone().oneshot(request).await.expect("response");
     let (parts, body) = response.into_parts();
@@ -137,6 +162,67 @@ async fn send(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, V
 
 fn now_s() -> i64 {
     jiff::Timestamp::now().as_second()
+}
+
+fn auth_for(tenant_id: &str) -> AuthContext {
+    AuthContext {
+        principal_id: "usr-1".to_owned(),
+        tenant_id: tenant_id.to_owned(),
+        plane: AuthPlane::Console,
+        kind: PrincipalKind::Person,
+        roles: Vec::new(),
+        token_scopes: None,
+        sponsor: None,
+        confirmation: ConfirmAssertion::None,
+    }
+}
+
+#[test]
+fn router_flags_reject_partial_configurations() {
+    let scratch = Scratch::new();
+    let partial_cell = RouterFlags {
+        cell_router_url: Some("https://router.example".to_owned()),
+        ..flags(&scratch, &[])
+    };
+    let mut partial_cell = partial_cell;
+    partial_cell.router_key_file = None;
+    partial_cell.router_provider_token_file = None;
+    assert_eq!(
+        partial_cell.validate_partial().unwrap_err().code,
+        super::CODE_ROUTER_CONFIG
+    );
+
+    let mut partial_router = flags(&scratch, &["eu.db"]);
+    partial_router.router_bind = None;
+    assert_eq!(
+        partial_router.validate_partial().unwrap_err().code,
+        super::CODE_ROUTER_CONFIG
+    );
+
+    let mut partial_tls = flags(&scratch, &["eu.db"]);
+    partial_tls.router_bind = Some("127.0.0.1:0".to_owned());
+    partial_tls.router_tls_cert_file = Some(scratch.path("cert.pem"));
+    assert_eq!(
+        partial_tls.validate_partial().unwrap_err().code,
+        super::CODE_ROUTER_CONFIG
+    );
+}
+
+#[test]
+fn router_origin_validation_enforces_canonical_https_outside_loopback() {
+    assert!(validate_origin("https://cell-a.example", false).is_ok());
+    assert!(validate_origin("http://127.0.0.1:8787", true).is_ok());
+    assert!(validate_origin("http://127.0.0.1:8787", false).is_err());
+    for bad in [
+        "http://cell-a.example",
+        "https://user:pass@cell-a.example",
+        "https://cell-a.example/path",
+        "https://cell-a.example?a=1",
+        "https://cell-a.example#frag",
+        "ftp://cell-a.example",
+    ] {
+        assert!(validate_origin(bad, true).is_err(), "{bad} was accepted");
+    }
 }
 
 #[test]
@@ -174,6 +260,10 @@ region = "eu"
             "a cell without an http origin",
         ),
         (
+            "[[cell]]\nid = \"c\"\norigin = \"http://c.example\"\nregion = \"eu\"\n".to_owned(),
+            "a non-loopback plaintext origin",
+        ),
+        (
             "[[cell]]\nid = \"c\"\norigin = \"https://c.example\"\nregion = \"eu\"\nsurprise = 1\n"
                 .to_owned(),
             "an unknown key",
@@ -191,10 +281,44 @@ region = "eu"
 }
 
 #[test]
-fn router_directory_answers_the_home_shard_and_counts_revisions() {
+fn router_directory_prefers_active_home_shard_and_counts_revisions() {
     let scratch = Scratch::new();
     let directory = Directory::open(&scratch.path("eu.db")).expect("directory");
-    assert_eq!(directory.replace(&declaration()), Ok(1));
+    let draining_first = r#"
+[[cell]]
+id = "cell-a"
+origin = "https://cell-a.example"
+region = "eu"
+[[cell]]
+id = "cell-b"
+origin = "https://cell-b.example"
+region = "us"
+[[organisation]]
+id = "org-move"
+providers = ["prov-1"]
+[[organisation.shard]]
+cell = "cell-a"
+buckets = [0, 2047]
+state = "draining"
+[[organisation.shard]]
+cell = "cell-b"
+buckets = [2048, 4095]
+state = "active"
+"#;
+    assert_eq!(
+        directory.replace(&DirectoryDeclaration::parse(draining_first, usize::MAX).expect("decl")),
+        Ok(1)
+    );
+    let moved = directory
+        .home_route("org-move")
+        .expect("read")
+        .expect("route");
+    assert_eq!(
+        (moved.cell_id.as_str(), moved.state),
+        ("cell-b", ShardState::Active)
+    );
+
+    assert_eq!(directory.replace(&declaration()), Ok(2));
     let home = directory
         .home_route("org-b")
         .expect("read")
@@ -205,19 +329,27 @@ fn router_directory_answers_the_home_shard_and_counts_revisions() {
             home.region.as_str(),
             home.directory_rev
         ),
-        ("cell-b", "us", 1)
+        ("cell-b", "us", 2)
     );
     assert_eq!(directory.home_route("org-nope"), Ok(None));
     let provider: Vec<String> = directory
-        .provider_routes("prov-1")
+        .provider_routes("prov-1", 10)
         .expect("provider")
         .into_iter()
         .map(|route| route.organisation_id)
         .collect();
     assert_eq!(provider, ["org-a", "org-b", "org-c"]);
     assert_eq!(
+        directory
+            .provider_routes("prov-1", 2)
+            .expect("capped")
+            .len(),
+        3,
+        "fetch cap returns limit + 1 rows so overflow is detected"
+    );
+    assert_eq!(
         directory.replace(&DirectoryDeclaration::parse("", usize::MAX).expect("empty")),
-        Ok(2)
+        Ok(3)
     );
     assert_eq!(
         directory.home_route("org-a"),
@@ -227,7 +359,7 @@ fn router_directory_answers_the_home_shard_and_counts_revisions() {
 }
 
 #[test]
-fn router_signed_routes_bind_the_organisation_and_expire() {
+fn router_signed_routes_bind_the_organisation_reject_future_skew_and_expire() {
     let scratch = Scratch::new();
     let signer = RouteSigner::open(&scratch.path("k"), 300).expect("key");
     let key = signer.public_key_b64();
@@ -236,26 +368,34 @@ fn router_signed_routes_bind_the_organisation_and_expire() {
         .expect("read")
         .expect("route");
     let route = signer.sign(&home, 1_000);
-    assert_eq!(verify_route(&key, "org-a", &route, 1_100), Ok(()));
+    assert_eq!(verify_route(&key, "org-a", &route, 1_100, 60, 300), Ok(()));
     assert_eq!(
-        verify_route(&key, "org-b", &route, 1_100),
+        verify_route(&key, "org-b", &route, 1_100, 60, 300),
         Err(RouteRefusal::Organisation)
     );
     assert_eq!(
-        verify_route(&key, "org-a", &route, 1_301),
+        verify_route(&key, "org-a", &route, 1_301, 60, 300),
         Err(RouteRefusal::Expired)
+    );
+    assert_eq!(
+        verify_route(&key, "org-a", &route, 900, 60, 300),
+        Err(RouteRefusal::FutureIssued)
+    );
+    assert_eq!(
+        verify_route(&key, "org-a", &route, 1_100, 60, 120),
+        Err(RouteRefusal::TtlInvalid)
     );
     let moved = Route {
         cell_origin: "https://elsewhere.example".into(),
         ..route.clone()
     };
     assert_eq!(
-        verify_route(&key, "org-a", &moved, 1_100),
+        verify_route(&key, "org-a", &moved, 1_100, 60, 300),
         Err(RouteRefusal::Signature)
     );
     let other = RouteSigner::open(&scratch.path("other"), 300).expect("other key");
     assert_eq!(
-        verify_route(&other.public_key_b64(), "org-a", &route, 1_100),
+        verify_route(&other.public_key_b64(), "org-a", &route, 1_100, 60, 300),
         Err(RouteRefusal::Signature)
     );
 }
@@ -264,7 +404,7 @@ fn router_signed_routes_bind_the_organisation_and_expire() {
 async fn router_lookup_returns_a_signed_cacheable_route() {
     let scratch = Scratch::new();
     directory(&scratch, "eu.db");
-    let app = build_app(&flags(&scratch, &["eu.db"]), &limits()).expect("router");
+    let app = build_app(&flags(&scratch, &["eu.db"]), &limits(), Vec::new()).expect("router");
     let (status, headers, body) = send(
         &app,
         lookup(
@@ -286,8 +426,37 @@ async fn router_lookup_returns_a_signed_cacheable_route() {
         ("cell-a", "https://cell-a.example")
     );
     assert_eq!(
-        verify_route(&router_public_key(&scratch), "org-a", &route, now_s()),
+        verify_route(
+            &router_public_key(&scratch),
+            "org-a",
+            &route,
+            now_s(),
+            60,
+            300
+        ),
         Ok(())
+    );
+}
+
+#[tokio::test]
+async fn router_lookup_rejects_malformed_ids_before_querying() {
+    let scratch = Scratch::new();
+    directory(&scratch, "eu.db");
+    let app = build_app(&flags(&scratch, &["eu.db"]), &limits(), Vec::new()).expect("router");
+    let (status, headers, _) = send(
+        &app,
+        lookup(
+            LOOKUP_ORGANISATION_ROUTE_PATH,
+            r#"{"organisationId":"bad org!"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
     );
 }
 
@@ -295,7 +464,7 @@ async fn router_lookup_returns_a_signed_cacheable_route() {
 async fn router_lookup_accepts_the_cacheable_get_form() {
     let scratch = Scratch::new();
     directory(&scratch, "eu.db");
-    let app = build_app(&flags(&scratch, &["eu.db"]), &limits()).expect("router");
+    let app = build_app(&flags(&scratch, &["eu.db"]), &limits(), Vec::new()).expect("router");
     let uri = format!(
         "{LOOKUP_ORGANISATION_ROUTE_PATH}?encoding=json&message=%7B%22organisationId%22%3A%22org-c%22%7D"
     );
@@ -313,7 +482,7 @@ async fn router_lookup_accepts_the_cacheable_get_form() {
 async fn router_lookup_of_an_unknown_organisation_is_not_cached() {
     let scratch = Scratch::new();
     directory(&scratch, "eu.db");
-    let app = build_app(&flags(&scratch, &["eu.db"]), &limits()).expect("router");
+    let app = build_app(&flags(&scratch, &["eu.db"]), &limits(), Vec::new()).expect("router");
     let (status, headers, body) = send(
         &app,
         lookup(
@@ -333,25 +502,31 @@ async fn router_lookup_of_an_unknown_organisation_is_not_cached() {
 }
 
 #[tokio::test]
-async fn router_lookup_is_rate_limited_per_client_network() {
+async fn router_lookup_is_rate_limited_with_no_store() {
     let scratch = Scratch::new();
     directory(&scratch, "eu.db");
     let limits = limits();
     let allowed = limits.server.router.lookup_rate_per_window;
-    let app = build_app(&flags(&scratch, &["eu.db"]), &limits).expect("router");
-    let mut last = StatusCode::OK;
+    let app = build_app(&flags(&scratch, &["eu.db"]), &limits, Vec::new()).expect("router");
+    let mut last = (StatusCode::OK, HeaderMap::new());
     for _ in 0..=allowed {
-        last = send(
+        let (status, headers, _) = send(
             &app,
             lookup(
                 LOOKUP_ORGANISATION_ROUTE_PATH,
                 r#"{"organisationId":"org-a"}"#,
             ),
         )
-        .await
-        .0;
+        .await;
+        last = (status, headers);
     }
-    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(last.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        last.1
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
 }
 
 struct SlowShard;
@@ -366,7 +541,7 @@ impl DirectoryShard for SlowShard {
         Ok(None)
     }
 
-    fn provider_routes(&self, _: &str) -> Result<Vec<OrganisationRoute>, CodedError> {
+    fn provider_routes(&self, _: &str, _: usize) -> Result<Vec<OrganisationRoute>, CodedError> {
         std::thread::sleep(Duration::from_millis(400));
         Ok(Vec::new())
     }
@@ -382,28 +557,36 @@ fn fan_out(shards: Vec<Arc<dyn DirectoryShard>>) -> FanOut {
     )
 }
 
-fn shard_with(scratch: &Scratch, name: &str, text: &str) -> Arc<dyn DirectoryShard> {
+fn shard_with(
+    scratch: &Scratch,
+    name: &str,
+    text: &str,
+    imports: usize,
+) -> Arc<dyn DirectoryShard> {
     let shard = Directory::open(&scratch.path(name)).expect("shard");
-    shard
-        .replace(&DirectoryDeclaration::parse(text, usize::MAX).expect("declaration"))
-        .expect("import");
+    let decl = DirectoryDeclaration::parse(text, usize::MAX).expect("declaration");
+    for _ in 0..imports {
+        shard.replace(&decl).expect("import");
+    }
     Arc::new(shard)
 }
 
 #[tokio::test]
-async fn router_provider_read_merges_every_shard_on_organisation_id() {
+async fn router_provider_read_prefers_highest_revision_across_shards() {
     let scratch = Scratch::new();
     let eu = shard_with(
         &scratch,
         "eu.db",
         "[[cell]]\nid = \"cell-a\"\norigin = \"https://cell-a.example\"\nregion = \"eu\"\n[[organisation]]\nid = \"org-z\"\nproviders = [\"prov-9\"]\n[[organisation.shard]]\ncell = \"cell-a\"\nbuckets = [0, 4095]\n[[organisation]]\nid = \"org-m\"\nproviders = [\"prov-9\"]\n[[organisation.shard]]\ncell = \"cell-a\"\nbuckets = [0, 4095]\n",
+        1,
     );
     let us = shard_with(
         &scratch,
         "us.db",
         "[[cell]]\nid = \"cell-b\"\norigin = \"https://cell-b.example\"\nregion = \"us\"\n[[organisation]]\nid = \"org-a\"\nproviders = [\"prov-9\"]\n[[organisation.shard]]\ncell = \"cell-b\"\nbuckets = [0, 4095]\n[[organisation]]\nid = \"org-m\"\nproviders = [\"prov-9\"]\n[[organisation.shard]]\ncell = \"cell-b\"\nbuckets = [0, 4095]\n",
+        2,
     );
-    let gathered = fan_out(vec![eu, us]).provider("prov-9").await;
+    let gathered = fan_out(vec![eu, us]).provider("prov-9", 10).await;
     let merged: Vec<(&str, &str)> = gathered
         .routes
         .iter()
@@ -413,7 +596,7 @@ async fn router_provider_read_merges_every_shard_on_organisation_id() {
         merged,
         [
             ("org-a", "cell-b"),
-            ("org-m", "cell-a"),
+            ("org-m", "cell-b"),
             ("org-z", "cell-a")
         ]
     );
@@ -427,9 +610,10 @@ async fn router_provider_read_names_a_shard_that_did_not_answer() {
         &scratch,
         "eu.db",
         "[[cell]]\nid = \"cell-a\"\norigin = \"https://cell-a.example\"\nregion = \"eu\"\n[[organisation]]\nid = \"org-a\"\nproviders = [\"prov-9\"]\n[[organisation.shard]]\ncell = \"cell-a\"\nbuckets = [0, 4095]\n",
+        1,
     );
     let fan_out = fan_out(vec![eu, Arc::new(SlowShard)]);
-    let gathered = fan_out.provider("prov-9").await;
+    let gathered = fan_out.provider("prov-9", 10).await;
     assert_eq!(gathered.unavailable, ["slow"]);
     assert_eq!(
         gathered.routes.len(),
@@ -444,16 +628,39 @@ async fn router_provider_read_names_a_shard_that_did_not_answer() {
 }
 
 #[tokio::test]
-async fn router_provider_lookup_returns_one_signed_route_per_member() {
+async fn router_provider_lookup_requires_token_and_never_caches() {
     let scratch = Scratch::new();
     directory(&scratch, "eu.db");
-    let app = build_app(&flags(&scratch, &["eu.db"]), &limits()).expect("router");
-    let (status, _, body) = send(
+    let app = build_app(&flags(&scratch, &["eu.db"]), &limits(), Vec::new()).expect("router");
+    let (status, headers, _) = send(
         &app,
         lookup(LOOKUP_PROVIDER_ROUTES_PATH, r#"{"providerId":"prov-2"}"#),
     )
     .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    let (status, headers, body) = send(
+        &app,
+        lookup_authed(
+            LOOKUP_PROVIDER_ROUTES_PATH,
+            r#"{"providerId":"prov-2"}"#,
+            TEST_PROVIDER_TOKEN,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
     let answer: LookupProviderRoutesResponse = serde_json::from_slice(&body).expect("answer");
     assert_eq!(answer.routes.len(), 1);
     assert_eq!(
@@ -479,8 +686,21 @@ async fn serve_loopback(app: Router) -> String {
 }
 
 fn cell(id: &str, router_origin: &str, key: &str) -> Router {
-    let client =
-        RouterClient::new(router_origin, key, Duration::from_millis(500), 16, 60).expect("client");
+    let client = RouterClient::new(RouterClientConfig {
+        origin: router_origin,
+        public_key_b64: key,
+        timeout: Duration::from_millis(500),
+        max_response_bytes: 65_536,
+        max_clock_skew_secs: 60,
+        max_ttl_secs: 300,
+        negative_ttl_secs: 30,
+        capacity: 16,
+        stale_if_error_s: 60,
+        ca_pem: None,
+        fips_mode: FipsStartupMode::BestEffort,
+        allow_plaintext_loopback: true,
+    })
+    .expect("client");
     let hosted = id.to_owned();
     let app = Router::new().fallback(post(move || {
         let hosted = hosted.clone();
@@ -489,59 +709,78 @@ fn cell(id: &str, router_origin: &str, key: &str) -> Router {
     CellGuard::new(id, Arc::new(client)).wrap(app)
 }
 
-fn call(organisation: Option<&str>) -> Request<Body> {
+fn call(organisation: Option<&str>, tenant: Option<&str>) -> Request<Body> {
     let mut request = Request::post("/grdr.api.overview.v1alpha1.OverviewService/GetOverview");
     if let Some(organisation) = organisation {
         request = request.header(ORGANISATION_HEADER, organisation);
     }
-    request.body(Body::empty()).expect("request")
+    let mut request = request.body(Body::empty()).expect("request");
+    if let Some(tenant) = tenant {
+        request.extensions_mut().insert(auth_for(tenant));
+    }
+    request
 }
 
 #[tokio::test]
-async fn router_two_cells_answer_421_for_an_organisation_the_other_hosts() {
+async fn router_two_cells_answer_421_and_hide_metadata_without_auth() {
     let scratch = Scratch::new();
     directory(&scratch, "eu.db");
-    let app = build_app(&flags(&scratch, &["eu.db"]), &limits()).expect("router");
+    let app = build_app(&flags(&scratch, &["eu.db"]), &limits(), Vec::new()).expect("router");
     let key = router_public_key(&scratch);
     let origin = serve_loopback(app).await;
     let cell_a = cell("cell-a", &origin, &key);
     let cell_b = cell("cell-b", &origin, &key);
 
-    let (status, _, body) = send(&cell_a, call(Some("org-a"))).await;
+    let (status, _, body) = send(&cell_a, call(Some("org-a"), Some("org-a"))).await;
     assert_eq!(
         (status, body.as_slice()),
         (StatusCode::OK, b"served by cell-a".as_slice())
     );
-    let (status, _, body) = send(&cell_b, call(Some("org-a"))).await;
+    let (status, headers, body) = send(&cell_b, call(Some("org-a"), Some("org-a"))).await;
     assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+    assert_eq!(
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
     let text = String::from_utf8_lossy(&body);
     assert!(
-        text.contains("WRONG_CELL") && text.contains("GRDR-ROUTER-0004"),
-        "{text}"
-    );
-    assert!(
-        text.contains("https://cell-a.example"),
-        "the 421 names the authoritative cell: {text}"
+        text.contains("WRONG_CELL")
+            && text.contains("GRDR-ROUTER-0004")
+            && text.contains("https://cell-a.example"),
+        "authenticated 421 includes authoritative route: {text}"
     );
 
-    let (status, _, _) = send(&cell_b, call(Some("org-c"))).await;
-    assert_eq!(status, StatusCode::OK, "cell-b hosts org-c");
-    let (status, _, _) = send(&cell_a, call(Some("org-c"))).await;
+    let (status, _, body) = send(&cell_b, call(Some("org-a"), None)).await;
     assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+    let unauth_text = String::from_utf8_lossy(&body);
+    assert!(
+        unauth_text.contains("WRONG_CELL")
+            && !unauth_text.contains("https://cell-a.example")
+            && !unauth_text.contains("directory_rev"),
+        "unauthenticated 421 must not leak signed routing metadata: {unauth_text}"
+    );
+
+    let (status, _, body) = send(&cell_b, call(Some("org-a"), Some("org-other"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(String::from_utf8_lossy(&body).contains("ORGANISATION_MISMATCH"));
+
+    let (status, _, _) = send(&cell_b, call(Some("org-c"), Some("org-c"))).await;
+    assert_eq!(status, StatusCode::OK, "cell-b hosts org-c");
     assert_eq!(
-        send(&cell_b, call(None)).await.0,
-        StatusCode::OK,
-        "a request that names no organisation is the cell's own business"
+        send(&cell_b, call(None, Some("org-c"))).await.0,
+        StatusCode::OK
     );
     assert_eq!(
-        send(&cell_b, call(Some("org-nope"))).await.0,
-        StatusCode::OK,
-        "an organisation the router does not know is left to the cell"
+        send(&cell_b, call(Some("org-nope"), Some("org-nope")))
+            .await
+            .0,
+        StatusCode::OK
     );
     assert_eq!(
-        send(&cell_b, call(Some("not an id!"))).await.0,
-        StatusCode::OK,
-        "a malformed name never reaches the router"
+        send(&cell_b, call(Some("not an id!"), None)).await.0,
+        StatusCode::OK
     );
 }
 
@@ -549,13 +788,13 @@ async fn router_two_cells_answer_421_for_an_organisation_the_other_hosts() {
 async fn router_cell_ignores_a_route_the_router_did_not_sign() {
     let scratch = Scratch::new();
     directory(&scratch, "eu.db");
-    let app = build_app(&flags(&scratch, &["eu.db"]), &limits()).expect("router");
+    let app = build_app(&flags(&scratch, &["eu.db"]), &limits(), Vec::new()).expect("router");
     let origin = serve_loopback(app).await;
     let forged_key = RouteSigner::open(&scratch.path("forger"), 300)
         .expect("key")
         .public_key_b64();
     let cell_b = cell("cell-b", &origin, &forged_key);
-    let (status, _, _) = send(&cell_b, call(Some("org-a"))).await;
+    let (status, _, _) = send(&cell_b, call(Some("org-a"), Some("org-a"))).await;
     assert_eq!(
         status,
         StatusCode::OK,
@@ -567,7 +806,7 @@ async fn router_cell_ignores_a_route_the_router_did_not_sign() {
 async fn router_cell_lets_a_request_through_when_the_router_cannot_be_reached() {
     let scratch = Scratch::new();
     directory(&scratch, "eu.db");
-    let _router = build_app(&flags(&scratch, &["eu.db"]), &limits()).expect("router");
+    let _router = build_app(&flags(&scratch, &["eu.db"]), &limits(), Vec::new()).expect("router");
     let key = router_public_key(&scratch);
     let unused = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -575,7 +814,7 @@ async fn router_cell_lets_a_request_through_when_the_router_cannot_be_reached() 
     let origin = format!("http://{}", unused.local_addr().expect("address"));
     drop(unused);
     let cell_b = cell("cell-b", &origin, &key);
-    let (status, _, _) = send(&cell_b, call(Some("org-a"))).await;
+    let (status, _, _) = send(&cell_b, call(Some("org-a"), Some("org-a"))).await;
     assert_eq!(
         status,
         StatusCode::OK,

@@ -541,6 +541,11 @@ directory_organisations_max = 1000000
 lookup_rate_per_window = 600
 lookup_rate_window_secs = 60
 route_cache_entries = 10000
+request_max_bytes = 4096
+response_max_bytes = 65536
+provider_routes_max = 1000
+negative_cache_ttl_secs = 30
+max_clock_skew_secs = 60
 
 # Deterministic benchmark profiles (design/20 sections 5 and 11: S-02, S-03, S-24). `smoke` is the
 # CI-sized run; `full` is for dedicated hardware.

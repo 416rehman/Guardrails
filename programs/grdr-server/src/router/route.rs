@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fs::File;
 use std::path::Path;
 
 use grdr_crypto::{SigningKeypair, load_or_create_keypair, verify_bytes};
 use grdr_model::CodedError;
 use grdr_proto::canonical::fleet::Route;
+use grdr_server_config::BootFileKind;
 
 use super::CODE_ROUTER_KEY;
 use super::directory::OrganisationRoute;
@@ -21,6 +23,10 @@ pub(crate) enum RouteRefusal {
     Organisation,
     /// The route is older than its `ttl_s`.
     Expired,
+    /// The route's `issued_at_s` is ahead of `now_s + max_skew_s`.
+    FutureIssued,
+    /// The route's `ttl_s` is zero or exceeds the configured maximum.
+    TtlInvalid,
 }
 
 /// Signs the routes a router answers with. Held only by the router process.
@@ -31,13 +37,11 @@ pub(crate) struct RouteSigner {
 
 impl RouteSigner {
     pub(crate) fn open(key_file: &Path, ttl_s: u32) -> Result<Self, CodedError> {
-        let keypair = load_or_create_keypair(key_file).map_err(|err| {
-            CodedError::new(
-                CODE_ROUTER_KEY,
-                format!("The router signing key could not be opened: {err}."),
-                "Check that the key file is readable and private to the router.",
-            )
-        })?;
+        if key_file.exists() {
+            let file = File::open(key_file).map_err(|err| key_error(err.to_string()))?;
+            crate::boot_config::verify_boot_file_trust(&file, key_file, BootFileKind::Secret)?;
+        }
+        let keypair = load_or_create_keypair(key_file).map_err(|err| key_error(err.to_string()))?;
         Ok(Self { keypair, ttl_s })
     }
 
@@ -64,16 +68,21 @@ impl RouteSigner {
     }
 }
 
-/// Accepts `route` when `public_key_b64` signed it for `organisation_id` and it has not
-/// outlived its `ttl_s` at `now_s`.
+/// Accepts `route` when `public_key_b64` signed it for `organisation_id`, its `ttl_s` is in
+/// `1..=max_ttl_s`, `issued_at_s` is within `max_skew_s` of `now_s`, and it has not expired.
 pub(crate) fn verify_route(
     public_key_b64: &str,
     organisation_id: &str,
     route: &Route,
     now_s: i64,
+    max_skew_s: i64,
+    max_ttl_s: u32,
 ) -> Result<(), RouteRefusal> {
     if route.organisation_id != organisation_id {
         return Err(RouteRefusal::Organisation);
+    }
+    if route.ttl_s == 0 || route.ttl_s > max_ttl_s {
+        return Err(RouteRefusal::TtlInvalid);
     }
     verify_bytes(
         public_key_b64,
@@ -82,6 +91,9 @@ pub(crate) fn verify_route(
         &route.signature,
     )
     .map_err(|_| RouteRefusal::Signature)?;
+    if route.issued_at_s > now_s.saturating_add(max_skew_s.max(0)) {
+        return Err(RouteRefusal::FutureIssued);
+    }
     if now_s > route.issued_at_s.saturating_add(i64::from(route.ttl_s)) {
         return Err(RouteRefusal::Expired);
     }
@@ -105,4 +117,12 @@ fn signed_bytes(route: &Route) -> Vec<u8> {
     out.extend_from_slice(&route.ttl_s.to_le_bytes());
     out.extend_from_slice(&route.issued_at_s.to_le_bytes());
     out
+}
+
+fn key_error(detail: String) -> CodedError {
+    CodedError::new(
+        CODE_ROUTER_KEY,
+        format!("The router signing key could not be opened: {detail}."),
+        "Check that the key file is readable and private to the router.",
+    )
 }

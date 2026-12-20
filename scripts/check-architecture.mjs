@@ -429,7 +429,7 @@ function main() {
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
     ...validateNativeSources(trackedFiles),
-    ...validateTier0NoPort(archCfg.tier0_no_port, sources),
+    ...validateTier0NoPort(archCfg.tier0_no_port, sources, archCfg.server_target),
     ...validateBrandLiterals(
       trackedFiles
         .filter((file) => isScannedSource(file, brandScan))

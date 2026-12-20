@@ -16,7 +16,7 @@ use crate::bff::config::ParsedConfig;
 use crate::cli_args::Args;
 use crate::router::{self, RouterFlags};
 use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend, StoreWriterRelease};
-use crate::targets::{Selection, TargetChoice};
+use crate::targets::{ListenerRole, Selection, TargetChoice, Task};
 use crate::{bff, startup};
 
 /// Everything the serving half needs once the boot configuration, the storage backend and the
@@ -31,6 +31,7 @@ pub(super) struct Prepared {
     pub(super) storage_mode: StorageMode,
     pub(super) fips_report: FipsSelfTestReport,
     pub(super) tls_policy: FipsTlsPolicy,
+    pub(super) ca_pem: Option<String>,
     pub(super) router: RouterFlags,
     pub(super) federation_limits_file: Option<PathBuf>,
     pub(super) console_url: Option<String>,
@@ -46,6 +47,10 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
     };
     startup::preflight_contracts()?;
     let selection = resolve_selection(&args.target, &args.router)?;
+    if let Err(err) = args.router.validate_partial() {
+        error!(code = %err.code, message = %err.message, next_step = %err.next_step, "Invalid router configuration");
+        return Err(ExitCode::FAILURE);
+    }
     if let Some(declaration) = args.router.router_directory_import.as_deref() {
         return Err(router::import_directory(&args.router, declaration));
     }
@@ -54,9 +59,21 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         error!(code = %err.code, message = %err.message, "Invalid boot configuration");
         ExitCode::FAILURE
     })?;
-    let browser_cfg = bff::config::read(args.browser_auth_file.as_deref())
-        .map_err(|_| startup::invalid_browser_sign_in())?;
-    if !settings.has_public_url()
+    let serves_console = selection.runs_listener(ListenerRole::Api);
+    let serves_operator = selection.runs_listener(ListenerRole::Operator);
+    let needs_browser = serves_console
+        || serves_operator
+        || selection.runs_task(Task::ConsoleSessionExpiry)
+        || selection.runs_task(Task::OperatorSessionExpiry)
+        || selection.runs_task(Task::OperatorBootstrap);
+    let browser_cfg = if selection.router_only() || !needs_browser {
+        ParsedConfig::default()
+    } else {
+        bff::config::read(args.browser_auth_file.as_deref())
+            .map_err(|_| startup::invalid_browser_sign_in())?
+    };
+    if serves_console
+        && !settings.has_public_url()
         && let Some(origin) = browser_cfg.console_origin()
         && let Err(err) = settings.set("server.public_url", origin.as_str())
     {
@@ -72,25 +89,48 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         return Err(ExitCode::FAILURE);
     }
     if selection.router_only() {
-        return Err(router::run_standalone(&args.router, &boot, &fips_report, &tls_policy).await);
+        return Err(router::run_standalone(
+            &args.router,
+            &args.trusted_proxies,
+            &boot,
+            &fips_report,
+            &tls_policy,
+        )
+        .await);
     }
     let BootReferences {
         database_dsn,
         bus_credentials,
-        tokens,
+        mut tokens,
         ca_pem,
     } = boot
         .resolve_references(
             args.postgres_dsn.map(SecretToken::expose_for_boot),
-            args.api_token.map(SecretToken::expose_for_boot),
-            args.operator_token.map(SecretToken::expose_for_boot),
-            args.enroll_token.map(SecretToken::expose_for_boot),
+            serves_console
+                .then_some(args.api_token)
+                .flatten()
+                .map(SecretToken::expose_for_boot),
+            serves_operator
+                .then_some(args.operator_token)
+                .flatten()
+                .map(SecretToken::expose_for_boot),
+            serves_console
+                .then_some(args.enroll_token)
+                .flatten()
+                .map(SecretToken::expose_for_boot),
             &crate::boot_config::verify_boot_file_trust,
         )
         .map_err(|err| {
             error!(code = %err.code, message = %err.message, "Invalid boot configuration reference");
             ExitCode::FAILURE
         })?;
+    if !serves_console {
+        tokens.api = None;
+        tokens.enrolment = None;
+    }
+    if !serves_operator {
+        tokens.operator = None;
+    }
 
     if let Err(err) = boot.validate_storage(database_dsn.is_some()) {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
@@ -166,16 +206,18 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
             }
         });
     }
-    info!(
-        deployment_id = %state.fleet_replies.deployment_id(),
-        fleet_key_id = %state.signing_key.key_id(),
-        fleet_key_fingerprint = %grdr_wire::enrolment_file::key_fingerprint(&state.signing_key.public_key_b64()).unwrap_or_default(),
-        pinned_key = %state
-            .signing_key
-            .public_info_for(&KeyPurpose::fleet_delegable())
-            .pinned_spec(),
-        "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
-    );
+    if serves_console {
+        info!(
+            deployment_id = %state.fleet_replies.deployment_id(),
+            fleet_key_id = %state.signing_key.key_id(),
+            fleet_key_fingerprint = %grdr_wire::enrolment_file::key_fingerprint(&state.signing_key.public_key_b64()).unwrap_or_default(),
+            pinned_key = %state
+                .signing_key
+                .public_info_for(&KeyPurpose::fleet_delegable())
+                .pinned_spec(),
+            "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
+        );
+    }
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return Err(startup::provision_outbox_secret_from_stdin(&state, target).await);
     }
@@ -208,6 +250,7 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         storage_mode,
         fips_report,
         tls_policy,
+        ca_pem: ca_pem.as_deref().map(str::to_owned),
         router: args.router,
         federation_limits_file: args.federation_limits_file,
         console_url: args.console_url,

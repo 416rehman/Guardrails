@@ -213,7 +213,12 @@ async fn tier_isolation_refuses_with_a_retry_hint_when_a_tier_is_full() {
     let (status, body, headers) = read(&router, request(OVERVIEW)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("GRDR-TIER-0001"), "{body}");
-    assert!(headers.contains_key(header::RETRY_AFTER));
+    assert_eq!(
+        headers
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
     assert_eq!(first.await.expect("first request"), StatusCode::OK);
     let (status, _, _) = read(&router, request(OVERVIEW)).await;
     assert_eq!(
@@ -230,7 +235,21 @@ async fn tier_isolation_refuses_a_body_larger_than_the_tier_budget() {
     let tiers = TierRuntimes::start(&one_slot_tiers()).expect("tiers start");
     let admitted = tiers.admit(Tier::Two, 2_097_152).await;
     assert_eq!(admitted.err(), Some(Refusal::ExceedsBudget(Tier::Two)));
-    assert!(tiers.admit(Tier::Two, 1_048_576).await.is_ok());
+    let held = tiers
+        .admit(Tier::Two, 1_048_576)
+        .await
+        .expect("admits exact");
+    assert_eq!(
+        held.reserve_additional(1).err(),
+        Some(Refusal::ExceedsBudget(Tier::Two))
+    );
+    drop(held);
+    let chunked = tiers.admit(Tier::Two, 0).await.expect("chunked starts");
+    assert!(chunked.reserve_additional(512_000).is_ok());
+    assert_eq!(
+        chunked.reserve_additional(600_000).err(),
+        Some(Refusal::ExceedsBudget(Tier::Two))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

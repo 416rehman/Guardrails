@@ -14,6 +14,8 @@ use super::declaration::{ListenerRole, TargetTable, Task, Tier};
 use super::selection::{Selection, TargetChoice};
 
 const EVALUATE: &str = "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate";
+const EVALUATE_BROWSER: &str = "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser";
+const EVALUATE_OTHER: &str = "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateOther";
 const INGEST: &str = "/grdr.api.verdict.v1alpha1.VerdictService/IngestBatch";
 const ENROL: &str = "/grdr.api.inventory.v1alpha1.InventoryService/EnrolDevice";
 const DECIDE_APPROVAL: &str = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
@@ -61,6 +63,8 @@ fn target_choice_names_the_declared_targets_when_the_value_is_unknown() {
 fn target_owner_is_the_longest_path_prefix_on_the_listener() {
     use ListenerRole::{Api, Operator};
     assert_eq!(owner(Api, EVALUATE), "decide");
+    assert_eq!(owner(Api, EVALUATE_BROWSER), "decide");
+    assert_eq!(owner(Api, EVALUATE_OTHER), "api");
     assert_eq!(owner(Api, INGEST), "ingest");
     assert_eq!(owner(Api, ENROL), "control");
     assert_eq!(owner(Api, DECIDE_APPROVAL), "approve");
@@ -211,7 +215,11 @@ async fn target_layer_refuses_a_method_another_target_owns() {
         status_of(&router, EVALUATE).await,
         (StatusCode::OK, "served".to_owned())
     );
-    for path in [ENROL, INGEST, DECIDE_APPROVAL, OVERVIEW] {
+    assert_eq!(
+        status_of(&router, EVALUATE_BROWSER).await,
+        (StatusCode::OK, "served".to_owned())
+    );
+    for path in [ENROL, INGEST, DECIDE_APPROVAL, OVERVIEW, EVALUATE_OTHER] {
         let (status, body) = status_of(&router, path).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
         assert!(body.contains("GRDR-TARGET-0001"), "{path}: {body}");

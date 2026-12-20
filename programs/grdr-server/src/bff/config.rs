@@ -22,6 +22,7 @@ use super::bootstrap::Delivery;
 use super::bootstrap_delivery::host_name;
 use super::{Account, Bff, BrowserPlane, Error, SignIn, oidc, saml};
 
+#[derive(Default)]
 pub(crate) struct ParsedConfig {
     inner: Config,
 }
@@ -44,6 +45,7 @@ struct Realm {
     saml: Option<saml::Config>,
 }
 
+#[derive(Default)]
 pub(crate) struct Listeners {
     pub console: Option<Arc<Bff>>,
     pub operator: Option<Arc<Bff>>,

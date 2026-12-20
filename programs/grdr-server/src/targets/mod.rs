@@ -16,7 +16,7 @@ mod tests;
 #[cfg(test)]
 mod tier_isolation_tests;
 
-pub(crate) use declaration::{ListenerRole, Task};
+pub(crate) use declaration::{ListenerRole, TargetTable, Task, Tier};
 pub(crate) use layer::TargetLayers;
 pub(crate) use selection::{Selection, TargetChoice};
 pub(crate) use tasks::TaskStarter;

@@ -32,6 +32,11 @@ pub(crate) const ROUTER_KEYS: &[&str] = &[
     "lookup_rate_per_window",
     "lookup_rate_window_secs",
     "route_cache_entries",
+    "request_max_bytes",
+    "response_max_bytes",
+    "provider_routes_max",
+    "negative_cache_ttl_secs",
+    "max_clock_skew_secs",
 ];
 
 pub(crate) const SCALE_SMOKE_SECTION: &str = "server.scale.smoke";
@@ -90,6 +95,16 @@ pub struct ServerRouterLimits {
     pub lookup_rate_window_secs: u64,
     /// Routes a cell keeps from the router, so a router outage serves them stale.
     pub route_cache_entries: usize,
+    /// Maximum request body size accepted by the router endpoints.
+    pub request_max_bytes: usize,
+    /// Maximum response body size a cell reads from the router before decoding JSON.
+    pub response_max_bytes: usize,
+    /// Maximum number of routes returned by a single provider lookup.
+    pub provider_routes_max: usize,
+    /// Short TTL for caching unknown-organisation lookups in `RouterClient`.
+    pub negative_cache_ttl_secs: u32,
+    /// Maximum future clock skew allowed on a signed route's `issued_at_s`.
+    pub max_clock_skew_secs: u32,
 }
 
 /// A deterministic benchmark workload: the same `seed` and sizes give the same events.
@@ -159,6 +174,11 @@ pub(crate) fn parse_router(sections: &SectionMap<'_>) -> Result<ServerRouterLimi
         lookup_rate_per_window: req_u32(sections, s, "lookup_rate_per_window")?,
         lookup_rate_window_secs: req_u64(sections, s, "lookup_rate_window_secs")?,
         route_cache_entries: req_usize(sections, s, "route_cache_entries")?,
+        request_max_bytes: req_usize(sections, s, "request_max_bytes")?,
+        response_max_bytes: req_usize(sections, s, "response_max_bytes")?,
+        provider_routes_max: req_usize(sections, s, "provider_routes_max")?,
+        negative_cache_ttl_secs: req_u32(sections, s, "negative_cache_ttl_secs")?,
+        max_clock_skew_secs: req_u32(sections, s, "max_clock_skew_secs")?,
     })
 }
 
@@ -243,14 +263,14 @@ fn validate_tier(section: &str, tier: &TierLimits) -> Result<(), LimitsError> {
         "max_in_flight",
         as_u64(tier.max_in_flight),
         1,
-        1_000_000,
+        100_000,
     )?;
     check(
         section,
         "memory_budget_bytes",
         tier.memory_budget_bytes,
         1_048_576,
-        1 << 40,
+        1 << 36,
     )?;
     check(
         section,
@@ -270,14 +290,14 @@ fn validate_router(router: &ServerRouterLimits) -> Result<(), LimitsError> {
         "route_ttl_secs",
         u64::from(router.route_ttl_secs),
         1,
-        86_400,
+        3_600,
     )?;
     check(
         s,
         "route_stale_if_error_secs",
         u64::from(router.route_stale_if_error_secs),
         0,
-        31_536_000,
+        604_800,
     )?;
     check(s, "fanout_timeout_ms", router.fanout_timeout_ms, 1, 60_000)?;
     check(
@@ -292,21 +312,21 @@ fn validate_router(router: &ServerRouterLimits) -> Result<(), LimitsError> {
         "directory_file_max_bytes",
         router.directory_file_max_bytes,
         1_024,
-        1 << 30,
+        67_108_864,
     )?;
     check(
         s,
         "directory_organisations_max",
         as_u64(router.directory_organisations_max),
         1,
-        100_000_000,
+        10_000_000,
     )?;
     check(
         s,
         "lookup_rate_per_window",
         u64::from(router.lookup_rate_per_window),
         1,
-        100_000_000,
+        1_000_000,
     )?;
     check(
         s,
@@ -320,7 +340,42 @@ fn validate_router(router: &ServerRouterLimits) -> Result<(), LimitsError> {
         "route_cache_entries",
         as_u64(router.route_cache_entries),
         1,
-        100_000_000,
+        1_000_000,
+    )?;
+    check(
+        s,
+        "request_max_bytes",
+        as_u64(router.request_max_bytes),
+        256,
+        1_048_576,
+    )?;
+    check(
+        s,
+        "response_max_bytes",
+        as_u64(router.response_max_bytes),
+        1_024,
+        16_777_216,
+    )?;
+    check(
+        s,
+        "provider_routes_max",
+        as_u64(router.provider_routes_max),
+        1,
+        10_000,
+    )?;
+    check(
+        s,
+        "negative_cache_ttl_secs",
+        u64::from(router.negative_cache_ttl_secs),
+        1,
+        300,
+    )?;
+    check(
+        s,
+        "max_clock_skew_secs",
+        u64::from(router.max_clock_skew_secs),
+        0,
+        300,
     )
 }
 

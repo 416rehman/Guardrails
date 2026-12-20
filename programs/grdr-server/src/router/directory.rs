@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fs::File;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use grdr_model::CodedError;
+use grdr_server_config::BootFileKind;
 use rusqlite::{Connection, params};
 
 use super::declaration::{DirectoryDeclaration, ShardState};
@@ -32,12 +34,26 @@ pub(crate) struct OrganisationRoute {
 
 const ROUTE_COLUMNS: &str = "s.organisation_id, s.cell_id, c.origin, c.region, s.state, \
      (SELECT revision FROM directory_meta WHERE id = 1)";
-const HOME_SHARD: &str = "s.bucket_lo = (SELECT MIN(bucket_lo) FROM organisation_shard \
-     WHERE organisation_id = s.organisation_id)";
+const HOME_SHARD: &str = "s.bucket_lo = (SELECT bucket_lo FROM organisation_shard \
+     WHERE organisation_id = s.organisation_id \
+     ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, bucket_lo ASC LIMIT 1)";
 
 impl Directory {
     pub(crate) fn open(path: &Path) -> Result<Self, CodedError> {
+        if path.exists() {
+            let file = File::open(path).map_err(|err| {
+                CodedError::new(
+                    CODE_ROUTER_STORE,
+                    format!("The router directory could not be opened: {err}."),
+                    "Check that the directory file is readable and owned by the service user.",
+                )
+            })?;
+            crate::boot_config::verify_boot_file_trust(&file, path, BootFileKind::BootConfig)?;
+        }
         let connection = Connection::open(path).map_err(store_error)?;
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(store_error)?;
         connection.execute_batch(SCHEMA).map_err(store_error)?;
         let name = path.file_stem().map_or_else(
             || "directory".to_owned(),
@@ -111,29 +127,37 @@ impl Directory {
             "SELECT {ROUTE_COLUMNS} FROM organisation_shard s JOIN cell c ON c.cell_id = s.cell_id \
              WHERE s.organisation_id = ?1 AND {HOME_SHARD}"
         );
-        let mut routes = self.routes(&sql, organisation_id)?;
+        let mut routes = self.routes(&sql, params![organisation_id])?;
         Ok(routes.pop())
     }
 
-    /// The home route of every organisation of `provider_id`, ordered by organisation id.
+    /// The home route of up to `limit` organisations of `provider_id`, ordered by organisation id.
+    /// Fetches `limit + 1` rows so callers can reject truncated results explicitly.
     pub(crate) fn provider_routes(
         &self,
         provider_id: &str,
+        limit: usize,
     ) -> Result<Vec<OrganisationRoute>, CodedError> {
         let sql = format!(
             "SELECT {ROUTE_COLUMNS} FROM provider_member p \
              JOIN organisation_shard s ON s.organisation_id = p.organisation_id \
              JOIN cell c ON c.cell_id = s.cell_id \
-             WHERE p.provider_id = ?1 AND {HOME_SHARD} ORDER BY s.organisation_id"
+             WHERE p.provider_id = ?1 AND {HOME_SHARD} \
+             ORDER BY s.organisation_id \
+             LIMIT ?2"
         );
-        self.routes(&sql, provider_id)
+        let fetch_cap = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
+        self.routes(&sql, params![provider_id, fetch_cap])
     }
 
-    fn routes(&self, sql: &str, key: &str) -> Result<Vec<OrganisationRoute>, CodedError> {
+    fn routes<P>(&self, sql: &str, query_params: P) -> Result<Vec<OrganisationRoute>, CodedError>
+    where
+        P: rusqlite::Params,
+    {
         let connection = self.connection();
         let mut statement = connection.prepare(sql).map_err(store_error)?;
         let rows = statement
-            .query_map([key], |row| {
+            .query_map(query_params, |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,

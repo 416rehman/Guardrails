@@ -4,11 +4,13 @@
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read as _;
+use std::net::IpAddr;
 use std::path::Path;
 
 use grdr_model::CodedError;
+use grdr_server_config::BootFileKind;
 use serde::Deserialize;
-use url::Url;
+use url::{Host, Url};
 
 use super::CODE_ROUTER_DIRECTORY;
 
@@ -67,15 +69,61 @@ impl ShardState {
     }
 }
 
+/// Validates that `raw` is a canonical HTTP(S) origin with no userinfo, path, query, or fragment.
+/// Plaintext `http://` is permitted only on loopback hosts when `allow_plaintext_loopback` is true.
+pub(crate) fn validate_origin(
+    raw: &str,
+    allow_plaintext_loopback: bool,
+) -> Result<Url, CodedError> {
+    let url = Url::parse(raw).map_err(|err| invalid(format!("origin is not a URL: {err}")))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid("origin must not contain userinfo".to_owned()));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(invalid(
+            "origin must not contain a query string or fragment".to_owned(),
+        ));
+    }
+    if !matches!(url.path(), "" | "/") {
+        return Err(invalid("origin must not contain a path".to_owned()));
+    }
+    let Some(host) = url.host() else {
+        return Err(invalid("origin must contain a host".to_owned()));
+    };
+    let loopback = is_loopback_host(&host);
+    match url.scheme() {
+        "https" => Ok(url),
+        "http" if allow_plaintext_loopback && loopback => Ok(url),
+        "http" => Err(invalid(
+            "origin must use https outside loopback development".to_owned(),
+        )),
+        _ => Err(invalid(
+            "origin scheme must be https or loopback http".to_owned(),
+        )),
+    }
+}
+
+fn is_loopback_host(host: &Host<&str>) -> bool {
+    match host {
+        Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        Host::Ipv4(ip) => IpAddr::V4(*ip).is_loopback(),
+        Host::Ipv6(ip) => IpAddr::V6(*ip).is_loopback(),
+    }
+}
+
 impl DirectoryDeclaration {
-    /// Reads a declaration file no larger than `max_bytes`.
-    pub(crate) fn read(path: &Path, max_bytes: u64) -> Result<Self, CodedError> {
+    /// Reads and trusts a declaration file no larger than `max_bytes`, bounding organisation count.
+    pub(crate) fn read(
+        path: &Path,
+        max_bytes: u64,
+        max_organisations: usize,
+    ) -> Result<Self, CodedError> {
+        let file = File::open(path)
+            .map_err(|err| invalid(format!("{} cannot be opened: {err}", path.display())))?;
+        crate::boot_config::verify_boot_file_trust(&file, path, BootFileKind::BootConfig)?;
         let mut text = String::new();
-        File::open(path)
-            .and_then(|file| {
-                file.take(max_bytes.saturating_add(1))
-                    .read_to_string(&mut text)
-            })
+        file.take(max_bytes.saturating_add(1))
+            .read_to_string(&mut text)
             .map_err(|err| invalid(format!("{} cannot be read: {err}", path.display())))?;
         if u64::try_from(text.len()).unwrap_or(u64::MAX) > max_bytes {
             return Err(invalid(format!(
@@ -83,7 +131,7 @@ impl DirectoryDeclaration {
                 path.display()
             )));
         }
-        Self::parse(&text, usize::MAX)
+        Self::parse(&text, max_organisations)
     }
 
     pub(crate) fn parse(text: &str, max_organisations: usize) -> Result<Self, CodedError> {
@@ -101,17 +149,15 @@ impl DirectoryDeclaration {
         }
         let mut cells = BTreeSet::new();
         for cell in &self.cell {
-            let origin = Url::parse(&cell.origin).map_err(|err| {
-                invalid(format!("origin of cell `{}` is not a URL: {err}", cell.id))
+            validate_origin(&cell.origin, true).map_err(|err| {
+                invalid(format!(
+                    "origin of cell `{}` is invalid: {}",
+                    cell.id, err.message
+                ))
             })?;
-            if cell.id.is_empty()
-                || cell.region.is_empty()
-                || !cells.insert(cell.id.as_str())
-                || !matches!(origin.scheme(), "https" | "http")
-                || origin.host_str().is_none()
-            {
+            if cell.id.is_empty() || cell.region.is_empty() || !cells.insert(cell.id.as_str()) {
                 return Err(invalid(format!(
-                    "cell `{}` needs a unique id, a region and an http(s) origin",
+                    "cell `{}` needs a unique id, a region and a canonical https origin",
                     cell.id
                 )));
             }

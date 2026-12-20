@@ -45,6 +45,52 @@ pub(super) struct IntegrationDeclarations {
     pub(super) chat_callbacks: Vec<ChatCallbackSpec>,
 }
 
+/// Which integration checks and stores this process target set actually owns.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IntegrationScope {
+    pub(crate) check_operator_bootstrap: bool,
+    pub(crate) check_device_credentials: bool,
+    pub(crate) load_pollers: bool,
+    pub(crate) load_hooks_and_callbacks: bool,
+    pub(crate) open_outbox: bool,
+}
+
+#[cfg(test)]
+impl IntegrationScope {
+    pub(crate) const fn all() -> Self {
+        Self {
+            check_operator_bootstrap: true,
+            check_device_credentials: true,
+            load_pollers: true,
+            load_hooks_and_callbacks: true,
+            open_outbox: true,
+        }
+    }
+}
+
+/// Which post-bind runtime service steps this process target set owns.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RuntimeServiceScope {
+    pub(crate) register_deployment_key: bool,
+    pub(crate) install_outbox: bool,
+    pub(crate) build_pollers: bool,
+    pub(crate) start_event_feed: bool,
+    pub(crate) issue_operator_bootstrap: bool,
+}
+
+#[cfg(test)]
+impl RuntimeServiceScope {
+    pub(crate) const fn all() -> Self {
+        Self {
+            register_deployment_key: true,
+            install_outbox: true,
+            build_pollers: true,
+            start_event_feed: true,
+            issue_operator_bootstrap: true,
+        }
+    }
+}
+
 /// CLI network and request-body limits bound into `ServerSecurityConfig` at startup.
 pub(crate) struct SecurityOptions {
     pub operator_cors_origins: Vec<String>,
@@ -167,21 +213,49 @@ pub(crate) fn build_security_config(
     Ok(security)
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_integrations(
     state: &AppState,
     operator: Option<&Bff>,
     enroll_token: Option<&str>,
 ) -> Result<Integrations, ExitCode> {
-    prepare_integrations_with_shared(state, operator, enroll_token, None)
+    prepare_integrations_for(state, operator, enroll_token, IntegrationScope::all())
 }
 
+pub(crate) fn prepare_integrations_for(
+    state: &AppState,
+    operator: Option<&Bff>,
+    enroll_token: Option<&str>,
+    scope: IntegrationScope,
+) -> Result<Integrations, ExitCode> {
+    prepare_integrations_with_shared_for(state, operator, enroll_token, None, scope)
+}
+
+#[cfg(test)]
 pub(super) fn prepare_integrations_with_shared(
     state: &AppState,
     operator: Option<&Bff>,
     enroll_token: Option<&str>,
     shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
 ) -> Result<Integrations, ExitCode> {
-    if let Some(operator) = operator
+    prepare_integrations_with_shared_for(
+        state,
+        operator,
+        enroll_token,
+        shared,
+        IntegrationScope::all(),
+    )
+}
+
+pub(super) fn prepare_integrations_with_shared_for(
+    state: &AppState,
+    operator: Option<&Bff>,
+    enroll_token: Option<&str>,
+    shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+    scope: IntegrationScope,
+) -> Result<Integrations, ExitCode> {
+    if scope.check_operator_bootstrap
+        && let Some(operator) = operator
         && operator.check_bootstrap_record().is_err()
     {
         error!(
@@ -190,17 +264,38 @@ pub(super) fn prepare_integrations_with_shared(
         );
         return Err(ExitCode::FAILURE);
     }
-    if enroll_token.is_some() {
+    if scope.check_device_credentials && enroll_token.is_some() {
         state
             .check_device_credentials()
             .map_err(failed("The stored device credentials cannot be read"))?;
     }
-    let poller_sources = state
-        .declared_poller_sources()
-        .map_err(failed("Invalid poller sources file"))?;
-    let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
-    let chat_callbacks =
-        declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
+    let poller_sources = if scope.load_pollers {
+        state
+            .declared_poller_sources()
+            .map_err(failed("Invalid poller sources file"))?
+    } else {
+        Vec::new()
+    };
+    let vpa_hooks = if scope.load_hooks_and_callbacks {
+        declared_instances().map_err(failed("Invalid vendor hook instances file"))?
+    } else {
+        Vec::new()
+    };
+    let chat_callbacks = if scope.load_hooks_and_callbacks {
+        declared_callbacks().map_err(failed("Invalid chat callback instances file"))?
+    } else {
+        Vec::new()
+    };
+    if !scope.open_outbox
+        && poller_sources.is_empty()
+        && vpa_hooks.is_empty()
+        && chat_callbacks.is_empty()
+    {
+        return Ok(Integrations {
+            outbox: None,
+            poller_sources,
+        });
+    }
     prepare_integrations_with_declarations(
         state,
         IntegrationDeclarations {
@@ -262,43 +357,77 @@ pub(super) fn prepare_integrations_with_declarations(
 /// Runs, after bind, every step that writes: the startup enrolment key, the declared outbox
 /// destinations and audited egress settings, and last the Operator bootstrap credential.
 /// Builds the workers but starts none.
+#[cfg(test)]
 pub(crate) async fn prepare_runtime_services(
     state: &AppState,
     operator: Option<&Bff>,
     enroll_token: Option<&str>,
     integrations: Integrations,
 ) -> Result<RuntimeServices, ExitCode> {
-    if let Some(token) = enroll_token
+    prepare_runtime_services_for(
+        state,
+        operator,
+        enroll_token,
+        integrations,
+        RuntimeServiceScope::all(),
+    )
+    .await
+}
+
+pub(crate) async fn prepare_runtime_services_for(
+    state: &AppState,
+    operator: Option<&Bff>,
+    enroll_token: Option<&str>,
+    integrations: Integrations,
+    scope: RuntimeServiceScope,
+) -> Result<RuntimeServices, ExitCode> {
+    if scope.register_deployment_key
+        && let Some(token) = enroll_token
         && let Err(err) = state.register_bootstrap_deployment_key(token)
     {
         error!(code = %err.code, "Failed to register the server enrollment key");
         return Err(ExitCode::FAILURE);
     }
-    let outbox = state
-        .install_outbox_delivery(integrations.outbox)
-        .await
-        .map_err(failed("Failed starting outbox delivery worker"))?;
-    let count = integrations.poller_sources.len();
-    let pollers = state
-        .build_pollers(outbox.clone(), integrations.poller_sources)
-        .map_err(failed("Failed starting the pollers"))?;
-    info!(count, "Poller sources loaded");
-    state
-        .start_event_feed()
-        .await
-        .map_err(failed("Failed starting the event feed"))?;
+    let outbox = if scope.install_outbox {
+        state
+            .install_outbox_delivery(integrations.outbox)
+            .await
+            .map_err(failed("Failed starting outbox delivery worker"))?
+    } else {
+        None
+    };
+    let pollers = if scope.build_pollers {
+        let count = integrations.poller_sources.len();
+        let built = state
+            .build_pollers(outbox.clone(), integrations.poller_sources)
+            .map_err(failed("Failed starting the pollers"))?;
+        info!(count, "Poller sources loaded");
+        built
+    } else {
+        None
+    };
+    if scope.start_event_feed {
+        state
+            .start_event_feed()
+            .await
+            .map_err(failed("Failed starting the event feed"))?;
+    }
     // Last fallible step, so a start that fails after bind never issues a token it cannot show.
-    let bootstrap_notice = operator
-        .map(Bff::bootstrap_notice)
-        .transpose()
-        .map(Option::flatten)
-        .map_err(|_| {
-            error!(
-                code = CODE_STARTUP_AUTH,
-                "Failed initializing the Operator bootstrap credential"
-            );
-            ExitCode::FAILURE
-        })?;
+    let bootstrap_notice = if scope.issue_operator_bootstrap {
+        operator
+            .map(Bff::bootstrap_notice)
+            .transpose()
+            .map(Option::flatten)
+            .map_err(|_| {
+                error!(
+                    code = CODE_STARTUP_AUTH,
+                    "Failed initializing the Operator bootstrap credential"
+                );
+                ExitCode::FAILURE
+            })?
+    } else {
+        None
+    };
     Ok(RuntimeServices {
         outbox,
         pollers,

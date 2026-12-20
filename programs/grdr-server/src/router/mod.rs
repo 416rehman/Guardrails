@@ -28,6 +28,7 @@ pub(crate) const CODE_ROUTER_CONFIG: &str = "GRDR-ROUTER-0007";
 pub(crate) const CODE_ROUTER_CLIENT: &str = "GRDR-ROUTER-0008";
 
 pub(crate) use flags::RouterFlags;
+pub(crate) use guard::CellGuard;
 pub(crate) use serve::{
-    bind_embedded, cell_guard, import_directory, run_standalone, serve_embedded,
+    CellGuardSettings, bind_embedded, cell_guard, import_directory, run_standalone, serve_embedded,
 };

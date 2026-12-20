@@ -167,7 +167,7 @@ fn is_trusted_proxy(ip: IpAddr, trusted: &[TrustedProxyCidr]) -> bool {
     trusted.iter().any(|cidr| cidr.contains(ip))
 }
 
-fn client_ip(
+pub(crate) fn client_ip(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     trusted: &[TrustedProxyCidr],

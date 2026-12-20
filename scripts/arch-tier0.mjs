@@ -34,27 +34,29 @@ function namedHits(code, forbidden) {
   return [...hits];
 }
 
-function functionText(code, name) {
+function functionBodies(code, name) {
   const tokens = tokenize(code);
-  let headerIdx = -1;
+  const bodies = [];
   for (let i = 0; i + 1 < tokens.length; i += 1) {
-    if (tokens[i].ident && tokens[i].text === "fn" && tokens[i + 1].ident && tokens[i + 1].text === name) {
-      headerIdx = tokens[i].pos;
-      break;
+    if (!(tokens[i].ident && tokens[i].text === "fn" && tokens[i + 1].ident && tokens[i + 1].text === name)) {
+      continue;
+    }
+    const headerIdx = tokens[i].pos;
+    const open = code.indexOf("{", headerIdx);
+    if (open < 0) continue;
+    let depth = 0;
+    for (let j = open; j < code.length; j += 1) {
+      if (code[j] === "{") depth += 1;
+      else if (code[j] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          bodies.push(code.slice(headerIdx, j + 1));
+          break;
+        }
+      }
     }
   }
-  if (headerIdx < 0) return null;
-  const open = code.indexOf("{", headerIdx);
-  if (open < 0) return null;
-  let depth = 0;
-  for (let i = open; i < code.length; i += 1) {
-    if (code[i] === "{") depth += 1;
-    else if (code[i] === "}") {
-      depth -= 1;
-      if (depth === 0) return code.slice(headerIdx, i + 1);
-    }
-  }
-  return null;
+  return bodies;
 }
 
 function checkModules(modules, forbidden, sources) {
@@ -77,11 +79,11 @@ function checkHandler(handler, forbidden, byFile) {
   if (content === undefined) {
     return [`ARCH-014 tier0-no-port: handler ${where} is declared in contracts/architecture.toml but the file is not tracked`];
   }
-  const body = functionText(liveCode(content), handler.name);
-  if (body === null) {
+  const bodies = functionBodies(liveCode(content), handler.name);
+  if (bodies.length === 0) {
     return [`ARCH-014 tier0-no-port: handler ${where} is declared in contracts/architecture.toml but no such function exists`];
   }
-  const hits = namedHits(body, forbidden);
+  const hits = [...new Set(bodies.flatMap((body) => namedHits(body, forbidden)))];
   if (hits.length > 0 && !handler.tracked) {
     return [`ARCH-014 tier0-no-port: tier 0 handler ${where} names ${hits.join(", ")}; serve from memory and hand the write to the tier 1 outbox`];
   }
@@ -91,13 +93,32 @@ function checkHandler(handler, forbidden, byFile) {
   return [];
 }
 
-export function validateTier0NoPort(cfg, sources) {
+function checkTier0Coverage(handlers, serverTargets) {
+  if (!Array.isArray(serverTargets)) return [];
+  const covered = new Set(handlers.map((h) => h.path).filter(Boolean));
+  const errors = [];
+  for (const target of serverTargets) {
+    if (target.tier !== 0) continue;
+    for (const path of target.paths || []) {
+      if (!covered.has(path)) {
+        errors.push(
+          `ARCH-014 tier0-no-port: tier 0 target ${target.name} path ${path} has no handler entry in contracts/architecture.toml [tier0_no_port]`,
+        );
+      }
+    }
+  }
+  return errors;
+}
+
+export function validateTier0NoPort(cfg, sources, serverTargets) {
   if (!cfg || !Array.isArray(cfg.forbidden) || cfg.forbidden.length === 0) {
     return ["ARCH-014 tier0-no-port: contracts/architecture.toml [tier0_no_port] must list `forbidden` identifiers"];
   }
+  const handlers = cfg.handler || [];
   const byFile = new Map(sources.map((s) => [s.file, s.content]));
   return [
     ...checkModules(cfg.modules || [], cfg.forbidden, sources),
-    ...(cfg.handler || []).flatMap((handler) => checkHandler(handler, cfg.forbidden, byFile)),
+    ...handlers.flatMap((handler) => checkHandler(handler, cfg.forbidden, byFile)),
+    ...checkTier0Coverage(handlers, serverTargets),
   ];
 }

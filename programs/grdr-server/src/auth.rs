@@ -437,7 +437,7 @@ fn unauthorized_response(request_id: &str, message: &str, next_step: &str) -> Re
     encode_connect_error(WireEncoding::Json, request_id, &err)
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) =
         single_header(headers, header::AUTHORIZATION.as_str())?.split_once(' ')?;
     let token = token.trim_start_matches(' ');
