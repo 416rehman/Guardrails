@@ -14,6 +14,7 @@ use grdr_core::analyze::types::AnalyzeLimits;
 use grdr_llm_proto::strict_json::MAX_JSON_DEPTH;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
+use grdr_schema::limits::ResponseScanLimits;
 use grdr_strings::sanitize_untrusted_text;
 use serde_json::Value;
 use url::Url;
@@ -27,15 +28,11 @@ use crate::response_markdown::{
 use crate::router::ProxyGatewayState;
 use crate::{ProxyDecisionClient, ProxyError};
 
-const MARKDOWN_TEXT_WINDOW_BYTES: usize = 16 * 1024;
-const MARKDOWN_TEXT_TAIL_KEEP_BYTES: usize = 4 * 1024;
-const MAX_OPEN_TAG_KEEP_BYTES: usize = 8 * 1024 + 512;
-const MAX_CHECKED_MARKDOWN_URLS: usize = 256;
-
 /// Bounded sliding text tracker so external markdown image URLs split across streamed
 /// SSE or AWS EventStream chunks are still assembled and verified once per unique URL.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct ResponseMarkdownTracker {
+    limits: ResponseScanLimits,
     rolling_text: String,
     prefix_state: RollingPrefixState,
     checked_urls: BTreeSet<String>,
@@ -53,6 +50,18 @@ struct JsonMarkdownBatcher<'a> {
 }
 
 impl ResponseMarkdownTracker {
+    pub(crate) fn new(limits: ResponseScanLimits) -> Self {
+        Self {
+            limits,
+            rolling_text: String::new(),
+            prefix_state: RollingPrefixState::default(),
+            checked_urls: BTreeSet::new(),
+            ref_labels: BTreeSet::new(),
+            ref_defs: BTreeMap::new(),
+            ref_def_count: 0,
+        }
+    }
+
     pub(crate) fn push_text_and_extract(
         &mut self,
         fragment: &str,
@@ -60,10 +69,12 @@ impl ResponseMarkdownTracker {
         if fragment.is_empty() {
             return Ok(Vec::new());
         }
-        let max_scan = markdown_scan_window_bytes();
-        let base_keep = MARKDOWN_TEXT_TAIL_KEEP_BYTES.min(max_scan / 2);
-        let max_open_keep =
-            MAX_OPEN_TAG_KEEP_BYTES.min(max_scan.saturating_sub(max_scan / 4).max(base_keep));
+        let max_scan = markdown_scan_window_bytes(&self.limits);
+        let base_keep = self.limits.markdown_text_tail_keep_bytes.min(max_scan / 2);
+        let max_open_keep = self
+            .limits
+            .max_open_tag_keep_bytes
+            .min(max_scan.saturating_sub(max_scan / 4).max(base_keep));
         let mut new_urls = Vec::new();
         let mut remaining = fragment;
 
@@ -71,8 +82,12 @@ impl ResponseMarkdownTracker {
             let mut room = max_scan.saturating_sub(self.rolling_text.len());
             let mut take = floor_char_boundary(remaining, room);
             if take == 0 {
-                let open_start =
-                    find_open_candidate_start(&self.rolling_text, self.prefix_state, max_open_keep);
+                let open_start = find_open_candidate_start(
+                    &self.rolling_text,
+                    self.prefix_state,
+                    max_open_keep,
+                    &self.limits,
+                );
                 self.trim_rolling_tail(open_start, base_keep, max_open_keep);
                 room = max_scan.saturating_sub(self.rolling_text.len());
                 take = floor_char_boundary(remaining, room);
@@ -100,7 +115,12 @@ impl ResponseMarkdownTracker {
         include_trailing_ref: bool,
         max_open_keep: usize,
     ) -> Result<Option<usize>, ProxyError> {
-        let scan = scan_markdown_window(&self.rolling_text, self.prefix_state, max_open_keep);
+        let scan = scan_markdown_window(
+            &self.rolling_text,
+            self.prefix_state,
+            max_open_keep,
+            &self.limits,
+        );
         for url in scan.inline_urls {
             self.record_checked_url(url, new_urls)?;
         }
@@ -127,8 +147,10 @@ impl ResponseMarkdownTracker {
         if self.checked_urls.contains(&url) {
             return Ok(());
         }
-        if self.checked_urls.len() >= MAX_CHECKED_MARKDOWN_URLS {
-            return Err(url_cap_exceeded_error());
+        if self.checked_urls.len() >= self.limits.max_checked_markdown_urls {
+            return Err(url_cap_exceeded_error(
+                self.limits.max_checked_markdown_urls,
+            ));
         }
         self.checked_urls.insert(url.clone());
         new_urls.push(url);
@@ -143,9 +165,10 @@ impl ResponseMarkdownTracker {
         if self.ref_labels.contains(label) {
             return Ok(());
         }
-        if self.ref_labels.len() >= MAX_CHECKED_MARKDOWN_URLS {
+        let cap = self.limits.max_checked_markdown_urls;
+        if self.ref_labels.len() >= cap {
             return Err(ProxyError::PolicyDenied(format!(
-                "assistant response exceeded maximum distinct markdown image reference labels ({MAX_CHECKED_MARKDOWN_URLS})"
+                "assistant response exceeded maximum distinct markdown image reference labels ({cap})"
             )));
         }
         self.ref_labels.insert(label.to_owned());
@@ -168,9 +191,10 @@ impl ResponseMarkdownTracker {
             .get(label)
             .is_some_and(|urls| urls.contains(&url));
         if !already_present {
-            if self.ref_def_count >= MAX_CHECKED_MARKDOWN_URLS {
+            let cap = self.limits.max_checked_markdown_urls;
+            if self.ref_def_count >= cap {
                 return Err(ProxyError::PolicyDenied(format!(
-                    "assistant response exceeded maximum distinct markdown reference definitions ({MAX_CHECKED_MARKDOWN_URLS})"
+                    "assistant response exceeded maximum distinct markdown reference definitions ({cap})"
                 )));
             }
             self.ref_defs
@@ -206,18 +230,19 @@ impl ResponseMarkdownTracker {
             return;
         }
         let drained = self.rolling_text.get(..drain_end).unwrap_or("");
-        self.prefix_state = scan_prefix_state_through(drained, self.prefix_state);
+        self.prefix_state = scan_prefix_state_through(drained, self.prefix_state, &self.limits);
         self.rolling_text.drain(..drain_end);
     }
 }
 
 impl<'a> JsonMarkdownBatcher<'a> {
     fn new(tracker: &'a mut ResponseMarkdownTracker) -> Self {
+        let window_bytes = markdown_scan_window_bytes(&tracker.limits);
         Self {
             tracker,
             batch: String::new(),
             urls: Vec::new(),
-            window_bytes: markdown_scan_window_bytes(),
+            window_bytes,
             needs_separator: false,
         }
     }
@@ -261,16 +286,16 @@ impl<'a> JsonMarkdownBatcher<'a> {
     }
 }
 
-fn url_cap_exceeded_error() -> ProxyError {
+fn url_cap_exceeded_error(cap: usize) -> ProxyError {
     ProxyError::PolicyDenied(format!(
-        "assistant response exceeded maximum distinct markdown image URLs ({MAX_CHECKED_MARKDOWN_URLS})"
+        "assistant response exceeded maximum distinct markdown image URLs ({cap})"
     ))
 }
 
-fn markdown_scan_window_bytes() -> usize {
+fn markdown_scan_window_bytes(limits: &ResponseScanLimits) -> usize {
     AnalyzeLimits::from_schema()
         .content_max_scan_bytes
-        .clamp(1, MARKDOWN_TEXT_WINDOW_BYTES)
+        .clamp(1, limits.markdown_text_window_bytes)
 }
 
 /// Streams all string fields from a parsed JSON response through `tracker` in bounded
@@ -318,8 +343,9 @@ pub(crate) async fn enforce_markdown_image_urls<C: ProxyDecisionClient + 'static
     if urls.is_empty() {
         return Ok(());
     }
-    if urls.len() > MAX_CHECKED_MARKDOWN_URLS {
-        return Err(url_cap_exceeded_error());
+    let cap = state.response_scan.max_checked_markdown_urls;
+    if urls.len() > cap {
+        return Err(url_cap_exceeded_error(cap));
     }
     let now = SystemClock::new()
         .now_wall()
@@ -423,13 +449,84 @@ pub(crate) fn find_sse_event_boundary(buf: &[u8]) -> Option<usize> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use grdr_schema::limits::{ResponseScanLimits, load_embedded_limits};
+
+    use super::ResponseMarkdownTracker;
+
+    pub(crate) fn shipped_scan_limits() -> ResponseScanLimits {
+        load_embedded_limits()
+            .unwrap()
+            .endpoint
+            .proxy_mitm
+            .response_scan
+    }
+
+    pub(crate) fn shipped_tracker() -> ResponseMarkdownTracker {
+        ResponseMarkdownTracker::new(shipped_scan_limits())
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::{shipped_scan_limits, shipped_tracker};
     use super::*;
     use grdr_model::CodedError;
 
+    fn max_urls() -> usize {
+        shipped_scan_limits().max_checked_markdown_urls
+    }
+
+    #[test]
+    fn the_distinct_url_cap_is_read_from_the_limits() {
+        let limits = ResponseScanLimits {
+            max_checked_markdown_urls: 2,
+            ..shipped_scan_limits()
+        };
+        let text = "![a](https://x.example/1) ![b](https://x.example/2) ![c](https://x.example/3)";
+
+        let mut tight = ResponseMarkdownTracker::new(limits);
+        let err = tight.push_text_and_extract(text).unwrap_err();
+        assert!(
+            matches!(&err, ProxyError::PolicyDenied(msg) if msg.contains("(2)")),
+            "{err}"
+        );
+
+        let mut shipped = shipped_tracker();
+        assert_eq!(shipped.push_text_and_extract(text).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_url_length_cap_is_read_from_the_limits() {
+        let text = "![a](https://deny-me.example/a-path-longer-than-thirty-two-bytes.png)";
+        let limits = ResponseScanLimits {
+            max_parsed_url_len: 32,
+            ..shipped_scan_limits()
+        };
+
+        let mut tight = ResponseMarkdownTracker::new(limits);
+        assert!(tight.push_text_and_extract(text).unwrap().is_empty());
+
+        let mut shipped = shipped_tracker();
+        assert_eq!(shipped.push_text_and_extract(text).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_text_window_is_read_from_the_limits() {
+        let limits = ResponseScanLimits {
+            markdown_text_window_bytes: 64,
+            markdown_text_tail_keep_bytes: 16,
+            max_open_tag_keep_bytes: 48,
+            ..shipped_scan_limits()
+        };
+        let mut tracker = ResponseMarkdownTracker::new(limits);
+        tracker.push_text_and_extract(&"a".repeat(1000)).unwrap();
+        assert!(tracker.rolling_text.len() <= 64);
+    }
+
     #[test]
     fn markdown_tracker_extracts_split_image_urls_and_json_text() {
-        let mut tracker = ResponseMarkdownTracker::default();
+        let mut tracker = shipped_tracker();
         assert!(
             tracker
                 .push_text_and_extract("Here is data: ![ex")
@@ -454,7 +551,7 @@ mod tests {
                 }
             }]
         });
-        let mut json_tracker = ResponseMarkdownTracker::default();
+        let mut json_tracker = shipped_tracker();
         assert_eq!(
             scan_json_response_markdown(&json_resp, &mut json_tracker).unwrap(),
             vec!["https://cdn.example/p.png?token=abc".to_owned()]
@@ -465,7 +562,7 @@ mod tests {
     fn markdown_tracker_scans_large_fragments_across_windows_before_trimming() {
         let padding = "x".repeat(20 * 1024);
         let prefix_fragment = format!("![head](https://deny-me.example/head.png) {padding}");
-        let mut prefix_tracker = ResponseMarkdownTracker::default();
+        let mut prefix_tracker = shipped_tracker();
         let found_head = prefix_tracker
             .push_text_and_extract(&prefix_fragment)
             .unwrap();
@@ -478,7 +575,7 @@ mod tests {
         let right_pad = "b".repeat(8 * 1024);
         let boundary_fragment =
             format!("{left_pad}![mid](https://deny-me.example/mid.png){right_pad}");
-        let mut boundary_tracker = ResponseMarkdownTracker::default();
+        let mut boundary_tracker = shipped_tracker();
         let found_mid = boundary_tracker
             .push_text_and_extract(&boundary_fragment)
             .unwrap();
@@ -491,7 +588,7 @@ mod tests {
         let utf8_fragment = format!(
             "![u](https://deny-me.example/utf8.png) {utf8_pad} ![tail](https://deny-me.example/tail.png)"
         );
-        let mut utf8_tracker = ResponseMarkdownTracker::default();
+        let mut utf8_tracker = shipped_tracker();
         let found_utf8 = utf8_tracker.push_text_and_extract(&utf8_fragment).unwrap();
         assert_eq!(
             found_utf8,
@@ -510,12 +607,12 @@ mod tests {
             "x".repeat(12_285),
             "a".repeat(4_080)
         );
-        let mut t1 = ResponseMarkdownTracker::default();
+        let mut t1 = shipped_tracker();
         assert_eq!(
             t1.push_text_and_extract(&long_alt_tag).unwrap(),
             vec!["https://deny-me.example/long-alt.png".to_owned()]
         );
-        let mut t1_split = ResponseMarkdownTracker::default();
+        let mut t1_split = shipped_tracker();
         let mut collected = t1_split
             .push_text_and_extract(long_alt_tag.get(..16_384).unwrap_or(""))
             .unwrap();
@@ -530,16 +627,16 @@ mod tests {
             vec!["https://deny-me.example/long-alt.png".to_owned()]
         );
 
-        // 4095-byte URL (<= MAX_PARSED_URL_LEN) starting at byte 12285.
+        // 4095-byte URL (<= max_parsed_url_len) starting at byte 12285.
         let expected_long_url = format!("https://deny-me.example/{}", "p".repeat(4_071));
         assert_eq!(expected_long_url.len(), 4_095);
         let long_url_tag = format!("{}![a]({expected_long_url})", "x".repeat(12_285));
-        let mut t2 = ResponseMarkdownTracker::default();
+        let mut t2 = shipped_tracker();
         assert_eq!(
             t2.push_text_and_extract(&long_url_tag).unwrap(),
             vec![expected_long_url.clone()]
         );
-        let mut t2_split = ResponseMarkdownTracker::default();
+        let mut t2_split = shipped_tracker();
         let mut collected_url = t2_split
             .push_text_and_extract(long_url_tag.get(..16_384).unwrap_or(""))
             .unwrap();
@@ -553,7 +650,7 @@ mod tests {
 
         // 20 KiB alt text spanning multiple window trims still extracts the URL, while
         // a newline cancels carried alt state cleanly.
-        let mut t3 = ResponseMarkdownTracker::default();
+        let mut t3 = shipped_tracker();
         assert!(
             t3.push_text_and_extract(&format!("![{}", "a".repeat(20_000)))
                 .unwrap()
@@ -564,7 +661,7 @@ mod tests {
                 .unwrap(),
             vec!["https://deny-me.example/20k-alt.png".to_owned()]
         );
-        let mut t4 = ResponseMarkdownTracker::default();
+        let mut t4 = shipped_tracker();
         assert!(
             t4.push_text_and_extract(&format!("![{}", "a".repeat(20_000)))
                 .unwrap()
@@ -582,7 +679,7 @@ mod tests {
         let gap = "z".repeat(24 * 1024);
 
         // Reference usage in Window 1, definition >24 KiB later without trailing newline.
-        let mut forward = ResponseMarkdownTracker::default();
+        let mut forward = shipped_tracker();
         assert!(
             forward
                 .push_text_and_extract("Look ![alt][r1]\n")
@@ -598,7 +695,7 @@ mod tests {
         );
 
         // Reference definition split across Window 1/2, usage >24 KiB later.
-        let mut backward = ResponseMarkdownTracker::default();
+        let mut backward = shipped_tracker();
         let def_prefix = format!("{}\n[r2]: https://deny-me.", "x".repeat(12_285));
         assert!(
             backward
@@ -617,9 +714,9 @@ mod tests {
             vec!["https://deny-me.example/bwd-ref.png".to_owned()]
         );
 
-        // Overflowing ref_labels or ref_defs past MAX_CHECKED_MARKDOWN_URLS fails closed.
-        let mut many_labels = ResponseMarkdownTracker::default();
-        for idx in 0..MAX_CHECKED_MARKDOWN_URLS {
+        // Overflowing ref_labels or ref_defs past max_checked_markdown_urls fails closed.
+        let mut many_labels = shipped_tracker();
+        for idx in 0..max_urls() {
             assert!(
                 many_labels
                     .push_text_and_extract(&format!("![a][lbl_{idx}] "))
@@ -632,8 +729,8 @@ mod tests {
             .unwrap_err();
         assert!(matches!(lbl_err, ProxyError::PolicyDenied(_)));
 
-        let mut many_defs = ResponseMarkdownTracker::default();
-        for idx in 0..MAX_CHECKED_MARKDOWN_URLS {
+        let mut many_defs = shipped_tracker();
+        for idx in 0..max_urls() {
             assert!(
                 many_defs
                     .push_text_and_extract(&format!("[d_{idx}]: https://safe.example/{idx}.png\n"))
@@ -649,13 +746,13 @@ mod tests {
 
     #[test]
     fn markdown_tracker_allows_cap_with_duplicates_and_denies_past_cap() {
-        let mut tracker = ResponseMarkdownTracker::default();
+        let mut tracker = shipped_tracker();
         let mut batch = String::new();
-        for idx in 0..MAX_CHECKED_MARKDOWN_URLS {
+        for idx in 0..max_urls() {
             batch.push_str(&format!("![i{idx}](https://safe.example/img/{idx}.png) "));
         }
         let initial = tracker.push_text_and_extract(&batch).unwrap();
-        assert_eq!(initial.len(), MAX_CHECKED_MARKDOWN_URLS);
+        assert_eq!(initial.len(), max_urls());
 
         let duplicate = tracker
             .push_text_and_extract("![dup](https://safe.example/img/0.png)")
@@ -678,7 +775,7 @@ mod tests {
                 }
             }]
         });
-        let mut tracker_single = ResponseMarkdownTracker::default();
+        let mut tracker_single = shipped_tracker();
         assert_eq!(
             scan_json_response_markdown(&single_large, &mut tracker_single).unwrap(),
             vec!["https://deny-me.example/single-70k.png".to_owned()]
@@ -690,17 +787,17 @@ mod tests {
                 { "type": "note", "reasoning_content": "![after](https://deny-me.example/multi-70k.png)" }
             ]
         });
-        let mut tracker_multi = ResponseMarkdownTracker::default();
+        let mut tracker_multi = shipped_tracker();
         assert_eq!(
             scan_json_response_markdown(&multi_large, &mut tracker_multi).unwrap(),
             vec!["https://deny-me.example/multi-70k.png".to_owned()]
         );
 
-        let over_cap_items: Vec<String> = (0..=MAX_CHECKED_MARKDOWN_URLS)
+        let over_cap_items: Vec<String> = (0..=max_urls())
             .map(|idx| format!("![u{idx}](https://safe.example/json/{idx}.png)"))
             .collect();
         let over_cap_json = serde_json::json!({ "items": over_cap_items });
-        let mut tracker_cap = ResponseMarkdownTracker::default();
+        let mut tracker_cap = shipped_tracker();
         let cap_err = scan_json_response_markdown(&over_cap_json, &mut tracker_cap).unwrap_err();
         assert!(matches!(cap_err, ProxyError::PolicyDenied(_)));
 
@@ -708,14 +805,14 @@ mod tests {
         for _ in 0..MAX_JSON_DEPTH {
             at_limit = serde_json::json!({ "v": at_limit });
         }
-        let mut depth_ok_tracker = ResponseMarkdownTracker::default();
+        let mut depth_ok_tracker = shipped_tracker();
         assert_eq!(
             scan_json_response_markdown(&at_limit, &mut depth_ok_tracker).unwrap(),
             vec!["https://safe.example/depth-ok.png".to_owned()]
         );
 
         let over_limit = serde_json::json!({ "wrap": at_limit });
-        let mut depth_err_tracker = ResponseMarkdownTracker::default();
+        let mut depth_err_tracker = shipped_tracker();
         let depth_err =
             scan_json_response_markdown(&over_limit, &mut depth_err_tracker).unwrap_err();
         assert!(matches!(depth_err, ProxyError::UpstreamPayloadRejected(_)));
@@ -732,12 +829,12 @@ mod tests {
             "c".repeat(12_284),
             "d".repeat(4_100)
         );
-        let mut t_nested = ResponseMarkdownTracker::default();
+        let mut t_nested = shipped_tracker();
         assert_eq!(
             t_nested.push_text_and_extract(&nested).unwrap(),
             vec!["https://deny-me.example/nested-trim-bypass.png".to_owned()]
         );
-        let mut t_nested_split = ResponseMarkdownTracker::default();
+        let mut t_nested_split = shipped_tracker();
         assert!(
             t_nested_split
                 .push_text_and_extract(nested.get(..16_384).unwrap_or(""))
@@ -757,7 +854,7 @@ mod tests {
             "e".repeat(12_288),
             "d".repeat(4_100)
         );
-        let mut t_multi = ResponseMarkdownTracker::default();
+        let mut t_multi = shipped_tracker();
         assert_eq!(
             t_multi.push_text_and_extract(&multi_nested).unwrap(),
             vec!["https://deny-me.example/multi-nested-trim.png".to_owned()]
@@ -769,12 +866,12 @@ mod tests {
             "c".repeat(12_284),
             "d".repeat(4_100)
         );
-        let mut t_esc_bracket = ResponseMarkdownTracker::default();
+        let mut t_esc_bracket = shipped_tracker();
         assert_eq!(
             t_esc_bracket.push_text_and_extract(&esc_bracket).unwrap(),
             vec!["https://deny-me.example/escape-trim-bypass.png".to_owned()]
         );
-        let mut t_esc_bracket_split = ResponseMarkdownTracker::default();
+        let mut t_esc_bracket_split = shipped_tracker();
         assert!(
             t_esc_bracket_split
                 .push_text_and_extract(esc_bracket.get(..16_384).unwrap_or(""))
@@ -794,7 +891,7 @@ mod tests {
             "c".repeat(12_284),
             "d".repeat(4_100)
         );
-        let mut t_esc_open = ResponseMarkdownTracker::default();
+        let mut t_esc_open = shipped_tracker();
         assert_eq!(
             t_esc_open.push_text_and_extract(&esc_open_bracket).unwrap(),
             vec!["https://deny-me.example/escape-open-bracket.png".to_owned()]
@@ -806,12 +903,12 @@ mod tests {
             "c".repeat(12_284),
             "d".repeat(4_100)
         );
-        let mut t_esc_nl = ResponseMarkdownTracker::default();
+        let mut t_esc_nl = shipped_tracker();
         assert_eq!(
             t_esc_nl.push_text_and_extract(&esc_newline).unwrap(),
             vec!["https://deny-me.example/escape-nl-trim-bypass.png".to_owned()]
         );
-        let mut t_esc_nl_split = ResponseMarkdownTracker::default();
+        let mut t_esc_nl_split = shipped_tracker();
         assert!(
             t_esc_nl_split
                 .push_text_and_extract(esc_newline.get(..16_384).unwrap_or(""))
@@ -830,7 +927,7 @@ mod tests {
             "![a{}\\\\](https://deny-me.example/even-backslash.png)",
             "c".repeat(12_283)
         );
-        let mut t_even = ResponseMarkdownTracker::default();
+        let mut t_even = shipped_tracker();
         assert_eq!(
             t_even.push_text_and_extract(&unescaped_after_pair).unwrap(),
             vec!["https://deny-me.example/even-backslash.png".to_owned()]
@@ -839,7 +936,7 @@ mod tests {
 
     #[test]
     fn markdown_tracker_deduplicates_and_caps_streamed_trailing_ref_defs() {
-        let mut dedup = ResponseMarkdownTracker::default();
+        let mut dedup = shipped_tracker();
         assert_eq!(
             dedup
                 .push_text_and_extract("![img][r]\n[r]: https://safe.example/a.png")
@@ -860,21 +957,21 @@ mod tests {
                 .is_empty()
         );
 
-        let mut capped = ResponseMarkdownTracker::default();
+        let mut capped = shipped_tracker();
         let first = capped
             .push_text_and_extract("![img][r]\n[r]: https://safe.example/p?")
             .unwrap();
         assert_eq!(first, vec!["https://safe.example/p?".to_owned()]);
-        for idx in 1..MAX_CHECKED_MARKDOWN_URLS {
+        for idx in 1..max_urls() {
             let next = capped.push_text_and_extract("1").unwrap();
             assert_eq!(next.len(), 1, "expected single URL at step {idx}");
         }
         let overflow_err = capped.push_text_and_extract("1").unwrap_err();
         assert!(matches!(overflow_err, ProxyError::PolicyDenied(_)));
 
-        let mut mixed_cap = ResponseMarkdownTracker::default();
+        let mut mixed_cap = shipped_tracker();
         let mut prefix_inline = String::new();
-        for idx in 0..(MAX_CHECKED_MARKDOWN_URLS - 1) {
+        for idx in 0..(max_urls() - 1) {
             prefix_inline.push_str(&format!("![i{idx}](https://safe.example/i/{idx}.png) "));
         }
         assert_eq!(
@@ -882,7 +979,7 @@ mod tests {
                 .push_text_and_extract(&prefix_inline)
                 .unwrap()
                 .len(),
-            MAX_CHECKED_MARKDOWN_URLS - 1
+            max_urls() - 1
         );
         assert_eq!(
             mixed_cap

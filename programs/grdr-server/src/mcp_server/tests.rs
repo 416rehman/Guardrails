@@ -62,7 +62,13 @@ const GRANTS: &[(&str, &str, &str, &str)] = &[
 fn mcp_security() -> ServerSecurityConfig {
     ServerSecurityConfig {
         api_token: Some("admin".into()),
-        cors_origins: vec!["https://console.acme.example:8787".into()],
+        allowed_origins: vec![
+            grdr_server_config::AllowedOrigin::parse(
+                "server.api.allowed_origins",
+                "https://console.acme.example:8787",
+            )
+            .unwrap(),
+        ],
         ..Default::default()
     }
 }
@@ -977,6 +983,7 @@ async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devic
             transport: "stdio".into(),
             command: "npx".into(),
             source_agent: format!("agent-{marker}"),
+            source_agents: vec![format!("agent-{marker}")],
             config_path: "/etc/mcp.json".into(),
             pinned: true,
         }],
@@ -987,6 +994,7 @@ async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devic
             kind_other: None,
             scope: ArtifactScope::User,
             source_agent: format!("agent-{marker}"),
+            source_agents: vec![format!("agent-{marker}")],
             path: "/home/user/.claude/skills/test".into(),
             content_digest: "sha256:00".into(),
             file_count: 1,

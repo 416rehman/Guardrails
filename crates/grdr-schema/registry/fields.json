@@ -15022,6 +15022,21 @@
       "repeated": false
     },
     {
+      "path": "grdr.common.v1alpha1.ArtifactEntry.source_agents",
+      "package": "grdr.common.v1alpha1",
+      "message": "ArtifactEntry",
+      "field": "source_agents",
+      "number": 18,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": true
+    },
+    {
       "path": "grdr.common.v1alpha1.ArtifactEntry.total_bytes",
       "package": "grdr.common.v1alpha1",
       "message": "ArtifactEntry",
@@ -17554,6 +17569,21 @@
       "type_name": null,
       "scalar_type": "string",
       "repeated": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.McpServerEntry.source_agents",
+      "package": "grdr.common.v1alpha1",
+      "message": "McpServerEntry",
+      "field": "source_agents",
+      "number": 7,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": true
     },
     {
       "path": "grdr.common.v1alpha1.McpServerEntry.transport",

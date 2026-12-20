@@ -158,6 +158,7 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "step_up_challenge_secs",
             "confirmation_nonce_secs",
             "console_launch_secs",
+            "cors_preflight_max_age_secs",
             "shutdown_drain_ms",
             "console_session_secs",
             "console_session_idle_secs",

@@ -176,6 +176,71 @@ owner = "federation"
 handler = "authzen_evaluation"
 
 [[route]]
+id = "scim.service_provider_config"
+path = "/scim/v2/ServiceProviderConfig"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7644 section 4"
+owner = "federation"
+openapi = "scim"
+handler = "scim_service_provider_config"
+
+[[route]]
+id = "scim.resource_types.collection"
+path = "/scim/v2/ResourceTypes"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7644 section 4"
+owner = "federation"
+openapi = "scim"
+handler = "scim_resource_types_collection"
+
+[[route]]
+id = "scim.resource_types.item"
+path = "/scim/v2/ResourceTypes/{id}"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7644 section 4"
+owner = "federation"
+openapi = "scim"
+handler = "scim_resource_types_item"
+
+[[route]]
+id = "scim.schemas.collection"
+path = "/scim/v2/Schemas"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7644 section 4"
+owner = "federation"
+openapi = "scim"
+handler = "scim_schemas_collection"
+
+[[route]]
+id = "scim.schemas.item"
+path = "/scim/v2/Schemas/{id}"
+methods = ["GET"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7644 section 4"
+owner = "federation"
+openapi = "scim"
+handler = "scim_schemas_item"
+
+[[route]]
 id = "scim.users.collection"
 path = "/scim/v2/Users"
 methods = ["GET", "POST"]
@@ -191,12 +256,12 @@ handler = "scim_users_collection"
 [[route]]
 id = "scim.users.item"
 path = "/scim/v2/Users/{id}"
-methods = ["GET", "PATCH", "DELETE"]
+methods = ["GET", "PUT", "PATCH", "DELETE"]
 listener = "api"
 plane = "console"
 auth = "bearer"
 reason = "standard"
-standard = "RFC 7644 section 3.2, section 3.5.2, section 3.6"
+standard = "RFC 7644 section 3.2, section 3.5.1, section 3.5.2, section 3.6"
 owner = "federation"
 openapi = "scim"
 handler = "scim_users_item"
@@ -213,6 +278,19 @@ standard = "RFC 7643 section 4.2; RFC 7644 section 3.2, section 3.3; RFC 9865"
 owner = "federation"
 openapi = "scim"
 handler = "scim_groups_collection"
+
+[[route]]
+id = "scim.groups.item"
+path = "/scim/v2/Groups/{id}"
+methods = ["GET", "PUT", "PATCH", "DELETE"]
+listener = "api"
+plane = "console"
+auth = "bearer"
+reason = "standard"
+standard = "RFC 7644 section 3.2, section 3.5.1, section 3.5.2, section 3.6"
+owner = "federation"
+openapi = "scim"
+handler = "scim_groups_item"
 
 [[route]]
 id = "scim.agents.collection"
