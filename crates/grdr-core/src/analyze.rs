@@ -25,6 +25,8 @@ mod decode_pipe;
 pub mod effects;
 pub use grdr_model::deflate;
 pub(crate) mod exec_tokenize;
+pub mod instruction;
+mod instruction_catalog;
 mod limits_schema;
 pub mod mcp_diff;
 mod mcp_schema;

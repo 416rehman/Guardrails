@@ -286,3 +286,23 @@ pub(super) fn parse_mode_default(
         raw.trim()
     )))
 }
+
+pub(super) fn parse_sets_labels(x_grdr: &YamlValue) -> Result<Vec<String>, DetectError> {
+    let Some(val) = x_grdr.get("sets_labels") else {
+        return Ok(Vec::new());
+    };
+    let raw = val.try_to_string_list().map_err(DetectError::InvalidRule)?;
+    let mut out = Vec::with_capacity(raw.len());
+    for item in raw {
+        let norm = item.trim().to_ascii_lowercase();
+        if norm.is_empty() || norm.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(DetectError::InvalidRule(format!(
+                "invalid `x_grdr.sets_labels` entry `{item}`"
+            )));
+        }
+        if !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    Ok(out)
+}

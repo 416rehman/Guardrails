@@ -351,7 +351,7 @@ mod tests {
             &host,
         )
         .expect("load signed detections pack from disk");
-        assert_eq!(report.loaded_rules.len(), 46);
+        assert_eq!(report.loaded_rules.len(), 47);
         assert!(report.skipped_rules.is_empty());
 
         let tampered_sig =

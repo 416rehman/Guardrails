@@ -194,6 +194,8 @@ pub struct SigmaRule {
     pub condition_ast: ConditionExpr,
     pub correlation: Option<CorrelationSpec>,
     pub response: Option<ResponseBinding>,
+    #[serde(default)]
+    pub sets_labels: Vec<String>,
     pub derived_from: Option<String>,
     pub has_tests: bool,
 }
@@ -258,6 +260,12 @@ pub struct TriggeredResponseIntent {
     pub simulated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLabelAssignment {
+    pub session_id: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DetectOutput {
     pub findings: Vec<Finding>,
@@ -268,6 +276,8 @@ pub struct DetectOutput {
     pub finding_dispositions: Vec<crate::detect::modes::FindingDisposition>,
     #[serde(default)]
     pub experimental_hits: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub session_labels: Vec<SessionLabelAssignment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

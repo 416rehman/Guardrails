@@ -361,6 +361,13 @@ impl SigmaDetectionEngine {
         let finding = build_rule_finding(rule, ev, dedup_key, effective_mode);
         let finding_id = finding.id.clone();
         out.findings.push(finding);
+        for label in &rule.sets_labels {
+            out.session_labels
+                .push(crate::detect::types::SessionLabelAssignment {
+                    session_id: ev.session_id.to_owned(),
+                    label: label.clone(),
+                });
+        }
 
         let mut response_simulated = true;
         if let Some(binding) = &rule.response {

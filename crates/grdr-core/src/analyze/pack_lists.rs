@@ -11,6 +11,10 @@ pub use grdr_model::content_recognisers::{
     RecogniserPostValidator, default_content_recognisers,
 };
 
+use crate::analyze::instruction_catalog::EMBEDDED_INSTRUCTION_DIRECTIVES_YAML;
+pub use crate::analyze::instruction_catalog::{
+    InstructionDirectiveCatalog, InstructionDirectiveClass,
+};
 use crate::analyze::pack_io::{pack_list_max_bytes, read_pack_child_text};
 use crate::analyze::pack_lists_data::{
     EMBEDDED_AGENT_CONTROL_YAML, EMBEDDED_DATAFLOW_SINKS_YAML, EMBEDDED_DESTRUCTIVE_YAML,
@@ -223,6 +227,23 @@ pub fn load_content_recognisers_from_packs_dir(
         pack_list_max_bytes()?,
     )?;
     ContentRecogniserCatalog::from_yaml(&yaml)
+}
+
+pub fn default_instruction_directive_catalog()
+-> Result<&'static InstructionDirectiveCatalog, &'static str> {
+    static CACHE: OnceLock<Result<InstructionDirectiveCatalog, String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            InstructionDirectiveCatalog::from_yaml(EMBEDDED_INSTRUCTION_DIRECTIVES_YAML)
+        })
+        .as_ref()
+        .map_err(|_| "embedded instruction directive YAML catalog failed to load")
+}
+
+pub fn load_instruction_directives_from_packs_dir(
+    packs_dir: &Path,
+) -> Result<InstructionDirectiveCatalog, String> {
+    InstructionDirectiveCatalog::load_from_packs_dir(packs_dir)
 }
 
 pub fn default_protected_path_catalog() -> Result<&'static ProtectedPathCatalog, &'static str> {

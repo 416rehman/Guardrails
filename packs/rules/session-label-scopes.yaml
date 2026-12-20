@@ -18,4 +18,5 @@ labels:
   untrusted-paste: lineage
   mass-change: session
   undeclared-activity: lineage
+  workspace-poisoned: lineage
   session-local: session

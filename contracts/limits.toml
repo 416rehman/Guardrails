@@ -163,6 +163,8 @@ detections_max_mb = 4
 intel_base_max_mb = 24
 intel_daily_segment_max_kb = 100
 max_pack_bundle_mb = 32
+# Maximum byte length scanned per standing-instruction file by the directive analyser.
+instruction_max_scan_bytes = 262144
 
 [uplink.schedule]
 spine_interval_s = 10

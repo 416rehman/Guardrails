@@ -49,6 +49,12 @@ fn validate_packs(p: &PackLimits) -> Result<(), LimitsError> {
     ] {
         ensure_positive_u64(k, u64::from(v))?;
     }
+    if p.instruction_max_scan_bytes == 0 || p.instruction_max_scan_bytes > 16_777_216 {
+        return Err(bound_err(
+            "packs.instruction_max_scan_bytes",
+            "must be in 1..=16777216",
+        ));
+    }
     Ok(())
 }
 
