@@ -235,6 +235,10 @@ pub(crate) fn try_build_console_router_with_federation(
             get(rpc::inventory::list_artifacts).post(rpc::inventory::list_artifacts),
         )
         .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
+            get(rpc::inventory::get_inventory_summary).post(rpc::inventory::get_inventory_summary),
+        )
+        .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/GetConnectConfig",
             get(rpc::inventory::get_connect_config).post(rpc::inventory::get_connect_config),
         )

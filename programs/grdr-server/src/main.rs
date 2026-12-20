@@ -46,6 +46,8 @@ mod fleet_reply;
 mod fleet_reply_tests;
 mod http_routes;
 #[cfg(test)]
+mod inventory_totals_tests;
+#[cfg(test)]
 mod lake_health_tests;
 mod listeners;
 mod metrics;
