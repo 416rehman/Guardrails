@@ -75,16 +75,22 @@ export function OperatorUpgradePreflight({
         </div>
       </div>
 
-      <StatusInline
-        tone={overallCompatible ? "allow" : "ask"}
-        dot
-        label={overallCompatible ? `Ready for v${opTargetVersion}` : `Warnings on v${opTargetVersion}`}
-      />
+      {opTargetVersion !== "" && (
+        <StatusInline
+          tone={overallCompatible ? "allow" : "block"}
+          dot
+          label={
+            overallCompatible
+              ? `v${opTargetVersion} is supported from this server`
+              : `v${opTargetVersion} is blocked: see the failed checks`
+          }
+        />
+      )}
 
       {preflightMatrix.length === 0 ? (
         <EmptyState
-          title="No upgrade preflight checks run"
-          description="Enter a target release version above and run preflight to inspect daemon and schema handshake compatibility."
+          title="No target chosen"
+          description="Enter a release version from your release catalogue and run preflight to check the upgrade path, schema and the machines you have enrolled."
           icon={<GrdrIcon name="shield-check" size={20} />}
         />
       ) : (

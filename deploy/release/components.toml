@@ -234,7 +234,26 @@ kind = "cdylib"
 fips_capable = false
 os = ["windows"]
 archives = ["user"]
-aliases = ["grdr-wsl.dll"]
+
+[[components]]
+package = "grdr-wsl-guest"
+manifest_path = "programs/grdr-wsl-guest/Cargo.toml"
+workspace = true
+artifact_stem = "grdr-wsl-guest"
+kind = "bin"
+fips_capable = false
+os = ["linux"]
+archives = []
+
+[[components]]
+package = "grdr-amsi"
+manifest_path = "programs/grdr-amsi/Cargo.toml"
+workspace = true
+artifact_stem = "grdr_amsi"
+kind = "cdylib"
+fips_capable = false
+os = ["windows"]
+archives = ["user"]
 
 [[components]]
 package = "grdr-server"

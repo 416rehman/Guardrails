@@ -485,13 +485,13 @@ fn a_daemon_refusal_is_the_reason_the_tray_shows_when_nothing_answers() {
     grdr_wire::host_refusal::write_host_refusal(
         &dir,
         &grdr_wire::host_refusal::HostRefusal {
-            code: "GRDR-DAEM-0023".to_owned(),
+            code: "GRDR-DAEM-0024".to_owned(),
             detail: "multi-session host\u{1b}[31m".to_owned(),
         },
     )
     .expect("write refusal");
     let shown = unreachable_reason(&dir, &err);
-    assert!(shown.starts_with("GRDR-DAEM-0023: multi-session host"));
+    assert!(shown.starts_with("GRDR-DAEM-0024: multi-session host"));
     assert!(!shown.contains('\u{1b}'), "terminal escapes are stripped");
     let _ = std::fs::remove_dir_all(&dir);
 }

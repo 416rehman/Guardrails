@@ -575,7 +575,7 @@ fn doctor_reads_the_package_descriptor_beside_the_program() -> Result<(), Box<dy
 
     fs::write(
         state_dir.join("host-refusal.txt"),
-        "GRDR-DAEM-0023\nmulti-session\u{1b}[31m host\n",
+        "GRDR-DAEM-0024\nmulti-session\u{1b}[31m host\n",
     )?;
     let mut daemon_cmd = Command::new(&program);
     daemon_cmd
@@ -596,7 +596,7 @@ fn doctor_reads_the_package_descriptor_beside_the_program() -> Result<(), Box<dy
     let daemon_env: Value = serde_json::from_slice(&daemon_out.stdout)?;
     let daemon_details = &daemon_env["data"]["sections"][0]["details"];
     assert_eq!(daemon_details["kind"], "host_refused");
-    assert_eq!(daemon_details["error_code"], "GRDR-DAEM-0023");
+    assert_eq!(daemon_details["error_code"], "GRDR-DAEM-0024");
     assert!(
         !daemon_details["detail"]
             .as_str()

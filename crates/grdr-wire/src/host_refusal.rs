@@ -211,7 +211,7 @@ mod tests {
 
     fn refusal() -> HostRefusal {
         HostRefusal {
-            code: "GRDR-DAEM-0023".to_owned(),
+            code: "GRDR-DAEM-0024".to_owned(),
             detail: "multi-session host".to_owned(),
         }
     }
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(read_host_refusal(&dir), None);
         write_host_refusal(&dir, &refusal()).expect("write");
         assert_eq!(read_host_refusal(&dir), Some(refusal()));
-        assert_eq!(refusal().display(), "GRDR-DAEM-0023: multi-session host");
+        assert_eq!(refusal().display(), "GRDR-DAEM-0024: multi-session host");
         clear_host_refusal(&dir).expect("clear");
         assert_eq!(read_host_refusal(&dir), None);
         clear_host_refusal(&dir).expect("clearing nothing is fine");
@@ -232,12 +232,12 @@ mod tests {
     #[test]
     fn a_coded_message_splits_into_code_and_detail() {
         assert_eq!(
-            HostRefusal::from_coded_message("GRDR-DAEM-0023: multi-session host"),
+            HostRefusal::from_coded_message("GRDR-DAEM-0024: multi-session host"),
             Some(refusal())
         );
         assert_eq!(HostRefusal::from_coded_message("no code here: x"), None);
-        assert_eq!(HostRefusal::from_coded_message("GRDR-DAEM-0023: "), None);
-        assert_eq!(HostRefusal::from_coded_message("GRDR-DAEM-0023"), None);
+        assert_eq!(HostRefusal::from_coded_message("GRDR-DAEM-0024: "), None);
+        assert_eq!(HostRefusal::from_coded_message("GRDR-DAEM-0024"), None);
     }
 
     #[test]
@@ -266,12 +266,12 @@ mod tests {
         let dir = scratch("malformed");
         for raw in [
             "",
-            "GRDR-DAEM-0023\n",
+            "GRDR-DAEM-0024\n",
             "not a code\ndetail\n",
             "GRDR-DAEM-23\ndetail\n",
-            "GRDR-daem-0023\ndetail\n",
-            "GRDR-DAEM-0023-9\ndetail\n",
-            "GRDR-DAEM-0023\n   \n",
+            "GRDR-daem-0024\ndetail\n",
+            "GRDR-DAEM-0024-9\ndetail\n",
+            "GRDR-DAEM-0024\n   \n",
         ] {
             std::fs::write(record_path(&dir), raw).expect("write raw");
             assert_eq!(read_host_refusal(&dir), None, "{raw:?}");
@@ -285,7 +285,7 @@ mod tests {
     fn detail_is_sanitized_on_read_and_controls_only_is_dropped() {
         let dir = scratch("sanitize");
         let dirty = HostRefusal {
-            code: "GRDR-DAEM-0023".to_owned(),
+            code: "GRDR-DAEM-0024".to_owned(),
             detail: "multi-session\u{1b}[31m host\u{202e}\u{1b}]0;title\x07".to_owned(),
         };
         write_host_refusal(&dir, &dirty).expect("write dirty");
@@ -297,7 +297,7 @@ mod tests {
         assert!(read.detail.contains("host"));
 
         let empty_after_strip = HostRefusal {
-            code: "GRDR-DAEM-0023".to_owned(),
+            code: "GRDR-DAEM-0024".to_owned(),
             detail: "\u{1b}[31m\u{202e}\x07".to_owned(),
         };
         write_host_refusal(&dir, &empty_after_strip).expect("write controls only");

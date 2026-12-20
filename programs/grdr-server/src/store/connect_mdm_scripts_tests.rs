@@ -222,12 +222,11 @@ fn the_scripts_name_the_path_every_package_installs_the_cli_at() {
     let wix_gen = read("wix/generate-services-wxi.mjs");
     let win_services = read("windows/grdr-services.json");
     let cli_exe = format!("{}.exe", brand.identity.namespace);
+    let bin_dir = format!("<Directory Id=\"BinDir\" Name=\"{PACKAGE_BIN_DIR}\"");
     assert!(
         wix.contains("<StandardDirectory Id=\"ProgramFiles64Folder\">")
             && wix.contains("<Directory Id=\"INSTALLDIR\" Name=\"$(var.WindowsProgramDir)\">")
-            && wix.contains(&format!(
-                "<Directory Id=\"BinDir\" Name=\"{PACKAGE_BIN_DIR}\" />"
-            ))
+            && (wix.contains(&format!("{bin_dir} />")) || wix.contains(&format!("{bin_dir}>")))
             && wix.contains(&format!(r"$(var.BinDir)\{cli_exe}"))
             && wix_gen.contains(r#"requireBrandField(osId, "os_identity", "windows_program_dir")"#)
             && wix_gen.contains(r#"wixDefine("WindowsProgramDir", windowsProgramDir)"#)

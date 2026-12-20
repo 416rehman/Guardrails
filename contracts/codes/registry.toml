@@ -151,6 +151,7 @@ GRDR-COMPAT-0002 = { owner = "grdr-compat", file = "crates/grdr-compat/src/codes
 GRDR-COMPAT-0003 = { owner = "grdr-compat", file = "crates/grdr-compat/src/codes.rs", shared_with = ["grdr-updater"] }
 GRDR-COMPAT-0004 = { owner = "grdr-compat", file = "crates/grdr-compat/src/codes.rs" }
 GRDR-COMPAT-0005 = { owner = "grdr-compat", file = "crates/grdr-compat/src/codes.rs" }
+GRDR-COMPAT-0006 = { owner = "grdr-compat", file = "crates/grdr-compat/src/codes.rs" }
 GRDR-COMPLY-0001 = { owner = "grdr-comply", file = "crates/grdr-comply/src/lib.rs" }
 GRDR-COMPLY-0002 = { owner = "grdr-comply", file = "crates/grdr-comply/src/lib.rs" }
 GRDR-COMPLY-0003 = { owner = "grdr-comply", file = "crates/grdr-comply/src/lib.rs" }
@@ -206,7 +207,7 @@ GRDR-DAEM-0019 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/floor
 GRDR-DAEM-0020 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DAEM-0021 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/peer_transport.rs" }
 GRDR-DAEM-0022 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/decision.rs" }
-GRDR-DAEM-0023 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/cli_args.rs" }
+GRDR-DAEM-0024 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/cli_args.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }

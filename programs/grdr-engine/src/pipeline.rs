@@ -70,6 +70,15 @@ impl StatelessEngine {
         self.detector.sync_org_intel(packs)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_policy_state_counts(&self) -> (u64, usize, usize) {
+        (
+            self.policy.session_state_seq(),
+            self.policy.snapshot().sessions.len(),
+            self.latest_snapshot.sessions.len(),
+        )
+    }
+
     pub(crate) fn new(
         default_device_id: String,
         max_sessions: usize,
@@ -515,6 +524,7 @@ mod tests {
             version: "1.0.0".to_owned(),
             channel: "test".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -561,6 +571,7 @@ mod tests {
                 reason_template: "blocked".to_owned(),
                 cedar: None,
             }],
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };

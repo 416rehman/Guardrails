@@ -198,6 +198,7 @@ pub fn assert_relational_store_contract(store: &impl RelationalStorePort) -> Res
             reason_template: "Blocked".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
