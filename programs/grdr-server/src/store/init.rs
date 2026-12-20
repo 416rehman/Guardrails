@@ -427,9 +427,12 @@ impl AppState {
         let role_cache = Arc::new(crate::access::RoleCache::from_limits(
             &limits.server.tenancy,
         ));
-        let write_gate = Arc::new(write_revision::WriteGate::new(
+        let console_writes =
+            write_revision::WriteRealm::new(kv.clone(), limits.server.rpc.write_lock_stripes);
+        let operator_writes = write_revision::WriteRealm::new(
+            operator_plane.kv.clone(),
             limits.server.rpc.write_lock_stripes,
-        ));
+        );
         let tls_rotation = Arc::clone(&operator_plane.tls_rotation);
         let policy_gate = Arc::clone(&operator_plane.policy_gate);
         let app = Self {
@@ -454,7 +457,8 @@ impl AppState {
             #[cfg(test)]
             fail_support_audit: Arc::default(),
             operation_waits: Arc::default(),
-            write_gate,
+            console_writes,
+            operator_writes,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

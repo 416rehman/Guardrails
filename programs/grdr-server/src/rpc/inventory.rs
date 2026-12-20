@@ -8,7 +8,8 @@ use axum::response::Response;
 
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
-    device_to_proto, integration_to_proto, mcp_to_proto, mdm_render_to_proto, proto_to_mdm_format,
+    device_to_proto, integration_to_proto, inventory_summary_to_proto, mcp_to_proto,
+    mdm_render_to_proto, proto_to_mdm_format,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, MdmRenderRequest as ModelMdmReq,
@@ -16,10 +17,10 @@ use grdr_model::{
 use grdr_proto::api::inventory::{
     AgentInventoryItem, CheckIntegrationReadinessRequest, CheckIntegrationReadinessResponse,
     CreateDeploymentKeyRequest, CreateDeploymentKeyResponse, GetConnectConfigRequest,
-    ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest, ListArtifactsResponse,
-    ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest, ListIntegrationsResponse,
-    ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem, RenderMdmConfigRequest,
-    RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
+    GetInventorySummaryRequest, ListAgentsRequest, ListAgentsResponse, ListArtifactsRequest,
+    ListArtifactsResponse, ListDevicesRequest, ListDevicesResponse, ListIntegrationsRequest,
+    ListIntegrationsResponse, ListMcpServersRequest, ListMcpServersResponse, McpInventoryItem,
+    RenderMdmConfigRequest, RevokeDeploymentKeyRequest, RevokeDeploymentKeyResponse,
 };
 use grdr_proto::common::CollectionKind;
 
@@ -210,6 +211,27 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
                     page_info: Some(paged.page_info),
                     revision: Some(rev.clone()),
                 },
+                Some(rev),
+            ))
+        },
+    )
+    .await
+}
+
+pub async fn get_inventory_summary(
+    State(state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    run_rpc_ctx(
+        "/grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary",
+        state,
+        request,
+        |state, auth, _req: GetInventorySummaryRequest| async move {
+            require_tenant_console(&state, &auth)?;
+            let rev = revision_for_ctx(&state, &auth, CollectionKind::Devices, "inventory_summary");
+            let summary = state.inventory_summary_in(&auth.tenant_id).await?;
+            Ok((
+                inventory_summary_to_proto(&summary, Some(rev.clone())),
                 Some(rev),
             ))
         },

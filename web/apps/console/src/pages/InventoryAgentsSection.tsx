@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useEffect, useMemo, useState } from "react";
-import {
-  api,
-  ASSURANCE_LEVEL_VALUES,
-  enumProtoValue,
-  type Device,
-} from "@grdr/api";
+import { api, ASSURANCE_LEVEL_VALUES, enumProtoValue } from "@grdr/api";
 import { presentAgentName } from "@grdr/i18n";
 import { AssuranceBadge, EntityLink, type EntityTarget, Quoted } from "@grdr/kit";
 import {
@@ -23,11 +18,11 @@ import {
 } from "@grdr/ui";
 import { CursorPagerBar, formatRangeLabel } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
+import { detailText, totalText, useInventorySummary } from "../components/useInventorySummary";
 import { canonicalAgentSlugKey } from "../consoleState";
 import type { ConsoleSearchParams } from "../searchSchema";
 
 export function InventoryAgentsSection({
-  devices,
   globalQuery,
   initialAgentFilter = "all",
   urlSearch,
@@ -35,7 +30,6 @@ export function InventoryAgentsSection({
   onSelectDevice,
   onOpenEntity,
 }: {
-  devices: Device[];
   globalQuery: string;
   initialAgentFilter?: string;
   urlSearch?: ConsoleSearchParams;
@@ -90,31 +84,15 @@ export function InventoryAgentsSection({
     });
   };
 
-  const allRows = useMemo(
-    () =>
-      devices.flatMap((device) =>
-        device.agents.map((agent) => ({
-          deviceId: device.id,
-          deviceHostname: device.hostname,
-          deviceOs: device.os,
-          agent,
-        })),
-      ),
-    [devices],
-  );
-
-  const deviceOsById = useMemo(
-    () => new Map(devices.map((d) => [d.id, d.os])),
-    [devices],
-  );
+  const summary = useInventorySummary();
 
   const agentTypeOptions = useMemo(() => {
     const seen = new Map<string, string>();
-    for (const row of allRows) {
-      const display = presentAgentName(row.agent.name);
-      const key = canonicalAgentSlugKey(display);
-      if (key && !seen.has(key)) {
-        seen.set(key, display);
+    if (summary.kind === "ready") {
+      for (const { kind } of summary.summary.agent_kinds) {
+        const display = presentAgentName(kind);
+        const key = canonicalAgentSlugKey(display);
+        if (key && !seen.has(key)) seen.set(key, display);
       }
     }
     const sorted = Array.from(seen.entries()).sort((a, b) => a[1].localeCompare(b[1]));
@@ -122,7 +100,7 @@ export function InventoryAgentsSection({
       { value: "all", label: "Harness: All agents" },
       ...sorted.map(([value, label]) => ({ value, label })),
     ];
-  }, [allRows]);
+  }, [summary]);
 
   const normalizedAgentFilter =
     agentTypeFilter === "all"
@@ -136,22 +114,15 @@ export function InventoryAgentsSection({
       clauses.push(`(name:${aipQuote(combinedQuery)} OR device_name:${aipQuote(combinedQuery)})`);
     }
     if (normalizedAgentFilter !== "all") {
-      const matchedSpellings = Array.from(
-        new Set(
-          allRows
-            .filter(
-              (r) => canonicalAgentSlugKey(presentAgentName(r.agent.name)) === normalizedAgentFilter,
-            )
-            .map((r) => r.agent.name.trim().toLowerCase())
-            .filter(Boolean),
-        ),
-      );
       const rawAgentTerm = agentTypeFilter.trim().toLowerCase();
       const displayFallback = presentAgentName(agentTypeFilter).toLowerCase();
       const slugHyphen = normalizedAgentFilter.replace(/\s+/g, "-");
+      const slugUnderscore = normalizedAgentFilter.replace(/\s+/g, "_");
       const nameTerms = Array.from(
-        new Set([...matchedSpellings.slice(0, 3), displayFallback, rawAgentTerm, normalizedAgentFilter].filter(Boolean)),
-      ).slice(0, 4);
+        new Set(
+          [displayFallback, rawAgentTerm, normalizedAgentFilter, slugUnderscore].filter(Boolean),
+        ),
+      );
       const kindTerms = Array.from(new Set([slugHyphen, rawAgentTerm].filter(Boolean))).slice(0, 2);
       const termClauses = [
         ...nameTerms.map((term) => `name:${aipQuote(term)}`),
@@ -173,7 +144,7 @@ export function InventoryAgentsSection({
     if (hookFilter === "installed") clauses.push("hook_installed = true");
     if (hookFilter === "missing") clauses.push("hook_installed = false");
     return clauses.join(" AND ");
-  }, [combinedQuery, agentTypeFilter, normalizedAgentFilter, allRows, assuranceFilter, hookFilter]);
+  }, [combinedQuery, agentTypeFilter, normalizedAgentFilter, assuranceFilter, hookFilter]);
 
   const agentPage = useServerPage(
     api.listAgentsPage,
@@ -205,17 +176,9 @@ export function InventoryAgentsSection({
   const pagedRows = agentPage.items.map((item) => ({
     deviceId: item.device_id,
     deviceHostname: item.device_name,
-    deviceOs: deviceOsById.get(item.device_id) ?? "linux",
     agent: item.agent,
   }));
   const totalAgentsCount = agentPage.pageInfo.total_size_estimate || pagedRows.length;
-  const sandboxedCount = allRows.filter(
-    (r) => r.agent.assurance_level === "AL3" || r.agent.assurance_level === "AL4",
-  ).length;
-  const hookInstalledCount = allRows.filter((r) => r.agent.hook_installed).length;
-  const distinctTypes = new Set(
-    allRows.map((r) => canonicalAgentSlugKey(presentAgentName(r.agent.name))),
-  ).size;
   const hasFilters =
     Boolean(localQuery.trim()) ||
     normalizedAgentFilter !== "all" ||
@@ -227,26 +190,34 @@ export function InventoryAgentsSection({
       <div className="fleet-strip" aria-label="Agent fleet summary">
         <div className="fleet-card">
           <Text size="sm" color="secondary">Discovered agents</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{allRows.length}</strong>
-          <Text size="sm" color="secondary" className="tabular">{`Across ${devices.length} endpoints`}</Text>
+          <strong style={{ fontSize: 22 }} className="tabular">
+            {totalText(summary, (t) => t.agent_count)}
+          </strong>
+          <Text size="sm" color="secondary" className="tabular">
+            {detailText(summary, (t) => `Across ${t.device_count} endpoints`)}
+          </Text>
         </div>
         <div className="fleet-card">
           <Text size="sm" color="secondary">Distinct harnesses</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{distinctTypes}</strong>
+          <strong style={{ fontSize: 22 }} className="tabular">
+            {totalText(summary, (t) => t.agent_kinds.length)}
+          </strong>
           <Text size="sm" color="secondary">Detected coding harnesses</Text>
         </div>
         <div className="fleet-card">
           <Text size="sm" color="secondary">Boundary protected</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{sandboxedCount}</strong>
-          <Text size="sm" color="secondary" className="tabular">
-            {`${allRows.length - sandboxedCount} hook or observe`}
-          </Text>
+          <strong style={{ fontSize: 22 }} className="tabular">
+            {totalText(summary, (t) => t.agent_sandboxed_count)}
+          </strong>
+          <Text size="sm" color="secondary">Agents inside a containment boundary</Text>
         </div>
         <div className="fleet-card">
-          <Text size="sm" color="secondary">Hook shims active</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{hookInstalledCount}</strong>
+          <Text size="sm" color="secondary">Hook, no boundary</Text>
+          <strong style={{ fontSize: 22 }} className="tabular">
+            {totalText(summary, (t) => t.agent_hook_count)}
+          </strong>
           <Text size="sm" color="secondary" className="tabular">
-            {`${allRows.length - hookInstalledCount} not configured`}
+            {detailText(summary, (t) => `${t.agent_discovery_only_count} discovery only`)}
           </Text>
         </div>
       </div>
@@ -356,10 +327,10 @@ export function InventoryAgentsSection({
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedRows.map(({ deviceId, deviceHostname, deviceOs, agent }) => (
+                  {pagedRows.map(({ deviceId, deviceHostname, agent }) => (
                     <tr key={`${deviceId}-${agent.id}`} className="selectable" onClick={() => onSelectDevice(deviceId)}>
                       <td data-label="Agent"><EntityLink kind="agent" id={agent.id} label={agent.name} compact onSelect={onOpenEntity} /></td>
-                      <td data-label="Endpoint"><EntityLink kind="device" id={deviceId} label={deviceHostname} os={deviceOs} compact onSelect={() => onSelectDevice(deviceId)} /></td>
+                      <td data-label="Endpoint"><EntityLink kind="device" id={deviceId} label={deviceHostname} compact onSelect={() => onSelectDevice(deviceId)} /></td>
                       <td data-label="Assurance level"><AssuranceBadge level={agent.assurance_level} control={agent.assurance.control} /></td>
                       <td data-label="Hook shim">
                         <StatusInline

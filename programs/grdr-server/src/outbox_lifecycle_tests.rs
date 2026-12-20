@@ -15,7 +15,8 @@ use grdr_integrations::manifest::SecretRef;
 use grdr_ports::{JobPort, OrgId};
 use jiff::{SignedDuration, Timestamp};
 
-use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+use super::dispatch::OutboxDestinationSpec;
+use super::sink_spec::SinkSpec;
 use super::store::OutboxStore;
 use super::{OutboxWorker, bootstrap, secrets};
 use crate::store::organisation::{DeletionQuorum, LifecycleChange};
@@ -149,14 +150,14 @@ fn openbao_destination() -> OutboxDestinationSpec {
         destination_id: "hec".into(),
         endpoint_url: "https://siem.example.test/services/collector/event".into(),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::SplunkHec {
-            secret_ref: SecretRef {
+        sink_kind: SinkSpec::splunk_hec(
+            SecretRef {
                 store: secrets::OPENBAO_REF_STORE.into(),
                 key: "hec".into(),
             },
-            index: "main".into(),
-            use_ack: false,
-        },
+            "main",
+            false,
+        ),
         paused: false,
         feed: Default::default(),
     }

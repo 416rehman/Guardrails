@@ -60,6 +60,21 @@ mod secrets;
 mod settlement;
 #[path = "outbox_shred.rs"]
 mod shred;
+#[path = "outbox_sink_auth.rs"]
+pub mod sink_auth;
+#[path = "outbox_sink_http.rs"]
+mod sink_http;
+#[path = "outbox_sink_manifest.rs"]
+pub mod sink_manifest;
+#[path = "outbox_sink_registry.rs"]
+pub mod sink_registry;
+#[path = "outbox_sink_signing.rs"]
+mod sink_signing;
+#[path = "outbox_sink_spec.rs"]
+pub mod sink_spec;
+#[cfg(test)]
+#[path = "outbox_sink_tests.rs"]
+mod sink_tests;
 #[path = "outbox_store.rs"]
 pub mod store;
 #[path = "outbox_tuning.rs"]
@@ -144,6 +159,7 @@ impl OutboxWorker {
     pub(crate) fn serving_declaration(state: &AppState) -> Result<DeclaredOutbox, CodedError> {
         if state.outbox_mode() == OutboxMode::Shared {
             bootstrap::check_shared_serving_config()?;
+            sink_registry::load_declared_sinks()?;
             return Ok(DeclaredOutbox::default());
         }
         declared_outbox()
@@ -343,8 +359,7 @@ impl OutboxWorker {
         org_id: &OrgId,
         spec: OutboxDestinationSpec,
     ) -> Result<(), CodedError> {
-        secrets::validate_secret_refs(&spec)?;
-        spec.feed.validate(&spec.sink_kind)?;
+        spec.validate()?;
         if self.store.postgres().is_some() && !spec.feed.streams.is_empty() {
             return Err(CodedError::new(
                 grdr_model::error::CODE_INVALID_INPUT,

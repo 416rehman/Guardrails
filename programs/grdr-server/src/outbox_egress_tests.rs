@@ -18,8 +18,9 @@ use tokio::net::TcpListener;
 
 use super::OutboxWorker;
 use super::bootstrap::{DeclaredOutbox, OutboxInputs, parse_declared_outbox};
-use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
 use super::egress::DESTINATIONS_FILE_ACTOR;
+use super::sink_spec::SinkSpec;
 use crate::feed::FeedSubscription;
 use crate::store::{AppState, StorageBackend};
 
@@ -35,7 +36,7 @@ async fn ok_server() -> std::net::SocketAddr {
     addr
 }
 
-fn destination(id: &str, url: String, sink_kind: OutboxSinkKind) -> OutboxDestinationSpec {
+fn destination(id: &str, url: String, sink_kind: SinkSpec) -> OutboxDestinationSpec {
     OutboxDestinationSpec {
         destination_id: id.to_owned(),
         endpoint_url: url,
@@ -91,7 +92,7 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
             destination(
                 "siem",
                 format!("http://{addr}/siem"),
-                OutboxSinkKind::WebhookEd25519,
+                SinkSpec::webhook_ed25519(),
             ),
         )
         .expect("siem");
@@ -101,11 +102,7 @@ async fn internal_destinations_need_an_allowed_range_for_siem_and_chat_alike() {
             destination(
                 "chat",
                 format!("http://{addr}/chat"),
-                OutboxSinkKind::Notification {
-                    channel: NotificationChannelKind::Slack,
-                    routing_key_secret: None,
-                    signing: None,
-                },
+                SinkSpec::notification(NotificationChannelKind::Slack, None, None),
             ),
         )
         .expect("chat");
@@ -212,7 +209,7 @@ async fn an_organisation_left_out_of_the_file_loses_its_allowed_ranges() {
     let dest = destination(
         "siem",
         "https://10.20.1.5/ingest".to_owned(),
-        OutboxSinkKind::WebhookEd25519,
+        SinkSpec::webhook_ed25519(),
     );
     let allowed = worker
         .lock_engine()
@@ -264,7 +261,7 @@ async fn building_the_worker_saves_no_settings_until_they_are_audited() {
     let dest = destination(
         "siem",
         "https://10.1.2.3/ingest".to_owned(),
-        OutboxSinkKind::WebhookEd25519,
+        SinkSpec::webhook_ed25519(),
     );
     let policy = worker
         .lock_engine()
@@ -396,7 +393,7 @@ async fn a_failed_egress_save_with_subscribed_audit_destination_queues_no_feed_o
                 destination_id: "siem".to_owned(),
                 endpoint_url: "https://siem.example.invalid/hook".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::WebhookEd25519,
+                sink_kind: SinkSpec::webhook_ed25519(),
                 paused: false,
                 feed: FeedSubscription {
                     streams: BTreeSet::from([ExportStream::Audit]),

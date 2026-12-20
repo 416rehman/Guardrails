@@ -20,10 +20,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify};
 
 use super::circuit::{CircuitOutcome, SharedAdmission};
-use super::dispatch::{
-    OutboxDestinationSpec, OutboxDispatchPayload, OutboxDrainSummary, OutboxSinkKind,
-};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxDrainSummary};
 use super::reliability_tests::envelope;
+use super::sink_spec::SinkSpec;
 use super::store::OutboxStore;
 use super::{OUTBOX_JOB_KIND, OutboxWorker};
 
@@ -234,7 +233,7 @@ async fn postgres_replica_failover_retries_with_the_same_dedup_key() {
                 destination_id: DESTINATION.into(),
                 endpoint_url: endpoint.clone(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::WebhookEd25519,
+                sink_kind: SinkSpec::webhook_ed25519(),
                 paused: false,
                 feed: Default::default(),
             },
@@ -436,7 +435,7 @@ fn imported_destinations_and_dead_letters_open_as_a_cluster_server_reads_them() 
         destination_id: DESTINATION.into(),
         endpoint_url: "https://sink.example/ingest?token=t0k".into(),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::WebhookEd25519,
+        sink_kind: SinkSpec::webhook_ed25519(),
         paused: false,
         feed: Default::default(),
     };

@@ -36,6 +36,7 @@ Run any crate's tests with `cargo test -p <crate> --locked`. The crate map and t
 | Crate | What it is |
 | --- | --- |
 | [`grdr-discover`](grdr-discover/) | Identifies AI agents, scores behavioural loops and parses YAML manifests |
+| [`grdr-session-join`](grdr-session-join/) | Correlates sessions, process keys, hooks, lineage depth, and outward pseudonyms without policy rules |
 | [`grdr-agents`](grdr-agents/) | Finds agents and installs hooks |
 | [`grdr-identity`](grdr-identity/) | Agent identity, brokered credentials and secret storage |
 | [`grdr-sandbox-engine`](grdr-sandbox-engine/) | Runs commands with containment |

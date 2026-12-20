@@ -249,7 +249,7 @@ fn build_operator_router(state: &AppState, bff: Option<Arc<Bff>>) -> Router {
 #[test]
 fn boot_table_validates_against_all_owning_module_handlers() {
     let manifest = validate_boot_routes().expect("route table must validate");
-    assert_eq!(manifest.routes().len(), 47);
+    assert_eq!(manifest.routes().len(), 53);
 
     let mut owners_seen = BTreeSet::new();
     for entry in manifest.routes() {
@@ -912,7 +912,7 @@ fn openapi_documents_match_http_routes_table() {
         verify_openapi_refs(&doc, rel_path);
     }
 
-    // Schema specifics matching handler types in scim.rs / scim_resources.rs / oauth_token.rs
+    // Schema specifics matching handler types in scim_wire.rs / scim_protocol.rs / oauth_token.rs
     let scim: Value = serde_json::from_str(
         &std::fs::read_to_string(manifest_dir.join("../../contracts/openapi/scim.openapi.json"))
             .unwrap(),
@@ -920,14 +920,16 @@ fn openapi_documents_match_http_routes_table() {
     .unwrap();
     assert!(scim["components"]["securitySchemes"]["bearerAuth"].is_object());
     for required in [
-        "ScimUserCreateInput",
-        "ScimUserWire",
+        "ScimUserWriteInput",
+        "ScimUser",
         "ScimPatchRequest",
-        "ScimDeprovisionResult",
-        "ScimGroupCreateInput",
-        "ScimGroupRecord",
+        "ScimGroupWriteInput",
+        "ScimGroup",
         "ScimAgentResource",
         "ScimUserListResponse",
+        "ScimServiceProviderConfig",
+        "ScimResourceType",
+        "ScimSchema",
         "Error",
     ] {
         assert!(

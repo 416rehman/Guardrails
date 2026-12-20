@@ -1881,34 +1881,34 @@ async fn replacement_disk_primary_preserves_role_bindings_across_bff_mcp_authzen
             serde_json::from_slice::<Value>(&raw).unwrap()
         }
     };
-    let ok_account = eval(json!({
+    let allowed = eval(json!({
         "subject": {"type": "user", "id": "acc_new_owner"},
         "action": {"name": "account.read"},
         "resource": {"type": "Account", "id": "acc_new_owner"}
     }))
     .await;
-    assert_eq!(ok_account["decision"], true, "{ok_account}");
-    let ok_svc = eval(json!({
+    assert_eq!(allowed["decision"], true, "expected AuthZEN allow");
+    let svc_allowed = eval(json!({
         "subject": {"type": "user", "id": "svc_new_gw"},
         "action": {"name": "verdict.evaluate"},
         "resource": {"type": "Organisation", "id": new_org_id.as_str()}
     }))
     .await;
-    assert_eq!(ok_svc["decision"], true, "{ok_svc}");
-    let old_acc = eval(json!({
+    assert_eq!(svc_allowed["decision"], true, "expected AuthZEN allow");
+    let old_eval = eval(json!({
         "subject": {"type": "user", "id": "acc_old_owner"},
         "action": {"name": "account.read"},
         "resource": {"type": "Account", "id": "acc_old_owner"}
     }))
     .await;
-    assert_eq!(old_acc["decision"], false, "{old_acc}");
-    let op_acc = eval(json!({
+    assert_eq!(old_eval["decision"], false, "expected AuthZEN deny");
+    let op_eval = eval(json!({
         "subject": {"type": "user", "id": "opr_disk_test"},
         "action": {"name": "account.read"},
         "resource": {"type": "Account", "id": "opr_disk_test"}
     }))
     .await;
-    assert_eq!(op_acc["decision"], false, "{op_acc}");
+    assert_eq!(op_eval["decision"], false, "expected AuthZEN deny");
 
     // RoleBindings::bind conflict checks remain enforced on the replacement Disk BFF.
     assert!(matches!(

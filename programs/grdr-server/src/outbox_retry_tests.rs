@@ -11,7 +11,8 @@ use tokio::net::TcpListener;
 
 use super::OutboxWorker;
 use super::bootstrap::parse_declared_outbox;
-use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind};
+use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
+use super::sink_spec::SinkSpec;
 use crate::store::{AppState, StorageBackend};
 
 fn bulk_destination(addr: std::net::SocketAddr) -> OutboxDestinationSpec {
@@ -19,9 +20,7 @@ fn bulk_destination(addr: std::net::SocketAddr) -> OutboxDestinationSpec {
         destination_id: "siem".to_owned(),
         endpoint_url: format!("http://{addr}/_bulk"),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::ElasticBulk {
-            index: "guardrails".to_owned(),
-        },
+        sink_kind: SinkSpec::elastic_bulk("guardrails"),
         paused: false,
         feed: Default::default(),
     }
@@ -90,11 +89,7 @@ async fn quiet_hours_deferral_does_not_burn_attempts_or_trip_the_breaker() {
                 destination_id: "slack".to_owned(),
                 endpoint_url: "https://hooks.example.test/slack".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::Notification {
-                    channel: NotificationChannelKind::Slack,
-                    routing_key_secret: None,
-                    signing: None,
-                },
+                sink_kind: SinkSpec::notification(NotificationChannelKind::Slack, None, None),
                 paused: false,
                 feed: Default::default(),
             },
@@ -146,7 +141,7 @@ fn declared_destinations_parse_every_sink_kind_and_require_an_organisation() {
         "destinations": [
             {"organisation_id": "org_a", "destination_id": "siem", "endpoint_url": "https://hec.siem.invalid/event",
              "host_constraints": ["siem.invalid"],
-             "sink_kind": {"kind": "splunk_hec", "secret_ref": {"key": "tok", "store": "keystore"}, "index": "main"},
+             "sink_kind": {"kind": "splunk_hec", "auth": {"scheme": "bearer", "secret_ref": {"key": "tok", "store": "keystore"}}, "index": "main"},
              "paused": false},
             {"organisation_id": "org_a", "destination_id": "grc", "endpoint_url": "https://grc.invalid/hook",
              "host_constraints": [], "sink_kind": {"kind": "webhook_ed25519"}, "paused": true}

@@ -342,9 +342,11 @@ impl Call {
             .flatten();
         let app = state.app_state();
         let _write_lock = match (writes, app) {
-            (Some(collection), Some(app)) => {
-                Some(app.write_gate.lock(&self.auth.tenant_id, collection).await)
-            }
+            (Some(collection), Some(app)) => Some(
+                app.write_realm(self.auth.plane)
+                    .lock(&self.auth.tenant_id, collection)
+                    .await,
+            ),
             _ => None,
         };
         if mutation
@@ -375,7 +377,9 @@ impl Call {
             .map_err(ExecuteFailure::Handler)?;
 
         if let (Some(collection), Some(app)) = (writes, app)
-            && let Err(err) = app.advance_write_revision(&self.auth.tenant_id, collection)
+            && let Err(err) = app
+                .write_realm(self.auth.plane)
+                .advance(&self.auth.tenant_id, collection)
         {
             tracing::error!(code = %err.code, method = desc.method, "write revision not advanced");
         }

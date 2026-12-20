@@ -33,7 +33,9 @@ fn dead_letter() -> String {
 
 fn splunk_spec(secret_store: &str) -> String {
     let mut spec = fixture("/destinations/splunk");
-    *spec.pointer_mut("/sink_kind/secret_ref/store").unwrap() = secret_store.into();
+    *spec
+        .pointer_mut("/sink_kind/auth/secret_ref/store")
+        .unwrap() = secret_store.into();
     spec.to_string()
 }
 
@@ -701,7 +703,7 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
         "INSERT INTO outbox_destination VALUES (?1, 'siem-env', ?2)",
         rusqlite::params![
             ORG,
-            r#"{"destination_id":"siem-env","endpoint_url":"https://siem.example/in","host_constraints":[],"paused":false,"sink_kind":{"kind":"splunk_hec","secret_ref":{"key":"siem","store":"env"},"index":"sec"}}"#
+            r#"{"destination_id":"siem-env","endpoint_url":"https://siem.example/in","host_constraints":[],"paused":false,"sink_kind":{"kind":"splunk_hec","auth":{"scheme":"bearer","secret_ref":{"key":"siem","store":"env"}},"index":"sec"}}"#
         ],
     )
     .unwrap();

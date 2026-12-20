@@ -1656,34 +1656,43 @@ mod tests {
                         serde_json::from_slice::<Value>(&raw).unwrap()
                     }
                 };
-                let ok_account = eval(json!({
+                let allowed = eval(json!({
                     "subject": {"type": "user", "id": "acc_b_owner"},
                     "action": {"name": "account.read"},
                     "resource": {"type": "Account", "id": "acc_b_owner"}
                 }))
                 .await;
-                assert_eq!(ok_account["decision"], true, "{label}: {ok_account}");
-                let ok_svc = eval(json!({
+                assert_eq!(allowed["decision"], true, "{label}: expected AuthZEN allow");
+                let svc_allowed = eval(json!({
                     "subject": {"type": "user", "id": "svc_b_gw"},
                     "action": {"name": "verdict.evaluate"},
                     "resource": {"type": "Organisation", "id": org_b_str}
                 }))
                 .await;
-                assert_eq!(ok_svc["decision"], true, "{label}: {ok_svc}");
+                assert_eq!(
+                    svc_allowed["decision"], true,
+                    "{label}: expected AuthZEN allow"
+                );
                 let cross_org = eval(json!({
                     "subject": {"type": "user", "id": "acc_primary_only"},
                     "action": {"name": "account.read"},
                     "resource": {"type": "Account", "id": "acc_primary_only"}
                 }))
                 .await;
-                assert_eq!(cross_org["decision"], false, "{label}: {cross_org}");
+                assert_eq!(
+                    cross_org["decision"], false,
+                    "{label}: expected AuthZEN deny"
+                );
                 let cross_realm = eval(json!({
                     "subject": {"type": "user", "id": "opr_sec_test"},
                     "action": {"name": "account.read"},
                     "resource": {"type": "Account", "id": "opr_sec_test"}
                 }))
                 .await;
-                assert_eq!(cross_realm["decision"], false, "{label}: {cross_realm}");
+                assert_eq!(
+                    cross_realm["decision"], false,
+                    "{label}: expected AuthZEN deny"
+                );
 
                 // Conflict check against principals.toml must remain enforced on secondary/reopened org.
                 assert!(matches!(

@@ -148,6 +148,14 @@ impl ApiError {
         &self.0.reason
     }
 
+    pub fn message(&self) -> &str {
+        &self.0.message
+    }
+
+    pub fn http_status(&self) -> StatusCode {
+        self.0.code.http_status()
+    }
+
     /// A failure on the server's side, which a retry may not repeat.
     pub fn is_server_fault(&self) -> bool {
         matches!(

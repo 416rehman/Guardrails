@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 
 use super::support::*;
 use crate::store::organisation_tests::FIXTURE_ID;
-use crate::store::outbox::dispatch::OutboxSinkKind;
+use crate::store::outbox::sink_spec::SinkSpec;
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
@@ -60,11 +60,7 @@ async fn a_bucket_destination_receives_one_signed_compressed_object_per_batch() 
     let mut bucket = destination(
         "archive",
         addr,
-        OutboxSinkKind::ObjectStorage {
-            access_key_id: secret_ref("access"),
-            secret_access_key: secret_ref("secret"),
-            region: "us-east-1".to_owned(),
-        },
+        SinkSpec::object_storage(secret_ref("access"), secret_ref("secret"), "us-east-1"),
         subscription(&[ExportStream::Finding, ExportStream::Audit]),
     );
     bucket.endpoint_url = format!("http://{addr}/archive");

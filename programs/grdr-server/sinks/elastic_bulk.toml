@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "elastic_bulk"
+transport = "http_post"
+codec = "elastic_bulk"
+response = "elastic_bulk_items"
+streams = ["decision"]
+settings = ["index"]
+required_settings = ["index"]
+
+[auth]
+schemes = ["none", "bearer", "api_key", "basic", "header", "oauth2_client_credentials"]
