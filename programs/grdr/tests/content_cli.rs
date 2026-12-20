@@ -38,11 +38,22 @@ fn check(cond: bool, msg: &str) -> Result<(), Box<dyn Error>> {
 }
 
 fn run_cli(args: &[&str], workdir: &Path, person_caller: bool) -> Result<Output, Box<dyn Error>> {
+    run_cli_with_env(args, workdir, person_caller, true)
+}
+
+fn run_cli_with_env(
+    args: &[&str],
+    workdir: &Path,
+    person_caller: bool,
+    override_home: bool,
+) -> Result<Output, Box<dyn Error>> {
     let mut cmd = Command::new(grdr_bin());
     cmd.current_dir(workdir)
-        .env("HOME", workdir)
         .env("USERPROFILE", workdir)
         .env("LOCALAPPDATA", workdir);
+    if override_home {
+        cmd.env("HOME", workdir);
+    }
     if person_caller {
         cmd.env("GRDR_TEST_CALLER", "person");
     }
@@ -458,8 +469,19 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
     )?;
 
     // 7. Sign using the OS keystore (`keystore:<name>`) and load against updated trust roots.
+    // Keep the parent process HOME so macOS Keychain resolves the same login keychain.
+    let ks_key_name = format!("org-ks-signer-{}", uuid::Uuid::now_v7().simple());
+    let ks_key_arg = format!("keystore:{ks_key_name}");
     let ks_kp = SigningKeypair::from_seed([0x7B; 32]);
     let ks_dir = work.join("ks-vault");
+    let ks_arg = ks_dir.to_str().ok_or("utf8")?;
+    fs::write(
+        &trust_roots,
+        format!(
+            "format = \"grdr.trust-roots.v1\"\n\n[[signers]]\nsigner_ref = \"{ks_key_name}\"\nverifier_ed25519_b64 = \"{}\"\nstatus = \"active\"\n",
+            ks_kp.public_key_b64()
+        ),
+    )?;
     let store = OsKeystore::open_platform(
         Some(ks_dir.clone()),
         b"grdr-content-signing-v1".to_vec(),
@@ -468,23 +490,14 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    rt.block_on(store.store_secret("org-ks-signer", ks_kp.seed_b64().as_bytes()))?;
-    rt.shutdown_background();
-    fs::write(
-        &trust_roots,
-        format!(
-            "format = \"grdr.trust-roots.v1\"\n\n[[signers]]\nsigner_ref = \"org-ks-signer\"\nverifier_ed25519_b64 = \"{}\"\nstatus = \"active\"\n",
-            ks_kp.public_key_b64()
-        ),
-    )?;
-    let ks_arg = ks_dir.to_str().ok_or("utf8")?;
-    let sign_ks_out = run_cli(
+    rt.block_on(store.store_secret(&ks_key_name, ks_kp.seed_b64().as_bytes()))?;
+    let sign_ks_res = run_cli_with_env(
         &[
             "content",
             "sign",
             pack_arg,
             "--key",
-            "keystore:org-ks-signer",
+            &ks_key_arg,
             "--keystore-dir",
             ks_arg,
             "--trust-roots",
@@ -492,7 +505,11 @@ fn content_lint_test_and_sign_work_end_to_end_with_file_and_os_keystore()
         ],
         &work,
         true,
-    )?;
+        false,
+    );
+    let _ = rt.block_on(store.delete_secret(&ks_key_name));
+    rt.shutdown_background();
+    let sign_ks_out = sign_ks_res?;
     check(
         sign_ks_out.status.success(),
         &format!(
