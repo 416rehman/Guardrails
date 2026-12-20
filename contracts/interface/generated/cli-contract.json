@@ -592,6 +592,21 @@
       "read_verbs": []
     },
     {
+      "name": "release",
+      "kind": "top-level",
+      "verbs": [],
+      "desc": "Build, sign, check and publish the project TUF metadata of a release",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": []
+    },
+    {
       "name": "verify-artefact",
       "kind": "top-level",
       "verbs": [],
