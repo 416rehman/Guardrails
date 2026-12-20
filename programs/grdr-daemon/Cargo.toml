@@ -31,6 +31,7 @@ grdr-sandbox-engine = { workspace = true }
 grdr-schema = { workspace = true }
 grdr-sensor-host = { workspace = true }
 grdr-sensor-linux = { workspace = true }
+grdr-session-join = { workspace = true }
 grdr-store-local = { workspace = true }
 grdr-update = { workspace = true }
 grdr-wire = { workspace = true }

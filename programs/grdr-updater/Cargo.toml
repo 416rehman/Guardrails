@@ -40,7 +40,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-grdr-updater = { path = ".", features = ["test-journal-key-store"] }
+grdr-updater-test-features = { package = "grdr-updater", path = ".", features = ["test-journal-key-store"] }
 grdr-crypto = { workspace = true, features = ["test-keys"] }
 grdr-model = { workspace = true, features = ["testkit"] }
 uuid = { workspace = true }

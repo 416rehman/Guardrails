@@ -15,6 +15,7 @@ schema = "grdr.architecture.v1"
   "grdr-mcp-proto",
   "grdr-model",
   "grdr-review",
+  "grdr-session-join",
 ]
 2 = ["grdr-egress", "grdr-mcp-relay", "grdr-messages", "grdr-ports", "grdr-ports-testkit", "grdr-strings", "grdr-wire"]
 3 = [
@@ -91,6 +92,7 @@ tool = ["grdr-cabi-testkit", "grdr-conformance", "grdr-policy-ref", "grdr-schema
 "grdr-sandbox-engine" = ["grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-host" = ["grdr-sensor-linux", "grdr-sensor-macos", "grdr-sensor-windows"]
 "grdr-sensor-windows" = ["grdr-os-service", "grdr-windows-wire"]
+"grdr-session-join" = ["grdr-crypto", "grdr-discover", "grdr-model"]
 
 [crypto_boundary]
 # ARCH-006: cryptography primitive crates may only be directly linked by grdr-crypto.

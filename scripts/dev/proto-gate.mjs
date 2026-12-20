@@ -387,7 +387,8 @@ function buildBaseDescriptor(root, bufPath, commit, tmpDir, deps) {
     cwd: root,
     maxBuffer: 32 * 1024 * 1024,
   });
-  const tarRes = run("tar", ["-xf", "-", "-C", tmpDir], {
+  const tarRes = run("tar", ["-xf", "-"], {
+    cwd: tmpDir,
     input: tarBuf,
   });
   if (tarRes.status !== 0) {
