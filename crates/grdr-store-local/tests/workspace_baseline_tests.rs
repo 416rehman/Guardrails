@@ -342,7 +342,8 @@ fn capture_refuses_a_symlink() -> TestResult {
     let store = sandbox.store()?;
     store.create("sess-1", &sandbox.workspace(), 10)?;
     let err = store.capture("sess-1", &names(&["link"])).err();
-    assert!(matches!(err, Some(BaselineError::NotRegular(_))));
+    // paths::reject_symlink_components_under rejects leaf symlinks early as BadPath.
+    assert!(matches!(err, Some(BaselineError::BadPath(_))));
     Ok(())
 }
 
