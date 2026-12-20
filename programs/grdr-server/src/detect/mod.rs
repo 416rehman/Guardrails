@@ -34,7 +34,7 @@ use grdr_model::error::{CODE_INVALID_INPUT, CODE_UNAUTHORIZED};
 use grdr_model::proto_conv::is_valid_event_id;
 use grdr_model::{
     ActionAttempt, BatchEventsInput, CodedError, DecisionReceipt, Finding, FindingClass,
-    FindingLifecycle, FindingSeverity, Verdict, receipt_target_fingerprint, strip_control_and_bidi,
+    FindingLifecycle, FindingSeverity, Verdict, strip_control_and_bidi,
 };
 use grdr_schema::limits::ServerDetectLimits;
 
@@ -44,7 +44,7 @@ use self::pack::ShippedPack;
 use self::state::EventDecision;
 pub(crate) use self::state::OrgDetectState;
 use crate::auth::DEFAULT_TENANT;
-use crate::store::{AppState, SERVER_ACTOR, StoreData, org_owns_record};
+use crate::store::{AppState, SERVER_ACTOR, StoreData, org_owns_record, receipt_matches_attempt};
 
 /// Which rules of the shipped pack this server runs, and why it skips the others.
 #[derive(Debug)]
@@ -415,14 +415,9 @@ pub(crate) fn observe_batch(
         .iter()
         .filter(|receipt| !attempt_ids.contains(receipt.attempt_id.as_str()))
         .map(|receipt| {
-            let stored = existing_attempts.iter().find(|attempt| {
-                attempt.id == receipt.attempt_id
-                    && attempt.device_id == receipt.device_id
-                    && attempt.session_id == receipt.session_id
-                    && attempt.action_class == receipt.action_class
-                    && (receipt.target == attempt.target
-                        || receipt.target == receipt_target_fingerprint(&attempt.target))
-            });
+            let stored = existing_attempts
+                .iter()
+                .find(|attempt| receipt_matches_attempt(attempt, receipt));
             match stored {
                 Some(attempt) => {
                     ObservedAction::from_attempt(named(attempt.clone()), Some(receipt.verdict))

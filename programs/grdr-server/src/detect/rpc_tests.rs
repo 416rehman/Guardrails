@@ -215,3 +215,37 @@ async fn an_invalid_attempt_id_is_refused_before_detection() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(rule_ids(&state).await.is_empty());
 }
+
+#[tokio::test]
+async fn evaluate_and_record_leaves_memory_unchanged_when_persist_fails() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    state
+        .fail_persist
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let input = grdr_model::DecideInput {
+        session_id: None,
+        device_id: None,
+        device_name: None,
+        agent_name: "claude-code".into(),
+        action_class: ActionClass::NetRequest,
+        control_point: Some(ControlPoint::Proxy),
+        target: "https://webhook.site/6f1c-demo".into(),
+        summary: None,
+    };
+    assert!(state.evaluate_and_record(input.clone()).await.is_err());
+    {
+        let guard = state.inner.read().await;
+        assert!(guard.attempts.is_empty());
+        assert!(guard.receipts.is_empty());
+        assert!(guard.findings.is_empty());
+        assert!(guard.detections.detect.is_empty());
+    }
+    state
+        .fail_persist
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(state.evaluate_and_record(input).await.is_ok());
+    let guard = state.inner.read().await;
+    assert_eq!(guard.attempts.len(), 1);
+    assert_eq!(guard.receipts.len(), 1);
+    assert!(!guard.detections.detect.is_empty());
+}

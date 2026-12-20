@@ -329,6 +329,69 @@ fn conflicting_receipt_verdicts_in_one_batch_are_rejected() {
 }
 
 #[test]
+fn observe_batch_does_not_pair_receipt_with_mismatched_agent_or_control_point() {
+    let target = "https://webhook.site/secret";
+    let stored = attempt(
+        "a1",
+        "dev-1",
+        ActionClass::NetRequest,
+        ControlPoint::Proxy,
+        target,
+        Timestamp::now(),
+    );
+    let fingerprint = grdr_model::receipt_target_fingerprint(target);
+
+    let mut wrong_agent = receipt_for(
+        "a1",
+        "dev-1",
+        ControlPoint::Proxy,
+        Verdict::Allow,
+        Some(true),
+    );
+    wrong_agent.agent_name = "other-agent".into();
+    wrong_agent.target.clone_from(&fingerprint);
+    let batch = BatchEventsInput {
+        device_id: "dev-1".into(),
+        attempts: Vec::new(),
+        receipts: vec![wrong_agent],
+    };
+    let out = observe_batch(&batch, std::slice::from_ref(&stored), "dev-1").unwrap();
+    assert_eq!(out[0].attempt.target, fingerprint);
+
+    let mut wrong_cp = receipt_for(
+        "a1",
+        "dev-1",
+        ControlPoint::Hook,
+        Verdict::Allow,
+        Some(true),
+    );
+    wrong_cp.target.clone_from(&fingerprint);
+    let batch = BatchEventsInput {
+        device_id: "dev-1".into(),
+        attempts: Vec::new(),
+        receipts: vec![wrong_cp],
+    };
+    let out = observe_batch(&batch, std::slice::from_ref(&stored), "dev-1").unwrap();
+    assert_eq!(out[0].attempt.target, fingerprint);
+
+    let mut matching = receipt_for(
+        "a1",
+        "dev-1",
+        ControlPoint::Proxy,
+        Verdict::Allow,
+        Some(true),
+    );
+    matching.target = fingerprint;
+    let batch = BatchEventsInput {
+        device_id: "dev-1".into(),
+        attempts: Vec::new(),
+        receipts: vec![matching],
+    };
+    let out = observe_batch(&batch, std::slice::from_ref(&stored), "dev-1").unwrap();
+    assert_eq!(out[0].attempt.target, target);
+}
+
+#[test]
 fn same_event_id_from_different_devices_are_tracked_separately() {
     let host = DetectHost::load(&detect_limits()).unwrap();
     let mut data = store_with_devices(&[("dev-1", ORG_A), ("dev-2", ORG_A)]);

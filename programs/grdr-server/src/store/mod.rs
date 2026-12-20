@@ -44,6 +44,7 @@ mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
 mod session_evidence;
+pub(crate) use session_evidence::receipt_matches_attempt;
 mod session_ops;
 mod state_types;
 pub(crate) mod support_access;

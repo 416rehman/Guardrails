@@ -264,17 +264,30 @@ impl EmbeddedStorage {
             "detections",
             &data.detections,
         )?;
-        for (org_id, state) in &data.detections.detect {
-            let ctx = SingleCtx::new(OrgId::new(org_id)?);
-            put_kv_json_in(
-                &self.relational,
-                &ctx,
-                KV_NAMESPACE_DETECT_STATE,
-                KV_KEY_DETECT_ORG,
-                state,
-            )?;
-        }
         Ok(())
+    }
+
+    pub(in crate::store) fn persist_detect_state(
+        &self,
+        org_id: &str,
+        state: &OrgDetectState,
+    ) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        let ctx = SingleCtx::new(OrgId::new(org_id)?);
+        put_kv_json_in(
+            &self.relational,
+            &ctx,
+            KV_NAMESPACE_DETECT_STATE,
+            KV_KEY_DETECT_ORG,
+            state,
+        )
+    }
+
+    pub(in crate::store) fn delete_detect_state(&self, org_id: &str) -> Result<(), CodedError> {
+        self.claim_store_writer()?;
+        let ctx = SingleCtx::new(OrgId::new(org_id)?);
+        self.relational
+            .delete_kv(&ctx, KV_NAMESPACE_DETECT_STATE, KV_KEY_DETECT_ORG)
     }
 
     pub(in crate::store) fn load_detect_states(
