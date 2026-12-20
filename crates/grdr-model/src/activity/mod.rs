@@ -62,7 +62,9 @@ pub use source::{
 #[cfg(feature = "runtime")]
 pub use template::target_template;
 
-#[cfg(all(test, feature = "runtime"))]
+#[cfg(test)]
+#[cfg(feature = "runtime")]
 mod privacy_tests;
-#[cfg(all(test, feature = "runtime"))]
+#[cfg(test)]
+#[cfg(feature = "runtime")]
 mod tests;

@@ -88,9 +88,11 @@ pub mod yaml;
 #[cfg(feature = "runtime")]
 mod yaml_scalar;
 
-#[cfg(all(test, feature = "runtime"))]
+#[cfg(test)]
+#[cfg(feature = "runtime")]
 mod capture_filter_tests;
-#[cfg(all(test, feature = "runtime"))]
+#[cfg(test)]
+#[cfg(feature = "runtime")]
 mod secret_markers_tests;
 
 pub use grdr_schema::{
