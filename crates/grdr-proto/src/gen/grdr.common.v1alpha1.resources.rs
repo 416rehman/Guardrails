@@ -26,9 +26,10 @@ pub struct TrustedKeyInfo {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub public_key_b64: ::buffa::alloc::string::String,
-    /// What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-    /// kernel-object, envelope, evidence or model-pack. A name a reader does not know
-    /// grants nothing, and a key with no purposes is trusted for nothing.
+    /// What the key may verify: policy-bundle, grant, receipt, org-intel,
+    /// org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+    /// model-pack. A name a reader does not know grants nothing, and a key with no
+    /// purposes is trusted for nothing.
     ///
     /// Field 3: `purposes`
     #[serde(
@@ -10847,5 +10848,343 @@ pub const __ORG_PRIVACY_CONFIG_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = 
     type_url: "type.googleapis.com/grdr.common.v1alpha1.OrgPrivacyConfig",
     to_json: ::buffa::type_registry::any_to_json::<OrgPrivacyConfig>,
     from_json: ::buffa::type_registry::any_from_json::<OrgPrivacyConfig>,
+    is_wkt: false,
+};
+/// Signed organisation threat-intelligence pack envelope.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct SignedOrgIntelPack {
+    /// Envelope kind tag ("org-intel").
+    ///
+    /// Field 1: `kind`
+    #[serde(
+        rename = "kind",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub kind: ::buffa::alloc::string::String,
+    /// Stable organisation intel pack identifier.
+    ///
+    /// Field 2: `id`
+    #[serde(
+        rename = "id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub id: ::buffa::alloc::string::String,
+    /// Monotonic positive pack version for rollback protection.
+    ///
+    /// Field 3: `version`
+    #[serde(
+        rename = "version",
+        with = "::buffa::json_helpers::uint64",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_zero_u64"
+    )]
+    pub version: u64,
+    /// RFC 3339 expiration timestamp after which the pack stops loading.
+    ///
+    /// Field 4: `expires_at`
+    #[serde(
+        rename = "expiresAt",
+        alias = "expires_at",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub expires_at: ::buffa::alloc::string::String,
+    /// Declared enforcement mode (watch, ask, or block) within signer authority.
+    ///
+    /// Field 5: `mode`
+    #[serde(
+        rename = "mode",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub mode: ::buffa::EnumValue<Mode>,
+    /// Signer role whose key signed the envelope.
+    ///
+    /// Field 6: `signer_role`
+    #[serde(
+        rename = "signerRole",
+        alias = "signer_role",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub signer_role: ::buffa::EnumValue<OrgIntelSignerRole>,
+    /// Trusted key identifier of the signer.
+    ///
+    /// Field 7: `key_id`
+    #[serde(
+        rename = "keyId",
+        alias = "key_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub key_id: ::buffa::alloc::string::String,
+    /// Base64 Ed25519 signature over the canonical envelope and pack payload.
+    ///
+    /// Field 8: `signature`
+    #[serde(
+        rename = "signature",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub signature: ::buffa::alloc::string::String,
+    /// Exact UTF-8 JSON text of the inner intel pack.
+    ///
+    /// Field 9: `pack`
+    #[serde(
+        rename = "pack",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub pack: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for SignedOrgIntelPack {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("SignedOrgIntelPack")
+            .field("kind", &self.kind)
+            .field("id", &self.id)
+            .field("version", &self.version)
+            .field("expires_at", &self.expires_at)
+            .field("mode", &self.mode)
+            .field("signer_role", &self.signer_role)
+            .field("key_id", &self.key_id)
+            .field("signature", &self.signature)
+            .field("pack", &self.pack)
+            .finish()
+    }
+}
+impl SignedOrgIntelPack {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.common.v1alpha1.SignedOrgIntelPack";
+}
+::buffa::impl_default_instance!(SignedOrgIntelPack);
+impl ::buffa::MessageName for SignedOrgIntelPack {
+    const PACKAGE: &'static str = "grdr.common.v1alpha1";
+    const NAME: &'static str = "SignedOrgIntelPack";
+    const FULL_NAME: &'static str = "grdr.common.v1alpha1.SignedOrgIntelPack";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.common.v1alpha1.SignedOrgIntelPack";
+}
+impl ::buffa::Message for SignedOrgIntelPack {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.kind.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.kind) as u64;
+        }
+        if !self.id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.id) as u64;
+        }
+        if self.version != 0u64 {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(self.version) as u64;
+        }
+        if !self.expires_at.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.expires_at) as u64;
+        }
+        {
+            let val = self.mode.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        {
+            let val = self.signer_role.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.key_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.key_id) as u64;
+        }
+        if !self.signature.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.signature) as u64;
+        }
+        if !self.pack.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.pack) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.kind.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.kind, buf);
+        }
+        if !self.id.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.id, buf);
+        }
+        if self.version != 0u64 {
+            ::buffa::types::put_uint64_field(3u32, self.version, buf);
+        }
+        if !self.expires_at.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.expires_at, buf);
+        }
+        {
+            let val = self.mode.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(5u32, val, buf);
+            }
+        }
+        {
+            let val = self.signer_role.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(6u32, val, buf);
+            }
+        }
+        if !self.key_id.is_empty() {
+            ::buffa::types::put_string_field(7u32, &self.key_id, buf);
+        }
+        if !self.signature.is_empty() {
+            ::buffa::types::put_string_field(8u32, &self.signature, buf);
+        }
+        if !self.pack.is_empty() {
+            ::buffa::types::put_string_field(9u32, &self.pack, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.kind, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.id, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.version = ::buffa::types::decode_uint64(buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.expires_at, buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.mode = ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?);
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.signer_role = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.key_id, buf)?;
+            }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.signature, buf)?;
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.pack, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.kind.clear();
+        self.id.clear();
+        self.version = 0u64;
+        self.expires_at.clear();
+        self.mode = ::buffa::EnumValue::from(0);
+        self.signer_role = ::buffa::EnumValue::from(0);
+        self.key_id.clear();
+        self.signature.clear();
+        self.pack.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for SignedOrgIntelPack {
+    const PROTO_FQN: &'static str = "grdr.common.v1alpha1.SignedOrgIntelPack";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for SignedOrgIntelPack {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __SIGNED_ORG_INTEL_PACK_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.common.v1alpha1.SignedOrgIntelPack",
+    to_json: ::buffa::type_registry::any_to_json::<SignedOrgIntelPack>,
+    from_json: ::buffa::type_registry::any_from_json::<SignedOrgIntelPack>,
     is_wkt: false,
 };

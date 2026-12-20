@@ -14,6 +14,7 @@ mod k_join_rank;
 pub mod lifecycle;
 pub mod outward;
 pub mod reconcile;
+pub mod spill;
 
 pub use graph::{
     ChildSessionSpawnPlan, ChildSpawnRequest, EdgeKind, GraphNodeKind, LineageBreakKind,
@@ -50,3 +51,4 @@ pub use reconcile::{
     ReconciliationInput, ReconciliationV2Input, SensorObservation, SessionTelemetryAnomaly,
     reconcile_session_evidence, reconcile_session_evidence_v2,
 };
+pub use spill::{RefuseSpill, embedded_session_limits};

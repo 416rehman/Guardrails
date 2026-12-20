@@ -18,6 +18,7 @@ pub mod operator_audit;
 pub mod overview;
 mod paging;
 pub mod policy;
+pub mod policy_org_intel;
 pub(crate) mod quota;
 pub mod response;
 pub mod roles;

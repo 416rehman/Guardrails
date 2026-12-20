@@ -5001,6 +5001,18 @@ pub struct DeviceCheckinResponse {
         DeviceEnrolment,
         ::buffa::Inline<DeviceEnrolment>,
     >,
+    /// Signed organisation threat-intelligence packs delivered to this device.
+    ///
+    /// Field 9: `org_intel_packs`
+    #[serde(
+        rename = "orgIntelPacks",
+        alias = "org_intel_packs",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub org_intel_packs: ::buffa::alloc::vec::Vec<
+        super::super::super::common::v1alpha1::SignedOrgIntelPack,
+    >,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -5016,6 +5028,7 @@ impl ::core::fmt::Debug for DeviceCheckinResponse {
             .field("trusted_keys", &self.trusted_keys)
             .field("tls_pins", &self.tls_pins)
             .field("enrolment", &self.enrolment)
+            .field("org_intel_packs", &self.org_intel_packs)
             .finish()
     }
 }
@@ -5100,6 +5113,14 @@ impl ::buffa::Message for DeviceCheckinResponse {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        for v in &self.org_intel_packs {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -5163,6 +5184,14 @@ impl ::buffa::Message for DeviceCheckinResponse {
                 buf,
             );
             self.enrolment.write_to(__cache, buf);
+        }
+        for v in &self.org_intel_packs {
+            ::buffa::types::put_len_delimited_header(
+                9u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -5264,6 +5293,18 @@ impl ::buffa::Message for DeviceCheckinResponse {
                     ctx,
                 )?;
             }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.org_intel_packs.push(elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -5280,6 +5321,7 @@ impl ::buffa::Message for DeviceCheckinResponse {
         self.trusted_keys.clear();
         self.tls_pins.clear();
         self.enrolment = ::buffa::MessageField::none();
+        self.org_intel_packs.clear();
         self.__buffa_unknown_fields.clear();
     }
 }

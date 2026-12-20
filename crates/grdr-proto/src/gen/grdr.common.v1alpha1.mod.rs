@@ -68,6 +68,7 @@ pub mod __buffa {
         reg.register_json_any(super::__USER_RISK_FACTOR_JSON_ANY);
         reg.register_json_any(super::__USER_PROFILE_JSON_ANY);
         reg.register_json_any(super::__ORG_PRIVACY_CONFIG_JSON_ANY);
+        reg.register_json_any(super::__SIGNED_ORG_INTEL_PACK_JSON_ANY);
         reg.register_json_any(super::__ERROR_INFO_JSON_ANY);
         reg.register_json_any(super::__ERROR_DETAIL_JSON_ANY);
         reg.register_json_any(super::__PAGE_INFO_JSON_ANY);

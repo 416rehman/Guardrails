@@ -36,6 +36,14 @@ pub mod __buffa {
         reg.register_json_any(super::__LIST_BROWSER_POLICIES_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__UPDATE_BROWSER_POLICY_REQUEST_JSON_ANY);
         reg.register_json_any(super::__UPDATE_BROWSER_POLICY_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__LIST_ORG_INTEL_PACKS_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__LIST_ORG_INTEL_PACKS_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__UPSERT_ORG_INTEL_PACK_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__UPSERT_ORG_INTEL_PACK_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__DELETE_ORG_INTEL_PACK_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__DELETE_ORG_INTEL_PACK_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__REGISTER_ORG_INTEL_KEY_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__REGISTER_ORG_INTEL_KEY_RESPONSE_JSON_ANY);
     }
 }
 #[doc(inline)]

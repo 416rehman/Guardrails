@@ -11,8 +11,8 @@ Correlates processes, OS effects, hooks, and sub-agents into agent sessions with
 - **Correlation join (`join`)**: selects the winning session across K1-K6 keys with tie-breaking, provenance evidence grades (0 to 4), actor kind classification, and late attribution supersession.
 - **Effect join (`k_join`)**: binds OS effects to declared tool expectations by lineage, kernel exec tags, and command digests without guessing across ambiguous sessions.
 - **Attribution hops (`hops`)**: loads [`attribution-hops.yaml`](../../packs/catalogue/attribution-hops.yaml), evaluates cross-process hop mediation, and enforces positive human-entry evidence floors.
-- **Session lifecycle (`lifecycle`)**: tracks session lifecycle phases, boot isolation, started-before-install metadata, and config-bounded capacity from `[endpoint.session_join]`.
-- **Lineage graph (`graph`)**: records causal edges, validates depth bounds for child spawns, walks ancestors and descendants within hop limits, detects lineage breaks, and formats outward identity tags.
+- **Session lifecycle (`lifecycle`)**: tracks session lifecycle phases, boot isolation, started-before-install metadata, and bounded hot capacity from `[endpoint.session_join]` / `[endpoint.session]`. Older ended sessions spill to an attached `ColdStore` (`grdr-store-local`) and are recalled on close, freeze, or resume.
+- **Lineage graph (`graph`)**: records causal edges, validates depth bounds for child spawns, walks ancestors and descendants within hop limits across hot memory and an attached `ColdStore`, detects lineage breaks, and formats outward identity tags. With no store attached (`RefuseSpill`), a full hot cache fails with `GRDR-SESS-0005` and drops nothing.
 - **Reconciliation (`reconcile`)** and **Outward identity (`outward`)**: cross-checks hook claims against OS sensor observations and computes per-device `sp_` pseudonyms, launch tags, git commit patch-id receipts, and notes-push assessments.
 
 ## Use it

@@ -7,9 +7,9 @@ use grdr_proto::common as pb;
 use crate::{
     ActionClass, ApprovalGrade, AssuranceLevel, BrowserDlpClass, ControlPoint, ControlStrength,
     DeploymentKeyStatus, GrantScope, IdentityMode, InstallProfile, IntegrationCategory,
-    IntegrationHealthState, KillAction, KillScope, MdmFormat, Mode, OnFailure, ProvenanceSource,
-    RiskTier, SchemaDataClass, ServerHealth, SessionLabel, SpanKind, TamperGrade, Verdict,
-    Visibility,
+    IntegrationHealthState, KillAction, KillScope, MdmFormat, Mode, OnFailure, OrgIntelSignerRole,
+    ProvenanceSource, RiskTier, SchemaDataClass, ServerHealth, SessionLabel, SpanKind, TamperGrade,
+    Verdict, Visibility,
 };
 
 pub use super::enums_ops::*;
@@ -475,4 +475,29 @@ pub fn server_health_to_proto(val: ServerHealth) -> EnumValue<pb::ServerHealth> 
         ServerHealth::Degraded => pb::ServerHealth::SERVER_HEALTH_DEGRADED,
         ServerHealth::Unavailable => pb::ServerHealth::SERVER_HEALTH_UNAVAILABLE,
     })
+}
+
+pub fn org_intel_signer_role_to_proto(
+    val: OrgIntelSignerRole,
+) -> EnumValue<pb::OrgIntelSignerRole> {
+    EnumValue::Known(match val {
+        OrgIntelSignerRole::Deployment => pb::OrgIntelSignerRole::ORG_INTEL_SIGNER_ROLE_DEPLOYMENT,
+        OrgIntelSignerRole::Organisation => {
+            pb::OrgIntelSignerRole::ORG_INTEL_SIGNER_ROLE_ORGANISATION
+        }
+    })
+}
+
+pub fn proto_to_org_intel_signer_role(
+    val: EnumValue<pb::OrgIntelSignerRole>,
+) -> Option<OrgIntelSignerRole> {
+    match val.as_known()? {
+        pb::OrgIntelSignerRole::ORG_INTEL_SIGNER_ROLE_DEPLOYMENT => {
+            Some(OrgIntelSignerRole::Deployment)
+        }
+        pb::OrgIntelSignerRole::ORG_INTEL_SIGNER_ROLE_ORGANISATION => {
+            Some(OrgIntelSignerRole::Organisation)
+        }
+        pb::OrgIntelSignerRole::ORG_INTEL_SIGNER_ROLE_UNSPECIFIED => None,
+    }
 }
