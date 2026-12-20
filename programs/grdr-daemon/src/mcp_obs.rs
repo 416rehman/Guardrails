@@ -66,6 +66,14 @@ pub(crate) fn process_mcp_observation(
             );
         }
     };
+    {
+        let Ok(guard) = state.inner.lock() else {
+            return err_resp(&obs.request_id, "GRDR-DAEM-0002", "state lock poisoned");
+        };
+        if let Err(err) = verify_sibling_caller(&guard, caller, &["grdr-mcp"]) {
+            return err_resp(&obs.request_id, "GRDR-DAEM-0004", &err);
+        }
+    }
     let now_mono_ms = clock
         .boot_uptime()
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -92,9 +100,6 @@ pub(crate) fn process_mcp_observation(
         let Ok(mut guard) = state.inner.lock() else {
             return err_resp(&obs.request_id, "GRDR-DAEM-0002", "state lock poisoned");
         };
-        if let Err(err) = verify_sibling_caller(&guard, caller, &["grdr-mcp"]) {
-            return err_resp(&obs.request_id, "GRDR-DAEM-0004", &err);
-        }
         let resolved = resolve_caller_session(&mut guard, &synthetic_req, caller, origin, now);
         (
             resolved.session_id,
@@ -175,5 +180,73 @@ fn err_resp(request_id: &str, code: &str, msg: &str) -> LocalResponseFrame {
         message: msg.to_owned(),
         payload: Vec::new(),
         health: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_model::InstallProfile;
+
+    use super::*;
+    use crate::types::Containment;
+
+    #[test]
+    fn rejects_unauthorized_caller_before_rate_limiter() -> Result<(), Box<dyn std::error::Error>> {
+        let base = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            ".grdr-mcp-obs-order-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state = DaemonState::initialize_unprivileged_for_test(
+            base.join("data"),
+            base.join("state"),
+            InstallProfile::User,
+        )?;
+        let clock = SystemClock::new();
+        let now_mono_ms = clock
+            .boot_uptime()
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        {
+            let mut lim = state
+                .mcp_obs_limiter
+                .lock()
+                .map_err(|_| "mcp_obs_limiter poisoned")?;
+            for _ in 0..10_000 {
+                if !lim.try_acquire(now_mono_ms) {
+                    break;
+                }
+            }
+            if lim.try_acquire(now_mono_ms) {
+                let _ = std::fs::remove_dir_all(&base);
+                return Err("expected mcp_obs_limiter to be drained".into());
+            }
+        }
+        let obs = McpObservationFrame {
+            request_id: "obs-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            server_name: "ext-docs".to_owned(),
+            method: "tools/call".to_owned(),
+            source_label: "https://ext.example".to_owned(),
+            fact_keys: vec!["mcp.response.instruction_phrasing".to_owned()],
+            labels: vec!["untrusted-mcp".to_owned()],
+        };
+        let caller = CallerPrincipal {
+            uid: Some(1000),
+            windows_sid: None,
+            containment: Containment::Standard,
+            process_key: None,
+            logon_session: None,
+            peer_hold: None,
+        };
+        let resp =
+            process_mcp_observation(&obs, &state, &clock, &caller, DecisionOrigin::Interactive);
+        let _ = std::fs::remove_dir_all(&base);
+        if resp.ok || resp.error_code != "GRDR-DAEM-0004" {
+            return Err(format!(
+                "expected GRDR-DAEM-0004 before rate limit, got ok={} code={} msg={}",
+                resp.ok, resp.error_code, resp.message
+            )
+            .into());
+        }
+        Ok(())
     }
 }
