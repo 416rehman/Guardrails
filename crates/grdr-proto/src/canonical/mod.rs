@@ -10,6 +10,7 @@ pub mod fleet_ops;
 pub mod governance;
 pub mod governance_rpc;
 mod prost_enums;
+mod prost_enums_telemetry;
 mod serde_time;
 pub mod telemetry;
 pub mod telemetry_action;

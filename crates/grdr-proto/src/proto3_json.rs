@@ -381,7 +381,11 @@ fn validate_enum_value(
             *val = Value::from(0);
             return Ok(true);
         }
-        return Ok(false);
+        return Err(ProtoJsonError::NonCanonicalEnum {
+            enum_type: enum_fqn.to_owned(),
+            field: field_key.to_owned(),
+            value: raw_str.to_owned(),
+        });
     }
     if let Some(canonical) = enum_schema.wire_to_canonical.get(raw_str) {
         if opts.reject_legacy_wire_enums {
@@ -489,5 +493,28 @@ mod tests {
             "unknown enum name must be dropped, not coerced to 0"
         );
         assert_eq!(obj.get("future_num"), Some(&json!(99)));
+    }
+
+    #[test]
+    fn strict_and_compat_reject_unknown_enum_string_with_non_canonical_enum() {
+        let payload =
+            br#"{"title":"t","description":"d","mode":"MODE_UNKNOWN_FUTURE","reasonTemplate":"r"}"#;
+        for opts in [
+            ProtoJsonOptions::strict(),
+            ProtoJsonOptions::server_pre_941_compat(),
+        ] {
+            let err =
+                decode_proto3_json_slice::<crate::api::policy::CreateRuleRequest>(payload, opts)
+                    .expect_err("unknown enum string must fail with GRDR-PROTO-0007");
+            assert_eq!(
+                err,
+                ProtoJsonError::NonCanonicalEnum {
+                    enum_type: "grdr.common.v1alpha1.Mode".into(),
+                    field: "mode".into(),
+                    value: "MODE_UNKNOWN_FUTURE".into(),
+                }
+            );
+            assert!(err.to_string().contains("GRDR-PROTO-0007"));
+        }
     }
 }

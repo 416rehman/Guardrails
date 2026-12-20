@@ -23,6 +23,8 @@ use crate::connect_error::{
     ConnectCode, REQUEST_ID_HEADER, WireEncoding, apply_common_headers, encode_connect_error,
     wrap_connect_frame,
 };
+pub(crate) use crate::connect_query::percent_decode_segment_strict;
+use crate::connect_query::query_param;
 
 type ExtractedPayload<'a> = (WireEncoding, Option<Cow<'a, [u8]>>);
 
@@ -138,6 +140,7 @@ pub(crate) fn decode_connect_prost_request<M>(
     uri: &Uri,
     body: &Bytes,
     max_json_depth: usize,
+    max_body_bytes: usize,
 ) -> Result<(WireEncoding, M), ApiError>
 where
     M: prost::Message + DeserializeOwned + Default,
@@ -146,7 +149,9 @@ where
         extract_connect_request_payload(desc, http_method, headers, uri, body)?;
     let parsed = match payload {
         None => M::default(),
-        Some(bytes) => decode_prost_payload::<M>(encoding, bytes.as_ref(), max_json_depth)?,
+        Some(bytes) => {
+            decode_prost_payload::<M>(encoding, bytes.as_ref(), max_json_depth, max_body_bytes)?
+        }
     };
     Ok((encoding, parsed))
 }
@@ -311,7 +316,16 @@ fn decode_prost_payload<M: prost::Message + DeserializeOwned + Default>(
     encoding: WireEncoding,
     payload: &[u8],
     max_json_depth: usize,
+    max_body_bytes: usize,
 ) -> Result<M, ApiError> {
+    if payload.len() > max_body_bytes {
+        return Err(ApiError::invalid_argument(
+            CODE_API_BAD_REQUEST,
+            "BODY_TOO_LARGE",
+            format!("Request payload exceeds max size of {max_body_bytes} bytes."),
+            "Reduce the request below the server's --max-body-bytes limit.",
+        ));
+    }
     match encoding {
         WireEncoding::Json | WireEncoding::ConnectJson => {
             validate_json_bytes(payload, max_json_depth).map_err(|e| {
@@ -417,83 +431,6 @@ fn unwrap_connect_frame(body: &[u8]) -> Result<&[u8], ApiError> {
     Ok(payload)
 }
 
-fn query_param(query: &str, key: &str) -> Option<String> {
-    for pair in query.split('&') {
-        let Some((k, v)) = pair.split_once('=') else {
-            continue;
-        };
-        if k == key {
-            return Some(percent_decode(v));
-        }
-    }
-    None
-}
-
-fn percent_decode(raw: &str) -> String {
-    percent_decode_with_plus(raw, true)
-}
-
-pub(crate) fn percent_decode_segment_strict(raw: &str) -> Option<String> {
-    if !raw.contains('%') {
-        return (!raw.bytes().any(|b| b == 0)).then(|| raw.to_owned());
-    }
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while let Some(b) = bytes.get(i).copied() {
-        if b == b'%' {
-            let h1 = bytes.get(i.saturating_add(1)).copied().and_then(hex_val)?;
-            let h2 = bytes.get(i.saturating_add(2)).copied().and_then(hex_val)?;
-            let decoded = (h1 << 4) | h2;
-            if decoded == 0 {
-                return None;
-            }
-            out.push(decoded);
-            i = i.saturating_add(3);
-        } else if b == 0 {
-            return None;
-        } else {
-            out.push(b);
-            i = i.saturating_add(1);
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-fn percent_decode_with_plus(raw: &str, plus_as_space: bool) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0usize;
-    while let Some(b) = bytes.get(i).copied() {
-        if plus_as_space && b == b'+' {
-            out.push(b' ');
-            i = i.saturating_add(1);
-        } else if b == b'%'
-            && let (Some(h1), Some(h2)) = (
-                bytes.get(i.saturating_add(1)),
-                bytes.get(i.saturating_add(2)),
-            )
-            && let (Some(n1), Some(n2)) = (hex_val(*h1), hex_val(*h2))
-        {
-            out.push((n1 << 4) | n2);
-            i = i.saturating_add(3);
-        } else {
-            out.push(b);
-            i = i.saturating_add(1);
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b.saturating_sub(b'0')),
-        b'a'..=b'f' => Some(b.saturating_sub(b'a').saturating_add(10)),
-        b'A'..=b'F' => Some(b.saturating_sub(b'A').saturating_add(10)),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,5 +518,80 @@ mod tests {
             size_err_dbg.contains("INVALID_PROTO_PAYLOAD"),
             "unexpected error: {size_err_dbg}"
         );
+    }
+
+    #[derive(Clone, PartialEq, prost::Message, serde::Deserialize)]
+    struct TestProstReq {
+        #[prost(bytes = "vec", tag = "1")]
+        data: Vec<u8>,
+    }
+
+    #[test]
+    fn decode_connect_prost_request_rejects_oversized_payload_before_decode() {
+        let desc = MethodDescriptor {
+            service: "grdr.fleet.v1alpha1.FleetService",
+            method: "ReportUpdate",
+            path: "/grdr.fleet.v1alpha1.FleetService/ReportUpdate",
+            idempotency: IdempotencyLevel::Unknown,
+            permission: "device.self.report_update",
+            audit: grdr_proto::common::AuditClass::Mutation,
+            rate_class: grdr_proto::common::RateClass::Standard,
+            confirm: grdr_proto::common::ConfirmClass::None,
+            mcp_exposed: false,
+            collection: None,
+        };
+        let uri: Uri = "/grdr.fleet.v1alpha1.Fleet/ReportUpdate".parse().unwrap();
+
+        let mut proto_headers = HeaderMap::new();
+        proto_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/proto"),
+        );
+        let oversized_proto = TestProstReq {
+            data: vec![7u8; 64],
+        };
+        let proto_bytes = Bytes::from(prost::Message::encode_to_vec(&oversized_proto));
+        let err = decode_connect_prost_request::<TestProstReq>(
+            &desc,
+            &Method::POST,
+            &proto_headers,
+            &uri,
+            &proto_bytes,
+            16,
+            64,
+        )
+        .expect_err("oversized prost protobuf payload must be rejected");
+        assert_eq!(err.reason(), "BODY_TOO_LARGE");
+
+        let exact_ok = decode_connect_prost_request::<TestProstReq>(
+            &desc,
+            &Method::POST,
+            &proto_headers,
+            &uri,
+            &proto_bytes,
+            16,
+            proto_bytes.len(),
+        )
+        .expect("payload matching max_body_bytes must be accepted");
+        assert_eq!(exact_ok.1, oversized_proto);
+
+        let mut json_headers = HeaderMap::new();
+        json_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let oversized_json = Bytes::from(format!(r#"{{"data":"{}"}}"#, "a".repeat(64)));
+        let json_err = decode_connect_prost_request::<TestProstReq>(
+            &desc,
+            &Method::POST,
+            &json_headers,
+            &uri,
+            &oversized_json,
+            16,
+            64,
+        )
+        .expect_err("oversized prost json payload must be rejected");
+        assert_eq!(json_err.reason(), "BODY_TOO_LARGE");
+        assert_eq!(json_err.http_status(), StatusCode::BAD_REQUEST);
     }
 }

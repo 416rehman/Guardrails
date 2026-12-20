@@ -186,10 +186,18 @@ where
         uri: &Uri,
         body: &axum::body::Bytes,
         max_json_depth: usize,
-        _max_body_bytes: usize,
+        max_body_bytes: usize,
     ) -> Result<(WireEncoding, Self), ApiError> {
-        decode_connect_prost_request::<T>(desc, http_method, headers, uri, body, max_json_depth)
-            .map(|(enc, msg)| (enc, Self(msg)))
+        decode_connect_prost_request::<T>(
+            desc,
+            http_method,
+            headers,
+            uri,
+            body,
+            max_json_depth,
+            max_body_bytes,
+        )
+        .map(|(enc, msg)| (enc, Self(msg)))
     }
 
     fn encode_proto(&self) -> Vec<u8> {
