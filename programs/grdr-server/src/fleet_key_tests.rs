@@ -50,18 +50,7 @@ impl StateDir {
     }
 
     fn place(&self, deployment_id: &str, roles: &[String]) -> OnlineKeySet {
-        let limits = load_embedded_limits().unwrap().server.keys;
-        let port = open_key_port(
-            &KeyBackendConfig::default(),
-            &self.0.join(ROOT_KEY_FILE),
-            &limits,
-        )
-        .unwrap();
-        let names: Vec<&str> = roles.iter().map(String::as_str).collect();
-        let set =
-            OnlineKeySet::place(port.as_ref(), deployment_id, &names, Timestamp::now()).unwrap();
-        self.write_set_bytes(&serde_json::to_vec(&set).unwrap());
-        set
+        crate::fleet_key::place_online_keys_with_roles(&self.0, deployment_id, roles)
     }
 
     fn write_set_bytes(&self, bytes: &[u8]) {
@@ -134,7 +123,7 @@ async fn a_placed_fleet_key_certifies_the_response_keys_that_sign_check_in_repli
     let fleet = set.keys.iter().find(|k| k.role == "fleet").unwrap();
 
     assert_eq!(state.fleet_replies.deployment_id(), DEPLOYMENT);
-    assert_eq!(state.fleet_signer().key_id(), fleet.key_id);
+    assert_eq!(state.fleet_signer().unwrap().key_id(), fleet.key_id);
     assert_ne!(state.signing_key.key_id(), fleet.key_id);
 
     let pinned = state.trusted_keys();
@@ -155,16 +144,76 @@ async fn a_placed_fleet_key_certifies_the_response_keys_that_sign_check_in_repli
 }
 
 #[tokio::test]
-async fn a_server_with_no_placed_set_keeps_its_own_key_as_the_fleet_key() {
+async fn a_server_with_no_placed_set_refuses_enrolment_and_check_in_replies() {
     let dir = StateDir::new();
     let state = dir.open().unwrap();
+    let token = state
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            grdr_model::CreateDeploymentKeyRequest {
+                label: "Wave".into(),
+                wave: String::new(),
+                install_profile: "protected".into(),
+                max_uses: 5,
+                ttl_days: 1,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .plaintext_token
+        .clone();
 
-    assert_eq!(state.fleet_signer().key_id(), state.signing_key.key_id());
+    assert_eq!(
+        state.fleet_signer().err().expect("refused").code,
+        CODE_KEYS_CONFIG
+    );
     let pinned = state.trusted_keys();
     assert_eq!(pinned.len(), 1);
-    assert!(pinned[0].allows(KeyPurpose::CheckinReply));
-    let (body, signature, cert) = signed_reply(&state, "reply").await;
-    verify_checkin_reply(&pinned, &body, &signature, &cert).unwrap();
+    assert_eq!(pinned[0].key_id, state.signing_key.key_id());
+    assert!(!pinned[0].allows(KeyPurpose::CheckinReply));
+    assert!(pinned[0].allows(KeyPurpose::PolicyBundle));
+
+    assert_eq!(
+        state.enrolment_offer(&token).await.unwrap_err().code,
+        CODE_KEYS_CONFIG
+    );
+    assert_eq!(
+        state
+            .render_enrolment_file("https://guardrails.example:8443", &token)
+            .unwrap_err()
+            .code,
+        CODE_KEYS_CONFIG
+    );
+    let device = grdr_crypto::SigningKeypair::generate().unwrap();
+    let device_key =
+        grdr_model::TrustedKeyInfo::device_key(device.key_id().to_owned(), device.public_key_b64());
+    let device_id = grdr_wire::device_request::device_id_for_key(&device_key.public_key_b64);
+    assert_eq!(
+        state
+            .admit_rule_endpoint(
+                crate::auth::DEFAULT_TENANT,
+                "rule-1",
+                &device_id,
+                &device_key
+            )
+            .err()
+            .expect("refused")
+            .code,
+        CODE_KEYS_CONFIG
+    );
+    let reply = sign_checkin_response(
+        &state,
+        &RequestBinding::Unbound,
+        Response::new(Body::from("reply")),
+        Timestamp::now(),
+    )
+    .await;
+    assert_eq!(reply.status(), axum::http::StatusCode::PRECONDITION_FAILED);
+    let body = to_bytes(reply.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains(CODE_KEYS_CONFIG), "{text}");
 }
 
 #[test]

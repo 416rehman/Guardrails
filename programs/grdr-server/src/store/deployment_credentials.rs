@@ -270,6 +270,7 @@ impl AppState {
         body_device_id: Option<&str>,
         body_key: Option<&TrustedKeyInfo>,
     ) -> Result<(), CodedError> {
+        self.fleet_signer()?;
         self.verify_active_deployment_token(proof, token)?;
         if body_device_id.is_some_and(|id| id != proof.device_id) {
             return Err(forbidden(

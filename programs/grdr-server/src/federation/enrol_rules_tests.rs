@@ -43,7 +43,9 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
-        let state = AppState::init(StorageBackend::Memory, true).expect("state");
+        let state = AppState::init(StorageBackend::Memory, true)
+            .expect("state")
+            .with_placed_fleet_key();
         let app = routes::build_router_with_security(state.clone(), None, test_security_config());
         let ring = TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("ring")));
         Self { app, state, ring }
@@ -858,7 +860,9 @@ async fn rule_validation_source_binding_pseudonymisation_and_root_removal_hold()
 
 #[tokio::test]
 async fn cross_tenant_revoke_per_org_cap_agent_lineage_and_route_buckets_hold() {
-    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let mut state = AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key();
     let mut limits = (*state.limits).clone();
     limits.server.enrolment.max_devices_default = 1;
     limits.server.enrolment.verify_rate_per_min_per_ip = 3;

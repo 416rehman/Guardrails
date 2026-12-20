@@ -62,6 +62,16 @@ pub async fn verify_enrolment_credential(
     };
     match verify.app.enrolment_offer(token).await {
         Ok(offer) => (StatusCode::OK, no_store, Json(offer)).into_response(),
+        Err(err) if err.code == grdr_ports::CODE_KEYS_CONFIG => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            no_store,
+            Json(serde_json::json!({
+                "code": err.code,
+                "message": err.message,
+                "fix": err.next_step,
+            })),
+        )
+            .into_response(),
         Err(_) => (StatusCode::UNAUTHORIZED, no_store).into_response(),
     }
 }
@@ -74,7 +84,9 @@ mod tests {
 
     #[tokio::test]
     async fn only_an_active_enrolment_key_returns_a_signed_offer() {
-        let state = AppState::init(StorageBackend::Memory, false).expect("state");
+        let state = AppState::init(StorageBackend::Memory, false)
+            .expect("state")
+            .with_placed_fleet_key();
         state
             .register_bootstrap_deployment_key("active-enrolment-key")
             .expect("register key");

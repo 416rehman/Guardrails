@@ -54,6 +54,9 @@ pub async fn admit_deployment_key(
     Json(req): Json<AdmitDeploymentKeyRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
+    st.app
+        .fleet_signer()
+        .map_err(|err| FedError(crate::connect_error::ApiError::from_coded(err)))?;
     let ctx = console_caller(auth.as_deref())?;
     require_device_administrator(ctx).map_err(|err| api_denied(&err.message))?;
     if req.device_id.trim().is_empty()
@@ -116,7 +119,9 @@ pub async fn admit_deployment_key(
             boot_key_admission,
         )
         .map_err(|err| {
-            if err.code == grdr_model::error::CODE_NOT_FOUND {
+            if err.code == grdr_ports::CODE_KEYS_CONFIG {
+                FedError(crate::connect_error::ApiError::from_coded(err))
+            } else if err.code == grdr_model::error::CODE_NOT_FOUND {
                 api_not_found(&err.message)
             } else if err.code == grdr_model::error::CODE_INVALID_INPUT {
                 api_bad_request(&err.message)

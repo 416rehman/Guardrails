@@ -57,6 +57,9 @@ pub async fn enrol_workload_oidc(
     Json(req): Json<WorkloadOidcEnrolRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
+    st.app
+        .fleet_signer()
+        .map_err(|err| FedError(crate::connect_error::ApiError::from_coded(err)))?;
     admit_peer(
         &st,
         RATE_BUCKET_WORKLOAD_OIDC,

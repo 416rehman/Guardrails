@@ -229,15 +229,24 @@ pub(crate) async fn sign_checkin_response(
         Ok(bytes) => bytes,
         Err(err) => return signing_failed(err.to_string()),
     };
-    let proof = match state.fleet_replies.prove(
-        state.fleet_signer(),
-        binding,
-        &bytes,
-        server_time.as_second(),
-    ) {
-        Ok(proof) => proof,
-        Err(err) => return signing_failed(err.to_string()),
+    let fleet_signer = match state.fleet_signer() {
+        Ok(key) => key,
+        Err(err) => {
+            return encode_connect_error(
+                WireEncoding::Json,
+                &request_id,
+                &ApiError::from_coded(err),
+            );
+        }
     };
+    let proof =
+        match state
+            .fleet_replies
+            .prove(fleet_signer, binding, &bytes, server_time.as_second())
+        {
+            Ok(proof) => proof,
+            Err(err) => return signing_failed(err.to_string()),
+        };
     if let Err(err) = proof.write_headers(&mut parts.headers) {
         return signing_failed(err);
     }

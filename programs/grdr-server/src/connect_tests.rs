@@ -147,7 +147,9 @@ async fn rpc_post_raw<Req: Serialize>(
 
 #[tokio::test]
 async fn connect_unary_json_proto_get_etag_and_error_envelope() {
-    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let state = AppState::init(StorageBackend::Memory, true)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
 
     // Connect GET health
@@ -259,7 +261,9 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
     use grdr_proto::common::ProvenanceSource;
     use serde_json::json;
 
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "trace-origin");
     endpoint.enrol(&app, &state, "trace-endpoint").await;
@@ -375,7 +379,9 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
 
 #[tokio::test]
 async fn aip158_sealed_pagination_and_aip160_filtering() {
-    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let state = AppState::init(StorageBackend::Memory, true)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
 
     // Seed extra devices so we span multiple pages
@@ -603,6 +609,7 @@ async fn public_storage_health_does_not_share_console_and_operator_access() {
         "grdr-server-health-realms-{}",
         uuid::Uuid::now_v7().simple()
     ));
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     let security = ServerSecurityConfig {
         api_token: Some("console-health-test-token".into()),
@@ -812,7 +819,9 @@ async fn connect_auth_rules_exports_keys_and_privacy_modes() {
 
 #[tokio::test]
 async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
-    let mut state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let mut state = AppState::init(StorageBackend::Memory, true)
+        .unwrap()
+        .with_placed_fleet_key();
     state.device_endpoint.origin = Some("https://grdr.example.test".into());
     let app = routes::build_router(state, None);
 
@@ -1104,6 +1113,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     {
+        crate::fleet_key::ensure_online_keys(&dir);
         let disk_state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
         let disk_app = routes::build_router(disk_state.clone(), None);
         crate::device_auth_tests::TestEndpoint::named(&disk_state, "sqlite-runner")
@@ -1190,6 +1200,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         uuid::Uuid::now_v7().simple()
     ));
     let _ = std::fs::remove_dir_all(&dir);
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     let app = routes::build_router(state.clone(), None);
 
@@ -1545,7 +1556,9 @@ async fn connect_rejects_over_limit_repeated_lists() {
         .max_repeated_items;
     let to_len = |v: u64| usize::try_from(v).unwrap();
 
-    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let state = AppState::init(StorageBackend::Memory, true)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "cap-host");
     endpoint.enrol(&app, &state, "cap-host").await;
@@ -1625,7 +1638,9 @@ async fn assert_bad_request_model_code<Req: Serialize>(app: &Router, path: &str,
 
 #[tokio::test]
 async fn org_intel_rpc_lifecycle_role_ceiling_watermark_and_checkin() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "dev-org-intel");
     endpoint.enrol(&app, &state, "intel-host").await;
@@ -1801,6 +1816,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         uuid::Uuid::now_v7().simple()
     ));
     let _ = std::fs::remove_dir_all(&dir);
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     let org_b = "org-tenant-b";
     let tok_a = "tok-org-a";
@@ -2410,7 +2426,9 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
 
 #[tokio::test]
 async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let tenant = crate::auth::DEFAULT_TENANT;
     let sample_a = include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
     let sample_b = sample_a.replace("\"1.0.0\"", "\"1.0.1\"");
@@ -2593,7 +2611,9 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
         }
     }
 
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let owner = crate::auth::AuthContext {
         confirmation: crate::auth::ConfirmAssertion::StepUpVerified,
         ..console_auth(

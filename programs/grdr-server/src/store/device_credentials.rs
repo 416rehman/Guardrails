@@ -313,6 +313,7 @@ impl AppState {
         key: &TrustedKeyInfo,
         admission_for: impl Fn(&DeploymentKey) -> Result<DeviceAdmission, CodedError>,
     ) -> Result<(DeploymentKey, EnrolRollback), CodedError> {
+        self.fleet_signer()?;
         ensure_tenant_realm(org_id)?;
         valid_key(key)?;
         if !grdr_wire::fleet_response::is_valid_rfc9421_token(device_id) {
@@ -371,6 +372,7 @@ impl AppState {
         device_id: &str,
         key: &TrustedKeyInfo,
     ) -> Result<EnrolRollback, CodedError> {
+        self.fleet_signer()?;
         ensure_tenant_realm(org_id)?;
         valid_key(key)?;
         if !grdr_wire::fleet_response::is_valid_rfc9421_token(device_id)
@@ -412,6 +414,7 @@ impl AppState {
         token: &str,
         existing_inventory: bool,
     ) -> Result<(TrustedKeyInfo, EnrolRollback), CodedError> {
+        self.fleet_signer()?;
         valid_key(key)?;
         proof
             .verify_device_key(&key.key_id, &key.public_key_b64)

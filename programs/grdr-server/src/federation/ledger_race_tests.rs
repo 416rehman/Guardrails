@@ -322,6 +322,7 @@ impl Harness {
         let dir = std::env::temp_dir().join(format!("grdr-fed-race-{}", Uuid::now_v7().simple()));
         fs::create_dir_all(&dir).expect("mkdir");
         let guard = TempDirGuard(dir.clone());
+        crate::fleet_key::ensure_online_keys(&dir);
         let state = AppState::init(StorageBackend::Disk(dir), false).expect("init disk");
         let repo = Arc::new(HookedRepo {
             inner: state.kv.token_use_repo(),
@@ -1231,6 +1232,7 @@ async fn hardware_enrolment_rate_limit_keys_on_the_caller_not_the_device_id() {
     let dir = std::env::temp_dir().join(format!("grdr-fed-hw-rate-{}", Uuid::now_v7().simple()));
     fs::create_dir_all(&dir).expect("mkdir");
     let _guard = TempDirGuard(dir.clone());
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir), false).expect("init disk");
     let mut limits = (*state.limits).clone();
     limits.server.federation.token_uses_per_principal_per_min = 2;

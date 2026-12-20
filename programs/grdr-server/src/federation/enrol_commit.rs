@@ -180,7 +180,9 @@ pub(super) async fn commit_rule_join(
         .app
         .admit_rule_endpoint(join.tenant_id, &join.rule.id, join.device_id, &device_key)
         .map_err(|err| {
-            if err.message == "Device cannot be enrolled." {
+            if err.code == grdr_ports::CODE_KEYS_CONFIG {
+                FedError(crate::connect_error::ApiError::from_coded(err))
+            } else if err.message == "Device cannot be enrolled." {
                 api_conflict("Device cannot be enrolled.")
             } else {
                 api_denied(&err.message)

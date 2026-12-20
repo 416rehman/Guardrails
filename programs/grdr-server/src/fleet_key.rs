@@ -3,8 +3,8 @@
 
 //! The key devices pin as the deployment's fleet key (`D-22`, `D-35`, design 22 section 4.4). It
 //! is the `fleet` key of the online key set the deployment placed, which the Keys back end
-//! seals and the deployment root certifies. Until a set is placed the server's own
-//! `signing.key` stands in, so a server started by `grdr server init` still enrols devices.
+//! seals and the deployment root certifies. With no set placed, device enrolment and check-in
+//! replies are refused with `CODE_KEYS_CONFIG` and `signing.key` never stands in.
 
 use std::path::Path;
 
@@ -24,10 +24,18 @@ use crate::store::AppState;
 /// Where the fleet key comes from.
 #[derive(Clone)]
 pub(crate) enum FleetKey {
-    /// No online key set is placed: the server's own signing key is the fleet key.
-    ServerLocal,
+    /// No online key set is placed; device enrolment and check-in replies are refused.
+    Unplaced,
     /// The `fleet` key of the placed online key set.
     Placed(Box<SigningKeypair>),
+}
+
+pub(crate) fn missing_fleet_key() -> CodedError {
+    KeyError::invalid(
+        "No online deployment keys are placed, so device enrolment and check-in replies are refused.",
+        "Run `grdr server init` or `grdr server keys init --ceremony --phase place`, then restart the server.",
+    )
+    .error
 }
 
 impl FleetKey {
@@ -42,17 +50,14 @@ impl FleetKey {
     ) -> Result<(Self, String), CodedError> {
         let max_id = limits.max_deployment_id_bytes;
         let Some(dir) = identity_dir else {
-            return Ok((
-                Self::ServerLocal,
-                load_or_create_deployment_id(None, max_id)?,
-            ));
+            return Ok((Self::Unplaced, load_or_create_deployment_id(None, max_id)?));
         };
         let max_set = checked_key_set_limit(u128::from(limits.max_deployment_key_set_bytes))?;
         let Some(set) =
             OnlineKeySet::read(&dir.join(DEPLOYMENT_KEYS_FILE), max_set).map_err(|e| e.error)?
         else {
             let id = load_or_create_deployment_id(Some(dir), max_id)?;
-            return Ok((Self::ServerLocal, id));
+            return Ok((Self::Unplaced, id));
         };
         if let Some(existing) = read_deployment_id(dir, max_id)? {
             check_deployment_id_matches(dir, &set.deployment_id, &existing)?;
@@ -89,47 +94,45 @@ impl FleetKey {
     }
 
     /// The key that signs what a device checks against its pinned fleet key.
-    pub(crate) fn signer<'a>(&'a self, local: &'a SigningKeypair) -> &'a SigningKeypair {
+    pub(crate) fn signer(&self) -> Result<&SigningKeypair, CodedError> {
         match self {
-            Self::ServerLocal => local,
-            Self::Placed(fleet) => fleet.as_ref(),
+            Self::Unplaced => Err(missing_fleet_key()),
+            Self::Placed(fleet) => Ok(fleet.as_ref()),
         }
     }
 
     /// The keys an enrolling device pins, the fleet key first. A placed fleet key certifies
     /// the server's own key for what that key signs (packs, grants and receipts) and no
-    /// more, so only the fleet key can open check-in replies.
+    /// more, so only the fleet key can open check-in replies. With no set placed, the server's
+    /// own key never carries `checkin-reply`.
     pub(crate) fn pinned_keys(&self, local: &SigningKeypair) -> Vec<TrustedKeyInfo> {
         let delegable = KeyPurpose::fleet_delegable();
+        let content: Vec<KeyPurpose> = delegable
+            .iter()
+            .copied()
+            .filter(|purpose| *purpose != KeyPurpose::CheckinReply)
+            .collect();
+        let local_info = local.public_info_for(&content);
         match self {
-            Self::ServerLocal => vec![local.public_info_for(&delegable)],
-            Self::Placed(fleet) => {
-                let content: Vec<KeyPurpose> = delegable
-                    .iter()
-                    .copied()
-                    .filter(|purpose| *purpose != KeyPurpose::CheckinReply)
-                    .collect();
-                vec![
-                    fleet.public_info_for(&delegable),
-                    local.public_info_for(&content),
-                ]
-            }
+            Self::Unplaced => vec![local_info],
+            Self::Placed(fleet) => vec![fleet.public_info_for(&delegable), local_info],
         }
     }
 }
 
 impl AppState {
-    pub(crate) fn fleet_signer(&self) -> &SigningKeypair {
-        self.fleet_key.signer(&self.signing_key)
+    pub(crate) fn fleet_signer(&self) -> Result<&SigningKeypair, CodedError> {
+        self.fleet_key.signer()
     }
 
-    /// Logs what an operator pins on a machine, and says when the fleet key is not yet the
-    /// placed one.
+    /// Logs what an operator pins on a machine, or warns when no online key set is placed.
     pub(crate) fn announce_fleet_trust(&self) {
-        if matches!(*self.fleet_key, FleetKey::ServerLocal) {
+        if matches!(*self.fleet_key, FleetKey::Unplaced) {
             warn!(
-                "No online deployment keys are placed: the server signing key stands in as the fleet key. Run `grdr server keys init --ceremony --phase place` to certify one"
+                code = %grdr_ports::CODE_KEYS_CONFIG,
+                "No online deployment keys are placed; device enrolment and check-in replies are refused. Run `grdr server init` or `grdr server keys init --ceremony --phase place`, then restart the server"
             );
+            return;
         }
         for key in self.trusted_keys() {
             info!(
@@ -141,6 +144,75 @@ impl AppState {
             );
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_placed_fleet_key(mut self) -> Self {
+        let dir = std::env::temp_dir().join(format!("grdr-test-fleet-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("create temp fleet key dir");
+        let set = place_online_keys(&dir, self.fleet_replies.deployment_id());
+        let (fleet_key, deployment_id) =
+            FleetKey::load(Some(&dir), &self.signing_key, &self.limits.server.keys)
+                .expect("load placed test fleet key");
+        let _ = std::fs::remove_dir_all(&dir);
+        debug_assert_eq!(deployment_id, set.deployment_id);
+        self.fleet_key = std::sync::Arc::new(fleet_key);
+        self
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn ensure_online_keys(dir: &Path) {
+    if dir.join(DEPLOYMENT_KEYS_FILE).exists() {
+        return;
+    }
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .expect("limits")
+        .server
+        .keys;
+    let id = read_deployment_id(dir, limits.max_deployment_id_bytes)
+        .expect("read deployment id")
+        .unwrap_or_else(|| grdr_server_config::identity::new_deployment_id().expect("new id"));
+    place_online_keys(dir, &id);
+}
+
+#[cfg(test)]
+pub(crate) fn place_online_keys(dir: &Path, deployment_id: &str) -> OnlineKeySet {
+    let roles: Vec<String> = grdr_update::DEPLOYMENT_ONLINE_ROLES
+        .iter()
+        .map(|role| tuf_role_name(*role).expect("role name"))
+        .collect();
+    place_online_keys_with_roles(dir, deployment_id, &roles)
+}
+
+#[cfg(test)]
+pub(crate) fn place_online_keys_with_roles(
+    dir: &Path,
+    deployment_id: &str,
+    roles: &[String],
+) -> OnlineKeySet {
+    std::fs::create_dir_all(dir).expect("create key dir");
+    let limits = grdr_schema::limits::load_embedded_limits()
+        .expect("limits")
+        .server
+        .keys;
+    let port = grdr_keys::open_key_port(
+        &KeyBackendConfig::default(),
+        &dir.join(ROOT_KEY_FILE),
+        &limits,
+    )
+    .expect("open root key port");
+    let names: Vec<&str> = roles.iter().map(String::as_str).collect();
+    let set = OnlineKeySet::place(port.as_ref(), deployment_id, &names, jiff::Timestamp::now())
+        .expect("place online keys");
+    let bytes = serde_json::to_vec(&set).expect("serialize online keys");
+    grdr_crypto::write_private_key_bytes(
+        &dir.join(DEPLOYMENT_KEYS_FILE),
+        &bytes,
+        grdr_crypto::KeyFileScope::User,
+        true,
+    )
+    .expect("write online keys");
+    set
 }
 
 pub(crate) fn checked_key_set_limit(limit: u128) -> Result<usize, CodedError> {

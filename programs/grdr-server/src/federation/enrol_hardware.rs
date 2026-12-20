@@ -53,6 +53,9 @@ pub async fn enrol_attested_hardware(
     Json(req): Json<AttestedEnrolRequest>,
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
+    st.app
+        .fleet_signer()
+        .map_err(|err| FedError(crate::connect_error::ApiError::from_coded(err)))?;
     let peer_ip = admit_peer(
         &st,
         RATE_BUCKET_HARDWARE,
