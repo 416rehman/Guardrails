@@ -283,7 +283,29 @@ class DeployManifestTests(unittest.TestCase):
             for flag in flags:
                 self.assertNotIn(flag, text, f"{rel} hands the daemon {flag}")
 
-        helm_args = re.search(r'args:\n((?:\s+- "[^"]+"\n)+)', (ROOT / helm_chart).read_text("utf-8"))
+        helm_text = (ROOT / helm_chart).read_text("utf-8")
+        helm_lines = helm_text.splitlines()
+        for idx, line in enumerate(helm_lines):
+            if "--pinned-key" not in line:
+                continue
+            self.assertEqual(line.strip(), '- "--pinned-key"', f"{helm_chart}:{idx + 1}")
+            prev_line = helm_lines[idx - 1].strip() if idx > 0 else ""
+            next_line = helm_lines[idx + 1].strip() if idx + 1 < len(helm_lines) else ""
+            is_values_pinned_key = (
+                prev_line == "{{- range .Values.server.pinnedKeys }}"
+                and next_line == "- {{ . | quote }}"
+            )
+            is_kernel_object_key = (
+                prev_line == "{{- if .Values.daemonset.kernelObject.path }}"
+                and "kernel-object:grdr-kernel-object-manifest=" in next_line
+                and ".Values.daemonset.kernelObject.manifestPublicKey" in next_line
+            )
+            self.assertTrue(
+                is_values_pinned_key or is_kernel_object_key,
+                f"{helm_chart}:{idx + 1} passes unexpected --pinned-key: {prev_line} | {next_line}",
+            )
+
+        helm_args = re.search(r'args:\n((?:\s+- "[^"]+"\n)+)', helm_text)
         self.assertIsNotNone(helm_args)
         self.assertEqual(re.findall(r'"([^"]+)"', helm_args.group(1)), ["--profile", "protected"])
 
