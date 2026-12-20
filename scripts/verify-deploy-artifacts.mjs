@@ -281,7 +281,7 @@ for ne_ent in [
 wxs_root = ET.parse("deploy/packaging/wix/Package.wxs").getroot()
 features = {f.attrib.get("Id"): f for f in wxs_root.iter() if f.tag.endswith("}Feature") or f.tag == "Feature"}
 assert "Core" in features and features["Core"].attrib.get("Level") == "1" and features["Core"].attrib.get("AllowAbsent") == "no"
-for opt_id in ["Proxy", "Tray", "Desktop"]:
+for opt_id in ["Proxy", "Tray", "Desktop", "Wsl", "Amsi"]:
     assert opt_id in features, f"missing WiX Feature {opt_id}"
     lvl = int(features[opt_id].attrib.get("Level", "0"))
     assert lvl > 1, f"Package.wxs: optional feature {opt_id} must be opt-in (Level > 1), got Level={lvl}"

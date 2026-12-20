@@ -69,6 +69,8 @@ mod startup;
 mod step_up;
 mod store;
 #[cfg(test)]
+mod surfaces_operator_preflight_tests;
+#[cfg(test)]
 mod surfaces_tests;
 mod tls_identity;
 mod tls_listener;
@@ -85,7 +87,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use grdr_ports::ProfileKind;
-use grdr_server_config::BootReferences;
+use grdr_server_config::{BootReferences, DatabaseReferences};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -145,11 +147,13 @@ async fn main() -> ExitCode {
     }
     let BootReferences {
         database_dsn,
+        operator_database_dsn,
         bus_credentials,
         tokens,
         ca_pem,
     } = match boot.resolve_references(
         args.postgres_dsn.map(SecretToken::expose_for_boot),
+        args.operator_postgres_dsn.map(SecretToken::expose_for_boot),
         args.api_token.map(SecretToken::expose_for_boot),
         args.operator_token.map(SecretToken::expose_for_boot),
         args.enroll_token.map(SecretToken::expose_for_boot),
@@ -162,7 +166,10 @@ async fn main() -> ExitCode {
         }
     };
 
-    if let Err(err) = boot.validate_storage(database_dsn.is_some()) {
+    if let Err(err) = boot.validate_storage(DatabaseReferences {
+        runtime: database_dsn.is_some(),
+        operator: operator_database_dsn.is_some(),
+    }) {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
         return ExitCode::FAILURE;
     }
@@ -179,6 +186,7 @@ async fn main() -> ExitCode {
         args.memory,
         boot.data_dir.take(),
         database_dsn,
+        operator_database_dsn,
         boot.bus_url.take(),
         boot.object_store.dir.take(),
     ) {

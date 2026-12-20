@@ -49,6 +49,7 @@ pub struct DaemonState {
     pub ipc_drops: Arc<AtomicU64>,
     pub(crate) supervised_proxy: Arc<Mutex<SupervisedProxyIdentity>>,
     pub(crate) sensor_ingest_limiter: Arc<Mutex<SensorIngestLimiter>>,
+    pub(crate) mcp_obs_limiter: Arc<Mutex<SensorIngestLimiter>>,
     /// Held from advancing the epoch, or reading a bundle, until the engine has it and its
     /// snapshot is saved, so bundles reach the engine in epoch order and a new epoch is never
     /// mistaken for a missed bundle. Supervision never takes it while it holds a slot.
@@ -350,6 +351,7 @@ impl DaemonState {
             sensor_ingest_limiter: Arc::new(
                 Mutex::new(SensorIngestLimiter::from_embedded_limits()),
             ),
+            mcp_obs_limiter: Arc::new(Mutex::new(SensorIngestLimiter::from_embedded_limits())),
             bundle_push: Arc::new(Mutex::new(())),
             bundle_resend: Arc::new(Mutex::new(None)),
             floor_meta,
@@ -643,6 +645,7 @@ mod tests {
             version: "1".to_owned(),
             channel: "local".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -677,6 +680,7 @@ mod tests {
             version: "2".to_owned(),
             channel: "local".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -836,6 +840,7 @@ mod tests {
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             let ask_err = crate::decision::commit_outcome_and_queue(
                 &mut guard,

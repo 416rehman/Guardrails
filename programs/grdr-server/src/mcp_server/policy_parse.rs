@@ -131,6 +131,7 @@ fn parse_policy_pack(val: &Value, bounds: ProposalBounds) -> Result<PolicyPack, 
         version: req_str(obj, "version", None)?,
         channel: req_str(obj, "channel", None)?,
         rules,
+        declared_reads: Default::default(),
         key_id: opt_str(obj, "key_id", None)?,
         signature: opt_str(obj, "signature", None)?,
     })

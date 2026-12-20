@@ -38,6 +38,7 @@ pub(super) fn upsert_rule_into_packs(packs: &mut Vec<PolicyPack>, pack_id: &str,
         version: "1.0.0".into(),
         channel: "gitops".into(),
         rules: vec![rule],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     });

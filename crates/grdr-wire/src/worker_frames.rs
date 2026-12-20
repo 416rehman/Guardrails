@@ -83,6 +83,8 @@ pub struct EngineForwardFrame {
     pub session_claim_mismatch: bool,
     #[prost(string, repeated, tag = "27")]
     pub ancestor_session_ids: Vec<String>,
+    #[prost(bool, tag = "28")]
+    pub dry_run: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -129,6 +131,8 @@ pub struct EngineResultFrame {
     pub required_grade: Option<String>,
     #[prost(string, optional, tag = "14")]
     pub approval_context: Option<String>,
+    #[prost(bool, tag = "15")]
+    pub approval_denied: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]

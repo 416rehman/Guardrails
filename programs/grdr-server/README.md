@@ -28,6 +28,8 @@ grdr server init --tls private-ca --data-dir ./grdr-data \
 grdr-server --config ./grdr-data/server.toml
 ```
 
+The Console shows one setup checklist, declared in `contracts/interface/setup.toml`. A step is done only when a stored record shows it: a machine reported its inventory, the rules reached it, the install mode was confirmed and machines report running it, a hook fired, and a passkey is enrolled. Confirming the install mode sets the organisation's target and leaves every machine's record alone.
+
 Setup writes three separate credentials and a private CA into the data directory, and an `enrol.toml` signed with the server's fleet key that names the server, its deployment ID, its CA and the enrolment key. Send each machine a copy over a trusted channel: the file is the machine's root of trust for the server, and its signature shows only that the copy is whole. Run `grdr join https://guardrails.example.com:8443 --enrol-file ./enrol.toml` on the machine. The CLI verifies the file's signature, the connection and the server's signed terms before the machine joins. Setup also prints the console certificate's fingerprint: without the file, `grdr join <server> --server-fingerprint sha256:<hex> --key-file <key>` pins that certificate key instead, and the service trusts the server by that key alone. Keep the CA signing key, HTTPS private keys, Console token and Operator token under the server account.
 
 The DEB and RPM server packages include the setup CLI. Run it as the service account before starting `grdr-server.service`.
@@ -75,7 +77,7 @@ config_file = "/etc/grdr/keys.json"  # GRDR_KEYS_CONFIG_FILE; Keys back end sett
 ca_file = "/etc/grdr/certs/ca.crt"    # GRDR_TLS_CA_FILE; private CA bundle for server storage and preflight
 ```
 
-Use a distinct value for each of `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Keep these values and `GRDR_POSTGRES_DSN` in the environment, or reference secret files with `server.api.token_file`, `server.operator.token_file`, `server.enroll_token_file`, `storage.database.dsn_file` and `storage.outbox.key_file`. See the full list of keys, defaults and environment overrides in [the boot settings contract](../../contracts/server-boot.toml).
+Use a distinct value for each of `GRDR_API_TOKEN`, `GRDR_OPERATOR_TOKEN` and `GRDR_ENROLL_TOKEN`. Keep these values, `GRDR_POSTGRES_DSN` and `GRDR_OPERATOR_POSTGRES_DSN` in the environment, or reference secret files with `server.api.token_file`, `server.operator.token_file`, `server.enroll_token_file`, `storage.database.dsn_file`, `storage.database.operator_dsn_file` and `storage.outbox.key_file`. See the full list of keys, defaults and environment overrides in [the boot settings contract](../../contracts/server-boot.toml).
 
 On Unix, make secret files readable only by the owner or the server's service group, for example with mode `0600` or `0440`. Keep boot settings and CA files writable only by their owners. On Windows, restrict access to the same accounts using file ACLs.
 
@@ -94,6 +96,8 @@ List the web pages that may call the API from a browser in `server.api.allowed_o
 Write each entry as an exact origin, such as `https://docs.example.com` or `https://tools.example.com:8443`: no path, trailing slash, wildcard or credentials, and `https` unless the host is `localhost` or a loopback address. The server refuses to start on any other entry, including `*`, and `GRDR-BOOT-0002` names the entry and the form it expects.
 
 A listed page can call with `Authorization: Bearer`. It can never use a console session cookie, because the API does not allow credentials. A request from any other origin gets `403` (`GRDR-API-0024`) before authentication, and requests without an `Origin` header, such as the CLI and SDKs, are unaffected. `/mcp` accepts the same browser origins. The Operator Plane has its own `--operator-cors-origins` list and never reads this one. Browsers cache a preflight answer for `server.rest.cors_preflight_max_age_secs` in [`contracts/limits.toml`](../../contracts/limits.toml).
+
+The operator console's upgrade check lists no target until you choose a release the server knows. The server reads releases from `grdr.release-manifest.v1` files in `releases/` under its state directory (an imported offline bundle or a mirror sync puts them there), and refuses a version that is not listed. The check judges the path from the running version, any schema or wire change, and the daemon version every enrolled machine reported; each blocker names its fix. A server run with `--memory` has no state directory and knows no releases. Operator health probes write and remove a scratch file in the object store folder, so a missing folder shows as degraded. A folder holds at most `server.operator.max_release_manifests` manifests of `max_release_manifest_bytes` each ([limits](../../contracts/limits.toml)).
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
@@ -163,6 +167,16 @@ The fleet key is the `fleet` key of the online key set that `grdr server keys in
 
 Use the tenant API's HTTPS origin for `EnrolDevice`, `DeviceCheckin`, and `IngestBatch`. If TLS terminates at a reverse proxy, preserve the public Host header and request path. A joining device checks in without the enrolment key; once the signed reply says the server does not know it, the device presents the key to `EnrolDevice` (ADR-0059), which spends one use, registers the device public key and returns the organisation and admission in the signed reply. Device requests use [HTTP Message Signatures](https://www.rfc-editor.org/rfc/rfc9421.html) with the device's short-lived transport certificate and a fresh nonce. The server checks every uploaded receipt against that device's registered key. A device receives only active grants that name its ID.
 
+### Join without an administrator token
+
+Build machines, cloud workloads and machines with a hardware security chip join with an identity they already have, so no console credential is stored in a pipeline. The organisation decides in advance who qualifies: in Console **Endpoints**, **Enrolment rules** lists each rule with the machines it admitted last, and `CreateEnrolmentRule`, `ListEnrolmentRules` and `DeleteEnrolmentRule` (permissions `device.enrol` and `inventory.read`) manage them.
+
+- A workload rule names a registered issuer and one or more claim matchers, such as `repository`, `ref`, `namespace` or `service_account`. A rule must have at least one matcher, because an issuer alone would admit every workload that issuer signs for. Kubernetes-shaped subjects (`system:serviceaccount:<namespace>:<name>`), SPIFFE ids and Google service account emails are also matchable by those names.
+- A hardware rule names a vendor (`tpm2` or `apple_mda`), optionally the pinned roots and hardware models it accepts. Pin a root by registering a `hardware_ca` trust anchor with its `certificate_pem`.
+- The workload calls `EnrolWorkloadOidc` with its identity token. A machine first calls `IssueEnrolmentChallenge`, builds attestation evidence over the challenge and its new device key, and calls `EnrolAttestedHardware`. Neither call takes a bearer token, and any console credential sent with them is ignored. The organisation is the one whose trust domain the caller names. A caller that matches no rule gets `GRDR-ENROL-0011`, evidence that does not verify gets `GRDR-ENROL-0012`, and a challenge the server did not issue, or that has expired, gets `GRDR-ENROL-0013`. Each refusal after the proof verified is audited.
+- A TPM 2.0 machine sends its attestation key certificate chain, a quote (`TPMS_ATTEST`) and the signature, where the quote's `extraData` is the SHA-256 of `grdr.enrol.attestation.v1` followed by length-prefixed challenge nonce (the first 16 bytes of the decoded challenge), trust domain, hardware vendor and base64 device public key. An Apple machine sends the certificate chain Apple issued with the freshness code set to the SHA-256 of that same value. Chains must end at a pinned root. Current hardware attestation verifies the attestation key or Managed Device Attestation chain over the enrolment challenge and proposed key; it does not yet verify TPM or Secure Enclave key residency, device-key proof of possession, measured boot state, or Apple device-property OIDs, and rule-enrolled devices do not receive a `hardware` key-protection grade until that follow-up lands.
+- A joined machine receives the same device credential as any machine, appears in the device list and authenticates its check-ins with its own key. Deleting a rule stops new joins; machines already enrolled stay until you revoke them. Calls are limited per client address by `server.enrolment.verify_rate_per_min_per_ip`; challenge lifetime, rule counts and evidence sizes are `server.federation` limits in `contracts/limits.toml`.
+
 Use `RotateDeviceKey` with signatures from the current and replacement device keys. To recover a device that lost its key, revoke it with `RevokeDevice`, then authorize a specific replacement key with `AllowDeviceReenrolment` before enrolling it again. Revoke a deployment key to stop further enrollments. Revoke an enrolled device to stop its reports. A Console administrator manages these operations on the tenant API origin.
 
 ### Change the key behind the Console certificate
@@ -216,6 +230,16 @@ both roles on the same database and default schema. Give the serving role schema
 `schema_migrations`. Give it only `SELECT` and `INSERT` on `grdr_delivery_key`.
 Start the server with that role's DSN (`GRDR_POSTGRES_DSN`). The role must have no ownership,
 `TRUNCATE` privilege or access to roles that can bypass row-level security.
+
+The Operator Plane's records (runtime configuration, the operator audit ledger, the GitOps lock
+and operator sign-in sessions) live in the `operator_kv` table, which only a third role,
+`grdr_operator`, may read or write. Give the server its login in `GRDR_OPERATOR_POSTGRES_DSN`
+(`--operator-postgres-dsn`, or `storage.database.operator_dsn_file`); it must name the same
+database as the serving DSN with a different user. `grdr server migrate --schema` creates the
+role without a login when it is missing (the migration owner then needs `CREATEROLE`), grants it
+`operator_kv` and removes every other role's grant on that table. The server refuses to start
+when the serving role still holds any privilege on `operator_kv`, or when the operator role holds
+anything else, so a flaw in a customer-facing path cannot reach operator records.
 
 Apply HA and Distributed destination declarations in a separate server invocation with
 `--apply-outbox-config` and `GRDR_OUTBOX_DESTINATIONS_FILE` set. Use the shared server profile,
