@@ -21,7 +21,8 @@ use super::OutboxWorker;
 use super::dispatch::OutboxDestinationSpec;
 use super::egress::DESTINATIONS_FILE_ACTOR;
 use super::engine::{OutboxEngineState, egress_policy_for};
-use super::secrets::{open_openbao, validate_secret_refs};
+use super::secrets::open_openbao;
+use super::sink_registry::load_declared_sinks;
 use super::store::{OutboxStore, SharedMetadata};
 use super::tuning::tuning;
 use crate::store::{AppState, OutboxMode, StorageBackend};
@@ -296,6 +297,7 @@ pub fn resolve_org_id(raw: &str) -> Result<OrgId, CodedError> {
 }
 
 pub fn declared_outbox() -> Result<DeclaredOutbox, CodedError> {
+    load_declared_sinks()?;
     let Some(path) = std::env::var_os(DESTINATIONS_FILE_ENV) else {
         return Ok(DeclaredOutbox::default());
     };
@@ -304,6 +306,7 @@ pub fn declared_outbox() -> Result<DeclaredOutbox, CodedError> {
 }
 
 pub(super) fn shared_outbox_declaration() -> Result<DeclaredOutbox, CodedError> {
+    load_declared_sinks()?;
     let path = std::env::var_os(DESTINATIONS_FILE_ENV).ok_or_else(|| {
         CodedError::new(
             CODE_INVALID_INPUT,
@@ -378,8 +381,7 @@ pub(crate) fn parse_declared_outbox(text: &str) -> Result<DeclaredOutbox, CodedE
         .destinations
         .into_iter()
         .map(|d| {
-            validate_secret_refs(&d.destination)?;
-            d.destination.feed.validate(&d.destination.sink_kind)?;
+            d.destination.validate()?;
             Ok((resolve_org_id(&d.organisation_id)?, d.destination))
         })
         .collect::<Result<_, CodedError>>()?;
