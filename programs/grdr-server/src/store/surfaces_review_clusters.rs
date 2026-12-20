@@ -61,8 +61,17 @@ pub(super) fn build_review_clusters(
             rules_by_id.insert(rule.id.as_str(), rule);
         }
     }
-    let attempt_by_id: BTreeMap<&str, _> =
-        data.attempts.iter().map(|a| (a.id.as_str(), a)).collect();
+    let attempt_by_key: BTreeMap<(&str, &str, &str), _> = data
+        .attempts
+        .iter()
+        .filter(|a| org_owns_record(data, tenant_id, &a.session_id, &a.device_id, local))
+        .map(|a| {
+            (
+                (a.id.as_str(), a.device_id.as_str(), a.session_id.as_str()),
+                a,
+            )
+        })
+        .collect();
 
     let mut groups: BTreeMap<String, ClusterAccum> = BTreeMap::new();
 
@@ -76,7 +85,11 @@ pub(super) fn build_review_clusters(
         ) {
             continue;
         }
-        let Some(attempt) = attempt_by_id.get(receipt.attempt_id.as_str()) else {
+        let Some(attempt) = attempt_by_key.get(&(
+            receipt.attempt_id.as_str(),
+            receipt.device_id.as_str(),
+            receipt.session_id.as_str(),
+        )) else {
             continue;
         };
         let rule_id = receipt

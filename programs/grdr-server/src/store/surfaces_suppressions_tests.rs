@@ -761,6 +761,95 @@ async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusa
         grdr_proto::common::ReviewClusterStatus::Suppressed as i32
     );
 
+    // Cross-tenant attempt_id collision must not leak another organisation's attempt target.
+    let colliding_id = "att-shared-collision";
+    let victim_secret = "/home/victim/.ssh/private-org-b-key";
+    {
+        let mut guard = state.inner.write().await;
+        let victim_attempt = grdr_model::ActionAttempt {
+            id: colliding_id.into(),
+            session_id: "sess-org-b".into(),
+            device_id: "dev-org-b".into(),
+            device_name: "host-b".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: victim_secret.into(),
+            summary: "victim secret".into(),
+            timestamp: Timestamp::now(),
+            ..Default::default()
+        };
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-org-b".into(), "org-other".into());
+        guard.attempts.push(victim_attempt);
+        let mut attacker_rcpt = denied_read("dev-org-a-collide", 2);
+        attacker_rcpt.receipt_id = "rcpt-org-a-collide".into();
+        attacker_rcpt.attempt_id = colliding_id.into();
+        attacker_rcpt.session_id = "sess-org-a".into();
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-org-a-collide".into(), ORG.into());
+        guard.receipts.push(attacker_rcpt);
+    }
+    let collide_err = state
+        .create_suppression(
+            &resp,
+            CreateSuppressionInput {
+                rule_id: cluster.rule_id.clone(),
+                scope: SuppressionScope {
+                    observable: None,
+                    agent_type: Some("claude-code".into()),
+                    device_id: Some("dev-org-a-collide".into()),
+                    group_id: None,
+                },
+                justification: "attempt collision probe".into(),
+                expires_at: in_days(7),
+                owner: None,
+                approver_id: None,
+                receipt_ref: Some("rcpt-org-a-collide".into()),
+            },
+        )
+        .await
+        .expect_err("colliding foreign attempt_id must fail closed");
+    assert_eq!(collide_err.code, grdr_model::error::CODE_NOT_FOUND);
+    let org_a_queue = state.list_review_queue(ORG, "all", "").await;
+    assert!(
+        !org_a_queue
+            .clusters
+            .iter()
+            .any(|c| c.target_preview.contains("private-org-b-key")
+                || c.receipt_ref == "rcpt-org-a-collide"),
+        "review queue leaked or matched foreign colliding attempt"
+    );
+
+    use crate::confirm::ConfirmRequestTarget as _;
+    let desc = grdr_proto::common::find_method(
+        "/grdr.api.response.v1alpha1.ResponseService/CreateSuppression",
+    )
+    .expect("CreateSuppression descriptor");
+    let preview = grdr_proto::api::response::CreateSuppressionRequest {
+        rule_id: "essentials.credential-stores".into(),
+        scope: Some(grdr_proto::canonical::finding::SuppressionScope {
+            observable: None,
+            agent_type: Some("claude-code".into()),
+            device_id: Some("dev-q".into()),
+            group_id: None,
+        }),
+        justification: "reviewed safe".into(),
+        expires_at: None,
+        owner: None,
+        approver_id: None,
+        receipt_ref: Some("rcpt-preview-1".into()),
+    }
+    .preview_summary(desc);
+    assert!(
+        preview.contains("observable(from receipt_ref)"),
+        "preview omitted receipt_ref observable: {preview}"
+    );
+
     // H-3: separate tenant roles holding draft.write + change.approve cannot write LayerKind::Provider.
     let custom_auth = AuthContext {
         principal_id: "custom@acme.example".into(),

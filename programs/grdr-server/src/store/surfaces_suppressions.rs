@@ -237,7 +237,23 @@ pub(crate) fn insert_suppression_in_lock(
                 r.receipt_id == receipt_ref
                     && org_owns_record(data, &auth.tenant_id, &r.session_id, &r.device_id, local)
             })
-            .and_then(|r| data.attempts.iter().find(|a| a.id == r.attempt_id))
+            .and_then(|r| {
+                let key = (
+                    r.attempt_id.as_str(),
+                    r.device_id.as_str(),
+                    r.session_id.as_str(),
+                );
+                data.attempts.iter().find(|a| {
+                    (a.id.as_str(), a.device_id.as_str(), a.session_id.as_str()) == key
+                        && org_owns_record(
+                            data,
+                            &auth.tenant_id,
+                            &a.session_id,
+                            &a.device_id,
+                            local,
+                        )
+                })
+            })
             .map(|a| a.target.clone())
             .filter(|t| !t.trim().is_empty())
             .ok_or_else(|| {

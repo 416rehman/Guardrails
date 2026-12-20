@@ -48,6 +48,14 @@ impl ConfirmRequestTarget for CreateSuppressionRequest {
                 scope_parts.push("device");
             }
         }
+        if self
+            .receipt_ref
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && !scope_parts.contains(&"observable")
+        {
+            scope_parts.push("observable(from receipt_ref)");
+        }
         let expiry = self
             .expires_at
             .as_ref()
