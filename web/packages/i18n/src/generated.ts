@@ -1328,6 +1328,7 @@ export const MESSAGES = {
   "ui.model.telemetry_unavailable": "Local telemetry unavailable.",
   "ui.notice.action_blocked": ".input {$rule :string}\n{{Action blocked by {$rule}}}",
   "ui.notice.approval_waiting": ".input {$rule :string}\n{{Approval waiting for {$rule}}}",
+  "ui.notice.approval_waiting_sandboxed": ".input {$rule :string}\n{{Sandboxed approval waiting for {$rule}}}",
   "ui.notice.change_failed": "The change was not made. Run diagnostics if it keeps happening.",
   "ui.notice.service_condition": ".input {$rule :string}\n{{Service condition: {$rule}}}",
   "ui.notice.service_unreachable": "The protection service is unreachable",

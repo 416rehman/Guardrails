@@ -184,6 +184,7 @@ fn notifications_coalesce_and_suppress_prompt_duplicates_and_p8_content() {
             reference: "R-1".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credentials".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
         NotificationCandidate {
             rule_id: "essentials.cred-store.read".to_owned(),
@@ -193,6 +194,17 @@ fn notifications_coalesce_and_suppress_prompt_duplicates_and_p8_content() {
             reference: "R-2".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credentials".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
+        },
+        NotificationCandidate {
+            rule_id: "essentials.cred-store.read".to_owned(),
+            target_digest: "sha256:deadbeef".to_owned(),
+            session_id: "sess-1".to_owned(),
+            kind: NotificationKind::ApprovalWaiting,
+            reference: "R-4".to_owned(),
+            is_shown_in_prompt: false,
+            rule_title: "Guard credentials".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Contained,
         },
         NotificationCandidate {
             rule_id: "essentials.cred-store.read".to_owned(),
@@ -202,12 +214,26 @@ fn notifications_coalesce_and_suppress_prompt_duplicates_and_p8_content() {
             reference: "R-3".to_owned(),
             is_shown_in_prompt: true,
             rule_title: "Guard credentials".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
     ];
     let coalesced = coalesce_notifications(&items);
-    assert_eq!(coalesced.len(), 1);
-    assert_eq!(coalesced[0].count, 2);
-    assert_eq!(coalesced[0].deep_link, "grdr://approval/R-1");
+    assert_eq!(coalesced.len(), 2);
+    let standard = coalesced
+        .iter()
+        .find(|n| n.reference == "R-1")
+        .expect("standard notification");
+    assert_eq!(standard.count, 2);
+    assert_eq!(standard.deep_link, "grdr://approval/R-1");
+    assert!(!standard.title.starts_with("Sandboxed"));
+    let contained = coalesced
+        .iter()
+        .find(|n| n.reference == "R-4")
+        .expect("contained notification");
+    assert_eq!(contained.count, 1);
+    assert_eq!(contained.deep_link, "grdr://approval/R-4");
+    assert!(contained.title.starts_with("Sandboxed approval waiting"));
+    assert_ne!(standard.coalesce_key, contained.coalesce_key);
 }
 
 #[test]

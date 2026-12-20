@@ -274,6 +274,13 @@ fn contained_callers_never_see_answer_or_spend_a_standard_owners_approval() {
         assert!(is_pending(&data, &standard_id));
         // A standard retry reuses its own request, never the contained one.
         assert_eq!(enqueue(&mut data, &req, standard, now), standard_id);
+        let dedup_contained =
+            queue(&mut data, &req, &verdict(), contained, requirement(), now).unwrap();
+        assert_eq!(dedup_contained.request.id, contained_id);
+        assert_eq!(
+            dedup_contained.requested_by,
+            grdr_model::RequesterContainment::Contained
+        );
         assert!(is_pending(&data, &contained_id));
         (standard_id, contained_id)
     };

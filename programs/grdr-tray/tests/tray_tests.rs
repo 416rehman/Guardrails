@@ -129,6 +129,7 @@ fn notification_budget_coalesces_and_throttles_duplicate_block_toasts() {
             reference: "r1".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credential stores".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
         NotificationCandidate {
             rule_id: "essentials.cred-store.read".to_owned(),
@@ -138,6 +139,7 @@ fn notification_budget_coalesces_and_throttles_duplicate_block_toasts() {
             reference: "r2".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credential stores".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
     ];
     let limits = embedded_limits().expect("limits");

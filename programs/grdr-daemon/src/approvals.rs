@@ -182,7 +182,8 @@ pub(crate) fn queue(
                 || availability != existing.approval.click_approval;
             existing.approval.request.required_grade = grade;
             existing.approval.click_approval = availability;
-            let approval = existing.approval.clone();
+            let mut approval = existing.approval.clone();
+            approval.requested_by = requester_containment(existing.owner.containment);
             if changed {
                 if persist {
                     save_approvals(data, approvals, data.approval_streaks.clone(), now)?;

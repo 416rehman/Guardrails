@@ -438,6 +438,7 @@ pub enum MessageKey {
     UiModelTelemetryUnavailable,
     UiNoticeActionBlocked,
     UiNoticeApprovalWaiting,
+    UiNoticeApprovalWaitingSandboxed,
     UiNoticeChangeFailed,
     UiNoticeServiceCondition,
     UiNoticeServiceUnreachable,
@@ -2105,6 +2106,7 @@ impl MessageKey {
             Self::UiModelTelemetryUnavailable => "ui.model.telemetry_unavailable",
             Self::UiNoticeActionBlocked => "ui.notice.action_blocked",
             Self::UiNoticeApprovalWaiting => "ui.notice.approval_waiting",
+            Self::UiNoticeApprovalWaitingSandboxed => "ui.notice.approval_waiting_sandboxed",
             Self::UiNoticeChangeFailed => "ui.notice.change_failed",
             Self::UiNoticeServiceCondition => "ui.notice.service_condition",
             Self::UiNoticeServiceUnreachable => "ui.notice.service_unreachable",
@@ -2716,6 +2718,9 @@ impl MessageKey {
             Self::UiNoticeActionBlocked => ".input {$rule :string}\n{{Action blocked by {$rule}}}",
             Self::UiNoticeApprovalWaiting => {
                 ".input {$rule :string}\n{{Approval waiting for {$rule}}}"
+            }
+            Self::UiNoticeApprovalWaitingSandboxed => {
+                ".input {$rule :string}\n{{Sandboxed approval waiting for {$rule}}}"
             }
             Self::UiNoticeChangeFailed => {
                 "The change was not made. Run diagnostics if it keeps happening."
@@ -4293,6 +4298,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "ui.notice.action_blocked" => Some(".input {$rule :string}\n{{Action blocked by {$rule}}}"),
         "ui.notice.approval_waiting" => {
             Some(".input {$rule :string}\n{{Approval waiting for {$rule}}}")
+        }
+        "ui.notice.approval_waiting_sandboxed" => {
+            Some(".input {$rule :string}\n{{Sandboxed approval waiting for {$rule}}}")
         }
         "ui.notice.change_failed" => {
             Some("The change was not made. Run diagnostics if it keeps happening.")
