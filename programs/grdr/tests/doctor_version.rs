@@ -577,7 +577,8 @@ fn doctor_reads_the_package_descriptor_beside_the_program() -> Result<(), Box<dy
         state_dir.join("host-refusal.txt"),
         "GRDR-DAEM-0023\nmulti-session\u{1b}[31m host\n",
     )?;
-    let daemon_out = Command::new(&program)
+    let mut daemon_cmd = Command::new(&program);
+    daemon_cmd
         .args(["doctor", "daemon", "--json", "--state-dir"])
         .arg(&state_dir)
         .current_dir(&dir)
@@ -586,7 +587,12 @@ fn doctor_reads_the_package_descriptor_beside_the_program() -> Result<(), Box<dy
         .env("LOCALAPPDATA", &dir)
         .env("APPDATA", &dir)
         .env("GRDR_TEST_CALLER", "person")
-        .output()?;
+        .env_remove("GRDR_LOCAL_ENDPOINT")
+        .env_remove("GRDR_DECIDE_ENDPOINT");
+    // Avoid failing Unix sun_path validation when temp HOME exceeds macOS's 104-byte limit.
+    #[cfg(unix)]
+    daemon_cmd.env("XDG_RUNTIME_DIR", absent_runtime_dir()?);
+    let daemon_out = daemon_cmd.output()?;
     let daemon_env: Value = serde_json::from_slice(&daemon_out.stdout)?;
     let daemon_details = &daemon_env["data"]["sections"][0]["details"];
     assert_eq!(daemon_details["kind"], "host_refused");
@@ -600,4 +606,29 @@ fn doctor_reads_the_package_descriptor_beside_the_program() -> Result<(), Box<dy
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
+}
+
+#[cfg(unix)]
+fn absent_runtime_dir() -> Result<PathBuf, Box<dyn Error>> {
+    let platform = if cfg!(target_os = "macos") {
+        grdr_wire::endpoint::PlatformKind::MacOs
+    } else {
+        grdr_wire::endpoint::PlatformKind::Linux
+    };
+    let id = uuid::Uuid::now_v7().simple().to_string();
+    let tag = format!(".g{}", id.get(..8).unwrap_or(&id));
+    let candidates = [
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+        Some(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))),
+        Some(std::env::temp_dir()),
+    ];
+    for base in candidates.into_iter().flatten() {
+        let dir = base.join(&tag);
+        let sock = dir.join("guardrails").join("local.sock");
+        if grdr_wire::endpoint::validate_unix_endpoint_path(&sock, platform).is_ok() {
+            return Ok(dir);
+        }
+    }
+    Err("no valid non-/tmp runtime dir within unix sun_path limit".into())
 }
