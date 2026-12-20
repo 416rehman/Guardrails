@@ -8,6 +8,7 @@ use thiserror::Error;
 pub use generated::{
     BRAND_NAME, BRAND_SHORT_NAME, ICONS, IconRegistryEntry, Locale, MessageKey, PRESENTATIONS,
     PresentationRegistryEntry, english_by_id, format_for_locale, lookup, lookup_by_id,
+    resolve_mf2_template, translated_by_id,
 };
 
 /// Errors returned by the localized string catalog (`GRDR-STR-*`).

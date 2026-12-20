@@ -127,6 +127,7 @@ impl VerifyAndActivateDirective {
             "detection" => PackKind::Detection,
             "schema-policy" | "policy" => PackKind::SchemaPolicy,
             "intel" | "intel-base" | "intel-rapid" => PackKind::Intel,
+            "org-intel" | "org_intel" => PackKind::OrgIntel,
             "agent-adapter" | "adapters" => PackKind::AgentAdapter,
             "dictionary" | "zstd-dictionary" => PackKind::ZstdDictionary,
             _ => PackKind::Binary,
@@ -206,5 +207,81 @@ impl RotateRootDirective {
                     .to_string(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_crypto::SigningKeypair;
+    use grdr_update::sign_metadata;
+    use jiff::Timestamp;
+
+    #[test]
+    fn resolved_pack_kind_maps_org_intel_channel() {
+        let signer = SigningKeypair::generate().expect("signer");
+        let expires = Timestamp::from_second(1_790_000_000).expect("expires");
+        let empty_targets = sign_metadata(
+            TargetsMetadata {
+                role: grdr_update::TufRole::Targets,
+                version: 1,
+                expires,
+                targets: std::collections::BTreeMap::new(),
+            },
+            &[&signer],
+        )
+        .expect("targets");
+        let empty_snap = sign_metadata(
+            SnapshotMetadata {
+                version: 1,
+                expires,
+                meta: std::collections::BTreeMap::new(),
+                published_unix_s: Some(1_780_000_000),
+            },
+            &[&signer],
+        )
+        .expect("snap");
+        let empty_ts = sign_metadata(
+            TimestampMetadata {
+                version: 1,
+                expires,
+                snapshot: grdr_update::SnapshotTargetRef {
+                    version: 1,
+                    sha256: "a".repeat(64),
+                    length: 1,
+                },
+            },
+            &[&signer],
+        )
+        .expect("ts");
+        let empty_dsse = sign_dsse_envelope_for_test(&signer);
+
+        let dir = VerifyAndActivateDirective {
+            root_kind: Some(TufRootKind::Deployment),
+            pack_kind: None,
+            channel: "org-intel".into(),
+            target_path: "packs/missing.json".into(),
+            component_name: "grdr-daemon".into(),
+            staged_pack_path: None,
+            delta_patch_path: None,
+            artifact_bytes: None,
+            timestamp: empty_ts,
+            snapshot: empty_snap,
+            targets: empty_targets,
+            binaries_targets: None,
+            freshness: None,
+            dsse_envelope: empty_dsse,
+            compat_matrix_dsse: None,
+        };
+        assert_eq!(dir.resolved_pack_kind(), PackKind::OrgIntel);
+    }
+
+    fn sign_dsse_envelope_for_test(signer: &SigningKeypair) -> DsseEnvelope {
+        grdr_update::sign_dsse_envelope(
+            "application/vnd.guardrails.tuf-target+json",
+            b"{}",
+            &[signer],
+        )
+        .expect("dsse")
     }
 }
