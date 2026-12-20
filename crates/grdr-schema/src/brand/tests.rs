@@ -55,6 +55,10 @@ fn a_rebranded_manifest_changes_every_name_and_keeps_the_namespace() {
         rebuilt.windows_product_registry_subkey().as_deref(),
         Some("SOFTWARE\\AcmeSentinel")
     );
+    assert_eq!(
+        rebuilt.windows_policy_registry_subkey().as_deref(),
+        Some("SOFTWARE\\Policies\\AcmeSentinel")
+    );
     let uninstall_toml = include_str!("../../../../deploy/packaging/uninstall.toml");
     let subkey = brand
         .windows_product_registry_subkey()

@@ -1760,7 +1760,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         })),
     )
     .await;
-    assert_eq!(st_dup_dev, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(st_dup_dev, StatusCode::FORBIDDEN);
 
     let (st_key_reuse, _) = send_json(
         &app,

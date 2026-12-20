@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (751 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (754 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -296,6 +296,7 @@ Generated automatically from `contracts/codes/registry.toml` (751 registered cod
 | `GRDR-ENGINE-0006` | `grdr-engine` | `programs/grdr-engine/src/main.rs` |
 | `GRDR-ENGINE-0007` | `grdr-engine` | `programs/grdr-engine/src/infer_client.rs` |
 | `GRDR-ENGINE-0008` | `grdr-engine` | `programs/grdr-engine/src/reply_fit.rs` |
+| `GRDR-ENGINE-0009` | `grdr-engine` | `programs/grdr-engine/src/types.rs` |
 | `GRDR-ENROL-0001` | `grdr` | `programs/grdr/src/enrol.rs` |
 | `GRDR-ENROL-0002` | `grdr` | `programs/grdr/src/enrol_credential.rs` |
 | `GRDR-ENROL-0003` | `grdr-wire` | `crates/grdr-wire/src/device_request.rs` |
@@ -359,13 +360,13 @@ Generated automatically from `contracts/codes/registry.toml` (751 registered cod
 | `GRDR-GEN-0005` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/model.rs` |
 | `GRDR-GEN-0006` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/lib.rs` |
 | `GRDR-GEN-0007` | `grdr-interface-gen` | `crates/grdr-interface-gen/src/toml_doc.rs` |
-| `GRDR-HOOK-0001` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0002` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0003` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0004` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0005` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0006` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
-| `GRDR-HOOK-0007` | `grdr-hook` | `programs/grdr-hook/src/json_scan.rs` |
+| `GRDR-HOOK-0001` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0002` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0003` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0004` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0005` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0006` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
+| `GRDR-HOOK-0007` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
 | `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/src/ipc_client.rs` |
 | `GRDR-HOOK-0009` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -396,6 +397,8 @@ Generated automatically from `contracts/codes/registry.toml` (751 registered cod
 | `GRDR-INFER-0004` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0005` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
 | `GRDR-INFER-0006` | `grdr-infer` | `programs/grdr-infer/src/lib.rs` |
+| `GRDR-INST-0001` | `grdr-wire` | `crates/grdr-wire/src/install_file.rs` |
+| `GRDR-INST-0002` | `grdr` | `programs/grdr/src/enrol_install.rs` |
 | `GRDR-INT-0001` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0002` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
 | `GRDR-INT-0003` | `grdr-integrations` | `crates/grdr-integrations/src/lib.rs` |
@@ -488,6 +491,7 @@ Generated automatically from `contracts/codes/registry.toml` (751 registered cod
 | `GRDR-LSTORE-0017` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0018` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0019` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
+| `GRDR-LSTORE-0020` | `grdr-store-local` | `crates/grdr-store-local/src/session_spill.rs` |
 | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
@@ -643,6 +647,7 @@ Generated automatically from `contracts/codes/registry.toml` (751 registered cod
 | `GRDR-SESS-0002` | `grdr-session-join` | `crates/grdr-session-join/src/lifecycle.rs` |
 | `GRDR-SESS-0003` | `grdr-session-join` | `crates/grdr-session-join/src/graph.rs` |
 | `GRDR-SESS-0004` | `grdr-session-join` | `crates/grdr-session-join/src/reconcile.rs` |
+| `GRDR-SESS-0005` | `grdr-session-join` | `crates/grdr-session-join/src/spill.rs` |
 | `GRDR-STORE-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-STORE-0003` | `grdr-server` | `programs/grdr-server/src/store/profile.rs` |

@@ -1664,8 +1664,8 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
     .await;
     assert_eq!(st_ok, StatusCode::OK, "{body_ok}");
 
-    // Retrying with the same consumed nonce + same Idempotency-Key replays stored result.
-    let (st_replay, hdr_replay, body_replay) = send_raw(
+    // Retrying CreateDeploymentKey with the same Idempotency-Key refuses to replay its secret.
+    let (st_no_replay, hdr_no_replay, body_no_replay) = send_raw(
         &console,
         Method::POST,
         CREATE_KEY,
@@ -1677,6 +1677,56 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
             (NONCE_HEADER, &key_nonce),
         ],
         key_bytes,
+    )
+    .await;
+    assert_eq!(
+        st_no_replay,
+        StatusCode::PRECONDITION_FAILED,
+        "{body_no_replay}"
+    );
+    assert_eq!(
+        error_reason(&body_no_replay),
+        "IDEMPOTENCY_RESPONSE_NOT_REPLAYABLE"
+    );
+    assert_eq!(hdr_no_replay.get("cache-control").unwrap(), "no-store");
+
+    // Retrying a replayable confirmation-gated RPC with the same consumed nonce + Idempotency-Key
+    // replays the stored result.
+    let hold_bytes = serde_json::to_vec(&CreateLegalHoldRequest {
+        matter_ref: "MATTER-IDEM-REPLAY".into(),
+        reason: "Idempotent replay check".into(),
+        pseudonym_or_session: "prn_replay_01".into(),
+    })
+    .unwrap();
+    let hold_preview = rpc_preview(&console, ADMIN_TOK, CREATE_HOLD, &hold_bytes).await;
+    let hold_nonce = hold_preview.nonce.unwrap();
+    let (st_hold_ok, _, body_hold_ok) = send_raw(
+        &console,
+        Method::POST,
+        CREATE_HOLD,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            ("idempotency-key", "connect-replay-consequence"),
+            (NONCE_HEADER, &hold_nonce),
+        ],
+        hold_bytes.clone(),
+    )
+    .await;
+    assert_eq!(st_hold_ok, StatusCode::OK, "{body_hold_ok}");
+    let (st_replay, hdr_replay, body_replay) = send_raw(
+        &console,
+        Method::POST,
+        CREATE_HOLD,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            ("idempotency-key", "connect-replay-consequence"),
+            (NONCE_HEADER, &hold_nonce),
+        ],
+        hold_bytes,
     )
     .await;
     assert_eq!(st_replay, StatusCode::OK, "{body_replay}");
