@@ -269,6 +269,43 @@ fn load_signed_cedar_pack_with_trust_roots(
     compile_cedar_pack_from_sources(&pack_toml, &cedar_sources.join("\n"))
 }
 
+/// Validates a single P7 `declared_reads` attribute path.
+pub fn validate_declared_read_path(path: &str) -> Result<(), PolicyError> {
+    if path.is_empty()
+        || path == "*"
+        || path.contains('*')
+        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(pack_toml_err(&format!(
+            "wildcard or invalid `[[reads]]` path `{path}` forbidden by P7"
+        )));
+    }
+    Ok(())
+}
+
+/// Returns the canonical P7 `declared_reads` paths referenced by a valid Cedar rule.
+pub fn declared_read_paths_for_cedar(
+    pack_id: &str,
+    rule_id: &str,
+    cedar_source: &str,
+) -> Result<BTreeSet<String>, PolicyError> {
+    let reads = super::lint::lint_cedar_source_extended(
+        pack_id,
+        rule_id,
+        cedar_source,
+        None,
+        grdr_model::IdentityMode::Named,
+    )?;
+    let out: BTreeSet<String> = super::lint::read_field_names(&reads)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for path in &out {
+        validate_declared_read_path(path)?;
+    }
+    Ok(out)
+}
+
 fn flush_read_entry(
     pending: &mut Option<PendingReadEntry>,
     out: &mut BTreeSet<String>,
@@ -279,12 +316,7 @@ fn flush_read_entry(
     let path = entry
         .path
         .ok_or_else(|| pack_toml_err("`[[reads]]` entry missing required `path`"))?;
-    if path.is_empty() || path == "*" || path.contains('*') || path.chars().any(char::is_whitespace)
-    {
-        return Err(pack_toml_err(&format!(
-            "wildcard or invalid `[[reads]]` path `{path}` forbidden by P7"
-        )));
-    }
+    validate_declared_read_path(&path)?;
     let _ = entry
         .data_class
         .ok_or_else(|| pack_toml_err("`[[reads]]` entry missing required `data_class`"))?;
