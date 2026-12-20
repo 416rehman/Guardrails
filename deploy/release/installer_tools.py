@@ -5,21 +5,23 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
-import re
 import shutil
 import sys
 import tomllib
 from typing import Any, Callable
-import xml.etree.ElementTree as ET
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from asset_kind_tools import validate_binaries_targets
+from component_drift import (
+    extract_nfpm_binaries,
+    extract_wix_binaries,
+    load_wix_service_vars,
+)
 from component_tools import (
     COMPONENTS_REL,
     ROOT,
@@ -31,9 +33,6 @@ from component_tools import (
     load_dist_contract,
 )
 
-WINDOWS_SERVICES_REL = "deploy/packaging/windows/grdr-services.json"
-NFPM_BIN_SRC_RE = re.compile(r"\$\{GRDR_BIN_DIR\}/([A-Za-z0-9_.-]+)")
-WIX_VAR_REF_RE = re.compile(r"\$\(var\.([A-Za-z0-9_]+)\)")
 REQUIRED_COMPONENT_FIELDS = (
     "package",
     "manifest_path",
@@ -158,50 +157,17 @@ def stage_installer_bins(
     if fmt in ("deb", "rpm"):
         expected_from_manifest = extract_nfpm_binaries(manifest_path)
     elif fmt == "msi":
-        expected_from_manifest = extract_wix_binaries(manifest_path)
+        expected_from_manifest = extract_wix_binaries(
+            manifest_path,
+            wix_vars=load_wix_service_vars(root),
+            include_guest_stage=False,
+        )
     missing_from_stage = sorted(expected_from_manifest - staged_names)
     if missing_from_stage:
         raise FileNotFoundError(
             f"missing staged binary referenced by {manifest_rel} for installer {installer!r}: {missing_from_stage}"
         )
     return staged
-
-
-def load_wix_service_vars(root: Path = ROOT) -> dict[str, str]:
-    services_path = confine_repo_path(root, WINDOWS_SERVICES_REL)
-    if not services_path.is_file():
-        return {}
-    decl = json.loads(services_path.read_text("utf-8"))
-    wsl_plugin = decl.get("wsl_plugin", {})
-    dll_name = wsl_plugin.get("dll_name")
-    if not isinstance(dll_name, str) or not dll_name.strip():
-        raise ValueError(f"{WINDOWS_SERVICES_REL} missing wsl_plugin.dll_name")
-    return {"WindowsWslPluginDll": dll_name.strip()}
-
-
-def extract_wix_binaries(path: Path, wix_vars: dict[str, str] | None = None) -> set[str]:
-    resolved_vars = load_wix_service_vars(ROOT) if wix_vars is None else wix_vars
-    tree = ET.parse(path)
-    names: set[str] = set()
-    for elem in tree.getroot().iter():
-        if not elem.tag.endswith("File"):
-            continue
-        src = elem.attrib.get("Source", "")
-        if "$(var.BinDir)" not in src:
-            continue
-        leaf = src.replace("\\", "/").rsplit("/", 1)[-1].strip()
-        if leaf and resolved_vars:
-            leaf = WIX_VAR_REF_RE.sub(
-                lambda match: resolved_vars.get(match.group(1), match.group(0)),
-                leaf,
-            )
-        if leaf:
-            names.add(leaf)
-    return names
-
-
-def extract_nfpm_binaries(path: Path) -> set[str]:
-    return set(NFPM_BIN_SRC_RE.findall(path.read_text("utf-8")))
 
 
 def check_component_manifest_drift(
@@ -254,7 +220,9 @@ def check_component_manifest_drift(
             if fmt in ("deb", "rpm"):
                 manifest_bins = extract_nfpm_binaries(manifest_path)
             elif fmt == "msi":
-                manifest_bins = extract_wix_binaries(manifest_path)
+                manifest_bins = extract_wix_binaries(
+                    manifest_path, wix_vars=wix_vars, include_guest_stage=False
+                )
             else:
                 continue
             extra_in_manifest = sorted(manifest_bins - declared_bins)

@@ -11,13 +11,30 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tomllib
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from asset_kind_tools import validate_binaries_targets
+
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENTS_REL = "deploy/release/components.toml"
 REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+REQUIRED_COMPONENT_FIELDS = (
+    "package",
+    "manifest_path",
+    "workspace",
+    "artifact_stem",
+    "kind",
+    "fips_capable",
+    "os",
+    "archives",
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -411,3 +428,66 @@ def resolve_built_component_paths(
         fname = component_filename(comp, target_os, cfg)
         results.append((comp, dir_cache[cache_key] / target_triple / "release" / fname))
     return results
+
+
+def validate_components_config(
+    root: Path = ROOT, components_path: Path | None = None
+) -> dict[str, Any]:
+    cfg = load_components_config(root, components_path=components_path)
+    load_brand_contract(root, cfg)
+    load_dist_contract(root, cfg)
+    targets = cfg.get("targets", {})
+    archives = cfg.get("archives", {})
+    if not targets or not archives or not cfg.get("artefact_kinds"):
+        raise ValueError("components.toml must declare targets, archives, and artefact_kinds")
+    binaries_target_kinds = validate_binaries_targets(cfg)
+    seen_pkgs: set[str] = set()
+    user_count = 0
+    server_count = 0
+    for comp in cfg.get("components", []):
+        for field in REQUIRED_COMPONENT_FIELDS:
+            if field not in comp:
+                raise ValueError(f"component entry missing field {field!r}: {comp}")
+        pkg = str(comp["package"])
+        if pkg in seen_pkgs:
+            raise ValueError(f"duplicate component package in components.toml: {pkg}")
+        seen_pkgs.add(pkg)
+        mpath = confine_repo_path(root, str(comp["manifest_path"]))
+        if not mpath.is_file():
+            raise FileNotFoundError(f"component Cargo.toml missing: {mpath}")
+        cargo_doc = tomllib.loads(mpath.read_text("utf-8"))
+        actual_pkg = str(cargo_doc.get("package", {}).get("name", ""))
+        if actual_pkg != pkg:
+            raise ValueError(f"{comp['manifest_path']} declares package {actual_pkg!r}, expected {pkg!r}")
+        if not bool(comp["workspace"]) and not (mpath.parent / "Cargo.lock").is_file():
+            raise FileNotFoundError(f"standalone component missing Cargo.lock next to {mpath}")
+        for os_name in comp["os"]:
+            if os_name not in targets:
+                raise ValueError(f"component {pkg} declares unknown OS {os_name!r}")
+        for arc in comp["archives"]:
+            if arc not in archives:
+                raise ValueError(f"component {pkg} declares unknown archive {arc!r}")
+        if "user" in comp["archives"]:
+            user_count += 1
+        if "server" in comp["archives"]:
+            server_count += 1
+    referenced = check_component_manifest_drift(root=root, components_path=components_path)
+    return {
+        "component_count": len(seen_pkgs),
+        "user_count": user_count,
+        "server_count": server_count,
+        "packaging_referenced": len(referenced),
+        "binaries_target_kinds": binaries_target_kinds,
+    }
+
+
+from component_drift import (
+    NFPM_BIN_SRC_RE,
+    WINDOWS_SERVICES_REL,
+    WIX_SERVICE_VARS,
+    WIX_VAR_REF_RE,
+    check_component_manifest_drift,
+    extract_nfpm_binaries,
+    extract_wix_binaries,
+    load_wix_service_vars,
+)

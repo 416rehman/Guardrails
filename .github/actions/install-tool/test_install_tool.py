@@ -1001,15 +1001,87 @@ class CheckReleaseTest(Offline):
         def missing(command, timeout):
             raise FileNotFoundError(command[0])
         cases = {
-            "gh missing": missing,
-            "gh exiting 1": lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b""),
-            "output that is not JSON": lambda command, timeout: subprocess.CompletedProcess(command, 0, b"assets", b""),
-            "JSON without assets": lambda command, timeout: subprocess.CompletedProcess(command, 0, b'{"tagName": "v1"}', b""),
+            "gh missing": (missing, "FileNotFoundError"),
+            "gh exiting 1": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"secret-token-value"),
+                "exited 1",
+            ),
+            "gh rate limited": (
+                lambda command, timeout: subprocess.CompletedProcess(
+                    command, 1, b"", b"API rate limit exceeded for installation secret-token-value"
+                ),
+                "rate limit exceeded",
+            ),
+            "gh http 429 text": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 429: too many requests"),
+                "HTTP 429",
+            ),
+            "gh 429 too many": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"429 too many requests"),
+                "HTTP 429",
+            ),
+            "gh http 403": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 403: Forbidden"),
+                "HTTP 403",
+            ),
+            "gh http 401": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 401: Unauthorized"),
+                "HTTP 401",
+            ),
+            "gh http 404": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"release not found"),
+                "HTTP 404",
+            ),
+            "gh http 503": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 503: Service Unavailable"),
+                "HTTP 503",
+            ),
+            "gh unicode 5xx digits": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", "HTTP 5\u0660\u0663".encode("utf-8")),
+                "exited 1",
+            ),
+            "gh timeout": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"request timeout"),
+                "timeout",
+            ),
+            "gh timed out": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"connection timed out"),
+                "timeout",
+            ),
+            "gh str stderr": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", "HTTP 403 forbidden secret-token-value"),
+                "HTTP 403",
+            ),
+            "gh none stderr": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 2, b"", None),
+                "exited 2",
+            ),
+            "gh http 400 has no suffix": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 1, b"", b"HTTP 400: Bad Request"),
+                "exited 1",
+            ),
+            "output that is not JSON": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 0, b"assets", b""),
+                "invalid JSON",
+            ),
+            "JSON without assets": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 0, b'{"tagName": "v1"}', b""),
+                "no asset list",
+            ),
+            "malformed asset entry": (
+                lambda command, timeout: subprocess.CompletedProcess(command, 0, b'{"assets": [{}]}', b""),
+                "invalid asset entry",
+            ),
         }
-        for name, run in cases.items():
+        no_suffix_cases = {"gh exiting 1", "gh unicode 5xx digits", "gh none stderr", "gh http 400 has no suffix"}
+        for name, (run, expected_reason) in cases.items():
             with self.subTest(case=name), self.assertRaises(install_tool.Refusal) as refused:
                 self.check("buf", run)
             self.assertEqual(refused.exception.code, "GRDR-SUPPLY-0006")
+            self.assertIn(expected_reason, refused.exception.reason)
+            self.assertNotIn("secret-token-value", refused.exception.reason)
+            if name in no_suffix_cases:
+                self.assertNotIn("(", refused.exception.reason)
 
 
 class ReleaseCheckScopeTest(Folder):
