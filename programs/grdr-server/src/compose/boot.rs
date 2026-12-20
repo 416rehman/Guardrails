@@ -6,10 +6,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use grdr_crypto::{FipsSelfTestReport, FipsTlsPolicy};
-use grdr_model::{KeyPurpose, SigningKeypairExt as _, StorageMode};
+use grdr_model::StorageMode;
 use grdr_ports::ProfileKind;
-use grdr_server_config::{BootConfig, BootReferences, TokenRealms};
-use tracing::{error, info};
+use grdr_server_config::{BootConfig, BootReferences, DatabaseReferences, TokenRealms};
+use tracing::error;
 
 use crate::auth::{SecretToken, ServerSecurityConfig};
 use crate::bff::config::ParsedConfig;
@@ -107,12 +107,14 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
     }
     let BootReferences {
         database_dsn,
+        operator_database_dsn,
         bus_credentials,
         tokens,
         ca_pem,
     } = boot
         .resolve_references_for(
             args.postgres_dsn.map(SecretToken::expose_for_boot),
+            args.operator_postgres_dsn.map(SecretToken::expose_for_boot),
             serves_console
                 .then_some(args.api_token)
                 .flatten()
@@ -137,7 +139,10 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
             ExitCode::FAILURE
         })?;
 
-    if let Err(err) = boot.validate_storage(database_dsn.is_some()) {
+    if let Err(err) = boot.validate_storage(DatabaseReferences {
+        runtime: database_dsn.is_some(),
+        operator: operator_database_dsn.is_some(),
+    }) {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
         return Err(ExitCode::FAILURE);
     }
@@ -153,6 +158,7 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         args.memory,
         boot.data_dir.take(),
         database_dsn,
+        operator_database_dsn,
         boot.bus_url.take(),
         boot.object_store.dir.take(),
     )
@@ -219,16 +225,7 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         });
     }
     if serves_console {
-        info!(
-            deployment_id = %state.fleet_replies.deployment_id(),
-            fleet_key_id = %state.signing_key.key_id(),
-            fleet_key_fingerprint = %grdr_wire::enrolment_file::key_fingerprint(&state.signing_key.public_key_b64()).unwrap_or_default(),
-            pinned_key = %state
-                .signing_key
-                .public_info_for(&KeyPurpose::fleet_delegable())
-                .pinned_spec(),
-            "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
-        );
+        state.announce_fleet_trust();
     }
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return Err(startup::provision_outbox_secret_from_stdin(&state, target).await);

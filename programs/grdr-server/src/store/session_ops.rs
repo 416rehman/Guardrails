@@ -22,7 +22,6 @@ use super::decision_state::{
 };
 use super::device_credentials::{forbidden, invalid_proof};
 use super::device_inventory::grant_applies_to;
-use super::integrity::server_keys;
 use crate::device_auth::EndpointRequest;
 
 impl AppState {
@@ -49,19 +48,20 @@ impl AppState {
 
         let (receipt, org_id) = {
             let mut guard = self.inner.write().await;
-            let org_id = guard
+            let mut staged = guard.clone();
+            let org_id = staged
                 .org_for_record(&attempt.session_id, &attempt.device_id)
                 .to_owned();
-            let mut sess_state = session::replay_session_states(&guard.attempts, &guard.receipts)
+            let mut sess_state = session::replay_session_states(&staged.attempts, &staged.receipts)
                 .remove(&attempt.session_id)
                 .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
             let mut receipt = {
-                let packs = guard.packs_for(&org_id).to_vec();
-                let kill_switch = guard.kill_switch_for(&org_id).clone();
+                let packs = staged.packs_for(&org_id).to_vec();
+                let kill_switch = staged.kill_switch_for(&org_id).clone();
                 policy::evaluate_with_session(
                     &attempt,
                     &packs,
-                    &mut guard.grants,
+                    &mut staged.grants,
                     &kill_switch,
                     &mut sess_state,
                     now,
@@ -74,11 +74,32 @@ impl AppState {
                     "Check the server signing key and retry.",
                 )
             })?;
+            record_attempt_and_receipt(&mut staged, attempt.clone(), receipt.clone(), now);
+            let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
+            let detect_report = self.detect.evaluate(
+                &mut staged,
+                &org_id,
+                local,
+                crate::detect::observe_decision(&attempt, &receipt),
+                self.detect_clock(now),
+            )?;
             if let Some(storage) = &self.storage {
                 storage.record_decision_audit(&self.signing_key, &receipt)?;
+                storage.quarantine_detect_states(&detect_report.quarantined)?;
             }
-            record_attempt_and_receipt(&mut guard, attempt.clone(), receipt.clone(), now);
-            self.persist_store(&guard)?;
+            self.persist_store_snapshot(&staged)?;
+            if let Some(storage) = &self.storage
+                && let Some(next_state) = staged.detections.detect.get(&org_id)
+                && guard.detections.detect.get(&org_id) != Some(next_state)
+                && let Err(err) = storage.persist_detect_state(&org_id, next_state)
+            {
+                if let Err(rollback_err) = self.persist_store_snapshot(&guard) {
+                    tracing::error!(code = %rollback_err.code, "failed to restore snapshot after detect state write error");
+                }
+                return Err(err);
+            }
+            *guard = staged;
+            self.observe_live_feed(&guard);
             (receipt, org_id)
         };
 
@@ -111,10 +132,12 @@ impl AppState {
         let org_id: String;
 
         {
+            org_id = self
+                .org_for_device_or_credential(&endpoint.proof.device_id)
+                .await?;
             let mut guard = self.inner.write().await;
             let (_, device_keys) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             let device_id = endpoint.proof.device_id.as_str();
-            org_id = guard.org_for_device(device_id).to_owned();
             if batch.device_id != device_id
                 || batch
                     .attempts
@@ -126,6 +149,18 @@ impl AppState {
                     .any(|receipt| receipt.device_id != device_id)
             {
                 return Err(forbidden("Ingest device ID does not match the credential."));
+            }
+            let max_id_bytes = self.limits.server.detect.max_id_bytes;
+            if batch.attempts.iter().any(|attempt| {
+                !grdr_model::proto_conv::is_valid_event_id(&attempt.id, max_id_bytes)
+            }) || batch.receipts.iter().any(|receipt| {
+                !grdr_model::proto_conv::is_valid_event_id(&receipt.attempt_id, max_id_bytes)
+            }) {
+                return Err(CodedError::new(
+                    CODE_INVALID_INPUT,
+                    "Attempt ID is empty, too long, or contains disallowed characters.",
+                    "Provide a valid attempt ID within server.detect.max_id_bytes.",
+                ));
             }
             let foreign_session = batch
                 .attempts
@@ -292,14 +327,33 @@ impl AppState {
                 }
                 staged.receipts.push(receipt.clone());
             }
+            let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
+            let observed = crate::detect::observe_batch(&batch, &staged.attempts, &device_name)?;
+            let detect_report = self.detect.evaluate(
+                &mut staged,
+                &org_id,
+                local,
+                observed,
+                self.detect_clock(now),
+            )?;
+            findings_created = findings_created.saturating_add(detect_report.findings_created);
             committed_records = batch.attempts.len().saturating_add(batch.receipts.len());
             if committed_records > 0 {
                 if let Some(storage) = &self.storage {
                     storage.claim_store_writer()?;
+                    storage.quarantine_detect_states(&detect_report.quarantined)?;
                 }
                 trim_retained(&mut staged);
                 staged_dedup.commit(self)?;
                 if let Err(err) = self.persist_store_snapshot(&staged) {
+                    self.rollback_ingest_store(&guard, &staged, &staged_dedup);
+                    return Err(err);
+                }
+                if let Some(storage) = &self.storage
+                    && let Some(next_state) = staged.detections.detect.get(&org_id)
+                    && guard.detections.detect.get(&org_id) != Some(next_state)
+                    && let Err(err) = storage.persist_detect_state(&org_id, next_state)
+                {
                     self.rollback_ingest_store(&guard, &staged, &staged_dedup);
                     return Err(err);
                 }
@@ -423,7 +477,7 @@ impl AppState {
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
-        server_keys(&self.signing_key)
+        self.fleet_key.pinned_keys(&self.signing_key)
     }
 }
 

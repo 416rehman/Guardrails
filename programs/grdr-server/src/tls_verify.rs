@@ -146,6 +146,50 @@ pub(crate) fn parse_certificate<'a>(
     Ok(cert)
 }
 
+pub(crate) fn validate_ca_extensions(
+    cert: &X509Certificate<'_>,
+    subordinate_cas: Option<u32>,
+    label: &str,
+) -> io::Result<()> {
+    let ca_ku = cert
+        .key_usage()
+        .map_err(invalid)?
+        .ok_or_else(|| invalid(format!("{label} must include KeyUsage keyCertSign")))?;
+    if !cert.is_ca() || !ca_ku.value.key_cert_sign() {
+        return Err(invalid(format!(
+            "{label} must be a CA certificate with keyCertSign"
+        )));
+    }
+    if let Some(sub_count) = subordinate_cas
+        && let Some(bc) = cert.basic_constraints().map_err(invalid)?
+        && let Some(path_len) = bc.value.path_len_constraint
+        && sub_count > path_len
+    {
+        return Err(invalid(format!(
+            "{label} exceeds BasicConstraints pathLenConstraint"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn reject_unknown_critical_extensions(
+    cert: &X509Certificate<'_>,
+    allowed_oids: &[&str],
+    label: &str,
+) -> io::Result<()> {
+    if let Some(ext) = cert
+        .extensions()
+        .iter()
+        .find(|ext| ext.critical && !allowed_oids.contains(&ext.oid.to_id_string().as_str()))
+    {
+        return Err(invalid(format!(
+            "{label} carries unsupported critical extension {}",
+            ext.oid.to_id_string()
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_server_chain(
     certs: &[CertificateDer<'static>],
     name: Option<&ServerName<'_>>,
@@ -183,22 +227,8 @@ pub(crate) fn validate_server_chain(
 
     for (idx, intermediate) in intermediates.iter().enumerate() {
         let ca = parse_certificate(intermediate)?;
-        let ca_ku = ca.key_usage().map_err(invalid)?.ok_or_else(|| {
-            invalid("intermediate CA certificate must include KeyUsage keyCertSign")
-        })?;
-        if !ca.is_ca() || !ca_ku.value.key_cert_sign() {
-            return Err(invalid(
-                "TLS chain must contain only CA certificates with keyCertSign after the leaf",
-            ));
-        }
-        if let Some(bc) = ca.basic_constraints().map_err(invalid)?
-            && let Some(path_len) = bc.value.path_len_constraint
-            && u32::try_from(idx).ok().is_none_or(|n| n > path_len)
-        {
-            return Err(invalid(
-                "intermediate CA exceeds BasicConstraints pathLenConstraint",
-            ));
-        }
+        let subordinate_cas = u32::try_from(idx).ok().unwrap_or(u32::MAX);
+        validate_ca_extensions(&ca, Some(subordinate_cas), "intermediate CA certificate")?;
     }
 
     verify_chain_signatures(certs, provider)?;
@@ -264,15 +294,7 @@ pub(crate) fn build_client_verifier(
     let mut roots = RootCertStore::empty();
     for certificate in &certs {
         let parsed = parse_certificate(certificate)?;
-        let ku = parsed
-            .key_usage()
-            .map_err(invalid)?
-            .ok_or_else(|| invalid("Operator client CA must include KeyUsage keyCertSign"))?;
-        if !parsed.is_ca() || !ku.value.key_cert_sign() {
-            return Err(invalid(
-                "each Operator client trust anchor must be a CA certificate with keyCertSign",
-            ));
-        }
+        validate_ca_extensions(&parsed, None, "Operator client CA")?;
         let parts = parse_x509_sig_parts(certificate.as_ref()).map_err(invalid)?;
         if parts.issuer_full == parts.subject_full {
             verify_signature_by_issuer(certificate, certificate, &provider)?;

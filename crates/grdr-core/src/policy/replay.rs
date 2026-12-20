@@ -360,6 +360,7 @@ fn single_rule_replay_pack(rule: &PolicyRule, candidate_mode: Mode) -> PolicyPac
         version: "1.0.0".into(),
         channel: "replay".into(),
         rules: vec![r],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     }
