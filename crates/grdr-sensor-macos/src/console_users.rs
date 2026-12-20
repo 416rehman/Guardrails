@@ -16,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::MacOsSensorError;
+#[cfg(target_os = "macos")]
 use crate::brand::MacOsLimitsSnapshot;
 use crate::catalogue::HarnessCatalogue;
 
@@ -27,8 +28,8 @@ const ID_BIN: &str = "/usr/bin/id";
 const DSCL_BIN: &str = "/usr/bin/dscl";
 #[cfg(target_os = "macos")]
 const PROBE_POLL_INTERVAL_MS: u64 = 10;
-const FALLBACK_MAX_LINES: usize = 512;
-const FALLBACK_MAX_USERS: usize = 256;
+const MAX_CONSOLE_USER_LINES: usize = 512;
+const MAX_CONSOLE_USERS: usize = 64;
 const MAX_USERNAME_LEN: usize = 255;
 
 const FORBIDDEN_HOME_PREFIXES: &[&str] = &[
@@ -62,16 +63,13 @@ impl ConsoleUserProbe for LiveConsoleUserProbe {
 
 /// Drops root, service/system homes, non-absolute paths, control chars, `.`, `..`, and duplicates.
 pub fn filter_console_users(users: &[ConsoleUserSession]) -> Vec<ConsoleUserSession> {
-    let max_users = MacOsLimitsSnapshot::try_embedded()
-        .map(|l| l.max_pending_handoff_paths)
-        .unwrap_or(FALLBACK_MAX_USERS);
     let mut out = BTreeSet::new();
     for user in users {
         if user.uid == 0 || !is_valid_console_home(&user.home_dir) {
             continue;
         }
         out.insert(user.clone());
-        if out.len() >= max_users {
+        if out.len() >= MAX_CONSOLE_USERS {
             break;
         }
     }
@@ -119,17 +117,14 @@ pub fn infer_agent_for_users<'a>(
 
 /// Parses unique safe non-root usernames from `/usr/bin/who` output.
 pub fn parse_who_usernames(output: &str) -> Vec<String> {
-    let (max_lines, max_users) = MacOsLimitsSnapshot::try_embedded()
-        .map(|l| (l.max_callback_batch, l.max_pending_handoff_paths))
-        .unwrap_or((FALLBACK_MAX_LINES, FALLBACK_MAX_USERS));
     let mut users = BTreeSet::new();
-    for line in output.lines().take(max_lines) {
+    for line in output.lines().take(MAX_CONSOLE_USER_LINES) {
         let Some(name) = line.split_whitespace().next() else {
             continue;
         };
         if is_safe_username(name) {
             users.insert(name.to_string());
-            if users.len() >= max_users {
+            if users.len() >= MAX_CONSOLE_USERS {
                 break;
             }
         }
@@ -140,10 +135,7 @@ pub fn parse_who_usernames(output: &str) -> Vec<String> {
 /// Parses `NFSHomeDirectory` from `/usr/bin/dscl . -read /Users/<user> NFSHomeDirectory`,
 /// handling both single-line and multiline (space-containing path) output.
 pub fn parse_dscl_home_directory(output: &str) -> Option<PathBuf> {
-    let max_lines = MacOsLimitsSnapshot::try_embedded()
-        .map(|l| l.max_callback_batch)
-        .unwrap_or(FALLBACK_MAX_LINES);
-    let mut lines = output.lines().take(max_lines);
+    let mut lines = output.lines().take(MAX_CONSOLE_USER_LINES);
     while let Some(line) = lines.next() {
         let Some(rest) = line.strip_prefix("NFSHomeDirectory:") else {
             continue;
@@ -192,29 +184,44 @@ pub(crate) fn read_capped_bytes(
 }
 
 #[cfg(target_os = "macos")]
+enum ProbeCmdError {
+    Timeout(MacOsSensorError),
+    Failed(MacOsSensorError),
+}
+
+#[cfg(target_os = "macos")]
 pub fn enumerate_console_users() -> Result<Vec<ConsoleUserSession>, MacOsSensorError> {
     let limits = MacOsLimitsSnapshot::try_embedded()?;
     let timeout = std::time::Duration::from_millis(limits.ipc_read_timeout_ms.max(100));
+    let deadline = std::time::Instant::now().checked_add(timeout);
     let max_bytes = limits.transcript_chunk_max_bytes;
-    let who_out = run_cmd_bounded(WHO_BIN, &[], timeout, max_bytes)?;
+    let who_out = match run_cmd_bounded(WHO_BIN, &[], deadline, max_bytes) {
+        Ok(out) => out,
+        Err(ProbeCmdError::Timeout(err) | ProbeCmdError::Failed(err)) => return Err(err),
+    };
     let usernames = parse_who_usernames(&who_out);
     let mut sessions = Vec::new();
     for username in usernames {
-        let Some(uid) = run_cmd_bounded(ID_BIN, &["-u", &username], timeout, max_bytes)
-            .ok()
-            .and_then(|out| parse_uid_output(&out))
-        else {
+        let uid_out = match run_cmd_bounded(ID_BIN, &["-u", &username], deadline, max_bytes) {
+            Ok(out) => out,
+            Err(ProbeCmdError::Timeout(err)) => return Err(err),
+            Err(ProbeCmdError::Failed(_)) => continue,
+        };
+        let Some(uid) = parse_uid_output(&uid_out) else {
             continue;
         };
         let record_path = format!("/Users/{username}");
-        let Some(home_dir) = run_cmd_bounded(
+        let dscl_out = match run_cmd_bounded(
             DSCL_BIN,
             &[".", "-read", &record_path, "NFSHomeDirectory"],
-            timeout,
+            deadline,
             max_bytes,
-        )
-        .ok()
-        .and_then(|out| parse_dscl_home_directory(&out)) else {
+        ) {
+            Ok(out) => out,
+            Err(ProbeCmdError::Timeout(err)) => return Err(err),
+            Err(ProbeCmdError::Failed(_)) => continue,
+        };
+        let Some(home_dir) = parse_dscl_home_directory(&dscl_out) else {
             continue;
         };
         sessions.push(ConsoleUserSession { uid, home_dir });
@@ -231,9 +238,14 @@ pub fn enumerate_console_users() -> Result<Vec<ConsoleUserSession>, MacOsSensorE
 fn run_cmd_bounded(
     program: &str,
     args: &[&str],
-    timeout: std::time::Duration,
+    deadline: Option<std::time::Instant>,
     max_bytes: usize,
-) -> Result<String, MacOsSensorError> {
+) -> Result<String, ProbeCmdError> {
+    if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+        return Err(ProbeCmdError::Timeout(MacOsSensorError::Source(format!(
+            "{program} skipped: console user probe deadline exceeded"
+        ))));
+    }
     let mut child = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -241,16 +253,16 @@ fn run_cmd_bounded(
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|err| {
-            MacOsSensorError::Source(format!(
+            ProbeCmdError::Failed(MacOsSensorError::Source(format!(
                 "failed to execute {program} for console users: {err}"
-            ))
+            )))
         })?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| MacOsSensorError::Source(format!("{program} stdout pipe unavailable")))?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        ProbeCmdError::Failed(MacOsSensorError::Source(format!(
+            "{program} stdout pipe unavailable"
+        )))
+    })?;
     let reader = std::thread::spawn(move || read_capped_bytes(stdout, max_bytes));
-    let deadline = std::time::Instant::now().checked_add(timeout);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -258,31 +270,36 @@ fn run_cmd_bounded(
                 if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = reader.join();
-                    return Err(MacOsSensorError::Source(format!(
-                        "{program} timed out after {}ms",
-                        timeout.as_millis()
-                    )));
+                    // Detach rather than block if a descendant inherited stdout.
+                    drop(reader);
+                    return Err(ProbeCmdError::Timeout(MacOsSensorError::Source(format!(
+                        "{program} exceeded console user probe deadline"
+                    ))));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(PROBE_POLL_INTERVAL_MS));
             }
             Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
-                return Err(MacOsSensorError::Source(format!(
+                drop(reader);
+                return Err(ProbeCmdError::Failed(MacOsSensorError::Source(format!(
                     "failed waiting on {program}: {err}"
-                )));
+                ))));
             }
         }
     };
     let bytes = reader
         .join()
-        .map_err(|_| MacOsSensorError::Source(format!("{program} reader thread panicked")))??;
+        .map_err(|_| {
+            ProbeCmdError::Failed(MacOsSensorError::Source(format!(
+                "{program} reader thread panicked"
+            )))
+        })?
+        .map_err(ProbeCmdError::Failed)?;
     if !status.success() {
-        return Err(MacOsSensorError::Source(format!(
+        return Err(ProbeCmdError::Failed(MacOsSensorError::Source(format!(
             "{program} exited with status {status}"
-        )));
+        ))));
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

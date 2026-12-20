@@ -256,11 +256,13 @@ impl<C: EsXpcClient> EsXpcBridge<C> {
         let mut total_bytes = 0_usize;
         for record in records.into_iter().take(effective_max as usize) {
             let Some(next_total) = total_bytes.checked_add(record.len()) else {
+                self.state = EsXpcAttachmentState::NotAttached;
                 return Err(MacOsSensorError::Source(
                     "drained ES telemetry byte size overflow".to_string(),
                 ));
             };
             if next_total > limits.ipc_max_frame_bytes {
+                self.state = EsXpcAttachmentState::NotAttached;
                 return Err(MacOsSensorError::Source(format!(
                     "drained ES telemetry exceeds IPC cap {}",
                     limits.ipc_max_frame_bytes
@@ -550,6 +552,8 @@ mod tests {
             .telemetry
             .push_back(vec![0u8; cap.saturating_add(1)]);
         assert!(bridge.drain_telemetry(1).is_err());
+        assert_eq!(bridge.state(), &EsXpcAttachmentState::NotAttached);
+        assert!(bridge.attach().is_ok());
 
         for bad in [
             EsAgentRootRegistration {
