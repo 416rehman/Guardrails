@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_model::enrolment::DeviceAdmission;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{
     ArtifactEntry, AuditEntry, CheckinRefusal, CodedError, Device, DeviceCheckinRequest,
-    DeviceCheckinResponse, DeviceLifecycle, Grant, IdentityMode, InstallProfile, KillSwitchState,
-    SignatureStatus, verify_grant, verify_pack,
+    DeviceCheckinResponse, DeviceLifecycle, Grant, IdentityMode, InstallProfile, InventorySummary,
+    KillSwitchState, SignatureStatus, verify_grant, verify_pack,
 };
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -23,7 +23,8 @@ use crate::rpc::check_filter_privacy;
 
 use super::device_admission::{LeftFrom, unaudited_change};
 use super::device_credentials::{
-    CredentialStatus, DeviceCredentials, EnrolRollback, forbidden, invalid_proof,
+    CredentialStatus, DeviceCredentials, EnrolRollback, deployment_profile_from_str, forbidden,
+    invalid_proof,
 };
 use super::device_retirement::SilencePolicy;
 use super::users::{collect_sorted_artifacts, mask_devices};
@@ -31,6 +32,14 @@ use super::{AppState, StoreData};
 
 const ERROR_CODE_PREFIX: &str = "GRDR-";
 const ERROR_CODE_MAX_LEN: usize = 32;
+
+/// Server-trusted assurance inputs for an enrolled active device in one organisation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MeasuredDeviceAssurance {
+    pub(crate) admitted: bool,
+    pub(crate) profile: InstallProfile,
+    pub(crate) hook_effective: bool,
+}
 
 pub(super) fn grant_applies_to(grant: &Grant, device_id: &str) -> bool {
     grant.device_id == device_id
@@ -308,35 +317,18 @@ impl AppState {
             .await
     }
 
-    /// Whether `org_id` has an approved device on the Protected profile, which lifts the
-    /// assurance level of its agents.
-    pub(crate) async fn has_admitted_protected_device(&self, org_id: &str) -> bool {
-        let credentials = match self.credentials() {
-            Ok(credentials) => credentials,
-            Err(err) => {
-                tracing::warn!(code = %err.code, "Could not read device credentials for assurance");
-                return false;
-            }
-        };
-        let guard = self.inner.read().await;
-        guard.devices.iter().any(|device| {
-            device.install_profile == InstallProfile::Protected
-                && match credentials.devices.get(&device.id) {
-                    Some(enrolled) => {
-                        enrolled.org_id == org_id
-                            && enrolled.admission == DeviceAdmission::Admitted
-                            && matches!(enrolled.status, CredentialStatus::Active)
-                    }
-                    None => {
-                        guard
-                            .respond
-                            .device_orgs
-                            .get(&device.id)
-                            .map(String::as_str)
-                            == Some(org_id)
-                    }
-                }
-        })
+    /// Whether `device_id` is enrolled in `org_id`, preferring `DeviceCredentials` when present.
+    pub(crate) fn is_device_enrolled_in(
+        &self,
+        store: &StoreData,
+        org_id: &str,
+        device_id: &str,
+    ) -> Result<bool, CodedError> {
+        let credentials = self.credentials()?;
+        if let Some(credential) = credentials.devices.get(device_id) {
+            return Ok(credential.org_id == org_id);
+        }
+        Ok(store.respond.device_orgs.get(device_id).map(String::as_str) == Some(org_id))
     }
 
     /// Devices of `org_id` that are stale or retired, which the overview does not count.
@@ -404,6 +396,13 @@ impl AppState {
                     })
             })
             .collect())
+    }
+
+    pub(crate) async fn inventory_summary_in(
+        &self,
+        org_id: &str,
+    ) -> Result<InventorySummary, CodedError> {
+        Ok(InventorySummary::of(&self.devices_in(org_id).await?))
     }
 
     pub(crate) async fn artifacts_in(
@@ -544,6 +543,61 @@ impl AppState {
         Ok(grdr_proto::canonical::fleet::PendingCommandsResponse {
             commands: Vec::new(),
         })
+    }
+
+    /// Server-trusted assurance state of every device `org_id` enrolled whose credential is
+    /// still active; revoked, retired, or re-enrolling devices attest nothing, and a device's
+    /// install profile comes from its issuing deployment key rather than its check-in report.
+    pub(crate) fn measured_device_assurance(
+        &self,
+        store: &StoreData,
+        org_id: &str,
+    ) -> Result<BTreeMap<String, MeasuredDeviceAssurance>, CodedError> {
+        let credentials = self.credentials()?;
+        Ok(store
+            .devices
+            .iter()
+            .filter_map(|device| {
+                let assurance = match credentials.devices.get(&device.id) {
+                    Some(credential) => {
+                        if credential.org_id != org_id
+                            || !matches!(credential.status, CredentialStatus::Active)
+                        {
+                            return None;
+                        }
+                        let profile = credentials
+                            .deployment_keys
+                            .get(&credential.deployment_key_id)
+                            .and_then(|dk| {
+                                deployment_profile_from_str(&dk.key.install_profile).ok()
+                            })
+                            .unwrap_or(InstallProfile::User);
+                        MeasuredDeviceAssurance {
+                            admitted: credential.admission == DeviceAdmission::Admitted,
+                            profile,
+                            hook_effective: device.hook_effective,
+                        }
+                    }
+                    None => {
+                        if store
+                            .respond
+                            .device_orgs
+                            .get(&device.id)
+                            .map(String::as_str)
+                            != Some(org_id)
+                        {
+                            return None;
+                        }
+                        MeasuredDeviceAssurance {
+                            admitted: true,
+                            profile: device.install_profile,
+                            hook_effective: device.hook_effective,
+                        }
+                    }
+                };
+                Some((device.id.clone(), assurance))
+            })
+            .collect())
     }
 }
 

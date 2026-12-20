@@ -464,6 +464,8 @@ edit_anyway_ttl_secs = 900
 step_up_challenge_secs = 120
 confirmation_nonce_secs = 300
 console_launch_secs = 120
+# How long a browser may cache a preflight answer for an allowed origin.
+cors_preflight_max_age_secs = 600
 # How long a stopping server lets open requests finish before it exits anyway.
 shutdown_drain_ms = 10000
 console_session_secs = 43200
@@ -664,6 +666,18 @@ admin_sids_retry_s = 30
 # "allow_signature_only" trusts the signature alone and reports each downgrade in health.
 tcb_revocation_offline = "deny"
 
+[endpoint.session_join]
+# Tracked session capacity, child depth bounds, and bounded lineage walks (grdr-session-join).
+max_tracked_sessions = 4096
+default_child_max_depth = 4
+lineage_walk_max_hops = 32
+max_graph_edges = 8192
+# Evidence grade (1..4) an agent needs to be attributed as `agent` when its catalogue entry sets no
+# `min_attribution_grade` (docs/design/06 section 9): by host kind.
+min_attribution_grade_session_exclusive = 1
+min_attribution_grade_shared_host = 2
+min_attribution_grade_multiplexer = 3
+
 [endpoint.sandbox]
 floor_pubkey_max_bytes = 512
 seccomp_denied_rules_max = 64
@@ -690,6 +704,15 @@ h2_connection_window_kib = 1024
 stream_channel_frames = 8
 max_tunnels = 256
 max_tunnels_per_session = 32
+# Markdown image scan of responses (SSE, EventStream and unary JSON).
+markdown_text_window_bytes = 16384
+markdown_text_tail_keep_bytes = 4096
+max_open_tag_keep_bytes = 8704
+max_checked_markdown_urls = 256
+max_parsed_url_len = 4096
+max_ref_label_len = 1024
+max_paren_span_len = 8192
+blocking_unary_json_scan_threshold_bytes = 16384
 
 # Bounds for local stdio and Streamable HTTP MCP relays (grdr-mcp-proto, grdr-mcp-relay, grdr-mcp).
 [endpoint.mcp]

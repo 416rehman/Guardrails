@@ -500,7 +500,7 @@ describe("W4-2 console state, policy projection, kill-switch, and clustering hel
     vi.restoreAllMocks();
   });
 
-  it("emits name and kind clauses on InventoryAgentsSection slug deep-links before and after devices load", async () => {
+  it("emits name and kind clauses on InventoryAgentsSection slug deep-links", async () => {
     const emptyPage = {
       items: [],
       page_info: {
@@ -513,11 +513,10 @@ describe("W4-2 console state, policy projection, kill-switch, and clustering hel
     const listSpy = vi.spyOn(api, "listAgentsPage").mockResolvedValue(emptyPage);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    const { rerender } = render(
+    render(
       <GrdrThemeProvider>
         <QueryClientProvider client={qc}>
           <InventoryAgentsSection
-            devices={[]}
             globalQuery=""
             initialAgentFilter="github-copilot"
             onSelectDevice={() => {}}
@@ -531,46 +530,8 @@ describe("W4-2 console state, policy projection, kill-switch, and clustering hel
     });
     const firstFilter = listSpy.mock.calls[0]?.[0]?.filter ?? "";
     expect(firstFilter).toContain('name:"github copilot"');
+    expect(firstFilter).toContain('name:"github_copilot"');
     expect(firstFilter).toContain('kind:"github-copilot"');
-
-    const loadedDevices: Device[] = [
-      makeDevice({
-        id: "dev-1",
-        hostname: "dev-box",
-        agents: [
-          {
-            id: "ag-copilot",
-            name: "github_copilot",
-            kind: "github-copilot",
-            config_path: "~/.copilot",
-            hook_installed: true,
-            mcp_count: 0,
-            assurance_level: "AL3",
-            assurance: { visibility: "observed", control: "scoped-boundary", on_failure: "closed", tamper: "admin" },
-            sponsor: null,
-            detected_at: "2026-11-27T09:00:00Z",
-          },
-        ],
-      }),
-    ];
-    rerender(
-      <GrdrThemeProvider>
-        <QueryClientProvider client={qc}>
-          <InventoryAgentsSection
-            devices={loadedDevices}
-            globalQuery=""
-            initialAgentFilter="github-copilot"
-            onSelectDevice={() => {}}
-          />
-        </QueryClientProvider>
-      </GrdrThemeProvider>,
-    );
-
-    await waitFor(() => {
-      const lastFilter = listSpy.mock.calls.at(-1)?.[0]?.filter ?? "";
-      expect(lastFilter).toContain('name:"github_copilot"');
-      expect(lastFilter).toContain('kind:"github-copilot"');
-    });
   });
 
   it("discards cancelled kill-switch modal drafts and keeps inline scope edits across SSE killSwitch object refreshes", async () => {

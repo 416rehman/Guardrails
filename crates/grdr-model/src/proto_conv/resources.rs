@@ -61,20 +61,27 @@ pub fn mcp_to_proto(m: &McpServerEntry) -> pb::McpServerEntry {
         transport: m.transport.clone(),
         command: m.command.clone(),
         source_agent: m.source_agent.clone(),
+        source_agents: m.source_agents.clone(),
         config_path: m.config_path.clone(),
         pinned: m.pinned,
     }
 }
 
-pub fn proto_to_mcp(m: pb::McpServerEntry) -> McpServerEntry {
-    McpServerEntry {
+pub fn proto_to_mcp(m: pb::McpServerEntry) -> Result<McpServerEntry, String> {
+    check_embedded_list_len(
+        m.source_agents.len(),
+        |l| l.device_agents,
+        "mcp_server.source_agents",
+    )?;
+    Ok(McpServerEntry {
         name: m.name,
         transport: m.transport,
         command: m.command,
         source_agent: m.source_agent,
+        source_agents: m.source_agents,
         config_path: m.config_path,
         pinned: m.pinned,
-    }
+    })
 }
 
 pub fn agent_to_proto(a: &DiscoveredAgent) -> pb::DiscoveredAgent {
@@ -128,6 +135,7 @@ pub fn artifact_to_proto(a: &ArtifactEntry) -> pb::ArtifactEntry {
             .flatten(),
         scope: artifact_scope_to_proto(a.scope),
         source_agent: a.source_agent.clone(),
+        source_agents: a.source_agents.clone(),
         path: a.path.clone(),
         content_digest: a.content_digest.clone(),
         file_count: u64::try_from(a.file_count).unwrap_or(u64::MAX),
@@ -155,6 +163,11 @@ pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> 
         |l| l.artifact_risk_flags,
         "artifact.risk_flags",
     )?;
+    check_embedded_list_len(
+        a.source_agents.len(),
+        |l| l.device_agents,
+        "artifact.source_agents",
+    )?;
     Ok(ArtifactEntry {
         id: a.id,
         name: a.name,
@@ -162,6 +175,7 @@ pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> 
         kind_other,
         scope: proto_to_artifact_scope(a.scope),
         source_agent: a.source_agent,
+        source_agents: a.source_agents,
         path: a.path,
         content_digest: a.content_digest,
         file_count: usize::try_from(a.file_count).unwrap_or(usize::MAX),
@@ -228,7 +242,7 @@ pub fn proto_to_device(d: pb::Device) -> Result<Device, String> {
         d.mcp_servers,
         limits.device_mcp_servers,
         "device.mcp_servers",
-        |s| Ok(proto_to_mcp(s)),
+        proto_to_mcp,
     )?;
     let artifacts = capped_collect(
         d.artifacts,

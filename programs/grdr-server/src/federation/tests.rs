@@ -1139,27 +1139,30 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         })),
     )
     .await;
-    assert_eq!(st_u1, StatusCode::OK);
-    assert_eq!(u1["id"], "usr_sponsor_1");
+    assert_eq!(st_u1, StatusCode::CREATED);
+    let u1_id = u1["id"].as_str().expect("u1 id").to_owned();
+    assert_ne!(u1_id, "usr_sponsor_1");
+    assert_eq!(u1["externalId"], "usr_sponsor_1");
 
-    let (st_dup_u, _) = send_json(
+    let (st_dup_u, dup_u) = send_json(
         &app,
         "POST",
         "/scim/v2/Users",
         tok,
         &[],
         Some(serde_json::json!({
-            "externalId": "usr_sponsor_1",
-            "userName": "alice-dup@acme.test"
+            "externalId": "usr_sponsor_dup",
+            "userName": "ALICE@acme.test"
         })),
     )
     .await;
-    assert_eq!(st_dup_u, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(st_dup_u, StatusCode::CONFLICT);
+    assert_eq!(dup_u["scimType"], "uniqueness");
 
     let (st_cross_tenant_read, _) = send_json(
         &app,
         "GET",
-        "/scim/v2/Users/usr_sponsor_1",
+        &format!("/scim/v2/Users/{u1_id}"),
         Some("acme-admin"),
         &[],
         None,
@@ -1173,7 +1176,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     let (st_pseud_user, pseud_user) = send_json(
         &app,
         "GET",
-        "/scim/v2/Users/usr_sponsor_1",
+        &format!("/scim/v2/Users/{u1_id}"),
         Some("ordinary-caller"),
         &[],
         None,
@@ -1190,6 +1193,59 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         state.inner.write().await.privacy.identity_mode = IdentityMode::Named;
     }
 
+    let user_dev_key = state
+        .create_deployment_key(
+            crate::auth::DEFAULT_TENANT,
+            CreateDeploymentKeyRequest {
+                label: "ScimUserDevice".into(),
+                wave: "w1".into(),
+                install_profile: "user".into(),
+                max_uses: 1,
+                ttl_days: 7,
+                requires_approval: false,
+                readers: Vec::new(),
+            },
+        )
+        .await
+        .expect("user dev key");
+    let dev_kp_scim = SigningKeypair::generate().expect("dev kp scim");
+    let (st_dev_admit, _) = send_json(
+        &app,
+        "POST",
+        "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey",
+        tok,
+        &[],
+        Some(serde_json::json!({
+            "deployment_key_id": user_dev_key.key.id,
+            "device_id": "dev_user_scim_1",
+            "hostname": "host-scim-1",
+            "boot_id": "boot-scim-1",
+            "public_key_b64": dev_kp_scim.public_key_b64(),
+            "approve_admission": true
+        })),
+    )
+    .await;
+    assert_eq!(st_dev_admit, StatusCode::OK);
+    let ep_scim = crate::device_auth_tests::TestEndpoint::with_key(
+        &state,
+        dev_kp_scim.clone(),
+        "dev_user_scim_1".to_owned(),
+    );
+    let mut checkin_body = ep_scim.report("host-scim-1");
+    checkin_body["os"] = serde_json::json!("linux");
+    checkin_body["arch"] = serde_json::json!("x86_64");
+    checkin_body["install_profile"] = serde_json::json!("user");
+    checkin_body["daemon_version"] = serde_json::json!("0.1.0");
+    checkin_body["hook_effective"] = serde_json::json!(true);
+    checkin_body["agents"] = serde_json::json!([]);
+    checkin_body["mcp_servers"] = serde_json::json!([]);
+    let (st_scim_checkin, _) = crate::device_auth_tests::post(
+        &app,
+        ep_scim.request(grdr_wire::device_request::CHECKIN_PATH, &checkin_body, None),
+    )
+    .await;
+    assert_eq!(st_scim_checkin, StatusCode::OK);
+
     let (st_cross_reg, _) = send_json(
         &app,
         "POST",
@@ -1199,7 +1255,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         Some(serde_json::json!({
             "local_agi_id": "agi_cross",
             "org_id": "org-acme",
-            "sponsor_id": "usr_sponsor_1"
+            "sponsor_id": u1_id
         })),
     )
     .await;
@@ -1214,14 +1270,14 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         Some(serde_json::json!({
             "local_agi_id": "agi_worker_1",
             "org_id": "org-default",
-            "sponsor_id": "usr_sponsor_1"
+            "sponsor_id": u1_id,
+            "device_id": "dev_user_scim_1"
         })),
     )
     .await;
     assert_eq!(st_inst, StatusCode::OK);
     assert_eq!(inst["instance"]["lifecycle"], "active");
 
-    state.inner.write().await.devices.clear();
     let (st_agents_al2, agents_al2) = send_json(
         &app,
         "GET",
@@ -1258,7 +1314,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         Some(serde_json::json!({
             "user_code": uc_rev,
             "os_username": "alice_local",
-            "idp_subject": "usr_sponsor_1",
+            "idp_subject": u1_id,
             "approve": true
         })),
     )
@@ -1300,7 +1356,10 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         "/scim/v2/Users/missing-user",
         tok,
         &[],
-        Some(serde_json::json!({"active": false})),
+        Some(serde_json::json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "active", "value": false}]
+        })),
     )
     .await;
     assert_eq!(st_patch_404, StatusCode::NOT_FOUND);
@@ -1336,14 +1395,18 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
     let (st_deprov, deprov) = send_json(
         &app,
         "PATCH",
-        "/scim/v2/Users/usr_sponsor_1",
+        &format!("/scim/v2/Users/{u1_id}"),
         tok,
         &[],
-        Some(serde_json::json!({"active": false})),
+        Some(serde_json::json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "active", "value": false}]
+        })),
     )
     .await;
     assert_eq!(st_deprov, StatusCode::OK);
-    assert_eq!(deprov["orphaned_instances"][0], "agi_worker_1");
+    assert_eq!(deprov["id"], u1_id);
+    assert_eq!(deprov["active"], false);
 
     let (st_agents_al0, agents_al0) = send_json(
         &app,
@@ -3014,7 +3077,7 @@ async fn transfer_sponsor_accept_refuses_step_up_proofs_without_server_nonce() {
         })),
     )
     .await;
-    assert_eq!(st_u, StatusCode::OK, "{u_body}");
+    assert_eq!(st_u, StatusCode::CREATED, "{u_body}");
     let (st_reg, reg_body) = send_json(
         &app,
         "POST",
@@ -3138,7 +3201,7 @@ async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
         })),
     )
     .await;
-    assert_eq!(st_scim, StatusCode::OK);
+    assert_eq!(st_scim, StatusCode::CREATED);
 
     fed.append_audit(
         "org-acme",

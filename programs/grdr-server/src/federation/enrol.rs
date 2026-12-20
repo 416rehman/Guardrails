@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthContext;
 use crate::device_auth::require_device_administrator;
-use crate::store::device_credentials::initial_admission;
+use crate::store::device_credentials::{deployment_profile_from_str, initial_admission};
 
 use super::enrol_json::{
     MAX_HARDWARE_ATTESTATION_BYTES, has_forbidden_control_bytes, parse_hardware_attestation_payload,
@@ -463,18 +463,6 @@ fn verify_pinned_hardware_signature(
         ));
     }
     Ok(())
-}
-
-fn deployment_profile_from_str(raw: &str) -> Result<InstallProfile, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "user" | "watch" => Ok(InstallProfile::User),
-        "protected" | "enforced" | "standard" => Ok(InstallProfile::Protected),
-        other => Err(CodedError::new(
-            grdr_model::error::CODE_INVALID_INPUT,
-            format!("unsupported deployment key install_profile `{other}`"),
-            "Use user or protected in deployment key install_profile.",
-        )),
-    }
 }
 
 fn revert_admitted_store(

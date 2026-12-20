@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use grdr_crypto::validate_public_key_b64;
 use grdr_model::enrolment::DeviceAdmission;
-use grdr_model::{CodedError, DeploymentKey, TrustedKeyInfo, error::CODE_STORE_IO};
+use grdr_model::{CodedError, DeploymentKey, InstallProfile, TrustedKeyInfo, error::CODE_STORE_IO};
 use grdr_wire::device_request::{DEVICE_NOT_ENROLLED, DeviceRequestProof, device_id_for_key};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -66,6 +66,19 @@ pub(super) enum CredentialStatus {
 pub(crate) struct EnrolRollback {
     prior_device: Option<DeviceCredential>,
     deployment_key_id: String,
+}
+
+/// Maps a deployment key's `install_profile` string to its `InstallProfile`.
+pub(crate) fn deployment_profile_from_str(raw: &str) -> Result<InstallProfile, CodedError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "user" | "watch" => Ok(InstallProfile::User),
+        "protected" | "enforced" | "standard" => Ok(InstallProfile::Protected),
+        other => Err(CodedError::new(
+            grdr_model::error::CODE_INVALID_INPUT,
+            format!("unsupported deployment key install_profile `{other}`"),
+            "Use user or protected in deployment key install_profile.",
+        )),
+    }
 }
 
 /// The admission a deployment key gives a machine that joins with it.

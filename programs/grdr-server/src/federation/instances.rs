@@ -29,6 +29,8 @@ pub struct RegisterInstanceRequest {
     pub sponsor_id: Option<String>,
     pub sponsor_kind: Option<InstanceSponsorKind>,
     pub ceiling: Option<Ceiling>,
+    #[serde(default)]
+    pub device_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -89,6 +91,26 @@ pub async fn register_instance(
         .map_err(|e| api_bad_request(&e.to_string()))?;
     let now = Timestamp::now();
 
+    let max_id_chars = st.app.limits.server.integrations.identifier_max_chars;
+    let bound_device_id = match req.device_id.as_deref().map(str::trim) {
+        Some("") => return Err(api_bad_request("device_id cannot be empty")),
+        Some(id) if id.chars().count() > max_id_chars => {
+            return Err(api_bad_request("device_id exceeds identifier length bound"));
+        }
+        Some(id) => Some(id.to_owned()),
+        None => None,
+    };
+
+    if let Some(dev_id) = bound_device_id.as_deref() {
+        let store = st.app.inner.read().await;
+        if !st
+            .app
+            .is_device_enrolled_in(&store, &ctx.tenant_id, dev_id)
+            .map_err(|err| super::runtime::api_internal(&err.message))?
+        {
+            return Err(api_denied("device_id is not enrolled in this tenant"));
+        }
+    }
     let mut rt = st.runtime.write().await;
     let issuer_url = rt.issuer_url.clone();
     let mut retired_resighted = false;
@@ -103,8 +125,9 @@ pub async fn register_instance(
             && existing.lifecycle == AgentLifecycle::Retired
         {
             retired_resighted = true;
-            let resighted =
+            let mut resighted =
                 AgentInstanceRecord::new_discovered(&req.local_agi_id, spiffe_id.clone());
+            resighted.device_id = bound_device_id;
             (resighted, spiffe_id.as_str().to_owned())
         } else {
             let mut rec = tenant
@@ -116,6 +139,9 @@ pub async fn register_instance(
             rec.spiffe_id = spiffe_id.clone();
             if req.aid_id.is_some() {
                 rec.aid_id = req.aid_id;
+            }
+            if let Some(dev_id) = bound_device_id {
+                rec.device_id = Some(dev_id);
             }
             if let Some(sponsor_id) = req.sponsor_id.filter(|s| !s.trim().is_empty()) {
                 rec.sponsor = Some(SponsorRef {

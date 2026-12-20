@@ -1304,7 +1304,7 @@ async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
     register("agi_actor_ok", "usr_alice").await;
     register("agi_actor_retire", "usr_alice").await;
     register("agi_actor_race", "usr_alice").await;
-    let (scim_add, _) = send_json(
+    let (scim_add, actor_user) = send_json(
         &h.app,
         "POST",
         "/scim/v2/Users",
@@ -1317,7 +1317,11 @@ async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
         })),
     )
     .await;
-    assert_eq!(scim_add, StatusCode::OK);
+    assert_eq!(scim_add, StatusCode::CREATED);
+    let actor_user_path = format!(
+        "/scim/v2/Users/{}",
+        actor_user["id"].as_str().expect("actor user id")
+    );
     register("agi_actor_scim", "usr_actor_scim").await;
 
     let mint_for = |jti: &str, agi_id: &str, sponsor_id: &str| {
@@ -1411,16 +1415,8 @@ async fn token_exchange_validates_actor_token_instance_sponsor_and_spiffe() {
     assert_eq!(ex_ret_st, StatusCode::FORBIDDEN);
 
     // Orphaned actor instance after SCIM sponsor deletion is refused.
-    let (scim_del_st, _) = send_json(
-        &h.app,
-        "DELETE",
-        "/scim/v2/Users/usr_actor_scim",
-        CONSOLE,
-        &[],
-        None,
-    )
-    .await;
-    assert_eq!(scim_del_st, StatusCode::OK);
+    let (scim_del_st, _) = send_json(&h.app, "DELETE", &actor_user_path, CONSOLE, &[], None).await;
+    assert_eq!(scim_del_st, StatusCode::NO_CONTENT);
     let (ex_scim_st, _) = send_json(
         &h.app,
         "POST",

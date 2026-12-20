@@ -82,21 +82,62 @@ pub struct DeviceUserBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScimEmailValue {
+    pub value: String,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub email_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScimNameValue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formatted: Option<String>,
+    #[serde(
+        rename = "familyName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub family_name: Option<String>,
+    #[serde(rename = "givenName", default, skip_serializing_if = "Option::is_none")]
+    pub given_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScimGroupMember {
+    pub value: String,
+    #[serde(rename = "$ref", default, skip_serializing_if = "Option::is_none")]
+    pub ref_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub member_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScimUserRecord {
     pub id: String,
     pub external_id: Option<String>,
     pub user_name: String,
-    pub display_name: String,
-    pub email: String,
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub name: Option<ScimNameValue>,
+    #[serde(default)]
+    pub emails: Vec<ScimEmailValue>,
     pub active: bool,
+    pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScimGroupRecord {
     pub id: String,
+    pub external_id: Option<String>,
     pub display_name: String,
-    pub members: Vec<String>,
+    pub members: Vec<ScimGroupMember>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

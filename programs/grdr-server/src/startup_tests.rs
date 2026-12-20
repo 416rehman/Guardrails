@@ -508,10 +508,10 @@ async fn a_start_refused_at_the_bootstrap_token_starts_no_worker() {
     );
 
     // The outbox loop, the certificate pin gate, the ceiling sync, the GitOps sweep,
-    // support retention and the poller.
+    // support retention, the silent device sweep and the poller.
     let (_, started, spawned) = start_with_a_poller(true).await;
     assert!(started);
-    assert_eq!(spawned, 6);
+    assert_eq!(spawned, 7);
 }
 
 struct FakeSeedStore {
@@ -766,7 +766,8 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
 
     use crate::feed::FeedSubscription;
     use crate::store::outbox::bootstrap::{DeclaredOutbox, OutboxInputs};
-    use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+    use crate::store::outbox::dispatch::OutboxDestinationSpec;
+    use crate::store::outbox::sink_spec::SinkSpec;
 
     let org = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
     let declared = || DeclaredOutbox {
@@ -783,7 +784,7 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
                 destination_id: "siem".to_owned(),
                 endpoint_url: "https://siem.example.invalid/hook".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::WebhookEd25519,
+                sink_kind: SinkSpec::webhook_ed25519(),
                 paused: false,
                 feed: FeedSubscription {
                     streams: BTreeSet::from([ExportStream::Finding, ExportStream::Audit]),
