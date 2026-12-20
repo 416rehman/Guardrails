@@ -14,6 +14,7 @@ use grdr_model::{DiscoveryReport, Inventory};
 use grdr_wire::limits::embedded_limits;
 
 use crate::catalogue_packs::{packs_fingerprint, resync_if_changed};
+use crate::dir_guard::DirTrust;
 use crate::engine_snapshot::{read_verified_private_text, verify_private_dir_if_exists};
 use crate::inventory_probe::{ProbeRoots, capture, fingerprint};
 use crate::state::{DaemonState, now_wall};
@@ -95,6 +96,7 @@ struct ScanInputs {
     hostname: String,
     profile: grdr_model::InstallProfile,
     data_dir: std::path::PathBuf,
+    dir_trust: DirTrust,
     limits: grdr_schema::limits::EndpointDiscoveryLimits,
     process_cap: usize,
     cmdline_deadline: std::time::Duration,
@@ -239,6 +241,7 @@ impl ScanInputs {
             hostname: guard.hostname.clone(),
             profile: guard.install_profile,
             data_dir: guard.data_dir.clone(),
+            dir_trust: guard.dir_trust,
             limits: limits.discovery,
             process_cap: limits.process_snapshot_max,
             cmdline_deadline: std::time::Duration::from_millis(limits.lineage_query_timeout_ms),
@@ -290,7 +293,7 @@ fn run_scan_with(
         snapshot: captured.snapshot,
         processes,
         observations,
-        declaration_tomls: read_declarations(&inputs.data_dir, &inputs.limits),
+        declaration_tomls: read_declarations(&inputs.data_dir, &inputs.limits, inputs.dir_trust),
     };
     let frame_budget = inputs
         .max_frame_bytes
@@ -447,9 +450,10 @@ fn record_failure(state: &DaemonState, reason: &str) {
 fn read_declarations(
     data_dir: &Path,
     limits: &grdr_schema::limits::EndpointDiscoveryLimits,
+    dir_trust: DirTrust,
 ) -> Vec<String> {
     let dir = data_dir.join(DECLARATIONS_SUBDIR);
-    if verify_private_dir_if_exists(&dir).is_err() {
+    if verify_private_dir_if_exists(&dir, dir_trust).is_err() {
         return Vec::new();
     }
     let Ok(listing) = std::fs::read_dir(&dir) else {
@@ -470,7 +474,7 @@ fn read_declarations(
         if cap == 0 {
             break;
         }
-        if let Ok(text) = read_verified_private_text(path, cap) {
+        if let Ok(text) = read_verified_private_text(path, cap, dir_trust) {
             remaining_bytes = remaining_bytes.saturating_sub(text.len());
             declarations.push(text);
         }

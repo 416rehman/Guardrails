@@ -89,6 +89,9 @@ impl InstallSettings {
             update_sources: list(self.update_sources, higher.update_sources),
             network_mode: higher.network_mode.or(self.network_mode),
             network_allow: list(self.network_allow, higher.network_allow),
+            discovery_scan_interval_s: higher
+                .discovery_scan_interval_s
+                .or(self.discovery_scan_interval_s),
             project_root_path: higher.project_root_path.or(self.project_root_path),
             pgp_keyring_path: higher.pgp_keyring_path.or(self.pgp_keyring_path),
             config_path: self.config_path.or(higher.config_path),

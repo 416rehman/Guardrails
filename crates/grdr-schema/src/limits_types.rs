@@ -88,6 +88,7 @@ pub struct EndpointLimits {
     pub discovery: EndpointDiscoveryLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
     pub mcp: crate::limits_mcp::EndpointMcpLimits,
+    pub session: crate::limits_session::EndpointSessionLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,6 +300,8 @@ pub struct PackLimits {
     pub intel_base_max_mb: u32,
     pub intel_daily_segment_max_kb: u32,
     pub max_pack_bundle_mb: u32,
+    pub org_intel_max_kb: u32,
+    pub org_intel_max_files: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

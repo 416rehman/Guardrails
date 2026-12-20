@@ -383,7 +383,7 @@ mod tests {
         );
 
         let refusal = discover(&state, b"{\"snapshot\":").expect_err("garbage is refused");
-        assert!(refusal.to_string().starts_with("GRDR-ENGINE-0009"));
+        assert!(refusal.to_string().starts_with("GRDR-ENGINE-0010"));
     }
 
     /// Design 05 DI-31: what leaves the device holds no credential value and no file content.

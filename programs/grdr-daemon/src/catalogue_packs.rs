@@ -23,6 +23,7 @@ use grdr_store_local::fs_hardening::redact_path_label;
 use grdr_wire::limits::embedded_limits;
 use serde::Deserialize;
 
+use crate::dir_guard::DirTrust;
 use crate::engine_snapshot::{read_verified_private_text, verify_private_dir_if_exists};
 use crate::state::DaemonState;
 use crate::supervisor::child_link::ChildLink;
@@ -85,9 +86,10 @@ pub(crate) fn sync_catalogue_packs(
     state: &DaemonState,
     data_dir: &Path,
     trusted_keys: &[TrustedKeyInfo],
+    dir_trust: DirTrust,
 ) {
     let fingerprint = packs_fingerprint(data_dir);
-    match send_catalogue_packs(child, data_dir, trusted_keys) {
+    match send_catalogue_packs(child, data_dir, trusted_keys, dir_trust) {
         Ok(plan) => {
             if let Ok(mut guard) = state.inner.lock() {
                 guard.inventory.set_route_plan(plan, fingerprint);
@@ -100,13 +102,14 @@ pub(crate) fn sync_catalogue_packs(
 /// Sends the packs again when their files changed since the last sync. Returns whether the
 /// route plan was replaced.
 pub(crate) fn resync_if_changed(state: &DaemonState) -> bool {
-    let (data_dir, trusted_keys, synced_fingerprint) = {
+    let (data_dir, trusted_keys, dir_trust, synced_fingerprint) = {
         let Ok(guard) = state.inner.lock() else {
             return false;
         };
         (
             guard.data_dir.clone(),
             guard.trusted_keys.clone(),
+            guard.dir_trust,
             guard.inventory.catalogue.packs_fingerprint().to_owned(),
         )
     };
@@ -117,7 +120,7 @@ pub(crate) fn resync_if_changed(state: &DaemonState) -> bool {
     let Some(link) = crate::child_loop::live_link(&state.engine) else {
         return false;
     };
-    match send_catalogue_packs(&link, &data_dir, &trusted_keys) {
+    match send_catalogue_packs(&link, &data_dir, &trusted_keys, dir_trust) {
         Ok(plan) => state.inner.lock().is_ok_and(|mut guard| {
             guard.inventory.set_route_plan(plan, fingerprint);
             true
@@ -133,8 +136,9 @@ fn send_catalogue_packs(
     link: &ChildLink,
     data_dir: &Path,
     trusted_keys: &[TrustedKeyInfo],
+    dir_trust: DirTrust,
 ) -> Result<CatalogueRoutePlan, String> {
-    let sync = verified_packs(data_dir, trusted_keys)?;
+    let sync = verified_packs(data_dir, trusted_keys, dir_trust)?;
     let payload = serde_json::to_vec(&sync)
         .map_err(|e| format!("{CATALOGUE_PACK_REFUSAL_CODE}: encode catalogue_packs_sync: {e}"))?;
     let (_, report_bytes) = link
@@ -164,9 +168,10 @@ fn send_catalogue_packs(
 fn verified_packs(
     data_dir: &Path,
     trusted_keys: &[TrustedKeyInfo],
+    dir_trust: DirTrust,
 ) -> Result<CataloguePacksSync, String> {
     let dir = data_dir.join(CATALOGUE_PACKS_SUBDIR);
-    verify_private_dir_if_exists(&dir).map_err(|e| {
+    verify_private_dir_if_exists(&dir, dir_trust).map_err(|e| {
         format!("{CATALOGUE_PACK_REFUSAL_CODE}: catalogue-packs directory refused: {e}")
     })?;
     let limits = embedded_limits()
@@ -179,13 +184,14 @@ fn verified_packs(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let raw = match read_verified_private_text(&path, limits.catalogue_file_max_bytes) {
-            Ok(raw) => raw,
-            Err(reason) => {
-                log_refusal(&path, &reason);
-                continue;
-            }
-        };
+        let raw =
+            match read_verified_private_text(&path, limits.catalogue_file_max_bytes, dir_trust) {
+                Ok(raw) => raw,
+                Err(reason) => {
+                    log_refusal(&path, &reason);
+                    continue;
+                }
+            };
         let (kind, yaml) = match verified_pack(&raw, trusted_keys) {
             Ok(verified) => verified,
             Err(reason) => {

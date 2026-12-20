@@ -134,6 +134,10 @@ pub struct DaemonData {
     pub degraded_reason: String,
     pub sandbox_partial_reason: Option<String>,
     pub org_intel_degraded_reason: String,
+    pub org_intel_packs: Vec<grdr_intel::SignedOrgIntelPack>,
+    pub org_intel_watermarks: std::collections::BTreeMap<String, grdr_intel::OrgIntelWatermark>,
+    pub org_intel_finding_keys: BTreeSet<String>,
+    pub org_intel_active_on_engine: bool,
     pub discovery: DiscoveryReport,
     pub(crate) inventory: crate::inventory::InventoryState,
     pub packs: Vec<PolicyPack>,
@@ -208,6 +212,14 @@ pub(crate) enum ServerEnrolment {
 }
 
 impl ServerEnrolment {
+    /// The organisation the held terms name.
+    pub(crate) fn org_id(&self) -> Option<&str> {
+        match self {
+            Self::Unknown => None,
+            Self::Unapplied(terms) | Self::Applied(terms) => Some(terms.org_id.as_str()),
+        }
+    }
+
     /// Takes the terms of a verified reply; terms the record already holds stay applied.
     pub(crate) fn observe(&mut self, terms: grdr_model::DeviceEnrolment) {
         if !matches!(self, Self::Applied(held) if *held == terms) {
@@ -223,23 +235,6 @@ pub(crate) struct FastFloorMeta {
 
 pub(crate) struct InteractiveDecideGuard {
     pub(crate) counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-}
-
-pub(crate) struct RuleStateBackup {
-    packs: Vec<PolicyPack>,
-    grants: Vec<grdr_model::Grant>,
-    revoked_grant_ids: VecDeque<String>,
-    local_grant_owners: std::collections::HashMap<String, CallerPrincipal>,
-    approvals: Vec<grdr_store_local::StoredLocalApproval>,
-    approval_targets: std::collections::BTreeMap<String, String>,
-    approval_streaks: std::collections::BTreeMap<String, grdr_store_local::StoredApprovalStreak>,
-    pending_approvals: Vec<crate::approval_ops::PendingApproval>,
-    kill_switch: KillSwitchState,
-    trusted_keys: Vec<TrustedKeyInfo>,
-    last_checkin_server_s: Option<i64>,
-    epoch: u64,
-    prior_floor_rules: Vec<FloorRuleRecord>,
-    floor: CompiledFloorCache,
 }
 
 impl DaemonLifecycle {
@@ -493,43 +488,5 @@ impl Drop for InteractiveDecideGuard {
     fn drop(&mut self) {
         self.counter
             .fetch_sub(1, std::sync::atomic::Ordering::Release);
-    }
-}
-
-impl RuleStateBackup {
-    pub(crate) fn capture(guard: &DaemonData) -> Self {
-        Self {
-            packs: guard.packs.clone(),
-            grants: guard.grants.clone(),
-            revoked_grant_ids: guard.revoked_grant_ids.clone(),
-            local_grant_owners: guard.local_grant_owners.clone(),
-            approvals: guard.approvals.clone(),
-            approval_targets: guard.approval_targets.clone(),
-            approval_streaks: guard.approval_streaks.clone(),
-            pending_approvals: guard.pending_approvals.clone(),
-            kill_switch: guard.kill_switch.clone(),
-            trusted_keys: guard.trusted_keys.clone(),
-            last_checkin_server_s: guard.last_checkin_server_s,
-            epoch: guard.epoch,
-            prior_floor_rules: guard.prior_floor_rules.clone(),
-            floor: guard.floor.clone(),
-        }
-    }
-
-    pub(crate) fn restore(self, guard: &mut DaemonData) {
-        guard.packs = self.packs;
-        guard.grants = self.grants;
-        guard.revoked_grant_ids = self.revoked_grant_ids;
-        guard.local_grant_owners = self.local_grant_owners;
-        guard.approvals = self.approvals;
-        guard.approval_targets = self.approval_targets;
-        guard.approval_streaks = self.approval_streaks;
-        guard.pending_approvals = self.pending_approvals;
-        guard.kill_switch = self.kill_switch;
-        guard.trusted_keys = self.trusted_keys;
-        guard.last_checkin_server_s = self.last_checkin_server_s;
-        guard.epoch = self.epoch;
-        guard.prior_floor_rules = self.prior_floor_rules;
-        guard.floor = self.floor;
     }
 }

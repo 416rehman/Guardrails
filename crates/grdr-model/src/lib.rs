@@ -33,6 +33,7 @@ pub mod inventory_delta;
 pub mod inventory_summary;
 pub mod key_purpose;
 pub mod log_safe;
+pub mod org_intel;
 pub mod policy;
 mod policy_audit;
 mod policy_floor;
@@ -77,6 +78,7 @@ pub use inventory_delta::{
 pub use inventory_summary::{AgentKindCount, AgentProtection, InventorySummary};
 pub use key_purpose::*;
 pub use log_safe::*;
+pub use org_intel::*;
 pub use policy::*;
 pub use policy_floor::FloorPattern;
 pub use query_catalog::*;

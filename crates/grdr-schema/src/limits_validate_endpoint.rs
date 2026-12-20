@@ -57,6 +57,7 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
         discovery_request_bytes(&ep.discovery),
         ep.ipc.max_frame_bytes as u64,
     )?;
+    crate::limits_session::validate_session(&ep.session)?;
     validate_proxy_mitm(&ep.proxy_mitm)?;
     validate_enrolment(&ep.enrolment)?;
     let mem = &ep.memory_mb;
