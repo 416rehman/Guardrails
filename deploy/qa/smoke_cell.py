@@ -161,12 +161,33 @@ def _cmd_install(paths: dict[str, pathlib.Path]) -> int:
     return 0
 
 
+def _verify_claude_deny(res: subprocess.CompletedProcess[str], label: str) -> str | None:
+    if res.returncode != 0:
+        detail = res.stderr.strip() or res.stdout.strip()
+        return f"{label} expected exit 0 with deny reply, got {res.returncode}: {detail}"
+    try:
+        payload = json.loads(res.stdout)
+    except ValueError as err:
+        return f"{label} emitted invalid JSON reply ({type(err).__name__}): {res.stdout.strip()}"
+    if not isinstance(payload, dict):
+        return f"{label} emitted non-object JSON reply: {payload!r}"
+    hook_out = payload.get("hookSpecificOutput")
+    if not isinstance(hook_out, dict):
+        return f"{label} missing hookSpecificOutput in reply: {payload}"
+    if hook_out.get("hookEventName") != "PreToolUse":
+        return f"{label} expected hookEventName PreToolUse, got {hook_out.get('hookEventName')!r}"
+    if hook_out.get("permissionDecision") != "deny":
+        return f"{label} expected permissionDecision deny, got {hook_out.get('permissionDecision')!r}"
+    reason = hook_out.get("permissionDecisionReason")
+    if not isinstance(reason, str) or not reason.strip():
+        return f"{label} missing permissionDecisionReason in reply: {payload}"
+    if not res.stderr.strip():
+        return f"{label} missing denial reason on stderr"
+    return None
+
+
 def _cmd_choose(paths: dict[str, pathlib.Path]) -> int:
-    hook_cmd = (
-        f'"{paths["hook_bin"]}" --agent claude-code'
-        if os.name == "nt"
-        else f"{paths['hook_bin']} --agent claude-code"
-    )
+    hook_cmd = str(paths["hook_bin"])
     install_res = subprocess.run(
         [
             str(paths["grdr_bin"]),
@@ -203,7 +224,8 @@ def _cmd_choose(paths: dict[str, pathlib.Path]) -> int:
         check=False,
     )
     if status_res.returncode != 0:
-        print(f"grdr hook status failed: {status_res.stderr}", file=sys.stderr)
+        detail = status_res.stderr.strip() or status_res.stdout.strip()
+        print(f"grdr hook status failed: {detail}", file=sys.stderr)
         return 1
     status_payload = json.loads(status_res.stdout)
     if status_payload.get("data", {}).get("installed") is not True:
@@ -377,11 +399,9 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
                 text=True,
                 check=False,
             )
-            if block_res.returncode != 2:
-                print(
-                    f"smoke block hook check expected exit 2, got {block_res.returncode}",
-                    file=sys.stderr,
-                )
+            block_err = _verify_claude_deny(block_res, "smoke block hook check")
+            if block_err is not None:
+                print(block_err, file=sys.stderr)
                 return 1
 
         _stop_daemon(daemon_proc)
@@ -402,11 +422,9 @@ def _verify_live_daemon_and_fail_closed(paths: dict[str, pathlib.Path]) -> int:
             text=True,
             check=False,
         )
-        if fail_closed_res.returncode != 2:
-            print(
-                f"smoke offline fail-closed check expected exit 2, got {fail_closed_res.returncode}",
-                file=sys.stderr,
-            )
+        fail_closed_err = _verify_claude_deny(fail_closed_res, "smoke offline fail-closed check")
+        if fail_closed_err is not None:
+            print(fail_closed_err, file=sys.stderr)
             return 1
         return 0
     finally:

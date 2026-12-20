@@ -231,12 +231,19 @@ fn apply_sync_state(
             guard.org_intel_finding_keys.clear();
         }
         guard.org_intel_finding_keys.insert(item.dedup_key.clone());
-        findings.push(build_refusal_finding(device_id, hostname, &item, now));
+        findings.push(build_refusal_finding(
+            guard.enrolled_org_id.as_deref(),
+            device_id,
+            hostname,
+            &item,
+            now,
+        ));
     }
     findings
 }
 
 fn build_refusal_finding(
+    organisation: Option<&str>,
     device_id: &str,
     hostname: &str,
     item: &RefusedRecord,
@@ -245,6 +252,7 @@ fn build_refusal_finding(
     let digest = sha256_hex(item.dedup_key.as_bytes());
     let short = digest.get(..16).unwrap_or(&digest);
     Finding {
+        organisation: organisation.map(str::to_owned),
         id: format!("fnd-org-intel-{short}"),
         session_id: String::new(),
         device_id: device_id.to_owned(),

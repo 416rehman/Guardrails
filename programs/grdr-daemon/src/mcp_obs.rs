@@ -96,12 +96,13 @@ pub(crate) fn process_mcp_observation(
         control_point: WireControlPoint::McpBroker as i32,
         ..DecideRequestFrame::default()
     };
-    let (resolved_session, caller_principal, device_id, device_name) = {
+    let (organisation, resolved_session, caller_principal, device_id, device_name) = {
         let Ok(mut guard) = state.inner.lock() else {
             return err_resp(&obs.request_id, "GRDR-DAEM-0002", "state lock poisoned");
         };
         let resolved = resolve_caller_session(&mut guard, &synthetic_req, caller, origin, now);
         (
+            guard.enrolled_org_id.clone(),
             resolved.session_id,
             resolved.caller_principal,
             guard.device_id.clone(),
@@ -110,6 +111,7 @@ pub(crate) fn process_mcp_observation(
     };
     if !obs.fact_keys.is_empty() {
         let finding = Finding {
+            organisation,
             id: format!("fnd_mcp_{}", uuid::Uuid::now_v7().simple()),
             session_id: resolved_session.clone(),
             device_id,
