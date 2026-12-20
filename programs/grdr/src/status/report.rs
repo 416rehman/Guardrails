@@ -157,7 +157,7 @@ pub(super) fn print_status_success(
         health.active_pack_ids.join(", ")
     };
     println!(
-        "{brand_short} daemon status ({profile_label})\nDevice: {device_id} ({hostname}) | PID: {} | Epoch: {epoch} | Key custody: {key_custody_tier}\nVersion: {} | Mode: {} | Rule bundle: {} | Kill switch: {}\nEngine: {} | Uplink: {} ({uplink_state}) | Updater: {}\nPacks: {packs_count} ({}) | Active grants: {grants_count} | Receipts: {} | Discovered agents: {agent_count}",
+        "{brand_short} daemon status ({profile_label})\nDevice: {device_id} ({hostname}) | PID: {} | Epoch: {epoch} | Key custody: {key_custody_tier}\nVersion: {} | Mode: {} | Rule bundle: {} | Contained: {}\nEngine: {} | Uplink: {} ({uplink_state}) | Updater: {}\nPacks: {packs_count} ({}) | Active grants: {grants_count} | Receipts: {} | Discovered agents: {agent_count}",
         health.pid,
         health.daemon_version.as_deref().unwrap_or("unavailable"),
         enforcement_mode_label(health).unwrap_or("unavailable"),

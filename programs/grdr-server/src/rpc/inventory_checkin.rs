@@ -179,18 +179,19 @@ pub(crate) fn decode_checkin_request(
                 "Report SHA-256 hex pins within the server_tls_pins limit.",
             )
         })?;
-    let containment_acks = req
-        .containment_acks
-        .into_iter()
-        .map(proto_to_containment_ack)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|msg| {
-            bad_checkin_field(
-                "INVALID_CONTAINMENT_ACK",
-                msg,
-                "Provide an RFC 3339 enforced_at timestamp.",
-            )
-        })?;
+    let containment_acks = capped_collect(
+        req.containment_acks,
+        item_limits.containment_acks,
+        "checkin.containment_acks",
+        proto_to_containment_ack,
+    )
+    .map_err(|msg| {
+        bad_checkin_field(
+            "INVALID_CONTAINMENT_ACK",
+            msg,
+            "Provide bounded record ids with RFC 3339 enforced_at timestamps.",
+        )
+    })?;
     Ok(ModelCheckinReq {
         device_id: req.device_id,
         hostname: req.hostname,

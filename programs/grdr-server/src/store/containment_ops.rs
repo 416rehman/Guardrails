@@ -7,7 +7,7 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     AuditEntry, CodedError, ContainmentAction, ContainmentOrigin, ContainmentRecord,
@@ -16,6 +16,7 @@ use grdr_model::{
 use grdr_proto::common::CollectionKind;
 
 use crate::auth::AuthContext;
+use crate::connect_error::ApiError;
 
 use super::AppState;
 use super::StoreData;
@@ -49,6 +50,20 @@ impl AppState {
             .containments_by_org
             .entry(org_id.to_owned())
             .or_default();
+        if record.action == ContainmentAction::Freeze
+            && records.iter().any(|held| {
+                held.scope == record.scope
+                    && held.target_id == record.target_id
+                    && held.action == ContainmentAction::Kill
+                    && held.is_enforcing(now)
+            })
+        {
+            return Err(CodedError::new(
+                CODE_CONFLICT,
+                "Cannot replace an active kill with a freeze.",
+                "Release the active kill record before setting a freeze.",
+            ));
+        }
         let replaced = records
             .iter_mut()
             .find(|held| {
@@ -68,11 +83,12 @@ impl AppState {
             .map(|old| format!(", replacing {old}"))
             .unwrap_or_default();
         let summary = format!(
-            "{} {} `{}` as {}{replacing}",
+            "{} {} `{}` as {}{replacing}: {}",
             action_verb(record.action),
             record.scope.as_str(),
             record.target_id,
-            record.id
+            record.id,
+            input.reason
         );
         self.commit_containment_change(&mut guard, auth, "containment.set", &record, summary)?;
         drop(guard);
@@ -84,10 +100,30 @@ impl AppState {
         &self,
         auth: &AuthContext,
         input: ReleaseContainmentInput,
-    ) -> Result<ContainmentRecord, CodedError> {
+    ) -> Result<ContainmentRecord, ApiError> {
         let now = Timestamp::now();
         let org_id = auth.tenant_id.as_str();
         let mut guard = self.inner.write().await;
+        let scope = guard
+            .containments_by_org
+            .get(org_id)
+            .and_then(|records| {
+                records
+                    .iter()
+                    .find(|record| record.id == input.id && record.state.is_open())
+                    .map(|record| record.scope)
+            })
+            .ok_or_else(|| {
+                ApiError::from(CodedError::new(
+                    CODE_NOT_FOUND,
+                    format!(
+                        "No active containment record `{}` in this organisation.",
+                        input.id
+                    ),
+                    "List the containment records and release one that is pending or in force.",
+                ))
+            })?;
+        crate::access::require_kill_scope(self, auth, scope)?;
         let released = guard
             .containments_by_org
             .get_mut(org_id)
@@ -104,14 +140,14 @@ impl AppState {
                 record.clone()
             })
             .ok_or_else(|| {
-                CodedError::new(
+                ApiError::from(CodedError::new(
                     CODE_NOT_FOUND,
                     format!(
                         "No active containment record `{}` in this organisation.",
                         input.id
                     ),
                     "List the containment records and release one that is pending or in force.",
-                )
+                ))
             })?;
         let summary = format!(
             "Released {} `{}` ({}): {}",
@@ -205,6 +241,13 @@ fn owned_target(
     local: bool,
 ) -> Result<String, CodedError> {
     let target = input.target_id.trim();
+    if target == "*" && input.scope != KillScope::Organisation {
+        return Err(CodedError::new(
+            CODE_INVALID_INPUT,
+            "Wildcard target `*` is only valid for organisation scope.",
+            "Specify a concrete device or session id, or use organisation scope.",
+        ));
+    }
     let owned = match input.scope {
         KillScope::Organisation => target == "*" || target == org_id,
         KillScope::Device => org_owns_device(guard, org_id, target, local),

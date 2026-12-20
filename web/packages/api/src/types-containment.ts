@@ -44,6 +44,16 @@ export interface ReleaseContainmentRequest {
   typed_text?: string;
 }
 
-export function isContainmentActive(record: ContainmentRecord): boolean {
-  return record.status === "pending" || record.status === "in_force";
+export function isContainmentActive(
+  record: ContainmentRecord,
+  nowMs: number = Date.now(),
+): boolean {
+  if (record.status !== "pending" && record.status !== "in_force") {
+    return false;
+  }
+  if (record.expires_at === null) {
+    return true;
+  }
+  const expiresMs = Date.parse(record.expires_at);
+  return Number.isNaN(expiresMs) ? true : expiresMs > nowMs;
 }

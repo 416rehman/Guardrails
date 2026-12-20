@@ -5,7 +5,7 @@
 //! What a device receives and confirms, and the sweep that expires records and raises a Finding
 //! for a record no device confirmed within `kill_delivery_max_s` (design/18, D-30).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -17,7 +17,7 @@ use grdr_model::{
 };
 use grdr_proto::common::CollectionKind;
 
-use super::{AppState, StoreData};
+use super::{AppState, MAX_RETAINED_EVENTS, StoreData};
 
 const SWEEP_AGENT: &str = "grdr-server";
 
@@ -51,18 +51,38 @@ pub(super) fn apply_acks(
     acks: &[ContainmentAck],
     now: Timestamp,
 ) -> Vec<ContainmentRecord> {
+    if acks.is_empty() {
+        return Vec::new();
+    }
+    let max_acks = grdr_model::proto_conv::containment_limits()
+        .map(|limits| limits.1)
+        .unwrap_or(usize::MAX);
     let sessions = device_sessions(guard, org_id, device_id, now);
     let session_ids: Vec<&str> = sessions.iter().map(String::as_str).collect();
     let Some(records) = guard.containments_by_org.get_mut(org_id) else {
         return Vec::new();
     };
+    let open_index: BTreeMap<String, usize> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| record.state.is_open())
+        .map(|(idx, record)| (record.id.clone(), idx))
+        .collect();
+    let mut seen_ids = BTreeSet::new();
     let mut changed = Vec::new();
     for ack in acks {
-        let Some(record) = records.iter_mut().find(|record| record.id == ack.record_id) else {
+        if !seen_ids.insert(ack.record_id.as_str()) {
+            continue;
+        }
+        let Some(&idx) = open_index.get(ack.record_id.as_str()) else {
+            continue;
+        };
+        let Some(record) = records.get_mut(idx) else {
             continue;
         };
         if !record.applies_to_device(device_id, &session_ids, now)
             || record.is_acknowledged_by(device_id)
+            || record.device_acks.len() >= max_acks
         {
             continue;
         }
@@ -79,8 +99,8 @@ pub(super) fn apply_acks(
     changed
 }
 
-/// The sessions the server has seen on `device_id`, looked up only while the organisation holds a
-/// session record, so a check-in costs nothing extra otherwise.
+/// The sessions of `org_id` recorded on `device_id`, looked up only while the organisation holds
+/// an enforcing session record so ordinary check-ins do no extra work.
 fn device_sessions(
     guard: &StoreData,
     org_id: &str,
@@ -95,20 +115,25 @@ fn device_sessions(
         return BTreeSet::new();
     }
     guard
-        .attempts
-        .iter()
-        .filter(|attempt| attempt.device_id == device_id)
-        .map(|attempt| attempt.session_id.clone())
-        .collect()
+        .session_devices_by_org
+        .get(org_id)
+        .map(|sessions| {
+            sessions
+                .iter()
+                .filter(|(_, devices)| devices.contains(device_id))
+                .map(|(session_id, _)| session_id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-fn session_devices(guard: &StoreData, session_id: &str) -> BTreeSet<String> {
+fn session_devices(guard: &StoreData, org_id: &str, session_id: &str) -> BTreeSet<String> {
     guard
-        .attempts
-        .iter()
-        .filter(|attempt| attempt.session_id == session_id)
-        .map(|attempt| attempt.device_id.clone())
-        .collect()
+        .session_devices_by_org
+        .get(org_id)
+        .and_then(|sessions| sessions.get(session_id))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The devices of `org_id` that must confirm `record`.
@@ -121,14 +146,15 @@ fn expected_devices(guard: &StoreData, org_id: &str, record: &ContainmentRecord)
             .map(|d| d.id.clone())
             .filter(in_org)
             .collect(),
-        KillScope::Device if record.target_id == "*" => guard
-            .devices
-            .iter()
-            .map(|d| d.id.clone())
-            .filter(in_org)
-            .collect(),
-        KillScope::Device => vec![record.target_id.clone()],
-        KillScope::Session => session_devices(guard, &record.target_id)
+        KillScope::Device => {
+            let target = record.target_id.clone();
+            if in_org(&target) {
+                vec![target]
+            } else {
+                Vec::new()
+            }
+        }
+        KillScope::Session => session_devices(guard, org_id, &record.target_id)
             .into_iter()
             .filter(in_org)
             .collect(),
@@ -195,7 +221,8 @@ impl AppState {
             i64::try_from(self.limits.uplink.schedule.kill_delivery_max_s).unwrap_or(i64::MAX);
         let mut guard = self.inner.write().await;
         let mut expired: Vec<(String, ContainmentRecord)> = Vec::new();
-        let mut findings: Vec<Finding> = Vec::new();
+        let mut raised: Vec<(String, Finding)> = Vec::new();
+        let mut pruned = false;
         let orgs: Vec<String> = guard.containments_by_org.keys().cloned().collect();
         for org_id in orgs {
             let overdue =
@@ -203,34 +230,27 @@ impl AppState {
             for (record, waited_s) in overdue {
                 for device_id in expected_devices(&guard, &org_id, &record) {
                     let finding_id = delivery_finding_id(&record.id, &device_id);
-                    let known = guard
-                        .findings
-                        .iter()
-                        .chain(&findings)
-                        .any(|f| f.id == finding_id);
+                    let known = guard.findings.iter().any(|f| f.id == finding_id)
+                        || raised.iter().any(|(_, f)| f.id == finding_id);
                     if !known && !record.is_acknowledged_by(&device_id) {
-                        findings.push(delivery_finding(&guard, &record, &device_id, waited_s, now));
+                        raised.push((
+                            org_id.clone(),
+                            delivery_finding(&guard, &record, &device_id, waited_s, now),
+                        ));
                     }
                 }
             }
+            pruned |= prune_closed_records(&mut guard, &org_id);
+            pruned |= guard.prune_session_devices(&org_id);
         }
-        if expired.is_empty() && findings.is_empty() {
+        if expired.is_empty() && raised.is_empty() && !pruned {
             return Ok(());
         }
         for (org_id, record) in &expired {
             guard.audit.insert(0, expiry_audit(org_id, record, now));
         }
-        let raised: Vec<(String, Finding)> = findings
-            .iter()
-            .map(|finding| {
-                (
-                    guard.org_for_device(&finding.device_id).to_owned(),
-                    finding.clone(),
-                )
-            })
-            .collect();
-        for finding in findings.into_iter().rev() {
-            guard.findings.insert(0, finding);
+        for (_, finding) in raised.iter().rev() {
+            guard.findings.insert(0, finding.clone());
         }
         self.persist_store(&guard)?;
         drop(guard);
@@ -328,6 +348,25 @@ fn expire_and_collect_overdue(
         }
     }
     overdue
+}
+
+fn prune_closed_records(guard: &mut StoreData, org_id: &str) -> bool {
+    let Some(records) = guard.containments_by_org.get_mut(org_id) else {
+        return false;
+    };
+    let before = records.len();
+    let mut closed_kept = 0_usize;
+    records.retain(|record| {
+        if record.state.is_open() {
+            return true;
+        }
+        if closed_kept < MAX_RETAINED_EVENTS {
+            closed_kept = closed_kept.saturating_add(1);
+            return true;
+        }
+        false
+    });
+    records.len() < before
 }
 
 fn expiry_audit(org_id: &str, record: &ContainmentRecord, now: Timestamp) -> AuditEntry {

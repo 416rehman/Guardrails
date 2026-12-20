@@ -168,23 +168,7 @@ impl AppState {
             .get(&device_id)
             .cloned()
             .unwrap_or_else(|| enrolment.org_id.clone());
-        let confirmed = if admitted {
-            match self.confirm_containments(
-                &mut guard,
-                &device_org,
-                &device_id,
-                &req.containment_acks,
-                now,
-            ) {
-                Ok(confirmed) => confirmed,
-                Err(err) => {
-                    return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        let (packs, grants, containments) = {
+        let (confirmed, packs, grants, containments) = {
             let code_before = previous
                 .as_ref()
                 .and_then(|d| d.last_refusal.as_ref().map(|r| r.code.as_str()));
@@ -247,12 +231,40 @@ impl AppState {
                 }
                 return Err(self.undo_checkin(&device_id, rollback.as_ref(), left_from, err));
             }
+            let confirmed = if admitted {
+                match self.confirm_containments(
+                    &mut guard,
+                    &device_org,
+                    &device_id,
+                    &req.containment_acks,
+                    now,
+                ) {
+                    Ok(confirmed) => confirmed,
+                    Err(err) => {
+                        if let Some(storage) = &self.storage {
+                            let _ = match &previous {
+                                Some(prev) => storage.persist_inventory_device(prev),
+                                None => storage.delete_inventory_device(&device_id),
+                            };
+                        }
+                        return Err(self.undo_checkin(
+                            &device_id,
+                            rollback.as_ref(),
+                            left_from,
+                            err,
+                        ));
+                    }
+                }
+            } else {
+                Vec::new()
+            };
             if let Some(existing) = guard.devices.iter_mut().find(|d| d.id == device_id) {
                 *existing = device.clone();
             } else {
                 guard.devices.push(device.clone());
             }
             (
+                confirmed,
                 guard
                     .packs_for(&device_org)
                     .iter()

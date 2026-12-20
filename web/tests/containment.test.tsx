@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ContainmentRecord } from "@grdr/api";
+import { isContainmentActive, type ContainmentRecord } from "@grdr/api";
 import { GrdrThemeProvider } from "@grdr/ui";
 import { normContainmentRecord } from "../packages/api/src/normalize-ops";
 import {
@@ -18,7 +18,7 @@ function record(overrides: Partial<ContainmentRecord> & { id: string }): Contain
     reason: "Suspicious tool calls",
     actor: "responder",
     issued_at: "2026-12-01T10:00:00Z",
-    expires_at: "2026-12-01T11:00:00Z",
+    expires_at: "2099-12-01T11:00:00Z",
     status: "pending",
     enforced_at: null,
     released_at: null,
@@ -111,5 +111,30 @@ describe("containment records", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain("Released");
     expect(within(rows[0]).queryByRole("button", { name: "Release" })).toBeNull();
+  });
+
+  it("treats open records past expires_at as inactive and rejects unknown wire enums or wildcards", () => {
+    const expiredOpen = record({ id: "cnt-past", expires_at: "2026-12-01T10:05:00Z" });
+    expect(isContainmentActive(expiredOpen, Date.parse("2026-12-01T10:04:59Z"))).toBe(true);
+    expect(isContainmentActive(expiredOpen, Date.parse("2026-12-01T10:05:00Z"))).toBe(false);
+
+    expect(() =>
+      normContainmentRecord({
+        id: "cnt-bad",
+        scope: "UNKNOWN_SCOPE",
+        targetId: "dev-a",
+        action: "CONTAINMENT_ACTION_FREEZE",
+        status: "CONTAINMENT_STATUS_PENDING",
+      }),
+    ).toThrow(/containment\.scope/);
+    expect(() =>
+      normContainmentRecord({
+        id: "cnt-wild",
+        scope: "KILL_SCOPE_DEVICE",
+        targetId: "*",
+        action: "CONTAINMENT_ACTION_FREEZE",
+        status: "CONTAINMENT_STATUS_PENDING",
+      }),
+    ).toThrow(/Wildcard/);
   });
 });

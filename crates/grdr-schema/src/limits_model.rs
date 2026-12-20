@@ -21,6 +21,9 @@ pub(crate) const MODEL_KEYS: &[&str] = &[
     "key_purposes",
     "server_tls_pins",
     "attempt_workload_field_bytes",
+    "containment_records",
+    "containment_acks",
+    "containment_id_bytes",
 ];
 
 /// Bounds enforced by `grdr-model` when converting API and proto messages.
@@ -43,6 +46,12 @@ pub struct ModelRepeatedItemLimits {
     pub server_tls_pins: u64,
     /// Bytes of each field of an attempt's Kubernetes workload identity.
     pub attempt_workload_field_bytes: u64,
+    /// Maximum containment records carried in an engine snapshot or load frame.
+    pub containment_records: u64,
+    /// Maximum containment acknowledgements carried in a check-in request or record.
+    pub containment_acks: u64,
+    /// Maximum byte length of a containment record id, target id, or ack device id.
+    pub containment_id_bytes: u64,
 }
 
 pub(crate) fn parse_model(sections: &SectionMap<'_>) -> Result<ModelLimits, LimitsError> {
@@ -59,6 +68,9 @@ pub(crate) fn parse_model(sections: &SectionMap<'_>) -> Result<ModelLimits, Limi
             key_purposes: req_u64(sections, s, "key_purposes")?,
             server_tls_pins: req_u64(sections, s, "server_tls_pins")?,
             attempt_workload_field_bytes: req_u64(sections, s, "attempt_workload_field_bytes")?,
+            containment_records: req_u64(sections, s, "containment_records")?,
+            containment_acks: req_u64(sections, s, "containment_acks")?,
+            containment_id_bytes: req_u64(sections, s, "containment_id_bytes")?,
         },
     })
 }
@@ -97,6 +109,18 @@ pub(crate) fn validate_model(model: &ModelLimits) -> Result<(), LimitsError> {
             "model.max_repeated_items.attempt_workload_field_bytes",
             m.attempt_workload_field_bytes,
         ),
+        (
+            "model.max_repeated_items.containment_records",
+            m.containment_records,
+        ),
+        (
+            "model.max_repeated_items.containment_acks",
+            m.containment_acks,
+        ),
+        (
+            "model.max_repeated_items.containment_id_bytes",
+            m.containment_id_bytes,
+        ),
     ] {
         ensure_positive_u64(key, value)?;
     }
@@ -127,6 +151,9 @@ mod tests {
             |l: &mut LimitsConfig| l.model.max_repeated_items.key_purposes = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.server_tls_pins = 0,
             |l: &mut LimitsConfig| l.model.max_repeated_items.attempt_workload_field_bytes = 0,
+            |l: &mut LimitsConfig| l.model.max_repeated_items.containment_records = 0,
+            |l: &mut LimitsConfig| l.model.max_repeated_items.containment_acks = 0,
+            |l: &mut LimitsConfig| l.model.max_repeated_items.containment_id_bytes = 0,
         ] {
             let mut bad = good.clone();
             mutate(&mut bad);

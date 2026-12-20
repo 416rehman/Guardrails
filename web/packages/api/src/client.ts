@@ -396,8 +396,37 @@ export const api = {
     };
   },
 
-  getContainments: async (): Promise<ContainmentRecord[]> =>
-    (await api.listContainmentsPage({ page_size: 200 })).items,
+  getContainments: async (): Promise<ContainmentRecord[]> => {
+    const MAX_PAGES = 50;
+    const seen = new Map<string, ContainmentRecord>();
+    const collectAll = async (filter: string) => {
+      let pageToken = "";
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const res = await api.listContainmentsPage({
+          page_size: 200,
+          page_token: pageToken || undefined,
+          filter,
+        });
+        for (const item of res.items) {
+          seen.set(item.id, item);
+        }
+        const next = res.page_info.next_page_token;
+        if (!next) break;
+        pageToken = next;
+      }
+    };
+    const [, , recent] = await Promise.all([
+      collectAll('status = "CONTAINMENT_STATUS_PENDING"'),
+      collectAll('status = "CONTAINMENT_STATUS_IN_FORCE"'),
+      api.listContainmentsPage({ page_size: 200 }),
+    ]);
+    for (const item of recent.items) {
+      if (!seen.has(item.id)) {
+        seen.set(item.id, item);
+      }
+    }
+    return [...seen.values()];
+  },
 
   setContainment: async (body: SetContainmentRequest): Promise<ContainmentRecord> => {
     const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.setContainment, {

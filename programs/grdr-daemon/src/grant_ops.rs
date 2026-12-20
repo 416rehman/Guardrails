@@ -307,8 +307,13 @@ pub(crate) fn apply_local_containment(
         .containments
         .iter()
         .any(|record| record.origin == ContainmentOrigin::Local);
-    if !active && held_by_fleet && !held_locally {
-        return Err("GRDR-DAEM-0004: this kill switch requires fleet control".to_owned());
+    if !active && held_by_fleet {
+        if !held_locally {
+            return Err("GRDR-DAEM-0004: this kill switch requires fleet control".to_owned());
+        }
+        tracing::warn!(
+            "local freeze released while fleet containment remains active on this device"
+        );
     }
     guard
         .containments

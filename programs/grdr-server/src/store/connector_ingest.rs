@@ -47,20 +47,21 @@ impl AppState {
                 let mut state = sessions
                     .remove(&attempt.session_id)
                     .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
-                let judged = {
+                let (org_id, judged) = {
                     let org_id = guard
                         .org_for_record(&attempt.session_id, &attempt.device_id)
                         .to_owned();
                     let packs = guard.packs_for(&org_id).to_vec();
                     let containments = guard.containments_for(&org_id).to_vec();
-                    policy::evaluate_with_session(
+                    let judged = policy::evaluate_with_session(
                         &attempt,
                         &packs,
                         &mut [],
                         &containments,
                         &mut state,
                         now,
-                    )
+                    );
+                    (org_id, judged)
                 };
                 sessions.insert(attempt.session_id.clone(), state);
                 if let Some(finding) = detect::finding_from_receipt(&judged, &attempt.device_name)
@@ -79,6 +80,12 @@ impl AppState {
                         "Check the server signing key.",
                     )
                 })?;
+                guard.record_session_device(
+                    &org_id,
+                    &attempt.session_id,
+                    &attempt.device_id,
+                    receipt.root_session_id.as_deref(),
+                );
                 guard.attempts.push(attempt);
                 guard.receipts.push(receipt);
                 taken = taken.saturating_add(1);

@@ -233,6 +233,7 @@ impl StatelessEngine {
             &self.trusted_keys,
             self.enforce_signatures,
         )?;
+        let containments = decode_containments(&bundle.containment_blobs, max_blob_bytes)?;
 
         let new_bundle = build_verified_bundle(
             "daemon-bundle".to_owned(),
@@ -266,7 +267,6 @@ impl StatelessEngine {
             .map_err(|err| EngineError::InvalidBundle(format!("policy reload failed: {err}")))?;
         self.bundle = new_bundle;
 
-        let containments = decode_containments(&bundle.containment_blobs, max_blob_bytes)?;
         self.policy
             .step(
                 EngineInput::UpdateContainments { containments },

@@ -3,6 +3,7 @@
 
 use grdr_proto::common as pb;
 
+use super::bounds::{capped_collect, model_repeated_item_limits};
 use super::enums::{kill_scope_to_proto, proto_to_kill_scope};
 use super::resources::parse_ts;
 use crate::{
@@ -115,17 +116,22 @@ pub fn proto_to_containment(record: pb::ContainmentRecord) -> Result<Containment
             return Err("containment record has no status".to_owned());
         }
     };
-    let device_acks = record
-        .device_acks
-        .iter()
-        .map(|ack| {
+    let limits = model_repeated_item_limits()?;
+    let max_acks = limits.containment_acks;
+    let max_acks_usize = usize::try_from(max_acks).unwrap_or(usize::MAX);
+    let max_id_bytes = usize::try_from(limits.containment_id_bytes).unwrap_or(usize::MAX);
+    let device_acks = capped_collect(
+        record.device_acks,
+        max_acks,
+        "containment.device_acks",
+        |ack| {
             Ok(ContainmentDeviceAck {
-                device_id: ack.device_id.clone(),
+                device_id: ack.device_id,
                 enforced_at: parse_ts(&ack.enforced_at)?,
             })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(ContainmentRecord {
+        },
+    )?;
+    let parsed = ContainmentRecord {
         scope: proto_to_kill_scope(record.scope)
             .ok_or_else(|| "containment record has no scope".to_owned())?,
         action: proto_to_containment_action(record.action)
@@ -140,7 +146,9 @@ pub fn proto_to_containment(record: pb::ContainmentRecord) -> Result<Containment
         actor: record.actor,
         state,
         device_acks,
-    })
+    };
+    parsed.validate_invariants(max_acks_usize, max_id_bytes)?;
+    Ok(parsed)
 }
 
 #[must_use]
@@ -152,6 +160,13 @@ pub fn containment_ack_to_proto(ack: &ContainmentAck) -> pb::ContainmentAck {
 }
 
 pub fn proto_to_containment_ack(ack: pb::ContainmentAck) -> Result<ContainmentAck, String> {
+    let limits = model_repeated_item_limits()?;
+    let max_id_bytes = usize::try_from(limits.containment_id_bytes).unwrap_or(usize::MAX);
+    if ack.record_id.trim().is_empty() || ack.record_id.len() > max_id_bytes {
+        return Err(format!(
+            "containment ack record_id must be 1..={max_id_bytes} bytes"
+        ));
+    }
     Ok(ContainmentAck {
         enforced_at: parse_ts(&ack.enforced_at)?,
         record_id: ack.record_id,

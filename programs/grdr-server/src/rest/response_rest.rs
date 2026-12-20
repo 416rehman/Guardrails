@@ -97,23 +97,13 @@ pub async fn containment_action(
         Ok(v) => v.unwrap_or_default(),
         Err(msg) => return bad_arg(&msg),
     };
-    let held = state
-        .list_containments_for(&auth.tenant_id)
-        .await
-        .into_iter()
-        .find(|record| record.id == id);
-    if let Some(record) = &held
-        && let Err(err) = crate::access::require_kill_scope(&state, &auth, record.scope)
-    {
-        return api_error_json_response(&err);
-    }
     let input = ReleaseContainmentInput {
         id: id.to_owned(),
         reason,
     };
     match state.release_containment_as(&auth, input).await {
         Ok(record) => Json(json!({ "containment": containment_to_proto(&record) })).into_response(),
-        Err(err) => api_error_json_response(&err.into()),
+        Err(err) => api_error_json_response(&err),
     }
 }
 

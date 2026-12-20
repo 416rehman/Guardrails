@@ -311,14 +311,6 @@ pub async fn release_containment(
         state,
         request,
         |state, auth, req: ReleaseContainmentRequest| async move {
-            let held = state
-                .list_containments_for(&auth.tenant_id)
-                .await
-                .into_iter()
-                .find(|record| record.id == req.id);
-            if let Some(record) = &held {
-                crate::access::require_kill_scope(&state, &auth, record.scope)?;
-            }
             let record = state
                 .release_containment_as(
                     &auth,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import { enumWireValue } from "./enum_helpers";
+import { enumWireValue, requireEnumWireValue } from "./enum_helpers";
 import {
   CONTAINMENT_ACTION_VALUES,
   CONTAINMENT_STATUS_VALUES,
@@ -228,13 +228,28 @@ export function normIncident(raw: RawRecord): Incident {
 }
 
 export function normContainmentRecord(raw: RawRecord): ContainmentRecord {
-  const scope = enumWireValue(KILL_SCOPE_VALUES, raw.scope, "device") as KillScope;
-  const action = enumWireValue(CONTAINMENT_ACTION_VALUES, raw.action, "freeze") as ContainmentAction;
-  const status = enumWireValue(CONTAINMENT_STATUS_VALUES, raw.status, "pending") as ContainmentStatus;
+  const scope = requireEnumWireValue(KILL_SCOPE_VALUES, raw.scope, "containment.scope") as KillScope;
+  const action = requireEnumWireValue(
+    CONTAINMENT_ACTION_VALUES,
+    raw.action,
+    "containment.action",
+  ) as ContainmentAction;
+  const status = requireEnumWireValue(
+    CONTAINMENT_STATUS_VALUES,
+    raw.status,
+    "containment.status",
+  ) as ContainmentStatus;
+  const targetId = str(raw.targetId ?? raw.target_id).trim();
+  if (!targetId) {
+    throw new Error("Missing containment target_id");
+  }
+  if (scope !== "organisation" && targetId === "*") {
+    throw new Error("Wildcard containment target_id is only valid for organisation scope");
+  }
   return {
     id: str(raw.id),
     scope,
-    target_id: str(raw.targetId ?? raw.target_id, "*"),
+    target_id: targetId,
     action,
     reason: str(raw.reason),
     actor: str(raw.actor),

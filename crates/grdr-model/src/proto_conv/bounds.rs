@@ -92,3 +92,13 @@ pub fn proto_to_spki_pins(pins: Vec<String>) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
+
+/// `(max_records, max_acks, max_id_bytes)` from `[model.max_repeated_items]`.
+pub fn containment_limits() -> Result<(usize, usize, usize), String> {
+    let limits = model_repeated_item_limits()?;
+    Ok((
+        usize::try_from(limits.containment_records).unwrap_or(usize::MAX),
+        usize::try_from(limits.containment_acks).unwrap_or(usize::MAX),
+        usize::try_from(limits.containment_id_bytes).unwrap_or(usize::MAX),
+    ))
+}

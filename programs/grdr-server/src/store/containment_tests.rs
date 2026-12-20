@@ -6,7 +6,7 @@
 
 use axum::Router;
 use grdr_model::SigningKeypairExt as _;
-use grdr_model::error::CODE_NOT_FOUND;
+use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND};
 use grdr_model::{
     ActionAttempt, ActionClass, ContainmentAck, ContainmentAction, ContainmentRecord,
     ContainmentState, ControlPoint, DeviceCheckinRequest, DeviceCheckinResponse, InstallProfile,
@@ -252,6 +252,9 @@ async fn session_scope_reaches_only_devices_running_that_session() {
     let (a, b) = (fleet.device("dev-a").await, fleet.device("dev-b").await);
     {
         let mut guard = fleet.state.inner.write().await;
+        guard.record_session_device(DEFAULT_TENANT, "sess-1", &a.id, None);
+        guard.record_session_device(DEFAULT_TENANT, "sess-2", &a.id, None);
+        guard.record_session_device(DEFAULT_TENANT, "sess-3", &b.id, None);
         guard.attempts.push(attempt(&a.id, "sess-1"));
         guard.attempts.push(attempt(&a.id, "sess-2"));
         guard.attempts.push(attempt(&b.id, "sess-3"));
@@ -431,6 +434,155 @@ async fn refuses_a_freeze_without_a_duration_a_foreign_target_and_an_unknown_rel
         )
         .await
         .unwrap_err();
-    assert_eq!(unknown.code, CODE_NOT_FOUND);
+    assert_eq!(unknown.http_status(), axum::http::StatusCode::NOT_FOUND);
     assert!(fleet.records().await.is_empty());
+}
+
+#[tokio::test]
+async fn session_containment_survives_attempts_ring_eviction_and_covers_root_lineage() {
+    let fleet = Fleet::new();
+    let (a, b) = (fleet.device("dev-a").await, fleet.device("dev-b").await);
+    let now = Timestamp::now();
+    {
+        let mut guard = fleet.state.inner.write().await;
+        let child = attempt(&a.id, "sess-child");
+        let mut receipt = grdr_core::policy::evaluate(&child, &[], &[], &[], now);
+        receipt.root_session_id = Some("sess-root".into());
+        super::decision_state::record_attempt_and_receipt(&mut guard, child, receipt, now);
+        for i in 0..super::MAX_RETAINED_EVENTS.saturating_add(10) {
+            let noise = attempt(&b.id, &format!("sess-noise-{i}"));
+            let noise_receipt = grdr_core::policy::evaluate(&noise, &[], &[], &[], now);
+            super::decision_state::record_attempt_and_receipt(
+                &mut guard,
+                noise,
+                noise_receipt,
+                now,
+            );
+        }
+        assert!(
+            !guard
+                .attempts
+                .iter()
+                .any(|entry| entry.session_id == "sess-child"),
+            "original attempt must be evicted from the retained ring"
+        );
+    }
+
+    let root_record = fleet.freeze_session("sess-root").await;
+    let child_record = fleet.freeze_session("sess-child").await;
+    let reply_a = fleet.check_in(&a, Vec::new()).await;
+    assert_eq!(
+        ids(&reply_a),
+        [child_record.id.as_str(), root_record.id.as_str()]
+    );
+    assert!(fleet.check_in(&b, Vec::new()).await.containments.is_empty());
+
+    fleet
+        .check_in(
+            &a,
+            vec![ContainmentAck {
+                record_id: root_record.id.clone(),
+                enforced_at: now,
+            }],
+        )
+        .await;
+    assert!(matches!(
+        fleet.record(&root_record.id).await.state,
+        ContainmentState::InForce { .. }
+    ));
+
+    let bound = i64::try_from(fleet.state.limits.uplink.schedule.kill_delivery_max_s).unwrap();
+    fleet
+        .state
+        .sweep_containments(after(child_record.issued_at, bound.saturating_add(1)))
+        .await
+        .unwrap();
+    let guard = fleet.state.inner.read().await;
+    let child_findings: Vec<_> = guard
+        .findings
+        .iter()
+        .filter(|finding| finding.target == child_record.id)
+        .collect();
+    assert_eq!(child_findings.len(), 1);
+    assert_eq!(child_findings[0].device_id, a.id);
+}
+
+#[tokio::test]
+async fn rejects_wildcard_target_on_device_and_session_scopes() {
+    let fleet = Fleet::new();
+    for scope in [KillScope::Device, KillScope::Session] {
+        let err = fleet
+            .state
+            .set_containment_as(
+                &responder(),
+                SetContainmentInput {
+                    action: ContainmentAction::Freeze,
+                    scope,
+                    target_id: "*".into(),
+                    reason: "wildcard".into(),
+                    duration_minutes: Some(15),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, CODE_INVALID_INPUT);
+    }
+    assert!(fleet.records().await.is_empty());
+}
+
+#[tokio::test]
+async fn refuses_replacing_active_kill_with_freeze() {
+    let fleet = Fleet::new();
+    let dev = fleet.device("dev-kill").await;
+    let kill = fleet
+        .state
+        .set_containment_as(
+            &responder(),
+            SetContainmentInput {
+                action: ContainmentAction::Kill,
+                scope: KillScope::Device,
+                target_id: dev.id.clone(),
+                reason: "incident".into(),
+                duration_minutes: None,
+            },
+        )
+        .await
+        .expect("kill");
+    let err = fleet
+        .state
+        .set_containment_as(
+            &responder(),
+            SetContainmentInput {
+                action: ContainmentAction::Freeze,
+                scope: KillScope::Device,
+                target_id: dev.id.clone(),
+                reason: "downgrade".into(),
+                duration_minutes: Some(30),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, CODE_CONFLICT);
+    assert!(fleet.record(&kill.id).await.state.is_open());
+}
+
+#[tokio::test]
+async fn release_containment_checks_scope_under_lock() {
+    let fleet = Fleet::new();
+    let org_freeze = fleet.freeze(KillScope::Organisation, "*").await;
+    let mut scoped_only = responder();
+    scoped_only.roles = vec!["analyst".into()];
+    let err = fleet
+        .state
+        .release_containment_as(
+            &scoped_only,
+            ReleaseContainmentInput {
+                id: org_freeze.id.clone(),
+                reason: "unauthorised".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.http_status(), axum::http::StatusCode::FORBIDDEN);
+    assert!(fleet.record(&org_freeze.id).await.state.is_open());
 }

@@ -24,6 +24,12 @@ pub(crate) fn record_attempt_and_receipt(
         .to_owned();
     record_receipt_side_effects(guard, &org_id, &attempt.device_name, &receipt, now);
 
+    guard.record_session_device(
+        &org_id,
+        &attempt.session_id,
+        &attempt.device_id,
+        receipt.root_session_id.as_deref(),
+    );
     guard.attempts.push(attempt);
     guard.receipts.push(receipt);
     trim_retained(guard);

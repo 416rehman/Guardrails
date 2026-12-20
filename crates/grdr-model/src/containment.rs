@@ -97,6 +97,16 @@ impl ContainmentAction {
     }
 }
 
+impl ContainmentOrigin {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Local => "local",
+        }
+    }
+}
+
 impl ContainmentState {
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
@@ -201,14 +211,55 @@ impl ContainmentRecord {
     ) -> bool {
         self.is_enforcing(now)
             && match self.scope {
-                KillScope::Session => {
-                    self.target_id == "*"
-                        || device_session_ids
-                            .iter()
-                            .any(|session_id| self.targets(session_id, device_id))
-                }
+                KillScope::Session => device_session_ids
+                    .iter()
+                    .any(|session_id| self.targets(session_id, device_id)),
                 KillScope::Device | KillScope::Organisation => self.targets("", device_id),
             }
+    }
+
+    /// Validates record field bounds and `action`/`expires_at` consistency.
+    pub fn validate_invariants(
+        &self,
+        max_device_acks: usize,
+        max_id_bytes: usize,
+    ) -> Result<(), String> {
+        if self.id.trim().is_empty() || self.id.len() > max_id_bytes {
+            return Err(format!(
+                "containment record id must be 1..={max_id_bytes} bytes"
+            ));
+        }
+        if self.target_id.trim().is_empty() || self.target_id.len() > max_id_bytes {
+            return Err(format!(
+                "containment record target_id must be 1..={max_id_bytes} bytes"
+            ));
+        }
+        if self.scope != KillScope::Organisation && self.target_id == "*" {
+            return Err("wildcard target_id `*` is only valid for organisation scope".to_owned());
+        }
+        match (self.action, self.expires_at) {
+            (ContainmentAction::Freeze, None) => {
+                return Err("freeze containment record requires expires_at".to_owned());
+            }
+            (ContainmentAction::Kill, Some(_)) => {
+                return Err("kill containment record must not set expires_at".to_owned());
+            }
+            (ContainmentAction::Freeze, Some(_)) | (ContainmentAction::Kill, None) => {}
+        }
+        if self.device_acks.len() > max_device_acks {
+            return Err(format!(
+                "containment record has {} device_acks, exceeding limit {max_device_acks}",
+                self.device_acks.len()
+            ));
+        }
+        for ack in &self.device_acks {
+            if ack.device_id.trim().is_empty() || ack.device_id.len() > max_id_bytes {
+                return Err(format!(
+                    "containment device_ack device_id must be 1..={max_id_bytes} bytes"
+                ));
+            }
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -226,8 +277,8 @@ impl ContainmentRecord {
     fn targets(&self, session_id: &str, device_id: &str) -> bool {
         match self.scope {
             KillScope::Organisation => true,
-            KillScope::Device => self.target_id == "*" || self.target_id == device_id,
-            KillScope::Session => self.target_id == "*" || self.target_id == session_id,
+            KillScope::Device => self.target_id == device_id,
+            KillScope::Session => self.target_id == session_id,
         }
     }
 }
@@ -247,19 +298,27 @@ pub fn blocking_for<'a>(
         .max_by_key(|record| (record.action == ContainmentAction::Kill, record.issued_at))
 }
 
-/// Whether two sets hold the same targets in the same way, ignoring lifecycle bookkeeping: a record
-/// moving from pending to in force changes no decision.
+/// Whether two sets hold the same targets in the same open/closed state, ignoring
+/// pending-to-in-force bookkeeping.
 #[must_use]
 pub fn holds_equal(a: &[ContainmentRecord], b: &[ContainmentRecord]) -> bool {
     fn hold(
         record: &ContainmentRecord,
-    ) -> (&str, KillScope, &str, ContainmentAction, Option<Timestamp>) {
+    ) -> (
+        &str,
+        KillScope,
+        &str,
+        ContainmentAction,
+        Option<Timestamp>,
+        bool,
+    ) {
         (
             &record.id,
             record.scope,
             &record.target_id,
             record.action,
             record.expires_at,
+            record.state.is_open(),
         )
     }
     let mut left: Vec<_> = a.iter().map(hold).collect();
@@ -340,5 +399,39 @@ mod tests {
         let picked = blocking_for(&records, "sess-1", "dev-1", now).expect("a record blocks");
         assert_eq!(picked.id, "c1");
         assert!(blocking_for(&records, "sess-1", "dev-2", now).is_none());
+    }
+
+    #[test]
+    fn wildcard_targets_are_rejected_for_device_and_session_scopes() {
+        let now = at(1_700_000_000);
+        let dev_wild = freeze("c-dev", KillScope::Device, "*", 1_700_003_600);
+        let sess_wild = freeze("c-sess", KillScope::Session, "*", 1_700_003_600);
+        assert!(!dev_wild.applies_to_device("dev-1", &["sess-1"], now));
+        assert!(!dev_wild.is_active_for("sess-1", "dev-1", now));
+        assert!(dev_wild.validate_invariants(16, 128).is_err());
+        assert!(!sess_wild.applies_to_device("dev-1", &["sess-1"], now));
+        assert!(!sess_wild.is_active_for("sess-1", "dev-1", now));
+        assert!(sess_wild.validate_invariants(16, 128).is_err());
+    }
+
+    #[test]
+    fn holds_equal_distinguishes_open_from_closed_records() {
+        let now = at(1_700_000_000);
+        let pending = freeze("c1", KillScope::Device, "dev-1", 1_700_003_600);
+        let mut in_force = pending.clone();
+        in_force.state = ContainmentState::InForce { enforced_at: now };
+        assert!(holds_equal(
+            std::slice::from_ref(&pending),
+            std::slice::from_ref(&in_force),
+        ));
+        let mut released = pending.clone();
+        released.state = ContainmentState::Released {
+            released_at: now,
+            released_by: "responder".into(),
+        };
+        assert!(!holds_equal(
+            std::slice::from_ref(&pending),
+            std::slice::from_ref(&released),
+        ));
     }
 }

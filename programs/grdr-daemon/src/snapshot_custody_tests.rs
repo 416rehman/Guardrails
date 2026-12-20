@@ -238,7 +238,7 @@ fn planted_trust_loads_when_sealed_and_never_when_unsealed() {
 
 #[test]
 fn unsealed_state_in_a_data_dir_that_never_ran_is_refused_without_creating_custody() {
-    for schema_version in [1, 2, SNAPSHOT_SCHEMA_VERSION] {
+    for schema_version in [1, 2, 3, SNAPSHOT_SCHEMA_VERSION] {
         let dirs = Dirs::create();
         let snapshot_dir = dirs.data.join(SNAPSHOT_DIR_NAME);
         for dir in [&dirs.data, &snapshot_dir] {

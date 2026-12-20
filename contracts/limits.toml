@@ -837,6 +837,9 @@ artifact_risk_flags = 64
 key_purposes = 32
 server_tls_pins = 4
 attempt_workload_field_bytes = 512
+containment_records = 1024
+containment_acks = 1024
+containment_id_bytes = 128
 
 # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
 [docs]

@@ -45,8 +45,8 @@ pub use crate::snapshot_seal::{
     SnapshotSealConfig, persisted_snapshot_state,
 };
 
-/// The version the store writes. Version 3 introduces AEAD sealing and high-water mark generation binding.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
+/// Version 4 requires persisted `containments` so older snapshots fail closed without dropping kills.
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 4;
 const SNAPSHOT_FILE: &str = "state.json";
 const DEFAULT_SNAPSHOT_HWM_FILE: &str = "snapshot-hwm.sig";
 const DEFAULT_SNAPSHOT_AEAD_DOMAIN: &str = "grdr.local.snapshot.default-aead.v1";
@@ -102,7 +102,6 @@ pub struct PersistedDaemonSnapshot {
     pub trusted_keys: Vec<TrustedKeyInfo>,
     #[serde(default)]
     pub operator_pins: Vec<OperatorPin>,
-    #[serde(default)]
     pub containments: Vec<ContainmentRecord>,
     pub attempts: Vec<ActionAttempt>,
     pub receipts: Vec<DecisionReceipt>,
@@ -1048,7 +1047,7 @@ mod tests {
         let err = store.load_snapshot().unwrap_err();
         assert_eq!(err.code(), CODE_STORE_MISSING_SEAL);
 
-        for version in [0, 1, 2, SNAPSHOT_SCHEMA_VERSION + 1] {
+        for version in [0, 1, 2, 3, SNAPSHOT_SCHEMA_VERSION + 1] {
             let bad = base_snapshot(version, "dev-1");
             fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
             assert!(

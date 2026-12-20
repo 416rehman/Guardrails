@@ -15,7 +15,9 @@ use super::compiler::{CompileOptions, CompiledPolicyBundle, compile_packs_with_o
 use super::engine_bundle::{
     compile_verified_bundle, profile_layer, verify_grant_signature_for_bundle,
 };
-use super::engine_snapshot::{compute_snapshot_mac, parse_note_epoch, validate_snapshot_envelope};
+use super::engine_snapshot::{
+    compute_snapshot_mac, parse_note_epoch, validate_containments, validate_snapshot_envelope,
+};
 use super::engine_types::{
     EngineInput, EngineOutput, EngineSnapshot, InterestSet, SessionSnapshotEntry, VerifiedBundle,
 };
@@ -191,6 +193,8 @@ impl Engine {
                 })
             }
             EngineInput::UpdateContainments { containments } => {
+                let limits = load_containment_limits()?;
+                validate_containments(&containments, limits.0, limits.1, limits.2)?;
                 self.containments = containments;
                 self.verdict_cache.clear();
                 self.session_state_seq = self.session_state_seq.saturating_add(1);
@@ -311,6 +315,7 @@ impl Engine {
         now: Timestamp,
     ) -> Result<Self, PolicyError> {
         let session_join_limits = load_session_join_limits()?;
+        let containment_limits = load_containment_limits()?;
         validate_snapshot_envelope(
             &bundle,
             &snapshot,
@@ -318,6 +323,7 @@ impl Engine {
             MAX_ACTIVE_GRANTS,
             session_join_limits.max_tracked_sessions,
             MAX_SPENT_TOMBSTONES,
+            containment_limits,
         )?;
         let mut engine =
             Self::load_with_session_join_limits(bundle, *snapshot_key, session_join_limits, now)?;
@@ -500,4 +506,13 @@ impl Engine {
 
 fn load_session_join_limits() -> Result<EndpointSessionJoinLimits, PolicyError> {
     Ok(super::caps::cached_limits()?.endpoint.session_join.clone())
+}
+
+fn load_containment_limits() -> Result<(usize, usize, usize), PolicyError> {
+    let m = &super::caps::cached_limits()?.model.max_repeated_items;
+    Ok((
+        usize::try_from(m.containment_records).unwrap_or(usize::MAX),
+        usize::try_from(m.containment_acks).unwrap_or(usize::MAX),
+        usize::try_from(m.containment_id_bytes).unwrap_or(usize::MAX),
+    ))
 }
