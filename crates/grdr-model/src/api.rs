@@ -286,6 +286,9 @@ pub struct DeviceCheckinResponse {
     pub org_intel_packs: Vec<crate::org_intel::SignedOrgIntelPack>,
 }
 
+/// The agent name of an action no agent claims.
+pub const UNATTRIBUTED_AGENT: &str = "unknown-agent";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecideInput {
     pub session_id: Option<String>,
@@ -421,7 +424,7 @@ impl DecideInput {
                 .filter(|n| !n.trim().is_empty())
                 .unwrap_or_else(|| default_device_name.into()),
             agent_name: if self.agent_name.trim().is_empty() {
-                "claude-code".into()
+                UNATTRIBUTED_AGENT.into()
             } else {
                 self.agent_name
             },

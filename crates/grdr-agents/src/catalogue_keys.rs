@@ -9,11 +9,12 @@ use std::collections::BTreeMap;
 use grdr_discover::yaml::YamlValue;
 use grdr_model::CodedError;
 
+use crate::catalogue_model_cred::{MODEL_CREDENTIAL_KEYS, VENDOR_LOGIN_KEYS};
 use crate::catalogue_parse::cat_err;
 
 pub const CATALOGUE_SCHEMA: &str = "grdr.catalogue/v1alpha1";
 
-const TOP_KEYS: [&str; 16] = [
+const TOP_KEYS: [&str; 17] = [
     "schema",
     "id",
     "aliases",
@@ -24,6 +25,7 @@ const TOP_KEYS: [&str; 16] = [
     "support_tier",
     "icon",
     "macos_sandbox",
+    "model_credential",
     "surfaces",
     "declared_action_classes",
     "containment_default",
@@ -107,6 +109,7 @@ pub(crate) fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<()
     for (block, keys) in [
         ("icon", &ICON_KEYS[..]),
         ("macos_sandbox", &MACOS_SANDBOX_KEYS[..]),
+        ("model_credential", &MODEL_CREDENTIAL_KEYS[..]),
         ("routes", &ROUTES_KEYS[..]),
         ("hook", &HOOK_KEYS[..]),
     ] {
@@ -123,6 +126,7 @@ pub(crate) fn check_entry_keys(entry: &BTreeMap<String, YamlValue>) -> Result<()
                 ("mdm_ids", &MDM_KEYS),
                 ("observe_response", &OBSERVE_RESPONSE_KEYS),
             ],
+            "model_credential" => &[("vendor_login", &VENDOR_LOGIN_KEYS)],
             _ => &[],
         };
         for (child, child_keys) in children {

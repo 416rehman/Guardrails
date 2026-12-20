@@ -7,37 +7,49 @@
 
 use std::process::ExitCode;
 
+use crate::agent_select::{AgentScope, resolve_agent};
 use crate::{ExceptionsCommand, HookCommand, PolicyCommand, check, cli_commands, hook};
 
 pub(crate) fn hook(action: HookCommand) -> ExitCode {
     match action {
-        HookCommand::Status { agent, json } => hook::run_hook_status(&agent, json),
+        HookCommand::Status { agent, json } => {
+            match resolve_agent(agent.as_deref(), AgentScope::HookTargets) {
+                Ok(agent) => hook::run_hook_status(&agent, json),
+                Err(code) => code,
+            }
+        }
         HookCommand::Install {
             agent,
             command,
             apply,
-        } => install_hook(&agent, &command, apply),
-        HookCommand::Uninstall { agent } => uninstall_hook_as("hook uninstall", &agent),
+        } => install_hook(agent.as_deref(), &command, apply),
+        HookCommand::Uninstall { agent } => uninstall_hook_as("hook uninstall", agent.as_deref()),
     }
 }
 
 /// A preview is read-only; applying changes the agent's configuration.
-pub(crate) fn install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
+pub(crate) fn install_hook(agent: Option<&str>, command: &str, apply: bool) -> ExitCode {
     if apply && let Some(code) = check::refuse_mutating_command_from_agent("install-hook --apply") {
         return code;
     }
-    hook::run_install_hook(agent, command, apply)
+    match resolve_agent(agent, AgentScope::HookTargets) {
+        Ok(agent) => hook::run_install_hook(&agent, command, apply),
+        Err(code) => code,
+    }
 }
 
-pub(crate) fn uninstall_hook(agent: &str) -> ExitCode {
+pub(crate) fn uninstall_hook(agent: Option<&str>) -> ExitCode {
     uninstall_hook_as("uninstall-hook", agent)
 }
 
-fn uninstall_hook_as(label: &str, agent: &str) -> ExitCode {
+fn uninstall_hook_as(label: &str, agent: Option<&str>) -> ExitCode {
     if let Some(code) = check::refuse_mutating_command_from_agent(label) {
         return code;
     }
-    hook::run_uninstall_hook(agent)
+    match resolve_agent(agent, AgentScope::HookTargets) {
+        Ok(agent) => hook::run_uninstall_hook(&agent),
+        Err(code) => code,
+    }
 }
 
 pub(crate) fn policy(action: PolicyCommand) -> ExitCode {

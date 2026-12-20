@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces 5-layer workspace architecture, ARCH-006 sole crypto crate, error code registry,
 // unsafe register consistency, trust-core privileged boundary, P11 plans-lint, the D-72
-// Rust-only rule for native sources, and ARCH-009 brand literals.
+// Rust-only rule for native sources, ARCH-009 brand literals and ARCH-018 agent id literals.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -10,6 +10,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { AGENT_ALLOW_FILE, AGENT_CATALOGUE_DIR, agentIdsFromEntries, validateAgentLiterals } from "./agent-literals.mjs";
 import { BRAND_ALLOW_FILE, BRAND_LITERALS_FILE, isScannedSource, loadBrandScan, validateBrandLiterals } from "./brand-literals.mjs";
 import { stripTestItems } from "./rust-scan.mjs";
 import { parseSimpleToml } from "./toml-parse.mjs";
@@ -349,6 +350,19 @@ function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
   const planted = `pub const NAME: &str = "${brandScan.literals[0].value}";\n`;
   const brokenBrand = validateBrandLiterals([{ file: "programs/rogue/src/main.rs", content: planted }], brandScan);
   assert.ok(brokenBrand.some((e) => e.includes("ARCH-009")), "self-test must reject a planted brand literal");
+
+  const plantedAgent = [{ file: "programs/rogue/src/main.rs", content: 'const A: &str = "acme-agent";\n' }];
+  const brokenAgent = validateAgentLiterals(plantedAgent, ["acme-agent"], { schema: "grdr.agent-literals-allow.v1" });
+  assert.ok(brokenAgent.some((e) => e.includes("ARCH-018")), "self-test must reject a planted agent id literal");
+}
+
+function loadAgentIds() {
+  const entries = execFileSync("git", ["ls-files", AGENT_CATALOGUE_DIR], { cwd: ROOT, encoding: "utf8" })
+    .trim()
+    .split(/\r?\n/)
+    .filter((f) => f.endsWith(".yaml"))
+    .map((file) => ({ file, content: readFileSync(resolve(ROOT, file), "utf8") }));
+  return agentIdsFromEntries(entries);
 }
 
 function loadExtensionSources() {
@@ -391,7 +405,7 @@ function main() {
 
   runNegativeSelfTests(archCfg, registryCfg, brandScan);
   if (process.argv.includes("--self-test")) {
-    console.log("check-architecture self-tests: OK (15 assertions)");
+    console.log("check-architecture self-tests: OK (16 assertions)");
     return;
   }
 
@@ -412,6 +426,8 @@ function main() {
   const wsSet = new Set(meta.workspace_members);
   const wsPackages = meta.packages.filter((p) => wsSet.has(p.id));
   const sources = loadRepoSources();
+  const agentIds = loadAgentIds();
+  const agentAllow = parseSimpleToml(readFileSync(resolve(ROOT, AGENT_ALLOW_FILE), "utf8"));
   const trackedFiles = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
     .split(/\r?\n/)
     .filter(Boolean);
@@ -422,6 +438,7 @@ function main() {
     ...validateErrorCodes([...sources, ...loadExtensionSources()], registryCfg),
     ...validateSurfacesAndUnsafe(wsPackages, surfacesCfg, unsafeCfg, sources),
     ...validateNativeSources(trackedFiles),
+    ...validateAgentLiterals(sources, agentIds, agentAllow),
     ...validateBrandLiterals(
       trackedFiles
         .filter((file) => isScannedSource(file, brandScan))

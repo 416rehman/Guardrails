@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::detect::config_parse::summarize_config;
+use crate::detect::version_gates::{PROJECT_BYPASS_GATE, VersionGates};
 
 const MAX_CONFIG_BASELINES: usize = 2_048;
 
@@ -47,7 +48,7 @@ pub enum ConfigChangeClass {
     ParseFailed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AgentAdapterVersion {
     pub major: u16,
     pub minor: u16,
@@ -132,9 +133,16 @@ impl AgentAdapterVersion {
         }
     }
 
+    /// Reads `major.minor.patch`; anything else is `None`.
     #[must_use]
-    pub fn bypass_permissions_effective_in_project_settings(&self) -> bool {
-        (self.major, self.minor, self.patch) < (2, 1, 257)
+    pub fn parse(raw: &str) -> Option<Self> {
+        let mut parts = raw.trim().split('.');
+        let version = Self::new(
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        );
+        parts.next().is_none().then_some(version)
     }
 }
 
@@ -316,12 +324,9 @@ fn inspect_structural_changes(
         None => !next.allow_rules.is_empty(),
     };
     let is_project_settings = is_project_claude_settings(canonical_path);
-    let bypass_effective = if is_project_settings {
-        agent_version
-            .is_none_or(AgentAdapterVersion::bypass_permissions_effective_in_project_settings)
-    } else {
-        true
-    };
+    let bypass_effective = !is_project_settings
+        || VersionGates::embedded()
+            .is_none_or(|gates| gates.holds(PROJECT_BYPASS_GATE, agent_version.copied()));
     if allow_added
         || (kind == MonitoredConfigKind::ClaudeSettings
             && next.has_bypass_permissions

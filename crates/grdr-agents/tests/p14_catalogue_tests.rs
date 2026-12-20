@@ -89,6 +89,11 @@ impl LocalFsPort for TestFs {
     }
 }
 
+#[allow(clippy::expect_used)]
+fn target(name: &str) -> HookTargetKind {
+    HookTargetKind::from_name(name).expect("valid hook target name")
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -451,7 +456,7 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
     let root = std::env::temp_dir().join(format!("grdr-timeout-{}", uuid::Uuid::now_v7()));
     let state_dir = root.join(".local/state/grdr");
     let dry = install_hook_in_state_dir(
-        HookTargetKind::ClaudeCode,
+        target("claude-code"),
         &root,
         &state_dir,
         "grdr-hook",
@@ -475,7 +480,7 @@ fn hook_install_reports_a_timeout_rounded_to_the_agents_unit() {
     assert_eq!(rounding.written_ms, 1000);
     assert!(auggie.preview_json.contains("\"timeout\": 1"));
     let cursor = install_hook_in_state_dir(
-        HookTargetKind::Cursor,
+        target("cursor"),
         &root,
         &state_dir,
         "grdr-hook",
@@ -526,7 +531,7 @@ fn multi_harness_hook_install_supports_codex_copilot_and_windsurf() {
     assert_eq!(missed.health, HookHealthState::NotConfigured);
 
     install_hook_in_state_dir(
-        HookTargetKind::ClaudeCode,
+        target("claude-code"),
         &root,
         &state_dir,
         "grdr-hook",
@@ -680,7 +685,7 @@ fn journal_sha_mismatch_preserves_user_edits_and_custom_root_key_installs() {
     fs::write(&cfg_path, "{\n  \"model\": \"keep-me\"\n}\n").unwrap();
 
     install_hook_in_state_dir(
-        HookTargetKind::ClaudeCode,
+        target("claude-code"),
         &root,
         &state_dir,
         "grdr-hook",
@@ -695,9 +700,8 @@ fn journal_sha_mismatch_preserves_user_edits_and_custom_root_key_installs() {
     );
     fs::write(&cfg_path, edited).unwrap();
 
-    let un =
-        uninstall_hook_in_state_dir(HookTargetKind::ClaudeCode, &root, &state_dir, None, &TestFs)
-            .unwrap();
+    let un = uninstall_hook_in_state_dir(target("claude-code"), &root, &state_dir, None, &TestFs)
+        .unwrap();
     assert_eq!(un.outcome, InstallOutcome::Applied);
     let after = fs::read_to_string(&cfg_path).unwrap();
     assert!(after.contains("\"userAdded\": true"));
@@ -850,7 +854,7 @@ fn symlink_config_or_catalogue_file_is_rejected_without_following() {
     symlink(&victim, root.join(".claude/settings.json")).unwrap();
 
     let err = install_hook_in_state_dir(
-        HookTargetKind::ClaudeCode,
+        target("claude-code"),
         &root,
         &state_dir,
         "grdr-hook",
@@ -979,7 +983,7 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
     // Custom hook_command is persisted in journal, detected, and stripped even post-edit.
     let custom_cmd = "/opt/custom/acme-hook";
     install_hook_in_state_dir(
-        HookTargetKind::Cursor,
+        target("cursor"),
         &root,
         &state_dir,
         custom_cmd,
@@ -988,13 +992,13 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
     )
     .unwrap();
     assert_eq!(
-        recorded_hook_command(&HookTargetKind::Cursor, &state_dir, &TestFs)
+        recorded_hook_command(&target("cursor"), &state_dir, &TestFs)
             .unwrap()
             .as_deref(),
         Some(custom_cmd)
     );
     assert!(
-        grdr_agents::hook_status(HookTargetKind::Cursor, &root, custom_cmd, &TestFs)
+        grdr_agents::hook_status(target("cursor"), &root, custom_cmd, &TestFs)
             .unwrap()
             .installed
     );
@@ -1005,8 +1009,7 @@ url = "https://user:secret_pass@mcp.example.com/sse?token=secret#frag"
             .replacen('{', "{\"userFlag\": true,", 1);
     fs::write(&cursor_cfg, modified_cursor).unwrap();
     let removed_custom =
-        uninstall_hook_in_state_dir(HookTargetKind::Cursor, &root, &state_dir, None, &TestFs)
-            .unwrap();
+        uninstall_hook_in_state_dir(target("cursor"), &root, &state_dir, None, &TestFs).unwrap();
     assert_eq!(removed_custom.outcome, InstallOutcome::Applied);
     let post_uninstall = fs::read_to_string(&cursor_cfg).unwrap();
     assert!(post_uninstall.contains("userFlag"));
@@ -1237,7 +1240,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
     let state_dir = root.join("state");
     fs::create_dir_all(root.join(".claude")).unwrap();
     install_hook_in_state_dir(
-        HookTargetKind::ClaudeCode,
+        target("claude-code"),
         &root,
         &state_dir,
         "grdr-hook",
@@ -1247,7 +1250,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
     .unwrap();
     let cat = AgentCatalogue::embedded().unwrap();
     let unverified = hook_status_with_canary(
-        &HookTargetKind::ClaudeCode,
+        &target("claude-code"),
         &root,
         "grdr-hook",
         None,
@@ -1257,7 +1260,7 @@ fn passive_canary_al2_cap_layer_precedence_and_containment_tiers() {
     .unwrap();
     assert_eq!(unverified.health, HookHealthState::Configured);
     let passed = hook_status_with_canary(
-        &HookTargetKind::ClaudeCode,
+        &target("claude-code"),
         &root,
         "grdr-hook",
         Some(true),

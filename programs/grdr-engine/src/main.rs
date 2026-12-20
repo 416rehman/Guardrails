@@ -145,7 +145,7 @@ fn run_self_test(
             &EngineForwardFrame {
                 request_id: "self-1".to_owned(),
                 attempt_id: "att-1".to_owned(),
-                agent: "claude-code".to_owned(),
+                agent: grdr_model::UNATTRIBUTED_AGENT.to_owned(),
                 control_point: WireControlPoint::Hook as i32,
                 action_class: WireActionClass::Exec as i32,
                 session_id: "self-session".to_owned(),

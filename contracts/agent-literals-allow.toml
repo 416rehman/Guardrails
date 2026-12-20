@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+# ARCH-018 exceptions (scripts/agent-literals.mjs). Each [[allow]] entry names a source file that
+# holds a catalogue agent id as a string literal, why that is acceptable, and pins the exact ids
+# and how many there are: scripts/check-architecture.mjs and the commit gate fail when a listed
+# file gains a literal and when it loses one without the entry being lowered, so this list only
+# shrinks. An entry with an `owner` is debt that issue removes. An entry without one is a word
+# that is also an agent id but is not an agent reference; it stays.
+schema = "grdr.agent-literals-allow.v1"
+
+[[allow]]
+path = "crates/grdr-core/src/analyze/cmd_posix_word.rs"
+reason = "the shell keyword `continue`, not the agent of that id"
+values = ["continue"]
+count = 1
+
+[[allow]]
+path = "crates/grdr-agents/src/catalogue_parse_hook.rs"
+reason = "the JSON hook reply verdict token `continue` in FORBIDDEN_OBSERVE_TOKENS, not the agent of that id"
+values = ["continue"]
+count = 1
+
+[[allow]]
+path = "crates/grdr-model/src/activity/lens.rs"
+reason = "the word `cursor` as a paging cursor, not the agent of that id"
+values = ["cursor"]
+count = 1
+
+[[allow]]
+path = "crates/grdr-schema/src/registry.rs"
+reason = "the protobuf field name `cursor`, not the agent of that id"
+values = ["cursor"]
+count = 1
+
+[[allow]]
+path = "programs/grdr-server/src/pollers/run.rs"
+reason = "the serde tag `cursor` of a poller cursor, not the agent of that id"
+values = ["cursor"]
+count = 1
+
+[[allow]]
+path = "crates/grdr-ui-model/src/demo.rs"
+reason = "sample screens behind the `demo` feature, never in a release build"
+values = ["claude-code", "cursor"]
+count = 4
+
+[[allow]]
+path = "programs/grdr-server/src/demo_devices.rs"
+reason = "development seed data behind the `demo-seed` feature, refused in a release build"
+values = ["claude-code", "cursor", "codex"]
+count = 4
+
+[[allow]]
+path = "crates/grdr-integrations/src/importers.rs"
+owner = "#1296"
+reason = "the settings importer labels what it reads with the agent it reads"
+values = ["claude-code"]
+count = 1

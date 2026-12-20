@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Sound `D-12` compile-down fragments for Claude Code managed settings and Codex requirements.
+//! Sound `D-12` compile-down fragments for an agent's native JSON settings or TOML config.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
@@ -8,10 +8,15 @@ use std::str::FromStr;
 use cedar_policy::{Effect, PolicySet};
 use grdr_model::{ActionClass, Mode, PolicyPack, PolicyRule, RemedyCapability};
 
-use super::compile_down_render::{codex_patterns_for_rule, validate_static_cedar_clauses};
-use super::compile_down_targets::{CompileTargetProfile, default_compile_targets};
+use super::compile_down_patterns::json_patterns_for_rule;
+use super::compile_down_render::{
+    command_and_mcp_patterns_for_rule, validate_static_cedar_clauses,
+};
+use super::compile_down_targets::{
+    CompileTargetProfile, DenyTools, SettingValue, TargetRenderer, TomlLayout, default_target_for,
+};
 pub use super::compile_down_verify::{
-    render_claude_settings_json, render_codex_requirements_toml, verify_compile_down_subset,
+    render_json_settings, render_toml_config, verify_compile_down_subset,
 };
 use super::compiler::CompiledRuleMeta;
 use super::floor_lowering::{patterns_follow_cedar, with_lowered_patterns};
@@ -33,54 +38,53 @@ pub struct CompileDownSkip {
     pub reason: CompileDownSkipReason,
 }
 
-// grdr:allow-s4 independent Claude Code managed-settings JSON booleans
+/// A JSON settings file: the target's fixed settings and the tool deny patterns written at its
+/// `deny_path`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaudeCodeManagedSettings {
-    pub disable_bypass_permissions_mode: &'static str,
-    pub allow_managed_permission_rules_only: bool,
-    pub allow_managed_hooks_only: bool,
-    pub allow_managed_mcp_servers_only: bool,
+pub struct JsonSettings {
+    pub tools: DenyTools,
+    pub settings: BTreeMap<String, SettingValue>,
+    pub deny_path: Vec<String>,
     pub deny_rules: Vec<String>,
     pub compiled_rule_ids: Vec<String>,
     pub skipped: Vec<CompileDownSkip>,
 }
 
+/// A TOML config: the target's fixed settings, forbidden commands and denied MCP servers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodexRequirements {
-    pub approval_policy: String,
-    pub sandbox_mode: String,
+pub struct TomlConfig {
+    pub settings: BTreeMap<String, SettingValue>,
+    pub layout: Option<TomlLayout>,
     pub mcp_deny_patterns: Vec<String>,
     pub prefix_rules: Vec<String>,
     pub compiled_rule_ids: Vec<String>,
     pub skipped: Vec<CompileDownSkip>,
 }
 
-pub fn compile_down_claude_code(
+/// Compiles `packs` for the first built-in target whose renderer is `json-settings`. When no
+/// target declares it, nothing compiles down and every enabled rule is reported as skipped.
+pub fn compile_down_json_settings(
     packs: &[PolicyPack],
     metas: &[CompiledRuleMeta],
-) -> ClaudeCodeManagedSettings {
-    let Some(profile) = default_compile_targets()
-        .ok()
-        .and_then(|list| list.into_iter().find(|p| p.id == "claude-code"))
-    else {
-        return ClaudeCodeManagedSettings {
-            disable_bypass_permissions_mode: "disable",
-            allow_managed_permission_rules_only: true,
-            allow_managed_hooks_only: true,
-            allow_managed_mcp_servers_only: true,
+) -> JsonSettings {
+    let Some(profile) = default_target_for(TargetRenderer::JsonSettings) else {
+        return JsonSettings {
+            tools: DenyTools::default(),
+            settings: BTreeMap::new(),
+            deny_path: Vec::new(),
             deny_rules: Vec::new(),
             compiled_rule_ids: Vec::new(),
             skipped: collect_all_enabled_skips(packs),
         };
     };
-    compile_down_claude_code_with_profile(&profile, packs, metas)
+    compile_down_json_settings_with_profile(&profile, packs, metas)
 }
 
-pub(super) fn compile_down_claude_code_with_profile(
+pub(super) fn compile_down_json_settings_with_profile(
     profile: &CompileTargetProfile,
     packs: &[PolicyPack],
     metas: &[CompiledRuleMeta],
-) -> ClaudeCodeManagedSettings {
+) -> JsonSettings {
     let meta_index = build_meta_map(metas);
     let mut deny_rules = BTreeSet::new();
     let mut compiled_rule_ids = Vec::new();
@@ -106,13 +110,7 @@ pub(super) fn compile_down_claude_code_with_profile(
                 continue;
             }
             let meta_opt = resolve_meta(rule, &meta_index);
-            let Some(patterns) = claude_patterns_for_rule(profile, rule, meta_opt) else {
-                skipped.push(CompileDownSkip {
-                    rule_id: rule.id.clone(),
-                    reason: CompileDownSkipReason::UnsupportedDynamicPredicate,
-                });
-                continue;
-            };
+            let patterns = json_patterns_for_rule(profile, rule, meta_opt).unwrap_or_default();
             if patterns.is_empty() {
                 skipped.push(CompileDownSkip {
                     rule_id: rule.id.clone(),
@@ -120,46 +118,42 @@ pub(super) fn compile_down_claude_code_with_profile(
                 });
                 continue;
             }
-            for pat in patterns {
-                deny_rules.insert(pat);
-            }
+            deny_rules.extend(patterns);
             compiled_rule_ids.push(rule.id.clone());
         }
     }
 
-    ClaudeCodeManagedSettings {
-        disable_bypass_permissions_mode: "disable",
-        allow_managed_permission_rules_only: true,
-        allow_managed_hooks_only: true,
-        allow_managed_mcp_servers_only: true,
+    JsonSettings {
+        tools: profile.tools.clone(),
+        settings: profile.settings.clone(),
+        deny_path: profile.deny_path.clone(),
         deny_rules: deny_rules.into_iter().collect(),
         compiled_rule_ids,
         skipped,
     }
 }
 
-pub fn compile_down_codex(packs: &[PolicyPack], metas: &[CompiledRuleMeta]) -> CodexRequirements {
-    let Some(profile) = default_compile_targets()
-        .ok()
-        .and_then(|list| list.into_iter().find(|p| p.id == "codex"))
-    else {
-        return CodexRequirements {
-            approval_policy: "on-request".into(),
-            sandbox_mode: "workspace-write".into(),
+/// Compiles `packs` for the first built-in target whose renderer is `toml-config`. When no
+/// target declares it, nothing compiles down and every enabled rule is reported as skipped.
+pub fn compile_down_toml_config(packs: &[PolicyPack], metas: &[CompiledRuleMeta]) -> TomlConfig {
+    let Some(profile) = default_target_for(TargetRenderer::TomlConfig) else {
+        return TomlConfig {
+            settings: BTreeMap::new(),
+            layout: None,
             mcp_deny_patterns: Vec::new(),
             prefix_rules: Vec::new(),
             compiled_rule_ids: Vec::new(),
             skipped: collect_all_enabled_skips(packs),
         };
     };
-    compile_down_codex_with_profile(&profile, packs, metas)
+    compile_down_toml_config_with_profile(&profile, packs, metas)
 }
 
-pub(super) fn compile_down_codex_with_profile(
+pub(super) fn compile_down_toml_config_with_profile(
     profile: &CompileTargetProfile,
     packs: &[PolicyPack],
     metas: &[CompiledRuleMeta],
-) -> CodexRequirements {
+) -> TomlConfig {
     let meta_index = build_meta_map(metas);
     let mut prefix_rules = BTreeSet::new();
     let mut mcp_deny_patterns = BTreeSet::new();
@@ -186,7 +180,8 @@ pub(super) fn compile_down_codex_with_profile(
                 continue;
             }
             let meta_opt = resolve_meta(rule, &meta_index);
-            let Some((cmds, mcps)) = codex_patterns_for_rule(profile, rule, meta_opt) else {
+            let Some((cmds, mcps)) = command_and_mcp_patterns_for_rule(profile, rule, meta_opt)
+            else {
                 skipped.push(CompileDownSkip {
                     rule_id: rule.id.clone(),
                     reason: CompileDownSkipReason::UnsupportedDynamicPredicate,
@@ -210,15 +205,9 @@ pub(super) fn compile_down_codex_with_profile(
         }
     }
 
-    CodexRequirements {
-        approval_policy: profile
-            .approval_policy
-            .clone()
-            .unwrap_or_else(|| "on-request".into()),
-        sandbox_mode: profile
-            .sandbox_mode
-            .clone()
-            .unwrap_or_else(|| "workspace-write".into()),
+    TomlConfig {
+        settings: profile.settings.clone(),
+        layout: profile.toml_layout.clone(),
         mcp_deny_patterns: mcp_deny_patterns.into_iter().collect(),
         prefix_rules: prefix_rules.into_iter().collect(),
         compiled_rule_ids,
@@ -359,146 +348,6 @@ pub(super) fn eligibility_gap_for_target(
         return Some(reason);
     }
     None
-}
-
-fn all_actions_covered_by_claude(actions: &[ActionClass], supports_exec_rules: bool) -> bool {
-    let has_edit_pair =
-        actions.contains(&ActionClass::FileWrite) && actions.contains(&ActionClass::FileDelete);
-    let has_net_pair =
-        actions.contains(&ActionClass::NetRequest) && actions.contains(&ActionClass::NetConnect);
-    !actions.is_empty()
-        && actions.iter().all(|a| match a {
-            ActionClass::FileRead | ActionClass::McpCall | ActionClass::McpConnect => true,
-            ActionClass::FileWrite | ActionClass::FileDelete => has_edit_pair,
-            ActionClass::NetRequest | ActionClass::NetConnect => has_net_pair,
-            ActionClass::Exec => supports_exec_rules,
-            _ => false,
-        })
-}
-
-fn has_unsafe_claude_pattern_chars(raw: &str) -> bool {
-    raw.contains(['(', ')', '\r', '\n', '\0'])
-}
-
-fn claude_patterns_for_rule(
-    profile: &CompileTargetProfile,
-    rule: &PolicyRule,
-    meta: Option<&CompiledRuleMeta>,
-) -> Option<Vec<String>> {
-    if !all_actions_covered_by_claude(&rule.matcher.action_classes, profile.supports_exec_rules) {
-        return None;
-    }
-    let read_tool = profile.read_tool.as_deref().unwrap_or("Read");
-    let write_tool = profile.write_tool.as_deref().unwrap_or("Edit");
-    let exec_tool = profile.exec_tool.as_deref().unwrap_or("Bash");
-    let net_tool = profile.net_tool.as_deref().unwrap_or("WebFetch");
-    let exec_suffix = profile.exec_pattern_suffix.as_deref().unwrap_or(":*");
-
-    let mut out = Vec::new();
-    let mut seen_edit = false;
-    let mut seen_net = false;
-    for action in &rule.matcher.action_classes {
-        if matches!(action, ActionClass::McpCall | ActionClass::McpConnect) {
-            for pat in rule
-                .matcher
-                .target_prefixes
-                .iter()
-                .chain(&rule.matcher.target_contains)
-                .chain(meta.into_iter().flat_map(|m| m.protect_list.iter()))
-            {
-                if has_unsafe_claude_pattern_chars(pat) {
-                    return None;
-                }
-                if let Some(mcp) = format_claude_mcp_pattern(pat) {
-                    out.push(mcp);
-                }
-            }
-            continue;
-        }
-        let tool = match action {
-            ActionClass::FileRead => read_tool,
-            ActionClass::FileWrite | ActionClass::FileDelete => {
-                if seen_edit {
-                    continue;
-                }
-                seen_edit = true;
-                write_tool
-            }
-            ActionClass::Exec => exec_tool,
-            ActionClass::NetRequest | ActionClass::NetConnect => {
-                if seen_net {
-                    continue;
-                }
-                seen_net = true;
-                net_tool
-            }
-            _ => return None,
-        };
-        let is_exec = *action == ActionClass::Exec;
-        for prefix in &rule.matcher.target_prefixes {
-            let p = prefix.trim();
-            if p.is_empty() {
-                continue;
-            }
-            if has_unsafe_claude_pattern_chars(p) {
-                return None;
-            }
-            let suffix = if is_exec { exec_suffix } else { "*" };
-            out.push(format!("{tool}({p}{suffix})"));
-        }
-        for contain in &rule.matcher.target_contains {
-            let c = contain.trim();
-            if c.is_empty() {
-                continue;
-            }
-            if has_unsafe_claude_pattern_chars(c) {
-                return None;
-            }
-            out.push(format!("{tool}(*{c}*)"));
-        }
-        if let Some(m) = meta {
-            for prot in &m.protect_list {
-                let p = prot.trim();
-                if p.is_empty() {
-                    continue;
-                }
-                if has_unsafe_claude_pattern_chars(p) {
-                    return None;
-                }
-                if is_exec && !p.contains('*') {
-                    out.push(format!("{tool}({p}{exec_suffix})"));
-                } else {
-                    out.push(format!("{tool}({p})"));
-                }
-            }
-        }
-    }
-    Some(out)
-}
-
-pub(super) fn format_claude_mcp_pattern(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || has_unsafe_claude_pattern_chars(trimmed) {
-        return None;
-    }
-    if trimmed.starts_with("mcp__") {
-        return Some(trimmed.to_string());
-    }
-    let clean = trimmed
-        .split("://")
-        .last()
-        .unwrap_or(trimmed)
-        .trim_matches(['/', '*']);
-    if clean.is_empty() {
-        return None;
-    }
-    if let Some((srv, tool)) = clean.split_once('.')
-        && !srv.is_empty()
-        && !tool.is_empty()
-    {
-        return Some(format!("mcp__{srv}__{tool}"));
-    }
-    Some(format!("mcp__{clean}__*"))
 }
 
 fn build_meta_map(metas: &[CompiledRuleMeta]) -> BTreeMap<&str, &CompiledRuleMeta> {

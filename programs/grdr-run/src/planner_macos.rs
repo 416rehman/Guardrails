@@ -46,10 +46,22 @@ pub(crate) fn resolve_macos_delegate_strategy(
     agent_name: &str,
     agent_has_native_sandbox: bool,
 ) -> ContainmentStrategy {
+    delegate_strategy_in(
+        HarnessCatalogue::embedded(),
+        agent_name,
+        agent_has_native_sandbox,
+    )
+}
+
+fn delegate_strategy_in(
+    catalogue: &HarnessCatalogue,
+    agent_name: &str,
+    agent_has_native_sandbox: bool,
+) -> ContainmentStrategy {
     if !agent_has_native_sandbox {
         return ContainmentStrategy::WrapAgent;
     }
-    if let Some(entry) = HarnessCatalogue::embedded().find_by_kind(agent_name) {
+    if let Some(entry) = catalogue.find_by_kind(agent_name) {
         return match entry.delegation_mode {
             DelegationPolicy::Delegate => ContainmentStrategy::Delegate,
             DelegationPolicy::WrapTools => ContainmentStrategy::WrapTools,
@@ -213,4 +225,70 @@ pub(crate) fn build_macos_plan(
         net_assurance,
         exec_level,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_sensor_macos::{HarnessEntry, NativeSandboxKind};
+
+    use super::*;
+
+    fn declared_agent(delegation_mode: DelegationPolicy) -> HarnessCatalogue {
+        let entry = HarnessEntry {
+            id: "acme-agent".to_owned(),
+            aliases: vec!["acme".to_owned()],
+            binaries: vec!["acme".to_owned()],
+            cmdline_markers: Vec::new(),
+            signing_ids: Vec::new(),
+            team_ids: Vec::new(),
+            native_sandbox: NativeSandboxKind::Seatbelt,
+            delegation_mode,
+            model_hosts: Vec::new(),
+            state_dirs: Vec::new(),
+            config_paths: Vec::new(),
+            mcp_config_paths: Vec::new(),
+            admin_config_path_macos: None,
+            transcript_dirs: Vec::new(),
+            hook_config_rel: None,
+        };
+        HarnessCatalogue::from_harnesses(vec![entry]).expect("one declared agent")
+    }
+
+    #[test]
+    fn a_declared_agent_with_a_native_sandbox_is_delegated_to_by_its_id_or_alias() {
+        let catalogue = declared_agent(DelegationPolicy::Delegate);
+        for name in ["acme-agent", "ACME"] {
+            assert_eq!(
+                delegate_strategy_in(&catalogue, name, true),
+                ContainmentStrategy::Delegate
+            );
+        }
+    }
+
+    #[test]
+    fn a_declared_agent_keeps_the_delegation_its_entry_names() {
+        let catalogue = declared_agent(DelegationPolicy::WrapTools);
+        assert_eq!(
+            delegate_strategy_in(&catalogue, "acme-agent", true),
+            ContainmentStrategy::WrapTools
+        );
+    }
+
+    #[test]
+    fn an_agent_without_a_native_sandbox_is_always_wrapped() {
+        let catalogue = declared_agent(DelegationPolicy::Delegate);
+        assert_eq!(
+            delegate_strategy_in(&catalogue, "acme-agent", false),
+            ContainmentStrategy::WrapAgent
+        );
+    }
+
+    #[test]
+    fn an_agent_the_catalogue_does_not_know_gets_its_tools_wrapped() {
+        let catalogue = declared_agent(DelegationPolicy::Delegate);
+        assert_eq!(
+            delegate_strategy_in(&catalogue, "unlisted-agent", true),
+            ContainmentStrategy::WrapTools
+        );
+    }
 }

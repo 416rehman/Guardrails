@@ -25,6 +25,7 @@ pub mod response;
 pub mod sigma;
 mod sigma_fields;
 pub mod types;
+pub mod version_gates;
 
 use std::collections::BTreeMap;
 

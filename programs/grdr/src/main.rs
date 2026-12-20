@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod agent_select;
 mod airgap;
 mod airgap_bundle;
 mod airgap_limits;
@@ -79,16 +80,18 @@ struct Cli {
 pub(crate) enum HookCommand {
     /// Report hook installation status for an agent harness.
     Status {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
 
         #[arg(long, default_value_t = false)]
         json: bool,
     },
     /// Install or preview Guardrails ADR PreToolUse hooks for an agent harness.
     Install {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
 
         #[arg(long, default_value = "grdr-hook")]
         command: String,
@@ -98,8 +101,9 @@ pub(crate) enum HookCommand {
     },
     /// Restore original agent configuration from backup journal and remove Guardrails hooks.
     Uninstall {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
     },
 }
 
@@ -185,8 +189,9 @@ pub(crate) enum Command {
         #[arg(long)]
         target: String,
 
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
 
         #[arg(long, default_value_t = false)]
         json: bool,
@@ -209,8 +214,9 @@ pub(crate) enum Command {
     },
     /// Install or preview Guardrails ADR PreToolUse hooks for an agent harness.
     InstallHook {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
 
         #[arg(long, default_value = "grdr-hook")]
         command: String,
@@ -220,16 +226,18 @@ pub(crate) enum Command {
     },
     /// Restore original agent configuration from backup journal and remove Guardrails hooks.
     UninstallHook {
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
     },
     /// Wrap a stdio MCP server via the hardened `grdr-mcp` broker.
     McpProxy {
         #[arg(long, default_value = "default")]
         server_name: String,
 
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
 
         #[arg(long, default_value = "sess-mcp-proxy")]
         session_id: String,
@@ -251,8 +259,9 @@ pub(crate) enum Command {
         #[arg(long)]
         workdir: Option<PathBuf>,
 
-        #[arg(long, default_value = "claude-code")]
-        agent: String,
+        /// The agent to act on. Defaults to the only agent found on this host.
+        #[arg(long)]
+        agent: Option<String>,
 
         #[arg(long, default_value = "sess-sandbox-run")]
         session_id: String,

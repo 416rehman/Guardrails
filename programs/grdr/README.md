@@ -14,14 +14,15 @@ cargo run -p grdr -- doctor                # check readiness of this machine; ad
 cargo run -p grdr -- doctor net            # one section; fails when the machine is not protected
 cargo run -p grdr -- --version             # installed version; `version --json` lists every component
 cargo run -p grdr -- check --action file.write --target .claude/settings.json
-cargo run -p grdr -- hook status --agent claude-code
-cargo run -p grdr -- hook install --agent claude-code           # preview only
-cargo run -p grdr -- hook install --agent claude-code --apply   # write the hook
-cargo run -p grdr -- hook uninstall --agent claude-code         # restore the original file
+cargo run -p grdr -- hook status           # the only agent found on this machine
+cargo run -p grdr -- hook install          # preview only
+cargo run -p grdr -- hook install --apply  # write the hook
+cargo run -p grdr -- hook uninstall        # restore the original file
+cargo run -p grdr -- hook install --agent <id>   # name the agent when two or more are found
 cargo run -p grdr -- audit verify          # check the local hash-chained audit log
 ```
 
-`grdr check` prints the Verdict, the rule, where the answer came from, the reason and the Receipt digest. It exits 0 for `Allow` and `Modify` and 2 for anything else.
+Every `--agent` flag is optional: without it the command acts on the only agent found on the machine, and with two or more it stops and lists their ids (`GRDR-CLI-0008`). With none found, the hook commands stop (`GRDR-CLI-0007`) and `check`, `run` and `mcp-proxy` record the action as unattributed. `grdr check` prints the Verdict, the rule, where the answer came from, the reason and the Receipt digest. It exits 0 for `Allow` and `Modify` and 2 for anything else.
 
 More commands (run each with `--help`):
 

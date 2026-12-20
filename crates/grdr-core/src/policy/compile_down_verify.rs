@@ -6,46 +6,83 @@ use grdr_model::{ActionAttempt, ActionClass, IdentityMode, KillSwitchState, Poli
 use jiff::Timestamp;
 
 use super::caps::{DeterministicEntropy, control_point_caps_without_hold};
-use super::compile_down::{
-    ClaudeCodeManagedSettings, CodexRequirements, format_claude_mcp_pattern,
-};
+use super::compile_down::{JsonSettings, TomlConfig};
+use super::compile_down_patterns::format_mcp_pattern;
 use super::compile_down_render::escape_quoted_string;
+use super::compile_down_targets::{DenyTools, SettingValue};
 use super::compiler::{CompileOptions, compile_packs_with_options};
 use super::request::{ActorKind, RequestBuildOptions, build_cedar_request_with_options};
 use super::verdict::{VerdictEvalConfig, resolve_verdict};
 
-pub fn render_claude_settings_json(settings: &ClaudeCodeManagedSettings) -> String {
+pub fn render_json_settings(settings: &JsonSettings) -> String {
     let deny_list: Vec<String> = settings
         .deny_rules
         .iter()
         .map(|r| format!("\"{}\"", escape_quoted_string(r)))
         .collect();
-    format!(
-        "{{\n  \"disableBypassPermissionsMode\": \"{}\",\n  \"allowManagedPermissionRulesOnly\": {},\n  \"allowManagedHooksOnly\": {},\n  \"allowManagedMcpServersOnly\": {},\n  \"permissions\": {{\n    \"deny\": [{}]\n  }}\n}}",
-        escape_quoted_string(settings.disable_bypass_permissions_mode),
-        settings.allow_managed_permission_rules_only,
-        settings.allow_managed_hooks_only,
-        settings.allow_managed_mcp_servers_only,
-        deny_list.join(", ")
-    )
+    let mut entries: Vec<String> = settings
+        .settings
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "  \"{}\": {}",
+                escape_quoted_string(key),
+                render_scalar(value)
+            )
+        })
+        .collect();
+    entries.push(nested_json_array(
+        &settings.deny_path,
+        &deny_list.join(", "),
+        1,
+    ));
+    format!("{{\n{}\n}}", entries.join(",\n"))
 }
 
-pub fn render_codex_requirements_toml(req: &CodexRequirements) -> String {
-    let mut out = format!(
-        "approval_policy = \"{}\"\nsandbox_mode = \"{}\"\n",
-        escape_quoted_string(&req.approval_policy),
-        escape_quoted_string(&req.sandbox_mode)
-    );
-    for pat in &req.prefix_rules {
+fn nested_json_array(path: &[String], array_body: &str, depth: usize) -> String {
+    let indent = "  ".repeat(depth);
+    match path.split_first() {
+        Some((key, [])) => format!("{indent}\"{}\": [{array_body}]", escape_quoted_string(key)),
+        Some((key, rest)) => format!(
+            "{indent}\"{}\": {{\n{}\n{indent}}}",
+            escape_quoted_string(key),
+            nested_json_array(rest, array_body, depth.saturating_add(1))
+        ),
+        None => format!("{indent}[{array_body}]"),
+    }
+}
+
+fn render_scalar(value: &SettingValue) -> String {
+    match value {
+        SettingValue::Text(text) => format!("\"{}\"", escape_quoted_string(text)),
+        SettingValue::Flag(flag) => flag.to_string(),
+    }
+}
+
+pub fn render_toml_config(config: &TomlConfig) -> String {
+    let mut out = String::new();
+    for (key, value) in &config.settings {
+        out.push_str(&format!("{key} = {}\n", render_scalar(value)));
+    }
+    let Some(layout) = &config.layout else {
+        return out;
+    };
+    for pat in &config.prefix_rules {
         out.push_str(&format!(
-            "\n[[rules]]\naction = \"forbid\"\npattern = \"{}\"\n",
+            "\n[[{}]]\n{} = \"{}\"\n{} = \"{}\"\n",
+            layout.exec_rules.table,
+            layout.exec_rules.decision_key,
+            escape_quoted_string(&layout.exec_rules.decision),
+            layout.exec_rules.pattern_key,
             escape_quoted_string(pat)
         ));
     }
-    for mcp in &req.mcp_deny_patterns {
+    for mcp in &config.mcp_deny_patterns {
         out.push_str(&format!(
-            "\n[mcp_servers.\"{}\"]\nallowed = false\n",
-            escape_quoted_string(mcp)
+            "\n[{}.\"{}\"]\n{} = false\n",
+            layout.mcp_deny.table,
+            escape_quoted_string(mcp),
+            layout.mcp_deny.key
         ));
     }
     out
@@ -54,7 +91,7 @@ pub fn render_codex_requirements_toml(req: &CodexRequirements) -> String {
 pub fn verify_compile_down_subset(
     packs: &[PolicyPack],
     probes: &[ActionAttempt],
-    settings: &ClaudeCodeManagedSettings,
+    settings: &JsonSettings,
     now: Timestamp,
 ) -> bool {
     for identity_mode in [IdentityMode::Named, IdentityMode::Pseudonymous] {
@@ -80,7 +117,7 @@ pub fn verify_compile_down_subset(
             let native_blocked = settings
                 .deny_rules
                 .iter()
-                .any(|pattern| claude_rule_matches_attempt(pattern, attempt));
+                .any(|pattern| json_rule_matches_attempt(pattern, &settings.tools, attempt));
             if !native_blocked {
                 continue;
             }
@@ -115,7 +152,7 @@ pub fn verify_compile_down_subset(
     true
 }
 
-fn claude_rule_matches_attempt(rule: &str, attempt: &ActionAttempt) -> bool {
+fn json_rule_matches_attempt(rule: &str, tools: &DenyTools, attempt: &ActionAttempt) -> bool {
     if rule.starts_with("mcp__") {
         if !matches!(
             attempt.action_class,
@@ -123,7 +160,7 @@ fn claude_rule_matches_attempt(rule: &str, attempt: &ActionAttempt) -> bool {
         ) {
             return false;
         }
-        let target_norm = format_claude_mcp_pattern(&attempt.target)
+        let target_norm = format_mcp_pattern(&attempt.target)
             .unwrap_or_else(|| attempt.target.trim().to_ascii_lowercase());
         let pat_lower = rule.to_ascii_lowercase();
         let target_lower = target_norm.to_ascii_lowercase();
@@ -139,16 +176,13 @@ fn claude_rule_matches_attempt(rule: &str, attempt: &ActionAttempt) -> bool {
     else {
         return false;
     };
-    let tool_matches = matches!(
-        (tool, attempt.action_class),
-        ("Read", ActionClass::FileRead)
-            | ("Edit", ActionClass::FileWrite | ActionClass::FileDelete)
-            | ("Bash", ActionClass::Exec)
-            | (
-                "WebFetch",
-                ActionClass::NetRequest | ActionClass::NetConnect
-            )
-    );
+    let tool_matches = match attempt.action_class {
+        ActionClass::FileRead => tool == tools.read,
+        ActionClass::FileWrite | ActionClass::FileDelete => tool == tools.write,
+        ActionClass::Exec => tool == tools.exec,
+        ActionClass::NetRequest | ActionClass::NetConnect => tool == tools.net,
+        _ => false,
+    };
     if !tool_matches {
         return false;
     }

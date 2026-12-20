@@ -81,24 +81,6 @@ pub struct HookDryRunDiff {
 }
 
 impl HookTargetKind {
-    #[allow(
-        non_upper_case_globals,
-        reason = "preserves API compatibility for existing HookTargetKind::ClaudeCode callers while P14 manifests drive targets dynamically"
-    )]
-    pub const ClaudeCode: Self = Self(Cow::Borrowed("claude-code"));
-
-    #[allow(
-        non_upper_case_globals,
-        reason = "preserves API compatibility for existing HookTargetKind::Cursor callers"
-    )]
-    pub const Cursor: Self = Self(Cow::Borrowed("cursor"));
-
-    #[allow(
-        non_upper_case_globals,
-        reason = "preserves API compatibility for existing HookTargetKind::Gemini callers"
-    )]
-    pub const Gemini: Self = Self(Cow::Borrowed("gemini-cli"));
-
     pub fn from_name(raw: &str) -> Result<Self, String> {
         let cat = embedded_catalogue()?;
         Self::from_name_with_catalogue(raw, cat)
@@ -522,6 +504,10 @@ fn embedded_catalogue() -> Result<&'static AgentCatalogue, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn target(name: &str) -> HookTargetKind {
+        HookTargetKind::from_name(name).unwrap()
+    }
     use crate::test_fs::TestLocalFs;
     use std::fs;
 
@@ -537,12 +523,12 @@ mod tests {
         fs::write(&settings_path, original_raw).unwrap();
 
         let before_status =
-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestLocalFs).unwrap();
+            hook_status(target("claude-code"), &home, "grdr-hook", &TestLocalFs).unwrap();
         assert_eq!(before_status.state, HookInstallState::NotConfigured);
         assert!(!before_status.installed);
 
         let dry = install_hook_in_state_dir(
-            HookTargetKind::ClaudeCode,
+            target("claude-code"),
             &home,
             &state_dir,
             "grdr-hook",
@@ -555,7 +541,7 @@ mod tests {
         assert!(!dry.journal_path.exists());
 
         let applied = install_hook_in_state_dir(
-            HookTargetKind::ClaudeCode,
+            target("claude-code"),
             &home,
             &state_dir,
             "grdr-hook",
@@ -572,12 +558,12 @@ mod tests {
         assert!(applied.journal_path.is_file());
 
         let after_status =
-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestLocalFs).unwrap();
+            hook_status(target("claude-code"), &home, "grdr-hook", &TestLocalFs).unwrap();
         assert_eq!(after_status.state, HookInstallState::Effective);
         assert!(after_status.installed);
 
         let again = install_hook_in_state_dir(
-            HookTargetKind::ClaudeCode,
+            target("claude-code"),
             &home,
             &state_dir,
             "grdr-hook",
@@ -588,7 +574,7 @@ mod tests {
         assert_eq!(again.outcome, InstallOutcome::AlreadyInstalled);
 
         let removed = uninstall_hook_in_state_dir(
-            HookTargetKind::ClaudeCode,
+            target("claude-code"),
             &home,
             &state_dir,
             None,
@@ -600,7 +586,7 @@ mod tests {
         assert!(!applied.journal_path.exists());
 
         let final_status =
-            hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &TestLocalFs).unwrap();
+            hook_status(target("claude-code"), &home, "grdr-hook", &TestLocalFs).unwrap();
         assert_eq!(final_status.state, HookInstallState::NotConfigured);
         assert!(!final_status.installed);
 
@@ -612,7 +598,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("grdr-inst-cur-{}", uuid::Uuid::now_v7()));
         let state_dir = home.join(".local").join("state").join("grdr");
         let installed = install_hook_in_state_dir(
-            HookTargetKind::Cursor,
+            target("cursor"),
             &home,
             &state_dir,
             "grdr-hook",
@@ -624,14 +610,9 @@ mod tests {
         assert!(installed.config_path.is_file());
         assert!(installed.journal_path.starts_with(&state_dir));
 
-        let removed = uninstall_hook_in_state_dir(
-            HookTargetKind::Cursor,
-            &home,
-            &state_dir,
-            None,
-            &TestLocalFs,
-        )
-        .unwrap();
+        let removed =
+            uninstall_hook_in_state_dir(target("cursor"), &home, &state_dir, None, &TestLocalFs)
+                .unwrap();
         assert_eq!(removed.outcome, InstallOutcome::Applied);
         assert!(!installed.config_path.exists());
         assert!(!installed.journal_path.exists());

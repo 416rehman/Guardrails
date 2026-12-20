@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grdr_core::policy::{CompileOptions, compile_down_claude_code, compile_packs_with_options};
+use grdr_core::policy::{CompileOptions, compile_down_json_settings, compile_packs_with_options};
 use grdr_model::{ActionClass, Mode, PolicyPack};
 use serde::{Deserialize, Serialize};
 
@@ -43,7 +43,7 @@ pub fn compile_down_to_target(
     ) {
         Ok(bundle) => {
             let metas: Vec<_> = bundle.meta_by_policy_id.values().cloned().collect();
-            let cd = compile_down_claude_code(packs, &metas);
+            let cd = compile_down_json_settings(packs, &metas);
             let ok_set: BTreeSet<String> = cd.compiled_rule_ids.into_iter().collect();
             let skip_map: BTreeMap<String, String> = cd
                 .skipped

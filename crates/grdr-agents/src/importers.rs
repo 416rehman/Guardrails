@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
-    HookSpec, MacosSandbox, validate_slug_id,
+    HookSpec, MacosSandbox, ModelCredentialHandoff, validate_slug_id,
 };
 
 const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
@@ -349,6 +349,7 @@ fn manifest_from_imported(
         support_tier: AgentSupportTier::Tier2,
         icon: AgentIcon::default(),
         macos_sandbox: MacosSandbox::default(),
+        model_credential: ModelCredentialHandoff::default(),
         surfaces: vec!["cli".into()],
         declared_action_classes: vec!["exec".into(), "file.read".into()],
         containment_default: "watch".into(),

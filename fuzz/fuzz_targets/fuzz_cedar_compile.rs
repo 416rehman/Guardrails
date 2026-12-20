@@ -5,7 +5,7 @@
 use grdr_core::policy::{
     DeterministicEntropy, ESSENTIALS_PARITY_CEDAR, Engine, EngineInput, EngineOutput,
     RequestBuildOptions, VerifiedBundle, canonicalize_cedar_via_roundtrip,
-    compile_down_claude_code, compile_down_codex, essentials_pack, evaluate,
+    compile_down_json_settings, compile_down_toml_config, essentials_pack, evaluate,
     lint_cedar_source_extended, validate_cedar_rule, verify_compile_down_subset,
 };
 use grdr_model::{
@@ -44,8 +44,8 @@ fuzz_target!(|data: &[u8]| {
         first.cedar = Some(ESSENTIALS_PARITY_CEDAR.into());
     }
     let packs = vec![ess];
-    let claude = compile_down_claude_code(&packs, &[]);
-    let codex = compile_down_codex(&packs, &[]);
+    let claude = compile_down_json_settings(&packs, &[]);
+    let codex = compile_down_toml_config(&packs, &[]);
     assert!(codex.prefix_rules.is_empty());
 
     let action_class = data

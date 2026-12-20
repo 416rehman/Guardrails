@@ -189,6 +189,20 @@ pub enum SandboxDelegation {
     WrapAgent,
 }
 
+/// What Guardrails sets for an agent that signs in with its own vendor login: environment
+/// variables for its process and flags for its command line.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VendorLoginHandoff {
+    pub env: BTreeMap<String, String>,
+    pub flags: Vec<String>,
+}
+
+/// How Guardrails hands an agent its model credential, by credential mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCredentialHandoff {
+    pub vendor_login: VendorLoginHandoff,
+}
+
 /// Whether macOS containment delegates to the agent's own sandbox (`docs/design/09`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacosSandbox {
@@ -207,6 +221,7 @@ pub struct AgentManifest {
     pub support_tier: AgentSupportTier,
     pub icon: AgentIcon,
     pub macos_sandbox: MacosSandbox,
+    pub model_credential: ModelCredentialHandoff,
     pub surfaces: Vec<String>,
     pub declared_action_classes: Vec<String>,
     pub containment_default: String,

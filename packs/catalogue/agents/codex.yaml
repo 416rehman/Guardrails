@@ -12,6 +12,9 @@ icon:
 macos_sandbox:
   native_sandbox: seatbelt
   delegation_mode: delegate
+model_credential:
+  vendor_login:
+    flags: [--login]
 surfaces: [cli, ide-extension]
 declared_action_classes: [exec, file.read, file.write, file.delete, net.request, mcp.call, llm.request, child.spawn]
 containment_default: guided

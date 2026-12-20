@@ -24,13 +24,12 @@ mod suite {
         PolicyLayerSpec, PrincipalFilter, RecursionFilter, ReplayAttemptRecord,
         RequestBuildOptions, SimpleRuleView, SnapshotObligation, VerificationHints, VerifiedBundle,
         WorkspaceScope, advanced_to_cedar, build_cedar_request_with_options,
-        canonicalize_cedar_via_roundtrip, compile_down_claude_code, compile_down_codex,
+        canonicalize_cedar_via_roundtrip, compile_down_json_settings, compile_down_toml_config,
         compile_packs_with_options, control_point_caps_without_hold, default_control_point_caps,
         degrade_verdict, derive_verdict, effective_timelock_allowance, essentials_pack,
         lint_cedar_source_extended, merge_policy_layers, parse_cedar_to_advanced,
-        render_claude_settings_json, render_codex_requirements_toml, replay_pack_4bucket,
-        replay_rule, resolve_verdict, simple_to_advanced, validate_cedar_rule,
-        verify_compile_down_subset,
+        render_json_settings, render_toml_config, replay_pack_4bucket, replay_rule,
+        resolve_verdict, simple_to_advanced, validate_cedar_rule, verify_compile_down_subset,
     };
 
     const TEST_SNAP_KEY: [u8; 32] = [7u8; 32];
@@ -983,7 +982,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
         assert!(matches!(merged, Err(PolicyError::LayerViolation { .. })));
 
         let ess = vec![essentials_pack()];
-        let claude_ess = compile_down_claude_code(&ess, &[]);
+        let claude_ess = compile_down_json_settings(&ess, &[]);
         assert!(claude_ess.deny_rules.is_empty());
 
         let static_pack = PolicyPack {
@@ -1016,11 +1015,11 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             key_id: None,
             signature: None,
         };
-        let claude = compile_down_claude_code(std::slice::from_ref(&static_pack), &[]);
+        let claude = compile_down_json_settings(std::slice::from_ref(&static_pack), &[]);
         assert!(!claude.deny_rules.is_empty());
-        assert!(render_claude_settings_json(&claude).contains("disableBypassPermissionsMode"));
-        let codex = compile_down_codex(&ess, &[]);
-        assert!(render_codex_requirements_toml(&codex).contains("sandbox_mode"));
+        assert!(render_json_settings(&claude).contains("disableBypassPermissionsMode"));
+        let codex = compile_down_toml_config(&ess, &[]);
+        assert!(render_toml_config(&codex).contains("sandbox_mode"));
 
         let probe = attempt(
             "probe-1",
@@ -3002,7 +3001,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
             key_id: None,
             signature: None,
         };
-        let cd_res = compile_down_claude_code(&[cd_pack], &[]);
+        let cd_res = compile_down_json_settings(&[cd_pack], &[]);
         assert!(cd_res.deny_rules.is_empty());
 
         // 8. Rules reading context.session.label_epoch invalidate cache as session event_seq advances

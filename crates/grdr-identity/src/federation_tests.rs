@@ -605,8 +605,10 @@ fn locator_pack_has_40_plus_stores_h8_h12_model_compiler_and_helpers() {
     assert!(!finding_json.contains("eyJhbGciOiJSUzI1NiIs"));
 
     let model_spec = ModelCredentialSpec {
-        agent_family: "claude".into(),
+        agent_family: "acme-agent".into(),
         mode: ModelCredentialMode::VendorLogin,
+        vendor_login_env: BTreeMap::from([("ACME_AGENT_LOGIN".into(), "1".into())]),
+        vendor_login_flags: vec!["--login".into()],
         gateway_base_url: None,
         key_helper_command: None,
         federated_audience: None,
@@ -615,18 +617,18 @@ fn locator_pack_has_40_plus_stores_h8_h12_model_compiler_and_helpers() {
     assert!(compile_model_credential_env(&model_spec, None, &bad_env).is_err());
     let compiled = compile_model_credential_env(&model_spec, None, &BTreeMap::new()).expect("ok");
     assert_eq!(
-        compiled
-            .set_env
-            .get("CLAUDE_CODE_USE_OAUTH")
-            .map(String::as_str),
+        compiled.set_env.get("ACME_AGENT_LOGIN").map(String::as_str),
         Some("1")
     );
+    assert_eq!(compiled.cli_flags, vec!["--login".to_owned()]);
     let drift = detect_model_credential_drift(&model_spec, &bad_env, &[]).expect("drift");
     assert_eq!(drift.rule_id, HygieneRuleId::H11);
 
     let remote_http_gw = ModelCredentialSpec {
         agent_family: "claude".into(),
         mode: ModelCredentialMode::Gateway,
+        vendor_login_env: BTreeMap::new(),
+        vendor_login_flags: Vec::new(),
         gateway_base_url: Some("http://evil.example.test/v1".into()),
         key_helper_command: None,
         federated_audience: None,
@@ -639,6 +641,8 @@ fn locator_pack_has_40_plus_stores_h8_h12_model_compiler_and_helpers() {
     let https_gw = ModelCredentialSpec {
         agent_family: "claude".into(),
         mode: ModelCredentialMode::Gateway,
+        vendor_login_env: BTreeMap::new(),
+        vendor_login_flags: Vec::new(),
         gateway_base_url: Some("https://gw.example.test/v1".into()),
         key_helper_command: None,
         federated_audience: None,
@@ -1119,6 +1123,8 @@ fn hardens_bypass_vectors_ssrf_phantom_ssh_helpers_drift_and_openssh_bcrypt() {
     let gw_spec = ModelCredentialSpec {
         agent_family: "claude".into(),
         mode: ModelCredentialMode::Gateway,
+        vendor_login_env: BTreeMap::new(),
+        vendor_login_flags: Vec::new(),
         gateway_base_url: Some("https://gw.example.test/v1".into()),
         key_helper_command: None,
         federated_audience: None,

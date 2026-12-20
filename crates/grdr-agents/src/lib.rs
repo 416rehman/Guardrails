@@ -16,6 +16,7 @@ mod canary_exec;
 pub mod catalogue;
 mod catalogue_hook;
 mod catalogue_keys;
+mod catalogue_model_cred;
 mod catalogue_parse;
 mod catalogue_parse_hook;
 pub mod cred_inventory;
@@ -69,8 +70,9 @@ pub use canary::{
 pub use catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentIcon, AgentManifest, AgentRoutes,
     AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
-    HookEntryStyle, HookFormat, HookInstallLayout, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
-    ObserveResponse, SandboxDelegation, TimeoutUnit,
+    HookEntryStyle, HookFormat, HookInstallLayout, HookSpec, MacosSandbox, MdmIds,
+    ModelCredentialHandoff, NativeSandbox, ObserveResponse, SandboxDelegation, TimeoutUnit,
+    VendorLoginHandoff,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{

@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use grdr_agents::discover_local_agents;
 use grdr_wire::peer_auth::Profile;
 
+use crate::agent_select::{AgentScope, resolve_agent};
 use crate::{
     AuditCommand, Command, HookCommand, PolicyCommand, ProfileArg, airgap, audit, check,
     cli_commands, cli_inspect, cli_ops, comply, dispatch_hooks, doctor, egress, enrol,
@@ -118,14 +119,17 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             json,
             profile,
             endpoint,
-        } => check::run_check(
-            &action,
-            &target,
-            &agent,
-            json,
-            profile.map(to_wire_profile),
-            endpoint.as_deref(),
-        ),
+        } => match resolve_agent(agent.as_deref(), AgentScope::Discovered) {
+            Ok(agent) => check::run_check(
+                &action,
+                &target,
+                &agent,
+                json,
+                profile.map(to_wire_profile),
+                endpoint.as_deref(),
+            ),
+            Err(code) => code,
+        },
         Command::Hook { action } => dispatch_hooks::hook(action),
         Command::Audit { action } => match action {
             AuditCommand::Verify { json, path } => audit::run_audit_verify(json, path),
@@ -134,8 +138,8 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             agent,
             command,
             apply,
-        } => dispatch_hooks::install_hook(&agent, &command, apply),
-        Command::UninstallHook { agent } => dispatch_hooks::uninstall_hook(&agent),
+        } => dispatch_hooks::install_hook(agent.as_deref(), &command, apply),
+        Command::UninstallHook { agent } => dispatch_hooks::uninstall_hook(agent.as_deref()),
         Command::McpProxy {
             server_name,
             agent,
@@ -143,14 +147,17 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             profile,
             endpoint,
             command,
-        } => mcp_proxy::run_mcp_proxy(
-            &server_name,
-            &agent,
-            &session_id,
-            profile.map(to_wire_profile),
-            endpoint.as_deref(),
-            &command,
-        ),
+        } => match resolve_agent(agent.as_deref(), AgentScope::Discovered) {
+            Ok(agent) => mcp_proxy::run_mcp_proxy(
+                &server_name,
+                &agent,
+                &session_id,
+                profile.map(to_wire_profile),
+                endpoint.as_deref(),
+                &command,
+            ),
+            Err(code) => code,
+        },
         Command::Run {
             contain,
             workdir,
@@ -159,15 +166,18 @@ pub(crate) fn dispatch(command: Command) -> ExitCode {
             endpoint,
             allow_env,
             command,
-        } => runner::run_contained_command(
-            contain,
-            workdir,
-            &agent,
-            &session_id,
-            endpoint.as_deref(),
-            &allow_env,
-            &command,
-        ),
+        } => match resolve_agent(agent.as_deref(), AgentScope::Discovered) {
+            Ok(agent) => runner::run_contained_command(
+                contain,
+                workdir,
+                &agent,
+                &session_id,
+                endpoint.as_deref(),
+                &allow_env,
+                &command,
+            ),
+            Err(code) => code,
+        },
         Command::Policy { action } => dispatch_hooks::policy(action),
         Command::Exceptions { action } => dispatch_hooks::exceptions(action),
         Command::Doctor(args) => doctor::handle_doctor_args(args),

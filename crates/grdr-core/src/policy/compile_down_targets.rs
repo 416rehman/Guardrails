@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Declarative YAML-driven CM-13 native compile-down targets (`OpenShell`, `DefenseClaw`, `Numbat`, `Claude Code`, `Codex`).
+//! Declarative YAML-driven CM-13 native compile-down targets. A target names its renderer kind,
+//! so an agent whose native settings are a JSON file or a TOML file needs a profile and no code.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use grdr_model::{Mode, PolicyPack, PolicyRule};
 
 use super::PolicyError;
 use super::compile_down::{
-    CompileDownSkip, compile_down_claude_code_with_profile, compile_down_codex_with_profile,
-    eligibility_gap_for_target, resolve_meta,
+    CompileDownSkip, compile_down_json_settings_with_profile,
+    compile_down_toml_config_with_profile, eligibility_gap_for_target, resolve_meta,
 };
-use super::compile_down_render::{parse_compile_targets_yaml, render_generic_target};
-use super::compile_down_verify::{render_claude_settings_json, render_codex_requirements_toml};
+use super::compile_down_profile::parse_compile_targets_yaml;
+use super::compile_down_render::render_generic_target;
+use super::compile_down_verify::{render_json_settings, render_toml_config};
 use super::compiler::CompiledRuleMeta;
 use super::floor_lowering::with_lowered_patterns;
 use crate::analyze::pack_io::{pack_list_max_bytes, read_pack_child_text};
@@ -29,21 +31,69 @@ pub enum TargetRenderFormat {
     Yaml,
 }
 
+/// How a target turns compiled rules into its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetRenderer {
+    /// One entry per rule, in the target's `format`.
+    Generic,
+    /// A JSON settings file: fixed `settings` plus a list of tool deny patterns at `deny_path`.
+    JsonSettings,
+    /// A TOML config: fixed `settings`, command rules and denied MCP servers.
+    TomlConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingValue {
+    Text(String),
+    Flag(bool),
+}
+
+/// The table and keys a TOML config writes a forbidden command under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecRuleLayout {
+    pub table: String,
+    pub decision_key: String,
+    pub decision: String,
+    pub pattern_key: String,
+}
+
+/// The table and key a TOML config writes a denied MCP server under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpDenyLayout {
+    pub table: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TomlLayout {
+    pub exec_rules: ExecRuleLayout,
+    pub mcp_deny: McpDenyLayout,
+}
+
+/// The tool names a `json-settings` target writes deny patterns for, and the suffix that turns a
+/// command prefix into a pattern.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DenyTools {
+    pub read: String,
+    pub write: String,
+    pub exec: String,
+    pub net: String,
+    pub exec_suffix: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileTargetProfile {
     pub id: String,
     pub format: TargetRenderFormat,
+    pub renderer: TargetRenderer,
     pub schema: String,
     pub verdict_token: String,
     pub supports_allow_overrides: bool,
     pub supports_exec_rules: bool,
-    pub read_tool: Option<String>,
-    pub write_tool: Option<String>,
-    pub exec_tool: Option<String>,
-    pub net_tool: Option<String>,
-    pub exec_pattern_suffix: Option<String>,
-    pub approval_policy: Option<String>,
-    pub sandbox_mode: Option<String>,
+    pub tools: DenyTools,
+    pub settings: BTreeMap<String, SettingValue>,
+    pub deny_path: Vec<String>,
+    pub toml_layout: Option<TomlLayout>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +137,15 @@ pub fn default_compile_targets() -> Result<Vec<CompileTargetProfile>, PolicyErro
     parse_compile_targets_yaml(EMBEDDED_COMPILE_TARGETS_YAML)
 }
 
-/// Compiles `packs` and `metas` into any YAML-declared CM-13 target (`claude-code`, `codex`, `openshell`, `defenseclaw`, `numbat`).
+/// The first built-in target that declares `renderer`, or `None` when no target does.
+pub(super) fn default_target_for(renderer: TargetRenderer) -> Option<CompileTargetProfile> {
+    default_compile_targets()
+        .ok()?
+        .into_iter()
+        .find(|profile| profile.renderer == renderer)
+}
+
+/// Compiles `packs` and `metas` into any target `packs/lists/compile-targets.yaml` declares.
 pub fn compile_down_for_target(
     target_id: &str,
     packs: &[PolicyPack],
@@ -110,51 +168,30 @@ pub fn compile_down_with_profile(
     packs: &[PolicyPack],
     metas: &[CompiledRuleMeta],
 ) -> Result<CompiledTargetBundle, PolicyError> {
-    if profile.id == "claude-code" {
-        let settings = compile_down_claude_code_with_profile(profile, packs, metas);
-        let rendered = render_claude_settings_json(&settings);
-        let rules = settings
-            .compiled_rule_ids
-            .into_iter()
-            .map(|id| TargetRuleSpec {
-                rule_id: id,
-                actions: Vec::new(),
-                protect_patterns: settings.deny_rules.clone(),
-                allow_patterns: Vec::new(),
-                verdict: profile.verdict_token.clone(),
-            })
-            .collect();
-        return Ok(CompiledTargetBundle {
-            target_id: profile.id.clone(),
-            schema: profile.schema.clone(),
-            format: profile.format,
-            rules,
-            skipped: settings.skipped,
-            rendered,
-        });
-    }
-    if profile.id == "codex" {
-        let req = compile_down_codex_with_profile(profile, packs, metas);
-        let rendered = render_codex_requirements_toml(&req);
-        let rules = req
-            .compiled_rule_ids
-            .into_iter()
-            .map(|id| TargetRuleSpec {
-                rule_id: id,
-                actions: Vec::new(),
-                protect_patterns: req.prefix_rules.clone(),
-                allow_patterns: Vec::new(),
-                verdict: profile.verdict_token.clone(),
-            })
-            .collect();
-        return Ok(CompiledTargetBundle {
-            target_id: profile.id.clone(),
-            schema: profile.schema.clone(),
-            format: profile.format,
-            rules,
-            skipped: req.skipped,
-            rendered,
-        });
+    match profile.renderer {
+        TargetRenderer::JsonSettings => {
+            let settings = compile_down_json_settings_with_profile(profile, packs, metas);
+            let rendered = render_json_settings(&settings);
+            return Ok(bundle_of(
+                profile,
+                settings.compiled_rule_ids,
+                &settings.deny_rules,
+                settings.skipped,
+                rendered,
+            ));
+        }
+        TargetRenderer::TomlConfig => {
+            let config = compile_down_toml_config_with_profile(profile, packs, metas);
+            let rendered = render_toml_config(&config);
+            return Ok(bundle_of(
+                profile,
+                config.compiled_rule_ids,
+                &config.prefix_rules,
+                config.skipped,
+                rendered,
+            ));
+        }
+        TargetRenderer::Generic => {}
     }
 
     let mut rules = Vec::new();
@@ -216,6 +253,33 @@ pub fn compile_down_with_profile(
     })
 }
 
+fn bundle_of(
+    profile: &CompileTargetProfile,
+    compiled_rule_ids: Vec<String>,
+    protect_patterns: &[String],
+    skipped: Vec<CompileDownSkip>,
+    rendered: String,
+) -> CompiledTargetBundle {
+    let rules = compiled_rule_ids
+        .into_iter()
+        .map(|id| TargetRuleSpec {
+            rule_id: id,
+            actions: Vec::new(),
+            protect_patterns: protect_patterns.to_vec(),
+            allow_patterns: Vec::new(),
+            verdict: profile.verdict_token.clone(),
+        })
+        .collect();
+    CompiledTargetBundle {
+        target_id: profile.id.clone(),
+        schema: profile.schema.clone(),
+        format: profile.format,
+        rules,
+        skipped,
+        rendered,
+    }
+}
+
 fn collect_rule_protect_patterns(
     rule: &PolicyRule,
     meta: Option<&CompiledRuleMeta>,
@@ -249,8 +313,8 @@ mod tests {
 
     use super::*;
     use crate::policy::{
-        CompileDownSkipReason, CompileOptions, KillSwitchState, compile_down_claude_code,
-        compile_down_codex, compile_packs_with_options, verify_compile_down_subset,
+        CompileDownSkipReason, CompileOptions, KillSwitchState, compile_down_json_settings,
+        compile_down_toml_config, compile_packs_with_options, verify_compile_down_subset,
     };
     use grdr_model::{
         ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, IdentityMode, RuleMatch,
@@ -317,9 +381,9 @@ mod tests {
             ),
         );
 
-        let claude = compile_down_claude_code(std::slice::from_ref(&pack), &[]);
+        let claude = compile_down_json_settings(std::slice::from_ref(&pack), &[]);
         assert!(claude.deny_rules.contains(&"Bash(rm -rf /:*)".to_owned()));
-        let codex = compile_down_codex(std::slice::from_ref(&pack), &[]);
+        let codex = compile_down_toml_config(std::slice::from_ref(&pack), &[]);
         assert!(codex.prefix_rules.contains(&"rm -rf /".to_owned()));
 
         let probe = ActionAttempt {
@@ -378,7 +442,7 @@ mod tests {
         .expect("compile");
 
         let claude_vault =
-            compile_down_claude_code(std::slice::from_ref(&vault_pack), &compiled.active_rules);
+            compile_down_json_settings(std::slice::from_ref(&vault_pack), &compiled.active_rules);
         assert!(claude_vault.deny_rules.is_empty());
         assert_eq!(
             claude_vault.skipped[0].reason,
@@ -423,7 +487,7 @@ mod tests {
                 vec!["/etc/"],
             ),
         );
-        let c_res = compile_down_claude_code(&[partial_claude], &[]);
+        let c_res = compile_down_json_settings(&[partial_claude], &[]);
         assert!(c_res.deny_rules.is_empty());
         assert_eq!(c_res.skipped.len(), 1);
 
@@ -435,7 +499,7 @@ mod tests {
                 vec!["curl "],
             ),
         );
-        let x_res = compile_down_codex(&[partial_codex], &[]);
+        let x_res = compile_down_toml_config(&[partial_codex], &[]);
         assert!(x_res.prefix_rules.is_empty());
         assert_eq!(x_res.skipped.len(), 1);
 
@@ -443,14 +507,10 @@ mod tests {
             "p.inject",
             static_rule("r.inj", vec![ActionClass::FileRead], vec!["/a), Allow(*"]),
         );
-        let inj_res = compile_down_claude_code(&[paren_inject], &[]);
+        let inj_res = compile_down_json_settings(&[paren_inject], &[]);
         assert!(inj_res.deny_rules.is_empty());
 
-        let mut no_exec = default_compile_targets()
-            .expect("targets")
-            .into_iter()
-            .find(|t| t.id == "claude-code")
-            .expect("claude profile");
+        let mut no_exec = default_target_for(TargetRenderer::JsonSettings).expect("json profile");
         no_exec.supports_exec_rules = false;
         let exec_pack = single_pack(
             "p.exec",
@@ -514,7 +574,8 @@ mod tests {
             "p.pref",
             static_rule("r.etc", vec![ActionClass::FileRead], vec!["/etc/"]),
         );
-        let pref_settings = compile_down_claude_code(std::slice::from_ref(&read_prefix_pack), &[]);
+        let pref_settings =
+            compile_down_json_settings(std::slice::from_ref(&read_prefix_pack), &[]);
         assert!(
             pref_settings
                 .deny_rules
@@ -558,7 +619,7 @@ mod tests {
             "p.etc",
             static_rule("r.etc", vec![ActionClass::FileRead], vec!["/etc/"]),
         );
-        let mut vault_settings = compile_down_claude_code(std::slice::from_ref(&etc_pack), &[]);
+        let mut vault_settings = compile_down_json_settings(std::slice::from_ref(&etc_pack), &[]);
         vault_settings.deny_rules = vec!["Read(/vault/**)".to_owned()];
         let vault_probe = ActionAttempt {
             id: "vault-secret".into(),
@@ -613,7 +674,7 @@ mod tests {
                 ..static_rule(&rule_id, vec![ActionClass::FileRead], vec!["/vault/"])
             };
             let pack = single_pack("p.scoped", rule);
-            let settings = compile_down_claude_code(&[pack], &[]);
+            let settings = compile_down_json_settings(&[pack], &[]);
             assert!(
                 settings.deny_rules.is_empty(),
                 "header {idx} must not compile down"
@@ -629,7 +690,7 @@ mod tests {
 
         let blank_rule = static_rule("r.blank", vec![ActionClass::FileRead], vec!["   ", "\t"]);
         let blank_pack = single_pack("p.blank", blank_rule);
-        let blank_claude = compile_down_claude_code(std::slice::from_ref(&blank_pack), &[]);
+        let blank_claude = compile_down_json_settings(std::slice::from_ref(&blank_pack), &[]);
         assert!(blank_claude.deny_rules.is_empty());
         assert_eq!(
             blank_claude.skipped,

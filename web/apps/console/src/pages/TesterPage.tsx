@@ -62,7 +62,7 @@ export function TesterPage({
   onEvaluated: () => void;
   onOpenEntity?: (target: EntityTarget) => void;
 }) {
-  const [agentName, setAgentName] = useState("claude-code");
+  const [agentName, setAgentName] = useState("");
   const [sessionId, setSessionId] = useState("sess-live-eval");
   const [actionClass, setActionClass] = useState<ActionClass>("file.write");
   const [target, setTarget] = useState(".claude/settings.json");
@@ -147,7 +147,12 @@ export function TesterPage({
               void evaluateNow();
             }}
           >
-            <TextInput label="Agent" value={agentName} onChange={(v) => setAgentName(v)} isRequired />
+            <TextInput
+              label="Agent"
+              value={agentName}
+              onChange={(v) => setAgentName(v)}
+              placeholder="An agent id, or empty for an unattributed action"
+            />
             <TextInput
               label="Session ID"
               value={sessionId}

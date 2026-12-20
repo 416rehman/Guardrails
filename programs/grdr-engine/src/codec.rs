@@ -5,9 +5,9 @@
 
 use grdr_core::detect::types::DetectState;
 use grdr_core::policy::{
-    CompileOptions, EngineSnapshot, VerifiedBundle, compile_down_claude_code, compile_down_codex,
-    compile_packs_with_options, essentials_pack, render_claude_settings_json,
-    render_codex_requirements_toml,
+    CompileOptions, EngineSnapshot, VerifiedBundle, compile_down_json_settings,
+    compile_down_toml_config, compile_packs_with_options, essentials_pack, render_json_settings,
+    render_toml_config,
 };
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, DecisionReceipt, Finding, Grant,
@@ -440,14 +440,14 @@ pub(crate) fn build_compiled_down_payload(
         now_wall,
     )
     .map_err(|err| EngineError::InvalidBundle(format!("compile-down bundle failed: {err}")))?;
-    let claude = compile_down_claude_code(bundle.packs(), &compiled.active_rules);
-    let codex = compile_down_codex(bundle.packs(), &compiled.active_rules);
+    let claude = compile_down_json_settings(bundle.packs(), &compiled.active_rules);
+    let codex = compile_down_toml_config(bundle.packs(), &compiled.active_rules);
     let claude_rules = claude.compiled_rule_ids.len();
     let codex_rules = codex.compiled_rule_ids.len();
     Ok(CompiledDownPayload {
         bundle_hash: bundle.bundle_hash().to_owned(),
-        claude_settings_json: render_claude_settings_json(&claude),
-        codex_requirements_toml: render_codex_requirements_toml(&codex),
+        claude_settings_json: render_json_settings(&claude),
+        codex_requirements_toml: render_toml_config(&codex),
         claude_rules,
         codex_rules,
     })

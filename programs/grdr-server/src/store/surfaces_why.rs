@@ -33,7 +33,9 @@ fn action_class_display(action: ActionClass) -> &'static str {
 }
 
 fn clean_rule_heading(raw: &str) -> String {
-    raw.replace("file.write", "File write")
+    let named = show_agent_display_names(raw);
+    named
+        .replace("file.write", "File write")
         .replace("file.read", "File read")
         .replace("file.delete", "File delete")
         .replace("net.connect", "Network connect")
@@ -42,8 +44,27 @@ fn clean_rule_heading(raw: &str) -> String {
         .replace("cred.use", "Credential access")
         .replace("config.change", "Config change")
         .replace("data.flow", "Data transfer")
-        .replace("claude-code", "Claude Code")
-        .replace("gemini-cli", "Gemini CLI")
+}
+
+/// Replaces each catalogue agent id in `text` with the agent's display name. An id whose display
+/// name differs only in case is left alone, so ordinary words such as `cursor` keep their form.
+fn show_agent_display_names(text: &str) -> String {
+    let is_id_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let word_len = rest.find(|c: char| !is_id_char(c)).unwrap_or(rest.len());
+        let (word, tail) = rest.split_at(word_len);
+        match grdr_fastpath::agent_display_name(word) {
+            Some(name) if !name.eq_ignore_ascii_case(word) => out.push_str(name),
+            _ => out.push_str(word),
+        }
+        let sep_len = tail.find(is_id_char).unwrap_or(tail.len());
+        let (sep, next) = tail.split_at(sep_len);
+        out.push_str(sep);
+        rest = next;
+    }
+    out
 }
 
 pub(crate) fn resolve_rule_meta(
@@ -321,5 +342,35 @@ fn verdict_label(v: Verdict) -> &'static str {
         Verdict::Modify => "modify",
         Verdict::Deny => "deny",
         Verdict::Defer => "defer",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalogue_agent_ids_become_display_names() {
+        assert_eq!(
+            clean_rule_heading("Protect claude-code settings (file.write)"),
+            "Protect Claude Code settings (File write)"
+        );
+        assert_eq!(
+            show_agent_display_names("gemini-cli, codex"),
+            "Gemini CLI, Codex CLI"
+        );
+    }
+
+    #[test]
+    fn words_that_are_ids_only_in_case_and_unknown_names_are_left_alone() {
+        assert_eq!(
+            show_agent_display_names("move the cursor, then continue"),
+            "move the cursor, then continue"
+        );
+        assert_eq!(
+            show_agent_display_names("claude-code-extra and my-bot"),
+            "claude-code-extra and my-bot"
+        );
+        assert_eq!(show_agent_display_names(""), "");
     }
 }

@@ -52,14 +52,13 @@ pub fn render_fastpath_catalogue_rs(
     out.push('\n');
     push_doc(
         &mut out,
-        "Each catalogue agent's id with its aliases and display name.",
+        "Each catalogue agent's id, display name and aliases.",
     );
     out.push_str(RUSTFMT_SKIP);
-    out.push_str("pub(crate) const AGENT_NAMES: &[(&str, &[&str])] = &[\n");
+    out.push_str("pub(crate) const AGENT_NAMES: &[(&str, &str, &[&str])] = &[\n");
     for agent in catalogue.agents() {
-        let mut names: Vec<&str> = agent.aliases.iter().map(String::as_str).collect();
-        names.push(agent.name.as_str());
-        let _ = writeln!(out, "    ({:?}, &{names:?}),", agent.id);
+        let aliases: Vec<&str> = agent.aliases.iter().map(String::as_str).collect();
+        let _ = writeln!(out, "    ({:?}, {:?}, &{aliases:?}),", agent.id, agent.name);
     }
     out.push_str("];\n");
     out

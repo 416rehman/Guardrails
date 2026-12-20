@@ -3551,6 +3551,7 @@ dependencies = [
  "grdr-discover",
  "grdr-egress",
  "grdr-export",
+ "grdr-fastpath",
  "grdr-identity",
  "grdr-integrations",
  "grdr-intel",

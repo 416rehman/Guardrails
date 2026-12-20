@@ -211,6 +211,10 @@ pub fn run_uninstall_hook(agent: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn target(name: &str) -> HookTargetKind {
+        HookTargetKind::from_name(name).unwrap()
+    }
     use grdr_agents::{install_hook_in_state_dir, uninstall_hook_in_state_dir};
 
     #[test]
@@ -226,7 +230,7 @@ mod tests {
 
         let fs = grdr_peer_os::OsLocalFs;
         let before =
-            grdr_agents::hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &fs).unwrap();
+            grdr_agents::hook_status(target("claude-code"), &home, "grdr-hook", &fs).unwrap();
         let before_env = HookStatusEnvelope {
             api_version: CLI_API_VERSION,
             kind: HOOK_STATUS_TYPE,
@@ -245,7 +249,7 @@ mod tests {
         assert_eq!(before_json["data"]["installed"], false);
 
         install_hook_in_state_dir(
-            HookTargetKind::ClaudeCode,
+            target("claude-code"),
             &home,
             &state_dir,
             "/usr/local/bin/grdr-hook",
@@ -254,7 +258,7 @@ mod tests {
         )
         .unwrap();
         let after =
-            grdr_agents::hook_status(HookTargetKind::ClaudeCode, &home, "grdr-hook", &fs).unwrap();
+            grdr_agents::hook_status(target("claude-code"), &home, "grdr-hook", &fs).unwrap();
         let after_env = HookStatusEnvelope {
             api_version: CLI_API_VERSION,
             kind: HOOK_STATUS_TYPE,
@@ -269,8 +273,7 @@ mod tests {
         assert_eq!(after_json["data"]["state"], "effective");
         assert_eq!(after_json["data"]["installed"], true);
 
-        uninstall_hook_in_state_dir(HookTargetKind::ClaudeCode, &home, &state_dir, None, &fs)
-            .unwrap();
+        uninstall_hook_in_state_dir(target("claude-code"), &home, &state_dir, None, &fs).unwrap();
         let _ = std::fs::remove_dir_all(&home);
     }
 

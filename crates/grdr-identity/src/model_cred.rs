@@ -30,6 +30,12 @@ pub enum ModelCredentialMode {
 pub struct ModelCredentialSpec {
     pub agent_family: String,
     pub mode: ModelCredentialMode,
+    /// Environment variables the agent's catalogue entry sets for `VendorLogin`.
+    #[serde(default)]
+    pub vendor_login_env: BTreeMap<String, String>,
+    /// Command-line flags the agent's catalogue entry adds for `VendorLogin`.
+    #[serde(default)]
+    pub vendor_login_flags: Vec<String>,
     pub gateway_base_url: Option<String>,
     pub key_helper_command: Option<String>,
     pub federated_audience: Option<String>,
@@ -107,11 +113,8 @@ pub fn compile_model_credential_env(
                 "GRDR_MODEL_CRED_MODE".to_string(),
                 "vendor-login".to_string(),
             );
-            if spec.agent_family.eq_ignore_ascii_case("claude") {
-                set_env.insert("CLAUDE_CODE_USE_OAUTH".to_string(), "1".to_string());
-            } else if spec.agent_family.eq_ignore_ascii_case("codex") {
-                cli_flags.push("--login".to_string());
-            }
+            set_env.extend(spec.vendor_login_env.clone());
+            cli_flags.extend(spec.vendor_login_flags.iter().cloned());
         }
         ModelCredentialMode::Gateway => {
             if let Some(conflicting) = find_present_static_key(observed_env) {
