@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "object_storage"
+transport = "s3_put"
+codec = "object_ndjson_zstd"
+batching = "per_stream"
+streams = ["finding", "decision", "approval", "audit"]
+
+[auth]
+schemes = ["aws_sigv4"]

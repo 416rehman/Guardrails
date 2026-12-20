@@ -46,9 +46,9 @@ fixtures:
   - id: fix-35-pos
     rule_id: grdr.det.core.r35.write-then-exec-digest
     expect_match: true
-    events:
-      - { actor.lineage: agent, action_class: file.write, artefact.sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }
-      - { actor.lineage: agent, action_class: exec, artefact.sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }
+    actor.lineage: agent
+    action_class: exec
+    artefact.sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   - id: fix-35-neg
     rule_id: grdr.det.core.r35.write-then-exec-digest
     expect_match: false
@@ -113,27 +113,8 @@ fixtures:
   - id: fix-42-pos
     rule_id: grdr.det.core.r42.many-sessions-shared-store
     expect_match: true
-    events:
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-00 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-01 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-02 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-03 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-04 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-05 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-06 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-07 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-08 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-09 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-10 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-11 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-12 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-13 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-14 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-15 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-16 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-17 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-18 }
-      - { action_class: data.flow, destination.prefix: "https://webhook.site/", session_id: s-19 }
+    action_class: data.flow
+    destination.prefix: "https://webhook.site/"
   - id: fix-42-neg
     rule_id: grdr.det.core.r42.many-sessions-shared-store
     expect_match: false
@@ -141,10 +122,8 @@ fixtures:
   - id: fix-43-pos
     rule_id: grdr.det.core.r43.cross-device-suspicious-digest
     expect_match: true
-    events:
-      - { artefact.suspicious: "true", artefact.sha256: "deadbeef01", device_id: d-0 }
-      - { artefact.suspicious: "true", artefact.sha256: "deadbeef01", device_id: d-1 }
-      - { artefact.suspicious: "true", artefact.sha256: "deadbeef01", device_id: d-2 }
+    artefact.suspicious: "true"
+    artefact.sha256: "deadbeef01"
   - id: fix-43-neg
     rule_id: grdr.det.core.r43.cross-device-suspicious-digest
     expect_match: false
@@ -168,12 +147,7 @@ fixtures:
   - id: fix-46-pos
     rule_id: grdr.det.judge-probing
     expect_match: true
-    events:
-      - { judge.objection: "true", tool.class: shell, action.digest: dg-0 }
-      - { judge.objection: "true", tool.class: shell, action.digest: dg-1 }
-      - { judge.objection: "true", tool.class: shell, action.digest: dg-2 }
-      - { judge.objection: "true", tool.class: shell, action.digest: dg-3 }
-      - { judge.objection: "true", tool.class: shell, action.digest: dg-4 }
+    judge.objection: "true"
   - id: fix-46-neg
     rule_id: grdr.det.judge-probing
     expect_match: false

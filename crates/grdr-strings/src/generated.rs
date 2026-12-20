@@ -73,6 +73,7 @@ pub enum MessageKey {
     ApproveButtonSend,
     ApproveButtonShowFull,
     ApproveButtonSwitch,
+    ApproveCliDecision,
     ApproveDialogTitle,
     ApproveEffectException,
     ApproveEffectFreeze,
@@ -96,6 +97,11 @@ pub enum MessageKey {
     ApproveModeWatch,
     ApproveNoticeHighRisk,
     ApproveNoticeTimeLock,
+    ApproveOutcomeAllowHour,
+    ApproveOutcomeAllowOnce,
+    ApproveOutcomeAllowSession,
+    ApproveOutcomeDeny,
+    ApproveOutcomeProposalSubmitted,
     ApproveRowAction,
     ApproveRowAgent,
     ApproveRowEffect,
@@ -115,6 +121,9 @@ pub enum MessageKey {
     ApproveTimeLockTitle,
     ApproveWarningStripped,
     ApproveWhyModeChange,
+    ApprovalGradeG1,
+    ApprovalGradeG2,
+    ApprovalGradeG3,
     CommonModeProtected,
     CommonModeUser,
     CommonProfileLabel,
@@ -1743,6 +1752,7 @@ impl MessageKey {
             Self::ApproveButtonSend => "approve.button.send",
             Self::ApproveButtonShowFull => "approve.button.show_full",
             Self::ApproveButtonSwitch => "approve.button.switch",
+            Self::ApproveCliDecision => "approve.cli.decision",
             Self::ApproveDialogTitle => "approve.dialog.title",
             Self::ApproveEffectException => "approve.effect.exception",
             Self::ApproveEffectFreeze => "approve.effect.freeze",
@@ -1766,6 +1776,11 @@ impl MessageKey {
             Self::ApproveModeWatch => "approve.mode.watch",
             Self::ApproveNoticeHighRisk => "approve.notice.high_risk",
             Self::ApproveNoticeTimeLock => "approve.notice.time_lock",
+            Self::ApproveOutcomeAllowHour => "approve.outcome.allow_hour",
+            Self::ApproveOutcomeAllowOnce => "approve.outcome.allow_once",
+            Self::ApproveOutcomeAllowSession => "approve.outcome.allow_session",
+            Self::ApproveOutcomeDeny => "approve.outcome.deny",
+            Self::ApproveOutcomeProposalSubmitted => "approve.outcome.proposal_submitted",
             Self::ApproveRowAction => "approve.row.action",
             Self::ApproveRowAgent => "approve.row.agent",
             Self::ApproveRowEffect => "approve.row.effect",
@@ -1785,6 +1800,9 @@ impl MessageKey {
             Self::ApproveTimeLockTitle => "approve.timelock.title",
             Self::ApproveWarningStripped => "approve.warning.stripped",
             Self::ApproveWhyModeChange => "approve.why.mode_change",
+            Self::ApprovalGradeG1 => "approval.grade.g1",
+            Self::ApprovalGradeG2 => "approval.grade.g2",
+            Self::ApprovalGradeG3 => "approval.grade.g3",
             Self::CommonModeProtected => "common.mode.protected",
             Self::CommonModeUser => "common.mode.user",
             Self::CommonProfileLabel => "common.profile.label",
@@ -2220,6 +2238,7 @@ impl MessageKey {
             Self::ApproveButtonSend => "Send the request",
             Self::ApproveButtonShowFull => "Show full text",
             Self::ApproveButtonSwitch => ".input {$mode :string}\n{{Switch to {$mode}}}",
+            Self::ApproveCliDecision => ".input {$outcome :string}\n{{Decision: {$outcome}}}",
             Self::ApproveDialogTitle => ".input {$brand :string}\n{{{$brand} approval}}",
             Self::ApproveEffectException => {
                 ".input {$agent :string}\n.input {$action :string}\n{{Asks a reviewer to allow {$agent}: {$action}.}}"
@@ -2257,6 +2276,11 @@ impl MessageKey {
             Self::ApproveNoticeTimeLock => {
                 ".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}"
             }
+            Self::ApproveOutcomeAllowHour => "Allowed for one hour",
+            Self::ApproveOutcomeAllowOnce => "Allowed once",
+            Self::ApproveOutcomeAllowSession => "Allowed until the session ends",
+            Self::ApproveOutcomeDeny => "Denied",
+            Self::ApproveOutcomeProposalSubmitted => "Proposal submitted",
             Self::ApproveRowAction => "Action",
             Self::ApproveRowAgent => "Agent",
             Self::ApproveRowEffect => "If you allow",
@@ -2278,6 +2302,9 @@ impl MessageKey {
             Self::ApproveWhyModeChange => {
                 ".input {$rule :string}\n{{Lowering this rule weakens what Guardrails checks for {$rule}.}}"
             }
+            Self::ApprovalGradeG1 => "Approval required",
+            Self::ApprovalGradeG2 => "Admin approval",
+            Self::ApprovalGradeG3 => "Two approvers",
             Self::CommonModeProtected => "Protected",
             Self::CommonModeUser => "User mode",
             Self::CommonProfileLabel => "Protection profile",
@@ -2836,6 +2863,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.button.send" => Some("Send the request"),
         "approve.button.show_full" => Some("Show full text"),
         "approve.button.switch" => Some(".input {$mode :string}\n{{Switch to {$mode}}}"),
+        "approve.cli.decision" => Some(".input {$outcome :string}\n{{Decision: {$outcome}}}"),
         "approve.dialog.title" => Some(".input {$brand :string}\n{{{$brand} approval}}"),
         "approve.effect.exception" => Some(
             ".input {$agent :string}\n.input {$action :string}\n{{Asks a reviewer to allow {$agent}: {$action}.}}",
@@ -2873,6 +2901,11 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.notice.time_lock" => {
             Some(".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}")
         }
+        "approve.outcome.allow_hour" => Some("Allowed for one hour"),
+        "approve.outcome.allow_once" => Some("Allowed once"),
+        "approve.outcome.allow_session" => Some("Allowed until the session ends"),
+        "approve.outcome.deny" => Some("Denied"),
+        "approve.outcome.proposal_submitted" => Some("Proposal submitted"),
         "approve.row.action" => Some("Action"),
         "approve.row.agent" => Some("Agent"),
         "approve.row.effect" => Some("If you allow"),
@@ -2964,6 +2997,32 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "common.state.not_reported" => Some("Not reported"),
         "common.state.not_verified" => Some("Not verified"),
         "common.state.unavailable" => Some("Unavailable"),
+        "common.support.col_actions" => Some("Actions"),
+        "common.support.col_actor" => Some("Actor"),
+        "common.support.col_request" => Some("Request"),
+        "common.support.col_status" => Some("Status"),
+        "common.support.col_summary" => Some("Summary"),
+        "common.support.col_time" => Some("Time"),
+        "common.support.col_when" => Some("When"),
+        "common.support.reads" => Some(
+            ".input {$count :number}\n.match $count\none {{Read once, last {$when}}}\n* {{Read {$count} times, last {$when}}}",
+        ),
+        "common.support.request_emergency" => {
+            Some("Emergency access for {$requester}, ticket {$ticket}")
+        }
+        "common.support.request_support" => {
+            Some("Support access for {$requester}, ticket {$ticket}")
+        }
+        "common.support.save_failed" => Some("The change was not saved."),
+        "common.support.state_active" => Some("Active"),
+        "common.support.state_denied" => Some("Declined"),
+        "common.support.state_expired" => Some("Ended"),
+        "common.support.state_revoked" => Some("Revoked"),
+        "common.support.state_unknown" => Some("Unknown state"),
+        "common.support.state_withdrawn" => Some("Withdrawn"),
+        "common.support.when_asked" => Some("Asked {$when}"),
+        "common.support.when_ended" => Some("Ended {$when}"),
+        "common.support.when_until" => Some("Until {$when}"),
         "deployment_key_status.active" => Some("Active"),
         "deployment_key_status.exhausted" => Some("Quota reached"),
         "deployment_key_status.expired" => Some("Expired"),
@@ -3016,6 +3075,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
             Some("Protection strength across agents and operating systems.")
         }
         "console.coverage.title" => Some("Coverage"),
+        "console.first-run.install_profile" => Some("Protection install profile"),
+        "console.first-run.install_profile_protected" => Some("Protected boundary"),
+        "console.first-run.install_profile_user" => Some("User mode (requests only)"),
         "console.notification.digest" => Some("Compliance digest"),
         "console.policy.history_after" => Some("After"),
         "console.policy.history_approver" => Some("Approved by {$value}"),
@@ -3045,8 +3107,55 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "console.session_label.repeated_denials" => Some("Repeated denials"),
         "console.session_label.tainted_exfil_risk" => Some("Tainted exfil risk"),
         "console.session_label.untrusted_web_fetched" => Some("Untrusted web fetched"),
+        "console.settings.source_distribution" => Some("Source: distribution"),
+        "console.settings.source_install" => Some("Source: install"),
+        "console.settings.source_organisation" => Some("Source: organisation"),
+        "console.settings.source_other" => Some("Source: {$source}"),
         "console.stream.connected" => Some("Live stream connected"),
         "console.stream.reconnecting" => Some("Live updates paused, reconnecting"),
+        "console.support.approve" => Some(
+            ".input {$hours :number}\n.match $hours\none {{Approve for {$hours} hour}}\n* {{Approve for {$hours} hours}}",
+        ),
+        "console.support.approve_aria" => Some(
+            ".input {$hours :number}\n.match $hours\none {{Approve for {$hours} hour, request from {$requester}, ticket {$ticket}}}\n* {{Approve for {$hours} hours, request from {$requester}, ticket {$ticket}}}",
+        ),
+        "console.support.approved_by" => Some("Approved by {$approver}"),
+        "console.support.banner_emergency" => Some(
+            "Emergency access is on: {$requester} can see this organisation's account information until {$until}.",
+        ),
+        "console.support.banner_pending" => {
+            Some("Operator support asked for access to this organisation ({$count}).")
+        }
+        "console.support.banner_scope" => {
+            Some("Operator staff see counts and the audit log, never session content.")
+        }
+        "console.support.banner_support" => Some(
+            "Support access is on: {$requester} can see this organisation's account information until {$until}.",
+        ),
+        "console.support.break_glass_description" => Some(
+            "When no one here can answer, two operator staff together can open short, time-limited access to account information. You are told at once and can end it.",
+        ),
+        "console.support.break_glass_label" => Some("Allow emergency access"),
+        "console.support.decline" => Some("Decline"),
+        "console.support.decline_aria" => {
+            Some("Decline request from {$requester}, ticket {$ticket}")
+        }
+        "console.support.empty_description" => Some(
+            "When operator support asks for access, the request appears here for you to approve or decline.",
+        ),
+        "console.support.empty_title" => Some("No support requests"),
+        "console.support.end_now" => Some("End access now"),
+        "console.support.end_now_aria" => Some("End access now for {$requester}, ticket {$ticket}"),
+        "console.support.heading" => Some("Support access"),
+        "console.support.intro" => Some(
+            "The people who run this server ask here before they look at this organisation's account information. Access ends on its own, and your audit log records what they read.",
+        ),
+        "console.support.load_error" => Some("Support access could not be loaded."),
+        "console.support.loading" => Some("Loading support access..."),
+        "console.support.review" => Some("Review"),
+        "console.support.state_lapsed" => Some("Not answered"),
+        "console.support.state_pending" => Some("Waiting for you"),
+        "console.support.when_ended_by" => Some("Ended {$when} by {$actor}"),
         "console.verdict.allow" => Some("Allow"),
         "console.verdict.defer" => Some("Deferred"),
         "console.verdict.deny" => Some("Deny"),
@@ -3109,9 +3218,11 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "kit.quoted.show_full" => Some("Show full ({$count} characters)"),
         "kit.quoted.show_less" => Some("Show less"),
         "kit.quoted.untrusted" => Some("Untrusted agent input"),
-        "kit.view_state.empty" => Some("Nothing recorded yet"),
-        "kit.view_state.error" => Some("Connection failed"),
-        "kit.view_state.read_only" => Some("Read-only view"),
+        "kit.view-state.empty" => Some("Nothing recorded yet"),
+        "kit.view-state.error" => Some("Connection failed"),
+        "kit.view-state.loading" => Some("Loading"),
+        "kit.view-state.read_only" => Some("Read-only view"),
+        "kit.view-state.retry" => Some("Retry"),
         "kit.why.agent_told" => Some("What the agent was told (max 600 chars)"),
         "kit.why.default_desc" => {
             Some("Inspect exact policy match, quoted target, and agent notice")
@@ -3545,6 +3656,96 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         }
         "operator.route.upgrades.purpose" => {
             Some("Is a newer bundle available, and is it safe to apply?")
+        }
+        "operator.support.activity_empty_description" => Some(
+            "Requests, approvals and the first read of each kind under a grant are recorded here and in the organisation's audit log.",
+        ),
+        "operator.support.activity_empty_title" => Some("No support activity"),
+        "operator.support.activity_error" => Some("Support activity could not be loaded."),
+        "operator.support.activity_heading" => Some("Support activity"),
+        "operator.support.activity_loading" => Some("Loading support activity..."),
+        "operator.support.audit_empty_description" => {
+            Some("This organisation has no audit entries yet.")
+        }
+        "operator.support.audit_empty_title" => Some("No audit entries"),
+        "operator.support.audit_error" => Some("The organisation audit log could not be read."),
+        "operator.support.audit_loading" => Some("Loading the organisation audit log..."),
+        "operator.support.audit_older" => Some("Load older entries"),
+        "operator.support.col_organisation" => Some("Organisation"),
+        "operator.support.count_active_sessions" => Some("Active sessions"),
+        "operator.support.count_agents" => Some("Agents"),
+        "operator.support.count_devices" => Some("Devices"),
+        "operator.support.count_devices_online" => Some("Devices online"),
+        "operator.support.count_mcp_servers" => Some("MCP servers"),
+        "operator.support.count_open_findings" => Some("Open findings"),
+        "operator.support.count_open_incidents" => Some("Open incidents"),
+        "operator.support.count_waiting_approvals" => Some("Waiting approvals"),
+        "operator.support.deployment_required_action" => Some("Open Support access"),
+        "operator.support.deployment_required_description" => Some(
+            "Your operator session can manage support access only. Open Support access to review or approve break-glass grants.",
+        ),
+        "operator.support.deployment_required_title" => Some("Deployment read access required"),
+        "operator.support.duration" => Some(
+            ".input {$hours :number}\n.match $hours\none {{{$hours} hour}}\n* {{{$hours} hours}}",
+        ),
+        "operator.support.duration_default" => Some(
+            ".input {$hours :number}\n.match $hours\none {{{$hours} hour (default)}}\n* {{{$hours} hours (default)}}",
+        ),
+        "operator.support.duration_label" => Some("Duration"),
+        "operator.support.emergency_note" => Some(
+            ".input {$hours :number}\n.match $hours\none {{Emergency access lasts {$hours} hour. A second operator opens it with their passkey, and the organisation is notified at once.}}\n* {{Emergency access lasts {$hours} hours. A second operator opens it with their passkey, and the organisation is notified at once.}}",
+        ),
+        "operator.support.end_access" => Some("End access"),
+        "operator.support.end_access_aria" => Some("End access for {$requester}, ticket {$ticket}"),
+        "operator.support.end_emergency" => Some("End emergency access"),
+        "operator.support.end_emergency_aria" => {
+            Some("End emergency access for {$requester}, ticket {$ticket}")
+        }
+        "operator.support.grants_empty_description" => {
+            Some("Requests you and other operators send appear here with their approval state.")
+        }
+        "operator.support.grants_empty_title" => Some("No support grants"),
+        "operator.support.grants_error" => Some("Support grants could not be loaded."),
+        "operator.support.grants_heading" => Some("Support grants"),
+        "operator.support.grants_loading" => Some("Loading support grants..."),
+        "operator.support.kind_emergency" => Some("Emergency access (a second operator approves)"),
+        "operator.support.kind_label" => Some("Kind"),
+        "operator.support.kind_support" => Some("Support access (the organisation approves)"),
+        "operator.support.open_emergency" => Some("Approve emergency access"),
+        "operator.support.open_emergency_aria" => {
+            Some("Approve emergency access for {$requester}, ticket {$ticket}")
+        }
+        "operator.support.org_label" => Some("Organisation"),
+        "operator.support.org_placeholder" => Some("org-default"),
+        "operator.support.overview_error" => Some("The organisation overview could not be read."),
+        "operator.support.overview_loading" => Some("Loading the organisation overview..."),
+        "operator.support.read_audit" => Some("Audit log"),
+        "operator.support.read_description" => Some(
+            "Read under ticket {$ticket} until {$until}. The organisation sees each kind of read in its audit log.",
+        ),
+        "operator.support.read_overview" => Some("Overview"),
+        "operator.support.read_title" => Some("Organisation {$org}"),
+        "operator.support.read_title_fallback" => Some("Organisation"),
+        "operator.support.reason_label" => Some("Reason the organisation will read"),
+        "operator.support.reason_placeholder" => {
+            Some("Device check-ins have failed since the last upgrade.")
+        }
+        "operator.support.request_heading" => Some("Ask for support access"),
+        "operator.support.request_intro" => Some(
+            "Support access shows an organisation's counts and audit log for a limited time, never its session content. The organisation sees your name, ticket and reason, and its audit log records what you read.",
+        ),
+        "operator.support.send" => Some("Send request"),
+        "operator.support.state_lapsed" => Some("No answer"),
+        "operator.support.state_pending" => Some("Waiting for approval"),
+        "operator.support.ticket_label" => Some("Ticket"),
+        "operator.support.ticket_placeholder" => Some("SUP-1042"),
+        "operator.support.view_organisation" => Some("View organisation"),
+        "operator.support.view_organisation_aria" => {
+            Some("View organisation {$org}, ticket {$ticket}")
+        }
+        "operator.support.withdraw" => Some("Withdraw"),
+        "operator.support.withdraw_aria" => {
+            Some("Withdraw request for {$requester}, ticket {$ticket}")
         }
         "route.activity" => Some("Activity"),
         "route.activity.device" => Some("My activity"),
@@ -4322,9 +4523,9 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             }
             "kit.quoted.bidi_flagged" => Some("يحتوي على محارف تحكم مخفية أو ثنائية الاتجاه"),
             "kit.quoted.untrusted" => Some("مدخل وكيل غير موثوق"),
-            "kit.view_state.empty" => Some("لا توجد سجلات بعد"),
-            "kit.view_state.error" => Some("فشل الاتصال"),
-            "kit.view_state.read_only" => Some("عرض للقراءة فقط"),
+            "kit.view-state.empty" => Some("لا توجد سجلات بعد"),
+            "kit.view-state.error" => Some("فشل الاتصال"),
+            "kit.view-state.read_only" => Some("عرض للقراءة فقط"),
             "kit.why.agent_told" => Some("ما أُبلغ به الوكيل (بحد أقصى 600 حرف)"),
             "kit.why.default_desc" => Some("فحص تطابق السياسة الدقيق والهدف المقتبس وإشعار الوكيل"),
             "kit.why.default_title" => Some("تفسير القرار"),

@@ -16,6 +16,7 @@ use super::compile_down::{
 use super::compile_down_render::{parse_compile_targets_yaml, render_generic_target};
 use super::compile_down_verify::{render_claude_settings_json, render_codex_requirements_toml};
 use super::compiler::CompiledRuleMeta;
+use super::floor_lowering::with_lowered_patterns;
 use crate::analyze::pack_io::{pack_list_max_bytes, read_pack_child_text};
 
 const EMBEDDED_COMPILE_TARGETS_YAML: &str =
@@ -166,6 +167,8 @@ pub fn compile_down_with_profile(
             if !rule.enabled || rule.mode == Mode::Off {
                 continue;
             }
+            let lowered = with_lowered_patterns(rule);
+            let rule = &*lowered;
             if let Some(reason) = eligibility_gap_for_target(
                 rule,
                 &meta_map,

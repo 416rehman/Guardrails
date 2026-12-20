@@ -964,6 +964,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
+ "grdr-session-join",
  "grdr-strings",
  "jiff 1.1.1",
  "serde",
@@ -1041,6 +1042,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "toml",
  "unicode-normalization",
  "url",
  "uuid",
@@ -1447,6 +1449,17 @@ dependencies = [
  "thiserror",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "grdr-session-join"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-discover",
+ "grdr-model",
+ "grdr-schema",
+ "serde",
 ]
 
 [[package]]

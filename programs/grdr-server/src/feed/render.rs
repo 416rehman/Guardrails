@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_crypto::sha256_hex;
+use grdr_export::codecs::format_sentinel_logs_ingestion;
 use grdr_export::codecs::{StreamExportEnvelope, build_stream_envelope};
 use grdr_export::mapping::{
     MappingSchemaRef, find_mapping_manifest, receipt_to_ocsf19_with_identity,
@@ -11,7 +12,7 @@ use grdr_export::redaction::{
     strip_control_and_bidi,
 };
 use grdr_export::{
-    format_cef_line, format_chronicle_udm_batch, format_elastic_bulk_ndjson,
+    format_cef_line, format_chronicle_udm_batch, format_elastic_bulk_ndjson, format_leef_line,
     format_object_storage_key, format_syslog_message,
 };
 use grdr_integrations::outbox::ExportStream;
@@ -23,9 +24,9 @@ use std::collections::BTreeMap;
 use super::alert::notification_for;
 use super::email::mail_for;
 use super::record::{FeedEvent, FeedRecord};
-use crate::store::outbox::dispatch::{
-    OutboxDestinationSpec, OutboxDispatchPayload, OutboxSinkKind,
-};
+use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
+use crate::store::outbox::sink_manifest::{Batching, Codec, FeedPreferences, SinkManifest};
+use crate::store::outbox::sink_spec::SinkSettings;
 
 const POLICY: RedactionPolicy = RedactionPolicy::StrictP8;
 const TARGET_FIELD: &str = "target";
@@ -64,37 +65,42 @@ pub(crate) fn render_for_destination(
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    if let (OutboxSinkKind::Notification { .. }, Some(notify)) =
-        (&dest.sink_kind, &dest.feed.notify)
-    {
-        return Ok(wanted
-            .iter()
-            .filter_map(|event| {
-                notification_for(event, notify, console_base_url).map(|payload| Rendered {
-                    dedup_key: format!("notify:{}", event.dedup_key()),
-                    payload,
-                })
-            })
-            .collect());
-    }
-    if let (OutboxSinkKind::SmtpSmartHost { .. }, Some(prefs)) = (&dest.sink_kind, &dest.feed.email)
-    {
-        return wanted
-            .iter()
-            .filter_map(|event| {
-                mail_for(event, prefs, console_base_url)
-                    .transpose()
-                    .map(|mail| {
-                        mail.map(|payload| Rendered {
-                            dedup_key: format!("mail:{}", event.dedup_key()),
-                            payload,
-                        })
+    let manifest = dest.sink_kind.manifest()?;
+    match (
+        manifest.feed_preferences,
+        &dest.feed.notify,
+        &dest.feed.email,
+    ) {
+        (FeedPreferences::Notify, Some(notify), _) => {
+            return Ok(wanted
+                .iter()
+                .filter_map(|event| {
+                    notification_for(event, notify, console_base_url).map(|payload| Rendered {
+                        dedup_key: format!("notify:{}", event.dedup_key()),
+                        payload,
                     })
-            })
-            .collect();
+                })
+                .collect());
+        }
+        (FeedPreferences::Email, _, Some(prefs)) => {
+            return wanted
+                .iter()
+                .filter_map(|event| {
+                    mail_for(event, prefs, console_base_url)
+                        .transpose()
+                        .map(|mail| {
+                            mail.map(|payload| Rendered {
+                                dedup_key: format!("mail:{}", event.dedup_key()),
+                                payload,
+                            })
+                        })
+                })
+                .collect();
+        }
+        _ => {}
     }
     let mut groups: Vec<Vec<&FeedEvent>> = Vec::new();
-    if matches!(dest.sink_kind, OutboxSinkKind::ObjectStorage { .. }) {
+    if manifest.batching == Batching::PerStream {
         let mut by_stream: BTreeMap<ExportStream, Vec<&FeedEvent>> = BTreeMap::new();
         for event in wanted {
             by_stream.entry(event.stream).or_default().push(event);
@@ -106,42 +112,55 @@ pub(crate) fn render_for_destination(
     groups
         .iter()
         .flat_map(|group| group.chunks(batch_max.max(1)))
-        .map(|chunk| render_batch(&dest.sink_kind, organisation, chunk))
+        .map(|chunk| render_batch(&manifest, &dest.sink_kind.settings, organisation, chunk))
         .collect()
 }
 
 fn render_batch(
-    sink: &OutboxSinkKind,
+    manifest: &SinkManifest,
+    settings: &SinkSettings,
     organisation: &str,
     batch: &[&FeedEvent],
 ) -> Result<Rendered, CodedError> {
     let dedup_key = batch_dedup_key(batch);
-    let payload = match sink {
-        OutboxSinkKind::WebhookEd25519
-        | OutboxSinkKind::SplunkHec { .. }
-        | OutboxSinkKind::OtlpHttpJson
-        | OutboxSinkKind::OtlpHttpProtobuf => OutboxDispatchPayload::ExportEnvelopes {
-            envelopes: envelopes(organisation, batch)?,
-        },
-        OutboxSinkKind::ElasticBulk { index } => OutboxDispatchPayload::ElasticBulk {
-            ndjson_body: format_elastic_bulk_ndjson(index, &receipts(batch), POLICY)
-                .map_err(export_failure)?,
-        },
-        OutboxSinkKind::ChronicleUdm { .. } => OutboxDispatchPayload::ChronicleBatch {
+    let codec = manifest.codec.ok_or_else(|| {
+        invalid(format!(
+            "A `{}` destination has no batch rendering.",
+            manifest.kind
+        ))
+    })?;
+    let payload = match codec {
+        Codec::StandardWebhook | Codec::SplunkHec | Codec::OtlpJson | Codec::OtlpProtobuf => {
+            OutboxDispatchPayload::ExportEnvelopes {
+                envelopes: envelopes(organisation, batch)?,
+            }
+        }
+        Codec::ElasticBulk => {
+            let index = settings.index.as_deref().ok_or_else(|| {
+                invalid(format!(
+                    "A `{}` destination needs the `index` setting.",
+                    manifest.kind
+                ))
+            })?;
+            OutboxDispatchPayload::ElasticBulk {
+                ndjson_body: format_elastic_bulk_ndjson(index, &receipts(batch), POLICY)
+                    .map_err(export_failure)?,
+            }
+        }
+        Codec::ChronicleUdm => OutboxDispatchPayload::JsonBatch {
             body_json: format_chronicle_udm_batch(&receipts(batch), POLICY)
                 .map_err(export_failure)?
                 .to_string(),
         },
-        OutboxSinkKind::SyslogRfc5425 { .. } => OutboxDispatchPayload::SyslogLines {
-            rfc5424_lines: syslog_lines(organisation, batch)?,
+        Codec::SentinelLogs => OutboxDispatchPayload::JsonBatch {
+            body_json: format_sentinel_logs_ingestion(&receipts(batch), POLICY)
+                .map_err(export_failure)?
+                .to_string(),
         },
-        OutboxSinkKind::ObjectStorage { .. } => object_batch(organisation, batch, &dedup_key)?,
-        OutboxSinkKind::Notification { .. } | OutboxSinkKind::SmtpSmartHost { .. } => {
-            return Err(invalid(format!(
-                "A `{}` destination has no batch rendering.",
-                sink.label()
-            )));
-        }
+        Codec::SyslogCef | Codec::SyslogLeef => OutboxDispatchPayload::SyslogLines {
+            rfc5424_lines: syslog_lines(codec, organisation, batch)?,
+        },
+        Codec::ObjectNdjsonZstd => object_batch(organisation, batch, &dedup_key)?,
     };
     Ok(Rendered { dedup_key, payload })
 }
@@ -276,11 +295,18 @@ fn sanitize_strings(value: &mut Value, max_chars: usize) {
     }
 }
 
-fn syslog_lines(organisation: &str, batch: &[&FeedEvent]) -> Result<Vec<String>, CodedError> {
+fn syslog_lines(
+    codec: Codec,
+    organisation: &str,
+    batch: &[&FeedEvent],
+) -> Result<Vec<String>, CodedError> {
     batch
         .iter()
         .map(|event| {
             let body = match &event.record {
+                FeedRecord::Decision(receipt) if codec == Codec::SyslogLeef => {
+                    format_leef_line(receipt, POLICY, embedded_brand_identity())
+                }
                 FeedRecord::Decision(receipt) => {
                     format_cef_line(receipt, POLICY, embedded_brand_identity())
                 }
