@@ -9,6 +9,7 @@ platform/windows/**
 crates/grdr-crypto/**
 crates/grdr-core/**
 crates/grdr-fastpath/**
+crates/grdr-hook-capture/**
 crates/grdr-wire/**
 crates/grdr-ipc-os/**
 crates/grdr-peer-os/**

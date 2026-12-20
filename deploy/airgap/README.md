@@ -108,8 +108,21 @@ interrupted between the two is finished by running it again with the same `--roo
 
 The two custodian keys must live apart: `contribute` and `sign-manifest` refuse a key directory that
 already holds another custodian's `.key` file (`GRDR-AIRGAP-0003`). Custody is by separate key
-directories on separate machines; hardware-backed custody through PKCS#11 or a cloud KMS is not supported
-yet.
+directories on separate machines.
+
+A custodian can instead hold its key through a Keys back end: PKCS#11 hardware, AWS KMS, Google Cloud KMS,
+OpenBao Transit, or a `local` root kept apart from the key directory. Pass `--keys-config <file>` (the
+JSON form in the `grdr-keys` README; a `local` back end must name `key_file` or `systemd_credential`) to
+`contribute`, `sign`, `sign-manifest` and `sign-targets`. `contribute` then writes
+`<role>.custody.json` in the key directory in place of `<role>.key`: the key's seed wrapped by the back
+end, which cannot sign without it, so copying the directory copies no usable key. Give `--key` that file
+to `sign-manifest` and `sign-targets`, and `--env-key <role>=<custody file>` to `sign`, with the same
+`--keys-config`. The back end only wraps and unwraps, so the seed is unwrapped into the signing command's
+memory for the one command and wiped after it. The contribution and the `ceremony-transcript.json`
+that `combine` writes name how each key is held in `custody`: `file`, or the back end (`pkcs11`,
+`aws_kms`, `gcp_kms`, `openbao_transit`, `local`). The custodian's own tooling states it, so the other
+custodians confirm it from the contribution they receive, like its environment. A custody file is useless
+without its back end, so the one-key-directory-per-custodian rule applies to key files only.
 
 ## Creating a root with two custodians
 

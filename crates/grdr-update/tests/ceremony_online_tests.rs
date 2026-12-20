@@ -5,11 +5,12 @@
 use std::collections::BTreeMap;
 
 use grdr_crypto::SigningKeypair;
+use grdr_ports::KeyBackendKind;
 use grdr_update::{
-    CeremonyContribution, DEPLOYMENT_ONLINE_ROLES, FreshnessVouchRequest, OnlineKeyContribution,
-    RootDraft, SignDraftRequest, SignatureAlgorithm, SnapshotMetadata, TufRole, TufRootKind,
-    UpdateError, combine_draft, contribute, draft_deployment_root, draft_project_root,
-    issue_freshness_vouch, sign_draft, tuf_role_name,
+    CeremonyContribution, DEPLOYMENT_ONLINE_ROLES, FreshnessVouchRequest, KeyCustody,
+    OnlineKeyContribution, RootDraft, SignDraftRequest, SignatureAlgorithm, SnapshotMetadata,
+    TufRole, TufRootKind, UpdateError, combine_draft, contribute, contribute_with_custody,
+    draft_deployment_root, draft_project_root, issue_freshness_vouch, sign_draft, tuf_role_name,
 };
 use jiff::Timestamp;
 
@@ -36,7 +37,7 @@ fn online_key(role: TufRole, kp: &SigningKeypair) -> OnlineKeyContribution {
         ceremony_id: CEREMONY.into(),
         deployment_id: DEPLOYMENT.into(),
         role,
-        custody: "local".into(),
+        custody: KeyCustody::Keys(KeyBackendKind::Local),
         key_id: kp.key_id().into(),
         public_key_b64: kp.public_key_b64(),
         algorithm: SignatureAlgorithm::Ed25519,
@@ -44,6 +45,11 @@ fn online_key(role: TufRole, kp: &SigningKeypair) -> OnlineKeyContribution {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_first_custody(KeyCustody::File)
+}
+
+/// The first custodian holds its key as `first_custody`; the second holds a key file.
+fn fixture_with_first_custody(first_custody: KeyCustody) -> Fixture {
     let custodians: Vec<_> = (0..2)
         .map(|_| SigningKeypair::generate().unwrap())
         .collect();
@@ -51,12 +57,18 @@ fn fixture() -> Fixture {
         .iter()
         .enumerate()
         .map(|(i, kp)| {
-            contribute(
+            let custody = if i == 0 {
+                first_custody
+            } else {
+                KeyCustody::File
+            };
+            contribute_with_custody(
                 CEREMONY,
                 TufRootKind::Deployment,
                 &format!("custodian-{i}"),
                 &format!("site-{i}"),
                 kp,
+                custody,
             )
             .unwrap()
         })
@@ -84,6 +96,16 @@ fn sign_custodian(
     f: &Fixture,
     idx: usize,
 ) -> Result<grdr_update::DraftSignature, UpdateError> {
+    sign_custodian_holding(draft, expected, f, idx, KeyCustody::File)
+}
+
+fn sign_custodian_holding(
+    draft: &RootDraft,
+    expected: &RootDraft,
+    f: &Fixture,
+    idx: usize,
+    custody: KeyCustody,
+) -> Result<grdr_update::DraftSignature, UpdateError> {
     let role = format!("custodian-{idx}");
     let env = format!("site-{idx}");
     let contrib = f
@@ -96,6 +118,7 @@ fn sign_custodian(
         .ok_or_else(|| UpdateError::MalformedMetadata(format!("missing custodian {idx}")))?;
     let digests = BTreeMap::from([(role.clone(), contrib.sha256()?)]);
     sign_draft(&SignDraftRequest {
+        custody,
         draft,
         expected,
         role: &role,
@@ -180,6 +203,7 @@ fn an_online_key_cannot_sign_the_root() {
     let fleet_digests = BTreeMap::from([("fleet".to_owned(), fleet_digest)]);
     assert!(
         sign_draft(&SignDraftRequest {
+            custody: KeyCustody::File,
             draft: &d,
             expected: &d,
             role: "fleet",
@@ -240,9 +264,9 @@ fn malformed_online_key_sets_are_refused() {
     let mut two_deployments = f.online_keys.clone();
     two_deployments[0].deployment_id = "dep-2".into();
     cases.push(("two deployments", two_deployments));
-    let mut no_custody = f.online_keys.clone();
-    no_custody[0].custody = " ".into();
-    cases.push(("no custody", no_custody));
+    let mut key_file_custody = f.online_keys.clone();
+    key_file_custody[0].custody = KeyCustody::File;
+    cases.push(("an online key held as a key file", key_file_custody));
     for (name, keys) in cases {
         assert!(draft(&f, &keys).is_err(), "{name} was accepted");
     }
@@ -285,7 +309,7 @@ fn tampering_draft_online_keys_between_sign_and_combine_is_refused() {
     let sig = sign_custodian(&d, &d, &f, 0).unwrap();
 
     let mut swapped_custody = d.clone();
-    swapped_custody.online_keys[0].custody = "openbao_transit".into();
+    swapped_custody.online_keys[0].custody = KeyCustody::Keys(KeyBackendKind::OpenbaoTransit);
     assert!(matches!(
         combine_draft(&swapped_custody, std::slice::from_ref(&sig), now()),
         Err(UpdateError::MixAndMatchDetected(_))
@@ -340,6 +364,7 @@ fn project_draft_with_online_keys_is_refused_in_combine() {
     let s1_digests = env_digests("env-a");
     let s2_digests = env_digests("env-b");
     let s1 = sign_draft(&SignDraftRequest {
+        custody: KeyCustody::File,
         draft: &proj_draft,
         expected: &proj_draft,
         role: "release-signer-root",
@@ -351,6 +376,7 @@ fn project_draft_with_online_keys_is_refused_in_combine() {
     })
     .unwrap();
     let s2 = sign_draft(&SignDraftRequest {
+        custody: KeyCustody::File,
         draft: &proj_draft,
         expected: &proj_draft,
         role: "rebuilder-root",
@@ -393,4 +419,60 @@ fn freshness_vouch_rejects_non_rfc9421_and_overlong_deployment_ids() {
             "accepted `{bad:?}`"
         );
     }
+}
+
+#[test]
+fn the_transcript_names_how_each_key_is_held() {
+    let held = KeyCustody::Keys(KeyBackendKind::Pkcs11);
+    let f = fixture_with_first_custody(held);
+    let d = draft(&f, &f.online_keys).unwrap();
+    let sig = sign_custodian_holding(&d, &d, &f, 0, held).unwrap();
+    let transcript = combine_draft(&d, &[sig], now()).unwrap().transcript;
+    let custody_of = |key_id: &str| {
+        transcript
+            .participants
+            .iter()
+            .find(|p| p.key_id == key_id)
+            .map(|p| p.custody)
+    };
+    assert_eq!(custody_of(f.custodians[0].key_id()), Some(held));
+    assert_eq!(custody_of(f.custodians[1].key_id()), Some(KeyCustody::File));
+    for kp in f.online.values() {
+        assert_eq!(
+            custody_of(kp.key_id()),
+            Some(KeyCustody::Keys(KeyBackendKind::Local))
+        );
+    }
+}
+
+#[test]
+fn a_signer_that_holds_its_key_otherwise_than_it_contributed_is_refused() {
+    let held = KeyCustody::Keys(KeyBackendKind::Pkcs11);
+    let f = fixture_with_first_custody(held);
+    let d = draft(&f, &f.online_keys).unwrap();
+    assert!(matches!(
+        sign_custodian_holding(&d, &d, &f, 0, KeyCustody::File),
+        Err(UpdateError::UnauthorizedRoot(_))
+    ));
+    assert!(matches!(
+        sign_custodian_holding(&d, &d, &f, 0, KeyCustody::Keys(KeyBackendKind::AwsKms)),
+        Err(UpdateError::UnauthorizedRoot(_))
+    ));
+}
+
+#[test]
+fn a_contribution_that_changes_its_custody_changes_its_digest() {
+    let f = fixture_with_first_custody(KeyCustody::Keys(KeyBackendKind::Pkcs11));
+    let as_file = contribute(
+        CEREMONY,
+        TufRootKind::Deployment,
+        "custodian-0",
+        "site-0",
+        &f.custodians[0],
+    )
+    .unwrap();
+    assert_ne!(
+        f.contributions[0].sha256().unwrap(),
+        as_file.sha256().unwrap()
+    );
 }

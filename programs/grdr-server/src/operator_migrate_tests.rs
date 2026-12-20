@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! `grdr server migrate` copies every `operator_kv` row verbatim and copies `signing.key` into the
-//! cluster state directory (`state_layout`: `Migration::Copy(StateDir)`). The operator audit
-//! ledger is signed with a key derived from that server key, so it verifies on the target only
-//! with the same key, and fails closed with a remedy that names the key otherwise.
+//! `grdr server migrate` copies every `operator_kv` row verbatim and carries the server's
+//! `signing.key` over unchanged (`state_layout`: `Migration::Keys`; a cluster holds it in its Keys
+//! back end). The operator audit ledger is signed with a key derived from that server key, so it
+//! verifies on the target only with the same key, and fails closed with a remedy that names the
+//! key otherwise.
 
 use std::path::{Path, PathBuf};
 
