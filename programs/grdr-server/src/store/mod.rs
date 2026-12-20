@@ -137,7 +137,7 @@ pub(crate) mod tls_pins;
 #[cfg(test)]
 mod transport_parity_tests;
 pub(crate) mod users;
-mod write_revision;
+pub(crate) mod write_revision;
 
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
@@ -245,7 +245,8 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
-    pub(crate) write_gate: Arc<write_revision::WriteGate>,
+    pub(crate) console_writes: write_revision::WriteRealm,
+    pub(crate) operator_writes: write_revision::WriteRealm,
     /// Where machines reach this server and the roots its certificate chains to, written into
     /// the enrolment files and MDM scripts the console renders.
     pub(crate) device_endpoint: DeviceEndpoint,
@@ -373,9 +374,12 @@ impl AppState {
         let role_cache = Arc::new(crate::access::RoleCache::from_limits(
             &limits.server.tenancy,
         ));
-        let write_gate = Arc::new(write_revision::WriteGate::new(
+        let console_writes =
+            write_revision::WriteRealm::new(kv.clone(), limits.server.rpc.write_lock_stripes);
+        let operator_writes = write_revision::WriteRealm::new(
+            operator_kv.clone(),
             limits.server.rpc.write_lock_stripes,
-        ));
+        );
         #[cfg(any(test, feature = "demo-seed"))]
         let demo_devices = if matches!(seed, SeedMode::Demo) {
             data.devices.clone()
@@ -401,7 +405,8 @@ impl AppState {
             #[cfg(test)]
             fail_support_audit: Arc::default(),
             operation_waits: Arc::default(),
-            write_gate,
+            console_writes,
+            operator_writes,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,

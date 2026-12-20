@@ -58,6 +58,15 @@ pub(crate) enum ReplaceOutcome {
     PutBudgetExhausted,
 }
 
+type RecordKey = (String, u64, String, u64);
+
+/// Records de-duplicated on `(device, epoch, lane, seq)`; the first copy wins.
+#[derive(Default)]
+pub(crate) struct RecordSet {
+    seen: BTreeSet<RecordKey>,
+    records: Vec<LakeRecord>,
+}
+
 impl ActiveSegment {
     pub(crate) fn is_held_by(&self, active_holds: &[LegalHold]) -> bool {
         active_holds.iter().any(|hold| {
@@ -68,6 +77,29 @@ impl ActiveSegment {
                 &self.session_ids,
             )
         })
+    }
+}
+
+impl RecordSet {
+    fn key(rec: &LakeRecord) -> RecordKey {
+        (rec.device_id.clone(), rec.epoch, rec.lane.clone(), rec.seq)
+    }
+
+    pub(crate) fn mark_seen(&mut self, records: &[LakeRecord]) {
+        self.seen.extend(records.iter().map(Self::key));
+    }
+
+    pub(crate) fn insert_all(&mut self, records: impl IntoIterator<Item = LakeRecord>) {
+        for rec in records {
+            if self.seen.insert(Self::key(&rec)) {
+                self.records.push(rec);
+            }
+        }
+    }
+
+    pub(crate) fn into_sorted(mut self) -> Vec<LakeRecord> {
+        sort_segment_records(&mut self.records);
+        self.records
     }
 }
 
@@ -295,8 +327,7 @@ pub(crate) fn read_group_records<B: BlobPort>(
     let org_id = ctx.organisation_id();
     let read_ctx = TenantCtx::Single(ctx.clone());
     let (_, day_dek) = derive_segment_dek(org_kek, org_id, class.as_str(), day);
-    let mut seen = BTreeSet::new();
-    let mut merged = Vec::new();
+    let mut merged = RecordSet::default();
     for seg in group {
         let path = TenantPath::parse(ctx, &seg.object_key)?;
         let Some(blob) = blobs.get(&read_ctx, &path)? else {
@@ -339,15 +370,9 @@ pub(crate) fn read_group_records<B: BlobPort>(
                 "Restore the segment blob from backup before rewriting it.",
             ));
         }
-        for rec in records {
-            let key = (rec.device_id.clone(), rec.epoch, rec.lane.clone(), rec.seq);
-            if seen.insert(key) {
-                merged.push(rec);
-            }
-        }
+        merged.insert_all(records);
     }
-    sort_segment_records(&mut merged);
-    Ok(merged)
+    Ok(merged.into_sorted())
 }
 
 pub(crate) fn load_active_segments(
