@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::io::Cursor;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use parquet::arrow::ProjectionMask;
@@ -9,6 +10,7 @@ use parquet::arrow::arrow_reader::{
     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReader,
     ParquetRecordBatchReaderBuilder,
 };
+use parquet::encryption::decrypt::FileDecryptionProperties;
 use parquet::errors::{ParquetError, Result as ParquetResult};
 use parquet::file::metadata::RowGroupMetaData;
 use parquet::file::reader::{ChunkReader, Length};
@@ -55,6 +57,7 @@ pub(crate) enum RowGroupCondition {
 /// A segment whose encrypted footer has been read and authenticated.
 pub(crate) struct OpenedSegment {
     metadata: ArrowReaderMetadata,
+    decryption: Arc<FileDecryptionProperties>,
 }
 
 /// Footer reads: serves the cached footer block and falls back to range reads.
@@ -128,9 +131,14 @@ impl OpenedSegment {
             footer_start,
             footer,
         };
-        let options = ArrowReaderOptions::new().with_file_decryption_properties(keys.decryption()?);
+        let decryption = keys.decryption()?;
+        let options =
+            ArrowReaderOptions::new().with_file_decryption_properties(Arc::clone(&decryption));
         let metadata = ArrowReaderMetadata::load(&reader, options).map_err(parquet_err)?;
-        let opened = Self { metadata };
+        let opened = Self {
+            metadata,
+            decryption,
+        };
         if opened.rows() != expected_rows {
             return Err(segment_err("row count differs from its catalogue row"));
         }
@@ -193,7 +201,15 @@ impl OpenedSegment {
             tuning.merge_gap_bytes,
             max_segment_bytes,
         )?;
-        validate_page_ciphertext_headers(&fetched, metadata, index, &leaves, max_segment_bytes)?;
+        validate_page_ciphertext_headers(
+            source,
+            &fetched,
+            metadata,
+            &self.decryption,
+            index,
+            &leaves,
+            max_segment_bytes,
+        )?;
         ParquetRecordBatchReaderBuilder::new_with_metadata(fetched, self.metadata.clone())
             .with_row_groups(vec![index])
             .with_projection(ProjectionMask::roots(schema, roots))

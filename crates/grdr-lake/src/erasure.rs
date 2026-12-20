@@ -7,12 +7,12 @@ use std::sync::Arc;
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
-use grdr_crypto::AeadKey;
+use grdr_crypto::{AeadKey, sha256_digest};
 use grdr_model::CodedError;
 use grdr_ports::{
-    BlobPort, CODE_LAKE_HOLD_ACTIVE, CODE_LAKE_IO, CODE_LAKE_NOT_FOUND, ErasureReceipt, LakeBatch,
-    LakeRecord, LegalHold, LegalHoldRequest, LegalHoldScope, LegalHoldState, OrgId, RetentionClass,
-    SingleCtx, TenantCtx, TenantPath,
+    BlobPort, CODE_LAKE_HOLD_ACTIVE, CODE_LAKE_IO, CODE_LAKE_NOT_FOUND, ErasureReceipt, LakeRecord,
+    LegalHold, LegalHoldRequest, LegalHoldScope, LegalHoldState, OrgId, RetentionClass, SingleCtx,
+    TenantCtx, TenantPath,
 };
 
 use crate::crypto::day_from_ms;
@@ -24,6 +24,7 @@ use crate::flush::json_io_err;
 use crate::retention::load_active_holds;
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
+use crate::store::PendingTailBatch;
 
 pub(crate) struct ErasureRequest<'a> {
     pub(crate) ctx: &'a SingleCtx,
@@ -150,7 +151,7 @@ pub(crate) fn erase_session_records<B: BlobPort>(
     blobs: &B,
     org_kek: &AeadKey,
     bounds: &SegmentBounds,
-    mem_batches: Option<&mut Vec<Arc<LakeBatch>>>,
+    mem_batches: Option<&mut Vec<PendingTailBatch>>,
     req: ErasureRequest<'_>,
 ) -> Result<ErasureReceipt, CodedError> {
     let ErasureRequest {
@@ -318,9 +319,10 @@ pub(crate) fn erase_session_records<B: BlobPort>(
     tx.commit().map_err(lake_sql_err)?;
 
     if let Some(batches) = mem_batches {
-        for batch in batches.iter_mut().map(Arc::make_mut) {
+        for pending in batches.iter_mut() {
             let mut touches_session = false;
             let mut has_other_session = false;
+            let batch = Arc::make_mut(&mut pending.batch);
             for rec in &mut batch.records {
                 if rec.root_session_id == root_session_id {
                     rec.content_fields.clear();
@@ -331,8 +333,17 @@ pub(crate) fn erase_session_records<B: BlobPort>(
                     has_other_session = true;
                 }
             }
-            if touches_session && !has_other_session {
+            if touches_session {
+                // Save the pre-erasure digest before dropping raw wire bytes so surviving
+                // sessions in a mixed batch still flush a reduced archive entry.
+                if has_other_session && !batch.archive_bytes.is_empty() {
+                    pending
+                        .archive_digest
+                        .get_or_insert_with(|| sha256_digest(&batch.archive_bytes));
+                    pending.archive_reduced = true;
+                }
                 batch.archive_bytes.clear();
+                pending.erased_sessions.insert(root_session_id.to_string());
             }
         }
     }
@@ -353,7 +364,7 @@ fn collect_session_scope(
     tx: &Connection,
     org_id: &OrgId,
     root_session_id: &str,
-    mem_batches: &[Arc<LakeBatch>],
+    mem_batches: &[PendingTailBatch],
 ) -> Result<SessionScope, CodedError> {
     let mut devices = BTreeSet::new();
     let mut segments = Vec::new();
@@ -395,8 +406,8 @@ fn collect_session_scope(
         segments.push((class, day, devs));
     }
 
-    for batch in mem_batches {
-        for rec in &batch.records {
+    for pending in mem_batches {
+        for rec in &pending.batch.records {
             if rec.root_session_id == root_session_id {
                 devices.insert(rec.device_id.clone());
                 let day = day_from_ms(rec.observed_time_ms)?;

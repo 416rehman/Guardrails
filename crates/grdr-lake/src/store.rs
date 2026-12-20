@@ -35,8 +35,17 @@ use crate::segment_bounds::SegmentBounds;
 
 const DEFAULT_PITR_LAG_MS: i64 = 7 * 86_400_000;
 
+/// Unflushed batch plus erasure metadata captured before raw archive bytes are cleared.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingTailBatch {
+    pub(crate) batch: Arc<LakeBatch>,
+    pub(crate) archive_reduced: bool,
+    pub(crate) archive_digest: Option<[u8; 32]>,
+    pub(crate) erased_sessions: BTreeSet<String>,
+}
+
 /// Appended batches not yet flushed, per organisation. Queries share them by reference count.
-pub(crate) type TailBatches = BTreeMap<String, Vec<Arc<LakeBatch>>>;
+pub(crate) type TailBatches = BTreeMap<String, Vec<PendingTailBatch>>;
 
 pub struct LakeStore<B: BlobPort> {
     blobs: B,
@@ -301,7 +310,12 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
         let mut mem = self.lock_mem()?;
         mem.entry(org_id.as_str().to_string())
             .or_default()
-            .push(Arc::new(sealed_batch));
+            .push(PendingTailBatch {
+                batch: Arc::new(sealed_batch),
+                archive_reduced: false,
+                archive_digest: None,
+                erased_sessions: BTreeSet::new(),
+            });
         Ok(count)
     }
 
@@ -322,15 +336,16 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
                 .map(|batches| {
                     batches
                         .iter()
-                        .filter(|b| {
-                            b.records
+                        .filter(|p| {
+                            p.batch
+                                .records
                                 .iter()
                                 .map(|r| r.received_at_ms)
                                 .max()
                                 .unwrap_or(now_ms)
                                 <= due_before_ms
                         })
-                        .map(Arc::clone)
+                        .cloned()
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
@@ -354,7 +369,7 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
 
         let flushed_keys: BTreeSet<(u32, u64, String)> = due_batches
             .iter()
-            .map(|b| (b.partition, b.bus_offset, b.lane.clone()))
+            .map(|p| (p.batch.partition, p.batch.bus_offset, p.batch.lane.clone()))
             .collect();
 
         let res = flush_org_batches(
@@ -375,8 +390,13 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
 
         let mut mem = self.lock_mem()?;
         if let Some(org_batches) = mem.get_mut(org_id.as_str()) {
-            org_batches
-                .retain(|b| !flushed_keys.contains(&(b.partition, b.bus_offset, b.lane.clone())));
+            org_batches.retain(|p| {
+                !flushed_keys.contains(&(
+                    p.batch.partition,
+                    p.batch.bus_offset,
+                    p.batch.lane.clone(),
+                ))
+            });
         }
         Ok(res)
     }

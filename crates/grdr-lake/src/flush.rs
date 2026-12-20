@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -12,8 +11,8 @@ use uuid::Uuid;
 use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::CodedError;
 use grdr_ports::{
-    BlobPort, CODE_LAKE_IO, FencingToken, LakeBatch, LakeFlushResult, LakeManifest,
-    LakeManifestEntry, LakeRecord, OrgId, RetentionClass, SingleCtx, TenantPath,
+    BlobPort, CODE_LAKE_IO, FencingToken, LakeFlushResult, LakeManifest, LakeManifestEntry,
+    LakeRecord, OrgId, RetentionClass, SingleCtx, TenantPath,
 };
 
 use crate::archive::{ArchiveEntry, encode_archive};
@@ -27,6 +26,7 @@ use crate::segment_crypto::ObjectKeys;
 use crate::segment_split::{
     SealedSegment, SegmentOrigin, SegmentSealer, order_segment_records, seal_bounded_segments,
 };
+use crate::store::PendingTailBatch;
 
 const MS_PER_DAY: i64 = 86_400_000;
 const MAX_BACKDATE_MS: i64 = 30 * MS_PER_DAY;
@@ -76,7 +76,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     org_kek: &AeadKey,
     ctx: &SingleCtx,
     mut flush_ctx: FlushContext<'_>,
-    due_batches: &[Arc<LakeBatch>],
+    due_batches: &[PendingTailBatch],
 ) -> Result<LakeFlushResult, CodedError> {
     let org_id = ctx.organisation_id();
     let mut committed_through: Option<u64> = None;
@@ -85,12 +85,13 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     let mut planned_puts: BTreeMap<String, u64> = BTreeMap::new();
     let mut rows_flushed = 0usize;
 
-    for batch in due_batches {
+    for pending in due_batches {
+        let batch = &pending.batch;
         committed_through =
             Some(committed_through.map_or(batch.bus_offset, |cur| cur.max(batch.bus_offset)));
-        let mut session_ids = BTreeSet::new();
+        let mut archive_sessions = BTreeSet::new();
         let mut archive_day: Option<String> = None;
-        let keep_archive = !batch.archive_bytes.is_empty();
+        let keep_archive = !batch.archive_bytes.is_empty() || pending.archive_reduced;
         let mut batch_records = if keep_archive {
             Vec::with_capacity(batch.records.len())
         } else {
@@ -100,37 +101,53 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
             let mut rec = source.clone();
             rec.observed_time_ms = clamp_observed_ms(rec.observed_time_ms, rec.received_at_ms);
             let day = day_from_ms(rec.observed_time_ms)?;
-            archive_day = Some(match archive_day {
-                Some(cur) if cur >= day => cur,
-                _ => day.clone(),
-            });
-            session_ids.insert(rec.root_session_id.clone());
-            rows_flushed = rows_flushed.saturating_add(1);
-            if keep_archive {
+            let keep_record =
+                keep_archive && !pending.erased_sessions.contains(&rec.root_session_id);
+            if keep_record {
+                archive_day = Some(match archive_day {
+                    Some(cur) if cur >= day => cur,
+                    _ => day.clone(),
+                });
+                archive_sessions.insert(rec.root_session_id.clone());
                 batch_records.push(rec.clone());
             }
+            rows_flushed = rows_flushed.saturating_add(1);
             grouped
                 .entry((rec.retention_class, day))
                 .or_default()
                 .push(rec);
         }
-        if keep_archive {
+        if keep_archive && (!pending.archive_reduced || !batch_records.is_empty()) {
             let archive_day = match archive_day {
                 Some(day) => day,
                 None => day_from_ms(flush_ctx.now_ms)?,
             };
-            // Store both raw batch bytes and clamped records so lost segments can be rebuilt.
+            // Store both raw batch bytes (unless reduced pre-flush) and clamped records so lost
+            // segments can be rebuilt without resurrecting erased sessions.
             let records_json = serde_json::to_vec(&batch_records).map_err(json_io_err)?;
+            let entry = if pending.archive_reduced {
+                let digest = pending
+                    .archive_digest
+                    .unwrap_or_else(|| grdr_crypto::sha256_digest(&batch.archive_bytes));
+                ArchiveEntry::reduced_received(
+                    batch.bus_offset,
+                    archive_sessions.iter().cloned().collect(),
+                    digest,
+                    records_json,
+                )
+            } else {
+                ArchiveEntry::received(
+                    batch.bus_offset,
+                    archive_sessions.iter().cloned().collect(),
+                    batch.archive_bytes.clone(),
+                    records_json,
+                )
+            };
             let group = archive_groups
                 .entry((batch.lane.clone(), archive_day))
                 .or_default();
-            group.sessions.extend(session_ids.iter().cloned());
-            group.entries.push(ArchiveEntry::received(
-                batch.bus_offset,
-                session_ids.into_iter().collect(),
-                batch.archive_bytes.clone(),
-                records_json,
-            ));
+            group.sessions.extend(archive_sessions);
+            group.entries.push(entry);
         }
     }
 

@@ -60,6 +60,21 @@ impl ArchiveEntry {
         }
     }
 
+    pub(crate) fn reduced_received(
+        bus_offset: u64,
+        root_session_ids: Vec<String>,
+        payload_sha256: [u8; DIGEST_BYTES],
+        records_json: Vec<u8>,
+    ) -> Self {
+        Self {
+            bus_offset,
+            root_session_ids,
+            payload_sha256,
+            payload: None,
+            records_json: Some(records_json),
+        }
+    }
+
     pub(crate) fn covers_session(&self, root_session_id: &str) -> bool {
         self.root_session_ids.iter().any(|id| id == root_session_id)
     }

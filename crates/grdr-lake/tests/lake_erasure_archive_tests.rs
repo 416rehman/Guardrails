@@ -190,6 +190,17 @@ fn erasing_one_session_in_a_mixed_memtable_batch_keeps_sibling_archive_and_clear
         .flush(&fx.ctx, FENCE, DAY1_MS + 2_000, DAY1_MS)
         .unwrap();
     assert_eq!(flushed.archive_segments_written, 1);
+    let conn =
+        Connection::open_with_flags(&fx.catalogue, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let sessions_json: String = conn
+        .query_row(
+            "SELECT root_session_ids_json FROM lake_archive_segments",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!sessions_json.contains("sess-a"), "{sessions_json}");
+    assert!(sessions_json.contains("sess-b"), "{sessions_json}");
 
     let read_ctx = TenantCtx::Single(fx.ctx.clone());
     let tl_a = fx

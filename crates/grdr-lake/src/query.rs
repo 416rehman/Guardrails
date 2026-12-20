@@ -59,7 +59,16 @@ fn snapshot<B: BlobPort + Sync>(
         let tail = store.lock_mem()?;
         ctx.organisation_ids()
             .into_iter()
-            .map(|org| tail.get(org.as_str()).cloned().unwrap_or_default())
+            .map(|org| {
+                tail.get(org.as_str())
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .map(|p| std::sync::Arc::clone(&p.batch))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
             .collect()
     };
     let conn = store.lock_cat()?;
