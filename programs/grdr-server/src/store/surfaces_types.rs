@@ -113,6 +113,29 @@ pub struct FirstRunPersistedState {
     pub step_up_enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingHoldActionKind {
+    Release,
+    Renew,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingHoldActionRecord {
+    pub hold_id: String,
+    pub organisation: String,
+    pub kind: PendingHoldActionKind,
+    pub reason: String,
+    #[serde(default)]
+    pub new_review_by: Option<String>,
+    #[serde(default)]
+    pub defer_notice_until: Option<String>,
+    pub approvers: Vec<String>,
+    #[serde(default)]
+    pub quorum_evidence: Vec<QuorumApprovalEvidence>,
+    pub initiated_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingLegalHoldRecord {
     pub hold_id: String,
@@ -173,6 +196,10 @@ pub struct ComplianceGovernanceState {
     pub legal_holds: Vec<Hold>,
     #[serde(default)]
     pub pending_holds: Vec<PendingLegalHoldRecord>,
+    #[serde(default)]
+    pub pending_hold_actions: Vec<PendingHoldActionRecord>,
+    #[serde(default)]
+    pub synced_lake_holds: std::collections::BTreeSet<String>,
     pub subject_requests: Vec<SubjectReqRecord>,
     pub connectors: Vec<ConnectorRuntimeRecord>,
     pub reid_requests: Vec<ReidentificationRecord>,

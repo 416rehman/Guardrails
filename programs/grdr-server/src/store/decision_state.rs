@@ -81,10 +81,34 @@ fn has_any_active_hold(guard: &StoreData) -> bool {
     })
 }
 
-fn is_session_held(guard: &StoreData, org_id: Option<&str>, session_id: &str) -> bool {
+fn is_record_held(
+    guard: &StoreData,
+    org_id: Option<&str>,
+    session_id: &str,
+    device_id: &str,
+    user_id: Option<&str>,
+) -> bool {
+    let resolved_user = user_id.or_else(|| {
+        guard
+            .devices
+            .iter()
+            .find(|d| d.id == device_id)
+            .and_then(|d| d.user_id.as_deref())
+    });
+    let resolved_pseudonym = resolved_user.and_then(|uid| {
+        guard
+            .user_directory
+            .iter()
+            .find(|u| u.id == uid || u.email == uid || u.pseudonym_id == uid)
+            .map(|u| u.pseudonym_id.as_str())
+    });
     let matches_hold = |h: &grdr_comply::Hold| {
         h.lifecycle != HoldLifecycle::Released
-            && h.scope.session_ids.iter().any(|s| s == session_id)
+            && (h.scope.session_ids.iter().any(|s| s == session_id)
+                || resolved_user.is_some_and(|uid| h.scope.pseudonyms.iter().any(|p| p == uid))
+                || resolved_pseudonym
+                    .filter(|ps| !ps.is_empty())
+                    .is_some_and(|ps| h.scope.pseudonyms.iter().any(|p| p == ps)))
     };
     match org_id {
         Some(org) => guard.compliance_for(org).is_some_and(|c| {
@@ -115,7 +139,15 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
                     .get(&attempt.device_id)
                     .or_else(|| guard.respond.session_orgs.get(&attempt.session_id))
                     .map(String::as_str);
-                if remaining > 0 && !is_session_held(guard, owner, &attempt.session_id) {
+                if remaining > 0
+                    && !is_record_held(
+                        guard,
+                        owner,
+                        &attempt.session_id,
+                        &attempt.device_id,
+                        attempt.user_id.as_deref(),
+                    )
+                {
                     remaining = remaining.saturating_sub(1);
                 } else {
                     keep.push(attempt);
@@ -140,7 +172,9 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
                     .get(&receipt.device_id)
                     .or_else(|| guard.respond.session_orgs.get(&receipt.session_id))
                     .map(String::as_str);
-                if remaining > 0 && !is_session_held(guard, owner, &receipt.session_id) {
+                if remaining > 0
+                    && !is_record_held(guard, owner, &receipt.session_id, &receipt.device_id, None)
+                {
                     remaining = remaining.saturating_sub(1);
                     guard.retained.record(owner, receipt.decided_at, now);
                 } else {

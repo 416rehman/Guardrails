@@ -300,6 +300,7 @@ pub(crate) fn compute_disclosure_metrics(
     active_principals: usize,
     now: Timestamp,
 ) -> DisclosureMetrics {
+    // Counts activated holds only; renewals do not increment total_holds.
     if active_principals < MIN_GROUP_SIZE_FOR_DISCLOSURE {
         return DisclosureMetrics {
             quarter: format_utc_quarter(now),
@@ -382,7 +383,7 @@ pub(crate) fn reid_to_proto(
             ReidLifecycle::Denied => ReidRequestStatus::Denied as i32,
         },
         approvers: r.approvers.clone(),
-        required_approvals: u32::try_from(required_quorum_count(profile)).unwrap_or(2),
+        required_approvals: u32::try_from(required_quorum_count(profile)).unwrap_or(u32::MAX),
         resolved_identity: r.resolved_identity.clone(),
         created_at: r.created_at.clone(),
         resolved_at: r.resolved_at.clone(),

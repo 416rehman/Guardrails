@@ -136,7 +136,10 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
     scoped.findings.extend(
         data.findings
             .iter()
-            .filter(|r| owns(&r.session_id, &r.device_id))
+            .filter(|r| match data.respond.finding_orgs.get(&r.id) {
+                Some(owner) => owner == org,
+                None => owns(&r.session_id, &r.device_id),
+            })
             .cloned(),
     );
     let owned_users: std::collections::BTreeSet<&str> = scoped

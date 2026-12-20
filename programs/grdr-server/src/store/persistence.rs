@@ -405,22 +405,43 @@ impl EmbeddedStorage {
             .erase_session(&self.org_ctx, root_session_id, reason, now_ms)
     }
 
-    pub(crate) fn place_lake_hold(&self, hold: &LegalHoldRequest) -> Result<LegalHold, CodedError> {
+    // Embedded lake writes, compaction, and erasure share self.org_ctx until #260
+    // migrates them to per-org TenantCtx; namespace hold_id by org_id so holds
+    // protect lake segments without colliding across organisations.
+    pub(crate) fn place_lake_hold(
+        &self,
+        org_id: &OrgId,
+        hold: &LegalHoldRequest,
+    ) -> Result<LegalHold, CodedError> {
         self.claim_store_writer()?;
-        self.lake.place_hold(&self.org_ctx, hold)
+        let mut scoped = hold.clone();
+        scoped.hold_id = scoped_lake_hold_id(org_id, &hold.hold_id);
+        let mut record = self.lake.place_hold(&self.org_ctx, &scoped)?;
+        record.organisation_id = org_id.clone();
+        record.hold_id = hold.hold_id.clone();
+        Ok(record)
     }
 
     pub(crate) fn release_lake_hold(
         &self,
+        org_id: &OrgId,
         hold_id: &str,
         now_ms: i64,
     ) -> Result<LegalHold, CodedError> {
         self.claim_store_writer()?;
-        self.lake.release_hold(&self.org_ctx, hold_id, now_ms)
+        let scoped_id = scoped_lake_hold_id(org_id, hold_id);
+        let mut record = self.lake.release_hold(&self.org_ctx, &scoped_id, now_ms)?;
+        record.organisation_id = org_id.clone();
+        record.hold_id = hold_id.to_owned();
+        Ok(record)
     }
 
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
         self.lake.manifest(&read_ctx)
     }
+}
+
+fn scoped_lake_hold_id(org_id: &OrgId, hold_id: &str) -> String {
+    format!("{}:{}:{hold_id}", org_id.as_str().len(), org_id.as_str())
 }
