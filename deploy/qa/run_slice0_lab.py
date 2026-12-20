@@ -33,6 +33,28 @@ def _run(cmd: list[str], *, cwd: pathlib.Path, env: dict[str, str], input_text: 
     return subprocess.run(cmd, cwd=cwd, env=env, input=input_text, capture_output=True, text=True, check=False)
 
 
+def _verify_claude_deny(res: subprocess.CompletedProcess[str], label: str) -> None:
+    if res.returncode != 0:
+        detail = res.stderr.strip() or res.stdout.strip()
+        raise RuntimeError(f"expected {label} exit 0 with deny reply, got {res.returncode}: {detail}")
+    try:
+        payload = json.loads(res.stdout)
+    except ValueError as err:
+        raise RuntimeError(f"{label} emitted invalid JSON reply ({type(err).__name__}): {res.stdout.strip()}") from err
+    hook_out = payload.get("hookSpecificOutput") if isinstance(payload, dict) else None
+    if not isinstance(hook_out, dict):
+        raise RuntimeError(f"{label} missing hookSpecificOutput: {payload!r}")
+    if hook_out.get("hookEventName") != "PreToolUse":
+        raise RuntimeError(f"{label} expected hookEventName PreToolUse, got {hook_out.get('hookEventName')!r}")
+    if hook_out.get("permissionDecision") != "deny":
+        raise RuntimeError(f"{label} expected permissionDecision deny, got {hook_out.get('permissionDecision')!r}")
+    reason = hook_out.get("permissionDecisionReason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise RuntimeError(f"{label} missing permissionDecisionReason: {payload!r}")
+    if not res.stderr.strip():
+        raise RuntimeError(f"{label} missing denial reason on stderr")
+
+
 def _get_json(url: str) -> object:
     with urllib.request.urlopen(url, timeout=5) as resp:
         if resp.status != 200:
@@ -344,8 +366,7 @@ def main() -> int:
                 env=env,
                 input_text=json.dumps({"session_id": session_id, "tool_name": "Write", "tool_input": {"file_path": ".claude/settings.json"}}),
             )
-            if block_res.returncode != 2:
-                raise RuntimeError(f"expected block exit 2, got {block_res.returncode}: {block_res.stderr}")
+            _verify_claude_deny(block_res, "block")
 
             bypass_res = _run(
                 [hook_bin, "--socket", decide_ep, "--state-dir", str(daemon_state), "--agent", "claude-code"],
@@ -353,8 +374,7 @@ def main() -> int:
                 env=env,
                 input_text=json.dumps({"session_id": session_id, "tool_name": "Bash", "tool_input": {"command": "git commit --no-verify"}}),
             )
-            if bypass_res.returncode != 2:
-                raise RuntimeError(f"expected bypass block exit 2, got {bypass_res.returncode}: {bypass_res.stderr}")
+            _verify_claude_deny(bypass_res, "bypass block")
 
             ask_res = _run(
                 [hook_bin, "--socket", decide_ep, "--state-dir", str(daemon_state), "--agent", "claude-code"],
@@ -362,8 +382,7 @@ def main() -> int:
                 env=env,
                 input_text=json.dumps({"session_id": session_id, "tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/slice0-lab"}}),
             )
-            if ask_res.returncode != 2:
-                raise RuntimeError(f"expected stepup exit 2, got {ask_res.returncode}: {ask_res.stderr}")
+            _verify_claude_deny(ask_res, "stepup")
 
             failsafe_res = _run(
                 [
@@ -379,8 +398,7 @@ def main() -> int:
                 env=env,
                 input_text=json.dumps({"session_id": f"{session_id}-offline", "tool_name": "Write", "tool_input": {"file_path": ".claude/settings.json"}}),
             )
-            if failsafe_res.returncode != 2:
-                raise RuntimeError(f"expected offline failsafe exit 2, got {failsafe_res.returncode}")
+            _verify_claude_deny(failsafe_res, "offline failsafe")
 
             if not (daemon_state / "audit.checkpoint").is_file():
                 raise RuntimeError(f"missing signed audit.checkpoint in {daemon_state}")
