@@ -420,6 +420,10 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(uninstall_seq.attrib.get("After"), "StopServices")
         self.assertNotIn("Before", uninstall_seq.attrib)
         uninstall_manifest = tomllib.loads((ROOT / "deploy/packaging/uninstall.toml").read_text("utf-8"))
+        mac_cfg = uninstall_manifest["macos"]
+        self.assertGreater(mac_cfg["service_stop_timeout_ms"], 0)
+        self.assertGreater(mac_cfg["service_stop_poll_ms"], 0)
+        self.assertLessEqual(mac_cfg["service_stop_poll_ms"], mac_cfg["service_stop_timeout_ms"])
         win_cfg = uninstall_manifest["windows"]
         self.assertEqual(
             win_cfg["services"],

@@ -127,8 +127,16 @@ def run_macos_pkg_smoke(
         )
 
     _run(["sudo", str(uninstall_sh)], timeout=120)
-    if launchd_pid() > 0 or proc_running("grdr-daemon") or proc_running("grdr-engine"):
-        raise AssertionError("LaunchDaemon or processes remained after macOS uninstall")
+    leftover_pid = launchd_pid()
+    daemon_alive = proc_running("grdr-daemon")
+    engine_alive = proc_running("grdr-engine")
+    if leftover_pid > 0 or daemon_alive or engine_alive:
+        diag = _macos_pkg_diagnostics(daemon_label)
+        detail = (
+            "LaunchDaemon or processes remained after macOS uninstall "
+            f"(launchd_pid={leftover_pid}, grdr-daemon={daemon_alive}, grdr-engine={engine_alive})"
+        )
+        raise AssertionError(f"{detail}\n{diag}" if diag else detail)
     for path_str in [*macos_u["plists"], *macos_u["binary_dirs"], *macos_u["state_dirs"]]:
         if Path(path_str).exists():
             raise AssertionError(f"residue path remained after macOS uninstall: {path_str}")

@@ -18,6 +18,8 @@ struct FakeHost {
     device_key: &'static str,
     deleted_after_dir_removal: RefCell<Option<bool>>,
     service_polls: RefCell<HashMap<String, VecDeque<Result<WindowsServiceState, String>>>>,
+    daemon_polls: RefCell<HashMap<String, VecDeque<Result<MacOsDaemonState, String>>>>,
+    pid_polls: RefCell<HashMap<u32, VecDeque<Result<bool, String>>>>,
     registry_product_code: Option<String>,
     msi_exit_code: i32,
     now_ms: Cell<u64>,
@@ -32,6 +34,8 @@ impl FakeHost {
             device_key: DEVICE,
             deleted_after_dir_removal: RefCell::new(None),
             service_polls: RefCell::new(HashMap::new()),
+            daemon_polls: RefCell::new(HashMap::new()),
+            pid_polls: RefCell::new(HashMap::new()),
             registry_product_code: None,
             msi_exit_code: 0,
             now_ms: Cell::new(0),
@@ -48,6 +52,22 @@ impl FakeHost {
         self.service_polls
             .borrow_mut()
             .insert(service.to_owned(), states.into_iter().collect());
+    }
+
+    fn push_daemon_states(
+        &self,
+        label: &str,
+        states: impl IntoIterator<Item = Result<MacOsDaemonState, String>>,
+    ) {
+        self.daemon_polls
+            .borrow_mut()
+            .insert(label.to_owned(), states.into_iter().collect());
+    }
+
+    fn push_pid_alive(&self, pid: u32, states: impl IntoIterator<Item = Result<bool, String>>) {
+        self.pid_polls
+            .borrow_mut()
+            .insert(pid, states.into_iter().collect());
     }
 }
 
@@ -85,6 +105,56 @@ impl Host for FakeHost {
         self.log
             .borrow_mut()
             .push(format!("scm-query:{service}:{label}"));
+        next
+    }
+
+    fn macos_daemon_state(&self, label: &str) -> Result<MacOsDaemonState, String> {
+        if let Some(dir) = &self.watched_dir {
+            self.dir_exists_during_poll.borrow_mut().push(dir.exists());
+        }
+        let next = {
+            let mut polls = self.daemon_polls.borrow_mut();
+            let queue = polls.get_mut(label);
+            match queue {
+                Some(q) if q.len() > 1 => q.pop_front().expect("non-empty"),
+                Some(q) => q
+                    .front()
+                    .cloned()
+                    .unwrap_or(Ok(MacOsDaemonState::NotLoaded)),
+                None => Ok(MacOsDaemonState::NotLoaded),
+            }
+        };
+        let detail = match &next {
+            Ok(MacOsDaemonState::NotLoaded) => "not-loaded".to_owned(),
+            Ok(MacOsDaemonState::Loaded { pid: Some(pid) }) => format!("loaded:{pid}"),
+            Ok(MacOsDaemonState::Loaded { pid: None }) => "loaded".to_owned(),
+            Err(err) => format!("err:{err}"),
+        };
+        self.log
+            .borrow_mut()
+            .push(format!("launchd-query:{label}:{detail}"));
+        next
+    }
+
+    fn process_alive(&self, pid: u32) -> Result<bool, String> {
+        if let Some(dir) = &self.watched_dir {
+            self.dir_exists_during_poll.borrow_mut().push(dir.exists());
+        }
+        let next = {
+            let mut polls = self.pid_polls.borrow_mut();
+            let queue = polls.get_mut(&pid);
+            match queue {
+                Some(q) if q.len() > 1 => q.pop_front().expect("non-empty"),
+                Some(q) => q.front().cloned().unwrap_or(Ok(false)),
+                None => Ok(false),
+            }
+        };
+        let detail = match &next {
+            Ok(true) => "alive".to_owned(),
+            Ok(false) => "dead".to_owned(),
+            Err(err) => format!("err:{err}"),
+        };
+        self.log.borrow_mut().push(format!("pid:{pid}:{detail}"));
         next
     }
 
@@ -157,6 +227,8 @@ query = ["dpkg", "-s", "grdr"]
 remove = ["apt-get", "remove", "-y", "grdr"]
 [macos]
 launch_daemons = []
+service_stop_timeout_ms = 30000
+service_stop_poll_ms = 250
 plists = []
 binary_dirs = []
 state_dirs = []
@@ -645,6 +717,8 @@ query = ["dpkg", "-s", "grdr"]
 remove = ["apt-get", "remove", "-y", "grdr"]
 [macos]
 launch_daemons = []
+service_stop_timeout_ms = 30000
+service_stop_poll_ms = 250
 plists = []
 binary_dirs = []
 state_dirs = []
@@ -781,6 +855,8 @@ home_roots = []
 package = []
 [macos]
 launch_daemons = []
+service_stop_timeout_ms = 30000
+service_stop_poll_ms = 250
 plists = []
 binary_dirs = []
 state_dirs = []
@@ -909,6 +985,189 @@ fn windows_open_handle_in_data_dir_aborts_before_deleting_device_key() {
     assert!(matches!(err, UninstallError::Step(_)));
     assert!(!host.log.borrow().iter().any(|e| e == "delete-device-key"));
     drop(_open_handle);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn non_macos_os_host_refuses_launchd_and_process_queries() {
+    let host = OsHost::new(None);
+    assert!(
+        host.macos_daemon_state("com.guardrailshq.grdr.daemon")
+            .unwrap_err()
+            .contains("only supported on macOS")
+    );
+    assert!(
+        host.process_alive(54810)
+            .unwrap_err()
+            .contains("only supported on macOS")
+    );
+}
+
+#[test]
+fn macos_uninstall_waits_for_launch_daemon_and_pid_before_cleanup() {
+    let mut m = machine(true);
+    m.env.platform = PlatformKind::MacOs;
+    m.env.manifest = parse_manifest(
+        r#"
+schema = "grdr.uninstall.v1alpha1"
+[linux]
+units = []
+state_dirs = []
+users = []
+groups = []
+home_roots = []
+package = []
+[macos]
+launch_daemons = ["com.guardrailshq.grdr.daemon"]
+service_stop_timeout_ms = 5000
+service_stop_poll_ms = 250
+plists = []
+binary_dirs = []
+state_dirs = []
+users = []
+groups = []
+home_roots = []
+package_ids = ["com.guardrailshq.grdr.core"]
+[windows]
+services = []
+service_stop_timeout_ms = 30000
+service_stop_poll_ms = 250
+home_roots = []
+product_code_key = "HKLM\\X"
+product_code_value = "ProductCode"
+"#,
+    )
+    .unwrap();
+    let protected_dir = m.env.protected.as_ref().unwrap().data_dir.clone();
+
+    let mut host = FakeHost::new();
+    host.watched_dir = Some(protected_dir.clone());
+    host.push_daemon_states(
+        "com.guardrailshq.grdr.daemon",
+        [
+            Ok(MacOsDaemonState::Loaded { pid: Some(54810) }),
+            Ok(MacOsDaemonState::Loaded { pid: Some(54810) }),
+            Ok(MacOsDaemonState::NotLoaded),
+        ],
+    );
+    host.push_pid_alive(54810, [Ok(true), Ok(false)]);
+
+    execute(&args(false, None), &m.env, &host).unwrap();
+
+    assert!(!protected_dir.exists());
+    assert!(
+        host.dir_exists_during_poll
+            .borrow()
+            .iter()
+            .all(|existed| *existed),
+        "protected data_dir was deleted before launchd and daemon PID exited"
+    );
+    let log = host.log.borrow();
+    let bootout_idx = log
+        .iter()
+        .position(|e| e == "/bin/launchctl bootout system/com.guardrailshq.grdr.daemon")
+        .unwrap();
+    let pid_alive_idx = log.iter().position(|e| e == "pid:54810:alive").unwrap();
+    let pid_dead_idx = log.iter().position(|e| e == "pid:54810:dead").unwrap();
+    let forget_idx = log
+        .iter()
+        .position(|e| e == "pkgutil --forget com.guardrailshq.grdr.core")
+        .unwrap();
+    let key_del = log.iter().position(|e| e == "delete-device-key").unwrap();
+    assert!(bootout_idx < pid_alive_idx);
+    assert!(pid_alive_idx < pid_dead_idx);
+    assert!(pid_dead_idx < forget_idx);
+    assert!(forget_idx < key_del);
+}
+
+#[test]
+fn macos_uninstall_skips_bootout_when_daemon_not_loaded_and_aborts_on_timeout() {
+    let manifest_toml = r#"
+schema = "grdr.uninstall.v1alpha1"
+[linux]
+units = []
+state_dirs = []
+users = []
+groups = []
+home_roots = []
+package = []
+[macos]
+launch_daemons = ["com.guardrailshq.grdr.daemon"]
+service_stop_timeout_ms = 500
+service_stop_poll_ms = 250
+plists = []
+binary_dirs = []
+state_dirs = []
+users = []
+groups = []
+home_roots = []
+package_ids = []
+[windows]
+services = []
+service_stop_timeout_ms = 30000
+service_stop_poll_ms = 250
+home_roots = []
+product_code_key = "HKLM\\X"
+product_code_value = "ProductCode"
+"#;
+    let mut m_absent = machine(true);
+    m_absent.env.platform = PlatformKind::MacOs;
+    m_absent.env.manifest = parse_manifest(manifest_toml).unwrap();
+    let host_absent = FakeHost::new();
+    execute(&args(false, None), &m_absent.env, &host_absent).unwrap();
+    assert!(
+        !host_absent
+            .log
+            .borrow()
+            .iter()
+            .any(|e| e.contains("bootout")),
+        "bootout must not run when daemon is not loaded"
+    );
+
+    let mut m_timeout = machine(true);
+    m_timeout.env.platform = PlatformKind::MacOs;
+    m_timeout.env.manifest = parse_manifest(manifest_toml).unwrap();
+    let host_timeout = FakeHost::new();
+    host_timeout.push_daemon_states(
+        "com.guardrailshq.grdr.daemon",
+        [Ok(MacOsDaemonState::Loaded { pid: Some(54810) })],
+    );
+    let err = execute(&args(false, None), &m_timeout.env, &host_timeout).unwrap_err();
+    assert!(err.to_string().contains("GRDR-UNINSTALL-0004"));
+    assert!(err.to_string().contains("did not stop within 500 ms"));
+    assert!(err.to_string().contains("pid 54810"));
+    assert!(m_timeout.env.protected.as_ref().unwrap().data_dir.exists());
+    assert!(
+        !host_timeout
+            .log
+            .borrow()
+            .iter()
+            .any(|e| e == "delete-device-key")
+    );
+
+    let mut m_linger = machine(true);
+    m_linger.env.platform = PlatformKind::MacOs;
+    m_linger.env.manifest = parse_manifest(manifest_toml).unwrap();
+    let host_linger = FakeHost::new();
+    host_linger.push_daemon_states(
+        "com.guardrailshq.grdr.daemon",
+        [
+            Ok(MacOsDaemonState::Loaded { pid: Some(54810) }),
+            Ok(MacOsDaemonState::NotLoaded),
+        ],
+    );
+    host_linger.push_pid_alive(54810, [Ok(true)]);
+    let linger_err = execute(&args(false, None), &m_linger.env, &host_linger).unwrap_err();
+    assert!(linger_err.to_string().contains("GRDR-UNINSTALL-0004"));
+    assert!(linger_err.to_string().contains("pid 54810 still exiting"));
+    assert!(m_linger.env.protected.as_ref().unwrap().data_dir.exists());
+    assert!(
+        !host_linger
+            .log
+            .borrow()
+            .iter()
+            .any(|e| e == "delete-device-key")
+    );
 }
 
 #[test]

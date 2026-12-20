@@ -41,6 +41,8 @@ struct LinuxPackage {
 #[serde(deny_unknown_fields)]
 struct Macos {
     launch_daemons: Vec<String>,
+    service_stop_timeout_ms: u64,
+    service_stop_poll_ms: u64,
     plists: Vec<PathBuf>,
     binary_dirs: Vec<PathBuf>,
     state_dirs: Vec<PathBuf>,
@@ -68,6 +70,12 @@ pub(crate) enum Step {
         program: String,
         args: Vec<String>,
         tolerate: bool,
+    },
+    /// Boot out a macOS LaunchDaemon and poll until launchd drops it and its PID exits.
+    StopLaunchDaemon {
+        label: String,
+        timeout_ms: u64,
+        poll_ms: u64,
     },
     /// Poll Windows SCM until `service` reaches `STOPPED` or is absent, bounded by `timeout_ms`.
     WaitServiceStopped {
@@ -111,19 +119,31 @@ pub(crate) fn parse_manifest(text: &str) -> Result<Manifest, String> {
     if parsed.schema != "grdr.uninstall.v1alpha1" {
         return Err("GRDR-UNINSTALL-0005: the removal manifest has an unknown schema".to_owned());
     }
-    if parsed.windows.service_stop_timeout_ms == 0 || parsed.windows.service_stop_poll_ms == 0 {
-        return Err(
-            "GRDR-UNINSTALL-0005: Windows service stop wait timeout and poll interval must be greater than zero"
-                .to_owned(),
-        );
-    }
-    if parsed.windows.service_stop_poll_ms > parsed.windows.service_stop_timeout_ms {
-        return Err(
-            "GRDR-UNINSTALL-0005: Windows service stop poll interval cannot exceed timeout"
-                .to_owned(),
-        );
-    }
+    validate_stop_wait(
+        "macOS",
+        parsed.macos.service_stop_timeout_ms,
+        parsed.macos.service_stop_poll_ms,
+    )?;
+    validate_stop_wait(
+        "Windows",
+        parsed.windows.service_stop_timeout_ms,
+        parsed.windows.service_stop_poll_ms,
+    )?;
     Ok(parsed)
+}
+
+fn validate_stop_wait(platform: &str, timeout_ms: u64, poll_ms: u64) -> Result<(), String> {
+    if timeout_ms == 0 || poll_ms == 0 {
+        return Err(format!(
+            "GRDR-UNINSTALL-0005: {platform} service stop wait timeout and poll interval must be greater than zero"
+        ));
+    }
+    if poll_ms > timeout_ms {
+        return Err(format!(
+            "GRDR-UNINSTALL-0005: {platform} service stop poll interval cannot exceed timeout"
+        ));
+    }
+    Ok(())
 }
 
 impl Manifest {
@@ -183,11 +203,10 @@ impl Manifest {
         let mut steps: Vec<Step> = m
             .launch_daemons
             .iter()
-            .map(|label| {
-                tolerated(
-                    "launchctl",
-                    vec!["bootout".into(), format!("system/{label}")],
-                )
+            .map(|label| Step::StopLaunchDaemon {
+                label: label.clone(),
+                timeout_ms: m.service_stop_timeout_ms,
+                poll_ms: m.service_stop_poll_ms,
             })
             .collect();
         steps.extend(m.plists.iter().cloned().map(Step::RemoveFile));
@@ -426,7 +445,32 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_windows_service_stop_wait_bounds() {
+    fn macos_full_removal_stops_launch_daemons_before_plists_and_trees() {
+        let steps = manifest()
+            .expect("manifest")
+            .plan(PlatformKind::MacOs, &opts(false, false));
+        let stop_idx = steps
+            .iter()
+            .position(|s| {
+                matches!(
+                    s,
+                    Step::StopLaunchDaemon { label, timeout_ms, poll_ms }
+                    if label == "com.guardrailshq.grdr.daemon"
+                        && *timeout_ms > 0
+                        && *poll_ms > 0
+                        && *poll_ms <= *timeout_ms
+                )
+            })
+            .expect("StopLaunchDaemon step");
+        let first_cleanup = steps
+            .iter()
+            .position(|s| matches!(s, Step::RemoveFile(_) | Step::RemoveTree(_)))
+            .expect("cleanup step");
+        assert!(stop_idx < first_cleanup);
+    }
+
+    #[test]
+    fn rejects_invalid_service_stop_wait_bounds() {
         let base = include_str!("../../../deploy/packaging/uninstall.toml");
         for (needle, bad) in [
             (
@@ -436,10 +480,24 @@ mod tests {
             ("service_stop_poll_ms = 250", "service_stop_poll_ms = 0"),
             ("service_stop_poll_ms = 250", "service_stop_poll_ms = 60000"),
         ] {
-            let mutated = base.replace(needle, bad);
+            let mac_mutated = base.replacen(needle, bad, 1);
             assert!(
-                parse_manifest(&mutated).is_err(),
+                parse_manifest(&mac_mutated).is_err(),
+                "expected invalid macOS wait bound `{bad}` to fail"
+            );
+            let all_mutated = base.replace(needle, bad);
+            assert!(
+                parse_manifest(&all_mutated).is_err(),
                 "expected invalid wait bound `{bad}` to fail"
+            );
+            let win_mutated = {
+                let split = base.find("[windows]").expect("[windows] section");
+                let (head, tail) = base.split_at(split);
+                format!("{head}{}", tail.replacen(needle, bad, 1))
+            };
+            assert!(
+                parse_manifest(&win_mutated).is_err(),
+                "expected invalid Windows wait bound `{bad}` to fail"
             );
         }
     }
