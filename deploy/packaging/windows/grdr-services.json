@@ -20,7 +20,8 @@
     }
   },
   "amsi_provider": {
-    "dll_name": "grdr_amsi.dll"
+    "dll_name": "grdr_amsi.dll",
+    "clsid": "{9D4B6C21-3E7A-4F8B-9C12-7A1E4D5B8F01}"
   },
   "services": [
     {

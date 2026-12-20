@@ -7,6 +7,17 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  selectWslGuestTarget,
+  validateClsid,
+  validateDirSegment,
+  validateDllName,
+  validateHklmRegistryKey,
+  validatePluginName,
+  validateWslGuestDecl,
+  validateWslGuestPath,
+} from "./validate-wix-decl.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..", "..");
 const DEFAULT_BRAND = join(ROOT, "contracts", "interface", "brand", "brand.toml");
@@ -103,6 +114,7 @@ function parseBrandToml(raw) {
     ["identity", new Map()],
     ["display", new Map()],
     ["os_identity", new Map()],
+    ["windows_display", new Map()],
   ]);
   let section = "";
   for (const rawLine of raw.split(/\r?\n/)) {
@@ -219,32 +231,12 @@ function requireBrandField(sectionMap, sectionName, key) {
   return value;
 }
 
-function wslGuestFileName(osId) {
-  const guestPath = requireBrandField(osId, "os_identity", "windows_wsl_guest_path");
-  const fileName = guestPath.slice(guestPath.lastIndexOf("/") + 1);
-  if (!guestPath.startsWith("/") || !fileName) {
-    throw new Error("brand.toml os_identity.windows_wsl_guest_path must be an absolute file path");
-  }
-  return fileName;
-}
-
-function wslGuestBuild(decl, platform) {
-  const guest = decl.wsl_guest ?? {};
-  const targets = guest.targets ?? {};
-  const target = Object.hasOwn(targets, platform) ? targets[platform] : null;
-  if (!guest.package || typeof target !== "string" || !target) {
-    throw new Error(
-      `grdr-services.json must define wsl_guest.package and a wsl_guest.targets entry for platform \`${platform}\``
-    );
-  }
-  return { packageName: guest.package, target };
-}
-
 export function generateIncludes(brandPath, servicesPath, outDir, platform) {
   const brand = parseBrandToml(readFileSync(brandPath, "utf8"));
   const identity = brand.get("identity");
   const display = brand.get("display");
   const osId = brand.get("os_identity");
+  const winDisplay = brand.get("windows_display");
   const decl = JSON.parse(readFileSync(servicesPath, "utf8"));
 
   const productName = identity?.get("product_name") || display?.get("name");
@@ -267,21 +259,31 @@ export function generateIncludes(brandPath, servicesPath, outDir, platform) {
     : "SOFTWARE\\" + compactProductId;
   const windowsTrayRunName = osId?.get("windows_tray_run_name") || compactProductId + "Tray";
   const wslPlugin = decl.wsl_plugin ?? {};
-  const windowsWslPluginDll = wslPlugin.dll_name;
-  const windowsWslPluginName = wslPlugin.name;
-  const windowsWslPluginRegistryKey = wslPlugin.registry_key
-    ? stripHklmRoot(wslPlugin.registry_key)
-    : null;
-  if (!windowsWslPluginDll || !windowsWslPluginName || !windowsWslPluginRegistryKey) {
-    throw new Error("grdr-services.json must define wsl_plugin.name, dll_name and registry_key");
-  }
-  const windowsAmsiProviderDll = decl.amsi_provider?.dll_name;
-  if (!windowsAmsiProviderDll) {
-    throw new Error("grdr-services.json must define amsi_provider.dll_name");
-  }
-  const windowsWslGuestInstallDir = requireBrandField(osId, "os_identity", "windows_wsl_guest_install_dir");
-  const windowsWslGuestFile = wslGuestFileName(osId);
-  const { packageName: wslGuestPackage, target: wslGuestTarget } = wslGuestBuild(decl, platform);
+  const windowsWslPluginDll = validateDllName(wslPlugin.dll_name, "wsl_plugin.dll_name");
+  const windowsWslPluginName = validatePluginName(wslPlugin.name, "wsl_plugin.name");
+  const windowsWslPluginRegistryKey = validateHklmRegistryKey(
+    wslPlugin.registry_key,
+    "wsl_plugin.registry_key"
+  );
+  const amsiProvider = decl.amsi_provider ?? {};
+  const windowsAmsiProviderDll = validateDllName(amsiProvider.dll_name, "amsi_provider.dll_name");
+  const windowsAmsiProviderClsid = validateClsid(amsiProvider.clsid, "amsi_provider.clsid");
+  const windowsAmsiDisplayName = requireBrandField(
+    winDisplay,
+    "windows_display",
+    "amsi_display_name"
+  );
+  const windowsAmsiStateRegistryKey = "SOFTWARE\\" + productName + "\\Amsi";
+  const windowsWslGuestInstallDir = validateDirSegment(
+    requireBrandField(osId, "os_identity", "windows_wsl_guest_install_dir"),
+    "os_identity.windows_wsl_guest_install_dir"
+  );
+  const windowsWslGuestFile = validateWslGuestPath(
+    requireBrandField(osId, "os_identity", "windows_wsl_guest_path")
+  );
+  const wslGuestDecl = validateWslGuestDecl(decl);
+  const wslGuestPackage = wslGuestDecl.packageName;
+  const wslGuestTarget = selectWslGuestTarget(wslGuestDecl, platform);
 
   const services = decl.services;
   if (!Array.isArray(services) || services.length === 0) {
@@ -310,6 +312,9 @@ export function generateIncludes(brandPath, servicesPath, outDir, platform) {
     wixDefine("WslGuestPackage", wslGuestPackage),
     wixDefine("WslGuestTarget", wslGuestTarget),
     wixDefine("WindowsAmsiProviderDll", windowsAmsiProviderDll),
+    wixDefine("WindowsAmsiProviderClsid", windowsAmsiProviderClsid),
+    wixDefine("WindowsAmsiDisplayName", windowsAmsiDisplayName),
+    wixDefine("WindowsAmsiStateRegistryKey", windowsAmsiStateRegistryKey),
     wixDefine("WindowsTrayRunName", windowsTrayRunName),
   ];
   const coreDataDirAces = [];

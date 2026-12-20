@@ -559,7 +559,7 @@ class ReleaseToolsTests(unittest.TestCase):
 
     def test_components_config_and_packaging_manifest_drift(self) -> None:
         summary = ct.validate_components_config()
-        self.assertEqual(summary["component_count"], 17)
+        self.assertEqual(summary["component_count"], 18)
         self.assertEqual(summary["user_count"], 16)
         self.assertEqual(summary["server_count"], 1)
 
@@ -574,6 +574,8 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertNotIn("grdr-tray", linux_pkgs)
         self.assertNotIn("grdr-wsl-plugin", linux_pkgs)
         self.assertNotIn("grdr-amsi", linux_pkgs)
+        self.assertNotIn("grdr-wsl-guest", linux_pkgs)
+        self.assertNotIn("grdr-wsl-guest", win_pkgs)
         self.assertEqual(ct.list_packages_for(cfg, "linux", archive="server"), ["grdr-server"])
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -621,10 +623,15 @@ class ReleaseToolsTests(unittest.TestCase):
             referenced = ct.check_component_manifest_drift(root=fake_root)
             self.assertIn("grdr_wsl.dll", referenced)
             self.assertIn("grdr_amsi.dll", referenced)
+            self.assertIn("grdr-wsl-guest", referenced)
             svc_path = fake_root / "deploy" / "packaging" / "windows" / "grdr-services.json"
-            for section, bogus in (("wsl_plugin", "grdr-bogus-wsl.dll"), ("amsi_provider", "grdr-bogus-amsi.dll")):
+            for section, field, bogus in (
+                ("wsl_plugin", "dll_name", "grdr-bogus-wsl.dll"),
+                ("amsi_provider", "dll_name", "grdr-bogus-amsi.dll"),
+                ("wsl_guest", "package", "grdr-bogus-guest"),
+            ):
                 svc_doc = json.loads(svc_path.read_text("utf-8"))
-                svc_doc[section]["dll_name"] = bogus
+                svc_doc[section][field] = bogus
                 svc_path.write_text(json.dumps(svc_doc), "utf-8")
                 with self.assertRaisesRegex(ValueError, re.escape(bogus)):
                     ct.check_component_manifest_drift(root=fake_root)
