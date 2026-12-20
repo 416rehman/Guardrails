@@ -166,6 +166,7 @@ pub struct SetupStep {
     pub label: String,
     pub done: bool,
     pub detail: String,
+    pub action: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

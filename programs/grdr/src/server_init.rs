@@ -23,7 +23,7 @@ use grdr_server_config::render::{
 use grdr_server_config::state_layout::SIGNING_KEY_FILE;
 use grdr_server_config::{
     BOOT_CONFIG_PATH_ENV, BootFileKind, BootSettings, CODE_BOOT_CONFIG_UNREADABLE,
-    check_distinct_tls_hosts, check_listeners_distinct,
+    DatabaseReferences, check_distinct_tls_hosts, check_listeners_distinct,
 };
 use grdr_wire::enrolment_file::{
     ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity, key_fingerprint,
@@ -363,7 +363,7 @@ fn write_installation(
         .map_err(|err| err.to_string())?;
     validated
         .validate_server_support()
-        .and_then(|()| validated.validate_storage(false))
+        .and_then(|()| validated.validate_storage(DatabaseReferences::NONE))
         .map_err(|err| err.to_string())?;
     sync_parent_dir(material).map_err(|err| err.to_string())?;
     sync_parent_dir(data).map_err(|err| err.to_string())?;

@@ -800,6 +800,7 @@ fn serve_one_decide_ipc(
             labels: vec![],
             claimed_session_id: None,
             root_session_id: None,
+            approval_denied: false,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())?;
@@ -904,6 +905,7 @@ fn serve_one_decide_ipc(
             labels: vec![],
             claimed_session_id: None,
             root_session_id: None,
+            approval_denied: false,
         }),
     );
     chan.send_frame(reply).map_err(|e| e.to_string())?;

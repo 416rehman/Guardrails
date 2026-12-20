@@ -1255,6 +1255,7 @@ async fn pending_and_released_checkins_never_receive_org_kill_switch_packs_or_gr
             reason_template: "blocked by org".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

@@ -9,6 +9,7 @@ use grdr_model::CodedError;
 
 use crate::dist::{DistManifest, DistUpdateSource, cfg_err};
 use crate::dist_signing::SigningFields;
+use crate::dist_target::validate_target_template;
 use crate::dist_toml::{
     array_brackets_balanced, parse_bool, parse_str, parse_str_array, parse_u32, strip_comment,
 };
@@ -42,6 +43,7 @@ struct DistUpdateSourceDraft {
     uri: Option<String>,
     priority: Option<u32>,
     immutable_cache: Option<bool>,
+    target_template: Option<String>,
 }
 
 impl Section {
@@ -68,6 +70,11 @@ impl DistUpdateSourceDraft {
             "uri" => self.uri = Some(parse_str(val, line_no)?),
             "priority" => self.priority = Some(parse_u32(val, line_no)?),
             "immutable_cache" => self.immutable_cache = Some(parse_bool(val, line_no)?),
+            "target_template" => {
+                let template = parse_str(val, line_no)?;
+                validate_target_template(&template)?;
+                self.target_template = Some(template);
+            }
             _ => {}
         }
         Ok(())
@@ -80,6 +87,7 @@ impl DistUpdateSourceDraft {
             uri: req(self.uri, &format!("updates.sources[{line_no}].uri"))?,
             priority: self.priority.unwrap_or(100),
             immutable_cache: self.immutable_cache.unwrap_or(false),
+            target_template: self.target_template,
         })
     }
 }
@@ -296,7 +304,7 @@ fn validate_known_dist_field(
         )
         | (Section::Trust, "mode" | "initial_root_path" | "trusted_root_path")
         | (Section::Updates, "default_authority" | "default_policy")
-        | (Section::UpdateSource, "id" | "role" | "uri")
+        | (Section::UpdateSource, "id" | "role" | "uri" | "target_template")
         | (Section::Links, "limits")
         | (Section::Adapters, "contrib_policy") => FieldKind::Str,
         (Section::Trust, "require_slsa_provenance" | "post_quantum_hybrid_ready")

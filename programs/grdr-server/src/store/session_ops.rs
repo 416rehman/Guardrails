@@ -15,7 +15,6 @@ use grdr_model::{SessionDetailResponse, SessionSummary};
 use super::AppState;
 use super::decision_state::{expire_pending_approvals, record_attempt_and_receipt};
 use super::device_inventory::grant_applies_to;
-use super::integrity::server_keys;
 
 impl AppState {
     pub async fn evaluate_and_record(
@@ -205,7 +204,7 @@ impl AppState {
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
-        server_keys(&self.signing_key)
+        self.fleet_key.pinned_keys(&self.signing_key)
     }
 }
 

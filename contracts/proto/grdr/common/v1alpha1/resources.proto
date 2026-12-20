@@ -491,6 +491,8 @@ message PolicyPack {
   optional string key_id = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Base64 Ed25519 pack signature.
   optional string signature = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Declared Cedar read paths required by rules in this pack.
+  repeated string declared_reads = 9 [(data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 
