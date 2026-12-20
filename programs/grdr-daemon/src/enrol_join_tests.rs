@@ -708,6 +708,7 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
             reason_template: "local block".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
@@ -738,6 +739,7 @@ fn seed_mixed_org_and_local_policy(fixture: &Fixture, kill_switch: grdr_model::K
             reason_template: "org block".into(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };
