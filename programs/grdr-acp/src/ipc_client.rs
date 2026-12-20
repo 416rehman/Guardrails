@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use grdr_crypto::fill_random;
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
 use grdr_ipc_os::{IpcError, LocalEndpointAddress, proto_io::ProtoIpcStream};
+use grdr_messages::{GENERATED_BRAND_NAME, format_protection_stopped_reason};
 use grdr_model::{ActionAttempt, ActionClass, DecisionReceipt, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_wire::frame::{
@@ -84,19 +85,15 @@ impl PeerDaemonClient {
             self.timeout_ms,
         ) {
             Ok(verdict) => Ok(verdict_to_receipt(attempt, verdict, now)),
-            Err(RoundError::Unreachable(reason)) => {
-                let mut receipt =
-                    evaluate_signed_floor(attempt, &self.state_dir, protected, &reason, now);
-                if receipt.rule_id.as_deref() == Some("acp.fail-closed")
-                    && receipt.verdict == Verdict::Deny
-                {
-                    receipt.next_step = reason;
-                }
-                Ok(receipt)
-            }
-            Err(RoundError::FailClosed(reason)) => Ok(fail_closed_receipt(
+            Err(RoundError::Unreachable(_)) => Ok(evaluate_signed_floor(
                 attempt,
-                &format!("GRDR-ACP-0005: {reason}"),
+                &self.state_dir,
+                protected,
+                now,
+            )),
+            Err(RoundError::FailClosed(_)) => Ok(fail_closed_receipt(
+                attempt,
+                &format_protection_stopped_reason(GENERATED_BRAND_NAME, "GRDR-ACP-0005"),
                 now,
             )),
         }
@@ -391,5 +388,45 @@ fn model_to_wire_action(class: ActionClass) -> WireActionClass {
         ActionClass::Elevate => WireActionClass::Elevate,
         ActionClass::UiAct => WireActionClass::UiAct,
         ActionClass::DataFlow => WireActionClass::DataFlow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_blocking_omits_pipe_paths_from_reason_and_next_step() {
+        let missing_dir = std::env::temp_dir().join(format!(
+            "grdr-acp-missing-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        #[cfg(windows)]
+        let endpoint = format!(
+            r"\\.\pipe\grdr-user-S-1-5-21-999-missing-{}",
+            uuid::Uuid::now_v7().simple()
+        );
+        #[cfg(not(windows))]
+        let endpoint = missing_dir
+            .join("S-1-5-21-999-missing.sock")
+            .display()
+            .to_string();
+        let client = PeerDaemonClient::new(Profile::User, Some(endpoint), Some(missing_dir), 100)
+            .expect("client constructs");
+        let receipt = client
+            .evaluate_blocking(&ActionAttempt {
+                action_class: ActionClass::Exec,
+                agent_name: "claude-code".to_owned(),
+                target: "ls".to_owned(),
+                ..ActionAttempt::default()
+            })
+            .expect("fails closed without panicking");
+        assert_eq!(receipt.verdict, Verdict::Deny);
+        assert!(receipt.reason.contains("protection is not running"));
+        assert!(receipt.reason.contains("GRDR-ACP-0005"));
+        for field in [&receipt.reason, &receipt.next_step] {
+            assert!(!field.contains(r"\\.\pipe"), "leaked pipe path: {field}");
+            assert!(!field.contains("S-1-5-21"), "leaked SID: {field}");
+        }
     }
 }

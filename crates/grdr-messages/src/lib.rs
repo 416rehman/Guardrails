@@ -7,6 +7,14 @@ use serde::{Deserialize, Serialize};
 /// Maximum UTF-8 scalar count permitted for agent-facing notices (`design/28` section 11).
 pub const MAX_AGENT_MESSAGE_CHARS: usize = 600;
 
+/// Next-step line for actions requiring approval while the local protection service is offline.
+pub const OFFLINE_FLOOR_STEP_UP_NEXT_STEP: &str =
+    "Approval is required while protection is offline. Run grdr doctor.";
+
+/// Next-step line for actions blocked by the offline rule set while protection is offline.
+pub const OFFLINE_FLOOR_BLOCKED_NEXT_STEP: &str =
+    "Blocked by the offline rule set. Run grdr doctor to restore protection.";
+
 /// Verdict verb rendered into the agent-facing three-line notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -7,7 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_messages::{
-    GENERATED_BRAND_NAME, NextStepKind, format_offline_floor_reason,
+    GENERATED_BRAND_NAME, NextStepKind, OFFLINE_FLOOR_BLOCKED_NEXT_STEP,
+    OFFLINE_FLOOR_STEP_UP_NEXT_STEP, format_offline_floor_reason,
     format_offline_floor_unavailable_reason, format_protection_stopped_reason,
 };
 
@@ -123,6 +124,8 @@ fn every_command_named_by_shared_messages_exists_in_cli_toml() -> Result<(), Str
         format_offline_floor_reason(GENERATED_BRAND_NAME, "essentials.cred", false),
         format_offline_floor_reason(GENERATED_BRAND_NAME, "essentials.cred", true),
         format_offline_floor_unavailable_reason(GENERATED_BRAND_NAME, "GRDR-MCP-0006"),
+        OFFLINE_FLOOR_STEP_UP_NEXT_STEP.to_owned(),
+        OFFLINE_FLOOR_BLOCKED_NEXT_STEP.to_owned(),
     ];
     for text in samples {
         let bad = find_unknown_commands(&text, &grammar);

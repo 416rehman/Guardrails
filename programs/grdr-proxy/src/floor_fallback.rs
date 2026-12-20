@@ -30,7 +30,6 @@ pub(crate) fn evaluate_signed_floor(
     attempt: &ActionAttempt,
     state_dir: &Path,
     protected: bool,
-    _daemon_err: &str,
     now: Timestamp,
 ) -> Option<DecisionReceipt> {
     if protected && state_dir != system_state_dir() {
@@ -261,7 +260,6 @@ mod tests {
                 &attempt(class, target),
                 &state.0,
                 false,
-                "daemon-down",
                 Timestamp::UNIX_EPOCH,
             )
             .expect("a verified floor answers");
@@ -272,7 +270,6 @@ mod tests {
             &attempt(ActionClass::FileWrite, "src/main.rs"),
             &state.0,
             false,
-            r"GRDR-IPC-0003: \\.\pipe\grdr-user-S-1-5-21-999-decide",
             Timestamp::UNIX_EPOCH,
         )
         .expect("a verified floor answers");

@@ -6,7 +6,8 @@ use std::path::Path;
 
 use grdr_fastpath::{FastActionClass, FastVerdict};
 use grdr_messages::{
-    GENERATED_BRAND_NAME, format_offline_floor_reason, format_offline_floor_unavailable_reason,
+    GENERATED_BRAND_NAME, OFFLINE_FLOOR_BLOCKED_NEXT_STEP, OFFLINE_FLOOR_STEP_UP_NEXT_STEP,
+    format_offline_floor_reason, format_offline_floor_unavailable_reason,
 };
 use grdr_model::{ActionAttempt, ActionClass, DecisionReceipt, Verdict};
 use grdr_peer_os::fs_open::{
@@ -29,7 +30,6 @@ pub(crate) fn evaluate_signed_floor(
     attempt: &ActionAttempt,
     state_dir: &Path,
     protected: bool,
-    _daemon_err: &str,
     now: Timestamp,
 ) -> DecisionReceipt {
     let unavailable =
@@ -114,8 +114,8 @@ fn build_floor_receipt(
     };
     let next_step = match verdict {
         Verdict::Allow => "",
-        Verdict::StepUp => "Approval is required while protection is offline. Run grdr doctor.",
-        _ => "Blocked by the offline rule set. Run grdr doctor to restore protection.",
+        Verdict::StepUp => OFFLINE_FLOOR_STEP_UP_NEXT_STEP,
+        _ => OFFLINE_FLOOR_BLOCKED_NEXT_STEP,
     };
     build_acp_receipt(
         attempt,
@@ -167,7 +167,6 @@ mod tests {
             },
             &missing,
             false,
-            r"GRDR-IPC-0003: \\.\pipe\grdr-user-S-1-5-21-999-decide: os error 2",
             Timestamp::UNIX_EPOCH,
         );
         assert_eq!(receipt.verdict, Verdict::Deny);
@@ -176,5 +175,7 @@ mod tests {
         assert!(!receipt.reason.contains(r"\\.\pipe"));
         assert!(!receipt.reason.contains("S-1-5-21"));
         assert!(!receipt.reason.contains("os error 2"));
+        assert!(!receipt.next_step.contains(r"\\.\pipe"));
+        assert!(!receipt.next_step.contains("S-1-5-21"));
     }
 }

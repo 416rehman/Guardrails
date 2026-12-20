@@ -186,11 +186,9 @@ fn evaluate_decide_or_floor(
         now,
     ) {
         Ok(receipt) => Ok(receipt),
-        Err(RoundError::Unreachable(daemon_err)) => {
+        Err(RoundError::Unreachable(_)) => {
             let protected = profile == Profile::Protected;
-            if let Some(receipt) =
-                evaluate_signed_floor(attempt, state_dir, protected, &daemon_err, now)
-            {
+            if let Some(receipt) = evaluate_signed_floor(attempt, state_dir, protected, now) {
                 return Ok(receipt);
             }
             Ok(synthetic_deny_receipt(

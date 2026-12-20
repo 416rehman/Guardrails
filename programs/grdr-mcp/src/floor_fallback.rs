@@ -6,7 +6,8 @@ use std::path::Path;
 
 use grdr_fastpath::{FastActionClass, FastVerdict};
 use grdr_messages::{
-    GENERATED_BRAND_NAME, format_offline_floor_reason, format_offline_floor_unavailable_reason,
+    GENERATED_BRAND_NAME, OFFLINE_FLOOR_BLOCKED_NEXT_STEP, OFFLINE_FLOOR_STEP_UP_NEXT_STEP,
+    format_offline_floor_reason, format_offline_floor_unavailable_reason,
 };
 use grdr_model::{ActionAttempt, ActionClass, DecisionReceipt, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
@@ -24,19 +25,20 @@ use crate::decision::{build_mcp_receipt, synthetic_floor_receipt};
 use crate::ipc_transport::system_state_dir;
 
 const MAX_FLOOR_PUB_BYTES: usize = 512;
-const CODE_MCP_DEGRADED: &str = "GRDR-MCP-0006";
 
 pub(crate) fn evaluate_signed_floor(
     attempt: &ActionAttempt,
     state_dir: &Path,
     protected: bool,
-    _daemon_err: &str,
 ) -> Option<DecisionReceipt> {
     if protected && state_dir != system_state_dir() {
         return Some(synthetic_deny_receipt(
             attempt,
-            CODE_MCP_DEGRADED,
-            &format_offline_floor_unavailable_reason(GENERATED_BRAND_NAME, CODE_MCP_DEGRADED),
+            crate::CODE_MCP_FLOOR_UNTRUSTED,
+            &format_offline_floor_unavailable_reason(
+                GENERATED_BRAND_NAME,
+                crate::CODE_MCP_FLOOR_UNTRUSTED,
+            ),
         ));
     }
     let dir_file = open_nofollow_dir(state_dir).ok()?;
@@ -69,7 +71,10 @@ pub(crate) fn evaluate_signed_floor(
         None => Some(synthetic_deny_receipt(
             attempt,
             "floor.fail-closed",
-            &format_offline_floor_unavailable_reason(GENERATED_BRAND_NAME, CODE_MCP_DEGRADED),
+            &format_offline_floor_unavailable_reason(
+                GENERATED_BRAND_NAME,
+                crate::CODE_MCP_FLOOR_UNTRUSTED,
+            ),
         )),
     }
 }
@@ -117,8 +122,8 @@ fn rule_to_receipt(
     };
     let next_step = match verdict {
         Verdict::Allow => "",
-        Verdict::StepUp => "Approval is required while protection is offline. Run grdr doctor.",
-        _ => "Blocked by the offline rule set. Run grdr doctor to restore protection.",
+        Verdict::StepUp => OFFLINE_FLOOR_STEP_UP_NEXT_STEP,
+        _ => OFFLINE_FLOOR_BLOCKED_NEXT_STEP,
     };
     build_mcp_receipt(
         attempt,
@@ -266,9 +271,8 @@ mod tests {
             (ActionClass::Exec, "rm -r -f /", "FLOOR-EXEC-RM"),
             (ActionClass::Exec, "rm \"-r\" '-f' /", "FLOOR-EXEC-RM"),
         ] {
-            let receipt =
-                evaluate_signed_floor(&attempt(class, target), &state.0, false, "daemon-down")
-                    .expect("a verified floor answers");
+            let receipt = evaluate_signed_floor(&attempt(class, target), &state.0, false)
+                .expect("a verified floor answers");
             assert_eq!(receipt.verdict, Verdict::Deny, "{target}");
             assert_eq!(receipt.rule_id.as_deref(), Some(rule_id), "{target}");
         }
@@ -276,7 +280,6 @@ mod tests {
             &attempt(ActionClass::FileWrite, "src/main.rs"),
             &state.0,
             false,
-            r"GRDR-IPC-0003: \\.\pipe\grdr-user-S-1-5-21-999-decide",
         )
         .expect("a verified floor answers");
         assert_eq!(unmatched.rule_id.as_deref(), Some("floor.fail-closed"));
