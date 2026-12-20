@@ -745,6 +745,17 @@ cold_lineage_edges_max = 262144
 # Spilled ended sessions kept on disk (about 30 MiB); past this the oldest are deleted.
 cold_sessions_max = 65536
 
+[endpoint.discovery]
+# Per-artifact discovery and Merkle hashing bounds (docs/design/05 section 6, DI-31).
+artifact_max_bytes = 10485760
+artifact_max_files = 2000
+artifact_read_chunk_bytes = 65536
+artifact_max_skill_depth = 4
+artifact_max_dir_entries = 4096
+artifact_manifest_max_bytes = 1048576
+artifact_max_referenced_files = 256
+artifact_max_workspace_cache_entries = 128
+
 [cli]
 lineage_query_timeout_ms = 5000
 

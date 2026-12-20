@@ -42,6 +42,9 @@ routes:
     commands: [.cursor/commands]
     subagents: []
     transcripts: []
+    managed_artifacts:
+      skills: [skills]
+      rules: [rules]
   autonomy_flags: [--yolo, --force]
 hook:
   supported: true

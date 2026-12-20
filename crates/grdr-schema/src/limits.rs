@@ -173,6 +173,7 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
         proxy_mitm: parse_proxy_mitm(sections)?,
         mcp: parse_mcp(sections)?,
         session: crate::limits_session::parse_session(sections)?,
+        discovery: crate::limits_discovery::parse_discovery(sections)?,
     })
 }
 

@@ -147,6 +147,7 @@ pub enum ArtifactRiskFlag {
     RequestsBroadTools = 2,
     BidiObfuscation = 3,
     UnpinnedDigest = 4,
+    ScanIncomplete = 5,
 }
 proto_enum_codec_from_table!(
     ArtifactRiskFlag,
@@ -157,6 +158,7 @@ proto_enum_codec_from_table!(
         "requests-broad-tools" => ArtifactRiskFlag::RequestsBroadTools,
         "bidi-obfuscation" => ArtifactRiskFlag::BidiObfuscation,
         "unpinned-digest" => ArtifactRiskFlag::UnpinnedDigest,
+        "scan-incomplete" => ArtifactRiskFlag::ScanIncomplete,
     ]
 );
 

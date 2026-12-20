@@ -128,6 +128,16 @@ message ArtifactEntry {
   optional string kind_other = 17 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Every agent harness whose route leads to this artifact, sorted by name.
   repeated string source_agents = 18 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Parent plugin artifact identifier for items nested inside a plugin.
+  optional string parent_id = 19 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Version reported by the plugin manifest or install index.
+  optional string version = 20 [(data_class) = DATA_CLASS_STRUCTURAL];
+  // Source marketplace identifier for a plugin and its nested items.
+  optional string source_marketplace = 21 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Whether the plugin (or its nested item) is enabled in agent settings.
+  optional bool enabled = 22 [(data_class) = DATA_CLASS_STRUCTURAL, (filterable) = true];
+  // Canonical target path when the discovered artifact root is a symbolic link.
+  optional string link_target = 23 [(data_class) = DATA_CLASS_CONTENT, (content_kind) = CONTENT_KIND_ARGUMENT, (sealable) = true];
   reserved 900 to 999;
 }
 

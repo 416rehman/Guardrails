@@ -11,6 +11,7 @@ use crate::limits_validate_windows::validate_windows_sensor;
 pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
     validate_mcp(&ep.mcp)?;
     crate::limits_session::validate_session(&ep.session)?;
+    crate::limits_discovery::validate_discovery(&ep.discovery)?;
     validate_proxy_mitm(&ep.proxy_mitm)?;
     validate_enrolment(&ep.enrolment)?;
     let mem = &ep.memory_mb;

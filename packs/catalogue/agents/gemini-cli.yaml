@@ -39,6 +39,16 @@ routes:
     commands: [.gemini/commands]
     subagents: []
     transcripts: [.gemini/tmp]
+    plugin_layout:
+      manifest_file: gemini-extension.json
+      skills_dir: skills
+      commands_dir: commands
+      hooks_file: hooks/hooks.json
+      mcp_config_file: mcp.json
+    managed_artifacts:
+      skills: [skills]
+      plugins: [extensions, plugins]
+      rules: [GEMINI.md, rules]
   autonomy_flags: [--yolo, --approval-mode yolo]
 hook:
   supported: true

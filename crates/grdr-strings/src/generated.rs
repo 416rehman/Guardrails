@@ -1571,6 +1571,14 @@ pub const PRESENTATIONS: &[PresentationRegistryEntry] = &[
         tone: "warning",
     },
     PresentationRegistryEntry {
+        enum_name: "ArtifactRiskFlag",
+        value: "scan-incomplete",
+        label_key: "artifact.risk.scan_incomplete",
+        description_key: None,
+        icon_key: "status.warning",
+        tone: "warning",
+    },
+    PresentationRegistryEntry {
         enum_name: "ApprovalGrade",
         value: "G1",
         label_key: "approval.grade.g1",
@@ -2953,6 +2961,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "artifact.risk.bidi_obfuscation" => Some("Bidi obfuscation"),
         "artifact.risk.has_scripts" => Some("Has scripts"),
         "artifact.risk.requests_broad_tools" => Some("Broad tools"),
+        "artifact.risk.scan_incomplete" => Some("Scan incomplete"),
         "artifact.risk.unpinned_digest" => Some("Unpinned digest"),
         "artifact.scope.managed" => Some("Managed"),
         "artifact.scope.user" => Some("User"),

@@ -22,7 +22,8 @@ export type ArtifactRiskFlag =
   | "has-scripts"
   | "requests-broad-tools"
   | "bidi-obfuscation"
-  | "unpinned-digest";
+  | "unpinned-digest"
+  | "scan-incomplete";
 export type SpanKind =
   | "invoke_agent"
   | "chat"

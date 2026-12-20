@@ -68,6 +68,36 @@ pub struct SkillRequestMeta {
     pub classes: BTreeSet<String>,
 }
 
+impl SkillRequestMeta {
+    /// Builds Cedar skill attributes from a discovered artifact; `scan-incomplete` behaves as unpinned.
+    #[must_use]
+    pub fn from_artifact(entry: &grdr_model::ArtifactEntry) -> Self {
+        use grdr_model::{ArtifactKind as K, ArtifactRiskFlag as F};
+        let kind = match entry.kind {
+            K::Skill => "skill",
+            K::Rule => "rule",
+            K::Plugin => "plugin",
+            K::Command => "command",
+            K::Subagent => "subagent",
+            K::Other => "other",
+        };
+        let has = |flag: F| entry.risk_flags.contains(&flag);
+        let classes = has(F::ScanIncomplete)
+            .then(|| "scan-incomplete".to_owned())
+            .into_iter()
+            .collect();
+        Self {
+            id: entry.id.clone(),
+            kind: kind.to_owned(),
+            digest_pinned: entry.effective_digest_pinned(),
+            has_scripts: has(F::HasScripts),
+            requests_broad_tools: has(F::RequestsBroadTools),
+            bidi_obfuscation: has(F::BidiObfuscation),
+            classes,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct McpRequestHints {
     pub server_pinned: Option<bool>,
@@ -513,4 +543,42 @@ fn grant_satisfies_rule(rule: &CompiledRuleMeta, grant: &Grant) -> bool {
         || grant
             .approver_kind()
             .is_some_and(|kind| kind.eq_ignore_ascii_case(&rule.approver))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope};
+
+    #[test]
+    fn scan_incomplete_artifact_is_treated_as_unpinned() {
+        let entry = ArtifactEntry {
+            id: "skl_test".into(),
+            name: "big".into(),
+            kind: ArtifactKind::Skill,
+            kind_other: None,
+            scope: ArtifactScope::User,
+            source_agent: "Claude Code".into(),
+            source_agents: vec!["Claude Code".into()],
+            path: "/home/u/.claude/skills/big".into(),
+            content_digest: "deadbeef".into(),
+            file_count: 10,
+            total_bytes: 1024,
+            usage_count: 0,
+            pinned: true,
+            risk_flags: vec![ArtifactRiskFlag::ScanIncomplete],
+            device_id: "dev-1".into(),
+            device_name: "host-1".into(),
+            user_id: None,
+            parent_id: None,
+            version: None,
+            source_marketplace: None,
+            enabled: None,
+            link_target: None,
+            detected_at: Timestamp::UNIX_EPOCH,
+        };
+        let meta = SkillRequestMeta::from_artifact(&entry);
+        assert!(!meta.digest_pinned);
+        assert!(meta.classes.contains("scan-incomplete"));
+    }
 }

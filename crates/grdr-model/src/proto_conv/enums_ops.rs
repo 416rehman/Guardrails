@@ -136,6 +136,7 @@ pub fn artifact_risk_to_proto(val: ArtifactRiskFlag) -> i32 {
         ArtifactRiskFlag::RequestsBroadTools => pb::ArtifactRiskFlag::RequestsBroadTools as i32,
         ArtifactRiskFlag::BidiObfuscation => pb::ArtifactRiskFlag::BidiObfuscation as i32,
         ArtifactRiskFlag::UnpinnedDigest => pb::ArtifactRiskFlag::UnpinnedDigest as i32,
+        ArtifactRiskFlag::ScanIncomplete => pb::ArtifactRiskFlag::ScanIncomplete as i32,
     }
 }
 
@@ -145,6 +146,7 @@ pub fn proto_to_artifact_risk(val: i32) -> Option<ArtifactRiskFlag> {
         pb::ArtifactRiskFlag::RequestsBroadTools => Some(ArtifactRiskFlag::RequestsBroadTools),
         pb::ArtifactRiskFlag::BidiObfuscation => Some(ArtifactRiskFlag::BidiObfuscation),
         pb::ArtifactRiskFlag::UnpinnedDigest => Some(ArtifactRiskFlag::UnpinnedDigest),
+        pb::ArtifactRiskFlag::ScanIncomplete => Some(ArtifactRiskFlag::ScanIncomplete),
         pb::ArtifactRiskFlag::Unspecified => None,
     }
 }
@@ -182,6 +184,11 @@ mod tests {
             device_id: "dev-1".into(),
             device_name: "ws-1".into(),
             user_id: Some("usr-1".into()),
+            parent_id: None,
+            version: None,
+            source_marketplace: None,
+            enabled: None,
+            link_target: None,
             detected_at: ts,
         };
 
@@ -259,6 +266,11 @@ mod tests {
             device_id: "dev".into(),
             device_name: "ws".into(),
             user_id: None,
+            parent_id: None,
+            version: None,
+            source_marketplace: None,
+            enabled: None,
+            link_target: None,
             detected_at: "2026-06-01T12:00:00Z".parse::<Timestamp>().expect("ts"),
         });
         assert!(base_art.kind_other.is_none());

@@ -500,6 +500,13 @@ icon = "status.warning"
 tone = "warning"
 
 [[entry]]
+enum = "ArtifactRiskFlag"
+value = "scan-incomplete"
+label = "artifact.risk.scan_incomplete"
+icon = "status.warning"
+tone = "warning"
+
+[[entry]]
 enum = "ApprovalGrade"
 value = "G1"
 label = "approval.grade.g1"

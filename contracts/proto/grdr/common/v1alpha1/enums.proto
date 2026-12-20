@@ -384,6 +384,8 @@ enum ArtifactRiskFlag {
   ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION = 3 [(wire_name) = "bidi_obfuscation"];
   // Artifact is not pinned to an immutable digest.
   ARTIFACT_RISK_FLAG_UNPINNED_DIGEST = 4 [(wire_name) = "unpinned_digest"];
+  // Scan stopped at a file-count, entry-count, or byte bound before inspecting every file.
+  ARTIFACT_RISK_FLAG_SCAN_INCOMPLETE = 5 [(wire_name) = "scan_incomplete"];
 }
 
 // Organisation privacy visibility mode for developer identities (P8).

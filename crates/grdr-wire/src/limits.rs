@@ -123,6 +123,14 @@ pub struct EmbeddedLimits {
     pub hook_offline_write_max_attempts: usize,
     pub hook_offline_lock_timeout_ms: u64,
     pub hook_offline_lock_poll_ms: u64,
+    pub discovery_artifact_max_bytes: u64,
+    pub discovery_artifact_max_files: usize,
+    pub discovery_artifact_read_chunk_bytes: usize,
+    pub discovery_artifact_max_skill_depth: usize,
+    pub discovery_artifact_max_dir_entries: usize,
+    pub discovery_artifact_manifest_max_bytes: u64,
+    pub discovery_artifact_max_referenced_files: usize,
+    pub discovery_artifact_max_workspace_cache_entries: usize,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -293,6 +301,20 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         hook_offline_write_max_attempts: cfg.endpoint.hook.offline_write_max_attempts,
         hook_offline_lock_timeout_ms: cfg.endpoint.hook.offline_lock_timeout_ms,
         hook_offline_lock_poll_ms: cfg.endpoint.hook.offline_lock_poll_ms,
+        discovery_artifact_max_bytes: cfg.endpoint.discovery.artifact_max_bytes,
+        discovery_artifact_max_files: cfg.endpoint.discovery.artifact_max_files,
+        discovery_artifact_read_chunk_bytes: cfg.endpoint.discovery.artifact_read_chunk_bytes,
+        discovery_artifact_max_skill_depth: cfg.endpoint.discovery.artifact_max_skill_depth,
+        discovery_artifact_max_dir_entries: cfg.endpoint.discovery.artifact_max_dir_entries,
+        discovery_artifact_manifest_max_bytes: cfg.endpoint.discovery.artifact_manifest_max_bytes,
+        discovery_artifact_max_referenced_files: cfg
+            .endpoint
+            .discovery
+            .artifact_max_referenced_files,
+        discovery_artifact_max_workspace_cache_entries: cfg
+            .endpoint
+            .discovery
+            .artifact_max_workspace_cache_entries,
     })
 }
 
@@ -352,6 +374,41 @@ mod tests {
         assert_eq!(
             limits.hook_offline_lock_poll_ms,
             contract.endpoint.hook.offline_lock_poll_ms
+        );
+        assert_eq!(
+            limits.discovery_artifact_max_bytes,
+            contract.endpoint.discovery.artifact_max_bytes
+        );
+        assert_eq!(
+            limits.discovery_artifact_max_files,
+            contract.endpoint.discovery.artifact_max_files
+        );
+        assert_eq!(
+            limits.discovery_artifact_read_chunk_bytes,
+            contract.endpoint.discovery.artifact_read_chunk_bytes
+        );
+        assert_eq!(
+            limits.discovery_artifact_max_skill_depth,
+            contract.endpoint.discovery.artifact_max_skill_depth
+        );
+        assert_eq!(
+            limits.discovery_artifact_max_dir_entries,
+            contract.endpoint.discovery.artifact_max_dir_entries
+        );
+        assert_eq!(
+            limits.discovery_artifact_manifest_max_bytes,
+            contract.endpoint.discovery.artifact_manifest_max_bytes
+        );
+        assert_eq!(
+            limits.discovery_artifact_max_referenced_files,
+            contract.endpoint.discovery.artifact_max_referenced_files
+        );
+        assert_eq!(
+            limits.discovery_artifact_max_workspace_cache_entries,
+            contract
+                .endpoint
+                .discovery
+                .artifact_max_workspace_cache_entries
         );
     }
 }

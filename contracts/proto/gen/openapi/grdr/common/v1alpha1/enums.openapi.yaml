@@ -108,6 +108,7 @@ components:
         - ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS
         - ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION
         - ARTIFACT_RISK_FLAG_UNPINNED_DIGEST
+        - ARTIFACT_RISK_FLAG_SCAN_INCOMPLETE
       description: Risk indicator attached to a discovered artifact.
     grdr.common.v1alpha1.ArtifactScope:
       type: string

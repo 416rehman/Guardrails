@@ -151,6 +151,11 @@ pub fn artifact_to_proto(a: &ArtifactEntry) -> pb::ArtifactEntry {
         device_id: a.device_id.clone(),
         device_name: a.device_name.clone(),
         user_id: a.user_id.clone(),
+        parent_id: a.parent_id.clone(),
+        version: a.version.clone(),
+        source_marketplace: a.source_marketplace.clone(),
+        enabled: a.enabled,
+        link_target: a.link_target.clone(),
         detected_at: a.detected_at.to_string(),
     }
 }
@@ -190,6 +195,11 @@ pub fn proto_to_artifact(a: pb::ArtifactEntry) -> Result<ArtifactEntry, String> 
         device_id: a.device_id,
         device_name: a.device_name,
         user_id: a.user_id,
+        parent_id: a.parent_id,
+        version: a.version,
+        source_marketplace: a.source_marketplace,
+        enabled: a.enabled,
+        link_target: a.link_target,
         detected_at: parse_ts(&a.detected_at)?,
     })
 }

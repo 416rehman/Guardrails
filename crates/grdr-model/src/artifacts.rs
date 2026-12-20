@@ -30,6 +30,7 @@ pub enum ArtifactRiskFlag {
     RequestsBroadTools,
     BidiObfuscation,
     UnpinnedDigest,
+    ScanIncomplete,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,5 +56,29 @@ pub struct ArtifactEntry {
     pub device_name: String,
     #[serde(default)]
     pub user_id: Option<String>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub source_marketplace: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub link_target: Option<String>,
     pub detected_at: Timestamp,
+}
+
+impl ArtifactEntry {
+    /// Returns true only when the artifact is pinned and its scan completed cleanly.
+    #[must_use]
+    pub fn effective_digest_pinned(&self) -> bool {
+        self.pinned
+            && !self.risk_flags.iter().any(|f| {
+                matches!(
+                    f,
+                    ArtifactRiskFlag::UnpinnedDigest | ArtifactRiskFlag::ScanIncomplete
+                )
+            })
+    }
 }

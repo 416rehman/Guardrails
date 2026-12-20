@@ -308,6 +308,11 @@ pub static ARTIFACT_RISK_FLAG_VALUES: EnumValueTable = EnumValueTable {
             proto_name: "ARTIFACT_RISK_FLAG_UNPINNED_DIGEST",
             wire_name: "unpinned_digest",
         },
+        EnumValueEntry {
+            number: 5,
+            proto_name: "ARTIFACT_RISK_FLAG_SCAN_INCOMPLETE",
+            wire_name: "scan_incomplete",
+        },
     ],
 };
 

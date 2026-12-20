@@ -279,6 +279,7 @@ impl DaemonState {
             org_intel_finding_keys: Default::default(),
             org_intel_active_on_engine: false,
             discovery,
+            workspace_artifacts: crate::workspace_artifacts::WorkspaceArtifactCache::default(),
             packs,
             grants,
             approvers,

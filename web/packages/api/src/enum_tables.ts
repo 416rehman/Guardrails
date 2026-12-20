@@ -128,6 +128,7 @@ export const ARTIFACT_RISK_FLAG_VALUES = {
     { number: 2, protoName: "ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS", wireName: "requests_broad_tools" },
     { number: 3, protoName: "ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION", wireName: "bidi_obfuscation" },
     { number: 4, protoName: "ARTIFACT_RISK_FLAG_UNPINNED_DIGEST", wireName: "unpinned_digest" },
+    { number: 5, protoName: "ARTIFACT_RISK_FLAG_SCAN_INCOMPLETE", wireName: "scan_incomplete" },
   ],
 } as const satisfies ProtoEnumValueTable;
 

@@ -14,12 +14,15 @@ use std::io::{self, Read};
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+use crate::local_fs_stream::{
+    is_symlink_nofollow_impl, resolve_symlink_target_impl, stream_regular_file_chunks_impl,
+};
 #[cfg(unix)]
 use crate::unix_local_fs::{self, DirPrivacy, FilePrivacy, WriteParentPolicy};
 #[cfg(windows)]
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
-use grdr_ports::{LocalFsPort, RegularEntryKind};
+use grdr_ports::{LocalFsPort, RegularEntryKind, StreamReadOutcome};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -58,6 +61,24 @@ impl LocalFsPort for OsLocalFs {
                 Err(err) => Err(format!("failed inspecting {}: {err}", path.display())),
             }
         }
+    }
+
+    fn is_symlink_nofollow(&self, path: &Path) -> Result<bool, String> {
+        is_symlink_nofollow_impl(path)
+    }
+
+    fn resolve_symlink_target(&self, path: &Path) -> Result<PathBuf, String> {
+        resolve_symlink_target_impl(path)
+    }
+
+    fn stream_regular_file_chunks(
+        &self,
+        path: &Path,
+        max_bytes: u64,
+        chunk_size: usize,
+        on_chunk: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<StreamReadOutcome, String> {
+        stream_regular_file_chunks_impl(path, max_bytes, chunk_size, on_chunk)
     }
 
     fn read_bounded_regular_bytes(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
@@ -176,7 +197,7 @@ fn reject_path_traversal(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn check_no_ancestor_symlinks_impl(path: &Path) -> Result<(), String> {
+pub(super) fn check_no_ancestor_symlinks_impl(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         unix_local_fs::check_no_ancestor_symlinks(path)
@@ -284,7 +305,7 @@ fn create_dir_step(dir: &Path, private_dir: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn open_nofollow_read(path: &Path) -> io::Result<File> {
+pub(super) fn open_nofollow_read(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         unix_local_fs::open_nofollow_read(path)

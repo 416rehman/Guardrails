@@ -279,7 +279,10 @@ fn refresh_state_discovery(state: &DaemonState) {
     };
     let report = discover_installed_agents(&hostname, profile, now_wall());
     if let Ok(mut guard) = state.inner.lock() {
-        guard.discovery = report;
+        let data = &mut *guard;
+        data.discovery = report;
+        data.workspace_artifacts
+            .merge_into(&mut data.discovery.artifacts);
     }
 }
 

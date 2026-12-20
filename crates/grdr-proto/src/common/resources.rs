@@ -162,6 +162,19 @@ pub struct ArtifactEntry {
     #[prost(string, repeated, tag = "18")]
     #[serde(alias = "source_agents")]
     pub source_agents: Vec<String>,
+    #[prost(string, optional, tag = "19")]
+    #[serde(alias = "parent_id")]
+    pub parent_id: Option<String>,
+    #[prost(string, optional, tag = "20")]
+    pub version: Option<String>,
+    #[prost(string, optional, tag = "21")]
+    #[serde(alias = "source_marketplace")]
+    pub source_marketplace: Option<String>,
+    #[prost(bool, optional, tag = "22")]
+    pub enabled: Option<bool>,
+    #[prost(string, optional, tag = "23")]
+    #[serde(alias = "link_target")]
+    pub link_target: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

@@ -355,6 +355,12 @@ max = 32
 risk = "normal"
 msg = "Unpinned digest"
 
+["artifact.risk.scan_incomplete"]
+desc = "Artifact risk flag: scan incomplete"
+max = 32
+risk = "normal"
+msg = "Scan incomplete"
+
 ["approval.grade.g1"]
 rust_variant = "ApprovalGradeG1"
 desc = "Approval grade label: G1 personal authentication"

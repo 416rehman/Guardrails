@@ -123,6 +123,10 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         crate::limits_session::SESSION_SECTION,
         crate::limits_session::SESSION_KEYS,
     ),
+    (
+        crate::limits_discovery::DISCOVERY_SECTION,
+        crate::limits_discovery::DISCOVERY_KEYS,
+    ),
     (SESSION_JOIN_SECTION, SESSION_JOIN_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
     (

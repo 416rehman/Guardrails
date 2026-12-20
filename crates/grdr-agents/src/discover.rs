@@ -22,7 +22,7 @@ use crate::abom::{
     AgentBom, AgentDeclaration, InventoryDiffRecord, ObservedAgentState, PresenceState,
     build_agent_bom, reconcile_inventory_diff,
 };
-use crate::artifacts::scan_artifacts_for_roots_with_catalogue;
+use crate::artifacts::{ArtifactScanLimits, ArtifactScanRoots, scan_artifacts_with_options};
 use crate::blocks_scan::{DetectedBuildingBlock, scan_workspace_building_blocks};
 use crate::catalogue::{AgentCatalogue, BuildingBlockCatalogue};
 use crate::discover_routes::{
@@ -81,7 +81,7 @@ pub fn discover_local_agents(
     let appdata = env::var_os("APPDATA").map(PathBuf::from);
     let cwd = env::current_dir().ok();
     let hostname = detect_hostname();
-    discover_from_roots_with_workspace(
+    discover_from_roots_inner(
         &hostname,
         home.as_deref(),
         appdata.as_deref(),
@@ -89,6 +89,7 @@ pub fn discover_local_agents(
         profile,
         hook_command,
         fs,
+        true,
     )
 }
 
@@ -130,6 +131,29 @@ pub fn discover_from_roots_with_workspace(
     hook_command: &str,
     fs: &dyn LocalFsPort,
 ) -> DiscoveryReport {
+    discover_from_roots_inner(
+        device_name,
+        home,
+        appdata,
+        workspace,
+        profile,
+        hook_command,
+        fs,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn discover_from_roots_inner(
+    device_name: &str,
+    home: Option<&Path>,
+    appdata: Option<&Path>,
+    workspace: Option<&Path>,
+    profile: InstallProfile,
+    hook_command: &str,
+    fs: &dyn LocalFsPort,
+    discover_os_managed_dirs: bool,
+) -> DiscoveryReport {
     let Some(catalogue) = EMBEDDED_DISCOVERY_CATALOGUE
         .get_or_init(|| AgentCatalogue::embedded().ok())
         .as_ref()
@@ -142,25 +166,35 @@ pub fn discover_from_roots_with_workspace(
     else {
         return empty_report(device_name, profile);
     };
-    discover_four_pass(&FourPassDiscoveryInput {
-        device_name,
-        home,
-        appdata,
-        workspace,
-        profile,
-        hook_command,
-        fs,
-        catalogue,
-        blocks,
-        processes: &[],
-        observations: &[],
-        declarations: &[],
-    })
+    discover_four_pass_inner(
+        &FourPassDiscoveryInput {
+            device_name,
+            home,
+            appdata,
+            workspace,
+            profile,
+            hook_command,
+            fs,
+            catalogue,
+            blocks,
+            processes: &[],
+            observations: &[],
+            declarations: &[],
+        },
+        discover_os_managed_dirs,
+    )
     .report
 }
 
 #[must_use]
 pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscoveryReport {
+    discover_four_pass_inner(input, false)
+}
+
+fn discover_four_pass_inner(
+    input: &FourPassDiscoveryInput<'_>,
+    discover_os_managed_dirs: bool,
+) -> FourPassDiscoveryReport {
     let FourPassDiscoveryInput {
         device_name,
         home,
@@ -269,16 +303,30 @@ pub fn discover_four_pass(input: &FourPassDiscoveryInput<'_>) -> FourPassDiscove
         });
     }
 
-    let artifacts = scan_artifacts_for_roots_with_catalogue(
-        catalogue,
-        device_name,
-        home,
-        workspace,
-        now,
-        fs,
-        &mut scanned_paths,
-        &mut warnings,
-    );
+    let artifacts = match ArtifactScanLimits::from_embedded_limits() {
+        Ok(limits) => {
+            let roots = ArtifactScanRoots {
+                home,
+                workspace,
+                managed_dirs_by_agent: BTreeMap::new(),
+                discover_os_managed_dirs,
+            };
+            scan_artifacts_with_options(
+                catalogue,
+                device_name,
+                &roots,
+                limits,
+                now,
+                fs,
+                &mut scanned_paths,
+                &mut warnings,
+            )
+        }
+        Err(err) => {
+            warnings.push(format!("Discovery limits unavailable: {err}"));
+            Vec::new()
+        }
+    };
     let block_scan = scan_workspace_building_blocks(workspace, blocks, fs);
     if let Some(reason) = block_scan.blocked_reason {
         warnings.push(format!("Building-block scan incomplete: {reason:?}"));
