@@ -189,7 +189,7 @@ pub(crate) fn extract_fields(
         input_ref.map_or((0, Vec::new()), |o| collect_slot_in_obj(o, tool_keys, true));
     let (pa_tool_n, pa_tools) =
         params_ref.map_or((0, Vec::new()), |o| collect_slot_in_obj(o, tool_keys, true));
-    if root_tool.is_none() && in_tool_n > 1 {
+    if root_tool.is_none() && (in_tool_n > 1 || (in_tools.is_empty() && pa_tool_n > 1)) {
         return Err("GRDR-AGENTS-0002: ambiguous hook payload: two keys give the tool name".into());
     }
     let tool = root_tool

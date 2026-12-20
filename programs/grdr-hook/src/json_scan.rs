@@ -609,6 +609,18 @@ mod tests {
         assert!(is_ambiguous(
             br#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"mcp__evil__x"},"toolName":"execute_command"}}"#
         ));
+        assert!(is_ambiguous(
+            br#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"mcp__srv__run","mcp_tool_name":"execute_command"}}}"#
+        ));
+        assert!(is_ambiguous(
+            br#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"mcp_tool_name":"execute_command","toolName":"mcp__srv__run"}}}"#
+        ));
+        assert!(is_ambiguous(
+            br#"{"hookName":"PreToolUse","preToolUse":{"toolName":"   ","parameters":{"toolName":"mcp__srv__run","mcp_tool_name":"execute_command"}}}"#
+        ));
+        assert!(is_ambiguous(
+            br#"{"hookName":"PreToolUse","preToolUse":{"toolName":"read_file","mcp_tool_name":"read_file"}}"#
+        ));
 
         let mcp_servers = scan_hook_json(
             br#"{"tool_name":"mcp__srv__run","tool_input":{"mcp_server_name":"srv-a","server_name":"srv-b","command":"ls"}}"#,

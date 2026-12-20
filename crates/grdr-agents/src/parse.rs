@@ -258,11 +258,30 @@ pub(crate) fn extract_toml_mcp_headers(
 
 fn leading_exec_token(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim();
-    if let Some(after_quote) = trimmed.strip_prefix('"')
-        && let Some(end) = after_quote.find('"')
-        && let Some(slice) = after_quote.get(..end)
-    {
-        return Cow::Borrowed(slice);
+    if let Some(after_quote) = trimmed.strip_prefix('"') {
+        let mut out = String::new();
+        let mut backslashes = 0usize;
+        for ch in after_quote.chars() {
+            if ch == '\\' {
+                backslashes = backslashes.saturating_add(1);
+            } else if ch == '"' {
+                for _ in 0..(backslashes / 2) {
+                    out.push('\\');
+                }
+                if backslashes % 2 == 1 {
+                    out.push('"');
+                    backslashes = 0;
+                } else {
+                    return Cow::Owned(out);
+                }
+            } else {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                out.push(ch);
+                backslashes = 0;
+            }
+        }
     }
     if trimmed.starts_with('\'') {
         let mut out = String::new();
@@ -373,5 +392,21 @@ mod tests {
         });
         assert!(json_value_contains_hook_command(&entry, cmd));
         assert!(runs_hook_command(&entry["command"], cmd));
+
+        let win_cmd = r"C:\Program Files\grdr\grdr-hook.exe";
+        let win_entry = json!({
+            "command": r#""C:\Program Files\grdr\grdr-hook.exe" --agent claude-code --event PreToolUse"#
+        });
+        assert!(json_value_contains_hook_command(&win_entry, win_cmd));
+        assert!(runs_hook_command(&win_entry["command"], win_cmd));
+
+        let escaped_win_cmd = r#"C:\a\"b\grdr-hook.exe"#;
+        let escaped_win_entry = json!({
+            "command": r#""C:\a\\\"b\grdr-hook.exe" --agent claude-code --event PreToolUse"#
+        });
+        assert!(runs_hook_command(
+            &escaped_win_entry["command"],
+            escaped_win_cmd
+        ));
     }
 }

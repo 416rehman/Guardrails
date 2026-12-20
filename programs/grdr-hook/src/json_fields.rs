@@ -234,9 +234,11 @@ impl ExtractedFields {
             .unwrap_or("")
     }
 
-    /// Two direct `tool_input` keys disagreed before we know whether the call is MCP.
+    /// Two direct `tool_input` keys conflicted, or `parameters` gave two tool keys with no outer tool.
     pub(crate) fn direct_tool_conflict(&self) -> bool {
-        self.root_tool.is_none() && self.direct_tool_conflict
+        self.root_tool.is_none()
+            && (self.direct_tool_conflict
+                || (self.input_tool.is_none() && self.params_tool_conflict))
     }
 
     /// Cross-scope or nested `parameters` tool conflict, only refused for non-MCP calls.

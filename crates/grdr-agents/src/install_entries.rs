@@ -352,6 +352,41 @@ pub(crate) fn posix_shell_quote(arg: &str) -> String {
     out
 }
 
+fn is_windows_path(arg: &str) -> bool {
+    let bytes = arg.as_bytes();
+    let has_drive = matches!(bytes, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
+    has_drive || arg.starts_with(r"\\")
+}
+
+/// Quotes one argument for Windows `CommandLineToArgvW` command lines.
+fn windows_double_quote(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len().saturating_add(2));
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes = backslashes.saturating_add(1);
+        } else if ch == '"' {
+            for _ in 0..backslashes.saturating_mul(2).saturating_add(1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            out.push(ch);
+            backslashes = 0;
+        }
+    }
+    for _ in 0..backslashes.saturating_mul(2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 fn quote_if_needed(arg: &str) -> String {
     let safe = !arg.is_empty()
         && arg
@@ -359,6 +394,8 @@ fn quote_if_needed(arg: &str) -> String {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@'));
     if safe {
         arg.to_owned()
+    } else if cfg!(windows) || is_windows_path(arg) {
+        windows_double_quote(arg)
     } else {
         posix_shell_quote(arg)
     }
@@ -366,7 +403,7 @@ fn quote_if_needed(arg: &str) -> String {
 
 /// The command one hook entry runs; `--event` binds the entry's phase so the shim never has to
 /// infer pre-action or post-action from the payload alone. Elements with whitespace or shell
-/// metacharacters are POSIX-single-quoted.
+/// metacharacters are double-quoted on Windows (or for Windows paths) and POSIX-single-quoted otherwise.
 pub(crate) fn format_hook_command(
     manifest: &AgentManifest,
     hook_command: &str,
@@ -530,13 +567,29 @@ mod tests {
         );
         let tricky = "/opt/My Hooks/grdr's; $(id)/grdr-hook";
         let formatted = format_hook_command(&manifest, tricky, "PreToolUse");
-        assert_eq!(
-            formatted,
-            "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' --agent claude-code --event PreToolUse"
-        );
+        if cfg!(windows) {
+            assert_eq!(
+                formatted,
+                "\"/opt/My Hooks/grdr's; $(id)/grdr-hook\" --agent claude-code --event PreToolUse"
+            );
+        } else {
+            assert_eq!(
+                formatted,
+                "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' --agent claude-code --event PreToolUse"
+            );
+        }
         assert_eq!(
             posix_shell_quote(tricky),
             "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook'"
+        );
+        let win_path = r"C:\Program Files\grdr\grdr-hook.exe";
+        assert_eq!(
+            format_hook_command(&manifest, win_path, "PreToolUse"),
+            "\"C:\\Program Files\\grdr\\grdr-hook.exe\" --agent claude-code --event PreToolUse"
+        );
+        assert_eq!(
+            windows_double_quote(r#"C:\a\"b\grdr-hook.exe"#),
+            r#""C:\a\\\"b\grdr-hook.exe""#
         );
     }
 }

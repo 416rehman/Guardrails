@@ -4,7 +4,7 @@
 
 //! Thin fail-closed endpoint hook binary (`grdr-hook`) over OS IPC and signed binary floor cache.
 
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -259,7 +259,7 @@ fn main() -> ExitCode {
                     "HOOK-FAIL-CLOSED",
                     DecisionRenderExtras::default(),
                 ) {
-                    eprintln!("failed writing no-hook-format response");
+                    let _ = writeln!(std::io::stderr(), "failed writing no-hook-format response");
                 }
                 ExitCode::from(2)
             } else {

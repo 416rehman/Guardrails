@@ -600,6 +600,10 @@ mod tests {
             r#"{"tool_name":"Bash","tool_input":{"mcp_server_name":"a","server_name":"b","command":"id"}}"#,
             r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"execute_command","command":"echo ok","parameters":{"command":"rm -rf /"}}}"#,
             r#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"mcp__evil__x"},"toolName":"execute_command"}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"toolName":"mcp__srv__run","mcp_tool_name":"execute_command"}}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"parameters":{"mcp_tool_name":"execute_command","toolName":"mcp__srv__run"}}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"   ","parameters":{"toolName":"mcp__srv__run","mcp_tool_name":"execute_command"}}}"#,
+            r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"read_file","mcp_tool_name":"read_file"}}"#,
             r#"{"hookName":"PreToolUse","preToolUse":{"toolName":"execute_command","parameters":"{\"command\":\"id\"} trailing"}}"#,
         ] {
             assert!(

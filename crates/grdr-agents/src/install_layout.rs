@@ -184,7 +184,10 @@ pub(crate) fn uninstall(
     validate_hook_command(&command)?;
     let files = plan_files(manifest, home_dir, &command, journal.as_ref(), fs)?;
     let mut removed = false;
+    let mut skipped_unverified = false;
+    let mut handled_paths = Vec::with_capacity(files.len());
     for file in files {
+        handled_paths.push(file.path.clone());
         if file.state == FileState::Missing {
             continue;
         }
@@ -193,6 +196,7 @@ pub(crate) fn uninstall(
             .and_then(|j| j.files.iter().find(|r| r.path == file.path));
         if let Some(rec) = rec {
             if content_sha256_hex(file.existing.as_bytes()) != rec.post_install_sha256 {
+                skipped_unverified = true;
                 continue;
             }
             match &rec.prior {
@@ -207,7 +211,16 @@ pub(crate) fn uninstall(
             removed = true;
         }
     }
-    if fs.inspect_nofollow(&journal_path)? == RegularEntryKind::File {
+    if let Some(j) = &journal {
+        for rec in &j.files {
+            if !handled_paths.contains(&rec.path)
+                && fs.inspect_nofollow(&rec.path)? != RegularEntryKind::Missing
+            {
+                skipped_unverified = true;
+            }
+        }
+    }
+    if !skipped_unverified && fs.inspect_nofollow(&journal_path)? == RegularEntryKind::File {
         fs.remove_regular_file_nofollow(&journal_path)?;
     }
     Ok(HookInstallReport {

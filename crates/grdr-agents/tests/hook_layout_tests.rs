@@ -469,6 +469,10 @@ fn per_event_shell_quotes_metacharacters_and_checks_marker_sha_and_exec_bit() {
     )
     .unwrap();
     assert_eq!(fs::read_to_string(&script_path).unwrap(), edited);
+    assert!(
+        report.journal_path.exists(),
+        "journal must stay intact when a tampered file is skipped on uninstall"
+    );
 
     // Unmarked file mentioning hook command is treated as foreign and refused.
     let unmarked = format!("#!/bin/sh\n# notes about {tricky}\n");
