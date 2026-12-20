@@ -1,28 +1,51 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Hardware attestation evidence: what a machine presents to join, and how each vendor's
-//! evidence is checked against the roots an organisation pinned. One row of [`VENDORS`] adds a
-//! vendor.
-
-mod apple;
-mod chain;
-mod tpm;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
 
-const BINDING_DOMAIN: &[u8] = b"grdr.enrol.attestation.v1";
+use super::types::KeyProtectionGrade;
 
-/// The facts a verified attestation gives the enrolment rules.
+mod apple;
+mod chain;
+mod tpm;
+mod tpm_certify;
+
+const BINDING_DOMAIN: &[u8] = b"grdr.enrol.attestation.v1";
+const DEVICE_POP_DOMAIN: &str = "grdr.enrol.device_pop.v1";
+const WORKLOAD_POP_KIND: &str = "workload_oidc";
+const ED25519_SIG_BYTES: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HardwareKeyCurve {
+    P256,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum KeyResidencyProof {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "fail-closed variant preventing implicit hardware grade assignment"
+        )
+    )]
+    Unverified,
+    HardwareBound {
+        curve: HardwareKeyCurve,
+        public_key_b64: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct VerifiedHardware {
     pub(super) root_id: String,
     pub(super) model: Option<String>,
+    pub(super) residency: KeyResidencyProof,
 }
 
-/// Why evidence was refused; the reason is safe to return to the caller and to audit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AttestationError {
     Malformed(&'static str),
@@ -35,6 +58,7 @@ pub(super) struct VerifyInput<'a> {
     pub(super) roots: &'a [HardwareTrustRoot],
     pub(super) now_secs: i64,
     pub(super) max_chain: usize,
+    pub(super) max_property_len: usize,
 }
 
 pub(super) struct VendorSpec {
@@ -46,7 +70,6 @@ pub(super) struct VendorSpec {
     verify: fn(&VerifyInput<'_>) -> Result<VerifiedHardware, AttestationError>,
 }
 
-/// A certificate an organisation pinned as the root of one vendor's attestation chains.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HardwareTrustRoot {
     pub id: String,
@@ -71,16 +94,14 @@ pub(super) static VENDORS: &[VendorSpec] = &[
             "2.5.29.19",
             "2.5.29.37",
             apple::FRESHNESS_CODE_OID,
+            apple::SERIAL_NUMBER_OID,
+            apple::UDID_OID,
         ],
-        require_leaf_digital_signature: false,
+        require_leaf_digital_signature: true,
         required_leaf_eku: None,
         verify: apple::verify,
     },
 ];
-
-pub(super) fn vendor(id: &str) -> Option<&'static VendorSpec> {
-    VENDORS.iter().find(|spec| spec.id == id)
-}
 
 impl AttestationError {
     pub(super) fn reason(self) -> &'static str {
@@ -126,8 +147,10 @@ impl HardwareTrustRoot {
     }
 }
 
-/// What the machine's attestation must vouch for: the server challenge, organisation trust domain,
-/// hardware vendor, and the device key it asks to enrol with.
+pub(super) fn vendor(id: &str) -> Option<&'static VendorSpec> {
+    VENDORS.iter().find(|spec| spec.id == id)
+}
+
 pub(super) fn attestation_binding(
     challenge_nonce: &[u8],
     trust_domain: &str,
@@ -153,15 +176,68 @@ pub(super) fn attestation_binding(
     grdr_crypto::sha256_digest(&input)
 }
 
-fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) {
-    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(bytes);
+pub(super) fn workload_pop_binding(
+    id_token_jwt: &str,
+    trust_domain: &str,
+    device_public_key_b64: &str,
+) -> [u8; 32] {
+    let token_digest = grdr_crypto::sha256_digest(id_token_jwt.trim().as_bytes());
+    attestation_binding(
+        &token_digest,
+        trust_domain,
+        WORKLOAD_POP_KIND,
+        device_public_key_b64,
+    )
+}
+
+pub(super) fn verify_device_pop(
+    device_public_key_b64: &str,
+    binding: &[u8; 32],
+    signature_b64: Option<&str>,
+) -> Result<(), AttestationError> {
+    let sig = signature_b64.ok_or(AttestationError::Untrusted(
+        "device key proof of possession is required",
+    ))?;
+    if sig.is_empty() || sig.trim() != sig {
+        return Err(AttestationError::Malformed(
+            "device key proof of possession is malformed",
+        ));
+    }
+    let decoded = decode_b64(sig, "device key proof of possession is not base64")?;
+    if decoded.len() != ED25519_SIG_BYTES {
+        return Err(AttestationError::Malformed(
+            "device key proof of possession has an invalid length",
+        ));
+    }
+    grdr_crypto::verify_bytes(device_public_key_b64, DEVICE_POP_DOMAIN, binding, sig)
+        .map_err(|_| AttestationError::Untrusted("device key proof of possession did not verify"))
+}
+
+pub(super) fn key_protection_for_residency(
+    residency: &KeyResidencyProof,
+    pop_verified: bool,
+) -> (KeyProtectionGrade, Option<String>) {
+    if !pop_verified {
+        return (KeyProtectionGrade::File, None);
+    }
+    match residency {
+        KeyResidencyProof::HardwareBound {
+            curve: HardwareKeyCurve::P256,
+            public_key_b64,
+        } => (KeyProtectionGrade::Hardware, Some(public_key_b64.clone())),
+        KeyResidencyProof::Unverified => (KeyProtectionGrade::File, None),
+    }
 }
 
 pub(super) fn decode_b64(value: &str, what: &'static str) -> Result<Vec<u8>, AttestationError> {
     B64.decode(value.trim())
         .map_err(|_| AttestationError::Malformed(what))
+}
+
+fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) {
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
 }
 
 #[cfg(test)]

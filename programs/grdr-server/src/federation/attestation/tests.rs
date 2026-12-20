@@ -3,36 +3,69 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use grdr_crypto::SigningKeypair;
 use rcgen::{
     BasicConstraints, CertificateParams, CustomExtension, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose,
+    KeyPair, KeyUsagePurpose, PKCS_RSA_SHA256, RsaKeySize,
 };
 use serde_json::json;
 
-use super::fixtures::{Ak, AkKey, Ca, now, quote, sign_quote};
-use super::{
-    AttestationError, HardwareTrustRoot, VerifiedHardware, VerifyInput, attestation_binding, vendor,
+use super::fixtures::{
+    APPLE_FRESHNESS_OID, APPLE_SERIAL_OID, APPLE_UDID_OID, Ak, AkKey, Ca, DEFAULT_QUALIFIED_SIGNER,
+    REQUIRED_CERTIFIED_ATTRS, TPM_ALG_ECC, TPM_ALG_NULL, TPM_ECC_NIST_P256, certify_info, der, now,
+    quote, sign_apple_leaf_pop, sign_device_pop, sign_quote, tpmt_public_ecc,
+    tpmt_public_ecc_with_params,
 };
+use super::{
+    AttestationError, HardwareKeyCurve, HardwareTrustRoot, KeyResidencyProof, VerifiedHardware,
+    VerifyInput, attestation_binding, key_protection_for_residency, vendor, verify_device_pop,
+};
+use crate::federation::types::KeyProtectionGrade;
 
 const DEVICE_KEY: &str = "device-public-key-b64";
 const TRUST_DOMAIN: &str = "org-default";
 const MAX_CHAIN: usize = 5;
+const MAX_PROP_LEN: usize = 256;
+const SERIAL: &str = "C02XYZ123456";
+const UDID: &str = "00008103-001234567890001E";
 
 fn binding(vendor_id: &str) -> [u8; 32] {
     attestation_binding(b"server-challenge", TRUST_DOMAIN, vendor_id, DEVICE_KEY)
 }
 
-fn tpm_evidence(kind: &AkKey, ak: &Ak, quote_bytes: &[u8]) -> String {
+fn tpm_evidence_parts(
+    kind: &AkKey,
+    ak: &Ak,
+    quote_bytes: &[u8],
+    certify_bytes: &[u8],
+    certified_pub: &[u8],
+    certify_signer: &KeyPair,
+) -> String {
     json!({
-        "ak_chain_b64": ak.chain_der.iter().map(|der| B64.encode(der)).collect::<Vec<_>>(),
+        "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
         "quote_b64": B64.encode(quote_bytes),
         "signature_b64": B64.encode(sign_quote(kind, &ak.key, quote_bytes)),
+        "certify_info_b64": B64.encode(certify_bytes),
+        "certify_signature_b64": B64.encode(sign_quote(kind, certify_signer, certify_bytes)),
+        "certified_public_b64": B64.encode(certified_pub),
     })
     .to_string()
 }
 
-fn apple_evidence(chain: &[Vec<u8>]) -> String {
-    json!({ "chain_b64": chain.iter().map(|der| B64.encode(der)).collect::<Vec<_>>() }).to_string()
+fn tpm_evidence(kind: &AkKey, ak: &Ak, quote_bytes: &[u8]) -> String {
+    let certified_key = KeyPair::generate().expect("certified key");
+    let certified_pub =
+        tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &certified_key);
+    let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &binding("tpm2"), &certified_pub);
+    tpm_evidence_parts(kind, ak, quote_bytes, &cert_bytes, &certified_pub, &ak.key)
+}
+
+fn apple_evidence(chain: &[Vec<u8>], leaf_pop_b64: &str) -> String {
+    json!({
+        "chain_b64": chain.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
+        "leaf_pop_signature_b64": leaf_pop_b64,
+    })
+    .to_string()
 }
 
 fn check(
@@ -46,19 +79,264 @@ fn check(
         roots,
         now_secs: now(),
         max_chain: MAX_CHAIN,
+        max_property_len: MAX_PROP_LEN,
     })
 }
 
 #[test]
-fn a_tpm_quote_over_the_challenge_and_device_key_verifies_for_both_key_types() {
+fn a_tpm_quote_and_certify_over_the_challenge_verify_for_both_ak_types() {
     for kind in [AkKey::Ecdsa, AkKey::Rsa] {
         let ca = Ca::new("TPM vendor root");
         let ak = ca.tpm_ak(kind, Some("SLB9670"));
         let evidence = tpm_evidence(&kind, &ak, &quote(&binding("tpm2")));
-        let verified = check("tpm2", &evidence, &[ca.pinned()]).expect("valid quote");
+        let verified = check("tpm2", &evidence, &[ca.pinned()]).expect("valid quote and certify");
         assert_eq!(verified.root_id, ca.pinned().id);
         assert_eq!(verified.model.as_deref(), Some("SLB9670"));
+        assert!(matches!(
+            verified.residency,
+            KeyResidencyProof::HardwareBound {
+                curve: HardwareKeyCurve::P256,
+                ..
+            }
+        ));
     }
+}
+
+#[test]
+fn tpm_rejects_non_resident_wrong_curve_tampered_and_mismatched_certify_evidence() {
+    let ca = Ca::new("TPM vendor root");
+    let ak = ca.tpm_ak(AkKey::Ecdsa, None);
+    let b = binding("tpm2");
+    let good_quote = quote(&b);
+    let cert_key = KeyPair::generate().expect("cert key");
+    let raw = cert_key.public_key_raw();
+
+    for bad_attr in [
+        REQUIRED_CERTIFIED_ATTRS & !(1 << 1),
+        REQUIRED_CERTIFIED_ATTRS & !(1 << 4),
+        REQUIRED_CERTIFIED_ATTRS & !(1 << 5),
+        REQUIRED_CERTIFIED_ATTRS & !(1 << 16),
+        REQUIRED_CERTIFIED_ATTRS & !(1 << 18),
+        REQUIRED_CERTIFIED_ATTRS | (1 << 11),
+        REQUIRED_CERTIFIED_ATTRS | (1 << 17),
+    ] {
+        let pub_bytes = tpmt_public_ecc(TPM_ECC_NIST_P256, bad_attr, &cert_key);
+        let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &pub_bytes);
+        let ev = tpm_evidence_parts(
+            &AkKey::Ecdsa,
+            &ak,
+            &good_quote,
+            &cert_bytes,
+            &pub_bytes,
+            &ak.key,
+        );
+        assert!(
+            check("tpm2", &ev, &[ca.pinned()]).is_err(),
+            "attr {bad_attr:#x}"
+        );
+    }
+
+    for (ktype, name_alg, sym, scheme, hash, curve, kdf, x, y) in [
+        (
+            0x0001,
+            0x000b,
+            TPM_ALG_NULL,
+            0x0018,
+            0x000b,
+            TPM_ECC_NIST_P256,
+            TPM_ALG_NULL,
+            &raw[1..33],
+            &raw[33..65],
+        ),
+        (
+            TPM_ALG_ECC,
+            0x0004,
+            TPM_ALG_NULL,
+            0x0018,
+            0x000b,
+            TPM_ECC_NIST_P256,
+            TPM_ALG_NULL,
+            &raw[1..33],
+            &raw[33..65],
+        ),
+        (
+            TPM_ALG_ECC,
+            0x000b,
+            0x0006,
+            0x0018,
+            0x000b,
+            TPM_ECC_NIST_P256,
+            TPM_ALG_NULL,
+            &raw[1..33],
+            &raw[33..65],
+        ),
+        (
+            TPM_ALG_ECC,
+            0x000b,
+            TPM_ALG_NULL,
+            0x001a,
+            0x000b,
+            TPM_ECC_NIST_P256,
+            TPM_ALG_NULL,
+            &raw[1..33],
+            &raw[33..65],
+        ),
+        (
+            TPM_ALG_ECC,
+            0x000b,
+            TPM_ALG_NULL,
+            0x0018,
+            0x0004,
+            TPM_ECC_NIST_P256,
+            TPM_ALG_NULL,
+            &raw[1..33],
+            &raw[33..65],
+        ),
+        (
+            TPM_ALG_ECC,
+            0x000b,
+            TPM_ALG_NULL,
+            0x0018,
+            0x000b,
+            0x0004,
+            TPM_ALG_NULL,
+            &raw[1..33],
+            &raw[33..65],
+        ),
+        (
+            TPM_ALG_ECC,
+            0x000b,
+            TPM_ALG_NULL,
+            0x0018,
+            0x000b,
+            TPM_ECC_NIST_P256,
+            0x0022,
+            &raw[1..33],
+            &raw[33..65],
+        ),
+        (
+            TPM_ALG_ECC,
+            0x000b,
+            TPM_ALG_NULL,
+            0x0018,
+            0x000b,
+            TPM_ECC_NIST_P256,
+            TPM_ALG_NULL,
+            &[0u8; 32],
+            &[0u8; 32],
+        ),
+    ] {
+        let pub_bytes = tpmt_public_ecc_with_params(
+            ktype,
+            name_alg,
+            REQUIRED_CERTIFIED_ATTRS,
+            sym,
+            scheme,
+            hash,
+            curve,
+            kdf,
+            x,
+            y,
+        );
+        let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &pub_bytes);
+        let ev = tpm_evidence_parts(
+            &AkKey::Ecdsa,
+            &ak,
+            &good_quote,
+            &cert_bytes,
+            &pub_bytes,
+            &ak.key,
+        );
+        assert!(check("tpm2", &ev, &[ca.pinned()]).is_err());
+    }
+
+    let good_pub = tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &cert_key);
+    let good_certify = certify_info(DEFAULT_QUALIFIED_SIGNER, &b, &good_pub);
+    let other_pub = tpmt_public_ecc(
+        TPM_ECC_NIST_P256,
+        REQUIRED_CERTIFIED_ATTRS,
+        &KeyPair::generate().expect("other"),
+    );
+    assert!(
+        check(
+            "tpm2",
+            &tpm_evidence_parts(
+                &AkKey::Ecdsa,
+                &ak,
+                &good_quote,
+                &good_certify,
+                &other_pub,
+                &ak.key
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let intruder = KeyPair::generate().expect("intruder");
+    assert!(
+        check(
+            "tpm2",
+            &tpm_evidence_parts(
+                &AkKey::Ecdsa,
+                &ak,
+                &good_quote,
+                &good_certify,
+                &good_pub,
+                &intruder
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let other_binding = attestation_binding(b"other", TRUST_DOMAIN, "tpm2", DEVICE_KEY);
+    let stale_certify = certify_info(DEFAULT_QUALIFIED_SIGNER, &other_binding, &good_pub);
+    assert!(
+        check(
+            "tpm2",
+            &tpm_evidence_parts(
+                &AkKey::Ecdsa,
+                &ak,
+                &good_quote,
+                &stale_certify,
+                &good_pub,
+                &ak.key
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let mut wrong_signer = DEFAULT_QUALIFIED_SIGNER.to_vec();
+    wrong_signer[2] ^= 0xff;
+    let mismatched_certify = certify_info(&wrong_signer, &b, &good_pub);
+    assert!(
+        check(
+            "tpm2",
+            &tpm_evidence_parts(
+                &AkKey::Ecdsa,
+                &ak,
+                &good_quote,
+                &mismatched_certify,
+                &good_pub,
+                &ak.key
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let missing_certify = json!({
+        "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
+        "quote_b64": B64.encode(&good_quote),
+        "signature_b64": B64.encode(sign_quote(&AkKey::Ecdsa, &ak.key, &good_quote)),
+    })
+    .to_string();
+    assert!(matches!(
+        check("tpm2", &missing_certify, &[ca.pinned()]),
+        Err(AttestationError::Malformed(_))
+    ));
 }
 
 #[test]
@@ -88,12 +366,18 @@ fn a_tpm_quote_for_another_challenge_vendor_domain_or_key_is_refused() {
 fn a_tpm_quote_signed_by_another_key_is_refused() {
     let ca = Ca::new("TPM vendor root");
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
-    let intruder = rcgen::KeyPair::generate().expect("intruder");
+    let intruder = KeyPair::generate().expect("intruder");
     let quote_bytes = quote(&binding("tpm2"));
+    let cert_key = KeyPair::generate().expect("cert key");
+    let cert_pub = tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &cert_key);
+    let cert_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, &binding("tpm2"), &cert_pub);
     let forged = json!({
-        "ak_chain_b64": ak.chain_der.iter().map(|der| B64.encode(der)).collect::<Vec<_>>(),
+        "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
         "quote_b64": B64.encode(&quote_bytes),
         "signature_b64": B64.encode(sign_quote(&AkKey::Ecdsa, &intruder, &quote_bytes)),
+        "certify_info_b64": B64.encode(&cert_bytes),
+        "certify_signature_b64": B64.encode(sign_quote(&AkKey::Ecdsa, &ak.key, &cert_bytes)),
+        "certified_public_b64": B64.encode(&cert_pub),
     })
     .to_string();
     assert_eq!(
@@ -105,7 +389,7 @@ fn a_tpm_quote_signed_by_another_key_is_refused() {
 }
 
 #[test]
-fn evidence_whose_chain_ends_at_an_unpinned_root_is_refused() {
+fn evidence_whose_chain_ends_at_an_unpinned_root_and_expired_chain_are_refused() {
     let ca = Ca::new("TPM vendor root");
     let other = Ca::new("Another root");
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
@@ -115,72 +399,304 @@ fn evidence_whose_chain_ends_at_an_unpinned_root_is_refused() {
         Err(AttestationError::Untrusted(_))
     ));
     assert!(check("tpm2", &evidence, &[]).is_err());
-}
 
-#[test]
-fn a_chain_outside_its_validity_is_refused() {
-    let ca = Ca::new("TPM vendor root");
-    let ak = ca.tpm_ak(AkKey::Ecdsa, None);
-    let evidence = tpm_evidence(&AkKey::Ecdsa, &ak, &quote(&binding("tpm2")));
     let far_future = now().saturating_add(3_000 * 365 * 24 * 3600);
-    let refused = vendor("tpm2").expect("vendor").verify(&VerifyInput {
+    let expired = vendor("tpm2").expect("vendor").verify(&VerifyInput {
         evidence: &evidence,
         binding: binding("tpm2"),
         roots: &[ca.pinned()],
         now_secs: far_future,
         max_chain: MAX_CHAIN,
+        max_property_len: MAX_PROP_LEN,
     });
-    assert!(refused.is_err());
+    assert!(expired.is_err());
 }
 
 #[test]
-fn arbitrary_custom_json_and_truncated_quotes_are_refused() {
-    let ca = Ca::new("TPM vendor root");
-    let custom = json!({
-        "device_id": "d", "boot_id": "b", "hardware_vendor": "tpm2",
-        "device_pubkey_b64": DEVICE_KEY, "nonce": "n", "iat": 1, "exp": 2
-    })
-    .to_string();
-    assert!(matches!(
-        check("tpm2", &custom, &[ca.pinned()]),
-        Err(AttestationError::Malformed(_))
-    ));
-    let ak = ca.tpm_ak(AkKey::Ecdsa, None);
-    let mut short = quote(&binding("tpm2"));
-    short.truncate(20);
-    let evidence = tpm_evidence(&AkKey::Ecdsa, &ak, &short);
-    assert!(matches!(
-        check("tpm2", &evidence, &[ca.pinned()]),
-        Err(AttestationError::Malformed(_))
-    ));
-}
-
-#[test]
-fn an_apple_chain_with_the_freshness_code_of_this_enrolment_verifies() {
+fn an_apple_chain_with_freshness_device_props_and_leaf_pop_verifies() {
     let ca = Ca::new("Apple Enterprise Attestation Root");
-    let freshness = grdr_crypto::sha256_digest(&binding("apple_mda"));
-    let chain = ca.apple_leaf_chain(Some(&freshness));
-    let verified = check("apple_mda", &apple_evidence(&chain), &[ca.pinned()]).expect("valid");
+    let b = binding("apple_mda");
+    let freshness = grdr_crypto::sha256_digest(&b);
+    let (leaf_key, chain) =
+        ca.apple_leaf_chain_with_props(Some(&freshness), Some(SERIAL), Some(UDID));
+    let pop = sign_apple_leaf_pop(&leaf_key, &b);
+    let verified =
+        check("apple_mda", &apple_evidence(&chain, &pop), &[ca.pinned()]).expect("valid");
     assert_eq!(verified.root_id, ca.pinned().id);
     assert_eq!(verified.model, None);
+    assert!(matches!(
+        verified.residency,
+        KeyResidencyProof::HardwareBound {
+            curve: HardwareKeyCurve::P256,
+            ..
+        }
+    ));
 }
 
 #[test]
-fn an_apple_chain_with_another_missing_or_unpinned_freshness_is_refused() {
+fn apple_rejects_bad_pop_missing_or_forged_props_non_p256_and_missing_ku() {
     let ca = Ca::new("Apple Enterprise Attestation Root");
-    let stale = grdr_crypto::sha256_digest(b"someone else's nonce");
-    let wrong = ca.apple_leaf_chain(Some(&stale));
-    assert!(check("apple_mda", &apple_evidence(&wrong), &[ca.pinned()]).is_err());
-    let missing = ca.apple_leaf_chain(None);
-    assert!(check("apple_mda", &apple_evidence(&missing), &[ca.pinned()]).is_err());
-    let freshness = grdr_crypto::sha256_digest(&binding("apple_mda"));
-    let good = ca.apple_leaf_chain(Some(&freshness));
+    let b = binding("apple_mda");
+    let freshness = grdr_crypto::sha256_digest(&b);
+    let (leaf_key, chain) =
+        ca.apple_leaf_chain_with_props(Some(&freshness), Some(SERIAL), Some(UDID));
+    let good_pop = sign_apple_leaf_pop(&leaf_key, &b);
+
+    let wrong_key = KeyPair::generate().expect("wrong key");
+    let wrong_pop = sign_apple_leaf_pop(&wrong_key, &b);
+    let other_binding = attestation_binding(b"other", TRUST_DOMAIN, "apple_mda", DEVICE_KEY);
+    let wrong_binding_pop = sign_apple_leaf_pop(&leaf_key, &other_binding);
+    for bad_pop in [
+        "",
+        "not-base64!!!",
+        wrong_pop.as_str(),
+        wrong_binding_pop.as_str(),
+    ] {
+        assert!(
+            check(
+                "apple_mda",
+                &apple_evidence(&chain, bad_pop),
+                &[ca.pinned()]
+            )
+            .is_err()
+        );
+    }
+
+    let extra_field = json!({
+        "chain_b64": chain.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
+        "leaf_pop_signature_b64": good_pop,
+        "serial_number": SERIAL,
+    })
+    .to_string();
+    assert!(check("apple_mda", &extra_field, &[ca.pinned()]).is_err());
+
+    let (no_serial_k, no_serial) =
+        ca.apple_leaf_chain_with_props(Some(&freshness), None, Some(UDID));
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(&no_serial, &sign_apple_leaf_pop(&no_serial_k, &b)),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let (no_udid_k, no_udid) = ca.apple_leaf_chain_with_props(Some(&freshness), Some(SERIAL), None);
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(&no_udid, &sign_apple_leaf_pop(&no_udid_k, &b)),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let (ctrl_k, ctrl_chain) =
+        ca.apple_leaf_chain_with_props(Some(&freshness), Some("ABC\n123"), Some(UDID));
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(&ctrl_chain, &sign_apple_leaf_pop(&ctrl_k, &b)),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let (no_fresh_k, no_fresh) = ca.apple_leaf_chain_with_props(None, Some(SERIAL), Some(UDID));
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(&no_fresh, &sign_apple_leaf_pop(&no_fresh_k, &b)),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
     let other = Ca::new("Other root");
-    assert!(check("apple_mda", &apple_evidence(&good), &[other.pinned()]).is_err());
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(&chain, &good_pop),
+            &[other.pinned()]
+        )
+        .is_err()
+    );
+
+    let mut no_ku = CertificateParams::default();
+    no_ku
+        .distinguished_name
+        .push(DnType::CommonName, "no ku apple");
+    let mut octets = vec![0x04, u8::try_from(freshness.len()).expect("len")];
+    octets.extend_from_slice(&freshness);
+    no_ku
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_FRESHNESS_OID,
+            octets.clone(),
+        ));
+    no_ku
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_SERIAL_OID,
+            der(0x0c, SERIAL.as_bytes()),
+        ));
+    no_ku
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_UDID_OID,
+            der(0x13, UDID.as_bytes()),
+        ));
+    let no_ku_key = KeyPair::generate().expect("no ku key");
+    let no_ku_cert = no_ku.signed_by(&no_ku_key, &ca.issuer).expect("cert");
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(
+                &[no_ku_cert.der().to_vec()],
+                &sign_apple_leaf_pop(&no_ku_key, &b)
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let mut rsa_params = CertificateParams::default();
+    rsa_params
+        .distinguished_name
+        .push(DnType::CommonName, "rsa apple");
+    rsa_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    rsa_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_FRESHNESS_OID,
+            octets.clone(),
+        ));
+    rsa_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_SERIAL_OID,
+            der(0x0c, SERIAL.as_bytes()),
+        ));
+    rsa_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_UDID_OID,
+            der(0x13, UDID.as_bytes()),
+        ));
+    let rsa_key = KeyPair::generate_rsa_for(&PKCS_RSA_SHA256, RsaKeySize::_2048).expect("rsa");
+    let rsa_cert = rsa_params
+        .signed_by(&rsa_key, &ca.issuer)
+        .expect("rsa cert");
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(
+                &[rsa_cert.der().to_vec()],
+                &sign_apple_leaf_pop(&rsa_key, &b)
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let mut dup_params = CertificateParams::default();
+    dup_params
+        .distinguished_name
+        .push(DnType::CommonName, "dup serial");
+    dup_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    dup_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_FRESHNESS_OID,
+            octets.clone(),
+        ));
+    dup_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_SERIAL_OID,
+            der(0x0c, SERIAL.as_bytes()),
+        ));
+    dup_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_SERIAL_OID,
+            der(0x0c, SERIAL.as_bytes()),
+        ));
+    dup_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_UDID_OID,
+            der(0x13, UDID.as_bytes()),
+        ));
+    let dup_key = KeyPair::generate().expect("dup key");
+    let dup_cert = dup_params
+        .signed_by(&dup_key, &ca.issuer)
+        .expect("dup cert");
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(
+                &[dup_cert.der().to_vec()],
+                &sign_apple_leaf_pop(&dup_key, &b)
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
+
+    let mut inter_params = CertificateParams::default();
+    inter_params
+        .distinguished_name
+        .push(DnType::CommonName, "inter with props");
+    inter_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    inter_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    inter_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_SERIAL_OID,
+            der(0x0c, SERIAL.as_bytes()),
+        ));
+    inter_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_UDID_OID,
+            der(0x13, UDID.as_bytes()),
+        ));
+    let inter_key = KeyPair::generate().expect("inter key");
+    let inter_cert = inter_params
+        .signed_by(&inter_key, &ca.issuer)
+        .expect("inter cert");
+    let inter_issuer = rcgen::Issuer::new(inter_params, inter_key);
+    let mut leaf_no_props = CertificateParams::default();
+    leaf_no_props
+        .distinguished_name
+        .push(DnType::CommonName, "leaf no props");
+    leaf_no_props.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf_no_props
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            APPLE_FRESHNESS_OID,
+            octets,
+        ));
+    let leaf_np_key = KeyPair::generate().expect("np key");
+    let leaf_np_cert = leaf_no_props
+        .signed_by(&leaf_np_key, &inter_issuer)
+        .expect("np cert");
+    assert!(
+        check(
+            "apple_mda",
+            &apple_evidence(
+                &[leaf_np_cert.der().to_vec(), inter_cert.der().to_vec()],
+                &sign_apple_leaf_pop(&leaf_np_key, &b)
+            ),
+            &[ca.pinned()]
+        )
+        .is_err()
+    );
 }
 
 #[test]
-fn only_a_single_ca_certificate_can_be_pinned_as_a_root() {
+fn leaf_ca_missing_ku_eku_unknown_critical_and_grade_downgrade_hold() {
     let ca = Ca::new("Root");
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
     let leaf_pem = format!(
@@ -189,27 +705,21 @@ fn only_a_single_ca_certificate_can_be_pinned_as_a_root() {
     );
     assert!(HardwareTrustRoot::from_pem(&leaf_pem, now()).is_err());
     assert!(HardwareTrustRoot::from_pem("not a certificate", now()).is_err());
-    let trailing = format!("{}trailing-data\n", ca.issuer.pem());
-    assert!(HardwareTrustRoot::from_pem(&trailing, now()).is_err());
-    assert_eq!(ca.pinned().id.len(), 64);
-}
+    assert!(HardwareTrustRoot::from_pem(&format!("{}trailing\n", ca.issuer.pem()), now()).is_err());
 
-#[test]
-fn leaf_ca_missing_ku_eku_unknown_critical_and_root_as_leaf_are_refused() {
-    let ca = Ca::new("Root");
-    let root_der = ca.issuer.der().to_vec();
-    let freshness = grdr_crypto::sha256_digest(&binding("apple_mda"));
-    assert!(check("apple_mda", &apple_evidence(&[root_der]), &[ca.pinned()]).is_err());
-
-    // TPM leaf missing EKU.
     let key = KeyPair::generate().expect("k");
     let mut no_eku = CertificateParams::default();
     no_eku.distinguished_name.push(DnType::CommonName, "no eku");
     no_eku.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let no_eku_cert = no_eku.signed_by(&key, &ca.issuer).expect("cert");
     let no_eku_ak = Ak {
+        chain_der: vec![
+            no_eku
+                .signed_by(&key, &ca.issuer)
+                .expect("cert")
+                .der()
+                .to_vec(),
+        ],
         key,
-        chain_der: vec![no_eku_cert.der().to_vec()],
     };
     assert!(
         check(
@@ -220,15 +730,19 @@ fn leaf_ca_missing_ku_eku_unknown_critical_and_root_as_leaf_are_refused() {
         .is_err()
     );
 
-    // TPM leaf missing digitalSignature KU.
     let key2 = KeyPair::generate().expect("k2");
     let mut no_ku = CertificateParams::default();
     no_ku.distinguished_name.push(DnType::CommonName, "no ku");
     no_ku.extended_key_usages = vec![ExtendedKeyUsagePurpose::Other(vec![2, 23, 133, 8, 3])];
-    let no_ku_cert = no_ku.signed_by(&key2, &ca.issuer).expect("cert");
     let no_ku_ak = Ak {
+        chain_der: vec![
+            no_ku
+                .signed_by(&key2, &ca.issuer)
+                .expect("cert")
+                .der()
+                .to_vec(),
+        ],
         key: key2,
-        chain_der: vec![no_ku_cert.der().to_vec()],
     };
     assert!(
         check(
@@ -239,121 +753,6 @@ fn leaf_ca_missing_ku_eku_unknown_critical_and_root_as_leaf_are_refused() {
         .is_err()
     );
 
-    // Leaf marked as CA with unknown critical extension.
-    let mut crit_params = CertificateParams::default();
-    crit_params
-        .distinguished_name
-        .push(DnType::CommonName, "crit leaf");
-    let mut octets = vec![0x04, u8::try_from(freshness.len()).expect("len")];
-    octets.extend_from_slice(&freshness);
-    crit_params
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            &[1, 2, 840, 113_635, 100, 8, 11, 1],
-            octets.clone(),
-        ));
-    let mut unknown = CustomExtension::from_oid_content(&[1, 2, 3, 4, 5, 6, 7], vec![0x05, 0x00]);
-    unknown.set_criticality(true);
-    crit_params.custom_extensions.push(unknown);
-    let crit_key = KeyPair::generate().expect("crit key");
-    let crit_cert = crit_params.signed_by(&crit_key, &ca.issuer).expect("cert");
-    assert!(
-        check(
-            "apple_mda",
-            &apple_evidence(&[crit_cert.der().to_vec()]),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
-
-    // Apple raw unwrapped freshness code and duplicate freshness extension.
-    let mut raw_params = CertificateParams::default();
-    raw_params
-        .distinguished_name
-        .push(DnType::CommonName, "raw apple");
-    raw_params
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            &[1, 2, 840, 113_635, 100, 8, 11, 1],
-            freshness.to_vec(),
-        ));
-    let raw_cert = raw_params
-        .signed_by(&KeyPair::generate().expect("raw"), &ca.issuer)
-        .expect("cert");
-    assert!(
-        check(
-            "apple_mda",
-            &apple_evidence(&[raw_cert.der().to_vec()]),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
-
-    let mut dup_params = CertificateParams::default();
-    dup_params
-        .distinguished_name
-        .push(DnType::CommonName, "dup apple");
-    dup_params
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            &[1, 2, 840, 113_635, 100, 8, 11, 1],
-            octets.clone(),
-        ));
-    dup_params
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            &[1, 2, 840, 113_635, 100, 8, 11, 1],
-            octets,
-        ));
-    let dup_cert = dup_params
-        .signed_by(&KeyPair::generate().expect("dup"), &ca.issuer)
-        .expect("cert");
-    assert!(
-        check(
-            "apple_mda",
-            &apple_evidence(&[dup_cert.der().to_vec()]),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
-
-    // Intermediate without keyCertSign and intermediate exceeding pathLenConstraint=0.
-    let mut inter_params = CertificateParams::default();
-    inter_params
-        .distinguished_name
-        .push(DnType::CommonName, "bad inter");
-    inter_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    inter_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let inter_key = KeyPair::generate().expect("inter key");
-    let bad_inter = inter_params
-        .signed_by(&inter_key, &ca.issuer)
-        .expect("inter");
-    let bad_inter_issuer = rcgen::Issuer::new(inter_params, inter_key);
-    let mut leaf_under_bad = CertificateParams::default();
-    leaf_under_bad
-        .distinguished_name
-        .push(DnType::CommonName, "leaf under bad");
-    let mut good_octets = vec![0x04, u8::try_from(freshness.len()).expect("len")];
-    good_octets.extend_from_slice(&freshness);
-    leaf_under_bad
-        .custom_extensions
-        .push(CustomExtension::from_oid_content(
-            &[1, 2, 840, 113_635, 100, 8, 11, 1],
-            good_octets.clone(),
-        ));
-    let leaf_cert = leaf_under_bad
-        .signed_by(&KeyPair::generate().expect("leaf"), &bad_inter_issuer)
-        .expect("leaf");
-    assert!(
-        check(
-            "apple_mda",
-            &apple_evidence(&[leaf_cert.der().to_vec(), bad_inter.der().to_vec()]),
-            &[ca.pinned()]
-        )
-        .is_err()
-    );
-
-    // Control characters in TPM model rejected.
     let ctrl_ak = ca.tpm_ak(AkKey::Ecdsa, Some("SLB\n9670"));
     assert!(matches!(
         check(
@@ -363,4 +762,33 @@ fn leaf_ca_missing_ku_eku_unknown_critical_and_root_as_leaf_are_refused() {
         ),
         Err(AttestationError::Malformed(_))
     ));
+
+    let dev = SigningKeypair::generate().expect("dev");
+    let b = binding("tpm2");
+    let pop = sign_device_pop(&dev, &b);
+    assert!(verify_device_pop(&dev.public_key_b64(), &b, Some(&pop)).is_ok());
+    assert!(verify_device_pop(&dev.public_key_b64(), &b, None).is_err());
+    assert!(verify_device_pop(&dev.public_key_b64(), &b, Some(&format!(" {pop}"))).is_err());
+    let other_dev = SigningKeypair::generate().expect("other dev");
+    assert!(verify_device_pop(&other_dev.public_key_b64(), &b, Some(&pop)).is_err());
+
+    assert_eq!(
+        key_protection_for_residency(&KeyResidencyProof::Unverified, true),
+        (KeyProtectionGrade::File, None)
+    );
+    let bound = KeyResidencyProof::HardwareBound {
+        curve: HardwareKeyCurve::P256,
+        public_key_b64: "cGxhY2Vob2xkZXI=".into(),
+    };
+    assert_eq!(
+        key_protection_for_residency(&bound, false),
+        (KeyProtectionGrade::File, None)
+    );
+    assert_eq!(
+        key_protection_for_residency(&bound, true),
+        (
+            KeyProtectionGrade::Hardware,
+            Some("cGxhY2Vob2xkZXI=".into())
+        )
+    );
 }

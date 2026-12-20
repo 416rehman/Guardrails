@@ -1,25 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Test evidence laid out byte for byte as TPM 2.0 quotes (TCG TPM 2.0 Part 2) and Apple
-//! Managed Device Attestation chains are, signed by throwaway CAs and attestation keys.
+//! Test evidence laid out byte for byte as TPM 2.0 quotes/certifications (TCG TPM 2.0 Part 2)
+//! and Apple Managed Device Attestation chains are, signed by throwaway CAs and keys.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+use grdr_crypto::{SigningKeypair, sha256_digest};
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, CustomExtension, DnType,
     ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, PKCS_RSA_SHA256, RsaKeySize,
     SigningKey,
 };
+use serde_json::json;
 
-use super::HardwareTrustRoot;
+use super::{DEVICE_POP_DOMAIN, HardwareTrustRoot};
 
 const TPM_GENERATED: u32 = 0xff54_4347;
+const TPM_ST_ATTEST_CERTIFY: u16 = 0x8017;
 const TPM_ST_ATTEST_QUOTE: u16 = 0x8018;
 const TPM_ALG_RSASSA: u16 = 0x0014;
 const TPM_ALG_ECDSA: u16 = 0x0018;
 const TPM_ALG_SHA256: u16 = 0x000b;
+pub(crate) const TPM_ALG_ECC: u16 = 0x0023;
+pub(crate) const TPM_ALG_NULL: u16 = 0x0010;
+pub(crate) const TPM_ECC_NIST_P256: u16 = 0x0003;
+pub(crate) const REQUIRED_CERTIFIED_ATTRS: u32 =
+    (1 << 1) | (1 << 4) | (1 << 5) | (1 << 16) | (1 << 18);
 const SAN_OID: &[u64] = &[2, 5, 29, 17];
 const TPM_MODEL_OID_DER: &[u8] = &[0x67, 0x81, 0x05, 0x02, 0x02];
-const APPLE_FRESHNESS_OID: &[u64] = &[1, 2, 840, 113_635, 100, 8, 11, 1];
+pub(crate) const APPLE_SERIAL_OID: &[u64] = &[1, 2, 840, 113_635, 100, 8, 9, 1];
+pub(crate) const APPLE_UDID_OID: &[u64] = &[1, 2, 840, 113_635, 100, 8, 9, 2];
+pub(crate) const APPLE_FRESHNESS_OID: &[u64] = &[1, 2, 840, 113_635, 100, 8, 11, 1];
+pub(crate) const DEFAULT_QUALIFIED_SIGNER: &[u8] = &[
+    0x00, 0x0b, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+    0xff, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x20,
+];
 
 pub(crate) struct Ca {
     pub(crate) issuer: CertifiedIssuer<'static, KeyPair>,
@@ -79,12 +96,17 @@ impl Ca {
         }
     }
 
-    /// An Apple-style leaf whose freshness code is `freshness`, when it has one.
-    pub(crate) fn apple_leaf_chain(&self, freshness: Option<&[u8]>) -> Vec<Vec<u8>> {
+    pub(crate) fn apple_leaf_chain_with_props(
+        &self,
+        freshness: Option<&[u8]>,
+        serial: Option<&str>,
+        udid: Option<&str>,
+    ) -> (KeyPair, Vec<Vec<u8>>) {
         let mut params = CertificateParams::default();
         params
             .distinguished_name
             .push(DnType::CommonName, "test device attestation");
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         if let Some(code) = freshness {
             let mut octets = vec![0x04, u8::try_from(code.len()).expect("short code")];
             octets.extend_from_slice(code);
@@ -95,9 +117,25 @@ impl Ca {
                     octets,
                 ));
         }
+        if let Some(serial) = serial {
+            params
+                .custom_extensions
+                .push(CustomExtension::from_oid_content(
+                    APPLE_SERIAL_OID,
+                    der(0x0c, serial.as_bytes()),
+                ));
+        }
+        if let Some(udid) = udid {
+            params
+                .custom_extensions
+                .push(CustomExtension::from_oid_content(
+                    APPLE_UDID_OID,
+                    der(0x13, udid.as_bytes()),
+                ));
+        }
         let key = KeyPair::generate().expect("leaf key");
         let cert = params.signed_by(&key, &self.issuer).expect("leaf cert");
-        vec![cert.der().to_vec()]
+        (key, vec![cert.der().to_vec()])
     }
 }
 
@@ -105,15 +143,17 @@ pub(crate) fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
-/// A subject alternative name holding a directory name with the TCG TPM model attribute.
-fn tpm_model_san(model: &str) -> Vec<u8> {
-    let value = der(0x0c, model.as_bytes());
-    let attribute = der(0x30, &[der(0x06, TPM_MODEL_OID_DER), value].concat());
-    let name = der(0x30, &der(0x31, &attribute));
-    der(0x30, &der(0xa4, &name))
+pub(crate) fn sign_device_pop(key: &SigningKeypair, binding: &[u8; 32]) -> String {
+    key.sign_bytes(DEVICE_POP_DOMAIN, binding)
 }
 
-fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn sign_apple_leaf_pop(leaf_key: &KeyPair, binding: &[u8; 32]) -> String {
+    let msg = super::apple::leaf_pop_message(binding);
+    let sig = leaf_key.sign(&msg).expect("apple leaf pop");
+    B64.encode(sig)
+}
+
+pub(crate) fn der(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![tag];
     match u8::try_from(body.len()) {
         Ok(len) if len < 0x80 => out.push(len),
@@ -126,6 +166,13 @@ fn der(tag: u8, body: &[u8]) -> Vec<u8> {
     out
 }
 
+fn tpm_model_san(model: &str) -> Vec<u8> {
+    let value = der(0x0c, model.as_bytes());
+    let attribute = der(0x30, &[der(0x06, TPM_MODEL_OID_DER), value].concat());
+    let name = der(0x30, &der(0x31, &attribute));
+    der(0x30, &der(0xa4, &name))
+}
+
 fn sized(bytes: &[u8]) -> Vec<u8> {
     let mut out = u16::try_from(bytes.len())
         .expect("sized field")
@@ -135,11 +182,14 @@ fn sized(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A `TPMS_ATTEST` quote of one PCR bank whose `extraData` is `extra_data`.
 pub(crate) fn quote(extra_data: &[u8]) -> Vec<u8> {
+    quote_with_signer(DEFAULT_QUALIFIED_SIGNER, extra_data)
+}
+
+pub(crate) fn quote_with_signer(qualified_signer: &[u8], extra_data: &[u8]) -> Vec<u8> {
     let mut out = TPM_GENERATED.to_be_bytes().to_vec();
     out.extend_from_slice(&TPM_ST_ATTEST_QUOTE.to_be_bytes());
-    out.extend(sized(&[0x00, 0x0b, 0xaa, 0xbb]));
+    out.extend(sized(qualified_signer));
     out.extend(sized(extra_data));
     out.extend_from_slice(&[0_u8; 17]);
     out.extend_from_slice(&[0_u8; 8]);
@@ -150,7 +200,87 @@ pub(crate) fn quote(extra_data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A `TPMT_SIGNATURE` over `quote` by the attestation key.
+pub(crate) fn tpmt_public_ecc(curve_id: u16, attrs: u32, key: &KeyPair) -> Vec<u8> {
+    let raw = key.public_key_raw();
+    let x = &raw[1..33];
+    let y = &raw[33..65];
+    tpmt_public_ecc_with_params(
+        TPM_ALG_ECC,
+        TPM_ALG_SHA256,
+        attrs,
+        TPM_ALG_NULL,
+        TPM_ALG_ECDSA,
+        TPM_ALG_SHA256,
+        curve_id,
+        TPM_ALG_NULL,
+        x,
+        y,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tpmt_public_ecc_with_params(
+    key_type: u16,
+    name_alg: u16,
+    attrs: u32,
+    symmetric: u16,
+    scheme: u16,
+    hash_alg: u16,
+    curve_id: u16,
+    kdf: u16,
+    x: &[u8],
+    y: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&key_type.to_be_bytes());
+    out.extend_from_slice(&name_alg.to_be_bytes());
+    out.extend_from_slice(&attrs.to_be_bytes());
+    out.extend(sized(&[]));
+    out.extend_from_slice(&symmetric.to_be_bytes());
+    out.extend_from_slice(&scheme.to_be_bytes());
+    out.extend_from_slice(&hash_alg.to_be_bytes());
+    out.extend_from_slice(&curve_id.to_be_bytes());
+    out.extend_from_slice(&kdf.to_be_bytes());
+    out.extend(sized(x));
+    out.extend(sized(y));
+    out
+}
+
+pub(crate) fn certify_info(
+    qualified_signer: &[u8],
+    extra_data: &[u8],
+    certified_public: &[u8],
+) -> Vec<u8> {
+    let mut name = TPM_ALG_SHA256.to_be_bytes().to_vec();
+    name.extend_from_slice(&sha256_digest(certified_public));
+    let mut out = TPM_GENERATED.to_be_bytes().to_vec();
+    out.extend_from_slice(&TPM_ST_ATTEST_CERTIFY.to_be_bytes());
+    out.extend(sized(qualified_signer));
+    out.extend(sized(extra_data));
+    out.extend_from_slice(&[0_u8; 17]);
+    out.extend_from_slice(&[0_u8; 8]);
+    out.extend(sized(&name));
+    out.extend(sized(&name));
+    out
+}
+
+pub(crate) fn tpm_evidence_json(kind: &AkKey, ak: &Ak, binding: &[u8; 32]) -> String {
+    let certified_key = KeyPair::generate().expect("certified p256 key");
+    let certified_pub =
+        tpmt_public_ecc(TPM_ECC_NIST_P256, REQUIRED_CERTIFIED_ATTRS, &certified_key);
+    let quote_bytes = quote(binding);
+    let certify_bytes = certify_info(DEFAULT_QUALIFIED_SIGNER, binding, &certified_pub);
+    json!({
+        "ak_chain_b64": ak.chain_der.iter().map(|der| B64.encode(der)).collect::<Vec<_>>(),
+        "quote_b64": B64.encode(&quote_bytes),
+        "signature_b64": B64.encode(sign_quote(kind, &ak.key, &quote_bytes)),
+        "certify_info_b64": B64.encode(&certify_bytes),
+        "certify_signature_b64": B64.encode(sign_quote(kind, &ak.key, &certify_bytes)),
+        "certified_public_b64": B64.encode(&certified_pub),
+    })
+    .to_string()
+}
+
 pub(crate) fn sign_quote(kind: &AkKey, key: &KeyPair, quote: &[u8]) -> Vec<u8> {
     let signature = key.sign(quote).expect("quote signature");
     let mut out = Vec::new();

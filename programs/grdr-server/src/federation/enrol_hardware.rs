@@ -14,7 +14,10 @@ use axum::http::HeaderMap;
 use jiff::Timestamp;
 use serde::Deserialize;
 
-use super::attestation::{self, VerifiedHardware, VerifyInput, attestation_binding};
+use super::attestation::{
+    self, VerifiedHardware, VerifyInput, attestation_binding, key_protection_for_residency,
+    verify_device_pop,
+};
 use super::enrol::EnrolmentDecisionResponse;
 use super::enrol_commit::{
     RuleJoinRequest, audit_text, commit_rule_join, refuse_join, validate_join_fields,
@@ -40,6 +43,8 @@ pub struct AttestedEnrolRequest {
     pub boot_id: String,
     pub hardware_vendor: String,
     pub public_key_b64: String,
+    #[serde(default)]
+    pub device_pop_signature_b64: Option<String>,
     /// The challenge from `IssueEnrolmentChallenge`.
     pub challenge: String,
     /// The vendor's attestation evidence as JSON.
@@ -82,8 +87,9 @@ pub async fn enrol_attested_hardware(
     let vendor = attestation::vendor(req.hardware_vendor.trim())
         .ok_or_else(|| api_bad_request("hardware_vendor is not a supported attestation vendor"))?;
 
+    let max_property_len = st.app.limits.server.federation.max_rule_text_chars;
     let now = Timestamp::now();
-    let (tenant_id, roots, challenge, max_chain) = {
+    let (tenant_id, roots, challenge, binding, max_chain) = {
         let rt = st.runtime.read().await;
         // Validate the server-issued challenge before disclosing whether the org pins roots.
         let challenge = open_challenge(
@@ -93,6 +99,18 @@ pub async fn enrol_attested_hardware(
             &req.challenge,
             now.as_second(),
         )?;
+        let binding = attestation_binding(
+            &challenge.nonce,
+            &req.trust_domain,
+            vendor.id,
+            &req.public_key_b64,
+        );
+        verify_device_pop(
+            &req.public_key_b64,
+            &binding,
+            req.device_pop_signature_b64.as_deref(),
+        )
+        .map_err(|error| attestation_refused(error.reason()))?;
         let tenant_id = tenant_for_trust_domain(&rt, &req.trust_domain)
             .ok_or_else(|| api_denied(NO_ROOT))?
             .to_owned();
@@ -106,6 +124,7 @@ pub async fn enrol_attested_hardware(
             tenant_id,
             roots,
             challenge,
+            binding,
             rt.limits.federation.max_attestation_chain,
         )
     };
@@ -113,17 +132,15 @@ pub async fn enrol_attested_hardware(
     let verified = vendor
         .verify(&VerifyInput {
             evidence: &req.attestation_evidence,
-            binding: attestation_binding(
-                &challenge.nonce,
-                &req.trust_domain,
-                vendor.id,
-                &req.public_key_b64,
-            ),
+            binding,
             roots: &roots,
             now_secs: now.as_second(),
             max_chain,
+            max_property_len,
         })
         .map_err(|error| attestation_refused(error.reason()))?;
+    let (key_protection, hardware_key_b64) =
+        key_protection_for_residency(&verified.residency, true);
     let actor = format!("device:{}", audit_text(&req.device_id));
     let Some(rule) = matched_rule(&st, &tenant_id, vendor.id, &verified).await else {
         return Err(refuse_join(
@@ -169,6 +186,8 @@ pub async fn enrol_attested_hardware(
             hostname: req.hostname.trim(),
             boot_id: &req.boot_id,
             public_key_b64: &req.public_key_b64,
+            key_protection,
+            hardware_key_b64: hardware_key_b64.as_deref(),
             identity_summary: &summary,
             subject: None,
             audit_kind: AUDIT_ADMITTED,
