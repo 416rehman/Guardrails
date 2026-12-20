@@ -13,16 +13,23 @@ use std::fmt;
 use grdr_model::{
     ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, SecondaryAction, SpanKind,
 };
+use grdr_windows_wire::wsl_stream::{
+    MAX_GUEST_ATTR_KEY_BYTES, MAX_GUEST_ATTR_VALUE_BYTES, MAX_GUEST_ATTRIBUTES,
+    MAX_GUEST_SECONDARY_ACTIONS, MAX_GUEST_SECONDARY_STRING_BYTES, MAX_GUEST_STRING_BYTES,
+    WSL_GUEST_ATTR_PREFIX,
+};
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 
-const ATTRIBUTE_PREFIX: &str = "wsl.";
-const MAX_GUEST_STRING_BYTES: usize = 4_096;
-const MAX_GUEST_SECONDARY_ACTIONS: usize = 8;
-const MAX_GUEST_ATTRIBUTES: usize = 16;
-const MAX_GUEST_ATTR_KEY_BYTES: usize = 64;
-const MAX_GUEST_ATTR_VALUE_BYTES: usize = 256;
+#[derive(Deserialize)]
+struct BoundedSecondaryAction {
+    #[serde(deserialize_with = "bounded_secondary_string")]
+    command: String,
+    action_class: ActionClass,
+    #[serde(deserialize_with = "bounded_secondary_string")]
+    target: String,
+}
 
 #[derive(Deserialize)]
 struct GuestEvent {
@@ -116,6 +123,17 @@ where
     Ok(value)
 }
 
+fn bounded_secondary_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.len() > MAX_GUEST_SECONDARY_STRING_BYTES {
+        return Err(de::Error::custom("secondary action field exceeds limit"));
+    }
+    Ok(value)
+}
+
 fn bounded_secondary_actions<'de, D>(deserializer: D) -> Result<Vec<SecondaryAction>, D::Error>
 where
     D: Deserializer<'de>,
@@ -134,11 +152,15 @@ where
             A: SeqAccess<'de>,
         {
             let mut out = Vec::new();
-            while let Some(item) = seq.next_element::<SecondaryAction>()? {
+            while let Some(item) = seq.next_element::<BoundedSecondaryAction>()? {
                 if out.len() >= MAX_GUEST_SECONDARY_ACTIONS {
                     return Err(de::Error::custom("too many secondary actions"));
                 }
-                out.push(item);
+                out.push(SecondaryAction {
+                    command: item.command,
+                    action_class: item.action_class,
+                    target: item.target,
+                });
             }
             Ok(out)
         }
@@ -166,7 +188,7 @@ where
         {
             let mut out = BTreeMap::new();
             while let Some((key, value)) = map.next_entry::<String, String>()? {
-                if key.starts_with(ATTRIBUTE_PREFIX) {
+                if key.starts_with(WSL_GUEST_ATTR_PREFIX) {
                     continue;
                 }
                 if key.len() > MAX_GUEST_ATTR_KEY_BYTES || value.len() > MAX_GUEST_ATTR_VALUE_BYTES
@@ -223,6 +245,26 @@ mod tests {
         ];
         assert!(
             decode_guest_event(&serde_json::to_vec(&too_many_secondary).expect("json")).is_err()
+        );
+
+        let mut huge_secondary_cmd = attempt("sec-cmd");
+        huge_secondary_cmd.secondary_actions = vec![SecondaryAction {
+            command: "c".repeat(MAX_GUEST_SECONDARY_STRING_BYTES + 1),
+            action_class: ActionClass::FileRead,
+            target: "a".into(),
+        }];
+        assert!(
+            decode_guest_event(&serde_json::to_vec(&huge_secondary_cmd).expect("json")).is_err()
+        );
+
+        let mut huge_secondary_target = attempt("sec-tgt");
+        huge_secondary_target.secondary_actions = vec![SecondaryAction {
+            command: "cat".into(),
+            action_class: ActionClass::FileRead,
+            target: "t".repeat(MAX_GUEST_SECONDARY_STRING_BYTES + 1),
+        }];
+        assert!(
+            decode_guest_event(&serde_json::to_vec(&huge_secondary_target).expect("json")).is_err()
         );
     }
 }

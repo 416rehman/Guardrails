@@ -25,10 +25,13 @@ const MAX_SENSOR_INTERACTIVE_YIELD_STEPS: u32 = 50;
 const DISPATCH_SOURCE: &str = "sensor-dispatch";
 
 fn sensor_batch_limit() -> usize {
-    grdr_schema::limits::load_embedded_limits()
-        .map(|limits| limits.endpoint.windows_sensor.wsl_stream_max_frames_per_s as usize)
-        .unwrap_or(MAX_SENSOR_BATCH)
-        .max(MAX_SENSOR_BATCH)
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        grdr_schema::limits::load_embedded_limits()
+            .map(|limits| limits.endpoint.windows_sensor.wsl_stream_max_frames_per_s as usize)
+            .unwrap_or(MAX_SENSOR_BATCH)
+            .max(MAX_SENSOR_BATCH)
+    })
 }
 
 /// The thread that polls the OS sensor host and dispatches its events.

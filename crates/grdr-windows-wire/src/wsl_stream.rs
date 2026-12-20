@@ -12,6 +12,13 @@ pub const WSL_STREAM_HEADER_BYTES: usize = 12;
 pub const WSL_STREAM_PAYLOAD_CEILING: usize = 65_535;
 pub const WSL_STATUS_HEADER_BYTES: usize = 10;
 pub const WSL_STATUS_REASON_MAX_BYTES: usize = 128;
+pub const WSL_GUEST_ATTR_PREFIX: &str = "wsl.";
+pub const MAX_GUEST_STRING_BYTES: usize = 4_096;
+pub const MAX_GUEST_SECONDARY_ACTIONS: usize = 8;
+pub const MAX_GUEST_SECONDARY_STRING_BYTES: usize = 256;
+pub const MAX_GUEST_ATTRIBUTES: usize = 16;
+pub const MAX_GUEST_ATTR_KEY_BYTES: usize = 64;
+pub const MAX_GUEST_ATTR_VALUE_BYTES: usize = 256;
 
 const KIND_HEARTBEAT: u8 = 1;
 const KIND_EVENT: u8 = 2;
@@ -195,7 +202,7 @@ pub fn decode_status_payload(payload: &[u8]) -> Result<WslGuestStatus, WslStream
         .get(WSL_STATUS_HEADER_BYTES..)
         .ok_or(WslStreamError::InvalidStatus)?;
     let reason = std::str::from_utf8(reason_bytes).map_err(|_| WslStreamError::InvalidStatus)?;
-    if reason.chars().any(char::is_control) {
+    if reason.chars().any(is_forbidden_status_char) {
         return Err(WslStreamError::InvalidStatus);
     }
     Ok(WslGuestStatus {
@@ -205,10 +212,30 @@ pub fn decode_status_payload(payload: &[u8]) -> Result<WslGuestStatus, WslStream
     })
 }
 
+/// True for control, Unicode bidi override/isolate, or zero-width/format characters.
+pub fn is_forbidden_status_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
 fn sanitize_status_reason(raw: &str) -> String {
     let mut out = String::new();
     for ch in raw.chars() {
-        let ch = if ch.is_control() { ' ' } else { ch };
+        let ch = if ch.is_control() {
+            ' '
+        } else if is_forbidden_status_char(ch) {
+            continue;
+        } else {
+            ch
+        };
         let next_len = out.len().saturating_add(ch.len_utf8());
         if next_len > WSL_STATUS_REASON_MAX_BYTES {
             break;
@@ -388,5 +415,29 @@ mod tests {
         let encoded_long = encode_status_payload(&long_reason).expect("truncate");
         let decoded_long = decode_status_payload(&encoded_long).expect("decode");
         assert_eq!(decoded_long.reason.len(), WSL_STATUS_REASON_MAX_BYTES);
+    }
+
+    #[test]
+    fn status_reason_strips_bidi_and_zero_width_on_encode_and_rejects_on_decode() {
+        let encoded = encode_status_payload(&WslGuestStatus {
+            state: GuestHealthState::Reduced,
+            dropped_events: 1,
+            reason: "ok\u{202E}evil\u{200B}\u{2066}x\u{FEFF}!".into(),
+        })
+        .expect("encode");
+        let decoded = decode_status_payload(&encoded).expect("decode");
+        assert_eq!(decoded.reason, "okevilx!");
+
+        for forbidden in ["\u{202E}", "\u{2066}", "\u{200B}", "\u{FEFF}", "\u{061C}"] {
+            let mut raw = Vec::new();
+            raw.push(HEALTH_REDUCED);
+            raw.extend_from_slice(&0u64.to_le_bytes());
+            raw.push(u8::try_from(forbidden.len()).expect("len"));
+            raw.extend_from_slice(forbidden.as_bytes());
+            assert_eq!(
+                decode_status_payload(&raw),
+                Err(WslStreamError::InvalidStatus)
+            );
+        }
     }
 }

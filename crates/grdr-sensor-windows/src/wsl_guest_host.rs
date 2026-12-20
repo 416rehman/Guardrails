@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -26,6 +26,8 @@ use crate::wsl_tokens::WslEnrollmentTokenStore;
 
 const TOKEN_RANDOM_BYTES: usize = 32;
 const REFUSAL_REASON_MAX_BYTES: usize = 128;
+const FAILED_AUTH_BASE_DELAY: Duration = Duration::from_millis(50);
+const FAILED_AUTH_MAX_DELAY: Duration = Duration::from_millis(250);
 
 /// Where guest connections come from: the Hyper-V socket listener in production.
 pub trait GuestAcceptor: Sync {
@@ -51,9 +53,15 @@ pub struct WslGuestHost {
     guest_thread: Option<JoinHandle<()>>,
 }
 
+struct RefusalState {
+    count: u64,
+    last_reason: Option<String>,
+    last_at: Option<Instant>,
+}
+
 struct RefusalRecord {
-    count: AtomicU64,
-    last_reason: Mutex<Option<String>>,
+    state: Mutex<RefusalState>,
+    recovery_window: Duration,
 }
 
 struct HostShared {
@@ -69,15 +77,18 @@ struct HostShared {
 }
 
 impl RefusalRecord {
-    fn new() -> Self {
+    fn new(recovery_window: Duration) -> Self {
         Self {
-            count: AtomicU64::new(0),
-            last_reason: Mutex::new(None),
+            state: Mutex::new(RefusalState {
+                count: 0,
+                last_reason: None,
+                last_at: None,
+            }),
+            recovery_window,
         }
     }
 
-    fn record(&self, reason: &str) {
-        self.count.fetch_add(1, Ordering::Relaxed);
+    fn record(&self, reason: &str, now: Instant) {
         let mut trimmed = reason.to_owned();
         if trimmed.len() > REFUSAL_REASON_MAX_BYTES {
             let mut cut = REFUSAL_REASON_MAX_BYTES;
@@ -86,20 +97,29 @@ impl RefusalRecord {
             }
             trimmed.truncate(cut);
         }
-        *self
-            .last_reason
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(trimmed);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state
+            .last_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= self.recovery_window)
+        {
+            state.count = 0;
+        }
+        state.count = state.count.saturating_add(1);
+        state.last_reason = Some(trimmed);
+        state.last_at = Some(now);
     }
 
-    fn snapshot(&self) -> (u64, Option<String>) {
-        let count = self.count.load(Ordering::Relaxed);
-        let reason = self
-            .last_reason
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        (count, reason)
+    fn snapshot(&self, now: Instant) -> (u64, Option<String>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state
+            .last_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= self.recovery_window)
+        {
+            state.count = 0;
+            state.last_reason = None;
+            state.last_at = None;
+        }
+        (state.count, state.last_reason.clone())
     }
 }
 
@@ -143,7 +163,10 @@ impl WslGuestHost {
                     .saturating_add(limits.wsl_max_pending_tokens),
             }),
             queue: WslEventQueue::with_per_session(limits.wsl_stream_queue_events, per_session),
-            refusals: RefusalRecord::new(),
+            refusals: RefusalRecord::new(
+                Duration::from_millis(u64::from(limits.wsl_stream_heartbeat_timeout_ms))
+                    .saturating_mul(2),
+            ),
             device,
             policy: stream_policy(limits),
             max_connections: limits.wsl_guest_max_connections,
@@ -181,7 +204,7 @@ impl WslGuestHost {
 
     /// Refused guest handshakes seen by this host and the latest refusal reason.
     pub fn refusals(&self) -> (u64, Option<String>) {
-        self.shared.refusals.snapshot()
+        self.shared.refusals.snapshot(Instant::now())
     }
 
     fn stop_and_join(&mut self) {
@@ -285,7 +308,8 @@ fn keep_one_token_ready(store: &WslEnrollmentTokenStore) -> Result<(), WindowsSe
 }
 
 /// Accepts guests until the stop flag is set, keeping pre-auth handshakes separate from
-/// authenticated stream slots and backing off VMs with repeated failed handshakes.
+/// authenticated stream slots. Valid tokens sharing a utility VM's `vm_id` are never locked out
+/// before reading; repeated failures trigger a bounded post-release delay instead.
 fn serve_guests<A, F>(
     acceptor: &A,
     services: &GuestServices<'_>,
@@ -302,12 +326,6 @@ fn serve_guests<A, F>(
             let Some(connection) = acceptor.accept(services.policy.frame_deadline) else {
                 continue;
             };
-            if !backoff.allow(&connection.vm_id, Instant::now()) {
-                on_event(WslEnrollmentEvent::Refused(
-                    "virtual machine is temporarily backed off after failed enrolments".to_string(),
-                ));
-                continue;
-            }
             let handshake_permit = match handshake_budget.admit(&connection.vm_id) {
                 Ok(permit) => permit,
                 Err(reason) => {
@@ -336,8 +354,10 @@ fn serve_guest_streams<A: GuestAcceptor>(acceptor: &A, shared: &HostShared, stop
         ConnectionBudget::new(shared.max_connections, shared.max_connections_per_vm);
     let backoff = HandshakeBackoff::new(
         shared.max_connections.saturating_mul(8),
-        shared.policy.frame_deadline,
-        shared.policy.heartbeat_timeout,
+        FAILED_AUTH_BASE_DELAY,
+        FAILED_AUTH_MAX_DELAY.min(shared.policy.frame_deadline),
+        shared.policy.heartbeat_timeout.saturating_mul(2),
+        shared.max_connections,
     );
     let services = GuestServices {
         store: &shared.store,
@@ -355,7 +375,7 @@ fn serve_guest_streams<A: GuestAcceptor>(acceptor: &A, shared: &HostShared, stop
         &backoff,
         &|event| {
             if let WslEnrollmentEvent::Refused(reason) = event {
-                shared.refusals.record(&reason);
+                shared.refusals.record(&reason, Instant::now());
             }
         },
     );
@@ -522,5 +542,23 @@ mod tests {
         wait_until("refusal recorded", || host.refusals().0 >= 1);
         assert!(host.coverage().is_empty());
         assert!(host.drain_events(10).is_empty());
+    }
+
+    #[test]
+    fn refusal_record_resets_after_clean_recovery_window() {
+        let t0 = Instant::now();
+        let refusals = RefusalRecord::new(Duration::from_secs(10));
+        refusals.record("bad token", t0);
+        assert_eq!(refusals.snapshot(t0).0, 1);
+        assert_eq!(
+            refusals.snapshot(t0 + Duration::from_secs(9)).1.as_deref(),
+            Some("bad token")
+        );
+        assert_eq!(refusals.snapshot(t0 + Duration::from_secs(10)), (0, None));
+        refusals.record("again", t0 + Duration::from_secs(11));
+        assert_eq!(
+            refusals.snapshot(t0 + Duration::from_secs(11)),
+            (1, Some("again".into()))
+        );
     }
 }

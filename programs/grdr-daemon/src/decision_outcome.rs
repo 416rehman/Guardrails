@@ -4,9 +4,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_fastpath::FastVerdict;
-use grdr_model::{ControlPoint, ProvenanceSource};
 use grdr_wire::messages::{
     DecideRequestFrame, EngineAuthoredRecord, EngineResultFrame, WireControlPoint, WireVerdict,
+};
+
+pub(crate) use crate::decision_mcp::{
+    TrustedMcpBroker, claimed_session_for_payload, effective_control_point_with_trust,
+    extract_trusted_attributes_with_trust,
+};
+#[cfg(test)]
+pub(crate) use crate::decision_mcp::{
+    effective_control_point, effective_model_control_point, extract_trusted_proxy_attributes,
+    verified_provenance_for_request,
+};
+pub(crate) use crate::decision_mcp::{
+    effective_model_control_point_for_session, effective_model_control_point_with_trust,
+    origin_may_spend_grants, payload_claims_mediated, proxy_payload_is_mediated,
+    verified_provenance_with_trust,
 };
 use jiff::Timestamp;
 
@@ -40,6 +54,7 @@ pub(crate) struct EngineOutcome {
     pub(crate) consumed_grant_ids: Vec<String>,
     pub(crate) authored_records: Vec<EngineAuthoredRecord>,
     pub(crate) approval: Option<ApprovalRequirement>,
+    pub(crate) approval_denied: bool,
 }
 
 #[cfg(test)]
@@ -64,6 +79,7 @@ pub(crate) fn resolve_outcome(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_outcome_with_lineage(
     guard: &mut DaemonData,
@@ -73,6 +89,31 @@ pub(crate) fn resolve_outcome_with_lineage(
     engine_outcome: Result<EngineResultFrame, EngineMiss>,
     now: Timestamp,
     origin: DecisionOrigin,
+    caller: Option<&CallerPrincipal>,
+) -> EngineOutcome {
+    resolve_outcome_with_trust(
+        guard,
+        req,
+        resolved,
+        freeze,
+        engine_outcome,
+        now,
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        caller,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_outcome_with_trust(
+    guard: &mut DaemonData,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    freeze: Option<DecisionFreeze>,
+    engine_outcome: Result<EngineResultFrame, EngineMiss>,
+    now: Timestamp,
+    origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
     caller: Option<&CallerPrincipal>,
 ) -> EngineOutcome {
     if let Some(freeze) = freeze {
@@ -100,6 +141,7 @@ pub(crate) fn resolve_outcome_with_lineage(
             consumed_grant_ids: Vec::new(),
             authored_records: Vec::new(),
             approval: None,
+            approval_denied: false,
         };
     }
     match engine_outcome {
@@ -140,11 +182,13 @@ pub(crate) fn resolve_outcome_with_lineage(
                 verdict = available_step_up(guard, &rule_id);
             }
             let mut reason = scrub_p8_text(&res.reason);
+            let mut approval_denied = res.approval_denied;
             if !verified_grants {
                 verdict = WireVerdict::Block;
                 rule_id = "system.invalid-grant-claim".to_string();
                 reason = "rejected unverified or mismatched engine grant claim".to_string();
                 approved_rules.clear();
+                approval_denied = false;
             }
             let (floor_v, floor_rule_id, floor_msg) = guard.floor.evaluate_with_approvals(
                 req.action_class,
@@ -158,6 +202,7 @@ pub(crate) fn resolve_outcome_with_lineage(
                     verdict = WireVerdict::Block;
                     rule_id = floor_rule_id;
                     reason = format!("floor non-weakening override ({floor_msg})");
+                    approval_denied = false;
                 }
                 FastVerdict::StepUp if verdict != WireVerdict::Block => {
                     approval =
@@ -169,6 +214,7 @@ pub(crate) fn resolve_outcome_with_lineage(
                     };
                     rule_id = floor_rule_id;
                     reason = format!("floor non-weakening override ({floor_msg})");
+                    approval_denied = false;
                 }
                 FastVerdict::StepUp | FastVerdict::Allow => {}
             }
@@ -186,6 +232,7 @@ pub(crate) fn resolve_outcome_with_lineage(
                 },
                 authored_records: res.authored_records,
                 approval: approval.filter(|_| verdict == WireVerdict::Ask),
+                approval_denied,
             }
         }
         Err(EngineMiss::TooLarge(reason)) => EngineOutcome {
@@ -198,10 +245,11 @@ pub(crate) fn resolve_outcome_with_lineage(
             consumed_grant_ids: Vec::new(),
             authored_records: Vec::new(),
             approval: None,
+            approval_denied: false,
         },
         Err(EngineMiss::Unavailable(err_reason)) => {
             let claimed = claimed_session_for_payload(origin, resolved);
-            let effective_cp = effective_control_point_for_session(origin, req, claimed);
+            let effective_cp = effective_control_point_with_trust(origin, mcp_trust, req, claimed);
             let (fast_v, rule_id, msg) = guard.floor.evaluate_overload_fallback(
                 req.action_class,
                 effective_cp as i32,
@@ -233,6 +281,7 @@ pub(crate) fn resolve_outcome_with_lineage(
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
                 approval: (fast_v == FastVerdict::StepUp).then(ApprovalRequirement::default),
+                approval_denied: false,
             }
         }
     }
@@ -284,223 +333,29 @@ pub(crate) fn validate_control_point_for_origin(
     }
     Ok(())
 }
-
-fn parse_proxy_attempt_with_provenance(
-    req: &DecideRequestFrame,
-    provenance: ProvenanceSource,
-    claimed_session_id: Option<&str>,
-) -> Option<grdr_model::ActionAttempt> {
-    if req.raw_payload.is_empty() {
-        return None;
-    }
-    let expected_cp =
-        WireControlPoint::from_wire_i32(req.control_point).and_then(WireControlPoint::to_model)?;
-    if !matches!(
-        expected_cp,
-        ControlPoint::Proxy | ControlPoint::McpBroker | ControlPoint::Gateway
-    ) {
-        return None;
-    }
-    let attempt = serde_json::from_slice::<grdr_model::ActionAttempt>(&req.raw_payload).ok()?;
-    let cp_matches = attempt.control_point == expected_cp
-        || (provenance == ProvenanceSource::Claimed
-            && attempt.control_point == ControlPoint::Connector);
-    let expected_session = claimed_session_id.unwrap_or(req.session_id.as_str());
-    (attempt.provenance == provenance && cp_matches && attempt.session_id == expected_session)
-        .then_some(attempt)
-}
-
-pub(crate) fn claimed_session_for_payload(
-    origin: DecisionOrigin,
-    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
-) -> Option<&str> {
-    (origin == DecisionOrigin::Interactive)
-        .then_some(resolved)
-        .flatten()
-        .map(|r| r.claimed_session_id.as_deref().unwrap_or(""))
-}
-
-fn parse_mediated_proxy_attempt(
-    origin: DecisionOrigin,
-    req: &DecideRequestFrame,
-    claimed_session_id: Option<&str>,
-) -> Option<grdr_model::ActionAttempt> {
-    if origin != DecisionOrigin::SupervisedProxy {
-        return None;
-    }
-    parse_proxy_attempt_with_provenance(req, ProvenanceSource::Mediated, claimed_session_id)
-}
-
-pub(crate) fn proxy_payload_is_mediated(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
-    parse_mediated_proxy_attempt(origin, req, None).is_some()
-}
-
-fn proxy_payload_is_claimed(req: &DecideRequestFrame, claimed_session_id: Option<&str>) -> bool {
-    parse_proxy_attempt_with_provenance(req, ProvenanceSource::Claimed, claimed_session_id)
-        .is_some()
-}
-
-#[cfg(test)]
-pub(crate) fn effective_control_point(
-    origin: DecisionOrigin,
-    req: &DecideRequestFrame,
-) -> WireControlPoint {
-    effective_control_point_for_session(origin, req, None)
-}
-
-pub(crate) fn effective_control_point_for_session(
-    origin: DecisionOrigin,
-    req: &DecideRequestFrame,
-    claimed_session_id: Option<&str>,
-) -> WireControlPoint {
-    let parsed =
-        WireControlPoint::from_wire_i32(req.control_point).unwrap_or(WireControlPoint::Hook);
-    if matches!(
-        parsed,
-        WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway
-    ) && parse_mediated_proxy_attempt(origin, req, claimed_session_id).is_none()
-    {
-        return if proxy_payload_is_claimed(req, claimed_session_id) {
-            WireControlPoint::Connector
-        } else {
-            WireControlPoint::Hook
-        };
-    }
-    parsed
-}
-
-#[cfg(test)]
-pub(crate) fn effective_model_control_point(
-    origin: DecisionOrigin,
-    req: &DecideRequestFrame,
-) -> ControlPoint {
-    effective_control_point(origin, req)
-        .to_model()
-        .unwrap_or(ControlPoint::Hook)
-}
-
-pub(crate) fn effective_model_control_point_for_session(
-    origin: DecisionOrigin,
-    req: &DecideRequestFrame,
-    claimed_session_id: Option<&str>,
-) -> ControlPoint {
-    effective_control_point_for_session(origin, req, claimed_session_id)
-        .to_model()
-        .unwrap_or(ControlPoint::Hook)
-}
-
-#[cfg(test)]
-pub(crate) fn verified_provenance_for_request(
-    origin: DecisionOrigin,
-    req: &DecideRequestFrame,
-) -> ProvenanceSource {
-    verified_provenance_for_request_for_session(origin, req, None)
-}
-
-pub(crate) fn verified_provenance_for_request_for_session(
-    origin: DecisionOrigin,
-    req: &DecideRequestFrame,
-    claimed_session_id: Option<&str>,
-) -> ProvenanceSource {
-    if matches!(
-        origin,
-        DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor
-    ) {
-        return ProvenanceSource::Observed;
-    }
-    match WireControlPoint::from_wire_i32(req.control_point) {
-        Some(WireControlPoint::Hook | WireControlPoint::PostHook | WireControlPoint::Connector) => {
-            ProvenanceSource::Claimed
-        }
-        Some(WireControlPoint::Proxy | WireControlPoint::McpBroker | WireControlPoint::Gateway) => {
-            if parse_mediated_proxy_attempt(origin, req, claimed_session_id).is_some() {
-                ProvenanceSource::Mediated
-            } else if proxy_payload_is_claimed(req, claimed_session_id) {
-                ProvenanceSource::Claimed
-            } else {
-                ProvenanceSource::Unverified
-            }
-        }
-        _ => ProvenanceSource::Unverified,
-    }
-}
-
-pub(crate) fn origin_may_spend_grants(origin: DecisionOrigin, req: &DecideRequestFrame) -> bool {
-    match origin {
-        DecisionOrigin::Interactive => true,
-        DecisionOrigin::SupervisedProxy => proxy_payload_is_mediated(origin, req),
-        DecisionOrigin::BuiltInSensor | DecisionOrigin::ExternalSensor => false,
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn extract_trusted_proxy_attributes(
+/// Returns allowlisted host-stamped `wsl.*` attributes for `BuiltInSensor` decisions only.
+pub(crate) fn extract_trusted_sensor_attributes(
     req: &DecideRequestFrame,
     origin: DecisionOrigin,
-) -> BTreeMap<String, String> {
-    extract_trusted_proxy_attributes_for_session(req, origin, None)
-}
-
-pub(crate) fn extract_trusted_proxy_attributes_for_session(
-    req: &DecideRequestFrame,
-    origin: DecisionOrigin,
-    claimed_session_id: Option<&str>,
-) -> BTreeMap<String, String> {
-    const ALLOWED_KEYS: &[&str] = &[
-        "content.secret",
-        "content.secret.rule",
-        "cloud.verified",
-        "cloud.provider",
-        "cloud.account",
-        "cloud.project",
-        "tenant.verified",
-        "tenant.provider",
-        "tenant.id",
-        "github.owner",
-    ];
-    let mut out = BTreeMap::new();
-    if origin != DecisionOrigin::SupervisedProxy
-        || req.control_point != WireControlPoint::Proxy as i32
-    {
-        return out;
-    }
-    let Some(attempt) = parse_mediated_proxy_attempt(origin, req, claimed_session_id) else {
-        return out;
-    };
-    for (k, v) in attempt.attributes {
-        if ALLOWED_KEYS.contains(&k.as_str()) && v.len() <= 256 {
-            out.insert(k, v);
-        }
-    }
-    out
-}
-
-/// Returns allowlisted attributes trusted for `origin`: mediated proxy keys for
-/// `SupervisedProxy`, or host-stamped `wsl.*` keys for `BuiltInSensor`.
-pub(crate) fn extract_trusted_attributes_for_origin(
-    req: &DecideRequestFrame,
-    origin: DecisionOrigin,
-    claimed_session_id: Option<&str>,
     host_sensor_attributes: Option<&BTreeMap<String, String>>,
 ) -> BTreeMap<String, String> {
     const SENSOR_ALLOWED_KEYS: &[&str] = &["wsl.session_id", "wsl.vm_id", "wsl.distro"];
-    if origin == DecisionOrigin::BuiltInSensor {
-        let mut out = BTreeMap::new();
-        if req.control_point != WireControlPoint::Sensor as i32 {
-            return out;
-        }
-        let Some(attrs) = host_sensor_attributes else {
-            return out;
-        };
-        for key in SENSOR_ALLOWED_KEYS {
-            if let Some(value) = attrs.get(*key)
-                && value.len() <= 256
-                && !value.chars().any(char::is_control)
-            {
-                out.insert((*key).to_owned(), value.clone());
-            }
-        }
+    let mut out = BTreeMap::new();
+    if origin != DecisionOrigin::BuiltInSensor
+        || req.control_point != WireControlPoint::Sensor as i32
+    {
         return out;
     }
-    extract_trusted_proxy_attributes_for_session(req, origin, claimed_session_id)
+    let Some(attrs) = host_sensor_attributes else {
+        return out;
+    };
+    for key in SENSOR_ALLOWED_KEYS {
+        if let Some(value) = attrs.get(*key)
+            && value.len() <= 256
+            && !value.chars().any(char::is_control)
+        {
+            out.insert((*key).to_owned(), value.clone());
+        }
+    }
+    out
 }

@@ -11,8 +11,9 @@ use grdr_wire::messages::{
 
 use crate::decision_outcome::validate_control_point_for_origin;
 use crate::decision_outcome::{
-    EngineMiss, claimed_session_for_payload, effective_control_point_for_session,
-    extract_trusted_attributes_for_origin, verified_provenance_for_request_for_session,
+    EngineMiss, TrustedMcpBroker, claimed_session_for_payload, effective_control_point_with_trust,
+    extract_trusted_attributes_with_trust, extract_trusted_sensor_attributes,
+    verified_provenance_with_trust,
 };
 #[cfg(test)]
 pub(crate) use crate::decision_outcome::{
@@ -158,20 +159,49 @@ impl DaemonState {
             pre_frozen,
             eligible_grant_ids,
             receipt_principal,
+            mcp_trust,
+            dry_run,
         ) = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "daemon state lock poisoned".to_string())?;
-            if origin == DecisionOrigin::Interactive {
-                crate::session_lineage::validate_decide_control_point(&guard, req, &principal)?;
-            }
+            let mcp_trust = if origin == DecisionOrigin::Interactive {
+                match crate::session_lineage::validate_decide_control_point(
+                    &guard, req, &principal,
+                )? {
+                    crate::session_lineage::VerifiedCallerKind::McpBroker => {
+                        TrustedMcpBroker::VerifiedSibling
+                    }
+                    crate::session_lineage::VerifiedCallerKind::General => TrustedMcpBroker::None,
+                }
+            } else {
+                TrustedMcpBroker::from_origin(origin)
+            };
+            let dry_run = if req.dry_run {
+                let allowed_action = matches!(
+                    grdr_wire::messages::WireActionClass::from_wire_i32(req.action_class),
+                    Some(
+                        grdr_wire::messages::WireActionClass::McpConnect
+                            | grdr_wire::messages::WireActionClass::McpCall
+                    )
+                );
+                if !mcp_trust.is_trusted() || !allowed_action {
+                    return Err(
+                        "GRDR-DAEM-0004: dry_run is restricted to verified MCP broker listing checks"
+                            .into(),
+                    );
+                }
+                true
+            } else {
+                false
+            };
             let resolved = crate::session_lineage::resolve_caller_session(
                 &mut guard, req, &principal, origin, now,
             );
             let mut effective_req = req.clone();
             effective_req.session_id = resolved.session_id.clone();
-            if origin == DecisionOrigin::Interactive {
+            if origin == DecisionOrigin::Interactive && !dry_run {
                 crate::approval_streaks::refresh_expired(&mut guard, now)?;
                 if let Some(caller) = caller {
                     for sid in resolved.lineage_session_ids() {
@@ -188,14 +218,18 @@ impl DaemonState {
                 now,
             );
             let frozen = origin == DecisionOrigin::Interactive
+                && !dry_run
                 && crate::approval_streaks::any_frozen(
                     &guard,
                     &principal,
                     &resolved.lineage_session_ids(),
                     now,
                 );
-            let grants =
-                eligible_grant_ids(&guard, &effective_req, Some(&resolved), origin, caller, now);
+            let grants = if dry_run {
+                Vec::new()
+            } else {
+                eligible_grant_ids(&guard, &effective_req, Some(&resolved), origin, caller, now)
+            };
             let effective_principal =
                 crate::session_owners::resolve_grant_caller(&guard, req, origin, caller)
                     .unwrap_or_else(|| principal.clone());
@@ -208,6 +242,8 @@ impl DaemonState {
                 frozen,
                 grants,
                 effective_principal,
+                mcp_trust,
+                dry_run,
             )
         };
 
@@ -220,7 +256,7 @@ impl DaemonState {
             Err(EngineMiss::TooLarge(reason))
         } else {
             let internal_req_id = format!("fwd-{}", uuid::Uuid::now_v7().simple());
-            let fwd = build_engine_forward_frame_with_lineage(
+            let fwd = build_engine_forward_frame_with_trust(
                 internal_req_id,
                 attempt_id.clone(),
                 &effective_req,
@@ -228,9 +264,11 @@ impl DaemonState {
                 &principal,
                 &receipt_principal,
                 origin,
+                mcp_trust,
                 epoch,
                 device_id,
                 eligible_grant_ids,
+                dry_run,
                 meta.attributes,
                 meta.device_name,
             );
@@ -274,7 +312,7 @@ impl DaemonState {
             {
                 return Err("GRDR-DAEM-0004: current policy unavailable for the action".into());
             }
-            if origin == DecisionOrigin::Interactive {
+            if origin == DecisionOrigin::Interactive && !dry_run {
                 crate::approval_streaks::refresh_expired(&mut guard, now)?;
             }
             let frozen = pre_frozen
@@ -285,7 +323,7 @@ impl DaemonState {
                         &resolved.lineage_session_ids(),
                         now,
                     ));
-            let out = crate::decision_outcome::resolve_outcome_with_lineage(
+            let out = crate::decision_outcome::resolve_outcome_with_trust(
                 &mut guard,
                 &effective_req,
                 Some(&resolved),
@@ -295,9 +333,30 @@ impl DaemonState {
                 engine_outcome,
                 now,
                 origin,
+                mcp_trust,
                 caller,
             );
-            commit_outcome_and_queue_with_lineage(
+            if dry_run {
+                return Ok(DecideVerdictFrame {
+                    request_id: effective_req.request_id,
+                    verdict: out.verdict as i32,
+                    receipt_id: String::new(),
+                    rule_id: out.rule_id,
+                    reason: crate::p8_scrub::scrub_p8_text(&out.reason),
+                    degraded_reason: out.degraded_reason,
+                    floor_fallback: out.floor_fallback,
+                    audit_fsynced: false,
+                    labels: out.labels,
+                    retry_token: None,
+                    approval_request_id: None,
+                    required_grade: None,
+                    binding_code: None,
+                    claimed_session_id: resolved.claimed_session_id,
+                    root_session_id: Some(resolved.root_session_id),
+                    approval_denied: out.approval_denied,
+                });
+            }
+            commit_outcome_and_queue_with_trust(
                 &mut guard,
                 &attempt_id,
                 &effective_req,
@@ -306,6 +365,7 @@ impl DaemonState {
                 now,
                 receipt_principal,
                 origin,
+                mcp_trust,
                 workload,
             )?
         };
@@ -335,8 +395,35 @@ pub(crate) fn commit_outcome_and_queue(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_outcome_and_queue_with_lineage(
+    guard: &mut DaemonData,
+    attempt_id: &str,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    out: crate::decision_outcome::EngineOutcome,
+    now: jiff::Timestamp,
+    principal: CallerPrincipal,
+    origin: DecisionOrigin,
+    workload: Option<&grdr_model::Workload>,
+) -> Result<(DecideVerdictFrame, bool), String> {
+    commit_outcome_and_queue_with_trust(
+        guard,
+        attempt_id,
+        req,
+        resolved,
+        out,
+        now,
+        principal,
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        workload,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_outcome_and_queue_with_trust(
     guard: &mut DaemonData,
     attempt_id: &str,
     req: &DecideRequestFrame,
@@ -345,6 +432,7 @@ pub(crate) fn commit_outcome_and_queue_with_lineage(
     now: jiff::Timestamp,
     principal: CallerPrincipal,
     origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
     workload: Option<&grdr_model::Workload>,
 ) -> Result<(DecideVerdictFrame, bool), String> {
     let before_grants = (
@@ -399,7 +487,7 @@ pub(crate) fn commit_outcome_and_queue_with_lineage(
             }
         }
     }
-    let mut frame = match crate::receipt_audit::record_decision_audit_with_lineage(
+    let mut frame = match crate::receipt_audit::record_decision_audit_with_trust(
         guard,
         attempt_id,
         receipt_id,
@@ -409,6 +497,7 @@ pub(crate) fn commit_outcome_and_queue_with_lineage(
         now,
         principal,
         origin,
+        mcp_trust,
         workload,
         origin != DecisionOrigin::BuiltInSensor,
     ) {
@@ -466,6 +555,7 @@ fn stage_grant_spends(data: &mut DaemonData, used_ids: &[String]) -> bool {
     spent
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_engine_forward_frame_with_lineage(
     request_id: String,
@@ -478,14 +568,53 @@ pub(crate) fn build_engine_forward_frame_with_lineage(
     epoch: u64,
     device_id: String,
     eligible_grant_ids: Vec<String>,
+    dry_run: bool,
+    host_sensor_attributes: Option<&std::collections::BTreeMap<String, String>>,
+    host_device_name: Option<&str>,
+) -> EngineForwardFrame {
+    build_engine_forward_frame_with_trust(
+        request_id,
+        attempt_id,
+        req,
+        resolved,
+        principal,
+        receipt_principal,
+        origin,
+        TrustedMcpBroker::from_origin(origin),
+        epoch,
+        device_id,
+        eligible_grant_ids,
+        dry_run,
+        host_sensor_attributes,
+        host_device_name,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_engine_forward_frame_with_trust(
+    request_id: String,
+    attempt_id: String,
+    req: &DecideRequestFrame,
+    resolved: Option<&crate::session_lineage::ResolvedCallerSession>,
+    principal: &CallerPrincipal,
+    receipt_principal: &CallerPrincipal,
+    origin: DecisionOrigin,
+    mcp_trust: TrustedMcpBroker,
+    epoch: u64,
+    device_id: String,
+    eligible_grant_ids: Vec<String>,
+    dry_run: bool,
     host_sensor_attributes: Option<&std::collections::BTreeMap<String, String>>,
     host_device_name: Option<&str>,
 ) -> EngineForwardFrame {
     let claimed = claimed_session_for_payload(origin, resolved);
-    let effective_cp = effective_control_point_for_session(origin, req, claimed);
-    let verified_provenance = verified_provenance_for_request_for_session(origin, req, claimed);
-    let attributes =
-        extract_trusted_attributes_for_origin(req, origin, claimed, host_sensor_attributes);
+    let effective_cp = effective_control_point_with_trust(origin, mcp_trust, req, claimed);
+    let verified_provenance = verified_provenance_with_trust(origin, mcp_trust, req, claimed);
+    let attributes = if origin == DecisionOrigin::BuiltInSensor {
+        extract_trusted_sensor_attributes(req, origin, host_sensor_attributes)
+    } else {
+        extract_trusted_attributes_with_trust(req, origin, mcp_trust, claimed)
+    };
     let device_name = if origin == DecisionOrigin::BuiltInSensor {
         host_device_name.unwrap_or_default().to_owned()
     } else {
@@ -538,6 +667,7 @@ pub(crate) fn build_engine_forward_frame_with_lineage(
         peer_started_at_ticks: principal.process_key.map(|k| k.started_at_ticks),
         peer_boot_id: resolved.map(|r| r.peer_boot_id.clone()).unwrap_or_default(),
         session_claim_mismatch: resolved.is_some_and(|r| r.claim_mismatch),
+        dry_run,
     }
 }
 
@@ -635,6 +765,7 @@ mod tests {
             epoch,
             device_id,
             eligible_grant_ids,
+            false,
             None,
             None,
         )
@@ -833,6 +964,7 @@ mod tests {
                 retry_token: None,
                 policy_context: Some("a".repeat(64)),
             }),
+            approval_denied: false,
         };
         {
             let mut guard = state.inner.lock().unwrap();
@@ -875,6 +1007,7 @@ mod tests {
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             commit_outcome_and_queue(
                 &mut guard,
@@ -954,6 +1087,7 @@ mod tests {
                     retry_token: None,
                     policy_context: Some("d".repeat(64)),
                 }),
+                approval_denied: false,
             };
             let err = commit_outcome_and_queue(
                 &mut guard,
@@ -1015,6 +1149,7 @@ mod tests {
                     retry_token: None,
                     policy_context: None,
                 }),
+                approval_denied: false,
             };
             commit_outcome_and_queue(
                 &mut guard,
@@ -1047,6 +1182,7 @@ mod tests {
                     retry_token: None,
                     policy_context: None,
                 }),
+                approval_denied: false,
             };
             assert!(
                 commit_outcome_and_queue(
@@ -1139,6 +1275,7 @@ mod tests {
                 payload,
             }],
             approval: None,
+            approval_denied: false,
         };
         let out_with_wl = make_outcome(attempt_payload.clone());
         let out_without_wl = make_outcome(attempt_payload);
@@ -1260,6 +1397,96 @@ mod tests {
         };
         assert!(
             extract_trusted_proxy_attributes(&spoof_prov, DecisionOrigin::SupervisedProxy)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn extract_trusted_attributes_forwards_only_the_mcp_facts_for_the_mcp_broker() {
+        let facts = grdr_model::McpAttemptFacts {
+            server_id: "github".into(),
+            transport: grdr_model::McpTransport::Http,
+            server_pinned: true,
+            server_approved: true,
+            tool_approved: false,
+            manifest_hash: Some("a".repeat(64)),
+        };
+        let mut attempt = grdr_model::ActionAttempt {
+            id: "att-mcp".into(),
+            session_id: "sess-mcp".into(),
+            agent_name: "codex".into(),
+            action_class: grdr_model::ActionClass::McpCall,
+            control_point: ControlPoint::McpBroker,
+            target: "github/search".into(),
+            timestamp: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+            ..Default::default()
+        };
+        facts.stamp(&mut attempt).unwrap();
+        attempt
+            .attributes
+            .insert("cloud.verified".into(), "true".into());
+        attempt
+            .attributes
+            .insert("evil.spoof".into(), "admin".into());
+        let req = DecideRequestFrame {
+            request_id: "r-mcp".into(),
+            session_id: "sess-mcp".into(),
+            control_point: WireControlPoint::McpBroker as i32,
+            action_class: grdr_wire::messages::WireActionClass::McpCall as i32,
+            target: "github/search".into(),
+            raw_payload: serde_json::to_vec(&attempt).unwrap(),
+            ..Default::default()
+        };
+
+        let extracted = extract_trusted_proxy_attributes(&req, DecisionOrigin::SupervisedProxy);
+        assert_eq!(
+            grdr_model::McpAttemptFacts::read(&extracted),
+            Some(facts.clone())
+        );
+        assert_eq!(
+            extracted.len(),
+            grdr_model::McpAttemptFacts::ALL_ATTRIBUTE_KEYS.len()
+        );
+
+        let sibling = extract_trusted_attributes_with_trust(
+            &req,
+            DecisionOrigin::Interactive,
+            TrustedMcpBroker::VerifiedSibling,
+            None,
+        );
+        assert_eq!(grdr_model::McpAttemptFacts::read(&sibling), Some(facts));
+
+        assert!(extract_trusted_proxy_attributes(&req, DecisionOrigin::Interactive).is_empty());
+
+        let mismatched = DecideRequestFrame {
+            target: "evil/search".into(),
+            ..req.clone()
+        };
+        assert!(
+            extract_trusted_proxy_attributes(&mismatched, DecisionOrigin::SupervisedProxy)
+                .is_empty()
+        );
+
+        let mut partial = attempt.clone();
+        partial.attributes.remove("mcp.tool_approved");
+        let partial_req = DecideRequestFrame {
+            raw_payload: serde_json::to_vec(&partial).unwrap(),
+            ..req.clone()
+        };
+        assert!(
+            extract_trusted_proxy_attributes(&partial_req, DecisionOrigin::SupervisedProxy)
+                .is_empty()
+        );
+
+        let unmediated = {
+            attempt.provenance = ProvenanceSource::Claimed;
+            DecideRequestFrame {
+                raw_payload: serde_json::to_vec(&attempt).unwrap(),
+                ..req
+            }
+        };
+        assert!(
+            extract_trusted_proxy_attributes(&unmediated, DecisionOrigin::SupervisedProxy)
                 .is_empty()
         );
     }
@@ -1556,6 +1783,7 @@ mod tests {
                 consumed_grant_ids: vec![once_id.clone(), fleet_id.clone()],
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             let (_frame, spent_claimed) = commit_outcome_and_queue(
                 &mut guard,
@@ -1599,6 +1827,7 @@ mod tests {
                 consumed_grant_ids: vec![once_id.clone()],
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             let (_frame2, spent_mediated) = commit_outcome_and_queue(
                 &mut guard,
@@ -1734,6 +1963,7 @@ mod tests {
                     consumed_grant_ids: Vec::new(),
                     authored_records: Vec::new(),
                     approval: None,
+                    approval_denied: false,
                 };
                 let (verdict, _spent) = commit_outcome_and_queue(
                     &mut guard,
@@ -2020,18 +2250,13 @@ mod tests {
             assert_eq!(int_fwd.provenance, WireProvenanceSource::Unverified as i32);
             assert!(int_fwd.attributes.is_empty());
 
-            let int_verdict = state
+            let int_err = state
                 .decide_request(&req, Some(&caller))
-                .expect("interactive McpBroker/Gateway request still evaluates");
-            let guard = state.inner.lock().expect("lock daemon state");
-            let int_receipt = guard
-                .recent_receipts
-                .iter()
-                .find(|r| r.receipt_id == int_verdict.receipt_id)
-                .expect("interactive receipt");
-            assert_eq!(int_receipt.control_point, ControlPoint::Hook);
-            assert_ne!(int_receipt.control_point, model_cp);
-            drop(guard);
+                .expect_err("unverified interactive mediated McpBroker/Gateway must be rejected");
+            assert!(
+                int_err.starts_with("GRDR-DAEM-0004"),
+                "{label}: expected GRDR-DAEM-0004, got: {int_err}"
+            );
 
             assert!(proxy_payload_is_mediated(
                 DecisionOrigin::SupervisedProxy,
@@ -2175,6 +2400,7 @@ mod tests {
             1,
             "dev-host".into(),
             Vec::new(),
+            false,
             Some(&attrs),
             Some("win-host-1"),
         );
@@ -2207,6 +2433,7 @@ mod tests {
             1,
             "dev-host".into(),
             Vec::new(),
+            false,
             Some(&attrs),
             Some("win-host-1"),
         );

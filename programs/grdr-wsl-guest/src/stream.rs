@@ -21,7 +21,10 @@ use grdr_schema::limits::load_embedded_limits;
 use grdr_sensor_host::{SensorCoverage, SensorHost, SensorHostConfig, SensorReport};
 use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchRule};
 use grdr_windows_wire::wsl_stream::{
-    GuestHealthState, WslGuestStatus, WslStreamKind, encode_status_payload, encode_stream_frame,
+    GuestHealthState, MAX_GUEST_ATTR_KEY_BYTES, MAX_GUEST_ATTR_VALUE_BYTES, MAX_GUEST_ATTRIBUTES,
+    MAX_GUEST_SECONDARY_ACTIONS, MAX_GUEST_SECONDARY_STRING_BYTES, MAX_GUEST_STRING_BYTES,
+    WSL_GUEST_ATTR_PREFIX, WslGuestStatus, WslStreamKind, encode_status_payload,
+    encode_stream_frame,
 };
 
 use crate::enroll::EnrolledGuest;
@@ -45,7 +48,41 @@ struct StreamConfig {
     max_payload: usize,
     frames_per_window: u32,
     heartbeat: Duration,
+    drop_recovery_window: Duration,
     poll: Duration,
+}
+
+/// Holds guest-side drop counts across heartbeats until a full recovery window elapses cleanly.
+struct DropTracker {
+    dropped: u64,
+    last_drop_at: Option<Instant>,
+    recovery_window: Duration,
+}
+
+impl DropTracker {
+    fn new(recovery_window: Duration) -> Self {
+        Self {
+            dropped: 0,
+            last_drop_at: None,
+            recovery_window,
+        }
+    }
+
+    fn record_drop(&mut self, now: Instant) {
+        self.dropped = self.dropped.saturating_add(1);
+        self.last_drop_at = Some(now);
+    }
+
+    fn current(&mut self, now: Instant) -> u64 {
+        if self
+            .last_drop_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= self.recovery_window)
+        {
+            self.dropped = 0;
+            self.last_drop_at = None;
+        }
+        self.dropped
+    }
 }
 
 /// Admits at most `limit` frames per one-second window.
@@ -89,6 +126,10 @@ impl StreamConfig {
                 .unwrap_or(1)
                 .max(1),
             heartbeat: Duration::from_millis(u64::from(limits.wsl_stream_heartbeat_ms)),
+            drop_recovery_window: Duration::from_millis(u64::from(
+                limits.wsl_stream_heartbeat_timeout_ms,
+            ))
+            .saturating_mul(2),
             poll: Duration::from_millis(u64::from(limits.wsl_guest_poll_ms)),
         })
     }
@@ -144,12 +185,13 @@ fn stream(mut guest: EnrolledGuest, detached: &mut bool) -> Result<Infallible, S
     *detached = true;
     let mut pacer = Pacer::new(config.frames_per_window, Instant::now());
     let mut next_heartbeat = Instant::now();
-    let mut guest_dropped = 0u64;
+    let mut drops = DropTracker::new(config.drop_recovery_window);
     let mut last_status: Option<WslGuestStatus> = None;
     loop {
-        let status = summarize_reports(&sensors.reports(), guest_dropped);
+        let now = Instant::now();
+        let status = summarize_reports(&sensors.reports(), drops.current(now));
         let status_changed = last_status.as_ref() != Some(&status);
-        if Instant::now() >= next_heartbeat || status_changed {
+        if now >= next_heartbeat || status_changed {
             send(
                 &mut guest,
                 WslStreamKind::Heartbeat,
@@ -166,7 +208,6 @@ fn stream(mut guest: EnrolledGuest, detached: &mut bool) -> Result<Infallible, S
                 &mut pacer,
             )?;
             last_status = Some(status);
-            guest_dropped = 0;
             next_heartbeat = Instant::now()
                 .checked_add(config.heartbeat)
                 .unwrap_or_else(Instant::now);
@@ -182,7 +223,7 @@ fn stream(mut guest: EnrolledGuest, detached: &mut bool) -> Result<Infallible, S
                     &mut pacer,
                 )?;
             } else {
-                guest_dropped = guest_dropped.saturating_add(1);
+                drops.record_drop(Instant::now());
             }
         }
         std::thread::sleep(config.poll);
@@ -279,20 +320,63 @@ fn harness_catalogue() -> Result<HarnessCatalogue, StreamFault> {
     ))
 }
 
-/// Serialises an event for the stream. An event over the payload budget keeps its identity and
-/// loses the middle of its long fields rather than being lost.
+/// Serialises an event for the stream, clamping fields to the shared wire caps first so honest
+/// oversized events are shortened instead of rejected by the host decoder.
 fn event_payload(mut attempt: ActionAttempt, max_payload: usize) -> Option<Vec<u8>> {
+    clamp_guest_attempt(&mut attempt);
     let whole = serde_json::to_vec(&attempt).ok()?;
     if whole.len() <= max_payload {
         return Some(whole);
     }
-    let keep = max_payload.checked_div(OVERSIZE_FIELD_SHARE).unwrap_or(0);
+    let keep = max_payload
+        .checked_div(OVERSIZE_FIELD_SHARE)
+        .unwrap_or(0)
+        .min(MAX_GUEST_STRING_BYTES);
     truncate_on_char_boundary(&mut attempt.target, keep);
     truncate_on_char_boundary(&mut attempt.summary, keep);
     attempt.secondary_actions.clear();
     attempt.attributes.clear();
     let shortened = serde_json::to_vec(&attempt).ok()?;
     (shortened.len() <= max_payload).then_some(shortened)
+}
+
+fn clamp_guest_attempt(attempt: &mut ActionAttempt) {
+    truncate_on_char_boundary(&mut attempt.id, MAX_GUEST_STRING_BYTES);
+    truncate_on_char_boundary(&mut attempt.session_id, MAX_GUEST_STRING_BYTES);
+    truncate_on_char_boundary(&mut attempt.agent_name, MAX_GUEST_STRING_BYTES);
+    truncate_on_char_boundary(&mut attempt.target, MAX_GUEST_STRING_BYTES);
+    truncate_on_char_boundary(&mut attempt.summary, MAX_GUEST_STRING_BYTES);
+    for value in [
+        &mut attempt.user_id,
+        &mut attempt.user_display,
+        &mut attempt.span_id,
+        &mut attempt.parent_span_id,
+        &mut attempt.skill_used,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        truncate_on_char_boundary(value, MAX_GUEST_STRING_BYTES);
+    }
+    attempt
+        .secondary_actions
+        .truncate(MAX_GUEST_SECONDARY_ACTIONS);
+    for secondary in &mut attempt.secondary_actions {
+        truncate_on_char_boundary(&mut secondary.command, MAX_GUEST_SECONDARY_STRING_BYTES);
+        truncate_on_char_boundary(&mut secondary.target, MAX_GUEST_SECONDARY_STRING_BYTES);
+    }
+    let mut kept = std::collections::BTreeMap::new();
+    for (key, mut value) in std::mem::take(&mut attempt.attributes) {
+        if kept.len() >= MAX_GUEST_ATTRIBUTES {
+            break;
+        }
+        if key.starts_with(WSL_GUEST_ATTR_PREFIX) || key.len() > MAX_GUEST_ATTR_KEY_BYTES {
+            continue;
+        }
+        truncate_on_char_boundary(&mut value, MAX_GUEST_ATTR_VALUE_BYTES);
+        kept.insert(key, value);
+    }
+    attempt.attributes = kept;
 }
 
 fn truncate_on_char_boundary(text: &mut String, max_bytes: usize) {
@@ -434,6 +518,61 @@ mod tests {
         header.copy_from_slice(&bytes);
         let parsed = decode_stream_header(&header, 1024).expect("header");
         assert_eq!((parsed.session_id, parsed.payload_len), (7, 0));
+    }
+
+    #[test]
+    fn oversized_honest_event_is_clamped_to_shared_wire_caps() {
+        let mut ev = attempt(&"a".repeat(MAX_GUEST_STRING_BYTES + 200));
+        ev.summary = "s".repeat(MAX_GUEST_STRING_BYTES + 10);
+        ev.secondary_actions = (0..MAX_GUEST_SECONDARY_ACTIONS + 3)
+            .map(|_| grdr_model::SecondaryAction {
+                command: "c".repeat(MAX_GUEST_SECONDARY_STRING_BYTES + 50),
+                action_class: ActionClass::FileRead,
+                target: "t".repeat(MAX_GUEST_SECONDARY_STRING_BYTES + 50),
+            })
+            .collect();
+        for idx in 0..(MAX_GUEST_ATTRIBUTES + 5) {
+            ev.attributes.insert(
+                format!("k{idx}"),
+                "v".repeat(MAX_GUEST_ATTR_VALUE_BYTES + 20),
+            );
+        }
+        ev.attributes.insert("wsl.distro".into(), "forged".into());
+        ev.attributes
+            .insert("x".repeat(MAX_GUEST_ATTR_KEY_BYTES + 1), "drop".into());
+
+        let payload = event_payload(ev.clone(), 32_768).expect("clamped payload");
+        let back: ActionAttempt = serde_json::from_slice(&payload).expect("json");
+        assert_eq!(back.target.len(), MAX_GUEST_STRING_BYTES);
+        assert_eq!(back.summary.len(), MAX_GUEST_STRING_BYTES);
+        assert_eq!(back.secondary_actions.len(), MAX_GUEST_SECONDARY_ACTIONS);
+        assert!(
+            back.secondary_actions
+                .iter()
+                .all(|s| s.command.len() <= MAX_GUEST_SECONDARY_STRING_BYTES
+                    && s.target.len() <= MAX_GUEST_SECONDARY_STRING_BYTES)
+        );
+        assert_eq!(back.attributes.len(), MAX_GUEST_ATTRIBUTES);
+        assert!(!back.attributes.contains_key("wsl.distro"));
+        assert!(
+            back.attributes
+                .iter()
+                .all(|(k, v)| k.len() <= MAX_GUEST_ATTR_KEY_BYTES
+                    && v.len() <= MAX_GUEST_ATTR_VALUE_BYTES)
+        );
+
+        let tight = event_payload(ev, 16_384).expect("shortened payload");
+        assert!(tight.len() <= 16_384);
+    }
+
+    #[test]
+    fn drop_tracker_holds_count_until_recovery_window_elapses() {
+        let t0 = Instant::now();
+        let mut tracker = DropTracker::new(Duration::from_secs(10));
+        tracker.record_drop(t0);
+        assert_eq!(tracker.current(t0 + Duration::from_secs(1)), 1);
+        assert_eq!(tracker.current(t0 + Duration::from_secs(9)), 1);
+        assert_eq!(tracker.current(t0 + Duration::from_secs(10)), 0);
     }
 
     #[test]

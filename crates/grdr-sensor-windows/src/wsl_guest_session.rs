@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::TcpStream;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,8 @@ use crate::wsl_tokens::WslEnrollmentTokenStore;
 
 const FAILURES_BEFORE_BACKOFF: u32 = 3;
 const MAX_BACKOFF_SHIFT: u32 = 4;
+const MAX_JITTER_MS: u64 = 25;
+const DELAY_POLL_STEP: Duration = Duration::from_millis(10);
 
 /// Outcome of the enrolment of one guest connection, reported to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,17 +59,21 @@ pub struct ConnectionPermit<'a> {
     vm_id: String,
 }
 
-/// Per-VM cooldown after repeated failed enrolment handshakes.
+/// Per-VM bounded delay after repeated failed handshakes. Applied after releasing the
+/// handshake slot and never before reading the token, so valid tokens sharing the WSL2 utility
+/// VM's `vm_id` are never locked out unread.
 pub struct HandshakeBackoff {
     by_vm: Mutex<BTreeMap<String, FailureState>>,
     max_tracked: usize,
     base: Duration,
     max: Duration,
+    recovery_window: Duration,
+    active_delays: AtomicUsize,
+    max_active_delays: usize,
 }
 
 struct FailureState {
     failures: u32,
-    cooldown_until: Option<Instant>,
     last_seen: Instant,
 }
 
@@ -115,25 +121,29 @@ impl Drop for ConnectionPermit<'_> {
 }
 
 impl HandshakeBackoff {
-    pub fn new(max_tracked: usize, base: Duration, max: Duration) -> Self {
+    pub fn new(
+        max_tracked: usize,
+        base: Duration,
+        max: Duration,
+        recovery_window: Duration,
+        max_active_delays: usize,
+    ) -> Self {
         Self {
             by_vm: Mutex::new(BTreeMap::new()),
             max_tracked: max_tracked.max(1),
             base,
             max: max.max(base),
+            recovery_window,
+            active_delays: AtomicUsize::new(0),
+            max_active_delays: max_active_delays.max(1),
         }
     }
 
-    pub fn allow(&self, vm_id: &str, now: Instant) -> bool {
-        let by_vm = self.by_vm.lock().unwrap_or_else(PoisonError::into_inner);
-        by_vm
-            .get(vm_id)
-            .and_then(|state| state.cooldown_until)
-            .is_none_or(|until| now >= until)
-    }
-
-    pub fn record_failure(&self, vm_id: &str, now: Instant) {
+    pub fn record_failure(&self, vm_id: &str, now: Instant) -> Duration {
         let mut by_vm = self.by_vm.lock().unwrap_or_else(PoisonError::into_inner);
+        by_vm.retain(|_, state| {
+            now.saturating_duration_since(state.last_seen) < self.recovery_window
+        });
         if !by_vm.contains_key(vm_id) && by_vm.len() >= self.max_tracked {
             let oldest = by_vm
                 .iter()
@@ -145,20 +155,23 @@ impl HandshakeBackoff {
         }
         let state = by_vm.entry(vm_id.to_string()).or_insert(FailureState {
             failures: 0,
-            cooldown_until: None,
             last_seen: now,
         });
         state.failures = state.failures.saturating_add(1);
         state.last_seen = now;
-        if state.failures >= FAILURES_BEFORE_BACKOFF {
-            let shift = state
-                .failures
-                .saturating_sub(FAILURES_BEFORE_BACKOFF)
-                .min(MAX_BACKOFF_SHIFT);
-            let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
-            let delay = self.base.saturating_mul(factor).min(self.max);
-            state.cooldown_until = now.checked_add(delay);
+        if state.failures < FAILURES_BEFORE_BACKOFF {
+            return Duration::ZERO;
         }
+        let shift = state
+            .failures
+            .saturating_sub(FAILURES_BEFORE_BACKOFF)
+            .min(MAX_BACKOFF_SHIFT);
+        let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
+        let jitter = Duration::from_millis(jitter_ms());
+        self.base
+            .saturating_mul(factor)
+            .saturating_add(jitter)
+            .min(self.max)
     }
 
     pub fn record_success(&self, vm_id: &str) {
@@ -167,6 +180,36 @@ impl HandshakeBackoff {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(vm_id);
     }
+
+    fn sleep_capped(&self, delay: Duration, stop: &AtomicBool) {
+        if delay.is_zero() {
+            return;
+        }
+        let prev = self.active_delays.fetch_add(1, Ordering::Relaxed);
+        if prev >= self.max_active_delays {
+            self.active_delays.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        let deadline = Instant::now()
+            .checked_add(delay)
+            .unwrap_or_else(Instant::now);
+        while !stop.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            std::thread::sleep(deadline.saturating_duration_since(now).min(DELAY_POLL_STEP));
+        }
+        self.active_delays.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn jitter_ms() -> u64 {
+    let mut byte = [0u8; 1];
+    if grdr_crypto::fill_random(&mut byte).is_err() {
+        return 0;
+    }
+    u64::from(byte[0]).checked_rem(MAX_JITTER_MS).unwrap_or(0)
 }
 
 /// Enrols the guest on `connection` under `handshake_permit`, acquires an authenticated stream
@@ -184,8 +227,10 @@ pub fn serve_connection(
         Ok(record) => record,
         Err(reason) => {
             let _ = tell_guest(&connection.stream, WSL_ACK_REFUSED, io_timeout);
-            backoff.record_failure(&connection.vm_id, Instant::now());
+            drop(handshake_permit);
+            let delay = backoff.record_failure(&connection.vm_id, Instant::now());
             on_event(WslEnrollmentEvent::Refused(reason));
+            backoff.sleep_capped(delay, services.stop);
             return;
         }
     };
@@ -351,7 +396,13 @@ mod tests {
     fn serve_collecting(connection: &GuestConnection, host: &Host) -> Vec<WslEnrollmentEvent> {
         let handshake_budget = ConnectionBudget::new(4, 2);
         let stream_budget = ConnectionBudget::new(4, 2);
-        let backoff = HandshakeBackoff::new(8, Duration::from_millis(50), Duration::from_secs(1));
+        let backoff = HandshakeBackoff::new(
+            8,
+            Duration::from_millis(50),
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+            8,
+        );
         let permit = handshake_budget.admit(&connection.vm_id).expect("permit");
         let seen = Mutex::new(Vec::new());
         serve_connection(
@@ -425,18 +476,76 @@ mod tests {
     }
 
     #[test]
-    fn repeated_failed_handshakes_trigger_per_vm_backoff_and_success_clears_it() {
-        let backoff = HandshakeBackoff::new(2, Duration::from_millis(200), Duration::from_secs(1));
+    fn repeated_failed_handshakes_delay_without_pre_token_lockout_and_recover() {
+        let backoff = HandshakeBackoff::new(
+            2,
+            Duration::from_millis(20),
+            Duration::from_millis(120),
+            Duration::from_secs(1),
+            2,
+        );
         let t0 = Instant::now();
-        backoff.record_failure("vm-a", t0);
-        backoff.record_failure("vm-a", t0);
-        assert!(backoff.allow("vm-a", t0));
-        backoff.record_failure("vm-a", t0);
-        assert!(!backoff.allow("vm-a", t0));
-        assert!(backoff.allow("vm-b", t0));
-        assert!(backoff.allow("vm-a", t0 + Duration::from_millis(250)));
+        assert_eq!(backoff.record_failure("vm-a", t0), Duration::ZERO);
+        assert_eq!(backoff.record_failure("vm-a", t0), Duration::ZERO);
+        let first_delay = backoff.record_failure("vm-a", t0);
+        assert!(
+            first_delay >= Duration::from_millis(20) && first_delay <= Duration::from_millis(120)
+        );
+        assert_eq!(backoff.record_failure("vm-b", t0), Duration::ZERO);
+        assert_eq!(
+            backoff.record_failure("vm-a", t0 + Duration::from_secs(2)),
+            Duration::ZERO
+        );
         backoff.record_success("vm-a");
-        assert!(backoff.allow("vm-a", t0));
+        assert_eq!(backoff.record_failure("vm-a", t0), Duration::ZERO);
+    }
+
+    #[test]
+    fn valid_token_from_same_vm_is_accepted_after_repeated_failed_handshakes() {
+        let host = Host::new(b"tok-after-fail", Duration::from_millis(200));
+        let handshake_budget = ConnectionBudget::new(4, 4);
+        let stream_budget = ConnectionBudget::new(4, 4);
+        let backoff = HandshakeBackoff::new(
+            4,
+            Duration::from_millis(10),
+            Duration::from_millis(30),
+            Duration::from_secs(5),
+            4,
+        );
+        for _ in 0..4 {
+            let (mut bad, connection) = loopback_pair();
+            bad.write_all(&enrol_frame(b"wrong")).expect("send bad");
+            let permit = handshake_budget.admit(&connection.vm_id).expect("permit");
+            serve_connection(
+                &connection,
+                permit,
+                &stream_budget,
+                &backoff,
+                &host.services(),
+                &|_| {},
+            );
+            assert_eq!(read_ack(&mut bad), WSL_ACK_REFUSED);
+        }
+        let (mut good, connection) = loopback_pair();
+        good.write_all(&enrol_frame(b"tok-after-fail"))
+            .expect("send good");
+        host.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let permit = handshake_budget.admit(&connection.vm_id).expect("permit");
+        let enrolled = AtomicBool::new(false);
+        serve_connection(
+            &connection,
+            permit,
+            &stream_budget,
+            &backoff,
+            &host.services(),
+            &|ev| {
+                if matches!(ev, WslEnrollmentEvent::Enrolled(_)) {
+                    enrolled.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+        );
+        assert!(enrolled.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(read_ack(&mut good), WSL_ACK_ACCEPTED);
     }
 
     #[test]
