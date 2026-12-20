@@ -4,6 +4,7 @@
 
 import fnmatch
 import inspect
+import io
 import json
 import os
 import pathlib
@@ -1244,7 +1245,9 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertIn("--local-endpoint", smoke_py)
         self.assertIn("--sensor-ingest-endpoint", smoke_py)
         self.assertIn("--state-dir", smoke_py)
-        self.assertIn("fail_closed_res.returncode != 2", smoke_py)
+        self.assertIn('hook_cmd = str(paths["hook_bin"])', smoke_py)
+        self.assertIn("_verify_claude_deny(block_res,", smoke_py)
+        self.assertIn("_verify_claude_deny(fail_closed_res,", smoke_py)
 
         helm_bin = shutil.which("helm")
         if helm_bin is not None:
@@ -2018,6 +2021,115 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             lui._dist_repository_uri(dist_cfg, {**oidc, "repository": "https://git.example.invalid/acme/shield"}),
             "https://git.example.invalid/acme/shield",
         )
+
+    def test_smoke_cell_choose_command_and_reply_denial_contract(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        import smoke_cell  # noqa: PLC0415
+
+        valid_deny = subprocess.CompletedProcess(
+            args=["grdr-hook"],
+            returncode=0,
+            stdout=json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "blocked by policy",
+                }
+            }),
+            stderr="blocked by policy\n",
+        )
+        self.assertIsNone(smoke_cell._verify_claude_deny(valid_deny, "block"))
+
+        bad_cases = [
+            subprocess.CompletedProcess(["grdr-hook"], 2, valid_deny.stdout, "blocked"),
+            subprocess.CompletedProcess(
+                ["grdr-hook"],
+                0,
+                json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "allow",
+                        "permissionDecisionReason": "allowed",
+                    }
+                }),
+                "reason",
+            ),
+            subprocess.CompletedProcess(
+                ["grdr-hook"],
+                0,
+                json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PostToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": "blocked",
+                    }
+                }),
+                "blocked",
+            ),
+            subprocess.CompletedProcess(
+                ["grdr-hook"],
+                0,
+                json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": "   ",
+                    }
+                }),
+                "blocked",
+            ),
+            subprocess.CompletedProcess(["grdr-hook"], 0, valid_deny.stdout, "   "),
+            subprocess.CompletedProcess(["grdr-hook"], 0, "{}", "blocked"),
+            subprocess.CompletedProcess(["grdr-hook"], 0, "not-json", "blocked"),
+        ]
+        for case in bad_cases:
+            self.assertIsNotNone(smoke_cell._verify_claude_deny(case, "block"), repr(case))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bin_dir = root / "Program Files" / "grdr" / "bin"
+            state_dir = root / "state"
+            claude_dir = root / ".claude"
+            bin_dir.mkdir(parents=True)
+            state_dir.mkdir(parents=True)
+            claude_dir.mkdir(parents=True)
+            hook_bin = bin_dir / ("grdr-hook.exe" if os.name == "nt" else "grdr-hook")
+            hook_journal = state_dir / "hook-backup-claude-code.json"
+            hook_journal.write_text("{}", encoding="utf-8")
+            paths = {
+                "grdr_bin": bin_dir / ("grdr.exe" if os.name == "nt" else "grdr"),
+                "hook_bin": hook_bin,
+                "hook_journal": hook_journal,
+                "claude_settings": claude_dir / "settings.json",
+            }
+            calls: list[list[str]] = []
+
+            def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                calls.append(argv)
+                if argv[1:3] == ["hook", "install"]:
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+                if argv[1:3] == ["hook", "status"]:
+                    return subprocess.CompletedProcess(
+                        argv,
+                        1,
+                        json.dumps({"data": {"installed": False, "state": "not-configured"}}),
+                        "",
+                    )
+                raise AssertionError(f"unexpected argv: {argv}")
+
+            stderr_buf = io.StringIO()
+            with (
+                unittest.mock.patch.object(smoke_cell.subprocess, "run", side_effect=fake_run),
+                unittest.mock.patch.object(sys, "stderr", stderr_buf),
+            ):
+                rc = smoke_cell._cmd_choose(paths)
+            self.assertEqual(rc, 1)
+            install_cmd = calls[0]
+            cmd_idx = install_cmd.index("--command")
+            self.assertEqual(install_cmd[cmd_idx + 1], str(hook_bin))
+            self.assertIn("not-configured", stderr_buf.getvalue())
 
 
 if __name__ == "__main__":

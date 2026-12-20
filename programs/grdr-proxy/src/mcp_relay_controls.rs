@@ -174,10 +174,13 @@ pub(crate) fn build_mcp_relay_attempt(
     method: &Method,
     target_url: &str,
     parsed_req: Option<&McpRequest>,
+    facts: &grdr_model::McpAttemptFacts,
 ) -> Result<ActionAttempt, ProxyError> {
     let now = SystemClock::new()
         .now_wall()
         .map_err(|e| ProxyError::Transport(format!("wall clock unavailable: {e}")))?;
+    let canon_route = grdr_model::canonicalize_mcp_server_id(route_id)
+        .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP route id: {e}")))?;
     if let Some(parsed) = parsed_req {
         let ctx = McpAttemptContext {
             attempt_id: format!("att_{}", Uuid::now_v7().simple()),
@@ -185,12 +188,14 @@ pub(crate) fn build_mcp_relay_attempt(
             device_id: "dev-local".into(),
             device_name: "local-host".into(),
             agent_name: agent_name.to_owned(),
-            server_name: route_id.to_owned(),
+            server_name: canon_route,
             timestamp: now,
         };
         let mut attempt = mcp_call_to_attempt(parsed, &ctx)
             .map_err(|e| ProxyError::Sr39Rejected(format!("MCP attempt conversion failed: {e}")))?;
-        attempt.provenance = ProvenanceSource::Mediated;
+        facts
+            .stamp(&mut attempt)
+            .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP server id: {e}")))?;
         attempt.summary = sanitize_untrusted_text(&attempt.summary);
         return Ok(attempt);
     }
@@ -199,7 +204,7 @@ pub(crate) fn build_mcp_relay_attempt(
     } else {
         ActionClass::NetRequest
     };
-    Ok(ActionAttempt {
+    let mut attempt = ActionAttempt {
         id: format!("att_{}", Uuid::now_v7().simple()),
         session_id: session_id.to_owned(),
         device_id: "dev-local".into(),
@@ -208,11 +213,15 @@ pub(crate) fn build_mcp_relay_attempt(
         action_class,
         control_point: ControlPoint::McpBroker,
         target: target_url.to_owned(),
-        summary: sanitize_untrusted_text(&format!("mcp-relay {method} {route_id}")),
+        summary: sanitize_untrusted_text(&format!("mcp-relay {method} {canon_route}")),
         timestamp: now,
         provenance: ProvenanceSource::Mediated,
         ..Default::default()
-    })
+    };
+    facts
+        .stamp(&mut attempt)
+        .map_err(|e| ProxyError::Sr39Rejected(format!("invalid MCP server id: {e}")))?;
+    Ok(attempt)
 }
 
 pub(crate) async fn read_bounded_bytes(

@@ -2,12 +2,25 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { APIRequestContext } from "@playwright/test";
 import { getBaseUrl, rpcConfirmedPost } from "./helpers";
 
 const INVENTORY = "/grdr.api.inventory.v1alpha1.InventoryService";
 const ENROL_TOKEN_HEADER = "x-guardrails-enroll-token";
 const SIGNATURE_TTL_SECONDS = 300;
+const UPGRADE_PATH_CONTRACT = resolve(__dirname, "..", "..", "contracts", "upgrade-path.json");
+
+function currentDaemonVersion(): string {
+  const upgradePath = JSON.parse(readFileSync(UPGRADE_PATH_CONTRACT, "utf8")) as {
+    current_version?: unknown;
+  };
+  if (typeof upgradePath.current_version !== "string" || !upgradePath.current_version.trim()) {
+    throw new Error("contracts/upgrade-path.json is missing current_version");
+  }
+  return upgradePath.current_version.trim();
+}
 
 function deviceKey() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -116,6 +129,7 @@ export async function enrolTestDevice(
   await post(`${INVENTORY}/EnrolDevice`, {
     deviceId: id,
     hostname,
+    daemonVersion: currentDaemonVersion(),
     devicePublicKey: {
       keyId: identity.keyId,
       publicKeyB64: identity.publicKeyB64,
