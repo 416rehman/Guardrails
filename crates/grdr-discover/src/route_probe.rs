@@ -4,6 +4,7 @@
 //! Sans-IO route template resolution, hook JSON inspection, and contract bounds shared across
 //! `grdr-agents` and `grdr-kit` (`P14`).
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use grdr_model::{CodedError, validate_safe_rel_path};
@@ -125,7 +126,7 @@ pub fn json_value_contains_hook_command_with_depth(
     expected_cmd: &str,
     max_depth: usize,
 ) -> bool {
-    let expected_bin = command_basename_normalized(expected_cmd);
+    let expected_bin = expected_basename_normalized(expected_cmd);
     if expected_bin.is_empty() {
         return false;
     }
@@ -170,13 +171,29 @@ pub fn json_value_contains_hook_command_with_depth(
 /// Whether a hook entry's command value runs `hook_command`: the same program, not a URL.
 #[must_use]
 pub fn runs_hook_command(val: &Value, hook_command: &str) -> bool {
-    let expected_bin = command_basename_normalized(hook_command);
+    let expected_bin = expected_basename_normalized(hook_command);
     let text = match val {
         Value::String(text) => Some(text.as_str()),
         Value::Array(items) => items.first().and_then(Value::as_str),
         _ => None,
     };
     !expected_bin.is_empty() && text.is_some_and(|t| is_matching_command_text(t, &expected_bin))
+}
+
+fn expected_basename_normalized(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let token = if trimmed.starts_with(['\'', '"']) {
+        leading_exec_token(trimmed)
+    } else {
+        Cow::Borrowed(trimmed)
+    };
+    let base = token
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(token.as_ref())
+        .to_ascii_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_owned()
 }
 
 /// Extracts the normalized lowercase executable basename without `.exe` suffix.
@@ -197,7 +214,7 @@ pub fn command_basename(raw: &str) -> String {
         .rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
-        .unwrap_or(token)
+        .unwrap_or(token.as_ref())
         .to_string()
 }
 
@@ -205,21 +222,53 @@ fn is_matching_command_text(text: &str, expected_bin: &str) -> bool {
     !text.contains("://") && command_basename_normalized(text) == expected_bin
 }
 
-fn leading_exec_token(raw: &str) -> &str {
+fn leading_exec_token(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim();
     if let Some(after_quote) = trimmed.strip_prefix('"') {
-        if let Some(end) = after_quote.find('"')
-            && let Some(slice) = after_quote.get(..end)
-        {
-            return slice;
+        let mut out = String::new();
+        let mut backslashes = 0usize;
+        for ch in after_quote.chars() {
+            if ch == '\\' {
+                backslashes = backslashes.saturating_add(1);
+            } else if ch == '"' {
+                for _ in 0..(backslashes / 2) {
+                    out.push('\\');
+                }
+                if backslashes % 2 == 1 {
+                    out.push('"');
+                    backslashes = 0;
+                } else {
+                    return Cow::Owned(out);
+                }
+            } else {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                out.push(ch);
+                backslashes = 0;
+            }
         }
-    } else if let Some(after_quote) = trimmed.strip_prefix('\'')
-        && let Some(end) = after_quote.find('\'')
-        && let Some(slice) = after_quote.get(..end)
-    {
-        return slice;
     }
-    trimmed.split_whitespace().next().unwrap_or("")
+    if trimmed.starts_with('\'') {
+        let mut out = String::new();
+        let mut rest = trimmed;
+        while let Some(after_open) = rest.strip_prefix('\'') {
+            let Some(close) = after_open.find('\'') else {
+                break;
+            };
+            if let Some(seg) = after_open.get(..close) {
+                out.push_str(seg);
+            }
+            let tail = after_open.get(close.saturating_add(1)..).unwrap_or("");
+            if let Some(after_escaped) = tail.strip_prefix("\\'") {
+                out.push('\'');
+                rest = after_escaped;
+            } else {
+                return Cow::Owned(out);
+            }
+        }
+    }
+    Cow::Borrowed(trimmed.split_whitespace().next().unwrap_or(""))
 }
 
 #[cfg(test)]
@@ -281,6 +330,37 @@ mod tests {
             "",
             "grdr-hook",
             0
+        ));
+    }
+
+    #[test]
+    fn runs_hook_command_matches_posix_quoted_paths_with_spaces_and_quotes() {
+        let max_depth = discovery_json_max_depth().expect("limits json_max_depth");
+        let cmd = "/opt/My Hooks/grdr's; $(id)/grdr-hook";
+        let entry = serde_json::json!({
+            "command": "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' --agent claude-code --event PreToolUse"
+        });
+        assert!(json_value_contains_hook_command_with_depth(
+            &entry, cmd, max_depth
+        ));
+        assert!(runs_hook_command(&entry["command"], cmd));
+
+        let win_cmd = r"C:\Program Files\grdr\grdr-hook.exe";
+        let win_entry = serde_json::json!({
+            "command": r#""C:\Program Files\grdr\grdr-hook.exe" --agent claude-code --event PreToolUse"#
+        });
+        assert!(json_value_contains_hook_command_with_depth(
+            &win_entry, win_cmd, max_depth
+        ));
+        assert!(runs_hook_command(&win_entry["command"], win_cmd));
+
+        let escaped_win_cmd = r#"C:\a\"b\grdr-hook.exe"#;
+        let escaped_win_entry = serde_json::json!({
+            "command": r#""C:\a\\\"b\grdr-hook.exe" --agent claude-code --event PreToolUse"#
+        });
+        assert!(runs_hook_command(
+            &escaped_win_entry["command"],
+            escaped_win_cmd
         ));
     }
 }

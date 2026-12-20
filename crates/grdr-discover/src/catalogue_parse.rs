@@ -12,6 +12,7 @@ use crate::catalogue::{
     AgentSupportTier, HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
     SandboxDelegation, TimeoutUnit,
 };
+use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
 use crate::catalogue_keys::check_entry_keys;
 use crate::catalogue_parse_hook::parse_hook_format;
 use crate::yaml::YamlValue;
@@ -258,7 +259,10 @@ pub(crate) fn parse_agent_map(
         AgentFlagMode::Omit
     };
 
-    let format = parse_hook_format(hook_map, &id)?;
+    let install_layout = parse_install_layout(hook_map, &id)?;
+    let script = parse_hook_script(hook_map, install_layout, &id)?;
+    let events = hook_event_list(hook_map, "events")?;
+    let format = parse_hook_format(hook_map, install_layout, &id)?;
     if format.is_some() && !supported {
         return Err(cat_err(
             "GRDR-AGENTS-0004",
@@ -288,11 +292,13 @@ pub(crate) fn parse_agent_map(
             config_format: opt_str(hook_map, "config_format"),
             root_key: opt_clean_str(hook_map, "root_key", "GRDR-AGENTS-0004")?.unwrap_or_default(),
             version_field,
+            install_layout,
+            script,
             entry_style,
             matcher: opt_clean_str(hook_map, "matcher", "GRDR-AGENTS-0004")?,
             entry_name: opt_clean_str(hook_map, "entry_name", "GRDR-AGENTS-0004")?,
-            events: hook_event_list(hook_map, "events")?,
-            all_events: hook_event_list(hook_map, "all_events")?,
+            all_events: all_registered_events(&events, hook_event_list(hook_map, "all_events")?),
+            events,
             payload_session_keys: clean_str_list(
                 hook_map,
                 "payload_session_keys",

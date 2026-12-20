@@ -10,8 +10,9 @@ use grdr_ports::{LocalFsPort, RegularEntryKind};
 
 pub use grdr_discover::catalogue::{
     AGENT_ENTRY_EXT, AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode,
-    AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier, HookEntryStyle, HookFormat, HookSpec,
-    MacosSandbox, MdmIds, NativeSandbox, ObserveResponse, SandboxDelegation, TimeoutUnit,
+    AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier, HookEntryStyle, HookFormat,
+    HookInstallLayout, HookSpec, MacosSandbox, MdmIds, NativeSandbox, ObserveResponse,
+    SandboxDelegation, TimeoutUnit, embedded_hook_script,
 };
 
 pub use crate::blocks_catalogue::{

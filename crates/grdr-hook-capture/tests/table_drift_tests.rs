@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use grdr_agents::{
-    AUTO_DETECT_NAME, CLASSIFICATION_KEYS, FIELD_SLOTS, FORBIDDEN_OBSERVE_TOKENS, HookDialectTable,
-    HookResponseFormat,
+    AUTO_DETECT_NAME, BlockSignal, CLASSIFICATION_KEYS, FIELD_SLOTS, FORBIDDEN_OBSERVE_TOKENS,
+    HookDialectTable, HookResponseFormat,
 };
 
 const GENERATED_REL: &str = "src/hook_dialects.generated.rs";
@@ -137,6 +137,11 @@ fn render(table: &HookDialectTable) -> Result<String, std::fmt::Error> {
         )?;
         writeln!(
             code,
+            "        block_signal: BlockSignal::{},",
+            block_signal_variant(d.block_signal)
+        )?;
+        writeln!(
+            code,
             "        observe_response: NativeResponse {{ stdout: {:?}, exit_code: {} }},",
             d.observe_response.stdout, d.observe_response.exit_code
         )?;
@@ -167,6 +172,14 @@ fn envelope_variant(format: HookResponseFormat) -> &'static str {
         HookResponseFormat::ContinuePermission => "ContinuePermission",
         HookResponseFormat::DecisionReason => "DecisionReason",
         HookResponseFormat::PermissionDecision => "PermissionDecision",
+        HookResponseFormat::CancelFlag => "CancelFlag",
+    }
+}
+
+fn block_signal_variant(signal: BlockSignal) -> &'static str {
+    match signal {
+        BlockSignal::ExitCode => "ExitCode",
+        BlockSignal::Reply => "Reply",
     }
 }
 

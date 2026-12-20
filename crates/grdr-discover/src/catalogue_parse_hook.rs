@@ -12,7 +12,9 @@ use serde::de::{self, DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor
 
 use grdr_model::CodedError;
 
-use crate::catalogue::{HookFormat, HookResponseFormat, ObserveResponse};
+use crate::catalogue::{
+    BlockSignal, HookFormat, HookInstallLayout, HookResponseFormat, ObserveResponse,
+};
 use crate::catalogue_parse::{cat_err, clean_str_list, opt_clean_str};
 use crate::yaml::YamlValue;
 
@@ -118,10 +120,12 @@ impl<'de> Visitor<'de> for ObserveValueVisitor<'_> {
 
 pub(crate) fn parse_hook_format(
     hook_map: &BTreeMap<String, YamlValue>,
+    layout: HookInstallLayout,
     id: &str,
 ) -> Result<Option<HookFormat>, CodedError> {
     let Some(raw) = opt_clean_str(hook_map, "response_format", "GRDR-AGENTS-0004")? else {
         let stray = [
+            "block_signal",
             "modify_field",
             "default_event",
             "event_hints",
@@ -144,6 +148,23 @@ pub(crate) fn parse_hook_format(
             format!("agent `{id}` names unknown hook.response_format `{raw}`"),
         )
     })?;
+    let block_signal = match opt_clean_str(hook_map, "block_signal", "GRDR-AGENTS-0004")? {
+        None => BlockSignal::default(),
+        Some(raw) => BlockSignal::from_id(&raw).ok_or_else(|| {
+            cat_err(
+                "GRDR-AGENTS-0004",
+                format!("agent `{id}` names unknown hook.block_signal `{raw}`"),
+            )
+        })?,
+    };
+    if layout == HookInstallLayout::PluginModule && block_signal == BlockSignal::Reply {
+        return Err(cat_err(
+            "GRDR-AGENTS-0004",
+            format!(
+                "agent `{id}` cannot use hook.block_signal `reply` with hook.install_layout `plugin-module`"
+            ),
+        ));
+    }
     let default_event =
         opt_clean_str(hook_map, "default_event", "GRDR-AGENTS-0004")?.ok_or_else(|| {
             cat_err(
@@ -154,6 +175,7 @@ pub(crate) fn parse_hook_format(
     let observe_response = parse_observe_response(hook_map, id, response_format)?;
     Ok(Some(HookFormat {
         response_format,
+        block_signal,
         observe_response,
         modify_field: opt_clean_str(hook_map, "modify_field", "GRDR-AGENTS-0004")?
             .unwrap_or_default(),

@@ -20,6 +20,15 @@ pub const AGENT_ENTRY_EXT: &str = "yaml";
 /// Reserved agent flag name requesting payload auto-detection.
 pub const AUTO_DETECT_NAME: &str = "auto";
 
+/// The embedded script a catalogue entry names in `hook.script`.
+#[must_use]
+pub fn embedded_hook_script(name: &str) -> Option<&'static str> {
+    EMBEDDED_HOOK_SCRIPTS
+        .iter()
+        .find(|(script, _)| *script == name)
+        .map(|(_, text)| *text)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HookResponseFormat {
@@ -27,6 +36,20 @@ pub enum HookResponseFormat {
     ContinuePermission,
     DecisionReason,
     PermissionDecision,
+    /// `{"cancel": true, "errorMessage": ...}`, the only answer Cline acts on.
+    CancelFlag,
+}
+
+/// How the agent learns that its action is blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlockSignal {
+    /// The agent blocks on exit status 2, so the shim ends with it; the reply is advisory.
+    #[default]
+    ExitCode,
+    /// The agent acts on the reply alone and reads a non-zero exit as a failed hook, so a block
+    /// ends with status 0 and only a hard shim failure ends with 2.
+    Reply,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +107,19 @@ pub enum TimeoutUnit {
     Seconds,
 }
 
+/// Where the agent loads a hook from, and so what the installer writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum HookInstallLayout {
+    /// Entries merged into one JSON hooks file at `config_rel`.
+    #[default]
+    JsonFile,
+    /// One executable per event in the directory `config_rel`, named after the event.
+    PerEventExecutable,
+    /// One script module at `config_rel` that the agent loads as a plugin.
+    PluginModule,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentFlagMode {
@@ -115,6 +151,7 @@ pub struct HookFormat {
     pub default_event: String,
     pub event_hints: Vec<String>,
     pub tool_hints: Vec<String>,
+    pub block_signal: BlockSignal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +162,10 @@ pub struct HookSpec {
     pub config_format: String,
     pub root_key: String,
     pub version_field: Option<u32>,
+    pub install_layout: HookInstallLayout,
+    /// Name of the embedded script in `packs/catalogue/hook-scripts/` that the installer writes
+    /// for the `per-event-executable` and `plugin-module` layouts.
+    pub script: Option<String>,
     pub entry_style: HookEntryStyle,
     pub matcher: Option<String>,
     pub entry_name: Option<String>,
@@ -211,6 +252,7 @@ impl HookResponseFormat {
             "continue-permission" => Some(Self::ContinuePermission),
             "decision-reason" => Some(Self::DecisionReason),
             "permission-decision" => Some(Self::PermissionDecision),
+            "cancel-flag" => Some(Self::CancelFlag),
             _ => None,
         }
     }
@@ -221,7 +263,19 @@ impl HookResponseFormat {
             Self::HookSpecificOutput
             | Self::ContinuePermission
             | Self::DecisionReason
-            | Self::PermissionDecision => true,
+            | Self::PermissionDecision
+            | Self::CancelFlag => true,
+        }
+    }
+}
+
+impl BlockSignal {
+    #[must_use]
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw {
+            "exit-code" => Some(Self::ExitCode),
+            "reply" => Some(Self::Reply),
+            _ => None,
         }
     }
 }
@@ -235,6 +289,8 @@ impl Default for HookSpec {
             config_format: String::new(),
             root_key: String::new(),
             version_field: None,
+            install_layout: HookInstallLayout::JsonFile,
+            script: None,
             entry_style: HookEntryStyle::MatcherHooks,
             matcher: None,
             entry_name: None,

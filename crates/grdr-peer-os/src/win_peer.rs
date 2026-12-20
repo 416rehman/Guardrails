@@ -527,14 +527,16 @@ mod win_impl {
                 service_account_integrity_rid("S-1-5-18"),
                 SYSTEM_INTEGRITY_RID
             );
-            for svc in ["grdr-daemon", "grdr-engine", "grdr-uplink", "grdr-proxy"] {
-                let sid = grdr_wire::windows_identity::derive_windows_service_sid(svc)
+            let daemon_sid = grdr_wire::windows_identity::derive_windows_service_sid("grdr-daemon")
+                .expect("service sid");
+            assert_eq!(
+                service_account_integrity_rid(&daemon_sid),
+                SYSTEM_INTEGRITY_RID
+            );
+            for retired in ["grdr-engine", "grdr-uplink", "grdr-proxy"] {
+                let sid = grdr_wire::windows_identity::derive_windows_service_sid(retired)
                     .expect("service sid");
-                assert_eq!(
-                    service_account_integrity_rid(&sid),
-                    SYSTEM_INTEGRITY_RID,
-                    "{svc}"
-                );
+                assert_eq!(service_account_integrity_rid(&sid), 0, "{retired}");
             }
             let spooler = grdr_wire::windows_identity::derive_windows_service_sid("Spooler")
                 .expect("spooler sid");

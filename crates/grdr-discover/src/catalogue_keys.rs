@@ -60,10 +60,12 @@ const ARTIFACT_KEYS: [&str; 6] = [
     "subagents",
     "transcripts",
 ];
-const HOOK_KEYS: [&str; 22] = [
+const HOOK_KEYS: [&str; 24] = [
     "supported",
     "config_rel",
     "config_format",
+    "install_layout",
+    "script",
     "root_key",
     "version_field",
     "entry_style",
@@ -73,6 +75,7 @@ const HOOK_KEYS: [&str; 22] = [
     "all_events",
     "payload_session_keys",
     "response_format",
+    "block_signal",
     "observe_response",
     "modify_field",
     "default_event",
@@ -80,7 +83,6 @@ const HOOK_KEYS: [&str; 22] = [
     "tool_hints",
     "timeout_ms",
     "timeout_unit_secs",
-    "append_agent_flag",
     "fail_mode",
     "mdm_ids",
 ];

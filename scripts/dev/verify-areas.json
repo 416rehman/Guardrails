@@ -73,7 +73,7 @@
       "ignore": "\\.md$",
       "kind": "rust",
       "commands": [
-        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity"]
+        ["cargo", "test", "--locked", "-p", "grdr-core", "-p", "grdr-export", "-p", "grdr-integrations", "-p", "grdr-conformance", "-p", "grdr-identity", "-p", "grdr-hook-capture"]
       ]
     },
     {
