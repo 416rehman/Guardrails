@@ -225,16 +225,15 @@ impl TokenUseLedger {
         &self,
         org_id: &str,
         principal: &str,
-        vendor: &str,
         nonce: &str,
         exp_secs: i64,
         now_secs: i64,
     ) -> Result<(), FedError> {
-        let key = composite_digest("hw_nonce", &[org_id, vendor.trim(), nonce.trim()])?;
+        let key = composite_digest("hw_nonce", &[org_id, nonce.trim()])?;
         let kind = TokenUseKind::HardwareNonce;
         let record = OneTimeUse::new(org_id, principal, kind, key, exp_secs);
         self.consume_key(record, now_secs, || {
-            api_denied("hardware attestation nonce replay rejected")
+            super::enrol_gate::challenge_refused("the enrolment challenge was already answered")
         })
         .await
     }

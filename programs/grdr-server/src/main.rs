@@ -29,6 +29,7 @@ mod cors;
 mod demo;
 #[cfg(any(test, feature = "demo-seed"))]
 mod demo_devices;
+mod detect;
 mod device_auth;
 #[cfg(test)]
 mod device_auth_hardening_tests;
@@ -41,10 +42,15 @@ mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
 mod feed;
+mod fleet_key;
+#[cfg(test)]
+mod fleet_key_tests;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
 mod http_routes;
+#[cfg(test)]
+mod inventory_totals_tests;
 mod listeners;
 #[cfg(test)]
 mod operator_ha_pg_tests;
@@ -78,9 +84,8 @@ mod wire_headers;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
-use grdr_server_config::BootReferences;
+use grdr_server_config::{BootReferences, DatabaseReferences};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -146,7 +151,7 @@ async fn main() -> ExitCode {
         ca_pem,
     } = match boot.resolve_references(
         args.postgres_dsn.map(SecretToken::expose_for_boot),
-        args.postgres_operator_dsn.map(SecretToken::expose_for_boot),
+        args.operator_postgres_dsn.map(SecretToken::expose_for_boot),
         args.api_token.map(SecretToken::expose_for_boot),
         args.operator_token.map(SecretToken::expose_for_boot),
         args.enroll_token.map(SecretToken::expose_for_boot),
@@ -159,13 +164,20 @@ async fn main() -> ExitCode {
         }
     };
 
-    if let Err(err) = boot
-        .validate_storage(database_dsn.is_some())
-        .and_then(|()| boot.validate_operator_database(operator_database_dsn.is_some()))
-    {
+    if let Err(err) = boot.validate_storage(DatabaseReferences {
+        runtime: database_dsn.is_some(),
+        operator: operator_database_dsn.is_some(),
+    }) {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
         return ExitCode::FAILURE;
     }
+    let keys_config = match boot.read_keys_config(&crate::boot_config::verify_boot_file_trust) {
+        Ok(text) => text,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid boot configuration reference");
+            return ExitCode::FAILURE;
+        }
+    };
     let profile = boot.profile;
     let backend = match StorageBackend::from_profile_flags(
         profile,
@@ -212,6 +224,7 @@ async fn main() -> ExitCode {
             ca_pem: ca_pem.as_deref(),
             bus_credentials: bus_credentials.as_deref().map(String::as_str),
             object_store_endpoint: boot.object_store.endpoint.as_deref(),
+            keys_config: keys_config.as_deref(),
         },
     ) {
         Ok(s) => s,
@@ -241,16 +254,7 @@ async fn main() -> ExitCode {
             }
         };
     }
-    info!(
-        deployment_id = %state.fleet_replies.deployment_id(),
-        fleet_key_id = %state.signing_key.key_id(),
-        fleet_key_fingerprint = %grdr_wire::enrolment_file::key_fingerprint(&state.signing_key.public_key_b64()).unwrap_or_default(),
-        pinned_key = %state
-            .signing_key
-            .public_info_for(&KeyPurpose::fleet_delegable())
-            .pinned_spec(),
-        "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
-    );
+    state.announce_fleet_trust();
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }

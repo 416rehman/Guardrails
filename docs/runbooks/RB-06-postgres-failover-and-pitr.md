@@ -16,7 +16,7 @@ rpo: 5m
 
 1. Promote synchronous standby when primary is dead and confirm fencing token epoch increments (`FencingToken`).
 2. For logical corruption or accidental DDL, initialize a clean PostgreSQL 18 cluster from WAL archive up to target PITR timestamp immediately prior to fault.
-3. Run `grdr server preflight --profile ha --strict --postgres-dsn <DSN> --postgres-operator-dsn <OPERATOR_DSN> --json` before directing `grdr-server` connection pools to the promoted cluster.
+3. Run `grdr server preflight --profile ha --strict --postgres-dsn <DSN> --operator-postgres-dsn <operator DSN> --json` before directing `grdr-server` connection pools to the promoted cluster.
 
 ## Verification
 

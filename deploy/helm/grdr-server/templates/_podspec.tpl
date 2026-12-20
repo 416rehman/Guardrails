@@ -307,7 +307,7 @@ volumes:
     secretKeyRef:
       name: {{ trim .Values.storage.database.existingSecret }}
       key: {{ .Values.storage.database.urlKey }}
-- name: GRDR_POSTGRES_OPERATOR_DSN
+- name: GRDR_OPERATOR_POSTGRES_DSN
   valueFrom:
     secretKeyRef:
       name: {{ trim .Values.storage.database.existingSecret }}

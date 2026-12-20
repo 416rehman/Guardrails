@@ -12,9 +12,7 @@ mod jobs;
 mod jobs_lease;
 mod jobs_transfer;
 pub mod migrations;
-mod operator_role;
-#[cfg(test)]
-mod operator_role_tests;
+mod operator_store;
 mod outbox;
 mod outbox_import;
 mod outbox_metadata;
@@ -24,7 +22,7 @@ mod repos;
 mod repos_core;
 mod repos_kv;
 mod repos_token_use;
-mod runtime_role;
+mod role_checks;
 mod schema_credentials;
 mod schema_pg;
 mod scram;
@@ -46,7 +44,7 @@ pub use dialect::{
     rls_write_statements,
 };
 pub use migrations::POSTGRES_MIGRATIONS;
-pub use operator_role::{OPERATOR_DATABASE_ROLE, check_operator_connection, verify_operator_role};
+pub use operator_store::{PairingIdentity, PostgresOperatorStore};
 pub use outbox::{
     OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
 };
@@ -59,8 +57,7 @@ pub use outbox_seal::{
     protected_data_error as outbox_protected_data_error,
 };
 pub use pool::{PgConnectionPool, PgPoolStats};
-pub use runtime_role::inspect_postgres_runtime_schema;
-pub use schema_pg::inspect_postgres_schema;
+pub use schema_pg::{inspect_postgres_runtime_schema, inspect_postgres_schema};
 pub use store::PostgresRelationalStore;
 pub use tls::tls_server_end_point_binding;
 pub use transport_policy::PostgresCaSource;
@@ -875,7 +872,7 @@ mod tests {
         assert!(outbox.contains("privilege_type NOT IN ('SELECT', 'INSERT')"));
         assert!(outbox.contains("privilege_type NOT IN ('USAGE', 'SELECT')"));
 
-        let runtime_sql = runtime_role::runtime_role_sql_for_test();
+        let runtime_sql = role_checks::runtime_role_sql_for_test();
         assert!(runtime_sql.contains("'outbox_schedule'"));
         assert!(runtime_sql.contains("'token_use_schedule'"));
         assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
@@ -891,10 +888,6 @@ mod tests {
                 .contains("current_setting(''grdr.realm''::text, true) = ''operator''::text")
         );
         assert!(runtime_sql.contains("extra_pol.polname <> 'operator_kv_realm_rls'"));
-        assert!(runtime_sql.contains("SELECT FROM pg_class AS op_kv"));
-        assert!(
-            runtime_sql.contains("'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES'")
-        );
         assert!(runtime_sql.contains("pg_database AS db"));
         assert!(runtime_sql.contains("db.datdba"));
         assert!(runtime_sql.contains("has_database_privilege(reachable.oid, db.oid, 'CREATE')"));

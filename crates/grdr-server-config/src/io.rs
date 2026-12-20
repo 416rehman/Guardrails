@@ -52,7 +52,7 @@ impl BootConfig {
         Ok((database_dsn, ca_pem))
     }
 
-    /// Resolves the DSN of the Operator Plane's own database login.
+    /// Resolves the operator realm's PostgreSQL DSN, which logs in as its own database role.
     pub fn resolve_operator_database(
         &self,
         operator_database_dsn: Option<Zeroizing<String>>,
@@ -61,7 +61,7 @@ impl BootConfig {
         resolve_secret(
             "operator PostgreSQL DSN",
             operator_database_dsn,
-            self.database_operator_dsn_file.as_deref(),
+            self.operator_database_dsn_file.as_deref(),
             trust,
         )
     }
@@ -153,6 +153,15 @@ impl BootConfig {
                 read_bounded_into(path, BootFileKind::BootConfig, &mut raw, trust)?;
                 Ok(raw)
             })
+            .transpose()
+    }
+
+    /// Reads the Keys back end settings file after verifying type, trust, and size limits.
+    /// `None` means the server keeps its `local` root key in the state directory.
+    pub fn read_keys_config(&self, trust: BootFileTrust<'_>) -> Result<Option<String>, CodedError> {
+        self.keys_config_file
+            .as_deref()
+            .map(|path| read_trusted_file(path, BootFileKind::BootConfig, trust))
             .transpose()
     }
 

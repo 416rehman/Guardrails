@@ -964,6 +964,7 @@ dependencies = [
  "grdr-model",
  "grdr-ports",
  "grdr-schema",
+ "grdr-session-join",
  "grdr-strings",
  "jiff 1.1.1",
  "serde",
@@ -1125,6 +1126,7 @@ dependencies = [
  "grdr-conformance",
  "grdr-core",
  "grdr-fastpath",
+ "grdr-hook-capture",
  "grdr-llm-proto",
  "grdr-mcp-proto",
  "grdr-model",
@@ -1137,6 +1139,16 @@ dependencies = [
  "jiff 1.1.1",
  "libfuzzer-sys",
  "serde_json",
+]
+
+[[package]]
+name = "grdr-hook-capture"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-schema",
+ "thiserror",
 ]
 
 [[package]]
@@ -1447,6 +1459,18 @@ dependencies = [
  "thiserror",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "grdr-session-join"
+version = "0.1.0"
+dependencies = [
+ "grdr-crypto",
+ "grdr-discover",
+ "grdr-model",
+ "grdr-schema",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

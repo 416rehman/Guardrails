@@ -36,6 +36,15 @@ jobs:
       systems: ${{ steps.plan.outputs.systems }}
       run: ${{ steps.plan.outputs.run }}
       rust: ${{ steps.plan.outputs.rust }}
+      pkcs11: ${{ steps.plan.outputs.pkcs11 }}
+      postgres: ${{ steps.plan.outputs.postgres }}
+      desktop: ${{ steps.plan.outputs.desktop }}
+      windows_driver: ${{ steps.plan.outputs.windows_driver }}
+      deny: ${{ steps.plan.outputs.deny }}
+      vet_unsafe: ${{ steps.plan.outputs.vet_unsafe }}
+      tools: ${{ steps.plan.outputs.tools }}
+      proto: ${{ steps.plan.outputs.proto }}
+      qa_e2e: ${{ steps.plan.outputs.qa_e2e }}
       check_release: ${{ steps.plan.outputs.check_release }}
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -67,6 +76,7 @@ jobs:
           python3 -I -B deploy/release/ceremony_tools.py check-workflows
           python3 -I -B security/advisories/generate_advisories.py --check-dir security/advisories/records
           python3 -I -B security/advisories/test_advisories.py -v
+          python3 -I -B -m unittest discover -s .github/actions/ci-scope -p "test_*.py" -v
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,8 +92,62 @@ jobs:
           if [ "$visibility" = public ]; then systems="$ALL_SYSTEMS"; fi
           run=true
           if [ "$EVENT" = schedule ] && [ "$visibility" != public ]; then run=false; fi
-          rust=false
-          if compgen -G "crates/*/Cargo.toml" > /dev/null || compgen -G "programs/*/Cargo.toml" > /dev/null; then rust=true; fi
+          rust=true
+          pkcs11=true
+          postgres=true
+          desktop=true
+          windows_driver=true
+          deny=true
+          vet_unsafe=true
+          tools=true
+          proto=true
+          qa_e2e=true
+          if [ "$EVENT" = pull_request ]; then
+            scope_out=""
+            status=0
+            scope_out=$(python3 -I -B .github/actions/ci-scope/ci_scope.py \
+              --mode verify \
+              --diff "$PR_BASE" "$PR_HEAD") || status=$?
+            if [ "$status" -eq 0 ]; then
+              parsed_ok=true
+              declare -A parsed=()
+              while IFS='=' read -r k v; do
+                if [ "$v" = true ] || [ "$v" = false ]; then
+                  parsed["$k"]="$v"
+                fi
+              done <<< "$scope_out"
+              for key in rust pkcs11 postgres desktop windows_driver deny vet_unsafe tools proto qa_e2e; do
+                if [ -z "${parsed[$key]:-}" ]; then
+                  parsed_ok=false
+                  break
+                fi
+              done
+              if [ "$parsed_ok" = true ]; then
+                rust="${parsed[rust]}"
+                pkcs11="${parsed[pkcs11]}"
+                postgres="${parsed[postgres]}"
+                desktop="${parsed[desktop]}"
+                windows_driver="${parsed[windows_driver]}"
+                deny="${parsed[deny]}"
+                vet_unsafe="${parsed[vet_unsafe]}"
+                tools="${parsed[tools]}"
+                proto="${parsed[proto]}"
+                qa_e2e="${parsed[qa_e2e]}"
+              else
+                echo "::warning::Incomplete ci_scope output; running all verify jobs"
+              fi
+            else
+              echo "::warning::Cannot evaluate PR paths for verify scope (exit $status); running all verify jobs"
+            fi
+          fi
+          if ! compgen -G "crates/*/Cargo.toml" > /dev/null && ! compgen -G "programs/*/Cargo.toml" > /dev/null; then
+            rust=false
+            pkcs11=false
+            postgres=false
+            deny=false
+            vet_unsafe=false
+            qa_e2e=false
+          fi
           check_release=true
           if [ "$EVENT" = pull_request ]; then
             status=0
@@ -100,6 +164,15 @@ jobs:
             echo "systems=$systems"
             echo "run=$run"
             echo "rust=$rust"
+            echo "pkcs11=$pkcs11"
+            echo "postgres=$postgres"
+            echo "desktop=$desktop"
+            echo "windows_driver=$windows_driver"
+            echo "deny=$deny"
+            echo "vet_unsafe=$vet_unsafe"
+            echo "tools=$tools"
+            echo "proto=$proto"
+            echo "qa_e2e=$qa_e2e"
             echo "check_release=$check_release"
           } >> "$GITHUB_OUTPUT"
 
@@ -176,7 +249,7 @@ jobs:
 
   pkcs11-softhsm:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.pkcs11 == 'true'
     name: PKCS#11 helper against SoftHSM2 (ubuntu-26.04)
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -213,7 +286,7 @@ jobs:
 
   postgres-live:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.postgres == 'true'
     name: PostgreSQL live one-time token ledger tests (ubuntu-26.04)
     runs-on: ubuntu-26.04
     timeout-minutes: 45
@@ -249,14 +322,11 @@ jobs:
           sudo systemctl start postgresql
           owner_pw=$(openssl rand -hex 24)
           runtime_pw=$(openssl rand -hex 24)
-          operator_pw=$(openssl rand -hex 24)
           echo "::add-mask::$owner_pw"
           echo "::add-mask::$runtime_pw"
-          echo "::add-mask::$operator_pw"
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -q -v owner_pw="$owner_pw" -v runtime_pw="$runtime_pw" -v operator_pw="$operator_pw" <<'SQL'
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -q -v owner_pw="$owner_pw" -v runtime_pw="$runtime_pw" <<'SQL'
           CREATE ROLE grdr_owner LOGIN SUPERUSER PASSWORD :'owner_pw';
           CREATE ROLE grdr_runtime LOGIN PASSWORD :'runtime_pw';
-          CREATE ROLE grdr_operator LOGIN PASSWORD :'operator_pw';
           CREATE DATABASE guardrails OWNER grdr_owner;
           \connect guardrails
           ALTER DEFAULT PRIVILEGES FOR ROLE grdr_owner
@@ -270,7 +340,7 @@ jobs:
 
   postgres-outbox-live:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.postgres == 'true'
     name: Outbox tests against PostgreSQL 18 (ubuntu-26.04)
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -300,7 +370,7 @@ jobs:
 
   desktop:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.desktop == 'true'
     name: desktop console fmt, clippy and tests (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 45
@@ -333,7 +403,7 @@ jobs:
 
   windows-driver:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.windows_driver == 'true'
     name: Windows driver fmt, clippy, tests and WDK build (windows-2025)
     runs-on: windows-2025
     timeout-minutes: 45
@@ -375,7 +445,7 @@ jobs:
 
   deny:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.deny == 'true'
     name: cargo-deny
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -530,7 +600,7 @@ jobs:
 
   cargo-vet-and-unsafe:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.vet_unsafe == 'true'
     name: Supply-chain vet store and trust-core unsafe checks
     runs-on: ubuntu-26.04
     timeout-minutes: 25
@@ -563,7 +633,7 @@ jobs:
 
   tools:
     needs: plan
-    if: needs.plan.outputs.run == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.tools == 'true'
     name: tools (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -622,7 +692,7 @@ jobs:
 
   proto:
     needs: plan
-    if: needs.plan.outputs.run == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.proto == 'true'
     name: proto lint, breaking and drift (ubuntu-26.04)
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -686,7 +756,7 @@ jobs:
 
   qa-e2e:
     needs: plan
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.rust == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.qa_e2e == 'true'
     name: web console Playwright E2E (live grdr-server)
     runs-on: ubuntu-26.04
     timeout-minutes: 30

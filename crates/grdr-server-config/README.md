@@ -12,13 +12,17 @@ where export secrets live in the OS keystore and environment, `outbox_key` reads
 file, `outbox_queries` shares the pending-job and event-feed SQL rules, and `outbox_sink` names where a destination keeps its sink and event feed streams, for the same reason. A cluster server refuses
 a database an embedded import has not finished (`GRDR-STORE-0004`).
 
-The operator audit anchor (`operator-audit.anchor`) is one of those files: the signed count of operator audit entries the server has seen, kept outside the database so a database rollback cannot hide an audit rollback. `storage.database.operator_dsn_file` names the DSN of the `grdr_operator` login the Operator Plane connects as; `ha` and `distributed` require it.
+The operator audit anchor (`operator-audit.anchor`) is one of those files: the signed count of operator audit entries the server has seen, kept outside the database so a database rollback cannot hide an audit rollback. `storage.database.operator_dsn_file` (`GRDR_OPERATOR_POSTGRES_DSN_FILE` / `GRDR_OPERATOR_POSTGRES_DSN`) names the DSN of the `grdr_operator` login the Operator Plane connects as; `ha` and `distributed` require it.
 
 `identity` resolves the deployment identity directory (the data directory for
 `embedded`, the cluster state directory for `ha` and `distributed`) and reads or
 creates the deployment id in it. The server adopts its id there and
 `grdr server keys` binds the online deployment keys to the same id, so the two
 never disagree.
+
+`keys.config_file` names the Keys back end settings (JSON, as `grdr server keys --keys-config`
+takes) the `ha` and `distributed` profiles open their signing key and lake KEK through;
+`BootConfig::read_keys_config` reads it under the same trust checks as the other boot files.
 
 `allowed_origin` checks the browser origins in `server.api.allowed_origins`: an exact
 scheme, host and optional port, or startup stops with `GRDR-BOOT-0002`.

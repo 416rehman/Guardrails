@@ -33,9 +33,10 @@ mod integrity_tests;
 pub(crate) mod kv;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;
-#[cfg(test)]
-mod operator_login_tests;
 mod operator_realm;
+pub(crate) mod org_intel_ops;
+mod org_intel_store;
+mod org_intel_verify;
 mod overview;
 mod persistence;
 mod policy_audit;
@@ -46,6 +47,7 @@ mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
 mod session_evidence;
+pub(crate) use session_evidence::receipt_matches_attempt;
 mod session_ops;
 mod state_types;
 pub(crate) mod support_access;
@@ -139,11 +141,13 @@ pub(crate) mod tls_pins;
 #[cfg(test)]
 mod transport_parity_tests;
 pub(crate) mod users;
-mod write_revision;
+pub(crate) mod write_revision;
 
 #[cfg(test)]
 pub(crate) use persistence::LeaseConfig;
-pub(crate) use persistence::{CODE_STORE_WRITER_STANDBY, EmbeddedStorage};
+pub(crate) use persistence::{
+    CODE_STORE_WRITER_STANDBY, EmbeddedStorage, open_signing_key_and_storage,
+};
 pub(crate) use surfaces_operator::OperatorView;
 
 use std::collections::BTreeMap;
@@ -154,7 +158,7 @@ use jiff::Timestamp;
 use tokio::sync::{RwLock, broadcast};
 use uuid::Uuid;
 
-use grdr_crypto::{AeadKey, SigningKeypair, load_or_create_keypair};
+use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, LiveEvent, Verdict};
 use grdr_ports::ProfileKind;
@@ -165,7 +169,8 @@ use crate::chat::ChatCallbacks;
 #[cfg(any(test, feature = "demo-seed"))]
 use crate::demo;
 use crate::feed::EventFeed;
-use crate::fleet_reply::{FleetReplySigner, load_or_create_deployment_id};
+use crate::fleet_key::FleetKey;
+use crate::fleet_reply::FleetReplySigner;
 use crate::vpa::VpaHooks;
 pub(crate) use connect::CODE_CONNECT_NOT_FOUND;
 pub(crate) use operator_realm::{
@@ -212,6 +217,7 @@ pub struct AppState {
     pub signing_key: SigningKeypair,
     /// Keys the digests enrolment keys are stored as; independent of the fleet signing key.
     pub(crate) enrolment_digest_key: Arc<grdr_crypto::Zeroizing<[u8; grdr_crypto::SECRET_KEY_LEN]>>,
+    pub(crate) fleet_key: Arc<FleetKey>,
     pub(crate) fleet_replies: Arc<FleetReplySigner>,
     pub page_key: AeadKey,
     pub revisions: Arc<RevisionTable>,
@@ -236,6 +242,7 @@ pub struct AppState {
     /// Serialises pending support audit flushes inside one process.
     pub(crate) support_flush_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) tls_rotation: Arc<crate::tls_rotation::TlsRotation>,
+    pub(crate) detect: Arc<crate::detect::DetectHost>,
     pub(crate) activity_reads: Arc<activity_reads::ActivityReadGate>,
     pub(crate) tail_polls: Arc<activity_reads::TailPollGate>,
     /// Makes store snapshots fail, to test what callers do when the store refuses a write.
@@ -245,7 +252,8 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) fail_support_audit: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) operation_waits: Arc<operations::WaitSlots>,
-    pub(crate) write_gate: Arc<write_revision::WriteGate>,
+    pub(crate) console_writes: write_revision::WriteRealm,
+    pub(crate) operator_writes: write_revision::WriteRealm,
     /// Where machines reach this server and the roots its certificate chains to, written into
     /// the enrolment files and MDM scripts the console renders.
     pub(crate) device_endpoint: DeviceEndpoint,
@@ -298,69 +306,7 @@ impl AppState {
         let policy = backend.transport_policy()?;
 
         let now = Timestamp::now();
-        let signing_key = match &backend {
-            StorageBackend::Disk(dir) => load_or_create_keypair(
-                &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in --data-dir.",
-                )
-            })?,
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => load_or_create_keypair(
-                &state_dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in state directory.",
-                )
-            })?,
-            StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed generating ephemeral signing key: {e}"),
-                    "Check OS entropy availability.",
-                )
-            })?,
-        };
-
-        let storage = match &backend {
-            StorageBackend::Disk(dir) => Some(Arc::new(EmbeddedStorage::open(dir)?)),
-            StorageBackend::Memory => None,
-            StorageBackend::Ha {
-                postgres_dsn,
-                operator_dsn,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_ha(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                operator_dsn,
-                policy,
-                trust,
-            )?)),
-            StorageBackend::Distributed {
-                postgres_dsn,
-                operator_dsn,
-                nats_url,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_distributed(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                operator_dsn,
-                nats_url,
-                policy,
-                trust,
-            )?)),
-        };
+        let (signing_key, storage) = open_signing_key_and_storage(&backend, policy, trust)?;
 
         let schema_version = storage
             .as_deref()
@@ -400,6 +346,14 @@ impl AppState {
             data.respond = respond;
         }
         data.respond.validate_on_restore()?;
+        if let Some(store) = &storage {
+            let mut org_ids = std::collections::BTreeSet::new();
+            org_ids.insert(crate::auth::DEFAULT_TENANT.to_owned());
+            org_ids.extend(data.respond.device_orgs.values().cloned());
+            org_ids.extend(data.respond.session_orgs.values().cloned());
+            org_ids.extend(data.detections.org_layers.keys().cloned());
+            data.detections.detect = store.load_detect_states(&org_ids)?;
+        }
 
         match seed {
             SeedMode::Empty => {}
@@ -426,25 +380,28 @@ impl AppState {
         )?);
         let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
         data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
-        let fleet_replies = Arc::new(FleetReplySigner::new(load_or_create_deployment_id(
-            identity_dir,
-            limits.server.keys.max_deployment_id_bytes,
-        )?));
+        let (fleet_key, deployment_id) =
+            FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
+        let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
         let enrolment_digest_key = Arc::new(deployment_credentials::load_enrolment_digest_key(
             identity_dir,
         )?);
         let role_cache = Arc::new(crate::access::RoleCache::from_limits(
             &limits.server.tenancy,
         ));
-        let write_gate = Arc::new(write_revision::WriteGate::new(
+        let console_writes =
+            write_revision::WriteRealm::new(kv.clone(), limits.server.rpc.write_lock_stripes);
+        let operator_writes = write_revision::WriteRealm::new(
+            operator_kv.clone(),
             limits.server.rpc.write_lock_stripes,
-        ));
+        );
         #[cfg(any(test, feature = "demo-seed"))]
         let demo_devices = if matches!(seed, SeedMode::Demo) {
             data.devices.clone()
         } else {
             Vec::new()
         };
+        let detect = Arc::new(crate::detect::DetectHost::load(&limits.server.detect)?);
         let state = Self {
             limits: Arc::new(limits),
             defaults,
@@ -457,6 +414,7 @@ impl AppState {
             support_request_gate: Arc::new(tokio::sync::Mutex::new(())),
             support_flush_gate: Arc::new(tokio::sync::Mutex::new(())),
             tls_rotation: Arc::default(),
+            detect,
             activity_reads: Arc::default(),
             tail_polls: Arc::default(),
             #[cfg(test)]
@@ -464,7 +422,8 @@ impl AppState {
             #[cfg(test)]
             fail_support_audit: Arc::default(),
             operation_waits: Arc::default(),
-            write_gate,
+            console_writes,
+            operator_writes,
             inner: Arc::new(RwLock::new(data)),
             live_tx,
             storage,
@@ -474,6 +433,7 @@ impl AppState {
             outbox_key_file: None,
             signing_key,
             enrolment_digest_key,
+            fleet_key: Arc::new(fleet_key),
             fleet_replies,
             page_key,
             revisions: Arc::new(RevisionTable::new()),

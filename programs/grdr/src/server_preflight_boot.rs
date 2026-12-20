@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::str::FromStr;
 
 use clap::Args;
 use grdr_model::CodedError;
 use grdr_server_config::outbox_key::OutboxKeyError;
 use grdr_server_config::{
     BOOT_CONFIG_PATH_ENV, BootConfig, BootFileKind, BootSettings, CODE_BOOT_CONFIG_INVALID,
-    CODE_BOOT_CONFIG_UNREADABLE,
+    CODE_BOOT_CONFIG_UNREADABLE, DatabaseReferences,
 };
 use zeroize::Zeroizing;
 
@@ -18,6 +20,10 @@ use crate::server_preflight::{
     DiskHeadroomProbe, ObjectStoreDataProbe, PgClockProbe, PreflightOptions, S3AddressingStyle,
     env_ssl_cert_file, run_boot_config_failure, run_preflight,
 };
+
+/// Connection string cleared from memory on drop and redacted in debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SecretDsn(Zeroizing<String>);
 
 #[derive(Debug, Args)]
 // grdr:allow-s4 independent clap CLI switches, no lifecycle
@@ -42,11 +48,10 @@ pub struct PreflightArgs {
     backup_dir: Option<PathBuf>,
 
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
-    postgres_dsn: Option<String>,
+    postgres_dsn: Option<SecretDsn>,
 
-    /// The Operator Plane's own PostgreSQL login (`grdr_operator`).
-    #[arg(long, env = "GRDR_POSTGRES_OPERATOR_DSN", hide_env_values = true)]
-    postgres_operator_dsn: Option<String>,
+    #[arg(long, env = "GRDR_OPERATOR_POSTGRES_DSN", hide_env_values = true)]
+    operator_postgres_dsn: Option<SecretDsn>,
 
     /// Overrides `storage.bus.url`.
     #[arg(long)]
@@ -116,6 +121,40 @@ struct ResolvedPreflightBoot {
     ssl_cert_file: Option<PathBuf>,
 }
 
+impl SecretDsn {
+    pub(crate) fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub(crate) fn into_zeroizing(self) -> Zeroizing<String> {
+        self.0
+    }
+
+    pub(crate) fn to_zeroizing(&self) -> Zeroizing<String> {
+        self.0.clone()
+    }
+}
+
+impl fmt::Debug for SecretDsn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl From<String> for SecretDsn {
+    fn from(value: String) -> Self {
+        Self(Zeroizing::new(value))
+    }
+}
+
+impl FromStr for SecretDsn {
+    type Err = std::convert::Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(Zeroizing::new(value.to_owned())))
+    }
+}
+
 impl PreflightArgs {
     fn boot_overrides(&self) -> [(&'static str, Option<&str>); 9] {
         [
@@ -165,8 +204,10 @@ impl PreflightArgs {
             read_outbox_key(path)?;
         }
         let references = boot.resolve_references(
-            self.postgres_dsn.clone().map(Zeroizing::new),
-            self.postgres_operator_dsn.clone().map(Zeroizing::new),
+            self.postgres_dsn.as_ref().map(SecretDsn::to_zeroizing),
+            self.operator_postgres_dsn
+                .as_ref()
+                .map(SecretDsn::to_zeroizing),
             env("GRDR_API_TOKEN").map(Zeroizing::new),
             env("GRDR_OPERATOR_TOKEN").map(Zeroizing::new),
             env("GRDR_ENROLL_TOKEN").map(Zeroizing::new),
@@ -190,22 +231,17 @@ pub fn run_preflight_command(args: &PreflightArgs) -> ExitCode {
         Ok(resolved) => resolved,
         Err(err) => return run_boot_config_failure(&err, args.json),
     };
-    if let Err(err) = resolved
-        .boot
-        .validate_storage(resolved.postgres_dsn.is_some())
-        .and_then(|()| {
-            resolved
-                .boot
-                .validate_operator_database(resolved.operator_postgres_dsn.is_some())
-        })
-    {
+    if let Err(err) = resolved.boot.validate_storage(DatabaseReferences {
+        runtime: resolved.postgres_dsn.is_some(),
+        operator: resolved.operator_postgres_dsn.is_some(),
+    }) {
         return run_boot_config_failure(&err, args.json);
     }
     let mut opts = PreflightOptions::for_profile(resolved.boot.profile.as_str());
     opts.data_dir = resolved.boot.data_dir.as_deref();
     opts.backup_dir = args.backup_dir.as_deref();
     opts.postgres_dsn = resolved.postgres_dsn.as_deref().map(String::as_str);
-    opts.operator_dsn = resolved
+    opts.operator_postgres_dsn = resolved
         .operator_postgres_dsn
         .as_deref()
         .map(String::as_str);
@@ -392,7 +428,7 @@ mod tests {
                 CODE_BOOT_CONFIG_INVALID,
             ),
             (
-                "kms-no-endpoint",
+                "removed-keys-backend",
                 "[keys]\nbackend = \"kms\"\n",
                 CODE_BOOT_CONFIG_INVALID,
             ),
@@ -532,7 +568,15 @@ mod tests {
         let args = parse(&["--config", valid_cfg.to_str().unwrap()]);
         let resolved = args.resolve_all(&no_env, None).unwrap();
         assert_eq!(resolved.boot.outbox_key_file, Some(valid_key.clone()));
-        assert!(resolved.boot.validate_storage(true).is_ok());
+        assert!(
+            resolved
+                .boot
+                .validate_storage(DatabaseReferences {
+                    runtime: true,
+                    operator: true,
+                })
+                .is_ok()
+        );
 
         let ha_without_key = write_boot_file(
             "ha-no-outbox-key",
@@ -544,6 +588,8 @@ mod tests {
                 ha_without_key.to_str().unwrap(),
                 "--postgres-dsn",
                 "postgres://grdr@db.example.invalid/grdr?sslmode=verify-full",
+                "--operator-postgres-dsn",
+                "postgres://grdr_operator@db.example.invalid/grdr?sslmode=verify-full",
                 "--json"
             ])),
             ExitCode::FAILURE
@@ -629,5 +675,25 @@ mod tests {
         );
         // Embedded without --strict yields Warn -> ExitCode::SUCCESS when upgrade-path passes.
         assert_eq!(run_preflight_command(&stepped), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn preflight_args_debug_redacts_dsns() {
+        let mut pw_raw = [0u8; 12];
+        grdr_crypto::fill_random(&mut pw_raw).unwrap();
+        let pw = grdr_crypto::encode_lower_hex(&pw_raw);
+        let op_pw = format!("op-{pw}");
+        let args = parse(&[
+            "--postgres-dsn",
+            &format!("postgres://grdr:{pw}@db.example.invalid/grdr?sslmode=verify-full"),
+            "--operator-postgres-dsn",
+            &format!(
+                "postgres://grdr_operator:{op_pw}@db.example.invalid/grdr?sslmode=verify-full"
+            ),
+        ]);
+        let dbg = format!("{args:?}");
+        assert!(!dbg.contains(&pw));
+        assert!(!dbg.contains(&op_pw));
+        assert!(dbg.contains("[REDACTED]"));
     }
 }

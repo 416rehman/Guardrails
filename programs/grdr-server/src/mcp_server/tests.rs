@@ -253,6 +253,8 @@ async fn mcp_secrecy_untrusted_wrapping_and_propose_only_mutations() {
     // Direct policy / grant / privacy RPCs via call_read_method are blocked!
     for blocked_rpc in [
         "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
+        "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
         "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
         "/grdr.api.tenancy.v1alpha1.UserService/UpdatePrivacyConfig",
     ] {
@@ -983,6 +985,7 @@ async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devic
             transport: "stdio".into(),
             command: "npx".into(),
             source_agent: format!("agent-{marker}"),
+            source_agents: vec![format!("agent-{marker}")],
             config_path: "/etc/mcp.json".into(),
             pinned: true,
         }],
@@ -993,6 +996,7 @@ async fn mcp_inventory_and_coverage_isolate_tenants_and_exclude_unenrolled_devic
             kind_other: None,
             scope: ArtifactScope::User,
             source_agent: format!("agent-{marker}"),
+            source_agents: vec![format!("agent-{marker}")],
             path: "/home/user/.claude/skills/test".into(),
             content_digest: "sha256:00".into(),
             file_count: 1,

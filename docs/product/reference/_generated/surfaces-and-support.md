@@ -30,7 +30,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (53)
+## Registered Surfaces (55)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
@@ -41,6 +41,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-core` | `experimental` | `Pure evaluation, session state, fastpath compilation, and audit chain verification; Cedar types tracked.` |
 | `grdr-crypto` | `experimental` | `Sole workspace consumer of sha2, ed25519-dalek, chacha20poly1305, and getrandom.` |
 | `grdr-discover` | `experimental` | `Sans-IO 4-pass agent discovery and bounded pure-Rust YAML 1.2 subset parser.` |
+| `grdr-session-join` | `experimental` | `Rule-free session/process/hook correlation, depth-bounded lineage graph, and outward pseudonyms.` |
 | `grdr-fastpath` | `experimental` | `no_std floor evaluator and bounded field scanner.` |
 | `grdr-compat` | `experimental` | `Protocol and bundle compatibility range resolver.` |
 | `grdr-llm-proto` | `experimental` | `Model-provider metadata extraction without raw prompt retention.` |
@@ -51,6 +52,7 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-ports-testkit` | `experimental` | `In-memory conformance suite and adapters for port implementers.` |
 | `grdr-wire` | `experimental` | `IPC/uplink framing, Ed25519 envelopes, and replay protection.` |
 | `grdr-strings` | `experimental` | `ICU4X localization runtime and MessageFormat2 token formatting.` |
+| `grdr-hook-capture` | `experimental` | `Capture-only hook stdin parser, classifier, and native observe_response table.` |
 | `grdr-mcp-relay` | `experimental` | `Decision-free stdio and Streamable HTTP/SSE MCP relay with pass-through call observation.` |
 | `grdr-messages` | `internal` | `Generated typed language token accessors from contracts/interface/.` |
 | `grdr-ui-model` | `experimental` | `Desktop/tray view-models and intents over MessageRef tokens.` |

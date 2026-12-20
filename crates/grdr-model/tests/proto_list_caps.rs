@@ -5,7 +5,7 @@ use grdr_model::KeyPurpose;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::proto_conv::{
     capped_collect, proto_to_artifact, proto_to_attempt, proto_to_device, proto_to_key,
-    proto_to_pack, proto_to_rule_match,
+    proto_to_mcp, proto_to_pack, proto_to_rule_match,
 };
 use grdr_proto::common as pb;
 use grdr_schema::limits::{ModelRepeatedItemLimits, load_embedded_limits};
@@ -210,6 +210,46 @@ fn run_attempt_caps() -> Result<(), String> {
     )
 }
 
+fn run_source_agent_caps() -> Result<(), String> {
+    let cap = to_len(caps()?.device_agents)?;
+    let agents = |n: usize| vec!["Claude Code".to_owned(); n];
+
+    check_len(
+        proto_to_artifact(pb::ArtifactEntry {
+            source_agents: agents(cap),
+            ..Default::default()
+        })?
+        .source_agents
+        .len(),
+        cap,
+        "artifact.source_agents",
+    )?;
+    check_over_limit(
+        proto_to_artifact(pb::ArtifactEntry {
+            source_agents: agents(cap.saturating_add(1)),
+            ..Default::default()
+        }),
+        "artifact.source_agents",
+    )?;
+    check_len(
+        proto_to_mcp(pb::McpServerEntry {
+            source_agents: agents(cap),
+            ..Default::default()
+        })?
+        .source_agents
+        .len(),
+        cap,
+        "mcp_server.source_agents",
+    )?;
+    check_over_limit(
+        proto_to_mcp(pb::McpServerEntry {
+            source_agents: agents(cap.saturating_add(1)),
+            ..Default::default()
+        }),
+        "mcp_server.source_agents",
+    )
+}
+
 fn run_artifact_and_key_caps() -> Result<(), String> {
     let limits = caps()?;
 
@@ -285,4 +325,47 @@ fn proto_to_attempt_caps_secondary_actions() {
 fn proto_to_artifact_and_key_cap_their_repeated_fields() {
     let res = run_artifact_and_key_caps();
     assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn proto_to_artifact_and_mcp_cap_their_source_agent_lists() {
+    let res = run_source_agent_caps();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn proto_to_attempt_and_receipt_reject_bad_event_ids() {
+    use grdr_model::proto_conv::proto_to_receipt;
+
+    let max = grdr_schema::limits::load_embedded_limits()
+        .unwrap()
+        .server
+        .detect
+        .max_id_bytes;
+    let oversized = "a".repeat(max.saturating_add(1));
+    for bad in [oversized.as_str(), "bad id", "bad\nid", "bad\u{202E}id"] {
+        assert!(
+            proto_to_attempt(pb::ActionAttempt {
+                id: bad.to_owned(),
+                ..Default::default()
+            })
+            .is_err(),
+            "attempt id `{bad}` must be rejected"
+        );
+        assert!(
+            proto_to_receipt(pb::DecisionReceipt {
+                attempt_id: bad.to_owned(),
+                ..Default::default()
+            })
+            .is_err(),
+            "receipt attempt_id `{bad}` must be rejected"
+        );
+    }
+    assert!(
+        proto_to_attempt(pb::ActionAttempt {
+            id: "att_01-ok.v2:9".to_owned(),
+            ..Default::default()
+        })
+        .is_ok()
+    );
 }

@@ -7,6 +7,8 @@ mod bus;
 mod copy;
 #[path = "server_migrate_jobs.rs"]
 mod jobs;
+#[path = "server_migrate_keys.rs"]
+mod keys;
 #[path = "server_migrate_outbox.rs"]
 mod outbox;
 #[path = "server_migrate_outbox_stream.rs"]
@@ -70,11 +72,14 @@ pub struct MigrateOptions<'a> {
     /// The cluster's `storage.object_store.dir`.
     pub target_object_store_dir: Option<&'a Path>,
     pub postgres_dsn: Option<&'a str>,
-    /// The cluster's operator login (`grdr_operator`), which the operator realm's rows go through.
-    pub operator_dsn: Option<&'a str>,
+    /// The cluster's operator realm DSN, which logs in as the only role granted `operator_kv`.
+    pub operator_postgres_dsn: Option<&'a str>,
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
     pub ca_pem: Option<&'a str>,
+    /// The cluster's Keys back end settings (`keys.config_file`); unset means a `local` root
+    /// key that moves into the cluster's state directory with the other state.
+    pub keys_config: Option<&'a str>,
     /// The cluster's shared outbox key (`storage.outbox.key_file`).
     pub outbox_key_file: Option<&'a Path>,
     pub dry_run: bool,
@@ -90,6 +95,7 @@ struct Plan {
     /// Read when `outbox_import` is set, and handed to the outbox import when the run
     /// connects.
     outbox_key: Option<AeadKey>,
+    keys: keys::PreparedKeys,
     dirs: ClusterDirs,
     chunk_bytes: usize,
     bus_batch: usize,
@@ -148,6 +154,11 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     let profile = target::parse_target_profile(to)?;
     target::required_targets(profile, opts)?;
     let inventory = source::inspect_source(opts.from_data_dir)?;
+    for (entry, path) in &inventory.entries {
+        if entry.migration == Migration::Keys {
+            keys::plan_entry(entry, path)?;
+        }
+    }
     let dirs = resolve_cluster_dirs(
         opts.target_data_dir.map(Path::to_path_buf),
         opts.target_object_store_dir.map(Path::to_path_buf),
@@ -192,24 +203,25 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     } else {
         None
     };
+    let key_bounds = state::KeyFileBounds {
+        deployment_key_set_bytes: usize::try_from(limits.server.keys.max_deployment_key_set_bytes)
+            .unwrap_or(usize::MAX),
+        root_key_bytes: grdr_keys::max_root_key_file_bytes(
+            limits.server.keys.max_root_key_versions,
+        ),
+    };
+    let keys = keys::prepare(opts.keys_config, limits.server.keys)?;
     let plan = Plan {
         profile,
         inventory,
         outbox,
         outbox_import,
         outbox_key,
+        keys,
         dirs,
         chunk_bytes: limits.server.relational.migration_copy_chunk_bytes,
         bus_batch: limits.server.relational.migration_bus_batch,
-        key_bounds: state::KeyFileBounds {
-            deployment_key_set_bytes: usize::try_from(
-                limits.server.keys.max_deployment_key_set_bytes,
-            )
-            .unwrap_or(usize::MAX),
-            root_key_bytes: grdr_keys::max_root_key_file_bytes(
-                limits.server.keys.max_root_key_versions,
-            ),
-        },
+        key_bounds,
     };
     copy::check_source_tables(plan.source(RELATIONAL_FILE)?)?;
     Ok(plan)
@@ -291,7 +303,7 @@ fn write_targets(
             .raise_fence_floor(jobs::fence_floor(&plan.inventory)?)
             .map(|()| v)
     });
-    let verification = match copied {
+    let mut verification = match copied {
         Ok(v) => v,
         Err(err) => {
             staged.discard();
@@ -314,6 +326,15 @@ fn write_targets(
             ),
             "Inspect the target.",
         )));
+    }
+    // Last before the commit, so a run that stops earlier creates no root key and stores no
+    // wrapped server secret; once import begins, any generated root.key lives in state_dir.
+    match keys::import_into(plan, t, &staged) {
+        Ok(imported) => verification.extend(imported),
+        Err(err) => {
+            staged.discard();
+            return Err(incomplete(err));
+        }
     }
     staged.commit().map_err(incomplete)?;
     for org in orgs {
@@ -363,7 +384,7 @@ fn admit(
     // A cluster server cannot start while an import lease is held, so operator rows under a
     // lease this run inherited were written by its own earlier attempt.
     if !(opts.resume && !lease.fresh) {
-        copy::ensure_target_operator_empty(&t.relational, rel_path)?;
+        copy::ensure_target_operator_empty(t.operator.as_ref(), rel_path)?;
     }
     for org in orgs {
         let marker = target::read_marker(&t.relational, org)?;
@@ -398,7 +419,8 @@ fn copy_everything(
     for org in orgs {
         copy::copy_org(&src_rel, dst_rel, rel_path, org, &mut ledger)?;
     }
-    copy::copy_operator(&src_rel, dst_rel, rel_path, &mut ledger)?;
+    let dst_operator = targets.map(|t| t.operator.as_ref());
+    copy::copy_operator(&src_rel, dst_operator, rel_path, &mut ledger)?;
     let mut verification = ledger.records(dst_rel.is_some());
     let objects = staged.map(|s| s.objects.staging.as_path());
     let state = staged.map(|s| s.state.staging.as_path());
@@ -435,6 +457,12 @@ fn copy_everything(
             }
             // Keystore secrets are sealed to this host, and the lock file belongs to a
             // running server.
+            (Migration::Keys, _) => {
+                if targets.is_none() {
+                    verification.push(keys::plan_entry(entry, path)?);
+                }
+                continue;
+            }
             (Migration::Rows | Migration::HostBound | Migration::Runtime, _) => continue,
         };
         verification.push(state::copy_entry(
@@ -501,8 +529,10 @@ fn offline_targets(
         Some(port) => Arc::clone(port) as Arc<dyn grdr_ports::OutboxRowCount>,
         None => Arc::new(grdr_ports_testkit::MemoryOutboxImport::default()),
     };
+    let relational = Arc::new(relational);
     Targets {
-        relational: Arc::new(relational),
+        operator: relational.clone(),
+        relational,
         leases,
         bus,
         outbox,

@@ -33,7 +33,9 @@ fn dead_letter() -> String {
 
 fn splunk_spec(secret_store: &str) -> String {
     let mut spec = fixture("/destinations/splunk");
-    *spec.pointer_mut("/sink_kind/secret_ref/store").unwrap() = secret_store.into();
+    *spec
+        .pointer_mut("/sink_kind/auth/secret_ref/store")
+        .unwrap() = secret_store.into();
     spec.to_string()
 }
 
@@ -698,7 +700,7 @@ fn destination_secrets_report_openbao_and_env_requirements_in_human_and_json() {
         "INSERT INTO outbox_destination VALUES (?1, 'siem-env', ?2)",
         rusqlite::params![
             ORG,
-            r#"{"destination_id":"siem-env","endpoint_url":"https://siem.example/in","host_constraints":[],"paused":false,"sink_kind":{"kind":"splunk_hec","secret_ref":{"key":"siem","store":"env"},"index":"sec"}}"#
+            r#"{"destination_id":"siem-env","endpoint_url":"https://siem.example/in","host_constraints":[],"paused":false,"sink_kind":{"kind":"splunk_hec","auth":{"scheme":"bearer","secret_ref":{"key":"siem","store":"env"}},"index":"sec"}}"#
         ],
     )
     .unwrap();
@@ -1007,7 +1009,7 @@ fn outbox_stream_digest_ignores_json_key_order_and_whitespace() {
 /// key that does not open the cluster's delivery signing key is refused before anything is
 /// written, and the cluster's own key moves every row under the signing key it already has.
 #[test]
-#[ignore = "requires GRDR_TEST_POSTGRES_DSN (sslmode=verify-full) pointing to a disposable, schema-applied PostgreSQL database"]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN and GRDR_TEST_POSTGRES_OPERATOR_DSN (sslmode=verify-full) pointing to a disposable, schema-applied PostgreSQL database"]
 fn migrate_seals_the_outbox_into_live_postgres_under_the_cluster_key() {
     use grdr_crypto::AeadKey;
     use grdr_rel_postgres::{OutboxSeal, PostgresConfig, SealedOutboxImport};
@@ -1028,7 +1030,7 @@ fn migrate_seals_the_outbox_into_live_postgres_under_the_cluster_key() {
     let wrong_key = write_outbox_key(&fx);
     let mut opts = fx.opts("ha");
     opts.postgres_dsn = Some(&dsn);
-    opts.operator_dsn = Some(&operator_dsn);
+    opts.operator_postgres_dsn = Some(&operator_dsn);
     opts.outbox_key_file = Some(&wrong_key);
     let err = migrate_embedded(&opts).unwrap_err();
     assert_eq!(err.code, CODE_MIGRATE_OUTBOX_KEY, "{err:?}");

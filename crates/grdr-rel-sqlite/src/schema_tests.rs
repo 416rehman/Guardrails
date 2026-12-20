@@ -7,7 +7,7 @@ use grdr_ports::{
     CODE_MIGRATION_SCHEMA_TOO_NEW, DialectMigration, MigrationPhase, MigrationStep,
     RELATIONAL_SCHEMA_STEPS, RelationalStorePort, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX,
     STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV, STEP_OPERATOR_KV_REALM,
-    STEP_OPERATOR_ROLE, STEP_TOKEN_USE_LEDGER, SchemaApply,
+    STEP_OPERATOR_KV_ROLE, STEP_TOKEN_USE_LEDGER, SchemaApply,
 };
 
 use crate::{SQLITE_MIGRATIONS, SqliteRelationalStore};
@@ -68,7 +68,7 @@ fn sqlite_catalogue_matches_relational_schema_steps() {
             STEP_OPERATOR_KV.version,
             STEP_TOKEN_USE_LEDGER.version,
             STEP_OPERATOR_KV_REALM.version,
-            STEP_OPERATOR_ROLE.version,
+            STEP_OPERATOR_KV_ROLE.version,
         ],
         [1, 2, 3, 4, 5, 6, 7, 8]
     );

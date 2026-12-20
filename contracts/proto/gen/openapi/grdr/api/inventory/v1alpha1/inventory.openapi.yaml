@@ -342,6 +342,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetConnectConfigResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/GetInventorySummary:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: GetInventorySummary
+      description: Returns fleet-wide device, agent, MCP server and artifact totals, with the agent protection breakdown.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.GetInventorySummary.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetInventorySummaryRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetInventorySummaryResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: GetInventorySummary
+      description: Returns fleet-wide device, agent, MCP server and artifact totals, with the agent protection breakdown.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.GetInventorySummary
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetInventorySummaryRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.GetInventorySummaryResponse'
   /grdr.api.inventory.v1alpha1.InventoryService/ListAgents:
     get:
       tags:
@@ -1342,6 +1446,21 @@ components:
       title: AgentInventoryItem
       additionalProperties: false
       description: Discovered agent view paired with owning device metadata for flat fleet queries.
+    grdr.api.inventory.v1alpha1.AgentKindCount:
+      type: object
+      properties:
+        kind:
+          type: string
+          title: kind
+          description: Agent harness family kind, in the spelling first seen.
+        count:
+          type: string
+          title: count
+          format: int64
+          description: Agents of this kind across all devices.
+      title: AgentKindCount
+      additionalProperties: false
+      description: How many discovered agents belong to one agent harness kind.
     grdr.api.inventory.v1alpha1.AllowDeviceReenrolmentRequest:
       type: object
       properties:
@@ -1668,6 +1787,12 @@ components:
           title: enrolment
           description: The machine's enrolment as the server records it.
           $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceEnrolment'
+        orgIntelPacks:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SignedOrgIntelPack'
+          title: org_intel_packs
+          description: Signed organisation threat-intelligence packs delivered to this device.
       title: DeviceCheckinResponse
       additionalProperties: false
       description: Response for DeviceCheckin.
@@ -1890,6 +2015,89 @@ components:
       title: GetConnectConfigResponse
       additionalProperties: false
       description: Response for GetConnectConfig.
+    grdr.api.inventory.v1alpha1.GetInventorySummaryRequest:
+      type: object
+      title: GetInventorySummaryRequest
+      additionalProperties: false
+      description: Request for GetInventorySummary.
+    grdr.api.inventory.v1alpha1.GetInventorySummaryResponse:
+      type: object
+      properties:
+        deviceCount:
+          type: string
+          title: device_count
+          format: int64
+          description: Enrolled devices.
+        onlineDeviceCount:
+          type: string
+          title: online_device_count
+          format: int64
+          description: Devices that checked in recently.
+        agentCount:
+          type: string
+          title: agent_count
+          format: int64
+          description: Discovered agents across all devices.
+        agentDiscoveryOnlyCount:
+          type: string
+          title: agent_discovery_only_count
+          format: int64
+          description: Agents with no hook installed and no containment boundary.
+        agentHookCount:
+          type: string
+          title: agent_hook_count
+          format: int64
+          description: Agents with a hook installed and no containment boundary.
+        agentSandboxedCount:
+          type: string
+          title: agent_sandboxed_count
+          format: int64
+          description: Agents running inside a containment boundary (AL3 or AL4).
+        mcpServerCount:
+          type: string
+          title: mcp_server_count
+          format: int64
+          description: Discovered MCP servers across all devices.
+        mcpPinnedCount:
+          type: string
+          title: mcp_pinned_count
+          format: int64
+          description: MCP servers pinned to an approved digest or manifest.
+        mcpStdioCount:
+          type: string
+          title: mcp_stdio_count
+          format: int64
+          description: MCP servers reached over the stdio transport.
+        artifactCount:
+          type: string
+          title: artifact_count
+          format: int64
+          description: Discovered skills, rules, plugins, commands and subagents.
+        artifactFlaggedCount:
+          type: string
+          title: artifact_flagged_count
+          format: int64
+          description: Artifacts carrying at least one risk flag.
+        artifactPinnedCount:
+          type: string
+          title: artifact_pinned_count
+          format: int64
+          description: Artifacts pinned by policy or digest.
+        agentKinds:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.AgentKindCount'
+          title: agent_kinds
+          description: Agent harness kinds with their agent counts, most common first.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: GetInventorySummaryResponse
+      additionalProperties: false
+      description: |-
+        Fleet-wide inventory totals for the caller's organisation, counted over every machine and
+         independent of any list filter or page.
     grdr.api.inventory.v1alpha1.InstallerSpec:
       type: object
       properties:
@@ -2441,7 +2649,7 @@ components:
         id:
           type: string
           title: id
-          description: Unique artifact identifier.
+          description: Stable identity over install scope, route and relative path; content_digest is the version.
         name:
           type: string
           title: name
@@ -2457,7 +2665,7 @@ components:
         sourceAgent:
           type: string
           title: source_agent
-          description: Originating agent harness.
+          description: 'First of source_agents: the originating agent harness.'
         path:
           type: string
           title: path
@@ -2514,6 +2722,12 @@ components:
             - "null"
           title: kind_other
           description: Optional custom artifact kind label when ARTIFACT_KIND_OTHER is used.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness whose route leads to this artifact, sorted by name.
       title: ArtifactEntry
       additionalProperties: false
       description: Discovered agent artifact such as a skill, rule, plugin, command, or subagent.
@@ -2944,7 +3158,7 @@ components:
         sourceAgent:
           type: string
           title: source_agent
-          description: Agent harness that declared this MCP server.
+          description: 'First of source_agents: the agent harness that declared this MCP server.'
         configPath:
           type: string
           title: config_path
@@ -2953,6 +3167,12 @@ components:
           type: boolean
           title: pinned
           description: True when pinned to an approved digest or manifest.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness that declares this server in the same configuration file, sorted by name.
       title: McpServerEntry
       additionalProperties: false
       description: Discovered MCP server transport configuration on an endpoint.
@@ -2987,6 +3207,14 @@ components:
         - ON_FAILURE_OPEN
         - ON_FAILURE_CLOSED
       description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.OrgIntelSignerRole:
+      type: string
+      title: OrgIntelSignerRole
+      enum:
+        - ORG_INTEL_SIGNER_ROLE_UNSPECIFIED
+        - ORG_INTEL_SIGNER_ROLE_DEPLOYMENT
+        - ORG_INTEL_SIGNER_ROLE_ORGANISATION
+      description: Authorised signer role for an organisation intel pack.
     grdr.common.v1alpha1.PageInfo:
       type: object
       properties:
@@ -3162,6 +3390,49 @@ components:
       title: RuleMatch
       additionalProperties: false
       description: Structured matcher criteria for a declarative policy rule.
+    grdr.common.v1alpha1.SignedOrgIntelPack:
+      type: object
+      properties:
+        kind:
+          type: string
+          title: kind
+          description: Envelope kind tag ("org-intel").
+        id:
+          type: string
+          title: id
+          description: Stable organisation intel pack identifier.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Monotonic positive pack version for rollback protection.
+        expiresAt:
+          type: string
+          title: expires_at
+          description: RFC 3339 expiration timestamp after which the pack stops loading.
+        mode:
+          title: mode
+          description: Declared enforcement mode (watch, ask, or block) within signer authority.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        signerRole:
+          title: signer_role
+          description: Signer role whose key signed the envelope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OrgIntelSignerRole'
+        keyId:
+          type: string
+          title: key_id
+          description: Trusted key identifier of the signer.
+        signature:
+          type: string
+          title: signature
+          description: Base64 Ed25519 signature over the canonical envelope and pack payload.
+        pack:
+          type: string
+          title: pack
+          description: Exact UTF-8 JSON text of the inner intel pack.
+      title: SignedOrgIntelPack
+      additionalProperties: false
+      description: Signed organisation threat-intelligence pack envelope.
     grdr.common.v1alpha1.TamperGrade:
       type: string
       title: TamperGrade
@@ -3188,9 +3459,10 @@ components:
             type: string
           title: purposes
           description: |-
-            What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-             kernel-object, envelope, evidence or model-pack. A name a reader does not know
-             grants nothing, and a key with no purposes is trusted for nothing.
+            What the key may verify: policy-bundle, grant, receipt, org-intel,
+             org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+             model-pack. A name a reader does not know grants nothing, and a key with no
+             purposes is trusted for nothing.
       title: TrustedKeyInfo
       additionalProperties: false
       description: Ed25519 trusted verification public key record.

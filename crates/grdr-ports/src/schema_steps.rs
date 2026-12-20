@@ -164,16 +164,15 @@ pub const STEP_OPERATOR_KV_REALM: MigrationStep = MigrationStep {
     requires: 0,
 };
 
-/// Takes `operator_kv` away from every database role but the operator realm's own (`D-70`).
-/// Privileges are a PostgreSQL feature; embedded SQLite records the step without a statement.
+/// Gives `operator_kv` to its own database role (`D-70`): only `grdr_operator` keeps access, and
+/// every other role loses its grants. Roles are a PostgreSQL feature; embedded SQLite records the
+/// step without a statement.
 ///
-/// Not N-compatible: once it is applied the application role can no longer read or write
-/// `operator_kv`, so a replica built before it, which reaches the table through that role,
-/// loses the operator realm. Upgrade every replica with it; a mixed rolling update (`D-58`)
-/// across this step is unsupported.
-pub const STEP_OPERATOR_ROLE: MigrationStep = MigrationStep {
+/// Not N-compatible: a binary built before this step reaches `operator_kv` with the runtime role,
+/// which this step stops, so upgrade every replica before or with it.
+pub const STEP_OPERATOR_KV_ROLE: MigrationStep = MigrationStep {
     version: 8,
-    name: "0008_expand_operator_role",
+    name: "0008_expand_operator_kv_role",
     phase: MigrationPhase::Expand,
     release: "0.1.0",
     requires: 0,
@@ -190,5 +189,5 @@ pub const RELATIONAL_SCHEMA_STEPS: &[MigrationStep] = &[
     STEP_OPERATOR_KV,
     STEP_TOKEN_USE_LEDGER,
     STEP_OPERATOR_KV_REALM,
-    STEP_OPERATOR_ROLE,
+    STEP_OPERATOR_KV_ROLE,
 ];

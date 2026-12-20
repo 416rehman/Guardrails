@@ -21,12 +21,13 @@ Other options: `--daemon-endpoint`, `--local-endpoint`, `--control-endpoint`, `-
 ## What it does
 
 - **HTTP gateway**: an explicit base-URL endpoint for model providers, with adapters declared in data.
-- **OTLP (OpenTelemetry) receiver**: accepts OpenTelemetry data from agents on loopback, redacts it and can ship it to your collector (`--otlp-collector-url`).
+- **OTLP (OpenTelemetry) receiver**: accepts OpenTelemetry data from agents on loopback, hides secrets in it with the shared lists in [`packs/lists`](../../packs/lists/) (`content-recognisers.yaml`, `secret-markers.yaml`) and can ship it to your collector (`--otlp-collector-url`). If the lists cannot be loaded, every value is hidden.
 - **MCP relay**: forwards MCP traffic and judges tool calls.
 - **Tunnel listener**: CONNECT and SOCKS5, reading the TLS hello to learn the destination. Break-and-inspect of TLS is off unless `--selective-tls-mitm` is given, and then works only in the Protected profile, using an ephemeral certificate authority.
 - Checks every outgoing destination against the outbound policy and blocks private addresses.
 - Can sign outgoing requests as a bot (the HTTP message signature standard, RFC 9421, as used by Web Bot Auth) and can inject credentials brokered by [`grdr-identity`](../../crates/grdr-identity/).
 - Decoy credentials: flags a registered decoy value if it appears in traffic.
+- Checks the external image links in assistant responses (streamed and whole-body) before they reach the agent. The scan window, the lookback, the link and label lengths and the cap on distinct links are the `[endpoint.proxy_mitm]` keys of [`contracts/limits.toml`](../../contracts/limits.toml); a response past a cap is refused.
 - Asks the daemon for decisions and falls back to the signed floor file.
 
 ## Related

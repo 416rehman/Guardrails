@@ -116,7 +116,7 @@ export function checkContainersAndCompose({ readRel, mustCommand }, errors) {
     GRDR_PUBLIC_URL: "https://app.example.invalid",
     GRDR_OPERATOR_HOST: "operator.example.invalid",
     GRDR_POSTGRES_DSN: "postgresql://grdr_runtime@postgres:5432/grdr?sslmode=verify-full",
-    GRDR_POSTGRES_OPERATOR_DSN: "postgresql://grdr_operator@postgres:5432/grdr?sslmode=verify-full",
+    GRDR_OPERATOR_POSTGRES_DSN: "postgresql://grdr_operator@postgres:5432/grdr?sslmode=verify-full",
     GRDR_SCHEMA_POSTGRES_DSN: "postgresql://grdr@postgres:5432/grdr?sslmode=verify-full",
     GRDR_OUTBOX_KEY_FILE: "/run/verify/grdr-outbox-key",
     GRDR_CA_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
@@ -150,8 +150,8 @@ export function checkContainersAndCompose({ readRel, mustCommand }, errors) {
         server?.environment?.GRDR_SCHEMA_POSTGRES_DSN !== undefined) {
       errors.push(`deploy/compose/ha.yml: ${name} must wait for schema setup and use only the runtime credential`);
     }
-    if (server?.environment?.GRDR_POSTGRES_OPERATOR_DSN !== composeEnv.GRDR_POSTGRES_OPERATOR_DSN) {
-      errors.push(`deploy/compose/ha.yml: ${name} must reach the operator realm through the operator database login`);
+    if (server?.environment?.GRDR_OPERATOR_POSTGRES_DSN !== composeEnv.GRDR_OPERATOR_POSTGRES_DSN) {
+      errors.push(`deploy/compose/ha.yml: ${name} must reach the operator realm through its own database login`);
     }
   }
   if (!services.postgres?.volumes?.some((mount) => mount.target === "/var/lib/postgresql")) {

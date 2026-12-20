@@ -27,10 +27,6 @@ export const SUITES = [
     cargo: ["-p", "grdr-rel-postgres", "--test", "outbox_live", "--", "--ignored", "sealed_outbox_import_keeps_the_port_contract"],
   },
   {
-    database: "live_operator_role",
-    cargo: ["-p", "grdr-rel-postgres", "--test", "operator_role_live", "--", "--ignored"],
-  },
-  {
     database: "live_delivery_signer",
     cargo: ["-p", "grdr-rel-postgres", "--test", "outbox_live", "--", "--ignored", "the_delivery_signer_opens_under_exactly_one_outbox_key"],
   },
@@ -158,16 +154,12 @@ function main() {
   try {
     writeCertificates(certDir);
     const port = startPostgres(name, image, certDir, ownerPassword);
-    psql(name, "postgres", `CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'`);
-    // The schema step grants this login `operator_kv`, so it exists before the schema is applied.
-    psql(name, "postgres", `CREATE ROLE ${OPERATOR} LOGIN PASSWORD '${operatorPassword}'`);
+    psql(name, "postgres", `CREATE ROLE ${RUNTIME} LOGIN PASSWORD '${runtimePassword}'; CREATE ROLE ${OPERATOR} LOGIN PASSWORD '${operatorPassword}'`);
     for (const suite of SUITES) {
       psql(name, "postgres", `CREATE DATABASE ${suite.database}`);
       psql(name, suite.database, [
         `GRANT CONNECT ON DATABASE ${suite.database} TO ${RUNTIME}`,
         `GRANT USAGE ON SCHEMA public TO ${RUNTIME}`,
-        `GRANT CONNECT ON DATABASE ${suite.database} TO ${OPERATOR}`,
-        `GRANT USAGE ON SCHEMA public TO ${OPERATOR}`,
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${RUNTIME}`,
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${RUNTIME}`,
       ].join("; "));
@@ -178,7 +170,6 @@ function main() {
         ...process.env,
         GRDR_TEST_POSTGRES_DSN: runtimeDsn,
         GRDR_TEST_POSTGRES_OPERATOR_DSN: operatorDsn,
-        GRDR_TEST_PG_OPERATOR_DSN: operatorDsn,
         GRDR_TEST_PG_DSN: dsn({ ...at, user: OWNER, password: ownerPassword }),
       };
       for (const args of [APPLY_SCHEMA, suite.cargo]) {

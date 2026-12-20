@@ -252,7 +252,7 @@ components:
         id:
           type: string
           title: id
-          description: Unique artifact identifier.
+          description: Stable identity over install scope, route and relative path; content_digest is the version.
         name:
           type: string
           title: name
@@ -268,7 +268,7 @@ components:
         sourceAgent:
           type: string
           title: source_agent
-          description: Originating agent harness.
+          description: 'First of source_agents: the originating agent harness.'
         path:
           type: string
           title: path
@@ -325,6 +325,12 @@ components:
             - "null"
           title: kind_other
           description: Optional custom artifact kind label when ARTIFACT_KIND_OTHER is used.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness whose route leads to this artifact, sorted by name.
       title: ArtifactEntry
       additionalProperties: false
       description: Discovered agent artifact such as a skill, rule, plugin, command, or subagent.
@@ -1051,7 +1057,7 @@ components:
         sourceAgent:
           type: string
           title: source_agent
-          description: Agent harness that declared this MCP server.
+          description: 'First of source_agents: the agent harness that declared this MCP server.'
         configPath:
           type: string
           title: config_path
@@ -1060,6 +1066,12 @@ components:
           type: boolean
           title: pinned
           description: True when pinned to an approved digest or manifest.
+        sourceAgents:
+          type: array
+          items:
+            type: string
+          title: source_agents
+          description: Every agent harness that declares this server in the same configuration file, sorted by name.
       title: McpServerEntry
       additionalProperties: false
       description: Discovered MCP server transport configuration on an endpoint.
@@ -1081,6 +1093,14 @@ components:
         - ON_FAILURE_OPEN
         - ON_FAILURE_CLOSED
       description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.OrgIntelSignerRole:
+      type: string
+      title: OrgIntelSignerRole
+      enum:
+        - ORG_INTEL_SIGNER_ROLE_UNSPECIFIED
+        - ORG_INTEL_SIGNER_ROLE_DEPLOYMENT
+        - ORG_INTEL_SIGNER_ROLE_ORGANISATION
+      description: Authorised signer role for an organisation intel pack.
     grdr.common.v1alpha1.OrgPrivacyConfig:
       type: object
       properties:
@@ -1407,6 +1427,49 @@ components:
       title: SessionSummary
       additionalProperties: false
       description: Monitored agent execution session summary.
+    grdr.common.v1alpha1.SignedOrgIntelPack:
+      type: object
+      properties:
+        kind:
+          type: string
+          title: kind
+          description: Envelope kind tag ("org-intel").
+        id:
+          type: string
+          title: id
+          description: Stable organisation intel pack identifier.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Monotonic positive pack version for rollback protection.
+        expiresAt:
+          type: string
+          title: expires_at
+          description: RFC 3339 expiration timestamp after which the pack stops loading.
+        mode:
+          title: mode
+          description: Declared enforcement mode (watch, ask, or block) within signer authority.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        signerRole:
+          title: signer_role
+          description: Signer role whose key signed the envelope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OrgIntelSignerRole'
+        keyId:
+          type: string
+          title: key_id
+          description: Trusted key identifier of the signer.
+        signature:
+          type: string
+          title: signature
+          description: Base64 Ed25519 signature over the canonical envelope and pack payload.
+        pack:
+          type: string
+          title: pack
+          description: Exact UTF-8 JSON text of the inner intel pack.
+      title: SignedOrgIntelPack
+      additionalProperties: false
+      description: Signed organisation threat-intelligence pack envelope.
     grdr.common.v1alpha1.SpanKind:
       type: string
       title: SpanKind
@@ -1446,9 +1509,10 @@ components:
             type: string
           title: purposes
           description: |-
-            What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-             kernel-object, envelope, evidence or model-pack. A name a reader does not know
-             grants nothing, and a key with no purposes is trusted for nothing.
+            What the key may verify: policy-bundle, grant, receipt, org-intel,
+             org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+             model-pack. A name a reader does not know grants nothing, and a key with no
+             purposes is trusted for nothing.
       title: TrustedKeyInfo
       additionalProperties: false
       description: Ed25519 trusted verification public key record.

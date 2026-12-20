@@ -17,9 +17,6 @@ mod disk_probes;
 mod ha_probes;
 #[path = "server_preflight_nats.rs"]
 mod nats_probes;
-#[cfg(test)]
-#[path = "server_preflight_operator_tests.rs"]
-mod operator_tests;
 #[path = "server_preflight_pg_scram.rs"]
 mod pg_scram;
 #[path = "server_preflight_pg_tls.rs"]

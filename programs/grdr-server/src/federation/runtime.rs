@@ -26,6 +26,7 @@ use crate::auth::{AuthContext, AuthPlane};
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, CODE_API_INTERNAL, ConnectCode,
 };
+use crate::routes::rest::rate_limit::{RateLimitConfig, TenantRateLimiter};
 use crate::store::AppState;
 
 use super::ledger::TokenUseLedger;
@@ -43,6 +44,27 @@ pub struct OrphanOutcome {
     pub targets: Vec<RevokedTarget>,
 }
 
+impl OrphanOutcome {
+    pub fn merge(&mut self, other: Self) {
+        for agi in other.orphaned_agis {
+            if !self.orphaned_agis.contains(&agi) {
+                self.orphaned_agis.push(agi);
+            }
+        }
+        for target in other.targets {
+            if !self.targets.contains(&target) {
+                self.targets.push(target);
+            }
+        }
+        for (jti, exp) in other.revoked {
+            match self.revoked.iter_mut().find(|(seen, _)| *seen == jti) {
+                Some(existing) => existing.1 = existing.1.max(exp),
+                None => self.revoked.push((jti, exp)),
+            }
+        }
+    }
+}
+
 impl TenantFederationState {
     pub fn new(tenant_id: &str, ssf_events: &[String]) -> Self {
         let trusted_spiffe_domains = BTreeSet::from([tenant_trust_domain(tenant_id)]);
@@ -54,7 +76,8 @@ impl TenantFederationState {
             trusted_idp_keys_by_issuer: BTreeMap::new(),
             trusted_ssf_keys_by_issuer: BTreeMap::new(),
             workload_trust_anchors: BTreeMap::new(),
-            trusted_hardware_ca_keys: BTreeMap::new(),
+            trusted_hardware_roots: BTreeMap::new(),
+            enrolment_rules: BTreeMap::new(),
             user_bindings: BTreeMap::new(),
             scim_users: BTreeMap::new(),
             scim_groups: BTreeMap::new(),
@@ -199,10 +222,13 @@ fn build_federation_state(
         }
     }
     let ledger = TokenUseLedger::from_app(&app);
+    let enrol_limiter = TenantRateLimiter::new(RateLimitConfig::from_limits(&app.limits));
     FederationState {
         app,
         runtime: Arc::new(RwLock::new(rt)),
         ledger,
+        enrol_limiter,
+        trusted_proxies: Arc::default(),
         state_dir,
         load_error,
     }
@@ -219,8 +245,13 @@ fn empty_runtime(
     let dev_sig = app
         .signing_key
         .sign_bytes("grdr.fed.dev.v1", b"dev-hmac-key");
+    let challenge_sig = app
+        .signing_key
+        .sign_bytes("grdr.fed.enrol_challenge.v1", b"enrol-challenge-hmac-key");
     let org_hmac_key = Zeroizing::new(grdr_crypto::sha256_digest(org_sig.as_bytes()));
     let device_hmac_key = Zeroizing::new(grdr_crypto::sha256_digest(dev_sig.as_bytes()));
+    let enrol_challenge_hmac_key =
+        Zeroizing::new(grdr_crypto::sha256_digest(challenge_sig.as_bytes()));
     let snapshot_key = app.signing_key.derive_aead_key("grdr.fed.snapshot.v1");
     let key_ring = TokenKeyRing::from_active(Arc::new(app.signing_key.clone()));
     FederationRuntime {
@@ -228,12 +259,31 @@ fn empty_runtime(
         limits,
         org_hmac_key,
         device_hmac_key,
+        enrol_challenge_hmac_key,
         snapshot_key,
         key_ring,
         device_codes: BTreeMap::new(),
         user_code_index: BTreeMap::new(),
         tenants: BTreeMap::new(),
     }
+}
+
+/// The organisation whose trust domain is `trust_domain`, which a machine names to say where it joins.
+pub(super) fn tenant_for_trust_domain<'a>(
+    rt: &'a FederationRuntime,
+    trust_domain: &str,
+) -> Option<&'a str> {
+    let wanted = trust_domain.trim().to_ascii_lowercase();
+    let mut matches = rt
+        .tenants
+        .keys()
+        .map(String::as_str)
+        .filter(|tenant_id| tenant_trust_domain(tenant_id) == wanted);
+    let only = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(only)
 }
 
 pub fn tenant_trust_domain(tenant_id: &str) -> String {
@@ -312,12 +362,37 @@ pub fn orphan_sponsor_instances(
     sponsor_id: &str,
     now: Timestamp,
 ) -> Result<OrphanOutcome, FedError> {
+    orphan_sponsor_instances_matching(tenant, sponsor_id, SponsorMatch::Exact, now)
+}
+
+/// How an instance's recorded sponsor id is compared with the sponsor being removed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SponsorMatch {
+    Exact,
+    IgnoreAsciiCase,
+}
+
+impl SponsorMatch {
+    fn matches(self, recorded: &str, sponsor_id: &str) -> bool {
+        match self {
+            Self::Exact => recorded == sponsor_id,
+            Self::IgnoreAsciiCase => recorded.eq_ignore_ascii_case(sponsor_id),
+        }
+    }
+}
+
+pub fn orphan_sponsor_instances_matching(
+    tenant: &mut TenantFederationState,
+    sponsor_id: &str,
+    how: SponsorMatch,
+    now: Timestamp,
+) -> Result<OrphanOutcome, FedError> {
     let mut orphaned_agis = Vec::new();
     for inst in tenant.instances.values_mut() {
         let matches = inst
             .sponsor
             .as_ref()
-            .is_some_and(|s| s.sponsor_id == sponsor_id);
+            .is_some_and(|s| how.matches(&s.sponsor_id, sponsor_id));
         if matches && inst.lifecycle != AgentLifecycle::Retired {
             let _ = inst.transition_lifecycle(AgentLifecycle::Orphaned, now);
             if let Some(sp) = inst.sponsor.as_mut() {
@@ -327,7 +402,7 @@ pub fn orphan_sponsor_instances(
         }
     }
     let revoked = revoke_tenant_leases(tenant, now.as_second(), |lease| {
-        lease.sponsor_id == sponsor_id || orphaned_agis.contains(&lease.instance_agi_id)
+        how.matches(&lease.sponsor_id, sponsor_id) || orphaned_agis.contains(&lease.instance_agi_id)
     })?;
     let targets = std::iter::once(RevokedTarget::new(RevokedTargetKind::Sponsor, sponsor_id))
         .chain(
@@ -343,12 +418,12 @@ pub fn orphan_sponsor_instances(
     })
 }
 
-pub(super) fn update_tenant_persisted<T>(
+pub(super) fn update_tenant_persisted<T, E: From<FedError>>(
     st: &FederationState,
     rt: &mut FederationRuntime,
     tenant_id: &str,
-    change: impl FnOnce(&mut TenantFederationState) -> Result<T, FedError>,
-) -> Result<T, FedError> {
+    change: impl FnOnce(&mut TenantFederationState) -> Result<T, E>,
+) -> Result<T, E> {
     let mut candidate = rt.tenant(tenant_id).cloned().unwrap_or_else(|| {
         TenantFederationState::new(tenant_id, &rt.limits.federation.ssf_events_requested)
     });
@@ -360,7 +435,7 @@ pub(super) fn update_tenant_persisted<T>(
         } else {
             rt.tenants.remove(tenant_id);
         }
-        return Err(err);
+        return Err(err.into());
     }
     Ok(result)
 }

@@ -8,9 +8,7 @@ use grdr_bus_nats::NatsConfig;
 use grdr_model::{CodedError, StorageMode};
 use grdr_ports::ProfileKind;
 use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, s3_endpoint_verification};
-use grdr_rel_postgres::{
-    OPERATOR_DATABASE_ROLE, PostgresConfig, PostgresTransport, check_operator_connection,
-};
+use grdr_rel_postgres::{PostgresConfig, PostgresOperatorStore, PostgresTransport};
 use grdr_server_config::state_layout::{self, resolve_cluster_dirs};
 use zeroize::Zeroizing;
 
@@ -54,13 +52,14 @@ pub enum StorageBackend {
     Disk(PathBuf),
     Ha {
         postgres_dsn: Zeroizing<String>,
-        operator_dsn: Zeroizing<String>,
+        /// The operator realm's own database role, the only one granted `operator_kv`.
+        operator_postgres_dsn: Zeroizing<String>,
         object_store_dir: PathBuf,
         state_dir: PathBuf,
     },
     Distributed {
         postgres_dsn: Zeroizing<String>,
-        operator_dsn: Zeroizing<String>,
+        operator_postgres_dsn: Zeroizing<String>,
         nats_url: String,
         object_store_dir: PathBuf,
         state_dir: PathBuf,
@@ -75,6 +74,9 @@ pub struct BackendTrust<'a> {
     pub bus_credentials: Option<&'a str>,
     /// `storage.object_store.endpoint`, checked here and by `grdr server preflight`.
     pub object_store_endpoint: Option<&'a str>,
+    /// The Keys back end settings (`keys.config_file`) the cluster profiles open their signing
+    /// key and lake KEK through; unset means a `local` root key in the state directory.
+    pub keys_config: Option<&'a str>,
 }
 
 impl ProfileAdapterSet {
@@ -152,21 +154,33 @@ pub fn validate_backend_endpoints(
         StorageBackend::Memory | StorageBackend::Disk(_) => {}
         StorageBackend::Ha {
             postgres_dsn,
-            operator_dsn,
+            operator_postgres_dsn,
             object_store_dir,
             state_dir,
         } => {
-            validate_database_logins(postgres_dsn, operator_dsn, policy, trust.ca_pem)?;
+            PostgresConfig::parse_dsn_for_policy(postgres_dsn, policy, trust.ca_pem)?;
+            PostgresOperatorStore::config_for(
+                postgres_dsn,
+                operator_postgres_dsn,
+                policy,
+                trust.ca_pem,
+            )?;
             validate_separated_dirs(object_store_dir, state_dir, "HA")?;
         }
         StorageBackend::Distributed {
             postgres_dsn,
-            operator_dsn,
+            operator_postgres_dsn,
             nats_url,
             object_store_dir,
             state_dir,
         } => {
-            validate_database_logins(postgres_dsn, operator_dsn, policy, trust.ca_pem)?;
+            PostgresConfig::parse_dsn_for_policy(postgres_dsn, policy, trust.ca_pem)?;
+            PostgresOperatorStore::config_for(
+                postgres_dsn,
+                operator_postgres_dsn,
+                policy,
+                trust.ca_pem,
+            )?;
             NatsConfig::for_policy(nats_url, trust.ca_pem, trust.bus_credentials, policy)?;
             validate_separated_dirs(object_store_dir, state_dir, "Distributed")?;
         }
@@ -179,19 +193,6 @@ pub fn validate_backend_endpoints(
         policy.check(BackendConnection::S3, s3_endpoint_verification(endpoint))?;
     }
     Ok(())
-}
-
-/// Both PostgreSQL logins must parse under the profile's transport rule, and the operator login
-/// must be the operator role on the application's database.
-fn validate_database_logins(
-    postgres_dsn: &str,
-    operator_dsn: &str,
-    policy: BackendTransportPolicy,
-    ca_pem: Option<&str>,
-) -> Result<(), CodedError> {
-    let application = PostgresConfig::parse_dsn_for_policy(postgres_dsn, policy, ca_pem)?;
-    let operator = PostgresConfig::parse_dsn_for_policy(operator_dsn, policy, ca_pem)?;
-    check_operator_connection(&application, &operator)
 }
 
 pub(crate) fn resolve_ha_dirs(
@@ -238,20 +239,20 @@ impl StorageBackend {
         memory: bool,
         data_dir: Option<PathBuf>,
         postgres_dsn: Option<Zeroizing<String>>,
-        operator_dsn: Option<Zeroizing<String>>,
+        operator_postgres_dsn: Option<Zeroizing<String>>,
         nats_url: Option<String>,
         object_store_dir: Option<PathBuf>,
     ) -> Result<Self, CodedError> {
         match profile {
             ProfileKind::Embedded => {
                 if postgres_dsn.is_some()
-                    || operator_dsn.is_some()
+                    || operator_postgres_dsn.is_some()
                     || nats_url.is_some()
                     || object_store_dir.is_some()
                 {
                     return Err(CodedError::new(
                         CODE_STORE_PROFILE_MISMATCH,
-                        "Embedded profile does not accept --postgres-dsn, an operator DSN, --nats-url, or --object-store-dir.",
+                        "Embedded profile does not accept --postgres-dsn, --operator-postgres-dsn, --nats-url, or --object-store-dir.",
                         "Use --profile ha or --profile distributed for external adapters.",
                     ));
                 }
@@ -279,12 +280,12 @@ impl StorageBackend {
                         "Pass --postgres-dsn postgres://... or use --profile embedded.",
                     )
                 })?;
-                let operator_dsn = require_operator_dsn(operator_dsn, "HA")?;
+                let operator_dsn = operator_postgres_dsn.ok_or_else(missing_operator_dsn)?;
                 let (object_store_dir, state_dir) =
                     resolve_ha_dirs(data_dir, object_store_dir, "HA")?;
                 Ok(Self::Ha {
                     postgres_dsn: dsn,
-                    operator_dsn,
+                    operator_postgres_dsn: operator_dsn,
                     object_store_dir,
                     state_dir,
                 })
@@ -304,7 +305,6 @@ impl StorageBackend {
                         "Pass --postgres-dsn postgres://... or use --profile embedded.",
                     )
                 })?;
-                let operator_dsn = require_operator_dsn(operator_dsn, "Distributed")?;
                 let nats = nats_url.ok_or_else(|| {
                     CodedError::new(
                         CODE_STORE_PROFILE_MISMATCH,
@@ -312,11 +312,12 @@ impl StorageBackend {
                         "Pass --nats-url tls://... or use --profile ha.",
                     )
                 })?;
+                let operator_dsn = operator_postgres_dsn.ok_or_else(missing_operator_dsn)?;
                 let (object_store_dir, state_dir) =
                     resolve_ha_dirs(data_dir, object_store_dir, "Distributed")?;
                 Ok(Self::Distributed {
                     postgres_dsn: dsn,
-                    operator_dsn,
+                    operator_postgres_dsn: operator_dsn,
                     nats_url: nats,
                     object_store_dir,
                     state_dir,
@@ -337,23 +338,6 @@ impl StorageBackend {
     }
 }
 
-fn require_operator_dsn(
-    operator_dsn: Option<Zeroizing<String>>,
-    profile_label: &str,
-) -> Result<Zeroizing<String>, CodedError> {
-    operator_dsn.ok_or_else(|| {
-        CodedError::new(
-            CODE_STORE_PROFILE_MISMATCH,
-            format!(
-                "{profile_label} profile requires the operator PostgreSQL DSN (GRDR_POSTGRES_OPERATOR_DSN)."
-            ),
-            format!(
-                "Set GRDR_POSTGRES_OPERATOR_DSN, or storage.database.operator_dsn_file, to the {OPERATOR_DATABASE_ROLE} login."
-            ),
-        )
-    })
-}
-
 impl fmt::Debug for StorageBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -361,32 +345,46 @@ impl fmt::Debug for StorageBackend {
             Self::Disk(dir) => f.debug_tuple("Disk").field(dir).finish(),
             Self::Ha {
                 postgres_dsn,
-                operator_dsn,
+                operator_postgres_dsn,
                 object_store_dir,
                 state_dir,
             } => f
                 .debug_struct("Ha")
                 .field("postgres_dsn", &redact_pg_dsn_for_debug(postgres_dsn))
-                .field("operator_dsn", &redact_pg_dsn_for_debug(operator_dsn))
+                .field(
+                    "operator_postgres_dsn",
+                    &redact_pg_dsn_for_debug(operator_postgres_dsn),
+                )
                 .field("object_store_dir", object_store_dir)
                 .field("state_dir", state_dir)
                 .finish(),
             Self::Distributed {
                 postgres_dsn,
-                operator_dsn,
+                operator_postgres_dsn,
                 nats_url,
                 object_store_dir,
                 state_dir,
             } => f
                 .debug_struct("Distributed")
                 .field("postgres_dsn", &redact_pg_dsn_for_debug(postgres_dsn))
-                .field("operator_dsn", &redact_pg_dsn_for_debug(operator_dsn))
+                .field(
+                    "operator_postgres_dsn",
+                    &redact_pg_dsn_for_debug(operator_postgres_dsn),
+                )
                 .field("nats_url", &redact_url_for_debug(nats_url))
                 .field("object_store_dir", object_store_dir)
                 .field("state_dir", state_dir)
                 .finish(),
         }
     }
+}
+
+fn missing_operator_dsn() -> CodedError {
+    CodedError::new(
+        CODE_STORE_PROFILE_MISMATCH,
+        "HA and distributed profiles require --operator-postgres-dsn (GRDR_OPERATOR_POSTGRES_DSN).",
+        "Pass the DSN of the grdr_operator role, the only database role granted operator_kv.",
+    )
 }
 
 fn redact_pg_dsn_for_debug(dsn: &str) -> String {

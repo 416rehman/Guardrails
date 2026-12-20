@@ -129,7 +129,7 @@ fn a_shared_server_reads_its_outbox_key_before_any_port_opens() {
     let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
     state.backend = StorageBackend::Ha {
         postgres_dsn: Zeroizing::new(String::new()),
-        operator_dsn: Zeroizing::new(String::new()),
+        operator_postgres_dsn: Zeroizing::new(String::new()),
         object_store_dir: dir.clone(),
         state_dir: dir.clone(),
     };
@@ -581,7 +581,7 @@ fn a_replica_with_another_shared_outbox_key_is_refused_before_bind() {
         let mut state = AppState::init(StorageBackend::Memory, false).unwrap();
         state.backend = StorageBackend::Ha {
             postgres_dsn: Zeroizing::new(String::new()),
-            operator_dsn: Zeroizing::new(String::new()),
+            operator_postgres_dsn: Zeroizing::new(String::new()),
             object_store_dir: dir.clone(),
             state_dir: dir.clone(),
         };
@@ -689,7 +689,7 @@ fn a_refused_integration_check_leaves_vpa_and_chat_hooks_unloaded() {
     let mut ha_state = AppState::init(StorageBackend::Memory, false).unwrap();
     ha_state.backend = StorageBackend::Ha {
         postgres_dsn: Zeroizing::new(String::new()),
-        operator_dsn: Zeroizing::new(String::new()),
+        operator_postgres_dsn: Zeroizing::new(String::new()),
         object_store_dir: dir.clone(),
         state_dir: dir.clone(),
     };
@@ -769,7 +769,8 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
 
     use crate::feed::FeedSubscription;
     use crate::store::outbox::bootstrap::{DeclaredOutbox, OutboxInputs};
-    use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+    use crate::store::outbox::dispatch::OutboxDestinationSpec;
+    use crate::store::outbox::sink_spec::SinkSpec;
 
     let org = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
     let declared = || DeclaredOutbox {
@@ -786,7 +787,7 @@ async fn a_failed_post_bind_start_with_subscribed_destinations_writes_no_feed_or
                 destination_id: "siem".to_owned(),
                 endpoint_url: "https://siem.example.invalid/hook".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: OutboxSinkKind::WebhookEd25519,
+                sink_kind: SinkSpec::webhook_ed25519(),
                 paused: false,
                 feed: FeedSubscription {
                     streams: BTreeSet::from([ExportStream::Finding, ExportStream::Audit]),

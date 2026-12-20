@@ -15,8 +15,9 @@ use grdr_proto::api::activity::{
 use grdr_proto::api::inventory::{
     AllowDeviceReenrolmentRequest, ApproveDeviceAdmissionRequest, CheckIntegrationReadinessRequest,
     CreateDeploymentKeyRequest, DeviceCheckinRequest, EnrolDeviceRequest, GetConnectConfigRequest,
-    ListAgentsRequest, ListArtifactsRequest, ListDeviceAdmissionsRequest, ListDevicesRequest,
-    ListIntegrationsRequest, ListMcpServersRequest, ReleaseDeviceRequest, RenderMdmConfigRequest,
+    GetInventorySummaryRequest, ListAgentsRequest, ListArtifactsRequest,
+    ListDeviceAdmissionsRequest, ListDevicesRequest, ListIntegrationsRequest,
+    ListMcpServersRequest, ReleaseDeviceRequest, RenderMdmConfigRequest,
     RevokeDeploymentKeyRequest, RevokeDeviceRequest, RotateDeviceKeyRequest,
 };
 use grdr_proto::api::operations::{
@@ -38,8 +39,10 @@ use grdr_proto::api::overview::{
     IssueLiveTicketRequest, ListKeysRequest,
 };
 use grdr_proto::api::policy::{
-    CreateRuleRequest, DeleteRuleRequest, ListBrowserPoliciesRequest, ListPacksRequest,
-    ReplayRuleRequest, UpdateBrowserPolicyRequest, UpdateRuleModeRequest, UpdateRuleRequest,
+    CreateRuleRequest, DeleteOrgIntelPackRequest, DeleteRuleRequest, ListBrowserPoliciesRequest,
+    ListOrgIntelPacksRequest, ListPacksRequest, RegisterOrgIntelKeyRequest, ReplayRuleRequest,
+    UpdateBrowserPolicyRequest, UpdateRuleModeRequest, UpdateRuleRequest,
+    UpsertOrgIntelPackRequest,
 };
 use grdr_proto::api::response::{
     DecideApprovalRequest, GetKillSwitchRequest, ListApprovalsRequest, ListAuditEventsRequest,
@@ -163,6 +166,7 @@ impl_non_typed_confirm_target!(
     ListMcpServersRequest,
     ListArtifactsRequest,
     GetConnectConfigRequest,
+    GetInventorySummaryRequest,
     CreateDeploymentKeyRequest,
     RenderMdmConfigRequest,
     ListIntegrationsRequest,
@@ -214,6 +218,8 @@ impl_non_typed_confirm_target!(
     ReplayRuleRequest,
     ListBrowserPoliciesRequest,
     UpdateBrowserPolicyRequest,
+    ListOrgIntelPacksRequest,
+    UpsertOrgIntelPackRequest,
     // Response (non-typed)
     ListApprovalsRequest,
     DecideApprovalRequest,
@@ -260,6 +266,37 @@ impl ConfirmRequestTarget for DeleteRuleRequest {
 
     fn expected_typed_name(&self) -> Option<String> {
         Some(self.id.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+}
+
+impl ConfirmRequestTarget for DeleteOrgIntelPackRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        format!("Delete organisation intel pack {}", self.id)
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        Some(self.id.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+}
+
+impl ConfirmRequestTarget for RegisterOrgIntelKeyRequest {
+    fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
+        match &self.key {
+            Some(key) if !key.key_id.trim().is_empty() => {
+                format!(
+                    "Register organisation intel signing key {}",
+                    key.key_id.trim()
+                )
+            }
+            _ => "Register organisation intel signing key".to_owned(),
+        }
+    }
+
+    fn expected_typed_name(&self) -> Option<String> {
+        self.key
+            .as_ref()
+            .map(|k| k.key_id.trim().to_owned())
+            .filter(|s| !s.is_empty())
     }
 }
 

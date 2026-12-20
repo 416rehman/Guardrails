@@ -20,6 +20,7 @@ pub mod endpoint;
 #[cfg(feature = "json-envelope")]
 pub mod enrolment_file;
 pub mod hook_spool;
+pub mod install_file;
 pub mod install_layout;
 pub mod install_settings;
 mod install_settings_toml;
@@ -53,9 +54,11 @@ pub use dialer::{
 #[cfg(feature = "json-envelope")]
 pub mod fleet_response;
 pub mod floor_bin;
+mod floor_canon;
 mod floor_cursor;
 pub mod frame;
 pub mod limits;
+mod local_messages;
 pub mod messages;
 pub mod peer_auth;
 pub mod peer_policy;

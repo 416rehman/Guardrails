@@ -15,10 +15,12 @@ pub use crate::limits_local_identity::{EndpointLocalIdentityLimits, TcbRevocatio
 use crate::limits_model::ModelLimits;
 use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 pub use crate::limits_rpc::ServerRpcLimits;
+pub use crate::limits_session_join::EndpointSessionJoinLimits;
 pub use crate::limits_tls::ServerTlsLimits;
 pub use crate::limits_types_ops::{
-    LimitsError, ServerEnrolmentLimits, ServerIntegrationsLimits, ServerOperatorLimits,
-    ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits, ServerTenancyLimits,
+    LimitsError, ServerDetectLimits, ServerEnrolmentLimits, ServerIntegrationsLimits,
+    ServerOperatorLimits, ServerOutboxLimits, ServerPreflightLimits, ServerRelationalLimits,
+    ServerTenancyLimits,
 };
 pub use crate::limits_updater::UpdaterLimits;
 
@@ -80,10 +82,12 @@ pub struct EndpointLimits {
     pub macos_sensor: EndpointMacOsSensorLimits,
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub local_identity: EndpointLocalIdentityLimits,
+    pub session_join: EndpointSessionJoinLimits,
     pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
     pub mcp: crate::limits_mcp::EndpointMcpLimits,
+    pub session: crate::limits_session::EndpointSessionLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +299,8 @@ pub struct PackLimits {
     pub intel_base_max_mb: u32,
     pub intel_daily_segment_max_kb: u32,
     pub max_pack_bundle_mb: u32,
+    pub org_intel_max_kb: u32,
+    pub org_intel_max_files: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +354,7 @@ pub struct ServerLimits {
     pub federation: ServerFederationLimits,
     pub connector_wasm: crate::limits_connector_wasm::WasmComponentLimits,
     pub ingest: ServerIngestLimits,
+    pub detect: ServerDetectLimits,
     pub lake: ServerLakeLimits,
     pub relational: ServerRelationalLimits,
     pub tenancy: ServerTenancyLimits,

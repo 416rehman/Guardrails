@@ -10,6 +10,7 @@ use crate::limits_validate_windows::validate_windows_sensor;
 
 pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
     validate_mcp(&ep.mcp)?;
+    crate::limits_session::validate_session(&ep.session)?;
     validate_proxy_mitm(&ep.proxy_mitm)?;
     validate_enrolment(&ep.enrolment)?;
     let mem = &ep.memory_mb;
@@ -415,6 +416,7 @@ pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> 
     crate::limits_validate_seccheck::validate_seccheck_memory(&ep.linux_sensor)?;
     validate_windows_sensor(&ep.windows_sensor)?;
     crate::limits_local_identity::validate_local_identity(&ep.local_identity)?;
+    crate::limits_session_join::validate_session_join(&ep.session_join)?;
     crate::limits_hook::validate_hook(&ep.hook)?;
     ensure_le(
         "endpoint.hook.offline_lock_timeout_ms",

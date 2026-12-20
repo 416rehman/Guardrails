@@ -18,7 +18,11 @@ use crate::limits_parse::{
 };
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
+pub use crate::limits_response_scan::ResponseScanLimits;
 use crate::limits_server::parse_server;
+pub use crate::limits_session::EndpointSessionLimits;
+pub use crate::limits_session_join::EndpointSessionJoinLimits;
+use crate::limits_session_join::parse_session_join;
 pub use crate::limits_types::*;
 use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
@@ -164,9 +168,11 @@ fn parse_endpoint(sections: &SectionMap<'_>) -> Result<EndpointLimits, LimitsErr
             helper_exec_wait_ms: req_u32(sections, sb, "helper_exec_wait_ms")?,
         },
         local_identity: crate::limits_local_identity::parse_local_identity(sections)?,
+        session_join: parse_session_join(sections)?,
         hook: crate::limits_hook::parse_hook(sections)?,
         proxy_mitm: parse_proxy_mitm(sections)?,
         mcp: parse_mcp(sections)?,
+        session: crate::limits_session::parse_session(sections)?,
     })
 }
 
@@ -178,6 +184,8 @@ fn parse_packs(sections: &SectionMap<'_>) -> Result<PackLimits, LimitsError> {
         intel_base_max_mb: req_u32(sections, s, "intel_base_max_mb")?,
         intel_daily_segment_max_kb: req_u32(sections, s, "intel_daily_segment_max_kb")?,
         max_pack_bundle_mb: req_u32(sections, s, "max_pack_bundle_mb")?,
+        org_intel_max_kb: req_u32(sections, s, "org_intel_max_kb")?,
+        org_intel_max_files: req_u32(sections, s, "org_intel_max_files")?,
     })
 }
 
@@ -463,6 +471,16 @@ mod tests {
         assert_eq!(mitm.upstream_request_deadline_s, 60);
         assert_eq!(mitm.delivery_slice_kib, 64);
 
+        let scan = mitm.response_scan;
+        assert_eq!(scan.markdown_text_window_bytes, 16_384);
+        assert_eq!(scan.markdown_text_tail_keep_bytes, 4_096);
+        assert_eq!(scan.max_open_tag_keep_bytes, 8_704);
+        assert_eq!(scan.max_checked_markdown_urls, 256);
+        assert_eq!(scan.max_parsed_url_len, 4_096);
+        assert_eq!(scan.max_ref_label_len, 1_024);
+        assert_eq!(scan.max_paren_span_len, 8_192);
+        assert_eq!(scan.blocking_unary_json_scan_threshold_bytes, 16_384);
+
         let idle_past_deadline =
             EMBEDDED_LIMITS_TOML.replace("body_read_idle_s = 15", "body_read_idle_s = 61");
         assert!(matches!(
@@ -474,6 +492,33 @@ mod tests {
             parse_limits_toml(&missing),
             Err(LimitsError::MissingKey { .. })
         ));
+    }
+
+    #[test]
+    fn response_scan_keys_are_required_and_bounded() {
+        for (key, default) in [
+            ("markdown_text_window_bytes", 16384),
+            ("markdown_text_tail_keep_bytes", 4096),
+            ("max_open_tag_keep_bytes", 8704),
+            ("max_checked_markdown_urls", 256),
+            ("max_parsed_url_len", 4096),
+            ("max_ref_label_len", 1024),
+            ("max_paren_span_len", 8192),
+            ("blocking_unary_json_scan_threshold_bytes", 16384),
+        ] {
+            let line = format!("{key} = {default}");
+            let expected_key = format!("endpoint.proxy_mitm.{key}");
+            let missing = EMBEDDED_LIMITS_TOML.replace(&line, "");
+            assert!(matches!(
+                parse_limits_toml(&missing),
+                Err(LimitsError::MissingKey { key }) if key == expected_key
+            ));
+            let zero = EMBEDDED_LIMITS_TOML.replace(&line, &format!("{key} = 0"));
+            assert!(matches!(
+                parse_limits_toml(&zero),
+                Err(LimitsError::InvalidBound { key, .. }) if key == expected_key
+            ));
+        }
     }
 
     #[test]
@@ -786,6 +831,9 @@ mod tests {
                 "driver_max_payload_bytes = 65536",
                 "driver_max_payload_bytes = 0",
             ),
+            ("org_intel_max_kb = 512", "org_intel_max_kb = 0"),
+            ("org_intel_max_kb = 512", "org_intel_max_kb = 1025"),
+            ("org_intel_max_files = 32", "org_intel_max_files = 0"),
             (
                 "wfp_bfe_lag_rearm_max_attempts = 3",
                 "wfp_bfe_lag_rearm_max_attempts = 0",
@@ -824,6 +872,8 @@ mod tests {
             "driver_floor_patterns_max = 32\n",
             "driver_floor_pattern_max_chars = 64\n",
             "driver_max_payload_bytes = 65536\n",
+            "org_intel_max_kb = 512\n",
+            "org_intel_max_files = 32\n",
             "wfp_bfe_lag_rearm_max_attempts = 3\n",
             "cas_attempts = 4\n",
         ] {

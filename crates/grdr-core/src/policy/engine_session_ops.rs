@@ -12,7 +12,7 @@ use jiff::Timestamp;
 
 use super::PolicyError;
 use super::caps::{Obligation, control_point_caps_without_hold};
-use super::engine::{CachedVerdictEntry, Engine, MAX_TRACKED_SESSIONS};
+use super::engine::{CachedVerdictEntry, Engine};
 use super::engine_snapshot::build_receipt;
 use super::engine_types::EngineOutput;
 use super::matrix::degrade_verdict;
@@ -36,21 +36,22 @@ impl Engine {
         &self.shared_written_files
     }
 
+    /// The least recently used session that is neither frozen nor carrying active labels.
+    fn coldest_evictable_session(&self) -> Option<String> {
+        self.sessions
+            .iter()
+            .filter(|(sid, state)| {
+                !self.frozen_sessions.contains(*sid) && !state.carries_active_labels()
+            })
+            .min_by_key(|(sid, _)| self.session_lru_seq.get(*sid).copied().unwrap_or(0))
+            .map(|(sid, _)| sid.clone())
+    }
+
     pub(crate) fn allocate_session_slot(&mut self, session_id: &str, now: Timestamp) -> bool {
-        if !self.sessions.contains_key(session_id) && self.sessions.len() >= MAX_TRACKED_SESSIONS {
-            let evict_id = self
-                .session_lru_seq
-                .iter()
-                .filter(|(sid, _)| !self.frozen_sessions.contains(*sid))
-                .min_by_key(|(_, seq)| **seq)
-                .map(|(sid, _)| sid.clone())
-                .or_else(|| {
-                    self.sessions
-                        .keys()
-                        .find(|sid| !self.frozen_sessions.contains(*sid))
-                        .cloned()
-                });
-            let Some(oldest) = evict_id else {
+        if !self.sessions.contains_key(session_id)
+            && self.sessions.len() >= self.max_tracked_sessions
+        {
+            let Some(oldest) = self.coldest_evictable_session() else {
                 let _ = now;
                 return false;
             };
@@ -89,7 +90,7 @@ impl Engine {
         }
         let parent_exists = self.sessions.contains_key(&parent_session_id);
         let child_new = !self.sessions.contains_key(&child_session_id);
-        if parent_exists && child_new && self.sessions.len() >= MAX_TRACKED_SESSIONS {
+        if parent_exists && child_new && self.sessions.len() >= self.max_tracked_sessions {
             let _ = self.allocate_session_slot(&child_session_id, now);
         }
         let sub = {

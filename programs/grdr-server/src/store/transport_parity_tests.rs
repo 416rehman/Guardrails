@@ -12,22 +12,27 @@ use zeroize::Zeroizing;
 
 use super::{AppState, BackendTrust, SeedMode, StorageBackend, validate_backend_endpoints};
 
-fn backend_for(case: &BackendTransportCase, dsn: String, dir: PathBuf) -> StorageBackend {
-    let operator_dsn = Zeroizing::new(dsn.replacen("//grdr@", "//grdr_operator@", 1));
+fn backend_for(
+    case: &BackendTransportCase,
+    dsns: (String, String),
+    dir: PathBuf,
+) -> StorageBackend {
+    let (dsn, operator_dsn) = dsns;
     let postgres_dsn = Zeroizing::new(dsn);
+    let operator_postgres_dsn = Zeroizing::new(operator_dsn);
     let object_store_dir = dir.join("blobs");
     let state_dir = dir.join("state");
     match (case.profile, case.nats_url) {
         (ProfileKind::Distributed, Some(nats_url)) => StorageBackend::Distributed {
             postgres_dsn,
-            operator_dsn,
+            operator_postgres_dsn,
             nats_url: nats_url.to_owned(),
             object_store_dir,
             state_dir,
         },
         (ProfileKind::Ha, None) => StorageBackend::Ha {
             postgres_dsn,
-            operator_dsn,
+            operator_postgres_dsn,
             object_store_dir,
             state_dir,
         },
@@ -46,16 +51,20 @@ fn startup_judges_shared_backend_transport_cases() {
     std::fs::create_dir_all(&base).unwrap();
 
     for (idx, case) in BACKEND_TRANSPORT_CASES.iter().enumerate() {
-        let dsn = case.postgres_dsn_in(&base).unwrap();
+        let dsns = (
+            case.postgres_dsn_in(&base).unwrap(),
+            case.operator_postgres_dsn_in(&base).unwrap(),
+        );
         let dir = base.join(format!("case-{idx}"));
         let trust = BackendTrust {
             ca_pem: Some(DEPLOYMENT_CA_PEM),
             bus_credentials: None,
             object_store_endpoint: case.object_store_endpoint,
+            keys_config: None,
         };
         let verdict = validate_backend_endpoints(
             case.profile,
-            &backend_for(case, dsn.clone(), dir.clone()),
+            &backend_for(case, dsns.clone(), dir.clone()),
             trust,
         )
         .err()
@@ -68,7 +77,7 @@ fn startup_judges_shared_backend_transport_cases() {
 
         let started = AppState::init_with_boot_trust(
             case.profile,
-            backend_for(case, dsn, dir),
+            backend_for(case, dsns, dir),
             SeedMode::Empty,
             trust,
         )
@@ -87,6 +96,7 @@ fn embedded_start_ignores_backend_transport_rule() {
         ca_pem: None,
         bus_credentials: None,
         object_store_endpoint: Some("http://s3.example.test"),
+        keys_config: None,
     };
     assert!(
         AppState::init_with_boot_trust(

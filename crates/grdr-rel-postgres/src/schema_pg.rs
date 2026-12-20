@@ -16,7 +16,7 @@ use grdr_ports::{
 
 use crate::config::{CODE_PG_CONFIG, CODE_PG_MIGRATION};
 use crate::migrations::{OFFLINE_MIGRATIONS, POSTGRES_MIGRATIONS};
-use crate::runtime_role::inspect_postgres_runtime_schema;
+use crate::role_checks::verify_runtime_role;
 use crate::store::{PostgresRelationalStore, StoreBackend, pg_sql_err};
 use crate::wire::PgWireConnection;
 
@@ -208,6 +208,17 @@ pub fn inspect_postgres_schema(
     SchemaStatus::compute(POSTGRES_MIGRATIONS, read_pg_ledger(query)?)
 }
 
+/// Checks schema readiness and runtime role least-privilege invariants without acquiring locks.
+pub fn inspect_postgres_runtime_schema(
+    mut query: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>, CodedError>,
+) -> Result<SchemaStatus, CodedError> {
+    let status = inspect_postgres_schema(&mut query)?;
+    if status.ensure_ready().is_ok() {
+        verify_runtime_role(&mut query)?;
+    }
+    Ok(status)
+}
+
 fn read_pg_ledger(
     mut query: impl FnMut(&str) -> Result<Vec<Vec<Option<String>>>, CodedError>,
 ) -> Result<Vec<MigrationRecord>, CodedError> {
@@ -297,8 +308,7 @@ impl PostgresRelationalStore {
         pool.with_session(self.config.statement_timeout_ms, |conn| {
             acquire_schema_lock(conn, timing)?;
             inspect_postgres_runtime_schema(|sql| conn.simple_query(sql))?.ensure_ready()
-        })?;
-        self.check_operator_role()
+        })
     }
 
     /// Re-verifies ledger integrity and runtime role privileges for periodic health probes.
@@ -313,7 +323,6 @@ impl PostgresRelationalStore {
         let timeout = self.config.statement_timeout_ms;
         let status = inspect_postgres_runtime_schema(|sql| pool.execute_simple(sql, timeout))?;
         status.ensure_ready()?;
-        self.check_operator_role()?;
         Ok(status.database_version)
     }
 

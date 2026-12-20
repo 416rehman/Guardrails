@@ -60,6 +60,8 @@ fn server_command_with(profile: &str, storage: &[&str]) -> Command {
         "GRDR_OPERATOR_TLS_CERT_FILE",
         "GRDR_OPERATOR_TLS_KEY_FILE",
         "GRDR_OPERATOR_HOST",
+        "GRDR_OPERATOR_POSTGRES_DSN",
+        "GRDR_OPERATOR_POSTGRES_DSN_FILE",
         "GRDR_OPERATOR_CLIENT_CA_FILE",
         "GRDR_OUTBOX_DESTINATIONS_FILE",
         "GRDR_VPA_INSTANCES_FILE",
@@ -661,7 +663,7 @@ async fn a_delivery_store_that_cannot_open_is_refused_before_binding() {
 const CLUSTER_OUTBOX_KEY: [u8; 32] = [71; 32];
 
 #[tokio::test]
-#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable, schema-applied PostgreSQL database"]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN and GRDR_TEST_POSTGRES_OPERATOR_DSN on a disposable, schema-applied PostgreSQL database"]
 async fn a_replica_with_another_shared_outbox_key_is_refused_before_binding() {
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     let pg = grdr_rel_postgres::PostgresRelationalStore::connect(
@@ -681,7 +683,7 @@ async fn a_replica_with_another_shared_outbox_key_is_refused_before_binding() {
     command
         .env("GRDR_POSTGRES_DSN", &dsn)
         .env(
-            "GRDR_POSTGRES_OPERATOR_DSN",
+            "GRDR_OPERATOR_POSTGRES_DSN",
             std::env::var("GRDR_TEST_POSTGRES_OPERATOR_DSN").unwrap(),
         )
         .env("GRDR_OBJECT_STORE_DIR", dir.join("objects"))

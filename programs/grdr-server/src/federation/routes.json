@@ -24,6 +24,31 @@
     },
     {
       "method": "get",
+      "path": "/scim/v2/ServiceProviderConfig",
+      "permission": "idp.read"
+    },
+    {
+      "method": "get",
+      "path": "/scim/v2/ResourceTypes",
+      "permission": "idp.read"
+    },
+    {
+      "method": "get",
+      "path": "/scim/v2/ResourceTypes/{id}",
+      "permission": "idp.read"
+    },
+    {
+      "method": "get",
+      "path": "/scim/v2/Schemas",
+      "permission": "idp.read"
+    },
+    {
+      "method": "get",
+      "path": "/scim/v2/Schemas/{id}",
+      "permission": "idp.read"
+    },
+    {
+      "method": "get",
       "path": "/scim/v2/Users",
       "permission": "idp.read"
     },
@@ -36,6 +61,11 @@
       "method": "get",
       "path": "/scim/v2/Users/{id}",
       "permission": "idp.read"
+    },
+    {
+      "method": "put",
+      "path": "/scim/v2/Users/{id}",
+      "permission": "idp.manage"
     },
     {
       "method": "patch",
@@ -55,6 +85,26 @@
     {
       "method": "post",
       "path": "/scim/v2/Groups",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "get",
+      "path": "/scim/v2/Groups/{id}",
+      "permission": "idp.read"
+    },
+    {
+      "method": "put",
+      "path": "/scim/v2/Groups/{id}",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "patch",
+      "path": "/scim/v2/Groups/{id}",
+      "permission": "idp.manage"
+    },
+    {
+      "method": "delete",
+      "path": "/scim/v2/Groups/{id}",
       "permission": "idp.manage"
     },
     {
@@ -166,13 +216,24 @@
       "permission": "device.enrol"
     },
     {
-      "method": "post",
-      "path": "/grdr.api.connect.v1alpha1.ConnectService/EnrolWorkloadOidc",
-      "permission": "idp.manage"
+      "method": "get",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/ListEnrolmentRules",
+      "permission": "inventory.read"
     },
     {
       "method": "post",
-      "path": "/grdr.api.connect.v1alpha1.ConnectService/EnrolAttestedHardware",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/ListEnrolmentRules",
+      "permission": "inventory.read",
+      "read_only": true
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/CreateEnrolmentRule",
+      "permission": "device.enrol"
+    },
+    {
+      "method": "post",
+      "path": "/grdr.api.connect.v1alpha1.ConnectService/DeleteEnrolmentRule",
       "permission": "device.enrol"
     },
     {
