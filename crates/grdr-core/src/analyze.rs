@@ -19,6 +19,7 @@ mod cmd_wrappers;
 mod cmd_wrappers_catalog;
 pub(crate) mod cmd_wrappers_cmd;
 mod cmd_wrappers_extract;
+mod cmd_wrappers_parse;
 pub mod content;
 mod content_rules;
 pub mod decode;
@@ -309,7 +310,11 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
                 case_corpus.push_str(payload);
             }
         }
-        let effects = effects::analyze_command(exec_tree.as_ref(), target);
+        let effects = effects::analyze_command_with_status(
+            exec_tree.as_ref(),
+            target,
+            command_status == CommandParseStatus::Resolved,
+        );
         if effects.overflow {
             command_status = worse_parse_status(command_status, CommandParseStatus::Unresolved);
         }

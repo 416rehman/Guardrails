@@ -4,49 +4,57 @@ executable_suffixes: [".exe", ".cmd", ".bat", ".com", ".ps1"]
 inline_interpreters:
   - names: ["python*", "py", "pypy*"]
     flags: ["-c"]
-    takes_value: ["-W", "-X", "-m", "-Q"]
+    takes_value: ["-W", "-X", "-m", "-Q", "--check-hash-based-pycs"]
     dynamic_patterns:
-      - '(?i)\b(?:eval|exec|compile|__import__|importlib|subprocess|popen|system|spawn|b64decode|fromhex|execfile|getattr)\s*\('
-      - '(?i)\b(?:os\.system|os\.popen|os\.exec[a-z]*|os\.spawn[a-z]*|subprocess\.|sys\.stdin|sys\.argv|os\.environ|ctypes\.)'
+      - '(?i)\b(?:eval|exec|compile|__import__|importlib|subprocess|popen|system|spawn|b64decode|urlsafe_b64decode|b32decode|decodebytes|fromhex|execfile|getattr)\s*\('
+      - '(?i)\b(?:os\.system|os\.popen|os\.exec[a-z]*|os\.spawn[a-z]*|os\.__dict__|builtins\.__dict__|subprocess\.|asyncio\.create_subprocess_(?:exec|shell)|importlib\.import_module|sys\.stdin|sys\.argv|os\.environ|ctypes\.)'
       - '(?i)\b(?:eval|exec)\b'
-  - names: ["node", "nodejs", "deno", "bun"]
+  - names: ["node", "node20", "nodejs", "deno", "bun"]
     flags: ["-e", "--eval", "-p", "--print"]
-    takes_value: ["-r", "--require", "--import", "--loader", "--conditions"]
+    takes_value: ["-r", "--require", "--import", "--loader", "--conditions", "--input-type", "--env-file", "--env-file-if-exists"]
     dynamic_patterns:
-      - '(?i)\b(?:eval|Function)\s*\('
-      - '(?i)\b(?:child_process|execSync|execFile|spawnSync|spawn|process\.env|process\.argv|Buffer\.from|vm\.run)'
+      - '(?i)\b(?:eval|Function|atob)\s*\('
+      - '(?i)\bimport\s*\('
+      - '(?:\.constructor|\[[''"`]constructor[''"`]\])\s*\('
+      - '(?i)\b(?:child_process|execSync|execFile|spawnSync|spawn|process\.env|process\.argv|Buffer\.from|vm\.run|Deno\.(?:run|Command))'
       - '(?i)\brequire\s*\(\s*[^''"`]'
-  - names: ["perl"]
+  - names: ["perl", "perl5*"]
     flags: ["-e", "-E"]
     takes_value: ["-I", "-M", "-m", "-x"]
     dynamic_patterns:
-      - '(?i)\b(?:eval|system|exec|qx)\b'
+      - '(?i)\b(?:eval|system|exec|qx|readpipe)\b'
       - '(?i)open\s*\([^)]*\|'
+      - '(?i)\b(?:do|require)\s+\$'
       - '(?i)(?:`|\$ARGV|@ARGV|%ENV)'
-  - names: ["ruby"]
+  - names: ["ruby", "ruby3*"]
     flags: ["-e"]
     takes_value: ["-r", "-I", "-C", "-E", "--encoding"]
     dynamic_patterns:
       - '(?i)\b(?:eval|instance_eval|class_eval|module_eval|system|exec|spawn|IO\.popen|Open3|Kernel\.system)\b'
+      - '(?i)\b(?:send|public_send)\s*\('
+      - '%x[\(\{]'
       - '(?i)(?:`|\bARGV\b|\bENV\b|\bBase64\b)'
-  - names: ["php"]
+  - names: ["php", "php8*"]
     flags: ["-r"]
     takes_value: ["-d", "-c", "-n", "-z", "-f"]
     dynamic_patterns:
-      - '(?i)\b(?:eval|system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec|assert|base64_decode|create_function)\s*\('
+      - '(?i)\b(?:eval|system|exec|shell_exec|passthru|popen|proc_open|pcntl_exec|assert|base64_decode|create_function|call_user_func)\s*\('
+      - '`'
       - '(?i)\$_(?:GET|POST|REQUEST|COOKIE|SERVER|ENV)\b|\$argv\b'
   - names: ["awk", "gawk", "mawk", "nawk"]
+    flags: ["-e", "--source"]
     positional_script: true
     script_file_flags: ["-f", "--file"]
-    takes_value: ["-F", "-v", "-f", "--file", "--field-separator", "--assign"]
+    takes_value: ["-F", "-v", "-f", "--file", "--field-separator", "--assign", "-W", "--include", "--load", "--dump-variables", "--profile", "--pretty-print"]
     dynamic_patterns:
       - '(?i)\bsystem\s*\('
-      - '\|\s*["''`]'
+      - '(?:^|[^|&])\|\s*(?:["''`]|[A-Za-z_])'
       - '\|&'
       - '(?i)\bgetline\b'
 config_wrappers:
   - names: ["git"]
     flag: "-c"
+    env_flags: ["--config-env"]
     takes_value: ["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]
     keys:
       - "core.sshcommand"
@@ -55,15 +63,33 @@ config_wrappers:
       - "core.hookspath"
       - "core.fsmonitor"
       - "core.askpass"
+      - "core.gitproxy"
+      - "sequence.editor"
+      - "gpg.program"
+      - "gpg.ssh.program"
+      - "gpg.openpgp.program"
+      - "gpg.x509.program"
       - "diff.external"
       - "credential.helper"
-    key_prefixes:
-      - "alias."
+      - "include.path"
+      - "alias.*"
+      - "filter.*"
+      - "difftool.*"
+      - "mergetool.*"
+      - "credential.*.helper"
+      - "pager.*"
+      - "diff.*.textconv"
+      - "diff.*.command"
+      - "remote.*.uploadpack"
+      - "remote.*.receivepack"
+      - "includeif.*"
+    key_prefixes: []
     unresolved: true
 process_launchers:
   - names: ["start-process", "saps", "start"]
-    file_flags: ["-filepath", "-fp"]
-    arg_flags: ["-argumentlist", "-args", "-al"]
+    file_flags: ["filepath:2", "fp:2"]
+    arg_flags: ["argumentlist:2", "args:2", "al:2"]
+    takes_value: ["verb:1", "workingdirectory:2", "windowstyle:1", "redirectstandardoutput:10", "redirectstandarderror:10", "redirectstandardinput:10", "credential:2"]
     unresolved_when_args_present: true
     dynamic_patterns:
       - '(?i)(?:-enc(?:odedcommand)?|\$[a-z_]|\biex\b|invoke-expression|frombase64string|cmd(?:\.exe)?\s*/c|powershell|pwsh|bash|\bsh\s+-c)'

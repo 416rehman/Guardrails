@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use grdr_model::{ActionClass, CommandParseStatus, SecondaryAction};
 
-use crate::analyze::cmd::{CommandTree, canonicalise_shell_plausible};
+use crate::analyze::arg_roles::default_argument_role_catalog;
+use crate::analyze::cmd::{CommandTree, canonicalise_shell_plausible_with_partial};
 use crate::analyze::cmd_wrappers::unwrap_prefix_command;
 use crate::analyze::content::try_scan_deterministic_content;
 use crate::analyze::effects::{is_network_effect, is_recursive_effect};
@@ -29,11 +30,12 @@ pub(crate) fn evaluate_exec_target(
     legacy_canonical_text: String,
 ) -> (String, CommandParseStatus, Option<CommandTree>) {
     let limits = ShellLimits::from_schema();
-    let shell_res = canonicalise_shell_plausible(target.as_bytes(), &BTreeMap::new(), &limits);
+    let (shell_res, partial_tree) =
+        canonicalise_shell_plausible_with_partial(target.as_bytes(), &BTreeMap::new(), &limits);
     let (shell_status, tree_opt) = match shell_res {
         Resolution::Resolved(tree) => (CommandParseStatus::Resolved, Some(tree)),
-        Resolution::Unresolved(_) => (CommandParseStatus::Unresolved, None),
-        Resolution::Malformed(_) => (CommandParseStatus::Malformed, None),
+        Resolution::Unresolved(_) => (CommandParseStatus::Unresolved, partial_tree),
+        Resolution::Malformed(_) => (CommandParseStatus::Malformed, partial_tree),
     };
     let status = worse_parse_status(legacy_cmd_status, shell_status);
     let canonical = match &tree_opt {
@@ -169,20 +171,7 @@ fn is_win_drive_prefix(s: &str) -> bool {
 }
 
 fn is_network_bin(bin: &str) -> bool {
-    matches!(
-        bin,
-        "curl"
-            | "wget"
-            | "nc"
-            | "ncat"
-            | "socat"
-            | "scp"
-            | "rsync"
-            | "invoke-webrequest"
-            | "iwr"
-            | "invoke-restmethod"
-            | "irm"
-    )
+    default_argument_role_catalog().is_ok_and(|catalog| catalog.is_network_program(bin))
 }
 
 fn extract_exec_url_candidate<'a>(arg: &'a str, bin: &str) -> Option<&'a str> {
@@ -190,11 +179,18 @@ fn extract_exec_url_candidate<'a>(arg: &'a str, bin: &str) -> Option<&'a str> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.contains("://") {
-        let cand = if trimmed.starts_with('-') {
-            trimmed.split_once('=').map(|(_, rhs)| rhs)?
+    let lowered_head = trimmed.get(..6).map(str::to_ascii_lowercase);
+    let url_flag_rhs = if lowered_head.as_deref() == Some("--url=") {
+        trimmed.get(6..).map(str::trim)
+    } else {
+        None
+    };
+    let effective = url_flag_rhs.unwrap_or(trimmed);
+    if effective.contains("://") {
+        let cand = if url_flag_rhs.is_none() && effective.starts_with('-') {
+            effective.split_once('=').map(|(_, rhs)| rhs)?
         } else {
-            trimmed
+            effective
         };
         let low = cand.to_ascii_lowercase();
         if cand.contains("://") && !low.starts_with("file://") {
@@ -203,24 +199,38 @@ fn extract_exec_url_candidate<'a>(arg: &'a str, bin: &str) -> Option<&'a str> {
         return None;
     }
     if is_network_bin(bin)
-        && !trimmed.starts_with('-')
-        && !trimmed.starts_with('/')
-        && !trimmed.starts_with('.')
-        && !trimmed.contains('=')
-        && !trimmed.contains('\\')
-        && (trimmed.contains('.') || trimmed.contains(':') || is_bare_numeric_ipv4(trimmed))
+        && !effective.starts_with(['-', '/', '.', '\\'])
+        && is_bare_host_or_ipv4(effective)
     {
-        return Some(trimmed);
+        return Some(effective);
     }
     None
 }
 
-fn is_bare_numeric_ipv4(s: &str) -> bool {
-    let is_hex = (s.starts_with("0x") || s.starts_with("0X"))
-        && crate::analyze::net_ip::parse_non_canonical_ipv4(s).is_some();
-    is_hex
-        || s.parse::<u32>()
-            .is_ok_and(|n| n >= u32::from_be_bytes([1, 0, 0, 0]))
+pub(crate) fn is_bare_host_or_ipv4(text: &str) -> bool {
+    if text.starts_with(['/', '.', '~', '$', '@', '+']) {
+        return false;
+    }
+    let before_path = text.split(['/', '?', '#']).next().unwrap_or(text);
+    if before_path.is_empty() || before_path.contains(['\\', '=']) {
+        return false;
+    }
+    let host_port = before_path.rsplit('@').next().unwrap_or(before_path);
+    let authority = if host_port.starts_with('[') {
+        host_port
+            .trim_start_matches('[')
+            .split(']')
+            .next()
+            .unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    if authority.is_empty() {
+        return false;
+    }
+    before_path.contains(['.', ':'])
+        || crate::analyze::net_ip::parse_non_canonical_ipv4(authority)
+            .is_some_and(|ip| u32::from(ip) >= u32::from_be_bytes([1, 0, 0, 0]))
 }
 
 pub(crate) fn apply_path_class_risk(path: &str, risk_tags: &mut Vec<String>, risk_score: &mut u32) {

@@ -491,9 +491,21 @@ mod tests {
 
         for cmd in [
             "curl 2852039166",
+            "curl 025177524776",
             "curl 0xa9fea9fe",
+            "curl 2852039166/latest/meta-data",
+            "curl 0xa9fea9fe/latest/meta-data",
+            "curl 169.254.169.254/latest/api?version=1",
+            "curl --url=2852039166",
+            "curl.exe 2852039166",
+            "aria2c 2852039166",
+            "ftp 0xa9fea9fe",
+            "tftp 2852039166",
+            "telnet 2852039166",
+            "certutil.exe -urlcache 2852039166",
             "curl http://0251.0376.0251.0376/latest/meta-data",
             "curl http://[::ffff:169.254.169.254]/latest/meta-data",
+            "curl 2852039166 && python3 -c \"eval('1')\"",
         ] {
             let sigs = signals_for(ActionClass::Exec, cmd);
             assert!(
@@ -503,7 +515,14 @@ mod tests {
             );
             assert!(sigs.command_classes.contains("metadata-ssrf"), "for {cmd}");
             assert!(sigs.http_classes.contains("metadata-ssrf"), "for {cmd}");
+            assert!(sigs.facts.contains("ip.cloud-metadata"), "for {cmd}");
+            assert!(sigs.facts.contains("host.cloud-metadata"), "for {cmd}");
         }
+        let partial_sigs = signals_for(
+            ActionClass::Exec,
+            "curl 2852039166 && python3 -c \"eval('1')\"",
+        );
+        assert!(partial_sigs.facts.contains("exec.opaque"));
 
         let paste = signals_for(ActionClass::NetRequest, "https://pastebin.com/raw/abc");
         assert!(paste.facts.contains("host.paste-capture"));

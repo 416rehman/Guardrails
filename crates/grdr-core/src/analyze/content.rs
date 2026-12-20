@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::analyze::content_rules::{scan_layer_bytes, scan_layer_bytes_with_catalog};
 use crate::analyze::decode::{
     DecodeStatus, decode_embedded_tokens_checked, decode_payload_layers_checked,
+    decode_whole_payload_layers_checked,
 };
 use crate::analyze::pack_lists::ContentRecogniserCatalog;
 use crate::analyze::types::{AnalyzeFact, AnalyzeLimits, FactOriginTag, Span};
@@ -195,6 +196,11 @@ fn redact_sensitive_text_internal(raw: &str, hmac_key: Option<&[u8]>) -> String 
         if end_off == start_off {
             break;
         }
+        let overlap = chunk_size / 8;
+        let next_start_est = end_off.saturating_sub(overlap);
+        if end_off < raw.len() {
+            record_straddling_b64_truncation(raw.as_bytes(), end_off, next_start_est, &mut matches);
+        }
         if let Some(chunk) = raw.as_bytes().get(start_off..end_off) {
             if scan_layer_bytes(chunk, start_off, 0, hmac_key, &mut matches, &mut facts).is_err() {
                 return "[REDACTED:content.catalog_unavailable:redacted]".into();
@@ -204,6 +210,7 @@ fn redact_sensitive_text_internal(raw: &str, hmac_key: Option<&[u8]>) -> String 
                 start_off,
                 chunk_size,
                 hmac_key,
+                end_off < raw.len(),
                 &mut matches,
                 &mut facts,
             )
@@ -215,8 +222,7 @@ fn redact_sensitive_text_internal(raw: &str, hmac_key: Option<&[u8]>) -> String 
         if end_off >= raw.len() {
             break;
         }
-        let overlap = chunk_size / 8;
-        let mut next_start = end_off.saturating_sub(overlap);
+        let mut next_start = next_start_est;
         while next_start < end_off && !raw.is_char_boundary(next_start) {
             next_start = next_start.saturating_add(1);
         }
@@ -271,17 +277,96 @@ pub fn token_entropy_milli_bits(token: &str) -> u32 {
     round_milli_bits_to_u32(entropy * 1000.0)
 }
 
+fn record_straddling_b64_truncation(
+    raw: &[u8],
+    boundary: usize,
+    next_start: usize,
+    matches: &mut Vec<ContentFindingMatch>,
+) {
+    let is_b64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_');
+    let left_is_b64 = boundary
+        .checked_sub(1)
+        .and_then(|i| raw.get(i))
+        .is_some_and(|&b| is_b64(b));
+    let right_is_b64 = raw.get(boundary).is_some_and(|&b| is_b64(b));
+    if !left_is_b64 || !right_is_b64 {
+        return;
+    }
+    let mut run_start = boundary;
+    while run_start > 0
+        && raw
+            .get(run_start.saturating_sub(1))
+            .is_some_and(|&b| is_b64(b))
+    {
+        run_start = run_start.saturating_sub(1);
+    }
+    if run_start >= next_start {
+        return;
+    }
+    let mut run_end = boundary;
+    while raw.get(run_end).is_some_and(|&b| is_b64(b)) {
+        run_end = run_end.saturating_add(1);
+    }
+    matches.push(ContentFindingMatch {
+        detector_kind: FindingDetectorKind::Secret,
+        label: "content.decode_truncated".into(),
+        span: Span::from_usize(run_start, run_end),
+        sha256_hex: String::new(),
+        origin: FactOriginTag::Deterministic,
+        decoded_layer: 0,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn scan_decoded_redaction_spans(
     chunk: &[u8],
     offset_base: usize,
     max_scan: usize,
     hmac_key: Option<&[u8]>,
+    is_truncated_chunk: bool,
     matches: &mut Vec<ContentFindingMatch>,
     facts: &mut Vec<AnalyzeFact>,
 ) -> Result<(), &'static str> {
-    let embedded = decode_embedded_tokens_checked(chunk);
-    if !embedded.is_empty() {
-        for item in embedded {
+    let has_percent = chunk.contains(&b'%');
+    let (whole_layers, whole_variants, whole_status) = if has_percent {
+        decode_payload_layers_checked(chunk)
+    } else {
+        decode_whole_payload_layers_checked(chunk)
+    };
+    let fail_closed_malformed = is_truncated_chunk && whole_status == Some(DecodeStatus::Malformed);
+    if whole_layers > 0
+        || whole_status == Some(DecodeStatus::LimitExceeded)
+        || fail_closed_malformed
+    {
+        let lead_ws = chunk.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        let trail_ws = chunk
+            .iter()
+            .rev()
+            .take_while(|b| b.is_ascii_whitespace())
+            .count();
+        let span_start = offset_base.saturating_add(lead_ws);
+        let span_end = offset_base.saturating_add(chunk.len().saturating_sub(trail_ws));
+        let eff_status = if fail_closed_malformed {
+            Some(DecodeStatus::LimitExceeded)
+        } else {
+            whole_status
+        };
+        record_decoded_span_redaction(
+            span_start,
+            span_end,
+            &whole_variants,
+            eff_status,
+            max_scan,
+            hmac_key,
+            matches,
+            facts,
+        )?;
+        if !has_percent {
+            return Ok(());
+        }
+    }
+    if !has_percent {
+        for item in decode_embedded_tokens_checked(chunk) {
             record_decoded_span_redaction(
                 offset_base.saturating_add(item.start),
                 offset_base.saturating_add(item.end),
@@ -293,23 +378,8 @@ fn scan_decoded_redaction_spans(
                 facts,
             )?;
         }
-        return Ok(());
     }
-    let (layers, variants, status) = decode_payload_layers_checked(chunk);
-    if layers == 0 && status.is_none() {
-        return Ok(());
-    }
-    let lead_ws = chunk.iter().take_while(|b| b.is_ascii_whitespace()).count();
-    let trail_ws = chunk
-        .iter()
-        .rev()
-        .take_while(|b| b.is_ascii_whitespace())
-        .count();
-    let span_start = offset_base.saturating_add(lead_ws);
-    let span_end = offset_base.saturating_add(chunk.len().saturating_sub(trail_ws));
-    record_decoded_span_redaction(
-        span_start, span_end, &variants, status, max_scan, hmac_key, matches, facts,
-    )
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

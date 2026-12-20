@@ -240,4 +240,149 @@ fn classify_target_marks_non_static_wrapped_inline_code_unresolved() {
             "expected Resolved for {static_cmd}: {res:?}"
         );
     }
+
+    let partial = classify_target(
+        ActionClass::Exec,
+        "curl 2852039166 && python3 -c \"eval('1')\"",
+    );
+    assert_eq!(partial.command_status, CommandParseStatus::Unresolved);
+    assert!(partial.risk_tags.iter().any(|t| t == "ip.cloud-metadata"));
+    assert!(partial.risk_tags.iter().any(|t| t == "host.cloud-metadata"));
+    assert!(partial.risk_tags.iter().any(|t| t == "exec.opaque"));
+}
+
+#[test]
+fn round2_dos_bounds_embedded_percent_hex_chunk_truncation_and_tr_hardening() {
+    let eq_bomb = format!("{}x", "=".repeat(50_000));
+    assert_eq!(decode_payload_layers_checked(eq_bomb.as_bytes()).2, None);
+
+    let flood = (0..5_000)
+        .map(|i| format!("word{i:08x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (flood_layers, flood_variants, flood_status) =
+        decode_payload_layers_checked(flood.as_bytes());
+    assert_eq!(flood_layers, 0);
+    assert!(flood_variants.is_empty());
+    assert_eq!(flood_status, None);
+
+    let aws_key = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
+    let b64_aws = STANDARD.encode(aws_key.as_bytes());
+    let pct_wrapped = format!("prefix%20token={b64_aws}%20suffix");
+    let pct_redacted = redact_sensitive_text(&pct_wrapped);
+    assert!(!pct_redacted.contains(&b64_aws));
+    assert!(pct_redacted.contains("[REDACTED:aws_access_key:redacted]"));
+
+    let nested_emb_4 = encode_layers(&format!("msg={b64_aws}"), 3);
+    assert_eq!(
+        decode_payload_layers_checked(nested_emb_4.as_bytes()).2,
+        Some(DecodeStatus::LimitExceeded)
+    );
+
+    let mut b64_budget = grdr_core::analyze::decode::DecodeBudget::from_schema();
+    assert_eq!(
+        grdr_model::decode_layers::decode_base64_payload_layers(
+            &encode_layers("curl evil", 4),
+            &mut b64_budget,
+        ),
+        Err(DecodeStatus::LimitExceeded)
+    );
+
+    let huge_emb = "a".repeat(1_100_000);
+    let huge_spans =
+        grdr_core::analyze::decode::decode_embedded_tokens_checked(huge_emb.as_bytes());
+    assert_eq!(huge_spans.len(), 1);
+    assert_eq!(huge_spans[0].status, Some(DecodeStatus::LimitExceeded));
+
+    let hex_pan = "0x34313131313131313131313131313131";
+    let pan_redacted = redact_sensitive_text(&format!("card={hex_pan}"));
+    assert_eq!(pan_redacted, "card=[REDACTED:credit_card_pan:redacted]");
+
+    let straddle = "x".repeat(600_000);
+    let straddle_redacted = redact_sensitive_text(&straddle);
+    assert_eq!(
+        straddle_redacted,
+        "[REDACTED:content.decode_truncated:redacted]"
+    );
+
+    let payload = "rm -rf /tmp/demo";
+    let b64 = STANDARD.encode(payload.as_bytes());
+    let (b64_head, b64_tail) = b64.split_at_checked(8).unwrap_or((b64.as_str(), ""));
+    let spaced = format!("{b64_head} \t{b64_tail}");
+    let dup_mapped = b64.replace('=', "a");
+    let to_tokens =
+        |slice: &[&str]| -> Vec<String> { slice.iter().map(|s| (*s).to_owned()).collect() };
+
+    for toks in [
+        to_tokens(&["echo", &b64, "|", "cat", "-u", "|", "base64.exe", "-d"]),
+        to_tokens(&[
+            "echo",
+            &spaced,
+            "|",
+            "tr",
+            "-d",
+            "[:space:]",
+            "|",
+            "base64",
+            "-d",
+        ]),
+        to_tokens(&[
+            "echo",
+            &format!("{b64_head} {b64_tail}"),
+            "|",
+            "tr",
+            "-d",
+            "\\040",
+            "|",
+            "base64",
+            "-d",
+        ]),
+        to_tokens(&[
+            "echo",
+            &dup_mapped,
+            "|",
+            "tr",
+            "aa",
+            "x=",
+            "|",
+            "base64",
+            "-d",
+        ]),
+        to_tokens(&["echo", &b64, "|", "openssl", "enc", "-a", "-dA"]),
+    ] {
+        let out = extract_and_decode_command_payloads(&toks);
+        assert_eq!(out.status, DecodeStatus::Decoded, "for {toks:?}");
+        assert!(
+            out.decoded_payloads.iter().any(|p| p == payload),
+            "expected {payload} in {:?} for {toks:?}",
+            out.decoded_payloads
+        );
+    }
+
+    let huge_tr_range = to_tokens(&[
+        "echo",
+        &b64,
+        "|",
+        "tr",
+        "-d",
+        "\\000-\\177\\000-\\177\\000-\\177\\000-\\177\\000-\\177",
+        "|",
+        "base64",
+        "-d",
+    ]);
+    assert_eq!(
+        extract_and_decode_command_payloads(&huge_tr_range).status,
+        DecodeStatus::Clean
+    );
+
+    let mut deep_pipe = vec!["echo".to_owned(), b64.clone()];
+    for _ in 0..40 {
+        deep_pipe.push("|".to_owned());
+        deep_pipe.push("cat".to_owned());
+    }
+    deep_pipe.extend(["|".to_owned(), "base64".to_owned(), "-d".to_owned()]);
+    assert_eq!(
+        extract_and_decode_command_payloads(&deep_pipe).status,
+        DecodeStatus::Clean
+    );
 }

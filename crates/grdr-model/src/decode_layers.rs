@@ -3,23 +3,17 @@
 
 //! Multi-layer recursive payload peeling across base64, hex, URL-percent, UTF-16LE, and gzip (`D-10`).
 
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+
 use crate::decode::{
     DecodeBudget, DecodeKind, DecodeOutcome, DecodeStatus, MIN_AUTO_B64_CHARS, MIN_HEX_RUN_BYTES,
-    decode_base64_with_budget, decode_hex_with_budget, decode_strict_utf16le,
-    decode_url_percent_once_bytes,
+    decode_hex_with_budget, decode_strict_utf16le, decode_url_percent_once_bytes,
 };
+use crate::decode_embedded::decode_embedded_tokens_with_budget;
 use crate::deflate::{GunzipErr, gunzip_bounded};
 
-const MIN_EMBEDDED_B64_CHARS: usize = 12;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmbeddedDecodedSpan {
-    pub start: usize,
-    pub end: usize,
-    pub layers: u8,
-    pub variants: Vec<Vec<u8>>,
-    pub status: Option<DecodeStatus>,
-}
+pub use crate::decode_embedded::{EmbeddedDecodedSpan, decode_embedded_tokens_checked};
 
 #[must_use]
 pub fn decode_payload_layers(raw: &[u8]) -> (u8, Vec<Vec<u8>>) {
@@ -30,23 +24,20 @@ pub fn decode_payload_layers(raw: &[u8]) -> (u8, Vec<Vec<u8>>) {
 #[must_use]
 pub fn decode_payload_layers_checked(raw: &[u8]) -> (u8, Vec<Vec<u8>>, Option<DecodeStatus>) {
     let mut budget = DecodeBudget::from_schema();
-    decode_payload_layers_bounded(raw, &mut budget, true)
+    decode_payload_layers_bounded(raw, &mut budget, true, true)
 }
 
 #[must_use]
-pub fn decode_embedded_tokens_checked(raw: &[u8]) -> Vec<EmbeddedDecodedSpan> {
+pub fn decode_whole_payload_layers_checked(raw: &[u8]) -> (u8, Vec<Vec<u8>>, Option<DecodeStatus>) {
     let mut budget = DecodeBudget::from_schema();
-    if raw.len() > budget.remaining_bytes {
-        return Vec::new();
-    }
-    let max_layers = budget.max_layers;
-    decode_embedded_tokens_with_budget(raw, &mut budget, max_layers)
+    decode_payload_layers_bounded(raw, &mut budget, true, false)
 }
 
 fn decode_payload_layers_bounded(
     raw: &[u8],
     budget: &mut DecodeBudget,
     probe_past_max_layers: bool,
+    scan_embedded: bool,
 ) -> (u8, Vec<Vec<u8>>, Option<DecodeStatus>) {
     if raw.len() > budget.remaining_bytes {
         return (0, Vec::new(), Some(DecodeStatus::LimitExceeded));
@@ -63,12 +54,16 @@ fn decode_payload_layers_bounded(
                 current = decoded;
             }
             Ok(_) => {
-                let rem_layers = budget.max_layers.saturating_sub(layers);
+                if !scan_embedded {
+                    return (layers, variants, None);
+                }
+                let outer_layers = layers;
+                let rem_layers = budget.max_layers.saturating_sub(outer_layers);
                 let embedded = decode_embedded_tokens_with_budget(&current, budget, rem_layers);
                 let mut status: Option<DecodeStatus> = None;
                 for item in embedded {
                     layers = layers
-                        .max(layers.saturating_add(item.layers))
+                        .max(outer_layers.saturating_add(item.layers))
                         .min(budget.max_layers);
                     variants.extend(item.variants);
                     if let Some(s) = item.status {
@@ -80,186 +75,51 @@ fn decode_payload_layers_bounded(
             Err(status) => return (layers, variants, Some(status)),
         }
     }
-    if probe_past_max_layers {
-        let mut probe_budget = *budget;
-        match peel_one_layer(&current, &mut probe_budget) {
-            Ok(Some(decoded)) if decoded != current => {
-                return (layers, variants, Some(DecodeStatus::LimitExceeded));
-            }
-            Ok(_) => {}
-            Err(DecodeStatus::LimitExceeded | DecodeStatus::Malformed) => {
-                return (layers, variants, Some(DecodeStatus::LimitExceeded));
-            }
-            Err(status) => return (layers, variants, Some(status)),
-        }
+    if probe_past_max_layers && has_further_encoded_layer(&current, budget) {
+        return (layers, variants, Some(DecodeStatus::LimitExceeded));
     }
     (layers, variants, None)
 }
 
-fn decode_embedded_tokens_with_budget(
-    raw: &[u8],
-    budget: &mut DecodeBudget,
-    max_layers: u8,
-) -> Vec<EmbeddedDecodedSpan> {
-    if max_layers == 0 {
-        return Vec::new();
+pub(crate) fn has_further_encoded_layer(current: &[u8], budget: &DecodeBudget) -> bool {
+    let mut probe_budget = *budget;
+    match peel_one_layer(current, &mut probe_budget) {
+        Ok(Some(decoded)) if decoded != current => true,
+        Ok(_) => !decode_embedded_tokens_with_budget(current, &mut probe_budget, 1).is_empty(),
+        Err(DecodeStatus::LimitExceeded | DecodeStatus::Malformed) => true,
+        Err(_) => false,
     }
-    let Ok(text) = std::str::from_utf8(raw) else {
-        return Vec::new();
+}
+
+pub(crate) fn decode_b64_matching_alphabet(
+    raw: &str,
+    budget: &mut DecodeBudget,
+) -> Result<Vec<u8>, DecodeStatus> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DecodeStatus::Malformed);
+    }
+    let estimated = trimmed.len().saturating_mul(3) / 4;
+    if estimated > budget.remaining_bytes.saturating_add(2) {
+        return Err(DecodeStatus::LimitExceeded);
+    }
+    let has_url_safe = trimmed.contains(['-', '_']);
+    let has_standard = trimmed.contains(['+', '/']);
+    if has_url_safe && has_standard {
+        return Err(DecodeStatus::Malformed);
+    }
+    let has_pad = trimmed.ends_with('=');
+    let engine = match (has_url_safe, has_pad) {
+        (true, true) => &URL_SAFE,
+        (true, false) => &URL_SAFE_NO_PAD,
+        (false, true) => &STANDARD,
+        (false, false) => &STANDARD_NO_PAD,
     };
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut idx = 0usize;
-    while idx < bytes.len() {
-        while idx < bytes.len() && !bytes.get(idx).is_some_and(|&b| is_b64_char(b)) {
-            idx = idx.saturating_add(1);
-        }
-        let run_start = idx;
-        while idx < bytes.len() && bytes.get(idx).is_some_and(|&b| is_b64_char(b)) {
-            idx = idx.saturating_add(1);
-        }
-        let run_end = idx;
-        if run_start == run_end {
-            continue;
-        }
-        for (start, end) in split_kv_b64_run(bytes, run_start, run_end) {
-            let Some(cand) = bytes.get(start..end) else {
-                continue;
-            };
-            if cand.len() == raw.trim_ascii().len() {
-                continue;
-            }
-            if let Some(span) = try_peel_embedded_candidate(cand, start, end, budget, max_layers) {
-                out.push(span);
-            }
-        }
-    }
-    out
-}
-
-fn split_kv_b64_run(bytes: &[u8], run_start: usize, run_end: usize) -> Vec<(usize, usize)> {
-    let mut segs = Vec::new();
-    let mut seg_start = run_start;
-    while let Some(rel) = bytes
-        .get(seg_start..run_end)
-        .and_then(|s| s.iter().position(|&b| b == b'='))
-    {
-        let eq_pos = seg_start.saturating_add(rel);
-        let after_eq = eq_pos.saturating_add(1);
-        let rest = bytes.get(after_eq..run_end).unwrap_or(&[]);
-        if rest.iter().any(|&b| b != b'=') {
-            if eq_pos > seg_start {
-                segs.push((seg_start, eq_pos));
-            }
-            seg_start = after_eq;
-        } else {
-            break;
-        }
-    }
-    if run_end > seg_start {
-        segs.push((seg_start, run_end));
-    }
-    segs
-}
-
-fn try_peel_embedded_candidate(
-    cand: &[u8],
-    start: usize,
-    end: usize,
-    budget: &mut DecodeBudget,
-    max_layers: u8,
-) -> Option<EmbeddedDecodedSpan> {
-    let mut trial = *budget;
-    let first = peel_embedded_first_layer(cand, &mut trial)?;
-    let (decoded, mut status): (Vec<u8>, Option<DecodeStatus>) = match first {
-        Ok(bytes) => (bytes, None),
-        Err(DecodeStatus::LimitExceeded) => {
-            return Some(EmbeddedDecodedSpan {
-                start,
-                end,
-                layers: 0,
-                variants: Vec::new(),
-                status: Some(DecodeStatus::LimitExceeded),
-            });
-        }
-        Err(_) => return None,
-    };
-    if budget.take_node().is_err() {
-        return Some(EmbeddedDecodedSpan {
-            start,
-            end,
-            layers: 0,
-            variants: Vec::new(),
-            status: Some(DecodeStatus::LimitExceeded),
-        });
-    }
-    *budget = trial;
-    let mut variants = vec![decoded.clone()];
-    let mut current = decoded;
-    let mut layers: u8 = 1;
-    while layers < max_layers {
-        match peel_one_layer(&current, budget) {
-            Ok(Some(next)) if next != current => {
-                layers = layers.saturating_add(1);
-                variants.push(next.clone());
-                current = next;
-            }
-            Ok(_) => break,
-            Err(s) => {
-                status = Some(status.map_or(s, |prev| prev.merge(s)));
-                break;
-            }
-        }
-    }
-    if status.is_none() && layers >= max_layers {
-        let mut probe_budget = *budget;
-        match peel_one_layer(&current, &mut probe_budget) {
-            Ok(Some(next)) if next != current => {
-                status = Some(DecodeStatus::LimitExceeded);
-            }
-            Err(DecodeStatus::LimitExceeded | DecodeStatus::Malformed) => {
-                status = Some(DecodeStatus::LimitExceeded);
-            }
-            _ => {}
-        }
-    }
-    Some(EmbeddedDecodedSpan {
-        start,
-        end,
-        layers,
-        variants,
-        status,
-    })
-}
-
-fn peel_embedded_first_layer(
-    cand: &[u8],
-    budget: &mut DecodeBudget,
-) -> Option<Result<Vec<u8>, DecodeStatus>> {
-    let text = std::str::from_utf8(cand).ok()?;
-    let hex_body = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
-    if hex_body.len() >= MIN_HEX_RUN_BYTES.saturating_mul(2)
-        && hex_body.len().is_multiple_of(2)
-        && hex_body.bytes().all(|b| b.is_ascii_hexdigit())
-        && !hex_body.bytes().all(|b| b.is_ascii_digit())
-    {
-        return match decode_hex_with_budget(text, budget) {
-            Ok(decoded) if is_plausible_embedded_payload(&decoded) => Some(Ok(decoded)),
-            Err(DecodeStatus::LimitExceeded) => Some(Err(DecodeStatus::LimitExceeded)),
-            _ => None,
-        };
-    }
-    if text.len() >= MIN_EMBEDDED_B64_CHARS && text.len() % 4 != 1 {
-        return match decode_base64_with_budget(text, budget) {
-            Ok(decoded) if is_plausible_embedded_payload(&decoded) => Some(Ok(decoded)),
-            Err(DecodeStatus::LimitExceeded) => Some(Err(DecodeStatus::LimitExceeded)),
-            _ => None,
-        };
-    }
-    None
+    let bytes = engine
+        .decode(trimmed)
+        .map_err(|_| DecodeStatus::Malformed)?;
+    budget.consume_bytes(bytes.len())?;
+    Ok(bytes)
 }
 
 pub fn decode_payload_layers_with_budget(
@@ -341,7 +201,7 @@ pub fn decode_base64_payload_layers(
     b64: &str,
     budget: &mut DecodeBudget,
 ) -> Result<(u8, Vec<DecodeKind>, Vec<String>), DecodeStatus> {
-    let first = decode_base64_with_budget(b64, budget)?;
+    let first = decode_b64_matching_alphabet(b64, budget)?;
     let mut kinds = vec![DecodeKind::Base64Utf8];
     let mut decoded_texts = Vec::new();
     let mut current = first;
@@ -375,11 +235,14 @@ pub fn decode_base64_payload_layers(
         }
         break;
     }
+    if layers >= budget.max_layers && has_further_encoded_layer(&current, budget) {
+        return Err(DecodeStatus::LimitExceeded);
+    }
     decoded_texts.push(String::from_utf8_lossy(&current).into_owned());
     Ok((layers, kinds, decoded_texts))
 }
 
-fn peel_one_layer(
+pub(crate) fn peel_one_layer(
     current: &[u8],
     budget: &mut DecodeBudget,
 ) -> Result<Option<Vec<u8>>, DecodeStatus> {
@@ -413,7 +276,7 @@ fn peel_one_layer(
         && trimmed.bytes().all(is_b64_char)
     {
         let mut trial = *budget;
-        match decode_base64_with_budget(trimmed, &mut trial) {
+        match decode_b64_matching_alphabet(trimmed, &mut trial) {
             Ok(decoded) if is_plausible_b64_payload(&decoded) => {
                 *budget = trial;
                 return Ok(Some(decoded));
@@ -432,7 +295,7 @@ fn peel_one_layer(
     Ok(None)
 }
 
-fn is_plausible_b64_payload(decoded: &[u8]) -> bool {
+pub(crate) fn is_plausible_b64_payload(decoded: &[u8]) -> bool {
     if decoded.starts_with(&[0x1F, 0x8B]) || looks_like_clean_utf16le(decoded) {
         return true;
     }
@@ -443,20 +306,7 @@ fn is_plausible_b64_payload(decoded: &[u8]) -> bool {
     })
 }
 
-fn is_plausible_embedded_payload(decoded: &[u8]) -> bool {
-    if decoded.starts_with(&[0x1F, 0x8B]) || looks_like_clean_utf16le(decoded) {
-        return true;
-    }
-    if !is_plausible_b64_payload(decoded) {
-        return false;
-    }
-    decoded.len() >= 20
-        || decoded
-            .iter()
-            .all(|&b| b.is_ascii_graphic() || matches!(b, b' ' | b'\n' | b'\r' | b'\t'))
-}
-
-fn looks_like_clean_utf16le(bytes: &[u8]) -> bool {
+pub(crate) fn looks_like_clean_utf16le(bytes: &[u8]) -> bool {
     if bytes.len() < 4 || !bytes.len().is_multiple_of(2) {
         return false;
     }
@@ -475,6 +325,6 @@ fn map_gunzip_err(err: GunzipErr) -> DecodeStatus {
     }
 }
 
-const fn is_b64_char(b: u8) -> bool {
+pub(crate) const fn is_b64_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=' || b == b'-' || b == b'_'
 }
