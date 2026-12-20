@@ -53,7 +53,8 @@ pub struct KeysBackendArgs {
     #[arg(long)]
     pub object_store_dir: Option<PathBuf>,
     /// Keys back end settings (JSON, as in the grdr-keys README); defaults to a `local`
-    /// `root.key` in the server's state directory.
+    /// `root.key` in the server's state directory. For a custodian's `contribute` and `sign` it
+    /// holds the custodian's key instead, and a `local` back end must then name its own root.
     #[arg(long)]
     pub keys_config: Option<PathBuf>,
 }

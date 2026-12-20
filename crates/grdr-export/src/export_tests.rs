@@ -418,8 +418,8 @@ fn lake_replay_skips_cursor_high_water_and_marks_replay() {
 #[test]
 fn redaction_p8_and_syslog_escaping_prevent_secret_and_log_injection() {
     let pack = default_secret_markers().expect("markers");
-    assert!(pack.is_sensitive_header("Authorization"));
-    assert!(!pack.is_sensitive_header("splunk "));
+    assert!(pack.is_secret_key_name("Authorization"));
+    assert!(!pack.is_secret_key_name("splunk "));
 
     let long_tail = format!("{} bearer tailsecret", "a".repeat(260));
     assert_eq!(

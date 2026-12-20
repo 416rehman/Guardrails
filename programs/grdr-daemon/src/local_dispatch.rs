@@ -395,7 +395,7 @@ mod tests {
         ActionClass, ApprovalGrade, Grant, GrantScope, InstallProfile, SigningKeypairExt,
     };
     use grdr_store_local::daemon_codecs::{decode_history_entries_json, encode_grant_json};
-    use grdr_wire::messages::{WireActionClass, WireControlPoint};
+    use grdr_wire::messages::{WireActionClass, WireControlPoint, WireEnforcementMode};
     use std::path::PathBuf;
 
     #[test]
@@ -528,6 +528,16 @@ mod tests {
             grdr_wire::data_dirs::parse_install_mode_record(&mode_raw).expect("parse user mode");
         assert_eq!(mode.install_profile, InstallProfile::User);
         assert_eq!(mode.device_id, state.device_id());
+        let health = status_resp.health.as_ref().expect("status carries health");
+        assert_eq!(
+            health.daemon_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert!(!health.active_pack_ids.is_empty());
+        assert_ne!(
+            health.enforcement_mode,
+            WireEnforcementMode::Unspecified as i32
+        );
 
         // Privileged DecideRequest evaluation, grant issue/revoke, kill-switch, and history query.
         let dreq = DecideRequestFrame {
