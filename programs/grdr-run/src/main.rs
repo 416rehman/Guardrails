@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::{Parser, ValueEnum};
 use jiff::Timestamp;
@@ -20,6 +21,7 @@ use grdr_run::gate::{
 use grdr_run::ipc_transport::default_decide_endpoint_display;
 use grdr_run::planner::{ContainmentStrategy, HostOsKind, LaunchRequestSpec, build_launch_plan};
 use grdr_run::planner_macos::{MacOsSuperviseConfig, MacOsSuperviseMissMode};
+use grdr_run::trust_bundle::{ProxyControl, export_trust_bundle, trust_bundle_dir};
 use grdr_wire::peer_auth::Profile;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -87,6 +89,13 @@ struct Cli {
     /// Loopback proxy port to route outbound requests through.
     #[arg(long, default_value_t = 0)]
     proxy_port: u16,
+    /// Inspect this session's encrypted traffic: the proxy exports its certificate bundle and the
+    /// session trusts it. The launch fails when the export fails.
+    #[arg(long)]
+    inspect_tls: bool,
+    /// Optional proxy control endpoint path or pipe name (user profile only).
+    #[arg(long)]
+    proxy_control_endpoint: Option<String>,
     /// IPC authorization timeout in milliseconds (defaults to embedded limits.toml read_timeout_ms).
     #[arg(long)]
     timeout_ms: Option<u64>,
@@ -168,6 +177,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cli.state_dir_root.as_deref(),
         cli.profile.into(),
     )?;
+    if cli.inspect_tls && resolved_proxy_port == 0 {
+        return Err(
+            RunError::TrustBundle("--inspect-tls needs a proxy: pass --proxy-port".into()).into(),
+        );
+    }
     let macos_supervise = cli.supervise.then(|| MacOsSuperviseConfig {
         deadline_floor_ms: cli.descendants_deadline_floor_ms.unwrap_or(0),
         miss_mode: match cli.descendants_deadline_miss {
@@ -175,7 +189,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             DescendantsMissArg::Open => MacOsSuperviseMissMode::FailOpen,
         },
     });
-    let req = LaunchRequestSpec {
+    let mut req = LaunchRequestSpec {
         session_id: cli.session,
         tool_call_id: cli.tool_call,
         agent_name: cli.agent,
@@ -193,6 +207,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sandbox_sid: cli.sandbox_sid,
         extra_allow_env: Vec::new(),
         macos_supervise,
+        trust_bundle: None,
     };
 
     let inherited: BTreeMap<String, String> = std::env::vars().collect();
@@ -219,6 +234,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(RunError::PolicyDenied(reason).into());
         }
     }
+
+    let plan = if cli.inspect_tls {
+        let control = ProxyControl {
+            profile: wire_profile,
+            endpoint: cli.proxy_control_endpoint,
+            timeout: Duration::from_millis(timeout_ms),
+        };
+        let directory = trust_bundle_dir(wire_profile, cli.state_dir_root.as_deref())?;
+        req.trust_bundle = Some(
+            tokio::task::spawn_blocking(move || export_trust_bundle(&control, &directory))
+                .await
+                .map_err(|e| RunError::TrustBundle(format!("export worker failed: {e}")))??,
+        );
+        build_launch_plan(&req, &inherited)?.1
+    } else {
+        plan
+    };
 
     let env_pairs: Vec<(String, String)> = inherited.into_iter().collect();
     let exec_report = execute_prepared_launch(&req, &plan, &env_pairs)?;
