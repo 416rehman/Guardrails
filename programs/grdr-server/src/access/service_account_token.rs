@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn minted_tokens_are_distinct_and_carry_the_brand_namespace() {
         let (a, b) = (mint().unwrap(), mint().unwrap());
-        assert_ne!(*a.secret, *b.secret);
+        assert!(*a.secret != *b.secret, "minted tokens must be distinct");
         assert!(a.secret.starts_with("grdr_sk_"));
         assert!(a.secret.starts_with(&a.preview));
         assert_eq!(a.sha256, sha256_hex(a.secret.as_bytes()));

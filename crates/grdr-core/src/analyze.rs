@@ -3,6 +3,7 @@
 
 //! Command, path, host/URL, content, and MCP manifest analysers (`D-10`, `D-28`).
 
+mod arg_roles;
 pub mod cmd;
 mod cmd_budget;
 pub mod cmd_dialects;
@@ -21,6 +22,7 @@ pub mod content;
 mod content_rules;
 pub mod decode;
 mod decode_pipe;
+pub mod effects;
 pub use grdr_model::deflate;
 pub(crate) mod exec_tokenize;
 mod limits_schema;
@@ -40,7 +42,7 @@ pub mod types;
 use std::borrow::Cow;
 use std::fmt;
 
-use grdr_model::{ActionAttempt, ActionClass, CommandParseStatus, DataClass};
+use grdr_model::{ActionAttempt, ActionClass, CommandParseStatus, DataClass, SecondaryAction};
 
 use crate::analyze::decode::{DecodeStatus, extract_and_decode_command_payloads};
 use crate::analyze::exec_tokenize::{normalize_command_body, tokenize_shell_for_decode};
@@ -51,10 +53,12 @@ use crate::analyze::path::{
     split_ntfs_ads, validate_path_syntax,
 };
 use crate::analyze::risk::{
-    add_risk, apply_content_risk, apply_net_risk, apply_path_class_risk, apply_pattern_risk,
-    apply_tree_risk, evaluate_exec_target, is_posix_only_path, worse_parse_status,
+    add_risk, apply_content_risk, apply_effect_risk, apply_net_risk, apply_path_class_risk,
+    apply_pattern_risk, apply_tree_risk, evaluate_exec_target, is_posix_only_path,
+    worse_parse_status,
 };
 
+pub use crate::analyze::arg_roles::{ArgumentRoleCatalog, default_argument_role_catalog};
 pub use crate::analyze::types::{Resolution, ShellLimits};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -71,6 +75,8 @@ pub struct TargetAnalysis {
     pub command_status: CommandParseStatus,
     pub risk_tags: Vec<String>,
     pub risk_score: u32,
+    /// Writes, deletes and network sends the command will make, read through the argument roles.
+    pub secondary_actions: Vec<SecondaryAction>,
 }
 
 impl fmt::Debug for NormalizedCommand {
@@ -98,6 +104,7 @@ impl fmt::Debug for TargetAnalysis {
             .field("command_status", &self.command_status)
             .field("risk_tags", &self.risk_tags)
             .field("risk_score", &self.risk_score)
+            .field("secondary_actions", &self.secondary_actions.len())
             .finish()
     }
 }
@@ -250,6 +257,7 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
             command_status: CommandParseStatus::Unresolved,
             risk_tags: vec!["exec.opaque".into()],
             risk_score: 65,
+            secondary_actions: Vec::new(),
         };
     }
 
@@ -267,6 +275,7 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
     let mut case_corpus = normalized_target.clone();
     let mut risk_tags = Vec::new();
     let mut risk_score: u32 = 10;
+    let mut secondary_actions = Vec::new();
 
     if matches!(action_class, ActionClass::Exec | ActionClass::Elevate) {
         let tokens = tokenize_shell_for_decode(target);
@@ -289,6 +298,12 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
                 case_corpus.push_str(payload);
             }
         }
+        let effects = effects::analyze_command(exec_tree.as_ref(), target);
+        if effects.overflow {
+            command_status = worse_parse_status(command_status, CommandParseStatus::Unresolved);
+        }
+        apply_effect_risk(&effects.actions, &mut risk_tags, &mut risk_score);
+        secondary_actions = effects.actions;
         if let Some(tree) = exec_tree {
             apply_tree_risk(
                 &tree,
@@ -366,6 +381,7 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
         command_status,
         risk_tags,
         risk_score: risk_score.min(100),
+        secondary_actions,
     }
 }
 

@@ -51,7 +51,10 @@ async fn set_roles(app: &Router, account: &Account, roles: &[&str]) -> Reply {
 async fn a_granted_binding_allows_the_action_and_removing_it_denies_it() {
     let (_state, app) = app();
     let account = create(&app, &[AUDIT_ROLE]).await;
-    assert!(account.token.starts_with("grdr_sk_"), "{}", account.token);
+    assert!(
+        account.token.starts_with("grdr_sk_"),
+        "minted token must start with grdr_sk_"
+    );
 
     let allowed = call(&app, &account.token, USERS_LIST, json!({}), &[]).await;
     assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
@@ -107,7 +110,10 @@ async fn rotating_or_deleting_an_account_stops_its_old_token_at_once() {
     .await;
     assert_eq!(rotated.status, StatusCode::OK, "{}", rotated.body);
     let fresh = rotated.body["plaintextToken"].as_str().unwrap().to_owned();
-    assert_ne!(fresh, account.token);
+    assert!(
+        fresh != account.token,
+        "rotated token must differ from previous token"
+    );
     let old = call(&app, &account.token, USERS_LIST, json!({}), &[]).await;
     assert_eq!(old.status, StatusCode::UNAUTHORIZED, "{}", old.body);
     let new = call(&app, &fresh, USERS_LIST, json!({}), &[]).await;
