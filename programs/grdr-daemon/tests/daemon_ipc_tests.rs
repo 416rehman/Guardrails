@@ -406,6 +406,57 @@ fn wait_for_engine_alive_for_daemon(
     .into())
 }
 
+fn wait_for_updater_alive_for_daemon(
+    local_ep: &str,
+    daemon: &mut Child,
+    stderr_log: &std::path::Path,
+) -> Result<(), Box<dyn Error>> {
+    let deadline = std::time::Instant::now() + TEST_IPC_DEADLINE;
+    let mut last_status = "updater_alive=false".to_owned();
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(exit)) = daemon.try_wait() {
+            return Err(format!(
+                "daemon exited early ({exit}) while waiting for updater readiness; stderr:\n{}",
+                read_log_tail(stderr_log)
+            )
+            .into());
+        }
+        match query_status_json_and_health(local_ep, 1) {
+            Ok((_, health)) if health.updater_alive => return Ok(()),
+            Ok((doc, health)) => {
+                let err_code = doc
+                    .get("updater_journal_key_error")
+                    .and_then(serde_json::Value::as_str);
+                if let Some(code) = err_code
+                    && matches!(
+                        code,
+                        "GRDR-UPDATER-0014" | "GRDR-UPDATER-0015" | "GRDR-UPDATER-0016"
+                    )
+                {
+                    return Err(format!(
+                        "grdr-updater hit fatal start error {code}; stderr:\n{}",
+                        read_log_tail(stderr_log)
+                    )
+                    .into());
+                }
+                last_status = format!(
+                    "updater_alive=false updater_journal_key_error={err_code:?} degraded_reason={}",
+                    health.degraded_reason
+                );
+            }
+            Err(err) => {
+                last_status = err.to_string();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!(
+        "live grdr-updater did not become ready (last={last_status}); stderr:\n{}",
+        read_log_tail(stderr_log)
+    )
+    .into())
+}
+
 fn start_daemon_and_query_status(
     daemon_exe: &std::path::Path,
     data_dir: &std::path::Path,
@@ -3517,6 +3568,10 @@ fn local_update_status_and_handover_flag_fail_closed() {
 
 fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
     let _turn = staged_engine_turn();
+    // Serialize host TPM probes with daemon_surfaces_updater_start_error_in_status_and_keeps_running.
+    let _tpm_lock = HOST_TPM_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let root = RunRoot::create()?;
     let data_dir = root.path.join("data");
     let state_dir = root.path.join("state");
@@ -3578,6 +3633,7 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
+    wait_for_updater_alive_for_daemon(&local, &mut _daemon.0, &stderr_log)?;
     let mut lchan = connect_and_open_for_daemon(
         &local_addr,
         EndpointServiceKind::Local,
@@ -3613,7 +3669,8 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
     }
     if snapshot.active_slot.as_deref() != Some("slot_a") || snapshot.active_binary_path.is_some() {
         return Err(format!(
-            "expected initial unpopulated slot_a snapshot without fake slot binary: {snapshot:?}"
+            "expected initial unpopulated slot_a snapshot without fake slot binary: {snapshot:?}; stderr:\n{}",
+            read_log_tail(&stderr_log)
         )
         .into());
     }
