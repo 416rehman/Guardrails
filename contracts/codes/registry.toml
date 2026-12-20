@@ -431,6 +431,8 @@ GRDR-LAKE-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs
 GRDR-LAKE-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
 GRDR-LAKE-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
 GRDR-LAKE-0006 = { owner = "grdr-ports", file = "crates/grdr-ports/src/events.rs" }
+GRDR-LAKE-0007 = { owner = "grdr", file = "programs/grdr/src/server_lake.rs" }
+GRDR-LAKE-0008 = { owner = "grdr", file = "programs/grdr/src/server_lake.rs" }
 GRDR-LIMITS-0001 = { owner = "grdr-schema", file = "crates/grdr-schema/src/limits_types.rs", shared_with = ["grdr-model"] }
 GRDR-LIMITS-0002 = { owner = "grdr-schema", file = "crates/grdr-schema/src/limits_types.rs" }
 GRDR-LIMITS-0003 = { owner = "grdr-schema", file = "crates/grdr-schema/src/limits_types.rs" }
