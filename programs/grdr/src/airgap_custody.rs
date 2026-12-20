@@ -203,7 +203,12 @@ fn open_record(
     expected_role: Option<&str>,
 ) -> Result<HeldKey, AirgapCliError> {
     reject_symlinks_on_existing_prefixes(path).map_err(|e| io_err(path, &e.to_string()))?;
-    let max = usize::try_from(airgap_limits()?.max_key_file_bytes).unwrap_or(usize::MAX);
+    let max_bytes = airgap_limits()?.max_key_file_bytes;
+    let max = usize::try_from(max_bytes).map_err(|_| {
+        AirgapCliError::InvalidInput(format!(
+            "GRDR-AIRGAP-0003: configured max_key_file_bytes ({max_bytes}) exceeds platform limit"
+        ))
+    })?;
     let raw = match read_verified_key_bytes(path, max, KeyFileScope::User) {
         Ok(Some(raw)) => raw,
         Ok(None) => {
