@@ -70,13 +70,13 @@ pub struct JoinAccepted {
     pub attempt: u64,
 }
 
-/// The one `grdr join` command line every deployment template runs: the installed program, the
-/// server, and the signed enrolment file that carries the key and the server's identity.
+/// The one `grdr install apply` command line every deployment template runs: the installed
+/// program and the install settings file that names the server, the signed enrolment file and the
+/// machine's settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct JoinCommand<'a> {
+pub struct InstallApplyCommand<'a> {
     pub program: &'a str,
-    pub server_url: &'a str,
-    pub enrol_file: &'a str,
+    pub install_file: &'a str,
 }
 
 impl std::fmt::Debug for JoinRequest {
@@ -105,19 +105,19 @@ impl JoinProgress {
     }
 }
 
-impl JoinCommand<'_> {
-    /// The flag that names the enrolment file.
-    pub const ENROL_FILE_FLAG: &'static str = "--enrol-file";
+impl InstallApplyCommand<'_> {
+    /// The flag that names the install settings file.
+    pub const INSTALL_FILE_FLAG: &'static str = "--install-file";
 
     /// The arguments as a process receives them.
     #[must_use]
     pub fn argv(&self) -> [&str; 5] {
         [
             self.program,
-            "join",
-            self.server_url,
-            Self::ENROL_FILE_FLAG,
-            self.enrol_file,
+            "install",
+            "apply",
+            Self::INSTALL_FILE_FLAG,
+            self.install_file,
         ]
     }
 
@@ -128,7 +128,7 @@ impl JoinCommand<'_> {
             .join(" ")
     }
 
-    /// PowerShell: the program and enrolment file are double-quoted so the script can name them
+    /// PowerShell: the program and install file are double-quoted so the script can name them
     /// through variables such as `$env:ProgramFiles`; the other words are literal.
     #[must_use]
     pub fn powershell(&self) -> String {
@@ -138,10 +138,10 @@ impl JoinCommand<'_> {
         format!(
             "& {} {} {} {} {}",
             expandable(self.program),
-            literal("join"),
-            literal(self.server_url),
-            literal(Self::ENROL_FILE_FLAG),
-            expandable(self.enrol_file),
+            literal("install"),
+            literal("apply"),
+            literal(Self::INSTALL_FILE_FLAG),
+            expandable(self.install_file),
         )
     }
 }
@@ -173,42 +173,38 @@ mod tests {
     }
 
     #[test]
-    fn every_rendering_of_the_join_command_names_the_same_words() {
-        let command = JoinCommand {
+    fn every_rendering_of_the_apply_command_names_the_same_words() {
+        let command = InstallApplyCommand {
             program: "/usr/bin/grdr",
-            server_url: "https://grdr.example.test:8443",
-            enrol_file: "/tmp/enrol.toml",
+            install_file: "/tmp/install.toml",
         };
         assert_eq!(
             command.argv(),
             [
                 "/usr/bin/grdr",
-                "join",
-                "https://grdr.example.test:8443",
-                "--enrol-file",
-                "/tmp/enrol.toml"
+                "install",
+                "apply",
+                "--install-file",
+                "/tmp/install.toml"
             ]
         );
         assert_eq!(
             command.posix(),
-            "'/usr/bin/grdr' 'join' 'https://grdr.example.test:8443' '--enrol-file' '/tmp/enrol.toml'"
+            "'/usr/bin/grdr' 'install' 'apply' '--install-file' '/tmp/install.toml'"
         );
-        let windows = JoinCommand {
+        let windows = InstallApplyCommand {
             program: r"$env:ProgramFiles\Guardrails ADR\bin\grdr.exe",
-            server_url: "https://a'b",
-            enrol_file: "$enrolFile",
+            install_file: "$installFile",
         };
         assert_eq!(
             windows.powershell(),
-            r#"& "$env:ProgramFiles\Guardrails ADR\bin\grdr.exe" 'join' 'https://a''b' '--enrol-file' "$enrolFile""#
+            r#"& "$env:ProgramFiles\Guardrails ADR\bin\grdr.exe" 'install' 'apply' '--install-file' "$installFile""#
         );
-        assert!(command.posix().contains("'join'"));
-        let quoted = JoinCommand {
+        let quoted = InstallApplyCommand {
             program: "grdr",
-            server_url: "https://a'b",
-            enrol_file: "x",
+            install_file: "a'b",
         };
-        assert!(quoted.posix().contains(r"'https://a'\''b'"));
+        assert!(quoted.posix().contains(r"'a'\''b'"));
     }
 
     #[test]

@@ -9,28 +9,20 @@
 use std::time::{Duration, Instant};
 
 use grdr_core::policy::{ReceiptDigestInput, compute_receipt_digest};
-use grdr_ipc_os::proto_io::ProtoIpcStream;
-use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
 use grdr_model::{ActionAttempt, ActionClass, DecisionReceipt, Verdict};
-use grdr_os_clock::{Clock, SystemClock};
-use grdr_wire::frame::{
-    IPC_WIRE_VERSION, IpcFrameError, WireFrame, WirePayload, embedded_max_frame_bytes,
-    encode_proto_payload,
-};
-use grdr_wire::limits::embedded_limits;
+use grdr_os_clock::SystemClock;
+use grdr_wire::frame::{IpcFrameError, WireFrame, WirePayload, encode_proto_payload};
 use grdr_wire::messages::{
-    ChannelProfileKind, DecideRequestFrame, DecideVerdictFrame, EndpointServiceKind, HelloFrame,
-    WireActionClass, WireControlPoint, WireVerdict,
+    DecideRequestFrame, DecideVerdictFrame, EndpointServiceKind, WireActionClass, WireControlPoint,
+    WireVerdict,
 };
-use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream, Profile, open};
-use jiff::Timestamp;
+use grdr_wire::peer_auth::{AuthenticatedChannel, FrameStream, Profile};
 
 use crate::RunError;
 use crate::ipc_transport::{
-    TimeoutConfigurableStream, boot_mono_ms, client_identity_policy, extract_server_claims,
-    probe_product_services, remaining_dur, resolve_decide_address, verify_unix_server_path_post,
-    verify_unix_server_path_pre,
+    TimeoutConfigurableStream, boot_mono_ms, remaining_dur, resolve_decide_address,
 };
+use crate::peer_channel::{PeerError, PeerTarget, open_peer_session};
 
 const MAX_CREDIT_FRAMES_PER_WAIT: usize = 16;
 
@@ -111,84 +103,42 @@ pub(crate) fn authorize_over_peer_ipc(
 
     let addr =
         resolve_decide_address(profile, socket_override).map_err(RunError::GateUnavailable)?;
-    let policy = client_identity_policy(profile)
-        .map_err(|e| RunError::PolicyDenied(format!("client identity policy invalid: {e}")))?;
-    let deadline_at = Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| RunError::GateUnavailable("deadline overflow".into()))?;
-    let max_frame_bytes = embedded_limits()
-        .map(|l| l.max_frame_bytes)
-        .unwrap_or_else(|_| embedded_max_frame_bytes().unwrap_or(1_048_576));
-
-    let pre_facts = match verify_unix_server_path_pre(&addr) {
-        Ok(facts) => facts,
-        Err((true, detail)) => return Err(RunError::GateUnavailable(detail)),
-        Err((false, detail)) => return Err(RunError::PolicyDenied(detail)),
-    };
-    let rem_ms = u64::try_from(timeout.as_millis())
-        .unwrap_or(2_000)
-        .clamp(50, 15_000);
-    let ipc_deadline = IpcDeadline::from_millis_capped(rem_ms, 15_000);
-    let clock = SystemClock::new();
-    let pre_scm = probe_product_services();
-    let link = SystemConnector::default()
-        .connect(
-            &addr,
-            ipc_deadline,
-            &FixedTimestampSource::new(clock.now_wall().unwrap_or(Timestamp::UNIX_EPOCH)),
-        )
-        .map_err(|e| RunError::GateUnavailable(format!("ipc connect failed: {e}")))?;
-
-    verify_unix_server_path_post(&addr, profile, pre_facts)
-        .map_err(|e| RunError::PolicyDenied(format!("peer path check rejected: {e}")))?;
-    let (claims, connected_ticks, _peer_hold) = extract_server_claims(&link, profile, &pre_scm)
-        .map_err(|e| RunError::PolicyDenied(format!("peer claims rejected: {e}")))?;
-
-    let mut nonce = [0u8; 32];
-    grdr_wire::fill_random_bytes(&mut nonce)
-        .map_err(|e| RunError::PolicyDenied(format!("nonce rng failed: {e}")))?;
-    let hello = HelloFrame {
-        protocol_version: IPC_WIRE_VERSION,
-        service: EndpointServiceKind::Decide as i32,
-        profile: match profile {
-            Profile::Protected => ChannelProfileKind::Protected as i32,
-            Profile::User => ChannelProfileKind::User as i32,
-            Profile::Inherited => ChannelProfileKind::Inherited as i32,
+    let mut session = open_peer_session(
+        &PeerTarget {
+            address: &addr,
+            profile,
+            service: EndpointServiceKind::Decide,
+            capability: "decide.v1",
         },
-        client_nonce: nonce.to_vec(),
-        pid: std::process::id(),
-        capabilities: vec!["decide.v1".into()],
-    };
-
-    let io_rem = remaining_dur(deadline_at)
-        .ok_or_else(|| RunError::GateUnavailable("ipc handshake timed out".into()))?;
-    let (mut chan, ready) = open(
-        ProtoIpcStream::with_timeouts(link, io_rem, io_rem),
-        &claims,
-        connected_ticks,
-        &policy,
-        hello,
-        max_frame_bytes,
+        timeout,
     )
-    .map_err(|e| RunError::PolicyDenied(format!("peer auth rejected: {e}")))?;
+    .map_err(|e| match e {
+        PeerError::Unavailable(detail) => RunError::GateUnavailable(detail),
+        PeerError::Refused(detail) => RunError::PolicyDenied(detail),
+    })?;
+    let frame_cap = session.frame_cap;
+    let deadline_at = session.deadline_at;
+    let chan = &mut session.channel;
 
-    let frame_cap = max_frame_bytes
-        .min(usize::try_from(ready.max_frame_bytes).unwrap_or(usize::MAX))
-        .max(1024);
     let req_id = attempt.id.clone();
-    let req_frame = decide_request_frame(attempt, command_line, cwd, boot_mono_ms(&clock));
+    let req_frame = decide_request_frame(
+        attempt,
+        command_line,
+        cwd,
+        boot_mono_ms(&SystemClock::new()),
+    );
     encode_proto_payload(&req_frame, frame_cap).map_err(frame_error)?;
     chan.send_frame(req_frame)
         .map_err(|e| RunError::GateUnavailable(format!("ipc send failed: {e}")))?;
 
-    let first = recv_non_credit_frame(&mut chan, deadline_at)?;
+    let first = recv_non_credit_frame(chan, deadline_at)?;
     let verdict_frame = match first.payload {
         Some(WirePayload::DecideVerdict(verdict)) => verdict,
         Some(WirePayload::DecideAck(ack)) => {
             if ack.request_id != req_id {
                 return Err(RunError::PolicyDenied("ipc ack request_id mismatch".into()));
             }
-            let second = recv_non_credit_frame(&mut chan, deadline_at)?;
+            let second = recv_non_credit_frame(chan, deadline_at)?;
             match second.payload {
                 Some(WirePayload::DecideVerdict(verdict)) => verdict,
                 Some(WirePayload::Error(err)) => {

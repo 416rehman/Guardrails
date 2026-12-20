@@ -14,12 +14,11 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
-pub use crate::airgap::airgap_ceremony::{
-    CeremonyKindCli, KeysCeremonyArgs, MirrorVouchArgs, run_keys_ceremony, run_mirror_vouch,
-};
+pub use crate::airgap::airgap_ceremony::{CeremonyKindCli, KeysCeremonyArgs, run_keys_ceremony};
 pub use crate::airgap::airgap_mirror_export::{MirrorExportArgs, MirrorKindCli, run_mirror_export};
 use crate::airgap::airgap_mirror_origin::MirrorOrigin;
 pub use crate::airgap::airgap_mirror_sync::run_mirror_sync;
+pub use crate::airgap::airgap_mirror_vouch::{MirrorVouchArgs, run_mirror_vouch};
 use crate::airgap_limits::airgap_limits;
 use crate::egress::NetworkMode;
 use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_regular};
