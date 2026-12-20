@@ -709,12 +709,13 @@ test("build writes MDM templates and customer rendering escapes XML values", () 
     }
     const renderedCustom = renderBrowserMdmArtifact(fmt, {
       mirrorOrigin: "https://mirror.example.test:8443",
-      chromeExtensionId: "ext_<b>",
+      chromeExtensionId: "abcdefghijklmnopabcdefghijklmnop",
+      edgeExtensionId: "bbcdefghijklmnopabcdefghijklmnop",
       firefoxExtensionId: "ff_<b>@corp",
       orgId: "org_<test>",
       tenantRestrictions: { anthropic: ["org-test"] },
     });
-    if (rel.endsWith(".xml") || rel.endsWith(".adml") || rel.endsWith(".mobileconfig")) {
+    if (rel.endsWith(".adml") || rel.endsWith(".mobileconfig")) {
       assert.equal(renderedCustom.includes("<b>"), false);
       assert.ok(renderedCustom.includes("&lt;b&gt;"));
     }
@@ -745,8 +746,14 @@ test("MDM CLI requires customer settings and validates tenant input by provider"
     assert.match(failed.stderr, /GRDR-EXT-0913/);
   }
 
+  const chromeIdArgs = ["--chrome-id", "abcdefghijklmnopabcdefghijklmnop"];
+  const missingId = run(...orgArgs, "--tenant", "anthropic=org-a");
+  assert.equal(missingId.status, 1);
+  assert.match(missingId.stderr, /GRDR-EXT-0914/);
+
   const flagRendered = run(
     ...orgArgs,
+    ...chromeIdArgs,
     "--tenant",
     "anthropic=org-a",
     "--tenant",
@@ -779,15 +786,15 @@ test("MDM CLI requires customer settings and validates tenant input by provider"
 
   const tenantRestrictions = { openai_chatgpt: ["workspace-test"], google_workspace: ["work.example"] };
   writeFileSync(file, JSON.stringify(tenantRestrictions));
-  const rendered = run(...orgArgs, "--tenant-file", file);
+  const rendered = run(...orgArgs, ...chromeIdArgs, "--tenant-file", file);
   assert.equal(rendered.status, 0, rendered.stderr);
   const [policy] = Object.values(JSON.parse(rendered.stdout).policies.ManagedStorage);
   assert.equal(policy.organizationId, "test-organisation");
   assert.equal(policy.serverOrigin, "https://mirror.example.test");
   assert.deepEqual(policy.tenantRestrictions, tenantRestrictions);
 
-  const template = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/chrome-enterprise.json"), "utf8"));
-  const [placeholderPolicy] = Object.values(template.policies.ManagedStorage);
+  const template = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/firefox-policies.json"), "utf8"));
+  const [placeholderPolicy] = Object.values(template.policies["3rdparty"].Extensions);
   const schema = JSON.parse(readFileSync(resolve(EXT_ROOT, "manifests/managed_schema.json"), "utf8"));
   for (const key of ["organizationId", "serverOrigin"]) {
     assert.equal(placeholderPolicy[key], null);
@@ -796,14 +803,16 @@ test("MDM CLI requires customer settings and validates tenant input by provider"
 });
 
 test("MDM update manifest and install URLs carry the package version", () => {
-  const updateXml = readFileSync(resolve(DIST_ROOT, "mdm/chrome-update-manifest.xml"), "utf8");
+  const updateXml = renderBrowserMdmArtifact("chrome_update_xml", {
+    mirrorOrigin: "https://mirror.example.test",
+    chromeExtensionId: "abcdefghijklmnopabcdefghijklmnop",
+  });
   assert.ok(updateXml.includes(`version="${PACKAGE_VERSION}"`));
   assert.ok(updateXml.includes(`guardrails-chrome-${PACKAGE_VERSION}.crx`));
   const firefox = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/firefox-policies.json"), "utf8"));
   const [entry] = Object.values(firefox.policies.ExtensionSettings);
   assert.ok(entry.install_url.endsWith(`guardrails-firefox-${PACKAGE_VERSION}.xpi`));
-  const chrome = JSON.parse(readFileSync(resolve(DIST_ROOT, "mdm/chrome-enterprise.json"), "utf8"));
-  const [managed] = Object.values(chrome.policies.ManagedStorage);
+  const [managed] = Object.values(firefox.policies["3rdparty"].Extensions);
   assert.equal(Object.hasOwn(managed, "failClosedOnDegraded"), false);
 });
 
@@ -1136,6 +1145,7 @@ test("Native protocol framing bounds, timeout degradation, DNR CRLF guard, MDM v
   );
   const edgeRendered = JSON.parse(renderBrowserMdmArtifact("edge_enterprise", {
     mirrorOrigin: "https://mirror.example.test",
+    edgeExtensionId: "bbcdefghijklmnopabcdefghijklmnop",
     orgId: "org-test",
     tenantRestrictions: { anthropic: ["org-test"] },
   }));

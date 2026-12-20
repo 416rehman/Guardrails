@@ -28,6 +28,23 @@ const MANAGED_STORAGE_FORMATS = new Set([
   "firefox_policies",
   "hexnode_policy",
 ]);
+const CHROMIUM_ID_RE = /^[a-p]{32}$/;
+
+function requireChromiumId(id, browser) {
+  if (!CHROMIUM_ID_RE.test(id)) {
+    throw new Error(
+      `GRDR-EXT-0914 A 32-character Chromium extension ID (a-p) is required for ${browser} (--${browser}-id)`,
+    );
+  }
+  return id;
+}
+
+function requireFirefoxId(id) {
+  if (!id) {
+    throw new Error("GRDR-EXT-0914 A Firefox extension ID is required (--firefox-id)");
+  }
+  return id;
+}
 
 export function xmlEscape(value) {
   return String(value)
@@ -157,7 +174,8 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
   const hostPathUnix = String(options.nativeHostPathUnix || NATIVE_HOST_DECLARATION.install_targets.linux.binary_path);
 
   switch (format) {
-    case "chrome_enterprise":
+    case "chrome_enterprise": {
+      const id = requireChromiumId(chromeId, "chrome");
       return JSON.stringify(
         {
           schema: "grdr.mdm.chrome_enterprise.v1",
@@ -165,7 +183,7 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
             "Merge ExtensionSettings keys additively under HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionSettings without overwriting unrelated third-party extension entries.",
           policies: {
             ExtensionSettings: {
-              [chromeId]: {
+              [id]: {
                 installation_mode: "force_installed",
                 update_url: crxUpdateUrl,
                 override_update_url: true,
@@ -179,15 +197,17 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
             IncognitoModeAvailability: 1,
             GeminiActOnWebSettings: 1,
             ManagedStorage: {
-              [chromeId]: managed,
+              [id]: managed,
             },
           },
         },
         null,
         2,
       );
+    }
 
-    case "edge_enterprise":
+    case "edge_enterprise": {
+      const id = requireChromiumId(edgeId, "edge");
       return JSON.stringify(
         {
           schema: "grdr.mdm.edge_enterprise.v1",
@@ -195,7 +215,7 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
             "Apply under HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge and preserve existing non-Guardrails ExtensionSettings entries.",
           policies: {
             ExtensionSettings: {
-              [edgeId]: {
+              [id]: {
                 installation_mode: "force_installed",
                 update_url: crxUpdateUrl,
                 override_update_url: true,
@@ -208,19 +228,21 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
             CopilotBrowserUseAllowList: getCopilotAllowHosts(),
             CopilotBrowserUseBlockList: ["*"],
             ManagedStorage: {
-              [edgeId]: managed,
+              [id]: managed,
             },
           },
         },
         null,
         2,
       );
+    }
 
-    case "chrome_update_xml":
+    case "chrome_update_xml": {
+      const id = requireChromiumId(chromeId, "chrome");
       return [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">',
-        '  <app appid="' + xmlEscape(chromeId) + '">',
+        '  <app appid="' + xmlEscape(id) + '">',
         '    <updatecheck codebase="' +
           xmlEscape(crxDownloadUrl) +
           '" version="' +
@@ -229,13 +251,15 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
         "  </app>",
         "</gupdate>",
       ].join("\n");
+    }
 
-    case "firefox_policies":
+    case "firefox_policies": {
+      const id = requireFirefoxId(firefoxId);
       return JSON.stringify(
         {
           policies: {
             ExtensionSettings: {
-              [firefoxId]: {
+              [id]: {
                 installation_mode: "force_installed",
                 install_url: firefoxXpiUrl,
                 private_browsing: true,
@@ -244,7 +268,7 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
             DisableDeveloperTools: true,
             "3rdparty": {
               Extensions: {
-                [firefoxId]: managed,
+                [id]: managed,
               },
             },
           },
@@ -252,6 +276,7 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
         null,
         2,
       );
+    }
 
     case "firefox_admx":
       return [
@@ -277,7 +302,8 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
         "</policyDefinitions>",
       ].join("\n");
 
-    case "firefox_adml":
+    case "firefox_adml": {
+      const id = requireFirefoxId(firefoxId);
       return [
         '<?xml version="1.0" encoding="utf-8"?>',
         '<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">',
@@ -288,7 +314,7 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
         '      <string id="GuardrailsBrowser">Guardrails Browser Protection</string>',
         '      <string id="ForceInstallExtensionSettings">Force-install Guardrails ADR Firefox Extension</string>',
         '      <string id="ForceInstallExtensionSettings_Help">Install ' +
-          xmlEscape(firefoxId) +
+          xmlEscape(id) +
           " from " +
           xmlEscape(firefoxXpiUrl) +
           " via Mozilla ExtensionSettings policy.</string>",
@@ -296,8 +322,31 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
         "  </resources>",
         "</policyDefinitionResources>",
       ].join("\n");
+    }
 
-    case "macos_mobileconfig":
+    case "macos_mobileconfig": {
+      const ffId = requireFirefoxId(firefoxId);
+      const chromePayload = chromeId
+        ? [
+            "    <dict>",
+            "      <key>PayloadType</key><string>com.google.Chrome</string>",
+            "      <key>PayloadIdentifier</key><string>dev.guardrails.browser.chrome</string>",
+            "      <key>PayloadUUID</key><string>7f9a8d2c-2b4d-4d8a-9c5e-100000000001</string>",
+            "      <key>PayloadVersion</key><integer>1</integer>",
+            "      <key>ExtensionInstallForcelist</key>",
+            "      <array>",
+            "        <string>" +
+              xmlEscape(requireChromiumId(chromeId, "chrome")) +
+              ";" +
+              xmlEscape(crxUpdateUrl) +
+              "</string>",
+            "      </array>",
+            "      <key>RemoteDebuggingAllowed</key><false/>",
+            "      <key>DeveloperToolsAvailability</key><integer>2</integer>",
+            "      <key>IncognitoModeAvailability</key><integer>1</integer>",
+            "    </dict>",
+          ]
+        : [];
       return [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -305,19 +354,7 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
         "<dict>",
         "  <key>PayloadContent</key>",
         "  <array>",
-        "    <dict>",
-        "      <key>PayloadType</key><string>com.google.Chrome</string>",
-        "      <key>PayloadIdentifier</key><string>dev.guardrails.browser.chrome</string>",
-        "      <key>PayloadUUID</key><string>7f9a8d2c-2b4d-4d8a-9c5e-100000000001</string>",
-        "      <key>PayloadVersion</key><integer>1</integer>",
-        "      <key>ExtensionInstallForcelist</key>",
-        "      <array>",
-        "        <string>" + xmlEscape(chromeId) + ";" + xmlEscape(crxUpdateUrl) + "</string>",
-        "      </array>",
-        "      <key>RemoteDebuggingAllowed</key><false/>",
-        "      <key>DeveloperToolsAvailability</key><integer>2</integer>",
-        "      <key>IncognitoModeAvailability</key><integer>1</integer>",
-        "    </dict>",
+        ...chromePayload,
         "    <dict>",
         "      <key>PayloadType</key><string>org.mozilla.firefox</string>",
         "      <key>PayloadIdentifier</key><string>dev.guardrails.browser.firefox</string>",
@@ -326,7 +363,7 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
         "      <key>EnterprisePoliciesEnabled</key><true/>",
         "      <key>ExtensionSettings</key>",
         "      <dict>",
-        "        <key>" + xmlEscape(firefoxId) + "</key>",
+        "        <key>" + xmlEscape(ffId) + "</key>",
         "        <dict>",
         "          <key>installation_mode</key><string>force_installed</string>",
         "          <key>install_url</key><string>" + xmlEscape(firefoxXpiUrl) + "</string>",
@@ -343,53 +380,64 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
         "</dict>",
         "</plist>",
       ].join("\n");
+    }
 
     case "intune_oma_uri": {
-      const chromeSettingsJson = xmlEscape(
-        JSON.stringify({
-          [chromeId]: {
-            installation_mode: "force_installed",
-            update_url: crxUpdateUrl,
-            override_update_url: true,
-          },
-        }),
-      );
-      const edgeSettingsJson = xmlEscape(
-        JSON.stringify({
-          [edgeId]: {
-            installation_mode: "force_installed",
-            update_url: crxUpdateUrl,
-            override_update_url: true,
-          },
-        }),
-      );
+      const settings = [];
+      if (chromeId) {
+        const chromeSettingsJson = xmlEscape(
+          JSON.stringify({
+            [requireChromiumId(chromeId, "chrome")]: {
+              installation_mode: "force_installed",
+              update_url: crxUpdateUrl,
+              override_update_url: true,
+            },
+          }),
+        );
+        settings.push({
+          name: "Chrome Force-Install Guardrails Extension (ExtensionSettings)",
+          omaUri:
+            "./Device/Vendor/MSFT/Policy/Config/Chrome~Policy~googlechrome~Extensions/ExtensionSettings",
+          dataType: "String",
+          value: '<enabled/><data id="ExtensionSettings" value=\'' + chromeSettingsJson + "'/>",
+        });
+      }
+      if (edgeId) {
+        const edgeSettingsJson = xmlEscape(
+          JSON.stringify({
+            [requireChromiumId(edgeId, "edge")]: {
+              installation_mode: "force_installed",
+              update_url: crxUpdateUrl,
+              override_update_url: true,
+            },
+          }),
+        );
+        settings.push({
+          name: "Edge Force-Install Guardrails Extension (ExtensionSettings)",
+          omaUri:
+            "./Device/Vendor/MSFT/Policy/Config/Edge~Policy~microsoft_edge~Extensions/ExtensionSettings",
+          dataType: "String",
+          value: '<enabled/><data id="ExtensionSettings" value=\'' + edgeSettingsJson + "'/>",
+        });
+      }
+      if (chromeId) {
+        settings.push({
+          name: "Disable Chrome Remote Debugging",
+          omaUri:
+            "./Device/Vendor/MSFT/Policy/Config/Chrome~Policy~googlechrome/RemoteDebuggingAllowed",
+          dataType: "String",
+          value: "<disabled/>",
+        });
+      }
       return JSON.stringify(
         {
           schema: "grdr.mdm.intune_oma_uri.v1",
-          settings: [
-            {
-              name: "Chrome Force-Install Guardrails Extension (ExtensionSettings)",
-              omaUri:
-                "./Device/Vendor/MSFT/Policy/Config/Chrome~Policy~googlechrome~Extensions/ExtensionSettings",
-              dataType: "String",
-              value: '<enabled/><data id="ExtensionSettings" value=\'' + chromeSettingsJson + "'/>",
-            },
-            {
-              name: "Edge Force-Install Guardrails Extension (ExtensionSettings)",
-              omaUri:
-                "./Device/Vendor/MSFT/Policy/Config/Edge~Policy~microsoft_edge~Extensions/ExtensionSettings",
-              dataType: "String",
-              value: '<enabled/><data id="ExtensionSettings" value=\'' + edgeSettingsJson + "'/>",
-            },
-            {
-              name: "Disable Chrome Remote Debugging",
-              omaUri:
-                "./Device/Vendor/MSFT/Policy/Config/Chrome~Policy~googlechrome/RemoteDebuggingAllowed",
-              dataType: "String",
-              value: "<disabled/>",
-            },
-          ],
-          nativeMessagingRegistryKeyWin: `HKLM\\SOFTWARE\\Google\\Chrome\\NativeMessagingHosts\\${DEFAULT_NATIVE_HOST_NAME}`,
+          settings,
+          ...(chromeId
+            ? {
+                nativeMessagingRegistryKeyWin: `HKLM\\SOFTWARE\\Google\\Chrome\\NativeMessagingHosts\\${DEFAULT_NATIVE_HOST_NAME}`,
+              }
+            : {}),
           nativeHostExecutableWin: hostPathWin,
         },
         null,
@@ -397,59 +445,71 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
       );
     }
 
-    case "hexnode_policy":
+    case "hexnode_policy": {
+      const ffId = requireFirefoxId(firefoxId);
       return JSON.stringify(
         {
           schema: "grdr.mdm.hexnode.v1",
           profileName: "Guardrails ADR Browser Protection",
-          chromeExtensionForcelist: [`${chromeId};${crxUpdateUrl}`],
-          edgeExtensionForcelist: [`${edgeId};${crxUpdateUrl}`],
-          firefoxExtensionId: firefoxId,
+          ...(chromeId
+            ? { chromeExtensionForcelist: [`${requireChromiumId(chromeId, "chrome")};${crxUpdateUrl}`] }
+            : {}),
+          ...(edgeId
+            ? { edgeExtensionForcelist: [`${requireChromiumId(edgeId, "edge")};${crxUpdateUrl}`] }
+            : {}),
+          firefoxExtensionId: ffId,
           firefoxXpiUrl,
           managedConfiguration: managed,
         },
         null,
         2,
       );
+    }
 
-    case "native_messaging_chrome":
+    case "native_messaging_chrome": {
+      const id = requireChromiumId(chromeId, "chrome");
       return JSON.stringify(
         {
           name: DEFAULT_NATIVE_HOST_NAME,
           description: NATIVE_HOST_DECLARATION.description,
           path: hostPathUnix,
           type: "stdio",
-          allowed_origins: [`chrome-extension://${chromeId}/`],
+          allowed_origins: [`chrome-extension://${id}/`],
         },
         null,
         2,
       );
+    }
 
-    case "native_messaging_edge":
+    case "native_messaging_edge": {
+      const id = requireChromiumId(edgeId, "edge");
       return JSON.stringify(
         {
           name: DEFAULT_NATIVE_HOST_NAME,
           description: NATIVE_HOST_DECLARATION.description,
           path: hostPathUnix,
           type: "stdio",
-          allowed_origins: [`chrome-extension://${edgeId}/`],
+          allowed_origins: [`chrome-extension://${id}/`],
         },
         null,
         2,
       );
+    }
 
-    case "native_messaging_firefox":
+    case "native_messaging_firefox": {
+      const id = requireFirefoxId(firefoxId);
       return JSON.stringify(
         {
           name: DEFAULT_NATIVE_HOST_NAME,
           description: NATIVE_HOST_DECLARATION.description,
           path: hostPathUnix,
           type: "stdio",
-          allowed_extensions: [firefoxId],
+          allowed_extensions: [id],
         },
         null,
         2,
       );
+    }
 
     default:
       throw new Error(`GRDR-EXT-0903 Unsupported MDM template format: ${format}`);
@@ -457,17 +517,25 @@ function formatBrowserMdmArtifact(format, options, mirrorOrigin, managed) {
 }
 
 export const STATIC_MDM_OUTPUTS = [
-  ["chrome_enterprise", "chrome-enterprise.json"],
-  ["edge_enterprise", "edge-enterprise.json"],
-  ["chrome_update_xml", "chrome-update-manifest.xml"],
+  ...(DEFAULT_CHROME_EXTENSION_ID
+    ? [
+        ["chrome_enterprise", "chrome-enterprise.json"],
+        ["chrome_update_xml", "chrome-update-manifest.xml"],
+      ]
+    : []),
+  ...(DEFAULT_EDGE_EXTENSION_ID ? [["edge_enterprise", "edge-enterprise.json"]] : []),
   ["firefox_policies", "firefox-policies.json"],
   ["firefox_admx", "mozilla-grdr-browser.admx"],
   ["firefox_adml", "en-US/mozilla-grdr-browser.adml"],
   ["macos_mobileconfig", "jamf-macos.mobileconfig"],
   ["intune_oma_uri", "intune-oma-uri.json"],
   ["hexnode_policy", "hexnode-policy.json"],
-  ["native_messaging_chrome", "grdr.browser.native-messaging.chrome.json"],
-  ["native_messaging_edge", "grdr.browser.native-messaging.edge.json"],
+  ...(DEFAULT_CHROME_EXTENSION_ID
+    ? [["native_messaging_chrome", "grdr.browser.native-messaging.chrome.json"]]
+    : []),
+  ...(DEFAULT_EDGE_EXTENSION_ID
+    ? [["native_messaging_edge", "grdr.browser.native-messaging.edge.json"]]
+    : []),
   ["native_messaging_firefox", "grdr.browser.native-messaging.firefox.json"],
 ];
 
@@ -478,6 +546,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         format: { type: "string", default: "chrome_enterprise" },
         origin: { type: "string" },
         org: { type: "string" },
+        "chrome-id": { type: "string" },
+        "edge-id": { type: "string" },
+        "firefox-id": { type: "string" },
         "profile-scope": { type: "string" },
         "organization-domain": { type: "string" },
         tenant: { type: "string", multiple: true },
@@ -501,6 +572,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     const output = renderBrowserMdmArtifact(values.format, {
       mirrorOrigin: values.origin,
       orgId: values.org,
+      chromeExtensionId: values["chrome-id"],
+      edgeExtensionId: values["edge-id"],
+      firefoxExtensionId: values["firefox-id"],
       profileScope: values["profile-scope"],
       organizationDomain: values["organization-domain"],
       tenantRestrictions,
