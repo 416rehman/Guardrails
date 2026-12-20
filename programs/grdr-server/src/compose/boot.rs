@@ -141,6 +141,12 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
         return Err(ExitCode::FAILURE);
     }
+    let keys_config = boot
+        .read_keys_config(&crate::boot_config::verify_boot_file_trust)
+        .map_err(|err| {
+            error!(code = %err.code, message = %err.message, "Invalid boot configuration reference");
+            ExitCode::FAILURE
+        })?;
     let profile = boot.profile;
     let backend = StorageBackend::from_profile_flags(
         profile,
@@ -184,6 +190,7 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
             ca_pem: ca_pem.as_deref(),
             bus_credentials: bus_credentials.as_deref().map(String::as_str),
             object_store_endpoint: boot.object_store.endpoint.as_deref(),
+            keys_config: keys_config.as_deref(),
         },
     )
     .map_err(|err| {

@@ -202,6 +202,15 @@ impl BootConfig {
             .transpose()
     }
 
+    /// Reads the Keys back end settings file after verifying type, trust, and size limits.
+    /// `None` means the server keeps its `local` root key in the state directory.
+    pub fn read_keys_config(&self, trust: BootFileTrust<'_>) -> Result<Option<String>, CodedError> {
+        self.keys_config_file
+            .as_deref()
+            .map(|path| read_trusted_file(path, BootFileKind::BootConfig, trust))
+            .transpose()
+    }
+
     pub(super) fn read_ca_bundle(
         &self,
         trust: BootFileTrust<'_>,
