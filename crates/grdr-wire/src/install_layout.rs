@@ -444,7 +444,7 @@ pub(crate) fn open_nofollow_read(path: &Path) -> io::Result<fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
@@ -753,6 +753,34 @@ mod tests {
         assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug")));
         assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/release")));
         assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug/deps")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_descriptor_and_host_refusal_fail_closed_without_blocking() {
+        use crate::host_refusal::{HOST_REFUSAL_FILENAME, read_host_refusal};
+        use crate::install_descriptor::DESCRIPTOR_FILENAME;
+
+        let dir = std::env::temp_dir().join(format!("grdr-layout-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("fifo scratch dir");
+
+        let descriptor_fifo = dir.join(DESCRIPTOR_FILENAME);
+        let refusal_fifo = dir.join(HOST_REFUSAL_FILENAME);
+        let created = std::process::Command::new("mkfifo")
+            .arg(&descriptor_fifo)
+            .arg(&refusal_fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if created {
+            assert_eq!(
+                read_descriptor_beside(&dir.join("grdr-daemon")),
+                DescriptorState::Invalid
+            );
+            assert_eq!(read_host_refusal(&dir), None);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]
