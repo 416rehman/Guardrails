@@ -59,7 +59,10 @@ mod tests {
         let vocab = parse_vocabulary_toml(VOCAB).expect("vocab");
         let ok = lists_dir("ok", MARKERS);
         assert!(validate_secret_marker_lists(&ok, &vocab).is_ok());
-        let typo = lists_dir("typo", &MARKERS.replace("auth_headers:", "auth_header:"));
+        let typo = lists_dir(
+            "typo",
+            &MARKERS.replace("secret_key_names:", "secret_key_name:"),
+        );
         assert!(validate_secret_marker_lists(&typo, &vocab).is_err());
         let _ = fs::remove_dir_all(ok);
         let _ = fs::remove_dir_all(typo);

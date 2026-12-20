@@ -5,10 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use grdr_blob::FilesystemBlobStore;
-use grdr_crypto::load_or_create_keypair;
+use grdr_crypto::AeadKey;
 use grdr_lake::LakeStore;
 use grdr_model::CodedError;
-use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{
     ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
 };
@@ -16,9 +15,12 @@ use grdr_ports::{
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_server_config::dir_lock::DirLock;
+use grdr_server_config::state_layout::EMBEDDED_ORG_ID;
 
 use super::adapters::{ServerBus, ServerRelational};
 
+#[path = "persistence_keys.rs"]
+mod keys;
 #[path = "lake_ops.rs"]
 mod lake_ops;
 #[path = "persistence_lease.rs"]
@@ -30,9 +32,9 @@ mod snapshot;
 
 use lease::WriterLease;
 pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
+pub(crate) use open::open_signing_key_and_storage;
 pub(in crate::store) use snapshot::signed_packs_by_org;
 
-const EMBEDDED_ORG_ID: &str = "org-embedded";
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
 pub(super) const KV_KEY_RECEIPTS: &str = "receipts";
 pub(super) const KV_KEY_RULE_AUTHORS: &str = "rule_authors";
@@ -40,6 +42,8 @@ pub(super) const KV_KEY_PACKS_BY_ORG: &str = "packs_by_org";
 pub(super) const KV_KEY_RULE_HITS: &str = "rule_hits_by_org";
 /// What the store dropped to stay bounded, so Activity Coverage survives a restart.
 pub(super) const KV_KEY_RETAINED: &str = "retained_horizon";
+/// The domain the lake's data keys derive from the lake KEK under.
+const LAKE_KEK_DOMAIN: &str = "lake.kek.v1";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
 
@@ -127,6 +131,7 @@ impl EmbeddedStorage {
         blobs_dir: &Path,
         adapters: StoreAdapters,
         lease: LeaseConfig,
+        lake_kek: AeadKey,
     ) -> Result<Self, CodedError> {
         let StoreAdapters {
             relational,
@@ -136,17 +141,6 @@ impl EmbeddedStorage {
         let org = OrgId::new(EMBEDDED_ORG_ID)?;
         let org_ctx = SingleCtx::new(org);
 
-        let lake_kek = load_or_create_keypair(
-            &state_dir.join(grdr_server_config::state_layout::LAKE_KEK_FILE),
-        )
-        .map_err(|e| {
-            CodedError::new(
-                CODE_STORE_IO,
-                format!("Failed initializing lake KEK: {e}"),
-                "Verify write permissions in state directory.",
-            )
-        })?
-        .derive_aead_key("lake.kek.v1");
         let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
         let lake = LakeStore::open(
             &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
