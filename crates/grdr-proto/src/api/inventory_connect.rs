@@ -8,6 +8,65 @@ use crate::common::{ConfigOption, RevisionMeta, install_profile_serde, mdm_forma
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct GetInventorySummaryRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AgentKindCount {
+    #[prost(string, tag = "1")]
+    pub kind: String,
+    #[prost(uint64, tag = "2")]
+    pub count: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GetInventorySummaryResponse {
+    #[prost(uint64, tag = "1")]
+    #[serde(alias = "device_count")]
+    pub device_count: u64,
+    #[prost(uint64, tag = "2")]
+    #[serde(alias = "online_device_count")]
+    pub online_device_count: u64,
+    #[prost(uint64, tag = "3")]
+    #[serde(alias = "agent_count")]
+    pub agent_count: u64,
+    #[prost(uint64, tag = "4")]
+    #[serde(alias = "agent_discovery_only_count")]
+    pub agent_discovery_only_count: u64,
+    #[prost(uint64, tag = "5")]
+    #[serde(alias = "agent_hook_count")]
+    pub agent_hook_count: u64,
+    #[prost(uint64, tag = "6")]
+    #[serde(alias = "agent_sandboxed_count")]
+    pub agent_sandboxed_count: u64,
+    #[prost(uint64, tag = "7")]
+    #[serde(alias = "mcp_server_count")]
+    pub mcp_server_count: u64,
+    #[prost(uint64, tag = "8")]
+    #[serde(alias = "mcp_pinned_count")]
+    pub mcp_pinned_count: u64,
+    #[prost(uint64, tag = "9")]
+    #[serde(alias = "mcp_stdio_count")]
+    pub mcp_stdio_count: u64,
+    #[prost(uint64, tag = "10")]
+    #[serde(alias = "artifact_count")]
+    pub artifact_count: u64,
+    #[prost(uint64, tag = "11")]
+    #[serde(alias = "artifact_flagged_count")]
+    pub artifact_flagged_count: u64,
+    #[prost(uint64, tag = "12")]
+    #[serde(alias = "artifact_pinned_count")]
+    pub artifact_pinned_count: u64,
+    #[prost(message, repeated, tag = "13")]
+    #[serde(alias = "agent_kinds")]
+    pub agent_kinds: Vec<AgentKindCount>,
+    #[prost(message, optional, tag = "14")]
+    pub revision: Option<RevisionMeta>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct GetConnectConfigRequest {}
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

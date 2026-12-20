@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useMemo, useState } from "react";
-import { api, type Device } from "@grdr/api";
+import { api } from "@grdr/api";
 import { EntityLink, type EntityTarget, Quoted } from "@grdr/kit";
 import {
   Badge,
@@ -17,12 +17,16 @@ import {
 } from "@grdr/ui";
 import { CursorPagerBar, formatRangeLabel } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
+import {
+  detailText,
+  totalText,
+  useInventorySummary,
+} from "../components/useInventorySummary";
 import type { ConsoleSearchParams } from "../searchSchema";
 import { SkillsAndRulesView } from "./InventorySkillsSection";
 
 export function InventoryMcpAndSkills({
   mode,
-  devices,
   globalQuery,
   urlSearch,
   onUpdateSearch,
@@ -30,7 +34,6 @@ export function InventoryMcpAndSkills({
   onOpenEntity,
 }: {
   mode: "mcps" | "skills";
-  devices: Device[];
   globalQuery: string;
   urlSearch?: ConsoleSearchParams;
   onUpdateSearch?: (patch: Partial<ConsoleSearchParams>) => void;
@@ -40,7 +43,6 @@ export function InventoryMcpAndSkills({
   if (mode === "skills") {
     return (
       <SkillsAndRulesView
-        devices={devices}
         globalQuery={globalQuery}
         urlSearch={urlSearch}
         onUpdateSearch={onUpdateSearch}
@@ -51,7 +53,6 @@ export function InventoryMcpAndSkills({
   }
   return (
     <McpServersView
-      devices={devices}
       globalQuery={globalQuery}
       urlSearch={urlSearch}
       onUpdateSearch={onUpdateSearch}
@@ -62,14 +63,12 @@ export function InventoryMcpAndSkills({
 }
 
 function McpServersView({
-  devices,
   globalQuery,
   urlSearch,
   onUpdateSearch,
   onSelectDevice,
   onOpenEntity,
 }: {
-  devices: Device[];
   globalQuery: string;
   urlSearch?: ConsoleSearchParams;
   onUpdateSearch?: (patch: Partial<ConsoleSearchParams>) => void;
@@ -109,19 +108,7 @@ function McpServersView({
     });
   };
 
-  const allMcps = useMemo(
-    () =>
-      devices.flatMap((device) =>
-        device.mcp_servers.map((mcp) => ({
-          deviceId: device.id,
-          deviceHostname: device.hostname,
-          deviceOs: device.os,
-          mcp,
-        })),
-      ),
-    [devices],
-  );
-  const deviceOsById = useMemo(() => new Map(devices.map((d) => [d.id, d.os])), [devices]);
+  const summary = useInventorySummary();
 
   const combinedQuery = `${globalQuery} ${localQuery}`.trim().toLowerCase();
   const aipFilter = useMemo(() => {
@@ -167,12 +154,9 @@ function McpServersView({
   const pagedMcps = mcpPage.items.map((item) => ({
     deviceId: item.device_id,
     deviceHostname: item.device_name,
-    deviceOs: deviceOsById.get(item.device_id) ?? "linux",
     mcp: item.server,
   }));
   const totalMcpsCount = mcpPage.pageInfo.total_size_estimate || pagedMcps.length;
-  const pinnedCount = allMcps.filter((m) => m.mcp.pinned).length;
-  const stdioCount = allMcps.filter((m) => m.mcp.transport.toLowerCase() === "stdio").length;
   const hasFilters = Boolean(localQuery.trim()) || transportFilter !== "all" || pinFilter !== "all";
 
   return (
@@ -180,18 +164,24 @@ function McpServersView({
       <div className="fleet-strip-3" aria-label="MCP server summary">
         <div className="fleet-card">
           <Text size="sm" color="secondary">Discovered MCP servers</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{allMcps.length}</strong>
-          <Text size="sm" color="secondary" className="tabular">{`Across ${devices.length} endpoints`}</Text>
+          <strong style={{ fontSize: 22 }} className="tabular">{totalText(summary, (t) => t.mcp_server_count)}</strong>
+          <Text size="sm" color="secondary" className="tabular">
+            {detailText(summary, (t) => `Across ${t.device_count} endpoints`)}
+          </Text>
         </div>
         <div className="fleet-card">
           <Text size="sm" color="secondary">Digest pinning</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{`${pinnedCount} pinned`}</strong>
-          <Text size="sm" color="secondary" className="tabular">{`${allMcps.length - pinnedCount} unpinned`}</Text>
+          <strong style={{ fontSize: 22 }} className="tabular">{totalText(summary, (t) => `${t.mcp_pinned_count} pinned`)}</strong>
+          <Text size="sm" color="secondary" className="tabular">
+            {detailText(summary, (t) => `${t.mcp_server_count - t.mcp_pinned_count} unpinned`)}
+          </Text>
         </div>
         <div className="fleet-card">
           <Text size="sm" color="secondary">Transport mix</Text>
-          <strong style={{ fontSize: 22 }} className="tabular">{`${stdioCount} stdio`}</strong>
-          <Text size="sm" color="secondary" className="tabular">{`${allMcps.length - stdioCount} remote HTTP or SSE`}</Text>
+          <strong style={{ fontSize: 22 }} className="tabular">{totalText(summary, (t) => `${t.mcp_stdio_count} stdio`)}</strong>
+          <Text size="sm" color="secondary" className="tabular">
+            {detailText(summary, (t) => `${t.mcp_server_count - t.mcp_stdio_count} remote HTTP or SSE`)}
+          </Text>
         </div>
       </div>
 
@@ -286,7 +276,7 @@ function McpServersView({
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedMcps.map(({ deviceId, deviceHostname, deviceOs, mcp }, idx) => (
+                  {pagedMcps.map(({ deviceId, deviceHostname, mcp }, idx) => (
                     <tr key={`${deviceHostname}-${mcp.name}-${idx}`}>
                       <td data-label="Name"><EntityLink kind="mcp" id={mcp.name} label={mcp.name} compact onSelect={onOpenEntity} /></td>
                       <td data-label="Source agent"><EntityLink kind="agent" label={mcp.source_agent} compact onSelect={onOpenEntity} /></td>
@@ -295,7 +285,6 @@ function McpServersView({
                           kind="device"
                           id={deviceId}
                           label={deviceHostname}
-                          os={deviceOs}
                           compact
                           onSelect={() => onSelectDevice(deviceId)}
                         />

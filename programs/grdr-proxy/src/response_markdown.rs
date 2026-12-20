@@ -8,14 +8,12 @@ use std::collections::BTreeSet;
 
 #[cfg(test)]
 use grdr_core::analyze::types::AnalyzeLimits;
+use grdr_schema::limits::ResponseScanLimits;
 
 use crate::response_markdown_dest::{
     EscapePhase, ParenCapture, ParenStep, StartOrigin, starts_bang_bracket,
 };
 use crate::response_markdown_refs::{normalize_external_image_url, scan_ref_def_lines};
-
-pub(crate) const MAX_PARSED_URL_LEN: usize = 4096;
-pub(crate) const MAX_REF_LABEL_LEN: usize = 1024;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum RollingPrefixState {
@@ -69,6 +67,7 @@ enum ScanMode {
 
 struct InlineScanner<'a> {
     s: &'a str,
+    limits: &'a ResponseScanLimits,
     mode: ScanMode,
     idx: usize,
     inline_urls: Vec<String>,
@@ -76,7 +75,7 @@ struct InlineScanner<'a> {
 }
 
 impl<'a> InlineScanner<'a> {
-    fn run(s: &'a str, initial: RollingPrefixState) -> Self {
+    fn run(s: &'a str, initial: RollingPrefixState, limits: &'a ResponseScanLimits) -> Self {
         let mode = match initial {
             RollingPrefixState::Clean => ScanMode::Text,
             RollingPrefixState::OpenInlineAlt {
@@ -91,6 +90,7 @@ impl<'a> InlineScanner<'a> {
         };
         let mut scanner = Self {
             s,
+            limits,
             mode,
             idx: 0,
             inline_urls: Vec::new(),
@@ -149,7 +149,7 @@ impl<'a> InlineScanner<'a> {
                     self.mode = ScanMode::InRefLabel(state);
                 }
             }
-            ScanMode::InParen(mut cap) => match cap.step(self.s, self.idx, ch, next) {
+            ScanMode::InParen(mut cap) => match cap.step(self.limits, self.s, self.idx, ch, next) {
                 ParenStep::Continue => {
                     self.mode = ScanMode::InParen(cap);
                     self.idx = next;
@@ -222,7 +222,7 @@ impl<'a> InlineScanner<'a> {
     }
 
     fn step_in_ref_label(&mut self, state: &mut RefLabelState, ch: char, next: usize) -> bool {
-        if self.idx.saturating_sub(state.start) > MAX_REF_LABEL_LEN {
+        if self.idx.saturating_sub(state.start) > self.limits.max_ref_label_len {
             self.mode = ScanMode::Text;
             return false;
         }
@@ -258,7 +258,7 @@ impl<'a> InlineScanner<'a> {
                 raw
             };
             let clean = effective.trim();
-            if !clean.is_empty() && clean.len() <= MAX_REF_LABEL_LEN {
+            if !clean.is_empty() && clean.len() <= self.limits.max_ref_label_len {
                 self.ref_usages.push(clean.to_ascii_lowercase());
             }
             self.mode = ScanMode::Text;
@@ -270,7 +270,8 @@ impl<'a> InlineScanner<'a> {
     }
 
     fn push_url_slice(&mut self, start: usize, end: usize) {
-        if let Some(norm) = normalize_external_image_url(self.s.get(start..end).unwrap_or("")) {
+        let raw = self.s.get(start..end).unwrap_or("");
+        if let Some(norm) = normalize_external_image_url(raw, self.limits.max_parsed_url_len) {
             self.inline_urls.push(norm);
         }
     }
@@ -283,10 +284,11 @@ pub(crate) fn scan_markdown_window(
     text: &str,
     initial: RollingPrefixState,
     max_open_keep: usize,
+    limits: &ResponseScanLimits,
 ) -> MarkdownWindowScan {
-    let inline = InlineScanner::run(text, initial);
+    let inline = InlineScanner::run(text, initial, limits);
     let inline_open = trailing_inline_open_start(text, inline.mode, max_open_keep);
-    let refs = scan_ref_def_lines(text, max_open_keep);
+    let refs = scan_ref_def_lines(text, max_open_keep, limits);
     MarkdownWindowScan {
         inline_urls: inline.inline_urls,
         ref_usages: inline.ref_usages,
@@ -301,8 +303,9 @@ pub(crate) fn scan_markdown_window(
 pub(crate) fn scan_prefix_state_through(
     drained_prefix: &str,
     initial: RollingPrefixState,
+    limits: &ResponseScanLimits,
 ) -> RollingPrefixState {
-    let out = InlineScanner::run(drained_prefix, initial);
+    let out = InlineScanner::run(drained_prefix, initial, limits);
     match out.mode {
         ScanMode::InAlt(state) => RollingPrefixState::OpenInlineAlt {
             bracket_depth: state.bracket_depth,
@@ -318,10 +321,11 @@ pub(crate) fn find_open_candidate_start(
     text: &str,
     initial: RollingPrefixState,
     max_open_keep: usize,
+    limits: &ResponseScanLimits,
 ) -> Option<usize> {
-    let inline = InlineScanner::run(text, initial);
+    let inline = InlineScanner::run(text, initial, limits);
     let inline_open = trailing_inline_open_start(text, inline.mode, max_open_keep);
-    let refs = scan_ref_def_lines(text, max_open_keep);
+    let refs = scan_ref_def_lines(text, max_open_keep, limits);
     min_opt(inline_open, refs.open_start)
 }
 
@@ -379,7 +383,7 @@ fn trailing_inline_open_start(s: &str, mode: ScanMode, max_open_keep: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::response_markdown_dest::MAX_PAREN_SPAN_LEN;
+    use crate::response_scan::test_support::shipped_scan_limits;
 
     fn extract_markdown_image_urls(text: &str) -> Vec<String> {
         let max_scan = AnalyzeLimits::from_schema().content_max_scan_bytes;
@@ -389,7 +393,13 @@ mod tests {
         } else {
             text
         };
-        let scan = scan_markdown_window(bounded, RollingPrefixState::Clean, MAX_PAREN_SPAN_LEN);
+        let limits = shipped_scan_limits();
+        let scan = scan_markdown_window(
+            bounded,
+            RollingPrefixState::Clean,
+            limits.max_paren_span_len,
+            &limits,
+        );
         let mut urls = scan.inline_urls;
         if scan.ref_usages.is_empty() {
             return urls;

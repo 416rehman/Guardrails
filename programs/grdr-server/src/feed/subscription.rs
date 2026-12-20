@@ -9,7 +9,7 @@ use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{CodedError, FindingSeverity};
 use serde::{Deserialize, Serialize};
 
-use crate::store::outbox::dispatch::OutboxSinkKind;
+use crate::store::outbox::sink_manifest::{FeedPreferences, SinkManifest};
 
 /// Which server records a destination receives. An empty subscription receives none, so a
 /// destination that only takes explicit pushes (for example GRC evidence) stays quiet.
@@ -54,16 +54,16 @@ pub struct NotifyPreferences {
 }
 
 impl FeedSubscription {
-    pub fn validate(&self, sink: &OutboxSinkKind) -> Result<(), CodedError> {
+    pub fn validate(&self, sink: &SinkManifest) -> Result<(), CodedError> {
         if let Some(stream) = self.streams.iter().find(|s| !sink.accepts_stream(**s)) {
             return Err(invalid(format!(
                 "A `{}` destination cannot receive the `{}` stream.",
-                sink.label(),
+                sink.kind,
                 stream.as_str()
             )));
         }
         self.validate_mail(sink)?;
-        let is_notification = matches!(sink, OutboxSinkKind::Notification { .. });
+        let is_notification = sink.feed_preferences == FeedPreferences::Notify;
         match (&self.notify, is_notification) {
             (None, true) if !self.streams.is_empty() => Err(invalid(
                 "A notification destination that subscribes to streams needs `notify` preferences."
@@ -71,14 +71,14 @@ impl FeedSubscription {
             )),
             (Some(_), false) => Err(invalid(format!(
                 "A `{}` destination does not take `notify` preferences.",
-                sink.label()
+                sink.kind
             ))),
             _ => Ok(()),
         }
     }
 
-    fn validate_mail(&self, sink: &OutboxSinkKind) -> Result<(), CodedError> {
-        let is_mail = matches!(sink, OutboxSinkKind::SmtpSmartHost { .. });
+    fn validate_mail(&self, sink: &SinkManifest) -> Result<(), CodedError> {
+        let is_mail = sink.feed_preferences == FeedPreferences::Email;
         match (&self.email, is_mail) {
             (None, true) if !self.streams.is_empty() => Err(invalid(
                 "A mail destination that subscribes to streams needs `email` preferences."
@@ -89,7 +89,7 @@ impl FeedSubscription {
             )),
             (Some(_), false) => Err(invalid(format!(
                 "A `{}` destination does not take `email` preferences.",
-                sink.label()
+                sink.kind
             ))),
             _ => Ok(()),
         }
