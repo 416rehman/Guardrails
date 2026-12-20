@@ -21,6 +21,16 @@ on:
         required: false
         type: string
         default: none
+      tuf_mode:
+        description: publish writes the TUF metadata to the tuf branch; dry-run signs with the ceremony's throwaway keys and keeps the metadata as a workflow artefact only
+        required: false
+        type: string
+        default: publish
+      tuf_dry_run_root_run:
+        description: For a dry run, the id of the root ceremony dry run whose ceremony-output artefact holds the throwaway root
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       channel:
@@ -33,6 +43,17 @@ on:
         required: false
         type: string
         default: none
+      tuf_mode:
+        description: publish writes the TUF metadata to the tuf branch; dry-run signs with the ceremony's throwaway keys and keeps the metadata as a workflow artefact only
+        required: false
+        type: choice
+        options: [publish, dry-run]
+        default: publish
+      tuf_dry_run_root_run:
+        description: For a dry run, the id of the root ceremony dry run whose ceremony-output artefact holds the throwaway root
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -58,6 +79,7 @@ jobs:
       commit: ${{ steps.meta.outputs.commit }}
       channel: ${{ steps.meta.outputs.channel }}
       source_date_epoch: ${{ steps.meta.outputs.source_date_epoch }}
+      tuf_mode: ${{ steps.meta.outputs.tuf_mode }}
     steps:
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
@@ -124,7 +146,24 @@ jobs:
       - id: meta
         env:
           CHANNEL: ${{ inputs.channel || 'stable' }}
+          TUF_MODE: ${{ inputs.tuf_mode || 'publish' }}
+          TUF_DRY_RUN_ROOT_RUN: ${{ inputs.tuf_dry_run_root_run }}
         run: |
+          case "$TUF_MODE" in
+            publish) ;;
+            dry-run)
+              case "$TUF_DRY_RUN_ROOT_RUN" in
+                ""|*[!0-9]*)
+                  echo "::error::a TUF dry run needs tuf_dry_run_root_run, the numeric id of a root ceremony dry run"
+                  exit 1
+                  ;;
+              esac
+              ;;
+            *)
+              echo "::error::tuf_mode must be publish or dry-run (got $TUF_MODE)"
+              exit 1
+              ;;
+          esac
           ver=$(tr -d ' \r\n' < deploy/release/VERSION)
           tag=$(python3 -I -B deploy/release/release_tools.py bundle-tag --version "$ver")
           tag="${tag//$'\r'/}"
@@ -135,6 +174,7 @@ jobs:
             echo "commit=$GITHUB_SHA"
             echo "channel=$CHANNEL"
             echo "source_date_epoch=$epoch"
+            echo "tuf_mode=$TUF_MODE"
           } >> "$GITHUB_OUTPUT"
 
   build-binaries:
@@ -523,6 +563,7 @@ jobs:
 
           python3 -I -B deploy/release/release_tools.py verify-rebuilder \
             --version "$BUNDLE_VER" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH" \
             --pair "x86_64-unknown-linux-gnu:true:primary-gnu" \
             --pair "x86_64-unknown-linux-musl:false:primary-musl" \
             --out rebuild-out/rebuilder-attestation.json
@@ -656,6 +697,13 @@ jobs:
         with:
           subject-path: release-bundle/release-manifest.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+        with:
+          name: release-dist-provenance
+          path: ${{ steps.provenance.outputs.bundle-path }}
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-manifest-bundle
           path: |
@@ -664,7 +712,7 @@ jobs:
 
   publish-release:
     needs: [verify-tags, manifest-and-advisories]
-    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false && needs.verify-tags.outputs.tuf_mode != 'dry-run'
     name: Verify manifest completeness and attach release assets
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -710,9 +758,616 @@ jobs:
           fi
           gh release upload "$BUNDLE_TAG" "${upload_files[@]}" --clobber
 
+  tuf-build:
+    needs: [verify-tags, rebuilder, manifest-and-advisories]
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    name: Build the unsigned TUF binaries metadata
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      cli_sha256: ${{ steps.cli.outputs.sha256 }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: cli
+        name: Build grdr from this commit
+        run: |
+          cargo build --release --locked -p grdr --bin grdr
+          mkdir -p tuf-cli
+          cp target/release/grdr tuf-cli/grdr
+          echo "sha256=$(sha256sum tuf-cli/grdr | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Build the metadata of every asset the rebuilder reproduced, one version above the published one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          TUF_MODE: ${{ needs.verify-tags.outputs.tuf_mode }}
+          DRY_RUN_ROOT_RUN: ${{ inputs.tuf_dry_run_root_run }}
+        run: |
+          mkdir -p inputs
+          gh run download "$RUN_ID" --name release-manifest-bundle --dir inputs/bundle
+          gh run download "$RUN_ID" --name rebuilder-attestation --dir inputs/rebuilder
+          root_rel=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)
+          if [ "$TUF_MODE" = dry-run ]; then
+            run_meta=$(gh run view "$DRY_RUN_ROOT_RUN" --repo "$GH_REPO" --json workflowName,conclusion,event)
+            wf_name=$(jq -r '.workflowName' <<< "$run_meta")
+            wf_conclusion=$(jq -r '.conclusion' <<< "$run_meta")
+            wf_event=$(jq -r '.event' <<< "$run_meta")
+            if [ "$wf_name" != "root-ceremony" ] || [ "$wf_conclusion" != "success" ] || [ "$wf_event" != "workflow_dispatch" ]; then
+              echo "::error::tuf_dry_run_root_run $DRY_RUN_ROOT_RUN must be a successful workflow_dispatch root-ceremony run (got workflow=$wf_name conclusion=$wf_conclusion event=$wf_event)"
+              exit 1
+            fi
+            gh run download "$DRY_RUN_ROOT_RUN" --name ceremony-output --dir inputs/dry-run-root
+            transcript_rel=$(python3 -I -B -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("deploy/release/ceremony/ceremony.toml").read_text("utf-8"))["transcript_path"])')
+            root="inputs/dry-run-root/$(basename "$root_rel")"
+            transcript="inputs/dry-run-root/$(basename "$transcript_rel")"
+            python3 -I -B deploy/release/ceremony_tools.py check-root --root "$root" --transcript "$transcript"
+          else
+            root="$root_rel"
+          fi
+          git_remote="https://github.com/$GH_REPO"
+          set +e
+          GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --heads "$git_remote" tuf > /dev/null
+          ls_rc=$?
+          set -e
+          if [ "$ls_rc" -eq 0 ]; then
+            GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch tuf "$git_remote" inputs/published
+          elif [ "$ls_rc" -eq 2 ]; then
+            mkdir -p inputs/published
+          else
+            echo "::error::git ls-remote for tuf branch failed with exit code $ls_rc"
+            exit "$ls_rc"
+          fi
+          tuf-cli/grdr release tuf build \
+            --manifest inputs/bundle/release-bundle/release-manifest.json \
+            --reproduced inputs/rebuilder/rebuilder-attestation.json \
+            --root "$root" \
+            --previous inputs/published \
+            --out tuf-tree | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tuf-cli
+          path: tuf-cli/
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tuf-unsigned
+          path: tuf-tree/
+          retention-days: 1
+          if-no-files-found: error
+
+  tuf-sign-release:
+    needs: [verify-tags, manifest-and-advisories, tuf-build]
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    name: Sign the binaries metadata as the release signer
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment: release-signer
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+            tuf-repo.github.com:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            contracts
+            deploy/release
+            .github/actions/tree-paths
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Fetch the command, its digest checked, the unsigned metadata, provenance and release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CLI_SHA256: ${{ needs.tuf-build.outputs.cli_sha256 }}
+          TUF_MODE: ${{ needs.verify-tags.outputs.tuf_mode }}
+          DRY_RUN_ROOT_RUN: ${{ inputs.tuf_dry_run_root_run }}
+        run: |
+          gh run download "$RUN_ID" --name tuf-cli --dir "$RUNNER_TEMP/cli"
+          echo "${CLI_SHA256:?}  $RUNNER_TEMP/cli/grdr" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/cli/grdr"
+          gh run download "$RUN_ID" --name tuf-unsigned --dir tuf-tree
+          gh run download "$RUN_ID" --name release-manifest-bundle --dir "$RUNNER_TEMP/bundle"
+          gh run download "$RUN_ID" --name release-dist-provenance --dir "$RUNNER_TEMP/provenance"
+          if [ "$TUF_MODE" = dry-run ]; then
+            run_meta=$(gh run view "$DRY_RUN_ROOT_RUN" --repo "$GH_REPO" --json workflowName,conclusion,event)
+            wf_name=$(jq -r '.workflowName' <<< "$run_meta")
+            wf_conclusion=$(jq -r '.conclusion' <<< "$run_meta")
+            wf_event=$(jq -r '.event' <<< "$run_meta")
+            if [ "$wf_name" != "root-ceremony" ] || [ "$wf_conclusion" != "success" ] || [ "$wf_event" != "workflow_dispatch" ]; then
+              echo "::error::tuf_dry_run_root_run $DRY_RUN_ROOT_RUN must be a successful workflow_dispatch root-ceremony run (got workflow=$wf_name conclusion=$wf_conclusion event=$wf_event)"
+              exit 1
+            fi
+            gh run download "$DRY_RUN_ROOT_RUN" --name ceremony-output --dir "$RUNNER_TEMP/dry-run-root"
+            root_rel=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)
+            transcript_rel=$(python3 -I -B -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("deploy/release/ceremony/ceremony.toml").read_text("utf-8"))["transcript_path"])')
+            python3 -I -B deploy/release/ceremony_tools.py check-root \
+              --root "$RUNNER_TEMP/dry-run-root/$(basename "$root_rel")" \
+              --transcript "$RUNNER_TEMP/dry-run-root/$(basename "$transcript_rel")"
+          fi
+          git_remote="https://github.com/$GH_REPO"
+          set +e
+          GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --heads "$git_remote" tuf > /dev/null
+          ls_rc=$?
+          set -e
+          if [ "$ls_rc" -eq 0 ]; then
+            GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch tuf "$git_remote" "$RUNNER_TEMP/published"
+          elif [ "$ls_rc" -eq 2 ]; then
+            mkdir -p "$RUNNER_TEMP/published"
+          else
+            echo "::error::git ls-remote for tuf branch failed with exit code $ls_rc"
+            exit "$ls_rc"
+          fi
+      - name: Check every target against the release files and their SLSA provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          targets="$RUNNER_TEMP/targets.sha256"
+          "$RUNNER_TEMP/cli/grdr" release tuf targets --tree tuf-tree > "$targets"
+          : > "$RUNNER_TEMP/verified-digests.txt"
+          if [ ! -s "$targets" ]; then
+            echo "::error::binaries.json lists no targets to sign"
+            exit 1
+          fi
+          mapfile -t prov_bundles < <(find "$RUNNER_TEMP/provenance" -maxdepth 2 -type f | sort)
+          if [ "${#prov_bundles[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one provenance bundle, found ${#prov_bundles[@]}"
+            exit 1
+          fi
+          source_ref=$(python3 -I -B deploy/release/release_tools.py dist-value --key signing.source_ref)
+          (cd "$RUNNER_TEMP/bundle/release-dist" && sha256sum --check --strict "$targets")
+          while read -r digest name; do
+            gh attestation verify "$RUNNER_TEMP/bundle/release-dist/$name" \
+              --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+              --source-ref "$source_ref" \
+              --source-digest "$GITHUB_SHA" \
+              --bundle "${prov_bundles[0]}"
+            printf '%s  %s\n' "$digest" "$name" >> "$RUNNER_TEMP/verified-digests.txt"
+          done < "$targets"
+      - name: Sign each role for publish with production keys
+        if: needs.verify-tags.outputs.tuf_mode == 'publish'
+        env:
+          GRDR_TUF_BINARIES_KEY: ${{ secrets.GRDR_TUF_BINARIES_KEY }}
+          GRDR_TUF_TARGETS_KEY: ${{ secrets.GRDR_TUF_TARGETS_KEY }}
+          GRDR_TUF_SNAPSHOT_KEY: ${{ secrets.GRDR_TUF_SNAPSHOT_KEY }}
+          GRDR_TUF_TIMESTAMP_KEY: ${{ secrets.GRDR_TUF_TIMESTAMP_KEY }}
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+          ENVIRONMENT_NAME: release-signer
+          REF_NAME: ${{ github.ref }}
+        run: |
+          if [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::the release signer signs only on refs/heads/main (got $REF_NAME)"
+            exit 1
+          fi
+          root=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)
+          umask 077
+          sign_role() {
+            role="$1"
+            shift
+            secret=$(python3 -I -B deploy/release/ceremony_tools.py signing-secret \
+              --environment "$ENVIRONMENT_NAME" --role "$role" --dry-run false)
+            : "${!secret:?the $ENVIRONMENT_NAME environment holds no $secret for the $role role}"
+            (
+              key_val="${!secret}"
+              unset GRDR_TUF_BINARIES_KEY GRDR_TUF_TARGETS_KEY GRDR_TUF_SNAPSHOT_KEY GRDR_TUF_TIMESTAMP_KEY
+              printf '%s' "$key_val" | "$RUNNER_TEMP/cli/grdr" release tuf sign \
+                --tree tuf-tree --root "$root" --previous "$RUNNER_TEMP/published" --role "$role" "$@"
+            )
+          }
+          sign_role binaries --verified-digests "$RUNNER_TEMP/verified-digests.txt" --bundle-version "$BUNDLE_VER"
+          sign_role targets
+          sign_role snapshot
+          sign_role timestamp
+      - name: Sign each role for dry-run with throwaway keys
+        if: needs.verify-tags.outputs.tuf_mode == 'dry-run'
+        env:
+          GRDR_TUF_DRYRUN_BINARIES_KEY: ${{ secrets.GRDR_TUF_DRYRUN_BINARIES_KEY }}
+          GRDR_TUF_DRYRUN_TARGETS_KEY: ${{ secrets.GRDR_TUF_DRYRUN_TARGETS_KEY }}
+          GRDR_TUF_DRYRUN_SNAPSHOT_KEY: ${{ secrets.GRDR_TUF_DRYRUN_SNAPSHOT_KEY }}
+          GRDR_TUF_DRYRUN_TIMESTAMP_KEY: ${{ secrets.GRDR_TUF_DRYRUN_TIMESTAMP_KEY }}
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+          ENVIRONMENT_NAME: release-signer
+          REF_NAME: ${{ github.ref }}
+        run: |
+          if [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::the release signer signs only on refs/heads/main (got $REF_NAME)"
+            exit 1
+          fi
+          root_rel=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)
+          root="$RUNNER_TEMP/dry-run-root/$(basename "$root_rel")"
+          umask 077
+          sign_role() {
+            role="$1"
+            shift
+            secret=$(python3 -I -B deploy/release/ceremony_tools.py signing-secret \
+              --environment "$ENVIRONMENT_NAME" --role "$role" --dry-run true)
+            : "${!secret:?the $ENVIRONMENT_NAME environment holds no $secret for the $role role}"
+            (
+              key_val="${!secret}"
+              unset GRDR_TUF_DRYRUN_BINARIES_KEY GRDR_TUF_DRYRUN_TARGETS_KEY GRDR_TUF_DRYRUN_SNAPSHOT_KEY GRDR_TUF_DRYRUN_TIMESTAMP_KEY
+              printf '%s' "$key_val" | "$RUNNER_TEMP/cli/grdr" release tuf sign \
+                --tree tuf-tree --root "$root" --previous "$RUNNER_TEMP/published" --role "$role" "$@"
+            )
+          }
+          sign_role binaries --verified-digests "$RUNNER_TEMP/verified-digests.txt" --bundle-version "$BUNDLE_VER"
+          sign_role targets
+          sign_role snapshot
+          sign_role timestamp
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tuf-signed-release
+          path: tuf-tree/
+          retention-days: 1
+          if-no-files-found: error
+
+  tuf-cosign-rebuilder:
+    needs: [verify-tags, tuf-build, tuf-sign-release]
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    name: Countersign the binaries metadata as the independent rebuilder
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment: rebuilder
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            *.blob.core.windows.net:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            contracts
+            deploy/release
+            .github/actions/tree-paths
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Fetch the command, its digest checked, the metadata the release signer signed and the rebuild attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CLI_SHA256: ${{ needs.tuf-build.outputs.cli_sha256 }}
+          TUF_MODE: ${{ needs.verify-tags.outputs.tuf_mode }}
+          DRY_RUN_ROOT_RUN: ${{ inputs.tuf_dry_run_root_run }}
+        run: |
+          gh run download "$RUN_ID" --name tuf-cli --dir "$RUNNER_TEMP/cli"
+          echo "${CLI_SHA256:?}  $RUNNER_TEMP/cli/grdr" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/cli/grdr"
+          gh run download "$RUN_ID" --name tuf-signed-release --dir tuf-tree
+          gh run download "$RUN_ID" --name rebuilder-attestation --dir "$RUNNER_TEMP/rebuilder"
+          if [ "$TUF_MODE" = dry-run ]; then
+            run_meta=$(gh run view "$DRY_RUN_ROOT_RUN" --repo "$GH_REPO" --json workflowName,conclusion,event)
+            wf_name=$(jq -r '.workflowName' <<< "$run_meta")
+            wf_conclusion=$(jq -r '.conclusion' <<< "$run_meta")
+            wf_event=$(jq -r '.event' <<< "$run_meta")
+            if [ "$wf_name" != "root-ceremony" ] || [ "$wf_conclusion" != "success" ] || [ "$wf_event" != "workflow_dispatch" ]; then
+              echo "::error::tuf_dry_run_root_run $DRY_RUN_ROOT_RUN must be a successful workflow_dispatch root-ceremony run (got workflow=$wf_name conclusion=$wf_conclusion event=$wf_event)"
+              exit 1
+            fi
+            gh run download "$DRY_RUN_ROOT_RUN" --name ceremony-output --dir "$RUNNER_TEMP/dry-run-root"
+            root_rel=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)
+            transcript_rel=$(python3 -I -B -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("deploy/release/ceremony/ceremony.toml").read_text("utf-8"))["transcript_path"])')
+            python3 -I -B deploy/release/ceremony_tools.py check-root \
+              --root "$RUNNER_TEMP/dry-run-root/$(basename "$root_rel")" \
+              --transcript "$RUNNER_TEMP/dry-run-root/$(basename "$transcript_rel")"
+          fi
+          git_remote="https://github.com/$GH_REPO"
+          set +e
+          GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --heads "$git_remote" tuf > /dev/null
+          ls_rc=$?
+          set -e
+          if [ "$ls_rc" -eq 0 ]; then
+            GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch tuf "$git_remote" "$RUNNER_TEMP/published"
+          elif [ "$ls_rc" -eq 2 ]; then
+            mkdir -p "$RUNNER_TEMP/published"
+          else
+            echo "::error::git ls-remote for tuf branch failed with exit code $ls_rc"
+            exit "$ls_rc"
+          fi
+      - name: Countersign each role for publish with production keys
+        if: needs.verify-tags.outputs.tuf_mode == 'publish'
+        env:
+          GRDR_TUF_BINARIES_KEY: ${{ secrets.GRDR_TUF_BINARIES_KEY }}
+          GRDR_TUF_TARGETS_KEY: ${{ secrets.GRDR_TUF_TARGETS_KEY }}
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+          ENVIRONMENT_NAME: rebuilder
+          REF_NAME: ${{ github.ref }}
+        run: |
+          if [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::the rebuilder signs only on refs/heads/main (got $REF_NAME)"
+            exit 1
+          fi
+          root=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)
+          umask 077
+          sign_role() {
+            role="$1"
+            shift
+            secret=$(python3 -I -B deploy/release/ceremony_tools.py signing-secret \
+              --environment "$ENVIRONMENT_NAME" --role "$role" --dry-run false)
+            : "${!secret:?the $ENVIRONMENT_NAME environment holds no $secret for the $role role}"
+            (
+              key_val="${!secret}"
+              unset GRDR_TUF_BINARIES_KEY GRDR_TUF_TARGETS_KEY
+              printf '%s' "$key_val" | "$RUNNER_TEMP/cli/grdr" release tuf sign \
+                --tree tuf-tree --root "$root" --previous "$RUNNER_TEMP/published" --role "$role" "$@"
+            )
+          }
+          sign_role binaries --reproduced "$RUNNER_TEMP/rebuilder/rebuilder-attestation.json" --bundle-version "$BUNDLE_VER"
+          sign_role targets
+      - name: Countersign each role for dry-run with throwaway keys
+        if: needs.verify-tags.outputs.tuf_mode == 'dry-run'
+        env:
+          GRDR_TUF_DRYRUN_BINARIES_KEY: ${{ secrets.GRDR_TUF_DRYRUN_BINARIES_KEY }}
+          GRDR_TUF_DRYRUN_TARGETS_KEY: ${{ secrets.GRDR_TUF_DRYRUN_TARGETS_KEY }}
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+          ENVIRONMENT_NAME: rebuilder
+          REF_NAME: ${{ github.ref }}
+        run: |
+          if [ "$REF_NAME" != refs/heads/main ]; then
+            echo "::error::the rebuilder signs only on refs/heads/main (got $REF_NAME)"
+            exit 1
+          fi
+          root_rel=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)
+          root="$RUNNER_TEMP/dry-run-root/$(basename "$root_rel")"
+          umask 077
+          sign_role() {
+            role="$1"
+            shift
+            secret=$(python3 -I -B deploy/release/ceremony_tools.py signing-secret \
+              --environment "$ENVIRONMENT_NAME" --role "$role" --dry-run true)
+            : "${!secret:?the $ENVIRONMENT_NAME environment holds no $secret for the $role role}"
+            (
+              key_val="${!secret}"
+              unset GRDR_TUF_DRYRUN_BINARIES_KEY GRDR_TUF_DRYRUN_TARGETS_KEY
+              printf '%s' "$key_val" | "$RUNNER_TEMP/cli/grdr" release tuf sign \
+                --tree tuf-tree --root "$root" --previous "$RUNNER_TEMP/published" --role "$role" "$@"
+            )
+          }
+          sign_role binaries --reproduced "$RUNNER_TEMP/rebuilder/rebuilder-attestation.json" --bundle-version "$BUNDLE_VER"
+          sign_role targets
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tuf-signed
+          path: tuf-tree/
+          retention-days: 1
+          if-no-files-found: error
+
+  tuf-check:
+    needs: [verify-tags, tuf-build, tuf-cosign-rebuilder]
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    name: Check the signed TUF metadata the way the updater verifies it
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Check the chain against the pinned root, the release manifest, the rebuild and the published versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CLI_SHA256: ${{ needs.tuf-build.outputs.cli_sha256 }}
+          TUF_MODE: ${{ needs.verify-tags.outputs.tuf_mode }}
+          DRY_RUN_ROOT_RUN: ${{ inputs.tuf_dry_run_root_run }}
+        run: |
+          gh run download "$RUN_ID" --name tuf-cli --dir "$RUNNER_TEMP/cli"
+          echo "${CLI_SHA256:?}  $RUNNER_TEMP/cli/grdr" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/cli/grdr"
+          gh run download "$RUN_ID" --name tuf-signed --dir tuf-metadata
+          gh run download "$RUN_ID" --name release-manifest-bundle --dir "$RUNNER_TEMP/bundle"
+          gh run download "$RUN_ID" --name rebuilder-attestation --dir "$RUNNER_TEMP/rebuilder"
+          root=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)
+          if [ "$TUF_MODE" = dry-run ]; then
+            run_meta=$(gh run view "$DRY_RUN_ROOT_RUN" --repo "$GH_REPO" --json workflowName,conclusion,event)
+            wf_name=$(jq -r '.workflowName' <<< "$run_meta")
+            wf_conclusion=$(jq -r '.conclusion' <<< "$run_meta")
+            wf_event=$(jq -r '.event' <<< "$run_meta")
+            if [ "$wf_name" != "root-ceremony" ] || [ "$wf_conclusion" != "success" ] || [ "$wf_event" != "workflow_dispatch" ]; then
+              echo "::error::tuf_dry_run_root_run $DRY_RUN_ROOT_RUN must be a successful workflow_dispatch root-ceremony run (got workflow=$wf_name conclusion=$wf_conclusion event=$wf_event)"
+              exit 1
+            fi
+            gh run download "$DRY_RUN_ROOT_RUN" --name ceremony-output --dir "$RUNNER_TEMP/dry-run-root"
+            transcript_rel=$(python3 -I -B -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("deploy/release/ceremony/ceremony.toml").read_text("utf-8"))["transcript_path"])')
+            root="$RUNNER_TEMP/dry-run-root/$(basename "$root")"
+            python3 -I -B deploy/release/ceremony_tools.py check-root \
+              --root "$root" \
+              --transcript "$RUNNER_TEMP/dry-run-root/$(basename "$transcript_rel")"
+          fi
+          git_remote="https://github.com/$GH_REPO"
+          set +e
+          GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --heads "$git_remote" tuf > /dev/null
+          ls_rc=$?
+          set -e
+          if [ "$ls_rc" -eq 0 ]; then
+            GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch tuf "$git_remote" "$RUNNER_TEMP/published"
+          elif [ "$ls_rc" -eq 2 ]; then
+            mkdir -p "$RUNNER_TEMP/published"
+          else
+            echo "::error::git ls-remote for tuf branch failed with exit code $ls_rc"
+            exit "$ls_rc"
+          fi
+          "$RUNNER_TEMP/cli/grdr" release tuf check \
+            --tree tuf-metadata \
+            --root "$root" \
+            --previous "$RUNNER_TEMP/published" \
+            --manifest "$RUNNER_TEMP/bundle/release-bundle/release-manifest.json" \
+            --reproduced "$RUNNER_TEMP/rebuilder/rebuilder-attestation.json"
+          cp "$root" tuf-metadata/root.json
+          {
+            echo "### TUF metadata files, in publication order"
+            "$RUNNER_TEMP/cli/grdr" release tuf plan --tree tuf-metadata | jq -r '.[] | "- " + .stage + ": " + (.paths | length | tostring) + " file(s)"'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tuf-metadata
+          path: tuf-metadata/
+          retention-days: 30
+          if-no-files-found: error
+
+  tuf-publish:
+    needs: [verify-tags, tuf-build, tuf-check, publish-release]
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false && needs.verify-tags.outputs.tuf_mode == 'publish'
+    name: Publish the TUF metadata to the tuf branch, one stage at a time
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Write each stage, push it and wait until the origin serves it before the next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CLI_SHA256: ${{ needs.tuf-build.outputs.cli_sha256 }}
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+        run: |
+          cli="$RUNNER_TEMP/cli/grdr"
+          gh run download "$RUN_ID" --name tuf-cli --dir "$RUNNER_TEMP/cli"
+          echo "${CLI_SHA256:?}  $cli" | sha256sum --check --strict
+          chmod 0755 "$cli"
+          gh run download "$RUN_ID" --name tuf-metadata --dir tuf-metadata
+          tuf_meta_origin=$(python3 -I -B deploy/release/release_tools.py dist-source-origin --role metadata)
+          origin="${tuf_meta_origin%/}"
+          origin="${origin%/tuf}"
+          root=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)
+          askpass="${RUNNER_TEMP}/tuf-askpass.sh"
+          umask 077
+          trap 'rm -f "$askpass"' EXIT
+          cat <<'EOF' > "$askpass"
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' "x-access-token" ;;
+            *) printf '%s\n' "$GH_TOKEN" ;;
+          esac
+          EOF
+          chmod 700 "$askpass"
+          git_remote="https://github.com/$GH_REPO"
+          set +e
+          GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --heads "$git_remote" tuf > /dev/null
+          ls_rc=$?
+          set -e
+          if [ "$ls_rc" -eq 0 ]; then
+            GIT_TERMINAL_PROMPT=0 git clone --branch tuf "$git_remote" tuf-branch
+          elif [ "$ls_rc" -eq 2 ]; then
+            git init --initial-branch tuf tuf-branch
+            git -C tuf-branch remote add origin "$git_remote"
+          else
+            echo "::error::git ls-remote for tuf branch failed with exit code $ls_rc"
+            exit "$ls_rc"
+          fi
+          "$cli" release tuf check --tree tuf-metadata --root "$root" --previous tuf-branch
+          plan=$("$cli" release tuf plan --tree tuf-metadata)
+          for stage in $(jq -r '.[].stage' <<< "$plan"); do
+            while IFS= read -r path; do
+              mkdir -p "tuf-branch/$(dirname "$path")"
+              cp "tuf-metadata/$path" "tuf-branch/$path"
+              git -C tuf-branch add -- "$path"
+            done < <(jq -r --arg stage "$stage" '.[] | select(.stage == $stage) | .paths[]' <<< "$plan")
+            git -C tuf-branch -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --message "chore(release): publish $BUNDLE_VER $stage metadata"
+            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$askpass" git -C tuf-branch push origin HEAD:tuf
+            "$cli" release tuf confirm --tree tuf-metadata --stage "$stage" --origin "$origin"
+          done
+
   package-crates:
     needs: verify-tags
-    if: github.event_name == 'workflow_call' && inputs.releases_json != '[]' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_call' && inputs.releases_json != '[]' && github.event.repository.private == false && github.ref == 'refs/heads/main' && needs.verify-tags.outputs.tuf_mode != 'dry-run'
     name: Package, sign, verify and attach released Cargo crates
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -823,7 +1478,7 @@ jobs:
 
   publish-homebrew-tap:
     needs: [verify-tags, publish-release]
-    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false && needs.verify-tags.outputs.tuf_mode != 'dry-run'
     name: Render, audit, and publish Homebrew formula to tap
     runs-on: macos-26
     timeout-minutes: 20

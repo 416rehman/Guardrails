@@ -12,10 +12,16 @@ from pathlib import Path
 import re
 import subprocess
 import tomllib
+import sys
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from asset_kind_tools import validate_binaries_targets
 from dist_tools import dist_targets_origin as dist_targets_origin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,14 +31,7 @@ REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 NFPM_BIN_SRC_RE = re.compile(r"\$\{GRDR_BIN_DIR\}/([A-Za-z0-9_.-]+)")
 WIX_VAR_REF_RE = re.compile(r"\$\(var\.([A-Za-z0-9_]+)\)")
 REQUIRED_COMPONENT_FIELDS = (
-    "package",
-    "manifest_path",
-    "workspace",
-    "artifact_stem",
-    "kind",
-    "fips_capable",
-    "os",
-    "archives",
+    "package", "manifest_path", "workspace", "artifact_stem", "kind", "fips_capable", "os", "archives",
 )
 
 
@@ -517,6 +516,7 @@ def validate_components_config(
     archives = cfg.get("archives", {})
     if not targets or not archives or not cfg.get("artefact_kinds"):
         raise ValueError("components.toml must declare targets, archives, and artefact_kinds")
+    binaries_target_kinds = validate_binaries_targets(cfg)
     seen_pkgs: set[str] = set()
     user_count = 0
     server_count = 0
@@ -553,4 +553,5 @@ def validate_components_config(
         "user_count": user_count,
         "server_count": server_count,
         "packaging_referenced": len(referenced),
+        "binaries_target_kinds": binaries_target_kinds,
     }

@@ -38,8 +38,14 @@ def _validate_https_url(field: str, value: str) -> str:
     authority = value[len("https://") :].split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
     if not authority:
         raise ValueError(f"dist.toml {field} missing host authority: {value!r}")
-    parsed = urlsplit(value)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+    try:
+        parsed = urlsplit(value)
+        raw_host = parsed.hostname
+    except ValueError as err:
+        if "[" in authority or "]" in authority:
+            raise ValueError(f"dist.toml {field} has invalid IP host: {value!r}") from err
+        raise ValueError(f"dist.toml {field} must be a valid https:// URL: {value!r}") from err
+    if parsed.scheme != "https" or not raw_host or parsed.username is not None or parsed.password is not None:
         raise ValueError(f"dist.toml {field} must be an https:// URL without userinfo: {value!r}")
     try:
         port = parsed.port
@@ -47,7 +53,6 @@ def _validate_https_url(field: str, value: str) -> str:
         raise ValueError(f"dist.toml {field} has invalid port: {value!r}") from err
     if port == 0:
         raise ValueError(f"dist.toml {field} must not use port 0: {value!r}")
-    raw_host = parsed.hostname
     if "%" in raw_host:
         raise ValueError(f"dist.toml {field} must not contain percent-encoded host: {value!r}")
     if ":" in raw_host or "[" in raw_host:
@@ -97,25 +102,29 @@ def _check_no_endpoint_duplicates(dist: dict[str, Any]) -> None:
             )
 
 
-def dist_targets_origin(dist: dict[str, Any]) -> str:
+def dist_source_origin(dist: dict[str, Any], role: str) -> str:
     _check_no_endpoint_duplicates(dist)
     sources = dist.get("updates", {}).get("sources", [])
     if not isinstance(sources, list):
         raise ValueError("dist.toml updates.sources must be a list of tables")
-    targets = [
+    matched = [
         (
             _parse_priority(s.get("priority", DEFAULT_SOURCE_PRIORITY)),
             str(s.get("uri", "")).strip(),
         )
         for s in sources
-        if isinstance(s, dict) and s.get("role") == "targets" and str(s.get("uri", "")).strip()
+        if isinstance(s, dict) and s.get("role") == role and str(s.get("uri", "")).strip()
     ]
-    if not targets:
-        raise ValueError("dist.toml missing [[updates.sources]] entry with role = 'targets'")
-    targets.sort(key=lambda item: item[0])
-    uri = targets[0][1]
+    if not matched:
+        raise ValueError(f"dist.toml missing [[updates.sources]] entry with role = '{role}'")
+    matched.sort(key=lambda item: item[0])
+    uri = matched[0][1]
     _validate_https_url("updates.sources.uri", uri)
     return uri.rstrip("/")
+
+
+def dist_targets_origin(dist: dict[str, Any]) -> str:
+    return dist_source_origin(dist, "targets")
 
 
 def validate_dist_origins(dist: dict[str, Any]) -> tuple[list[str], list[tuple[str, str]], str]:

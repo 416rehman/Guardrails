@@ -413,6 +413,9 @@ bootstrap_ttl_s = 86400
 bootstrap_holder_lease_s = 90
 max_config_revisions = 32
 max_backup_drills = 64
+# Release manifests the upgrade preflight reads from the state directory, and the size of each.
+max_release_manifests = 256
+max_release_manifest_bytes = 1048576
 max_operator_note_chars = 512
 # The operator audit ledger keeps its newest max_audit_entries in one signed row. Past that, the
 # oldest audit_archive_segment_entries move to a chained archive segment; archived entries are
@@ -869,6 +872,7 @@ device_agents = 128
 device_mcp_servers = 512
 device_artifacts = 2048
 pack_rules = 2048
+pack_declared_reads = 64
 rule_match_items = 512
 attempt_secondary_actions = 256
 artifact_risk_flags = 64
@@ -879,3 +883,20 @@ attempt_workload_field_bytes = 512
 # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
 [docs]
 max_site_versions = 6
+
+# The project TUF metadata a release signs and publishes (docs/design/22-transport-fleet-and-updates.md
+# sections 6.1 and 6.4).
+[release_tuf]
+# Days each role's metadata stays valid from the moment the release signs it.
+binaries_expires_days = 90
+targets_expires_days = 730
+snapshot_expires_days = 7
+timestamp_expires_days = 1
+# The largest size of each published metadata file; the builder refuses to write one that is bigger.
+timestamp_max_bytes = 2048
+snapshot_max_bytes = 16384
+targets_max_bytes = 262144
+binaries_max_bytes = 262144
+# How long the publish step waits for an origin to serve the file it just wrote, and how often it asks.
+origin_confirm_timeout_s = 900
+origin_confirm_poll_s = 15

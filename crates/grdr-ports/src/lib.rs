@@ -9,6 +9,7 @@ pub mod bus;
 pub mod clock;
 pub mod dist;
 mod dist_closure;
+pub mod dist_target;
 mod dist_trust;
 pub mod dlp;
 pub mod events;

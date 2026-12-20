@@ -120,6 +120,10 @@ pub struct DistUpdateSource {
     pub uri: String,
     pub priority: u32,
     pub immutable_cache: bool,
+    /// How a release target maps to a path under `uri` when the source's file names are flat, as
+    /// GitHub Release assets are; see [`crate::dist_target::TargetFile`] for the tokens.
+    #[serde(default)]
+    pub target_template: Option<String>,
 }
 
 /// Release signing identity, SLSA builder and DSSE payload types pinned in `[signing]`.
@@ -248,6 +252,9 @@ impl DistManifest {
             }
             if source.role == DistSourceRole::Targets {
                 has_targets = true;
+            }
+            if let Some(template) = source.target_template.as_deref() {
+                crate::dist_target::validate_target_template(template)?;
             }
             let parsed = require_https_url("updates.sources.uri", &source.uri)?;
             if !origins.insert(origin_key(&parsed)) {
