@@ -7,15 +7,15 @@ use std::sync::{Arc, Mutex};
 use jiff::Timestamp;
 use tokio::sync::{RwLock, broadcast};
 
-use grdr_crypto::{SigningKeypair, load_or_create_keypair};
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::ProfileKind;
 
 use super::{
     AppState, BackendTrust, DeviceEndpoint, EmbeddedStorage, SeedMode, StorageBackend, StoreData,
-    defaults_source, deployment_credentials, integrity, kv, operator_ceiling, operator_realm,
-    surfaces_respond_store, validate_backend_endpoints, write_revision,
+    defaults_source, deployment_credentials, integrity, kv, open_signing_key_and_storage,
+    operator_ceiling, operator_realm, surfaces_respond_store, validate_backend_endpoints,
+    write_revision,
 };
 use crate::aip::revision::RevisionTable;
 use crate::chat::ChatCallbacks;
@@ -65,65 +65,7 @@ impl AppState {
         let policy = backend.transport_policy()?;
 
         let now = Timestamp::now();
-        let signing_key = match &backend {
-            StorageBackend::Disk(dir) => load_or_create_keypair(
-                &dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in --data-dir.",
-                )
-            })?,
-            StorageBackend::Ha { state_dir, .. }
-            | StorageBackend::Distributed { state_dir, .. } => load_or_create_keypair(
-                &state_dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE),
-            )
-            .map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed initializing server signing key: {e}"),
-                    "Verify write permissions in state directory.",
-                )
-            })?,
-            StorageBackend::Memory => SigningKeypair::generate().map_err(|e| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Failed generating ephemeral signing key: {e}"),
-                    "Check OS entropy availability.",
-                )
-            })?,
-        };
-
-        let storage = match &backend {
-            StorageBackend::Disk(dir) => Some(Arc::new(EmbeddedStorage::open(dir)?)),
-            StorageBackend::Memory => None,
-            StorageBackend::Ha {
-                postgres_dsn,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_ha(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                policy,
-                trust,
-            )?)),
-            StorageBackend::Distributed {
-                postgres_dsn,
-                nats_url,
-                object_store_dir,
-                state_dir,
-            } => Some(Arc::new(EmbeddedStorage::open_distributed(
-                state_dir,
-                object_store_dir,
-                postgres_dsn,
-                nats_url,
-                policy,
-                trust,
-            )?)),
-        };
+        let (signing_key, storage) = open_signing_key_and_storage(&backend, policy, trust)?;
 
         let schema_version = storage
             .as_deref()

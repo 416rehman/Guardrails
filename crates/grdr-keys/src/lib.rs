@@ -32,6 +32,7 @@ mod pkcs11;
 pub mod pkcs11_wire;
 mod retry;
 mod runtime;
+mod server_secrets;
 mod slot;
 #[cfg(feature = "testkit")]
 pub mod testkit;
@@ -52,6 +53,10 @@ pub use maintain::{Maintenance, MaintenanceReport};
 pub use openbao::{OpenBaoTransit, TransitMethod, TransitReply, TransitTransport};
 pub use openbao_http::{HttpTransit, OpenBaoEndpoint};
 pub use pkcs11::{Pkcs11Endpoint, Pkcs11Helper};
+pub use server_secrets::{
+    KvSecretRecords, SERVER_SECRETS_NAMESPACE, SecretRecords, ServerSecret, ServerSecrets,
+    import_secret, open_secret_record,
+};
 pub use slot::OrgKeyState;
 
 use grdr_ports::KeyError;

@@ -455,7 +455,7 @@ listen = \"probes.test:9000\"
     }
 
     #[test]
-    fn unwired_keys_and_tls_listener_options_fail_closed() {
+    fn unwired_tls_listener_options_fail_closed() {
         let ca_only = write_boot_file("[tls]\nca_file = \"/etc/grdr/certs/ca.crt\"\n");
         let args = TestArgs::parse_from(["grdr-server", "--config", ca_only.to_str().unwrap()]);
         let boot = args.boot.resolve(&no_env).unwrap();
@@ -476,8 +476,6 @@ listen = \"probes.test:9000\"
         );
 
         for body in [
-            "[keys]\nbackend = \"kms\"\nendpoint = \"https://vault.example.invalid\"\n",
-            "[keys]\nbackend = \"pkcs11\"\npkcs11_socket = \"/run/grdr/keys/pkcs11.sock\"\n",
             "[tls]\noperator_cert_file = \"/etc/grdr/tls/op.crt\"\noperator_key_file = \"/etc/grdr/tls/op.key\"\n",
             "[tls]\noperator_client_ca_file = \"/etc/grdr/tls/op-ca.crt\"\n",
         ] {

@@ -31,8 +31,7 @@ pub use io::{
     BootFileKind, BootFileTrust, BootReferences, BootTokens, read_trusted_file, valid_bearer_token,
 };
 pub use schema::{
-    BootConfig, KeysConfig, ListenerConfig, ObjectStoreConfig, OperatorConfig, ServerTlsConfig,
-    TlsConfig,
+    BootConfig, ListenerConfig, ObjectStoreConfig, OperatorConfig, ServerTlsConfig, TlsConfig,
 };
 pub use validate::{check_distinct_tls_hosts, tls_server_name};
 pub use validate_fields::check_listeners_distinct;
