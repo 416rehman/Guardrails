@@ -92,8 +92,7 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
 }
 
 struct CachedOperatorV1 {
-    org_id: grdr_ports::OrgId,
-    has_storage: bool,
+    inner: std::sync::Weak<tokio::sync::RwLock<crate::store::StoreData>>,
     router: Router<()>,
 }
 
@@ -103,11 +102,30 @@ pub fn operator_v1_router(auth_state: AuthLayerState, live: LiveAppState) -> Rou
     let routes = route_table::mount_plane(EndpointPlane::Operator);
     let cache = std::sync::Arc::new(tokio::sync::RwLock::new(None::<CachedOperatorV1>));
     // Dispatch through fallback so the outer router does not capture path params into UrlParams
-    // before the inner router matches and extracts them.
+    // before the inner router matches and extracts them; gate routes before auth and live reload.
     let dispatcher = Router::new()
         .fallback(dispatch_live_operator_v1)
-        .with_state((routes, auth_state, live, cache));
+        .with_state((routes, auth_state.clone(), live, cache))
+        .layer(middleware::from_fn_with_state(
+            auth_state,
+            require_dedicated_operator_auth,
+        ))
+        .layer(middleware::from_fn(gate_operator_v1_route));
     Router::new().nest("/v1", dispatcher)
+}
+
+async fn gate_operator_v1_route(request: Request<Body>, next: Next) -> Response {
+    let path = request.uri().path();
+    if endpoints::validate_path_encoding(path).is_err() {
+        return authz::reject_pre_execution(&endpoints::invalid_path_encoding_err());
+    }
+    if find_endpoint_on(EndpointPlane::Operator, request.method(), path).is_none() {
+        if path_served_on(EndpointPlane::Operator, path) {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
 }
 
 #[allow(clippy::type_complexity)]
@@ -120,16 +138,6 @@ async fn dispatch_live_operator_v1(
     )>,
     mut request: Request<Body>,
 ) -> Response {
-    let path = request.uri().path();
-    if endpoints::validate_path_encoding(path).is_err() {
-        return authz::reject_pre_execution(&endpoints::invalid_path_encoding_err());
-    }
-    if find_endpoint_on(EndpointPlane::Operator, request.method(), path).is_none() {
-        if path_served_on(EndpointPlane::Operator, path) {
-            return StatusCode::METHOD_NOT_ALLOWED.into_response();
-        }
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let app = match live.resolve_api().await {
         Ok(app) => app,
         Err(err) => return crate::routes::gitops::api_error_json_response(&err),
@@ -137,18 +145,22 @@ async fn dispatch_live_operator_v1(
     request
         .extensions_mut()
         .insert(crate::routes::gitops::GitopsStore::new(&app));
-    let org_id = app.org_id().clone();
-    let has_storage = app.storage.is_some();
     let router = {
         let guard = cache.read().await;
         guard
             .as_ref()
-            .filter(|entry| entry.org_id == org_id && entry.has_storage == has_storage)
+            .filter(|entry| {
+                entry
+                    .inner
+                    .upgrade()
+                    .is_some_and(|prev| std::sync::Arc::ptr_eq(&prev, &app.inner))
+            })
             .map(|entry| entry.router.clone())
     };
     let router = match router {
         Some(router) => router,
         None => {
+            let inner = std::sync::Arc::downgrade(&app.inner);
             let built = attach_v1_layers(
                 routes.route_layer(middleware::from_fn_with_state(
                     app.clone(),
@@ -157,14 +169,9 @@ async fn dispatch_live_operator_v1(
                 &auth_state,
                 app.clone(),
             )
-            .route_layer(middleware::from_fn_with_state(
-                auth_state.clone(),
-                require_dedicated_operator_auth,
-            ))
             .with_state(app);
             *cache.write().await = Some(CachedOperatorV1 {
-                org_id,
-                has_storage,
+                inner,
                 router: built.clone(),
             });
             built

@@ -35,13 +35,6 @@ const ROLE_SCOPE: &str = "
         SELECT FROM reachable_roles WHERE rolsuper OR rolbypassrls
     ) OR ";
 
-const OPERATOR_SCOPE: &str = "EXISTS (
-    SELECT FROM tenant_tables AS relation CROSS JOIN reachable_roles AS role
-    WHERE pg_has_role(role.oid, relation.relowner, 'MEMBER')
-       OR has_any_column_privilege(role.oid, relation.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
-       OR has_table_privilege(role.oid, relation.oid, 'DELETE,TRUNCATE,TRIGGER,MAINTAIN')
-)";
-
 const TENANT_SCOPE: &str = "EXISTS (
     SELECT FROM tenant_tables AS relation CROSS JOIN reachable_roles AS role
     WHERE pg_has_role(role.oid, relation.relowner, 'MEMBER')
@@ -73,13 +66,15 @@ pub struct PostgresOrganisationDirectory(PostgresRelationalStore);
 impl PostgresOrganisationDirectory {
     pub fn connect(config: PostgresConfig) -> Result<Self, CodedError> {
         let store = Self(PostgresRelationalStore::connect(config)?);
-        if store.0.role_scope_blocked(OPERATOR_SCOPE)? {
+        let Some(pool) = store.0.pool.as_ref() else {
             return Err(CodedError::new(
                 CODE_PG_RLS,
-                "The operator database role has privileges on tenant tables.",
-                "Grant the operator role access to the organisation directory only.",
+                "The organisation directory connection needs a PostgreSQL database.",
+                "Provide the operator postgres:// DSN.",
             ));
-        }
+        };
+        let timeout = store.0.config.statement_timeout_ms;
+        crate::role_checks::verify_operator_role(|sql| pool.execute_simple(sql, timeout))?;
         Ok(store)
     }
 
@@ -298,12 +293,8 @@ impl PostgresRelationalStore {
     }
 
     #[cfg(test)]
-    fn role_scope_sql_for_test(operator: bool) -> String {
-        if operator {
-            format!("{ROLE_SCOPE}{OPERATOR_SCOPE}")
-        } else {
-            format!("{ROLE_SCOPE}{TENANT_SCOPE}")
-        }
+    fn tenant_role_scope_sql_for_test() -> String {
+        format!("{ROLE_SCOPE}{TENANT_SCOPE}")
     }
 
     fn role_scope_blocked(&self, scope: &str) -> Result<bool, CodedError> {
@@ -447,22 +438,17 @@ mod tests {
 
     #[test]
     fn role_scope_and_migrations_force_rls_on_every_tenant_table_and_delete() {
-        let tenant_sql = PostgresRelationalStore::role_scope_sql_for_test(false);
-        let operator_sql = PostgresRelationalStore::role_scope_sql_for_test(true);
-        for sql in [&tenant_sql, &operator_sql] {
-            assert!(sql.contains("pg_has_role(oid, 'MEMBER')"));
-            assert!(sql.contains("pg_has_role(role.oid, relation.relowner, 'MEMBER')"));
-            assert!(sql.contains("to_regnamespace(current_schema())"));
-            assert!(sql.contains("pg_table_is_visible(relation.oid)"));
-            assert!(!sql.contains("'SET'"));
-            assert!(!sql.contains("'organisation'::regclass"));
-        }
-        assert!(operator_sql.contains("'SELECT,INSERT,UPDATE,REFERENCES'"));
-        assert!(operator_sql.contains("'DELETE,TRUNCATE,TRIGGER,MAINTAIN'"));
-        for sql in [&tenant_sql, &operator_sql] {
-            assert!(!sql.contains("outbox_schedule"));
-        }
+        let tenant_sql = PostgresRelationalStore::tenant_role_scope_sql_for_test();
+        let operator_sql = crate::role_checks::operator_role_sql_for_test();
+        assert!(tenant_sql.contains("pg_has_role(oid, 'MEMBER')"));
+        assert!(tenant_sql.contains("pg_has_role(role.oid, relation.relowner, 'MEMBER')"));
+        assert!(tenant_sql.contains("to_regnamespace(current_schema())"));
+        assert!(tenant_sql.contains("pg_table_is_visible(relation.oid)"));
+        assert!(!tenant_sql.contains("'SET'"));
+        assert!(!tenant_sql.contains("'organisation'::regclass"));
+        assert!(!tenant_sql.contains("outbox_schedule"));
         assert!(tenant_sql.contains("OR NOT relation.relforcerowsecurity"));
+        assert!(operator_sql.contains("('operator_kv', 'organisation')"));
 
         let core_sql = crate::POSTGRES_MIGRATIONS[0].sql;
         assert!(
