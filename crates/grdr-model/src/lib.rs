@@ -27,6 +27,8 @@ pub mod content_recognisers;
 #[cfg(feature = "runtime")]
 pub mod decode;
 #[cfg(feature = "runtime")]
+mod decode_embedded;
+#[cfg(feature = "runtime")]
 pub mod decode_layers;
 #[cfg(feature = "runtime")]
 pub mod decode_limits;
