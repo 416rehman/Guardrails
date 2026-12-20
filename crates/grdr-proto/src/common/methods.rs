@@ -136,9 +136,9 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         "EvaluateDryRun",
         "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
         IdempotencyLevel::NoSideEffects,
-        "verdict.evaluate",
+        "policy.read",
         AuditClass::Read,
-        RateClass::Interactive,
+        RateClass::Bulk,
         ConfirmClass::None,
         false,
         None

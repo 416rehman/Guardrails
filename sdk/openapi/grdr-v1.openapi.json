@@ -3236,7 +3236,7 @@
       "service": "grdr.api.verdict.v1alpha1.VerdictService",
       "method": "EvaluateDryRun",
       "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
-      "permission": "verdict.evaluate",
+      "permission": "policy.read",
       "idempotency": "NoSideEffects",
       "mcpExposed": false
     },

@@ -54,24 +54,33 @@ type TestEvalState =
   | { kind: "resolved"; verdict: DryRunVerdict }
   | { kind: "failed"; message: string; previous?: DryRunVerdict };
 
-function useDraftPolicyChanges(): DraftPolicyChange[] {
+function useDraftPolicyChanges(): { drafts: DraftPolicyChange[]; error: string | null } {
   const [drafts, setDrafts] = useState<DraftPolicyChange[]>([]);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let current = true;
     api
       .listDraftPolicyChanges()
-      .then((found) => current && setDrafts(found))
-      .catch(() => current && setDrafts([]));
+      .then((found) => {
+        if (!current) return;
+        setDrafts(found);
+        setError(null);
+      })
+      .catch((err) => {
+        if (!current) return;
+        setDrafts([]);
+        setError(err instanceof Error ? err.message : "Could not load draft policy changes.");
+      });
     return () => {
       current = false;
     };
   }, []);
-  return drafts;
+  return { drafts, error };
 }
 
 export function TesterPage({ onOpenEntity }: { onOpenEntity?: (target: EntityTarget) => void }) {
   const { locale } = useGrdrLocale();
-  const drafts = useDraftPolicyChanges();
+  const { drafts, error: draftsError } = useDraftPolicyChanges();
   const [policy, setPolicy] = useState(LIVE_POLICY);
   const [agentName, setAgentName] = useState("claude-code");
   const [sessionId, setSessionId] = useState("");
@@ -79,6 +88,12 @@ export function TesterPage({ onOpenEntity }: { onOpenEntity?: (target: EntityTar
   const [actionClass, setActionClass] = useState<ActionClass>("file.write");
   const [target, setTarget] = useState(".claude/settings.json");
   const [evalState, setEvalState] = useState<TestEvalState>({ kind: "idle" });
+
+  useEffect(() => {
+    if (policy !== LIVE_POLICY && !drafts.some((draft) => draft.id === policy)) {
+      setPolicy(LIVE_POLICY);
+    }
+  }, [drafts, policy]);
 
   const shown =
     evalState.kind === "resolved"
@@ -122,10 +137,18 @@ export function TesterPage({ onOpenEntity }: { onOpenEntity?: (target: EntityTar
         <div>
           <Heading level={1}>Policy tester</Heading>
           <Text color="secondary">
-            See what your rules would do with an action. Nothing is recorded and no approval is used up.
+            See what your rules would do with an action. Nothing is recorded and no grant is used up.
           </Text>
         </div>
       </div>
+
+      {draftsError && (
+        <Banner
+          status="warning"
+          title={`Draft policy changes could not be loaded: ${draftsError}`}
+          collapsible={false}
+        />
+      )}
 
       {evalState.kind === "failed" && (
         <Banner status="error" title={evalState.message} collapsible={false} />
@@ -196,13 +219,13 @@ export function TesterPage({ onOpenEntity }: { onOpenEntity?: (target: EntityTar
               label="Session ID (optional)"
               value={sessionId}
               onChange={(v) => setSessionId(v)}
-              description="Include approvals already granted to this session."
+              description="Include grants issued to this session."
             />
             <TextInput
               label="Device ID (optional)"
               value={deviceId}
               onChange={(v) => setDeviceId(v)}
-              description="Include approvals already granted on this device."
+              description="Include grants issued on this device."
             />
             <div className="field full" style={{ flexDirection: "row", justifyContent: "flex-end" }}>
               <Button
@@ -226,9 +249,15 @@ export function TesterPage({ onOpenEntity }: { onOpenEntity?: (target: EntityTar
             {shown.grant_id && (
               <Banner
                 status="info"
-                title="An approval already granted would apply. It stays unused."
+                title="A matching grant would apply. It stays unused."
                 collapsible={false}
               />
+            )}
+            {shown.would_be && (
+              <HStack gap={2} align="center">
+                <strong>Would be:</strong>
+                <VerdictBadge verdict={shown.would_be} />
+              </HStack>
             )}
             <HStack gap={2} align="center">
               <strong>Rule:</strong>
@@ -260,11 +289,11 @@ export function TesterPage({ onOpenEntity }: { onOpenEntity?: (target: EntityTar
             )}
             <div>
               <strong>Reason: </strong>
-              <span>{shown.reason}</span>
+              <Quoted text={shown.reason} />
             </div>
             <div>
               <strong>Next step: </strong>
-              <span>{shown.next_step}</span>
+              <Quoted text={shown.next_step} />
             </div>
             <Text size="sm" color="secondary">
               Dry run: nothing was recorded.

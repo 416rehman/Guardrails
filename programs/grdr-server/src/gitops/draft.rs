@@ -8,8 +8,8 @@ use crate::connect_error::ApiError;
 use crate::store::AppState;
 
 use super::binding::{failed_precondition, invalid_arg};
-use super::diff::compute_policy_diff;
-use super::store::{GitopsStore, authorize_change_proposer};
+use super::diff::apply_policy_ops;
+use super::store::GitopsStore;
 use super::types::PolicyChangeState;
 
 impl GitopsStore {
@@ -28,7 +28,6 @@ impl GitopsStore {
             .packs_for(&auth.tenant_id)
             .to_vec();
         let rec = self.load_change(auth, change_id)?.value;
-        authorize_change_proposer(&self.kv, &rec, auth)?;
         if matches!(
             rec.state,
             PolicyChangeState::Applied | PolicyChangeState::Denied | PolicyChangeState::Superseded
@@ -38,7 +37,7 @@ impl GitopsStore {
                 "This PolicyChange is already finished, so there is no draft left to test.",
             ));
         }
-        let (_, packs, check_errors) = compute_policy_diff(&live, &rec.operations)?;
+        let (packs, check_errors) = apply_policy_ops(&live, &rec.operations)?;
         if let Some(first) = check_errors.first() {
             return Err(invalid_arg(
                 "DRAFT_FAILED_CHECK",

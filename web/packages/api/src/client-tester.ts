@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { CONNECT_PATHS, connectGet, connectPost } from "./connect";
-import { normMode, normVerdict, optStr, recArr, str, type RawRecord } from "./normalize";
+import { enumWireValueOr } from "./enum_helpers";
+import { MODE_VALUES, VERDICT_VALUES } from "./enum_tables";
+import { optStr, recArr, str, type RawRecord } from "./normalize";
 import type { ActionClass, Mode, Verdict } from "./types";
 
 const POLICY_CHANGES_PATH = "/v1/policy-changes";
@@ -36,15 +38,36 @@ export interface DryRunRequest {
   policy_change_id?: string;
 }
 
+function parseStrictVerdict(raw: unknown, field: string): Verdict {
+  const parsed = enumWireValueOr(VERDICT_VALUES, raw, undefined);
+  if (!parsed) {
+    throw new Error(`Unknown ${field} returned by policy tester.`);
+  }
+  return parsed as Verdict;
+}
+
+function parseStrictMode(raw: unknown): Mode {
+  const parsed = enumWireValueOr(MODE_VALUES, raw, undefined);
+  if (!parsed) {
+    throw new Error("Unknown mode returned by policy tester.");
+  }
+  return parsed as Mode;
+}
+
+function trimmedOrUndefined(value?: string): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 export function normDryRunVerdict(raw: RawRecord): DryRunVerdict {
   const wouldBe = raw.wouldBe ?? raw.would_be;
   const mode = raw.modeApplied ?? raw.mode_applied;
   return {
-    verdict: normVerdict(raw.verdict),
-    would_be: wouldBe ? normVerdict(wouldBe) : null,
+    verdict: parseStrictVerdict(raw.verdict, "verdict"),
+    would_be: wouldBe !== undefined && wouldBe !== null ? parseStrictVerdict(wouldBe, "would_be") : null,
     rule_id: optStr(raw.ruleId ?? raw.rule_id),
     pack_id: optStr(raw.packId ?? raw.pack_id),
-    mode_applied: mode ? normMode(mode) : null,
+    mode_applied: mode !== undefined && mode !== null ? parseStrictMode(mode) : null,
     grant_id: optStr(raw.grantId ?? raw.grant_id),
     reason: str(raw.reason),
     next_step: str(raw.nextStep ?? raw.next_step),
@@ -59,9 +82,9 @@ export const testerApi = {
         agentName: body.agent_name,
         actionClass: body.action_class,
         target: body.target,
-        sessionId: body.session_id || undefined,
-        deviceId: body.device_id || undefined,
-        policyChangeId: body.policy_change_id || undefined,
+        sessionId: trimmedOrUndefined(body.session_id),
+        deviceId: trimmedOrUndefined(body.device_id),
+        policyChangeId: trimmedOrUndefined(body.policy_change_id),
       }),
     ),
 

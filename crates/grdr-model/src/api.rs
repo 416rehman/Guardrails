@@ -399,13 +399,13 @@ impl StorageMode {
 }
 
 fn non_blank(value: Option<String>) -> Option<String> {
-    value.filter(|v| !v.trim().is_empty())
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
 impl DecideInput {
     /// Builds the attempt of a real control point, which must name its session and device: a
     /// record that belongs to no device cannot be attributed. A missing device name shows the
-    /// device identifier.
+    /// device identifier. The `dry_` session prefix is reserved for dry-run evaluations.
     pub fn into_attempt(
         self,
         default_summary: &str,
@@ -421,6 +421,13 @@ impl DecideInput {
                 "Send the session_id and device_id of the control point that saw the action.",
             ));
         };
+        if session_id.starts_with("dry_") {
+            return Err(CodedError::new(
+                CODE_INVALID_INPUT,
+                "The dry_ session prefix is reserved for dry-run evaluations.",
+                "Send the real session_id of the control point that saw the action.",
+            ));
+        }
         let device_name = non_blank(self.device_name.clone()).unwrap_or_else(|| device_id.clone());
         Ok(self.build_attempt(session_id, device_id, device_name, default_summary, now))
     }

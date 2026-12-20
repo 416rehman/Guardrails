@@ -12,9 +12,9 @@ import "grdr/common/v1alpha1/resources.proto";
 
 // Request for Evaluate.
 message EvaluateRequest {
-  // Optional existing session identifier.
+  // Required existing session identifier for the real control point.
   optional string session_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Optional enrolled device identifier.
+  // Required enrolled device identifier for the real control point.
   optional string device_id = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Optional device hostname fallback.
   optional string device_name = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER, (grdr.common.v1alpha1.sealable) = true];
@@ -52,7 +52,7 @@ message EvaluateDryRunRequest {
   optional grdr.common.v1alpha1.ControlPoint control_point = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Target path, host, URL, or MCP tool identifier.
   string target = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT, (grdr.common.v1alpha1.sealable) = true];
-  // PolicyChange whose draft rules are tested on top of the live policy; absent tests the live policy.
+  // PolicyChange whose draft rules are tested on top of the live policy; absent or blank tests the live policy.
   optional string policy_change_id = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
@@ -69,7 +69,7 @@ message EvaluateDryRunResponse {
   optional string pack_id = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Mode the deciding rule applied.
   optional grdr.common.v1alpha1.Mode mode_applied = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Grant that would apply; the grant stays unspent.
+  // Grant that would apply (omitted when the caller lacks session.metadata.read); the grant stays unspent.
   optional string grant_id = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Human-readable reason explaining the verdict.
   string reason = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
@@ -143,9 +143,9 @@ service VerdictService {
   // Answers what the live policy, or a draft PolicyChange, would decide for an action. Records nothing and spends no grant.
   rpc EvaluateDryRun(EvaluateDryRunRequest) returns (EvaluateDryRunResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
-    option (grdr.common.v1alpha1.permission) = "verdict.evaluate";
+    option (grdr.common.v1alpha1.permission) = "policy.read";
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
-    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_BULK;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
   }
 

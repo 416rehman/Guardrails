@@ -246,3 +246,148 @@ async fn a_real_evaluation_without_its_device_is_refused() {
     );
     assert_eq!(everything_stored(&state).await, before);
 }
+
+#[tokio::test]
+async fn a_dry_run_cannot_read_device_owned_by_another_org_when_session_org_is_missing() {
+    let state = state_with_open_approval().await;
+    let approval_id = state.inner.read().await.approvals[0].id.clone();
+    state
+        .decide_approval(
+            DEFAULT_TENANT,
+            &approval_id,
+            DecideApprovalInput {
+                approve: true,
+                scope: Some(GrantScope::Once),
+                note: None,
+                actor: Some("tester".into()),
+            },
+        )
+        .await
+        .expect("approve once");
+    {
+        let mut guard = state.inner.write().await;
+        guard.respond.session_orgs.remove(SESSION);
+        guard
+            .respond
+            .device_orgs
+            .insert(DEVICE.into(), "org-other".into());
+    }
+
+    let receipt = state
+        .evaluate_dry_run(
+            DEFAULT_TENANT,
+            read_secret(Some(SESSION), Some(DEVICE)),
+            None,
+        )
+        .await
+        .expect("dry run");
+
+    assert_eq!(receipt.verdict, Verdict::StepUp);
+    assert!(receipt.grant_id.is_none());
+}
+
+#[tokio::test]
+async fn a_dry_run_skips_unassigned_records_for_non_default_org_and_shared_outbox() {
+    let state = state_with_open_approval().await;
+    let approval_id = state.inner.read().await.approvals[0].id.clone();
+    state
+        .decide_approval(
+            DEFAULT_TENANT,
+            &approval_id,
+            DecideApprovalInput {
+                approve: true,
+                scope: Some(GrantScope::Once),
+                note: None,
+                actor: Some("tester".into()),
+            },
+        )
+        .await
+        .expect("approve once");
+    {
+        let mut guard = state.inner.write().await;
+        guard.respond.session_orgs.remove(SESSION);
+        guard.respond.device_orgs.remove(DEVICE);
+    }
+
+    let other_org = state
+        .evaluate_dry_run("org-other", read_secret(Some(SESSION), Some(DEVICE)), None)
+        .await
+        .expect("dry run");
+    assert_eq!(other_org.verdict, Verdict::StepUp);
+    assert!(other_org.grant_id.is_none());
+
+    let shared_local = super::org_owns_record(
+        &*state.inner.read().await,
+        DEFAULT_TENANT,
+        SESSION,
+        DEVICE,
+        false,
+    );
+    assert!(!shared_local);
+}
+
+#[tokio::test]
+async fn a_dry_run_skips_non_wildcard_grants_when_device_is_omitted() {
+    let state = state_with_open_approval().await;
+    let approval_id = state.inner.read().await.approvals[0].id.clone();
+    state
+        .decide_approval(
+            DEFAULT_TENANT,
+            &approval_id,
+            DecideApprovalInput {
+                approve: true,
+                scope: Some(GrantScope::Once),
+                note: None,
+                actor: Some("tester".into()),
+            },
+        )
+        .await
+        .expect("approve once");
+    state.inner.write().await.grants[0].device_id.clear();
+
+    let receipt = state
+        .evaluate_dry_run(DEFAULT_TENANT, read_secret(Some(SESSION), None), None)
+        .await
+        .expect("dry run");
+    assert_eq!(receipt.verdict, Verdict::StepUp);
+    assert!(receipt.grant_id.is_none());
+}
+
+#[tokio::test]
+async fn oversized_dry_run_fields_are_refused() {
+    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let max_target = state.limits.endpoint.ipc.decide_field_max_bytes;
+    let mut big_target = read_secret(None, None);
+    big_target.target = "a".repeat(max_target.saturating_add(1));
+    assert!(
+        state
+            .evaluate_dry_run(DEFAULT_TENANT, big_target, None)
+            .await
+            .is_err()
+    );
+
+    let max_id = state.limits.server.detect.max_id_bytes;
+    let mut big_agent = read_secret(None, None);
+    big_agent.agent_name = "x".repeat(max_id.saturating_add(1));
+    assert!(
+        state
+            .evaluate_dry_run(DEFAULT_TENANT, big_agent, None)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn into_attempt_rejects_dry_prefix_and_trims_identifiers() {
+    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let reserved = read_secret(Some(" dry_123 "), Some(DEVICE));
+    assert!(state.evaluate_and_record(reserved).await.is_err());
+
+    let trimmed = read_secret(Some("  sess-trim  "), Some("  dev-trim  "));
+    let receipt = state
+        .evaluate_and_record(trimmed)
+        .await
+        .expect("trimmed real eval");
+    assert_eq!(receipt.session_id, "sess-trim");
+    assert_eq!(receipt.device_id, "dev-trim");
+}

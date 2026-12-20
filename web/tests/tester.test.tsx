@@ -4,11 +4,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONNECT_PATHS } from "@grdr/api";
+import { normDryRunVerdict } from "../packages/api/src/client-tester";
 import { GrdrThemeProvider } from "@grdr/ui";
 import { TesterPage } from "../apps/console/src/pages/TesterPage";
 
 const verdictBody = {
   verdict: "step_up",
+  wouldBe: "deny",
   ruleId: "essentials.credential-stores",
   packId: "essentials",
   modeApplied: "ask",
@@ -94,5 +96,38 @@ describe("policy tester", () => {
 
     await waitFor(() => expect(calls.length).toBeGreaterThan(0));
     expect(screen.queryByRole("combobox", { name: "Policy to test" })).toBeNull();
+  });
+
+  it("surfaces draft loading errors instead of hiding them", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ message: "Unavailable" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    renderTester();
+
+    await screen.findByText(/Draft policy changes could not be loaded/);
+  });
+
+  it("fails closed on unknown verdicts or modes", () => {
+    expect(() =>
+      normDryRunVerdict({
+        verdict: "VERDICT_FUTURE_UNKNOWN",
+        reason: "x",
+        nextStep: "y",
+      }),
+    ).toThrow(/Unknown verdict/);
+    expect(() =>
+      normDryRunVerdict({
+        verdict: "VERDICT_ALLOW",
+        modeApplied: "MODE_UNKNOWN",
+        reason: "x",
+        nextStep: "y",
+      }),
+    ).toThrow(/Unknown mode/);
   });
 });

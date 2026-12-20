@@ -421,7 +421,7 @@ components:
             - string
             - "null"
           title: policy_change_id
-          description: PolicyChange whose draft rules are tested on top of the live policy; absent tests the live policy.
+          description: PolicyChange whose draft rules are tested on top of the live policy; absent or blank tests the live policy.
       title: EvaluateDryRunRequest
       additionalProperties: false
       description: Request for EvaluateDryRun.
@@ -461,7 +461,7 @@ components:
             - string
             - "null"
           title: grant_id
-          description: Grant that would apply; the grant stays unspent.
+          description: Grant that would apply (omitted when the caller lacks session.metadata.read); the grant stays unspent.
         reason:
           type: string
           title: reason
@@ -481,13 +481,13 @@ components:
             - string
             - "null"
           title: session_id
-          description: Optional existing session identifier.
+          description: Required existing session identifier for the real control point.
         deviceId:
           type:
             - string
             - "null"
           title: device_id
-          description: Optional enrolled device identifier.
+          description: Required enrolled device identifier for the real control point.
         deviceName:
           type:
             - string

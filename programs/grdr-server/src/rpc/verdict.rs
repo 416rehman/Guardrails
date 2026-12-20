@@ -87,13 +87,25 @@ pub async fn evaluate_dry_run(State(state): State<AppState>, request: Request<Bo
             let draft = match req
                 .policy_change_id
                 .as_deref()
-                .filter(|id| !id.trim().is_empty())
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
             {
-                Some(change_id) => Some(
-                    GitopsStore::new(&state)
-                        .draft_packs(&state, &auth, change_id)
-                        .await?,
-                ),
+                Some(change_id) => {
+                    let max_id_bytes = state.limits.server.detect.max_id_bytes;
+                    if change_id.len() > max_id_bytes {
+                        return Err(ApiError::invalid_argument(
+                            CODE_API_BAD_REQUEST,
+                            "INVALID_POLICY_CHANGE_ID",
+                            format!("policy_change_id exceeds max_id_bytes ({max_id_bytes})."),
+                            "Provide a valid PolicyChange identifier.",
+                        ));
+                    }
+                    Some(
+                        GitopsStore::new(&state)
+                            .draft_packs(&state, &auth, change_id)
+                            .await?,
+                    )
+                }
                 None => None,
             };
             let input = DecideInput {
@@ -106,9 +118,12 @@ pub async fn evaluate_dry_run(State(state): State<AppState>, request: Request<Bo
                 target: req.target,
                 summary: None,
             };
-            let receipt = state
+            let mut receipt = state
                 .evaluate_dry_run(&auth.tenant_id, input, draft)
                 .await?;
+            if !crate::access::permits(&state, &auth, crate::access::perm::SESSION_METADATA_READ) {
+                receipt.grant_id = None;
+            }
             Ok((dry_run_to_proto(&receipt), None))
         },
     )
