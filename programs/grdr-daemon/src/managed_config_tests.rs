@@ -23,11 +23,12 @@ impl Folders {
 
     fn resolve(
         &self,
+        profile: InstallProfile,
         registry: Option<UpdateAuthority>,
         policy: &WindowsPolicy,
     ) -> ManagedUpdateEnvironment {
         resolve_with(
-            InstallProfile::Protected,
+            profile,
             &self.root.join("data"),
             &self.root.join("state"),
             None,
@@ -52,28 +53,61 @@ fn the_administrators_policy_beats_install_toml_and_unset_values_keep_it() {
     let policy = WindowsPolicy {
         update_authority: Some(UpdateAuthority::Managed),
     };
-    let managed = folders.resolve(None, &policy).resolved;
-    assert_eq!(managed.authority, UpdateAuthority::Managed);
+    let protected = folders
+        .resolve(InstallProfile::Protected, None, &policy)
+        .resolved;
+    assert_eq!(protected.authority, UpdateAuthority::Managed);
     assert_eq!(
-        managed.settings.update_authority,
+        protected.settings.update_authority,
         Some(UpdateAuthority::Managed)
     );
-    assert_eq!(managed.settings.channel.as_deref(), Some("stable"));
-    assert_eq!(managed.settings.updates_enabled, Some(true));
+    assert_eq!(protected.settings.channel.as_deref(), Some("stable"));
+    assert_eq!(protected.settings.updates_enabled, None);
+
+    let user = folders
+        .resolve(InstallProfile::User, None, &policy)
+        .resolved;
+    assert_eq!(user.authority, UpdateAuthority::Managed);
+    assert_eq!(
+        user.settings.update_authority,
+        Some(UpdateAuthority::Managed)
+    );
+    assert_eq!(user.settings.channel.as_deref(), Some("stable"));
+    assert_eq!(user.settings.updates_enabled, Some(true));
 }
 
 #[test]
 fn without_a_policy_install_toml_decides() {
     let folders = Folders::new(Some(INSTALL_TOML));
-    let managed = folders.resolve(Some(UpdateAuthority::Managed), &WindowsPolicy::default());
-    assert_eq!(managed.resolved.authority, UpdateAuthority::SelfManaged);
-    assert_eq!(managed.resolved.settings.updates_enabled, Some(true));
+    let managed = folders.resolve(
+        InstallProfile::Protected,
+        Some(UpdateAuthority::Managed),
+        &WindowsPolicy::default(),
+    );
+    assert_eq!(managed.resolved.authority, UpdateAuthority::Managed);
+    assert_eq!(managed.resolved.settings.updates_enabled, None);
     assert_eq!(managed.registry_authority, Some(UpdateAuthority::Managed));
+
+    let trusted = grdr_wire::install_settings::parse_install_toml(INSTALL_TOML);
+    assert_eq!(
+        grdr_wire::install_settings::resolve_effective_authority(
+            InstallProfile::Protected,
+            grdr_wire::endpoint::PlatformKind::Windows,
+            &trusted,
+            Some(UpdateAuthority::Managed),
+            None,
+        ),
+        UpdateAuthority::SelfManaged
+    );
 }
 
 #[test]
 fn the_msi_registry_value_applies_when_nothing_above_it_is_set() {
     let folders = Folders::new(None);
-    let managed = folders.resolve(Some(UpdateAuthority::Image), &WindowsPolicy::default());
+    let managed = folders.resolve(
+        InstallProfile::Protected,
+        Some(UpdateAuthority::Image),
+        &WindowsPolicy::default(),
+    );
     assert_eq!(managed.resolved.authority, UpdateAuthority::Image);
 }
