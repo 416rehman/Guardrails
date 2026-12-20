@@ -243,6 +243,9 @@ pub struct CreateSuppressionRequest {
     #[prost(string, optional, tag = "6")]
     #[serde(alias = "approver_id")]
     pub approver_id: Option<String>,
+    #[prost(string, optional, tag = "7")]
+    #[serde(alias = "receipt_ref")]
+    pub receipt_ref: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

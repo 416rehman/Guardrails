@@ -45,14 +45,14 @@ impl EmbeddedStorage {
                 .filter(|o| &o.org_id == org_id)
                 .collect();
             let ctx = SingleCtx::new(OrgId::new(org_id)?);
-            put_kv_json_in(
+            put_kv_json_if_changed(
                 &self.relational,
                 &ctx,
                 KV_NAMESPACE_SUPPRESSIONS,
                 KV_KEY_ORG_SUPPRESSIONS,
                 &org_sups,
             )?;
-            put_kv_json_in(
+            put_kv_json_if_changed(
                 &self.relational,
                 &ctx,
                 KV_NAMESPACE_RULE_TUNABLES,
@@ -119,6 +119,27 @@ pub(super) fn load_kv_json_in<T: DeserializeOwned>(
         )
     })?;
     Ok(Some(parsed))
+}
+
+pub(super) fn put_kv_json_if_changed<T: Serialize + ?Sized>(
+    store: &ServerRelational,
+    ctx: &SingleCtx,
+    namespace: &str,
+    key: &str,
+    value: &T,
+) -> Result<(), CodedError> {
+    let json = serde_json::to_string(value).map_err(|e| {
+        CodedError::new(
+            CODE_STORE_IO,
+            format!("Failed encoding relational KV payload for `{namespace}/{key}`: {e}"),
+            "Check server state serialization.",
+        )
+    })?;
+    let read_ctx = TenantCtx::Single(ctx.clone());
+    if store.get_kv(&read_ctx, namespace, key)?.as_deref() == Some(json.as_str()) {
+        return Ok(());
+    }
+    store.put_kv(ctx, namespace, key, &json)
 }
 
 pub(super) fn put_kv_json_in<T: Serialize + ?Sized>(

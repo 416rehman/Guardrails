@@ -998,6 +998,12 @@ components:
             - "null"
           title: approver_id
           description: Optional independent approver pseudonym.
+        receiptRef:
+          type:
+            - string
+            - "null"
+          title: receipt_ref
+          description: Optional receipt reference; server resolves raw target observable inside caller tenant.
       title: CreateSuppressionRequest
       additionalProperties: false
       description: Request for CreateSuppression.

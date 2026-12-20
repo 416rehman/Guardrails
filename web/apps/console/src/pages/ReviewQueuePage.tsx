@@ -69,8 +69,8 @@ export function ReviewQueuePage({
         const expires = new Date(Date.now() + (30 * 86_400 - 60) * 1000);
         await api.createSuppression({
           rule_id: cluster.rule_id,
+          receipt_ref: cluster.receipt_ref || undefined,
           scope: {
-            observable: cluster.target_preview?.trim() || undefined,
             agent_type: cluster.agent_name?.trim() || undefined,
             device_id: cluster.device_id?.trim() || undefined,
           },

@@ -17,9 +17,6 @@ type Raw = RawRecord;
 const TUNABLE_LAYERS: readonly string[] = ["provider", "org", "group", "device", "user"];
 const TUNABLE_POLARITIES: readonly string[] = ["unchanged", "tighter", "looser"];
 
-let lastSuppressionsEtag = "";
-let lastTunablesEtag = "";
-
 function extractEtag(res: Raw): string {
   const rev = rec(res.revision);
   return str(rev.etag).trim();
@@ -94,17 +91,26 @@ export function normRuleTunable(raw: Raw): RuleTunable {
 }
 
 export const suppressionApi = {
-  listSuppressions: async (opts?: {
+  listSuppressionsWithRevision: async (opts?: {
     rule_id?: string;
     include_expired?: boolean;
-  }): Promise<Suppression[]> => {
+  }): Promise<{ items: Suppression[]; etag: string }> => {
     const res = await connectPost<Raw>(CONNECT_PATHS.listSuppressions, {
       ruleId: opts?.rule_id,
       includeExpired: opts?.include_expired ?? false,
     });
-    const etag = extractEtag(res);
-    if (etag) lastSuppressionsEtag = etag;
-    return recArr(res.suppressions).map(normSuppression);
+    return {
+      items: recArr(res.suppressions).map(normSuppression),
+      etag: extractEtag(res),
+    };
+  },
+
+  listSuppressions: async (opts?: {
+    rule_id?: string;
+    include_expired?: boolean;
+  }): Promise<Suppression[]> => {
+    const { items } = await suppressionApi.listSuppressionsWithRevision(opts);
+    return items;
   },
 
   createSuppression: async (body: {
@@ -112,9 +118,9 @@ export const suppressionApi = {
     scope: Partial<SuppressionScope>;
     justification: string;
     expires_at: string;
+    receipt_ref?: string;
     etag?: string;
   }): Promise<Suppression> => {
-    const ifMatch = body.etag ?? (lastSuppressionsEtag || undefined);
     const res = await connectConfirmedPost<Raw>(
       CONNECT_PATHS.createSuppression,
       {
@@ -127,9 +133,10 @@ export const suppressionApi = {
         },
         justification: body.justification,
         expiresAt: body.expires_at,
+        receiptRef: body.receipt_ref,
       },
       "confirmed",
-      ifMatch ? { ifMatch } : {},
+      body.etag ? { ifMatch: body.etag } : {},
     );
     return normSuppression(rec(res.suppression ?? res));
   },
@@ -140,7 +147,6 @@ export const suppressionApi = {
     expires_at: string;
     etag?: string;
   }): Promise<Suppression> => {
-    const ifMatch = body.etag ?? (lastSuppressionsEtag || undefined);
     const res = await connectConfirmedPost<Raw>(
       CONNECT_PATHS.renewSuppression,
       {
@@ -149,7 +155,7 @@ export const suppressionApi = {
         expiresAt: body.expires_at,
       },
       "confirmed",
-      ifMatch ? { ifMatch } : {},
+      body.etag ? { ifMatch: body.etag } : {},
     );
     return normSuppression(rec(res.suppression ?? res));
   },
@@ -159,7 +165,6 @@ export const suppressionApi = {
     reason?: string,
     etag?: string,
   ): Promise<void> => {
-    const ifMatch = etag ?? (lastSuppressionsEtag || undefined);
     await connectConfirmedPost<Raw>(
       CONNECT_PATHS.deleteSuppression,
       {
@@ -167,8 +172,24 @@ export const suppressionApi = {
         reason,
       },
       "confirmed",
-      ifMatch ? { ifMatch } : {},
+      etag ? { ifMatch: etag } : {},
     );
+  },
+
+  listRuleTunablesWithRevision: async (opts?: {
+    rule_id?: string;
+    group_id?: string;
+    device_id?: string;
+  }): Promise<{ items: RuleTunable[]; etag: string }> => {
+    const res = await connectPost<Raw>(CONNECT_PATHS.listRuleTunables, {
+      ruleId: opts?.rule_id,
+      groupId: opts?.group_id,
+      deviceId: opts?.device_id,
+    });
+    return {
+      items: recArr(res.tunables).map(normRuleTunable),
+      etag: extractEtag(res),
+    };
   },
 
   listRuleTunables: async (opts?: {
@@ -176,14 +197,8 @@ export const suppressionApi = {
     group_id?: string;
     device_id?: string;
   }): Promise<RuleTunable[]> => {
-    const res = await connectPost<Raw>(CONNECT_PATHS.listRuleTunables, {
-      ruleId: opts?.rule_id,
-      groupId: opts?.group_id,
-      deviceId: opts?.device_id,
-    });
-    const etag = extractEtag(res);
-    if (etag) lastTunablesEtag = etag;
-    return recArr(res.tunables).map(normRuleTunable);
+    const { items } = await suppressionApi.listRuleTunablesWithRevision(opts);
+    return items;
   },
 
   setRuleTunable: async (body: {
@@ -197,7 +212,6 @@ export const suppressionApi = {
     reason?: string;
     etag?: string;
   }): Promise<RuleTunable> => {
-    const ifMatch = body.etag ?? (lastTunablesEtag || undefined);
     const res = await connectConfirmedPost<Raw>(
       CONNECT_PATHS.setRuleTunable,
       {
@@ -211,7 +225,7 @@ export const suppressionApi = {
         reason: body.reason,
       },
       "confirmed",
-      ifMatch ? { ifMatch } : {},
+      body.etag ? { ifMatch: body.etag } : {},
     );
     return normRuleTunable(rec(res.tunable ?? res));
   },

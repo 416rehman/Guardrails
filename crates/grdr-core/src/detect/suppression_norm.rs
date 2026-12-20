@@ -103,8 +103,35 @@ fn strip_home_prefix(path: &str) -> Option<&str> {
     None
 }
 
+/// True when a `~/`-relative path contains `..` segments that escape above the home directory.
+#[must_use]
+pub fn has_home_escape(raw: &str) -> bool {
+    let replaced = raw.trim().replace('\\', "/");
+    let Some(tail) = replaced.strip_prefix("~/") else {
+        return false;
+    };
+    let mut depth: usize = 0;
+    for seg in tail.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            let Some(next) = depth.checked_sub(1) else {
+                return true;
+            };
+            depth = next;
+        } else {
+            depth = depth.saturating_add(1);
+        }
+    }
+    false
+}
+
 #[must_use]
 pub fn observable_matches(scope_observable: &str, event_observable: &str) -> bool {
+    if has_home_escape(scope_observable) || has_home_escape(event_observable) {
+        return false;
+    }
     let scope_norm = normalize_observable(scope_observable);
     let event_norm = normalize_observable(event_observable);
     if scope_norm.is_empty() || event_norm.is_empty() {

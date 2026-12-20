@@ -381,6 +381,7 @@ pub(crate) fn validate_respond_snapshot(state: &RespondOperationsState) -> Resul
         || state.freeze_by_key_scope.len() > max_entries
         || state.session_orgs.len() > max_entries
         || state.device_orgs.len() > max_entries
+        || state.device_groups.len() > max_entries
         || state.response_actions.len() > max_entries
         || state.incidents.len() > max_entries
         || state.triage_queue.len() > max_entries

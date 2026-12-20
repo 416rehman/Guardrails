@@ -237,6 +237,8 @@ impl SigmaDetectionEngine {
         let base_key = correlation_container_key(&corr, &rule.rule_id, ev);
         let container_key = if corr == *base_corr {
             base_key
+        } else if base_key.starts_with("org:") {
+            format!("{base_key}:tun:{}:{}", corr.threshold, corr.timespan_secs)
         } else {
             format!(
                 "{base_key}:tun:{}:{}:{}:{}",

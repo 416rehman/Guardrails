@@ -64,6 +64,7 @@ pub async fn create_suppression(State(state): State<AppState>, request: Request<
                         expires_at: req.expires_at,
                         owner: req.owner,
                         approver_id: req.approver_id,
+                        receipt_ref: req.receipt_ref,
                     },
                 )
                 .await?;

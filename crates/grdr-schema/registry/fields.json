@@ -8982,6 +8982,21 @@
       "repeated": false
     },
     {
+      "path": "grdr.api.response.v1alpha1.CreateSuppressionRequest.receipt_ref",
+      "package": "grdr.api.response.v1alpha1",
+      "message": "CreateSuppressionRequest",
+      "field": "receipt_ref",
+      "number": 7,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": false
+    },
+    {
       "path": "grdr.api.response.v1alpha1.CreateSuppressionRequest.rule_id",
       "package": "grdr.api.response.v1alpha1",
       "message": "CreateSuppressionRequest",

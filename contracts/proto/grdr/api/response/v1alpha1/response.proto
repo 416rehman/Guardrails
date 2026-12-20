@@ -216,6 +216,8 @@ message CreateSuppressionRequest {
   optional string owner = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   // Optional independent approver pseudonym.
   optional string approver_id = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Optional receipt reference; server resolves raw target observable inside caller tenant.
+  optional string receipt_ref = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   reserved 900 to 999;
 }
 

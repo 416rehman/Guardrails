@@ -34,6 +34,7 @@ struct ClusterAccum {
     receipt_ref: String,
     occurrence_count: u32,
     latest_timestamp: Timestamp,
+    raw_target: String,
     target_preview: String,
     current_mode: Mode,
     suggested_mode: Mode,
@@ -119,6 +120,7 @@ pub(super) fn build_review_clusters(
             receipt_ref: receipt.receipt_id.clone(),
             occurrence_count: 0,
             latest_timestamp: receipt.decided_at,
+            raw_target: attempt.target.clone(),
             target_preview: target_norm.clone(),
             current_mode,
             suggested_mode,
@@ -142,28 +144,28 @@ pub(super) fn build_review_clusters(
                 .surfaces
                 .review_overrides
                 .get(&review_override_key(tenant_id, &acc.id));
-            let status_enum = override_entry
-                .map(|o| match o.status {
-                    ReviewDecisionState::Open => ReviewClusterStatus::Open,
-                    ReviewDecisionState::Promoted => ReviewClusterStatus::Promoted,
-                    ReviewDecisionState::Suppressed
-                        if has_active_suppression(
-                            data,
-                            tenant_id,
-                            &acc.rule_id,
-                            &acc.agent_name,
-                            &acc.device_id,
-                            &acc.target_preview,
-                            Timestamp::now(),
-                        ) =>
-                    {
-                        ReviewClusterStatus::Suppressed
-                    }
-                    ReviewDecisionState::Suppressed => ReviewClusterStatus::Open,
-                    ReviewDecisionState::Dismissed => ReviewClusterStatus::Dismissed,
-                    ReviewDecisionState::Escalated => ReviewClusterStatus::Escalated,
-                })
-                .unwrap_or(ReviewClusterStatus::Open);
+            let is_suppressed = has_active_suppression(
+                data,
+                tenant_id,
+                &acc.rule_id,
+                &acc.agent_name,
+                &acc.device_id,
+                &acc.raw_target,
+                Timestamp::now(),
+            );
+            let status_enum = match override_entry.map(|o| o.status) {
+                None | Some(ReviewDecisionState::Open | ReviewDecisionState::Suppressed)
+                    if is_suppressed =>
+                {
+                    ReviewClusterStatus::Suppressed
+                }
+                None | Some(ReviewDecisionState::Open | ReviewDecisionState::Suppressed) => {
+                    ReviewClusterStatus::Open
+                }
+                Some(ReviewDecisionState::Promoted) => ReviewClusterStatus::Promoted,
+                Some(ReviewDecisionState::Dismissed) => ReviewClusterStatus::Dismissed,
+                Some(ReviewDecisionState::Escalated) => ReviewClusterStatus::Escalated,
+            };
 
             ReviewCluster {
                 id: acc.id,

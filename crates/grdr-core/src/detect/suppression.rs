@@ -12,7 +12,7 @@ use grdr_model::{ProtoTimestamp, Suppression, SuppressionScope};
 use grdr_schema::limits::{DetectTuningLimits, load_embedded_limits};
 
 pub use crate::detect::suppression_norm::{
-    normalize_observable, normalize_scope, observable_matches,
+    has_home_escape, normalize_observable, normalize_scope, observable_matches,
 };
 use crate::detect::types::DetectError;
 
@@ -131,6 +131,13 @@ fn validate_scope_token(label: &str, value: &str) -> Result<(), DetectError> {
 
 /// Validates and normalizes a suppression scope; refuses empty or wildcard whole-rule scopes.
 pub fn validate_scope(scope: &SuppressionScope) -> Result<SuppressionScope, DetectError> {
+    if let Some(raw_obs) = scope.observable.as_deref()
+        && has_home_escape(raw_obs)
+    {
+        return Err(DetectError::InvalidSuppression(
+            "scope.observable cannot traverse above the home directory".into(),
+        ));
+    }
     let norm = normalize_scope(scope);
     let has_narrowing = norm.observable.is_some()
         || norm.agent_type.is_some()
@@ -550,6 +557,32 @@ mod tests {
             ..match_dev1
         };
         assert!(!suppression_matches(&sup, &expired));
+
+        assert!(!observable_matches(
+            "~/../../etc/passwd",
+            "/home/alice/.aws/credentials"
+        ));
+        let escape_err = build_suppression(NewSuppressionParams {
+            org_id: "org-1".into(),
+            rule_id: "det.cred.aws".into(),
+            scope: SuppressionScope {
+                observable: Some("~/../../etc/passwd".into()),
+                ..Default::default()
+            },
+            owner: "secops".into(),
+            justification: "traversal attempt".into(),
+            expires_at: Some(ProtoTimestamp {
+                seconds: now.as_second() + 7 * SECS_PER_DAY,
+                nanos: 0,
+            }),
+            approver_id: None,
+            now,
+        })
+        .unwrap_err();
+        assert_eq!(
+            CodedError::from(escape_err).code,
+            CODE_DETECT_INVALID_SUPPRESSION
+        );
 
         renew_suppression(
             &mut sup,

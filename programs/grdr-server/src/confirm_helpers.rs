@@ -107,8 +107,30 @@ impl ConfirmRequestTarget for SetRuleTunableRequest {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("all");
+        let value_desc = match self.value.as_ref() {
+            _ if self.reset.unwrap_or(false) => "inherited".to_owned(),
+            None => "unchanged".to_owned(),
+            Some(v) => match v.value_kind.as_str() {
+                "integer" => v
+                    .integer_value
+                    .map_or_else(|| "unset".to_owned(), |n| n.to_string()),
+                "duration_secs" => v
+                    .duration_secs
+                    .map_or_else(|| "unset".to_owned(), |n| format!("{n}s")),
+                "list" => {
+                    let joined = v.list_values.join("\n");
+                    let hex = grdr_crypto::sha256_hex(joined.as_bytes());
+                    format!(
+                        "{} items sha256={}",
+                        v.list_values.len(),
+                        hex.get(..12).unwrap_or(&hex)
+                    )
+                }
+                other => other.to_owned(),
+            },
+        };
         format!(
-            "Tunable {} on rule {} at layer {} (scope: {}): {}",
+            "Tunable {} on rule {} at layer {} (scope: {}): {} ({value_desc})",
             self.name, self.rule_id, self.layer, scope, action
         )
     }

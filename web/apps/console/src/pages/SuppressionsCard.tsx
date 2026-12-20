@@ -20,10 +20,11 @@ import {
 const RENEW_DAY_OPTIONS = [7, 30, 90];
 const DEFAULT_RENEW_DAYS = 30;
 const MS_PER_DAY = 86_400_000;
+const CLOCK_SKEW_BUFFER_MS = 60_000;
 
 type ListState =
   | { kind: "loading" }
-  | { kind: "ready"; items: Suppression[] }
+  | { kind: "ready"; items: Suppression[]; etag: string }
   | { kind: "failed"; message: string };
 
 type RenewState =
@@ -60,7 +61,8 @@ export function SuppressionsCard({
 
   const load = useCallback(async () => {
     try {
-      setList({ kind: "ready", items: await api.listSuppressions() });
+      const res = await api.listSuppressionsWithRevision();
+      setList({ kind: "ready", items: res.items, etag: res.etag });
       setActionError(null);
     } catch {
       setList({ kind: "failed", message: "Could not load suppressions. Reload to try again." });
@@ -71,10 +73,16 @@ export function SuppressionsCard({
     void load();
   }, [load, refreshKey]);
 
+  const currentEtag = list.kind === "ready" ? list.etag || undefined : undefined;
+
   async function remove(item: Suppression) {
     setConfirmRemove(null);
     try {
-      await api.deleteSuppression(item.suppression_id, "Removed from the suppressions list");
+      await api.deleteSuppression(
+        item.suppression_id,
+        "Removed from the suppressions list",
+        currentEtag,
+      );
       setActionError(null);
       await load();
     } catch (err) {
@@ -90,7 +98,10 @@ export function SuppressionsCard({
       await api.renewSuppression({
         suppression_id: state.target.suppression_id,
         justification: state.justification.trim(),
-        expires_at: new Date(Date.now() + Number(state.days) * MS_PER_DAY).toISOString(),
+        expires_at: new Date(
+          Date.now() + Number(state.days) * MS_PER_DAY - CLOCK_SKEW_BUFFER_MS,
+        ).toISOString(),
+        etag: currentEtag,
       });
       setRenew({ kind: "closed" });
       await load();

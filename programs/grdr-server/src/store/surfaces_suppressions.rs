@@ -8,15 +8,15 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use grdr_core::detect::suppression::{
-    NewSuppressionParams, SuppressionMatchInput, build_suppression, default_suppression_expiry,
-    detect_tuning_limits, is_suppression_active, match_and_count_suppression, renew_suppression,
-    suppression_matches,
+    NewSuppressionParams, SuppressionMatchInput, build_suppression, detect_tuning_limits,
+    is_suppression_active, match_and_count_suppression, renew_suppression, suppression_matches,
 };
 use grdr_core::detect::types::DetectError;
 use grdr_crypto::domain_sha256_hex;
-use grdr_model::error::CODE_UNAUTHORIZED;
+use grdr_model::error::{CODE_NOT_FOUND, CODE_UNAUTHORIZED};
 use grdr_model::{AuditEntry, CodedError, Finding, ProtoTimestamp, Suppression, SuppressionScope};
 
+use super::surfaces_exports::{OutboxMode, org_owns_record};
 use super::{AppState, StoreData};
 use crate::access::perm;
 use crate::auth::{AuthContext, AuthPlane};
@@ -30,6 +30,7 @@ pub(crate) struct CreateSuppressionInput {
     pub expires_at: Option<ProtoTimestamp>,
     pub owner: Option<String>,
     pub approver_id: Option<String>,
+    pub receipt_ref: Option<String>,
 }
 
 pub(crate) struct RenewSuppressionInput {
@@ -40,7 +41,7 @@ pub(crate) struct RenewSuppressionInput {
 }
 
 impl AppState {
-    /// Records a scoped suppression for the caller's organisation.
+    /// Records a scoped suppression for the caller's organisation, rolling back on persist error.
     pub(crate) async fn create_suppression(
         &self,
         auth: &AuthContext,
@@ -48,9 +49,18 @@ impl AppState {
     ) -> Result<Suppression, CodedError> {
         require_suppression_writer(self, auth)?;
         let now = Timestamp::now();
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
-        let suppression = insert_suppression_in_lock(&mut guard, auth, input, now)?;
-        self.persist_store(&guard)?;
+        let prev_sups = guard.respond.suppressions.clone();
+        let prev_audit = guard.audit.clone();
+        let prev_idx = guard.detections.org_tuning_index.clone();
+        let suppression = insert_suppression_in_lock(&mut guard, auth, input, now, local)?;
+        if let Err(err) = self.persist_store(&guard) {
+            guard.respond.suppressions = prev_sups;
+            guard.audit = prev_audit;
+            guard.detections.org_tuning_index = prev_idx;
+            return Err(err);
+        }
         Ok(suppression)
     }
 
@@ -76,7 +86,8 @@ impl AppState {
         found
     }
 
-    /// Extends a suppression's expiry with a fresh bounded date and a recorded reason.
+    /// Extends a suppression's expiry with a fresh bounded date and a recorded reason,
+    /// leaving live state untouched if validation or persistence fails.
     pub(crate) async fn renew_suppression(
         &self,
         auth: &AuthContext,
@@ -86,39 +97,67 @@ impl AppState {
         let approver = validate_caller_approver(auth, input.approver_id.as_deref())?;
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
-        let sup = guard
+        let Some(pos) =
+            guard.respond.suppressions.iter().position(|s| {
+                s.org_id == auth.tenant_id && s.suppression_id == input.suppression_id
+            })
+        else {
+            return Err(DetectError::SuppressionNotFound(input.suppression_id.clone()).into());
+        };
+        let mut candidate = guard
             .respond
             .suppressions
-            .iter_mut()
-            .find(|s| s.org_id == auth.tenant_id && s.suppression_id == input.suppression_id)
+            .get(pos)
+            .cloned()
             .ok_or_else(|| DetectError::SuppressionNotFound(input.suppression_id.clone()))?;
-        sup.approver_id = None;
+        candidate.approver_id = None;
         renew_suppression(
-            sup,
+            &mut candidate,
             input.expires_at.as_ref(),
             &input.justification,
             approver.as_deref(),
             now,
         )?;
-        let renewed = sup.clone();
-        let note_digest = short_digest(&renewed.justification);
+        if has_duplicate_active_suppression(
+            &guard,
+            &auth.tenant_id,
+            &candidate.suppression_id,
+            &candidate.scope_digest,
+            Some(&candidate.suppression_id),
+            now,
+        ) {
+            return Err(DetectError::InvalidSuppression(
+                "an active suppression for that exact rule and scope already exists".into(),
+            )
+            .into());
+        }
+        let prev_sups = guard.respond.suppressions.clone();
+        let prev_audit = guard.audit.clone();
+        if let Some(slot) = guard.respond.suppressions.get_mut(pos) {
+            *slot = candidate.clone();
+        }
+        let note_digest = short_digest(&candidate.justification);
         push_audit(
             &mut guard,
             auth,
             "suppression.renewed",
             format!(
                 "Renewed suppression `{}` until {} note_sha256={note_digest}",
-                renewed.suppression_id,
-                format_expiry(&renewed),
+                candidate.suppression_id,
+                format_expiry(&candidate),
             ),
-            &renewed,
+            &candidate,
             now,
         );
-        self.persist_store(&guard)?;
-        Ok(renewed)
+        if let Err(err) = self.persist_store(&guard) {
+            guard.respond.suppressions = prev_sups;
+            guard.audit = prev_audit;
+            return Err(err);
+        }
+        Ok(candidate)
     }
 
-    /// Removes a suppression so later matches raise Findings again.
+    /// Removes a suppression so later matches raise Findings again, rolling back on persist error.
     pub(crate) async fn delete_suppression(
         &self,
         auth: &AuthContext,
@@ -134,6 +173,8 @@ impl AppState {
             .iter()
             .position(|s| s.org_id == auth.tenant_id && s.suppression_id == suppression_id)
             .ok_or_else(|| DetectError::SuppressionNotFound(suppression_id.to_owned()))?;
+        let prev_sups = guard.respond.suppressions.clone();
+        let prev_audit = guard.audit.clone();
         let removed = guard.respond.suppressions.remove(position);
         let note = reason.map(str::trim).filter(|r| !r.is_empty());
         push_audit(
@@ -151,18 +192,23 @@ impl AppState {
             &removed,
             now,
         );
-        self.persist_store(&guard)?;
+        if let Err(err) = self.persist_store(&guard) {
+            guard.respond.suppressions = prev_sups;
+            guard.audit = prev_audit;
+            return Err(err);
+        }
         Ok(())
     }
 }
 
-/// Inserts a validated suppression inside an already-held write lock so callers like Review Queue
-/// commit the suppression and override atomically.
+/// Inserts a validated suppression inside an already-held write lock. Validation completes
+/// before mutating `data`; callers must still roll back on persist error.
 pub(crate) fn insert_suppression_in_lock(
     data: &mut StoreData,
     auth: &AuthContext,
     input: CreateSuppressionInput,
     now: Timestamp,
+    local: bool,
 ) -> Result<Suppression, CodedError> {
     if let Some(claimed) = input
         .owner
@@ -177,11 +223,39 @@ pub(crate) fn insert_suppression_in_lock(
             "Omit owner or pass your own principal identifier.",
         ));
     }
+    let mut scope = input.scope;
+    if let Some(receipt_ref) = input
+        .receipt_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        let raw_target = data
+            .receipts
+            .iter()
+            .find(|r| {
+                r.receipt_id == receipt_ref
+                    && org_owns_record(data, &auth.tenant_id, &r.session_id, &r.device_id, local)
+            })
+            .and_then(|r| data.attempts.iter().find(|a| a.id == r.attempt_id))
+            .map(|a| a.target.clone())
+            .filter(|t| !t.trim().is_empty())
+            .ok_or_else(|| {
+                CodedError::new(
+                    CODE_NOT_FOUND,
+                    format!(
+                        "Receipt reference `{receipt_ref}` was not found in your organisation."
+                    ),
+                    "Refresh Review Queue and retry.",
+                )
+            })?;
+        scope.observable = Some(raw_target);
+    }
     let approver_id = validate_caller_approver(auth, input.approver_id.as_deref())?;
     let suppression = build_suppression(NewSuppressionParams {
         org_id: auth.tenant_id.clone(),
         rule_id: input.rule_id,
-        scope: input.scope,
+        scope,
         owner: auth.principal_id.clone(),
         justification: input.justification,
         expires_at: input.expires_at,
@@ -195,31 +269,33 @@ pub(crate) fn insert_suppression_in_lock(
         ))
         .into());
     }
-    prune_expired(data, &auth.tenant_id, now);
     let capacity = detect_tuning_limits().suppression_max_per_org;
-    let held = data
+    let active_held = data
         .respond
         .suppressions
         .iter()
-        .filter(|s| s.org_id == auth.tenant_id)
+        .filter(|s| s.org_id == auth.tenant_id && is_suppression_active(s, now))
         .count();
-    if held >= capacity {
+    if active_held >= capacity {
         return Err(DetectError::InvalidSuppression(format!(
             "organisation already holds {capacity} active suppressions"
         ))
         .into());
     }
-    if data.respond.suppressions.iter().any(|s| {
-        s.org_id == auth.tenant_id
-            && is_suppression_active(s, now)
-            && (s.suppression_id == suppression.suppression_id
-                || s.scope_digest == suppression.scope_digest)
-    }) {
+    if has_duplicate_active_suppression(
+        data,
+        &auth.tenant_id,
+        &suppression.suppression_id,
+        &suppression.scope_digest,
+        None,
+        now,
+    ) {
         return Err(DetectError::InvalidSuppression(
             "an active suppression for that exact rule and scope already exists".into(),
         )
         .into());
     }
+    prune_expired(data, &auth.tenant_id, now);
     data.detections
         .org_tuning_index
         .insert(auth.tenant_id.clone());
@@ -241,9 +317,20 @@ pub(crate) fn insert_suppression_in_lock(
     Ok(suppression)
 }
 
-/// Default expiry timestamp for suppressions created from Review Queue.
-pub(crate) fn review_default_expiry(now: Timestamp) -> ProtoTimestamp {
-    default_suppression_expiry(now)
+fn has_duplicate_active_suppression(
+    data: &StoreData,
+    org_id: &str,
+    suppression_id: &str,
+    scope_digest: &str,
+    exclude_id: Option<&str>,
+    now: Timestamp,
+) -> bool {
+    data.respond.suppressions.iter().any(|s| {
+        s.org_id == org_id
+            && exclude_id.is_none_or(|ex| s.suppression_id != ex)
+            && is_suppression_active(s, now)
+            && (s.suppression_id == suppression_id || s.scope_digest == scope_digest)
+    })
 }
 
 /// Counts and records a match when an active suppression covers `finding`; the Finding is then
@@ -321,6 +408,9 @@ pub(crate) fn require_suppression_writer(
     Ok(())
 }
 
+/// Records an optional distinct approver identifier for audit attribution. Because
+/// CreateSuppression/RenewSuppression do not carry an offline second-person signature and
+/// `user_directory` carries no role grants, this rejects self-approval by principal match only.
 fn validate_caller_approver(
     auth: &AuthContext,
     raw: Option<&str>,

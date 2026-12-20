@@ -377,12 +377,28 @@ fn require_tunable_writer(state: &AppState, auth: &AuthContext) -> Result<(), Co
 }
 
 fn require_provider_tunable_writer(state: &AppState, auth: &AuthContext) -> Result<(), CodedError> {
+    let has_builtin_provider_role = grdr_schema::access::catalogue().is_ok_and(|cat| {
+        auth.roles.iter().any(|role_id| {
+            cat.role(role_id).is_some_and(|role| {
+                role.realm == grdr_schema::access::Realm::Console
+                    && role
+                        .permissions
+                        .iter()
+                        .any(|p| p == perm::POLICY_DRAFT_WRITE)
+                    && role
+                        .permissions
+                        .iter()
+                        .any(|p| p == perm::POLICY_CHANGE_APPROVE)
+            })
+        })
+    });
     if auth.plane != AuthPlane::Console
+        || !has_builtin_provider_role
         || !crate::access::permits_capability(state, auth, perm::POLICY_CHANGE_APPROVE)
     {
         return Err(CodedError::new(
             CODE_UNAUTHORIZED,
-            "Changing provider-layer rule tunables requires delegated provider approval authority.",
+            "Changing provider-layer rule tunables requires a built-in provider policy role.",
             "Authenticate as a provider policy technician or set the override at the org layer.",
         ));
     }

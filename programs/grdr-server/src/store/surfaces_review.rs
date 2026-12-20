@@ -4,7 +4,7 @@
 use jiff::Timestamp;
 
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
-use grdr_model::{AuditEntry, CodedError, Mode, SuppressionScope, UpdateRuleModeInput};
+use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput};
 use grdr_proto::api::surfaces::{
     DecideReviewClusterRequest, ListReviewQueueResponse, ReviewCluster,
 };
@@ -87,7 +87,13 @@ impl AppState {
         let decision_norm = req.decision.trim().to_ascii_lowercase();
         let target_state = match decision_norm.as_str() {
             "promote" => ReviewDecisionState::Promoted,
-            "suppress" => ReviewDecisionState::Suppressed,
+            "suppress" => {
+                return Err(CodedError::new(
+                    CODE_INVALID_INPUT,
+                    "Review Queue suppressions are created through CreateSuppression.",
+                    "Call ResponseService/CreateSuppression with the cluster's receipt_ref, agent, and device scope.",
+                ));
+            }
             "dismiss" => ReviewDecisionState::Dismissed,
             "escalate" => ReviewDecisionState::Escalated,
             _ => {
@@ -229,47 +235,14 @@ impl AppState {
         let actor = auth.principal_id.clone();
         let raw_note = req.note.as_deref().map(str::trim).unwrap_or("");
         let note = sanitize_inert_text(if raw_note.is_empty() {
-            match target_state {
-                ReviewDecisionState::Suppressed => "Suppressed from review queue",
-                _ => &decision_norm,
-            }
+            &decision_norm
         } else {
             raw_note
         });
 
-        if target_state == ReviewDecisionState::Suppressed {
-            super::surfaces_suppressions::require_suppression_writer(self, auth)?;
-        }
-
         let mut guard = self.inner.write().await;
-        if target_state == ReviewDecisionState::Suppressed {
-            let raw_target = guard
-                .receipts
-                .iter()
-                .find(|r| r.receipt_id == existing.receipt_ref)
-                .and_then(|r| guard.attempts.iter().find(|a| a.id == r.attempt_id))
-                .map(|a| a.target.clone())
-                .filter(|t| !t.trim().is_empty());
-            let scope = SuppressionScope {
-                observable: raw_target,
-                agent_type: Some(existing.agent_name.clone()).filter(|a| !a.trim().is_empty()),
-                device_id: Some(existing.device_id.clone()).filter(|d| !d.trim().is_empty()),
-                ..SuppressionScope::default()
-            };
-            let _ = super::surfaces_suppressions::insert_suppression_in_lock(
-                &mut guard,
-                auth,
-                super::surfaces_suppressions::CreateSuppressionInput {
-                    rule_id: existing.rule_id.clone(),
-                    scope,
-                    justification: note.clone(),
-                    expires_at: Some(super::surfaces_suppressions::review_default_expiry(now)),
-                    owner: None,
-                    approver_id: None,
-                },
-                now,
-            )?;
-        }
+        let prev_overrides = guard.surfaces.review_overrides.clone();
+        let prev_audit = guard.audit.clone();
         guard.surfaces.review_overrides.insert(
             review_override_key(&auth.tenant_id, cluster_id),
             ReviewDecisionOverride {
@@ -294,7 +267,11 @@ impl AppState {
                 org_id: Some(auth.tenant_id.clone()),
             },
         );
-        self.persist_store(&guard)?;
+        if let Err(err) = self.persist_store(&guard) {
+            guard.surfaces.review_overrides = prev_overrides;
+            guard.audit = prev_audit;
+            return Err(err);
+        }
         auth.mark_confirm_audit_recorded();
 
         let updated = build_review_clusters(&guard, &auth.tenant_id, local)

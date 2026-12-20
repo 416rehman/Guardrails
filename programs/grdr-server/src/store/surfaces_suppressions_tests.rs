@@ -81,6 +81,7 @@ fn suppression_input(
         expires_at,
         owner: None,
         approver_id: None,
+        receipt_ref: None,
     }
 }
 
@@ -389,6 +390,7 @@ async fn round2_enforces_owner_approver_baseline_duplicate_pruning_and_p8_audit(
                 expires_at: in_days(14),
                 owner: None,
                 approver_id: None,
+                receipt_ref: None,
             },
         )
         .await
@@ -601,5 +603,192 @@ async fn round2_provider_auth_user_refusal_device_groups_and_disk_reload() {
         .find(|t| t.name == "count_threshold")
         .expect("reloaded tunable");
     assert_eq!(count.effective_value, TunableValue::Integer(120));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusal() {
+    use std::sync::atomic::Ordering;
+
+    let (state, dir) = store();
+    let resp = responder();
+    let mut initial = suppression_input(credential_scope("dev-r3"), in_days(14));
+    initial.approver_id = Some("lead@acme.example".into());
+    let created = state
+        .create_suppression(&resp, initial)
+        .await
+        .expect("create");
+
+    // B4-res1: persist failure leaves live state (including approver_id) and audit intact.
+    state.fail_persist.store(true, Ordering::SeqCst);
+    let audit_len = state.inner.read().await.audit.len();
+    assert!(
+        state
+            .create_suppression(
+                &resp,
+                suppression_input(credential_scope("dev-fail"), in_days(14))
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .renew_suppression(
+                &resp,
+                RenewSuppressionInput {
+                    suppression_id: created.suppression_id.clone(),
+                    expires_at: in_days(30),
+                    justification: "must roll back".into(),
+                    approver_id: None,
+                },
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .delete_suppression(&resp, &created.suppression_id, Some("must roll back"))
+            .await
+            .is_err()
+    );
+    state.fail_persist.store(false, Ordering::SeqCst);
+    {
+        let guard = state.inner.read().await;
+        assert_eq!(guard.audit.len(), audit_len);
+        let kept = guard
+            .respond
+            .suppressions
+            .iter()
+            .find(|s| s.suppression_id == created.suppression_id)
+            .expect("suppression must survive failed delete");
+        assert_eq!(kept.approver_id.as_deref(), Some("lead@acme.example"));
+    }
+
+    // H-2: renew refuses duplicate active scope_digest held by another suppression.
+    {
+        let mut dup = created.clone();
+        dup.suppression_id = "sup_dup_sibling".into();
+        state.inner.write().await.respond.suppressions.push(dup);
+    }
+    let dup_renew = state
+        .renew_suppression(
+            &resp,
+            RenewSuppressionInput {
+                suppression_id: created.suppression_id.clone(),
+                expires_at: in_days(30),
+                justification: "duplicate sibling active".into(),
+                approver_id: None,
+            },
+        )
+        .await
+        .expect_err("duplicate active scope_digest refused on renew");
+    assert_eq!(dup_renew.code, "GRDR-DETECT-0008");
+
+    // B2-res1: DecideReviewCluster refuses "suppress"; CreateSuppression resolves raw target from receipt_ref
+    // and ListReviewQueue derives Suppressed status without a review_overrides row.
+    {
+        let mut guard = state.inner.write().await;
+        let rcpt = denied_read("dev-q", 1);
+        guard.attempts.push(grdr_model::ActionAttempt {
+            id: rcpt.attempt_id.clone(),
+            session_id: rcpt.session_id.clone(),
+            device_id: rcpt.device_id.clone(),
+            device_name: "host-q".into(),
+            agent_name: rcpt.agent_name.clone(),
+            action_class: rcpt.action_class,
+            control_point: rcpt.control_point,
+            target: CREDENTIALS.into(),
+            summary: "cred".into(),
+            timestamp: rcpt.decided_at,
+            ..Default::default()
+        });
+        guard.respond.device_orgs.insert("dev-q".into(), ORG.into());
+        guard.receipts.push(rcpt);
+    }
+    let queue_before = state.list_review_queue(ORG, "all", "").await;
+    let cluster = queue_before
+        .clusters
+        .iter()
+        .find(|c| c.device_id == "dev-q")
+        .expect("seeded review cluster");
+    let refuse_suppress = state
+        .decide_review_cluster(
+            grdr_proto::api::surfaces::DecideReviewClusterRequest {
+                id: cluster.id.clone(),
+                decision: "suppress".into(),
+                target_mode: None,
+                note: Some("try legacy path".into()),
+                actor: None,
+            },
+            &resp,
+        )
+        .await
+        .expect_err("legacy suppress decision refused");
+    assert_eq!(refuse_suppress.code, grdr_model::error::CODE_INVALID_INPUT);
+
+    let via_ref = state
+        .create_suppression(
+            &resp,
+            CreateSuppressionInput {
+                rule_id: cluster.rule_id.clone(),
+                scope: SuppressionScope {
+                    observable: None,
+                    agent_type: Some(cluster.agent_name.clone()),
+                    device_id: Some(cluster.device_id.clone()),
+                    group_id: None,
+                },
+                justification: "suppressed by receipt ref".into(),
+                expires_at: in_days(14),
+                owner: None,
+                approver_id: None,
+                receipt_ref: Some(cluster.receipt_ref.clone()),
+            },
+        )
+        .await
+        .expect("create via receipt_ref");
+    assert_eq!(
+        via_ref.scope.as_ref().and_then(|s| s.observable.as_deref()),
+        Some(CREDENTIALS)
+    );
+    let queue_after = state.list_review_queue(ORG, "all", "").await;
+    let cluster_after = queue_after
+        .clusters
+        .iter()
+        .find(|c| c.id == cluster.id)
+        .expect("cluster after suppression");
+    assert_eq!(
+        cluster_after.status,
+        grdr_proto::common::ReviewClusterStatus::Suppressed as i32
+    );
+
+    // H-3: separate tenant roles holding draft.write + change.approve cannot write LayerKind::Provider.
+    let custom_auth = AuthContext {
+        principal_id: "custom@acme.example".into(),
+        tenant_id: ORG.into(),
+        plane: AuthPlane::Console,
+        kind: PrincipalKind::Person,
+        roles: vec!["policy-author".into(), "policy-approver".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: ConfirmAssertion::ConfirmedIntent,
+    };
+    let custom_err = state
+        .set_rule_tunable(
+            &custom_auth,
+            SetRuleTunableInput {
+                rule_id: MASS_CHANGE.into(),
+                name: "count_threshold".into(),
+                layer: LayerKind::Provider,
+                scope_id: None,
+                value: Some(TunableValue::Integer(150)),
+                locked: true,
+                reason: None,
+            },
+        )
+        .await
+        .expect_err("non-provider roles refused on provider layer");
+    assert_eq!(custom_err.code, CODE_UNAUTHORIZED);
+    assert!(custom_err.message.contains("built-in provider policy role"));
+
     let _ = std::fs::remove_dir_all(dir);
 }

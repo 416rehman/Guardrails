@@ -13,7 +13,7 @@ const EDITABLE_LAYERS: { value: TunableLayer; label: string }[] = [
 
 type ListState =
   | { kind: "loading" }
-  | { kind: "ready"; items: RuleTunable[] }
+  | { kind: "ready"; items: RuleTunable[]; etag: string }
   | { kind: "failed"; message: string };
 
 type EditState =
@@ -63,7 +63,8 @@ export function RuleTunablesCard({
 
   const load = useCallback(async () => {
     try {
-      setList({ kind: "ready", items: await api.listRuleTunables() });
+      const res = await api.listRuleTunablesWithRevision();
+      setList({ kind: "ready", items: res.items, etag: res.etag });
     } catch {
       setList({ kind: "failed", message: "Could not load rule thresholds. Reload to try again." });
     }
@@ -72,6 +73,8 @@ export function RuleTunablesCard({
   useEffect(() => {
     void load();
   }, [load]);
+
+  const currentEtag = list.kind === "ready" ? list.etag || undefined : undefined;
 
   async function save(state: Extract<EditState, { kind: "editing" | "failed" }>, reset: boolean) {
     if (state.layer !== "org" && state.scopeId.trim() === "") {
@@ -106,6 +109,7 @@ export function RuleTunablesCard({
         locked: reset ? false : state.locked,
         reset,
         reason: state.reason.trim() || undefined,
+        etag: currentEtag,
       });
       setEdit({ kind: "closed" });
       await load();
