@@ -50,10 +50,10 @@ The command reports:
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Every selected file was restored or was already unchanged. |
+| `0` | Every selected file was restored or was already unchanged (when `--path` selects a subset and all selected files restore cleanly, the snapshot state remains `partially_restored` and skipped paths are listed). |
 | `1` | One or more selected files were left in place (changed after the freeze or not restorable), no snapshot was found, or `--path` matched no files. |
-| `2` | Invalid session ID or unsafe `--path` pattern (absolute path, `..` traversal, or malformed bracket class). |
-| `4` | Refused because the caller is an agent process lineage or the store path contained a symlink. |
+| `2` | Invalid session ID (empty, whitespace-only, invisible/control chars, slashes, or over 128 bytes) or unsafe `--path` pattern (absolute path, `..` traversal, or malformed bracket class). |
+| `4` | Refused because the caller is an agent process lineage or the store path contained a symlink or reparse point. |
 
 ## Examples
 

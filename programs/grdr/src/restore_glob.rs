@@ -148,11 +148,29 @@ fn fold_case_str(raw: &str) -> String {
     }
 }
 
-fn fold_case_char(ch: char) -> char {
+fn fold_case_single_char(ch: char) -> Result<char, GlobError> {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return Ok(ch);
+    }
+    let mut lower = ch.to_lowercase();
+    let Some(first) = lower.next() else {
+        return Ok(ch);
+    };
+    if lower.next().is_some() {
+        return Err(GlobError::new(
+            "character class does not support characters with multi-character case folding",
+        ));
+    }
+    Ok(first)
+}
+
+fn push_folded_literal(tokens: &mut Vec<SegToken>, ch: char) {
     if cfg!(any(windows, target_os = "macos")) {
-        ch.to_lowercase().next().unwrap_or(ch)
+        for folded in ch.to_lowercase() {
+            tokens.push(SegToken::Literal(folded));
+        }
     } else {
-        ch
+        tokens.push(SegToken::Literal(ch));
     }
 }
 
@@ -181,7 +199,7 @@ fn parse_segment(part: &str) -> Result<(Vec<SegToken>, bool), GlobError> {
                 tokens.push(class);
                 idx = next_idx;
             }
-            other => tokens.push(SegToken::Literal(fold_case_char(other))),
+            other => push_folded_literal(&mut tokens, other),
         }
     }
     Ok((tokens, wildcard))
@@ -213,13 +231,13 @@ fn parse_char_class(chars: &[char], start: usize) -> Result<(SegToken, usize), G
                 "character class exceeds {MAX_CLASS_ITEMS} entries"
             )));
         }
-        let lo = fold_case_char(ch);
+        let lo = fold_case_single_char(ch)?;
         if chars.get(idx) == Some(&'-')
             && let Some(&end_raw) = chars.get(idx.saturating_add(1))
             && end_raw != ']'
         {
             idx = idx.saturating_add(2);
-            let hi = fold_case_char(end_raw);
+            let hi = fold_case_single_char(end_raw)?;
             if lo > hi {
                 return Err(GlobError::new("character class range is reversed"));
             }
@@ -373,6 +391,20 @@ mod tests {
             "a\0b",
         ] {
             assert!(PathGlob::parse(bad).is_err(), "should reject `{bad}`");
+        }
+    }
+
+    #[test]
+    fn preserves_full_unicode_case_folding_for_literals_and_classes() {
+        let dotted = PathGlob::parse("İ?.txt").unwrap();
+        assert!(!dotted.matches("i.txt"));
+        assert!(!dotted.matches("ix.txt"));
+        if cfg!(any(windows, target_os = "macos")) {
+            assert!(dotted.matches("i\u{0307}x.txt"));
+            assert!(PathGlob::parse("[İ].txt").is_err());
+        } else {
+            assert!(dotted.matches("İx.txt"));
+            assert!(PathGlob::parse("[İ].txt").unwrap().matches("İ.txt"));
         }
     }
 }
