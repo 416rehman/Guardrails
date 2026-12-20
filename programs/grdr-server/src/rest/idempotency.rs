@@ -316,7 +316,7 @@ pub fn non_replayable_secret_response() -> Response {
         "reason": NON_REPLAYABLE_SECRET_REASON,
         "message": NON_REPLAYABLE_SECRET_MESSAGE,
     });
-    let mut resp = (StatusCode::CONFLICT, axum::Json(body)).into_response();
+    let mut resp = (StatusCode::PRECONDITION_FAILED, axum::Json(body)).into_response();
     set_no_store(resp.headers_mut());
     resp
 }

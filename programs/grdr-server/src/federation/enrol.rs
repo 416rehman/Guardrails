@@ -125,8 +125,12 @@ pub async fn admit_deployment_key(
             Some(storage) => match storage.inventory_device(&req.device_id) {
                 Ok(found) => found.is_some(),
                 Err(e) => {
-                    let _ = st.app.revert_endpoint_enrolment(&req.device_id, &rollback);
-                    return Err(api_internal(&e.message));
+                    return Err(revert_or_error(
+                        &st,
+                        &req.device_id,
+                        &rollback,
+                        api_internal(&e.message),
+                    ));
                 }
             },
             None => false,
@@ -136,15 +140,23 @@ pub async fn admit_deployment_key(
             || store_guard.devices.iter().any(|d| d.id == req.device_id)
             || existing_inventory
         {
-            let _ = st.app.revert_endpoint_enrolment(&req.device_id, &rollback);
-            return Err(api_conflict(&format!(
-                "device_id `{}` is already enrolled",
-                req.device_id
-            )));
+            return Err(revert_or_error(
+                &st,
+                &req.device_id,
+                &rollback,
+                api_conflict(&format!(
+                    "device_id `{}` is already enrolled",
+                    req.device_id
+                )),
+            ));
         }
         if tenant.enrolled_devices.len() >= rt.limits.max_devices {
-            let _ = st.app.revert_endpoint_enrolment(&req.device_id, &rollback);
-            return Err(api_denied("tenant enrolled device cap reached"));
+            return Err(revert_or_error(
+                &st,
+                &req.device_id,
+                &rollback,
+                api_denied("tenant enrolled device cap reached"),
+            ));
         }
     }
     let profile = deployment_key.install_profile;
@@ -424,6 +436,26 @@ fn verify_pinned_hardware_signature(
         ));
     }
     Ok(())
+}
+
+fn revert_or_error(
+    st: &FederationState,
+    device_id: &str,
+    rollback: &crate::store::device_credentials::EnrolRollback,
+    primary: FedError,
+) -> FedError {
+    if let Err(undo) = st.app.revert_endpoint_enrolment(device_id, rollback) {
+        tracing::error!(
+            device_id = %device_id,
+            undo_code = %undo.code,
+            "enrolment rollback failed"
+        );
+        return api_internal(&format!(
+            "enrolment failed and could not be rolled back ({})",
+            undo.message
+        ));
+    }
+    primary
 }
 
 fn revert_admitted_store(

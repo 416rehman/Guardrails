@@ -517,12 +517,80 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
         spoofed_checkin.device.install_profile,
         InstallProfile::Protected
     );
+    {
+        let guard = state.inner.read().await;
+        assert_eq!(
+            guard
+                .audit
+                .iter()
+                .filter(|e| e.kind == "device.install_profile_mismatch" && e.target == ep.id)
+                .count(),
+            1,
+            "repeated identical mismatch must audit only on transition"
+        );
+    }
+
+    let aligned_endpoint = ep.endpoint_request(&state, CHECKIN_PATH, b"{}");
+    state
+        .checkin_device(
+            &aligned_endpoint,
+            grdr_model::DeviceCheckinRequest {
+                device_id: Some(ep.id.clone()),
+                hostname: "host-spoof".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                install_profile: InstallProfile::Protected,
+                daemon_version: "0.1.0".into(),
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                device_public_key: None,
+                last_refusal: None,
+                server_tls: None,
+                leaving: false,
+            },
+            now,
+        )
+        .await
+        .expect("aligned checkin");
+    let spoofed_again = ep.endpoint_request(&state, CHECKIN_PATH, b"{}");
+    state
+        .checkin_device(
+            &spoofed_again,
+            grdr_model::DeviceCheckinRequest {
+                device_id: Some(ep.id.clone()),
+                hostname: "host-spoof".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                install_profile: InstallProfile::User,
+                daemon_version: "0.1.0".into(),
+                hook_effective: true,
+                agents: Vec::new(),
+                mcp_servers: Vec::new(),
+                artifacts: Vec::new(),
+                user_id: None,
+                user_display: None,
+                device_public_key: None,
+                last_refusal: None,
+                server_tls: None,
+                leaving: false,
+            },
+            now,
+        )
+        .await
+        .expect("second mismatch checkin");
     let guard = state.inner.read().await;
-    assert!(
+    assert_eq!(
         guard
             .audit
             .iter()
-            .any(|e| e.kind == "device.install_profile_mismatch" && e.target == ep.id)
+            .filter(|e| e.kind == "device.install_profile_mismatch" && e.target == ep.id)
+            .count(),
+        2,
+        "mismatch after matching check-in must audit again"
     );
 
     let bad = crate::rpc::inventory_checkin::decode_checkin_request(

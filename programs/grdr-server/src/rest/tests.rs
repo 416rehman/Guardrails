@@ -241,7 +241,7 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
         &payload_a,
     )
     .await;
-    assert_eq!(r2.status(), StatusCode::CONFLICT);
+    assert_eq!(r2.status(), StatusCode::PRECONDITION_FAILED);
     assert_eq!(
         r2.headers().get(header::CACHE_CONTROL),
         Some(&axum::http::HeaderValue::from_static("no-store"))

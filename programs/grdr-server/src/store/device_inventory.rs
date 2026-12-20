@@ -227,16 +227,47 @@ impl AppState {
                     policy_change: None,
                 });
             }
+            let mismatch_summary = format!(
+                "Endpoint {} reported install_profile `{}` but server enforces `{}`; kept server value",
+                device.id,
+                reported_profile.as_str(),
+                authoritative_profile.as_str()
+            );
+            let prior_profile_event = guard.audit.iter().find(|entry| {
+                entry.target == device.id
+                    && matches!(
+                        entry.kind.as_str(),
+                        "device.install_profile_mismatch" | "device.install_profile_restored"
+                    )
+            });
             if profile_mismatch {
+                let already_reported = prior_profile_event.is_some_and(|entry| {
+                    entry.kind == "device.install_profile_mismatch"
+                        && entry.summary == mismatch_summary
+                });
+                if !already_reported {
+                    audit.push(AuditEntry {
+                        id: format!("aud_{}", Uuid::now_v7().simple()),
+                        timestamp: now,
+                        kind: "device.install_profile_mismatch".into(),
+                        actor: device.id.clone(),
+                        summary: mismatch_summary,
+                        target: device.id.clone(),
+                        org_id: Some(device_org.clone()),
+                        policy_change: None,
+                    });
+                }
+            } else if prior_profile_event
+                .is_some_and(|entry| entry.kind == "device.install_profile_mismatch")
+            {
                 audit.push(AuditEntry {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
-                    kind: "device.install_profile_mismatch".into(),
+                    kind: "device.install_profile_restored".into(),
                     actor: device.id.clone(),
                     summary: format!(
-                        "Endpoint {} reported install_profile `{}` but server enforces `{}`; kept server value",
+                        "Endpoint {} now reports install_profile `{}` matching server value",
                         device.id,
-                        reported_profile.as_str(),
                         authoritative_profile.as_str()
                     ),
                     target: device.id.clone(),
