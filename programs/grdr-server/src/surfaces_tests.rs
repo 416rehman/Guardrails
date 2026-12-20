@@ -927,11 +927,9 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
                 destination_id: "team-otel".to_owned(),
                 endpoint_url: "https://otel.example.test".to_owned(),
                 host_constraints: Vec::new(),
-                sink_kind: crate::store::outbox::dispatch::OutboxSinkKind::OtlpRelay {
-                    signals: std::collections::BTreeSet::from([
-                        crate::store::outbox::relay::OtlpSignal::Traces,
-                    ]),
-                },
+                sink_kind: crate::store::outbox::sink_spec::SinkSpec::otlp_relay([
+                    crate::store::outbox::relay::OtlpSignal::Traces,
+                ]),
                 paused: false,
                 feed: Default::default(),
             },

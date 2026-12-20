@@ -24,8 +24,9 @@ use crate::auth::{
 use crate::routes;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::open_journal_and_store;
-use crate::store::outbox::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+use crate::store::outbox::dispatch::OutboxDestinationSpec;
 use crate::store::outbox::relay::OtlpSignal;
+use crate::store::outbox::sink_spec::SinkSpec;
 use crate::store::{AppState, StorageBackend};
 
 const GATEWAY_TOKEN: &str = "otlp-gateway-token";
@@ -95,9 +96,7 @@ fn relay_to(addr: SocketAddr, signals: &[OtlpSignal]) -> OutboxDestinationSpec {
         destination_id: "team-otel".to_owned(),
         endpoint_url: format!("http://{addr}/otel-token-xyz"),
         host_constraints: Vec::new(),
-        sink_kind: OutboxSinkKind::OtlpRelay {
-            signals: signals.iter().copied().collect::<BTreeSet<_>>(),
-        },
+        sink_kind: SinkSpec::otlp_relay(signals.iter().copied()),
         paused: false,
         feed: Default::default(),
     }

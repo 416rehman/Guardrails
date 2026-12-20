@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "otlp_relay"
+transport = "http_post"
+codec = "otlp_relay"
+streams = []
+settings = ["signals"]
+required_settings = ["signals"]
+
+[auth]
+schemes = ["none", "bearer", "api_key", "basic", "header", "oauth2_client_credentials"]

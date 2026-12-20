@@ -106,6 +106,8 @@ pub struct AgentInstanceRecord {
     pub sponsor: Option<SponsorRef>,
     pub pending_transfer: Option<SponsorTransfer>,
     pub retired_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +247,7 @@ impl AgentInstanceRecord {
             sponsor: None,
             pending_transfer: None,
             retired_at: None,
+            device_id: None,
         }
     }
 

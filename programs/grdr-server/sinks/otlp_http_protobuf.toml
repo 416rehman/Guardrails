@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+
+kind = "otlp_http_protobuf"
+transport = "http_post"
+codec = "otlp_protobuf"
+response = "otlp_partial_success"
+streams = ["finding", "decision", "approval", "audit"]
+
+[auth]
+schemes = ["none", "bearer", "api_key", "basic", "header", "oauth2_client_credentials"]

@@ -290,6 +290,18 @@ impl<S: Clone + Send + Sync + 'static> RouteBinding<S> {
         self
     }
 
+    pub(crate) fn and_put<H, T>(mut self, handler: H) -> Self
+    where
+        H: Handler<T, S>,
+        T: 'static,
+    {
+        if !self.methods.contains(&HttpMethod::Put) {
+            self.router = self.router.put(handler);
+        }
+        self.methods.push(HttpMethod::Put);
+        self
+    }
+
     pub(crate) fn and_patch<H, T>(mut self, handler: H) -> Self
     where
         H: Handler<T, S>,

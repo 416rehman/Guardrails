@@ -14,7 +14,9 @@ use grdr_ports::OrgId;
 use serde::{Deserialize, Serialize};
 
 use super::OutboxWorker;
-use super::dispatch::{OutboxDestinationSpec, OutboxSinkKind};
+use super::dispatch::OutboxDestinationSpec;
+use super::sink_manifest::Codec;
+use super::sink_spec::SinkSpec;
 
 /// The three OTLP signals. The path segment is fixed by the OTLP/HTTP specification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -82,12 +84,14 @@ impl RelayedBatch {
     }
 }
 
-impl OutboxSinkKind {
+impl SinkSpec {
     /// The signals a relay destination takes, or none for any other sink.
     pub fn relayed_signals(&self) -> Option<&BTreeSet<OtlpSignal>> {
-        match self {
-            Self::OtlpRelay { signals } => Some(signals),
-            _ => None,
+        let manifest = self.manifest().ok()?;
+        if manifest.codec == Some(Codec::OtlpRelay) {
+            self.settings.signals.as_ref()
+        } else {
+            None
         }
     }
 }
