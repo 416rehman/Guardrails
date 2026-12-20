@@ -70,6 +70,33 @@ impl LocalFsPort for TestLocalFs {
         fs::write(path, bytes).map_err(|e| e.to_string())
     }
 
+    fn atomic_write_executable_nofollow(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.atomic_write_nofollow(path, bytes, false)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn is_executable_nofollow(&self, path: &Path) -> Result<bool, String> {
+        if self.inspect_nofollow(path)? != RegularEntryKind::File {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+            Ok(meta.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(true)
+        }
+    }
+
     fn remove_regular_file_nofollow(&self, path: &Path) -> Result<(), String> {
         fs::remove_file(path).map_err(|e| e.to_string())
     }

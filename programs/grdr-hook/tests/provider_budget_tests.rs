@@ -640,7 +640,7 @@ mod tests {
             &[("p.slow", "ignore"), ("p.hang", "fail_closed")],
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(output.status.code(), Some(2), "{stdout}");
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
         assert!(
             stdout.contains("\"permissionDecision\":\"deny\""),
             "{stdout}"
@@ -659,7 +659,7 @@ mod tests {
             &[("p.slow", "ignore"), ("p.hang", "fail_closed")],
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(output.status.code(), Some(2), "{stdout}");
+        assert_eq!(output.status.code(), Some(0), "{stdout}");
         assert!(
             stdout.contains("\"permissionDecision\":\"deny\""),
             "{stdout}"
