@@ -7,6 +7,8 @@
 //! creator (design/21 section 6, design/23 section 5). Every change is checked against the
 //! caller (`service_account_guard`) and stored with its audit record (`audited_store`).
 
+use std::collections::BTreeMap;
+
 use grdr_model::AuditEntry;
 use grdr_schema::limits::ServerTenancyLimits;
 use jiff::{SignedDuration, Timestamp};
@@ -16,14 +18,14 @@ use zeroize::Zeroizing;
 
 use super::audited_store::AuditedNs;
 use super::refusal;
-use super::service_account_guard::{
-    self as guard, CREATED, DELETED, TOKEN_ROTATED, UPDATED, audit_entry,
-};
+use super::service_account_guard::{self as guard, AccountChange, audit_entry};
 use super::service_account_token::{self as token, MintedToken, TOKEN_INDEX, TokenOwner};
 use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 use crate::store::AppState;
-use crate::store::kv::{DurableKv, Expect, KvError, Versioned, tenant_key, tenant_prefix};
+use crate::store::kv::{
+    DurableKv, Expect, KvError, Versioned, parse_tenant_key, tenant_key, tenant_prefix,
+};
 
 const ACCOUNTS: AuditedNs = AuditedNs("access.service_accounts");
 const ID_PREFIX: &str = "acc_";
@@ -63,6 +65,9 @@ pub(crate) fn get(
     tenant: &str,
     id: &str,
 ) -> Result<Option<Versioned<ServiceAccount>>, KvError> {
+    if !valid_id(id) {
+        return Ok(None);
+    }
     ACCOUNTS.get(kv, &tenant_key(tenant, id))
 }
 
@@ -72,6 +77,23 @@ pub(crate) fn list(
     tenant: &str,
 ) -> Result<Vec<Versioned<ServiceAccount>>, ApiError> {
     Ok(ACCOUNTS.list(kv, &tenant_prefix(tenant))?)
+}
+
+/// Count of live service accounts holding each `(tenant, role)` pair across all organisations.
+pub(super) fn bound_roles(kv: &DurableKv) -> BTreeMap<(String, String), usize> {
+    let mut counts = BTreeMap::new();
+    let Ok(records) = ACCOUNTS.list_with_keys::<ServiceAccount>(kv, "") else {
+        return counts;
+    };
+    for (key, account) in records {
+        let Some((tenant, _)) = parse_tenant_key(&key) else {
+            continue;
+        };
+        for role in account.value.roles {
+            *counts.entry((tenant.to_owned(), role)).or_default() += 1;
+        }
+    }
+    counts
 }
 
 /// The accounts of `accounts` that hold role `role`, by id.
@@ -109,9 +131,9 @@ pub(crate) async fn create(
         ));
     }
     let id = format!("{ID_PREFIX}{}", Uuid::now_v7().simple());
-    let roles = guard::checked_roles(state, tenant, &draft.roles)?;
-    let added = guard::authorise_binding(state, auth, &id, &[], &roles)?;
-    let now = Timestamp::now();
+    let (roles, role_permissions) = guard::checked_roles(&state.kv, tenant, &draft.roles)?;
+    let added = guard::authorise_binding(&state.kv, auth, &id, &[], &role_permissions)?;
+    let now = token::now(&state.kv);
     let minted = token::mint()?;
     let account = ServiceAccount {
         id,
@@ -132,8 +154,15 @@ pub(crate) async fn create(
             id: account.id.clone(),
         },
     )?;
-    let entry = audit_entry(auth, CREATED, &account, &[], &added);
-    let version = commit(
+    let entry = audit_entry(
+        auth,
+        &AccountChange::Created {
+            account: &account,
+            added_permissions: &added,
+        },
+        now,
+    );
+    let version = match commit(
         state,
         tenant,
         &account.id,
@@ -141,7 +170,14 @@ pub(crate) async fn create(
         Some(&account),
         entry,
     )
-    .await?;
+    .await
+    {
+        Ok(version) => version,
+        Err(err) => {
+            cleanup_token_index(&state.kv, &minted.sha256, "create");
+            return Err(err.into());
+        }
+    };
     Ok(Issued {
         account: Versioned {
             version,
@@ -167,14 +203,23 @@ pub(crate) async fn update(
         .deliver_pending::<ServiceAccount>(state, &tenant_prefix(tenant))
         .await?;
     let before = existing(state, tenant, id)?;
-    let roles = guard::checked_roles(state, tenant, asked_roles)?;
-    let added = guard::authorise_binding(state, auth, id, &before.value.roles, &roles)?;
+    let (roles, role_permissions) = guard::checked_roles(&state.kv, tenant, asked_roles)?;
+    let added =
+        guard::authorise_binding(&state.kv, auth, id, &before.value.roles, &role_permissions)?;
     let account = ServiceAccount {
         name,
         roles,
         ..before.value.clone()
     };
-    let entry = audit_entry(auth, UPDATED, &account, &before.value.roles, &added);
+    let entry = audit_entry(
+        auth,
+        &AccountChange::Updated {
+            before: &before.value,
+            after: &account,
+            added_permissions: &added,
+        },
+        token::now(&state.kv),
+    );
     let version = commit(
         state,
         tenant,
@@ -205,12 +250,20 @@ pub(crate) async fn rotate_token(
         .deliver_pending::<ServiceAccount>(state, &tenant_prefix(tenant))
         .await?;
     let before = existing(state, tenant, id)?;
+    let (_, role_permissions) = guard::checked_roles(&state.kv, tenant, &before.value.roles)?;
+    let authorised = guard::authorise_binding(&state.kv, auth, id, &[], &role_permissions)?;
+    if version != before.version {
+        return Err(KvError::Mismatch {
+            current: Some(before.version),
+        }
+        .into());
+    }
     let MintedToken {
         secret,
         sha256,
         preview,
     } = token::mint()?;
-    let now = Timestamp::now();
+    let now = token::now(&state.kv);
     let account = ServiceAccount {
         token_sha256: sha256.clone(),
         token_preview: preview,
@@ -226,8 +279,16 @@ pub(crate) async fn rotate_token(
             id: id.to_owned(),
         },
     )?;
-    let entry = audit_entry(auth, TOKEN_ROTATED, &account, &account.roles, &[]);
-    let version = commit(
+    let entry = audit_entry(
+        auth,
+        &AccountChange::TokenRotated {
+            before: &before.value,
+            after: &account,
+            authorised_permissions: &authorised,
+        },
+        now,
+    );
+    let version = match commit(
         state,
         tenant,
         id,
@@ -235,8 +296,15 @@ pub(crate) async fn rotate_token(
         Some(&account),
         entry,
     )
-    .await?;
-    state.kv.delete(TOKEN_INDEX, &before.value.token_sha256)?;
+    .await
+    {
+        Ok(version) => version,
+        Err(err) => {
+            cleanup_token_index(&state.kv, &sha256, "rotate");
+            return Err(err.into());
+        }
+    };
+    cleanup_token_index(&state.kv, &before.value.token_sha256, "rotate_old");
     Ok(Issued {
         account: Versioned {
             version,
@@ -253,9 +321,12 @@ pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Re
         .deliver_pending::<ServiceAccount>(state, &tenant_prefix(tenant))
         .await?;
     let before = existing(state, tenant, id)?;
-    guard::authorise_binding(state, auth, id, &before.value.roles, &[])?;
-    state.kv.delete(TOKEN_INDEX, &before.value.token_sha256)?;
-    let entry = audit_entry(auth, DELETED, &before.value, &before.value.roles, &[]);
+    guard::authorise_binding(&state.kv, auth, id, &before.value.roles, &[])?;
+    let entry = audit_entry(
+        auth,
+        &AccountChange::Deleted(&before.value),
+        token::now(&state.kv),
+    );
     commit(
         state,
         tenant,
@@ -265,6 +336,7 @@ pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Re
         entry,
     )
     .await?;
+    cleanup_token_index(&state.kv, &before.value.token_sha256, "delete");
     Ok(())
 }
 
@@ -277,7 +349,34 @@ pub(crate) async fn recover_pending_audit(state: &AppState) {
 /// administers them, and their changes in that organisation's audit log.
 fn writable_tenant(auth: &AuthContext) -> Result<&str, ApiError> {
     crate::device_auth::require_tenant_console(auth).map_err(ApiError::from_coded)?;
+    if crate::routes::gitops::GitopsStore::is_agent_lineage(auth) {
+        return Err(refusal::denied(
+            "AGENT_LINEAGE_FORBIDDEN",
+            "Agent sessions cannot manage service accounts.".into(),
+            "Use an authorised Console account.",
+        ));
+    }
     Ok(&auth.tenant_id)
+}
+
+fn valid_id(id: &str) -> bool {
+    id.strip_prefix(ID_PREFIX).is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
+fn cleanup_token_index(kv: &DurableKv, sha256: &str, op: &'static str) {
+    if let Err(err) = kv.delete(TOKEN_INDEX, sha256) {
+        tracing::warn!(
+            code = %grdr_model::error::CODE_STORE_IO,
+            operation = op,
+            error = ?err,
+            "Failed to remove service account token index entry"
+        );
+    }
 }
 
 fn existing(

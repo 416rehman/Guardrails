@@ -77,6 +77,13 @@ pub(super) fn token_owner(kv: &DurableKv, sha256: &str) -> Result<Option<TokenOw
     Ok(kv.get::<TokenOwner>(TOKEN_INDEX, sha256)?.map(|v| v.value))
 }
 
+pub(super) fn now(kv: &DurableKv) -> Timestamp {
+    kv.trusted_clock()
+        .ok()
+        .flatten()
+        .unwrap_or_else(Timestamp::now)
+}
+
 /// The Console caller a bearer token stands for, when it is a live service account's current
 /// token. Roles are read from the account now, so a binding removed since the last request is
 /// already gone. An unknown, expired, replaced or revoked token is `None`.
@@ -93,7 +100,7 @@ pub(crate) fn authenticate(
     let account = service_accounts::get(kv, &owner.tenant, &owner.id)
         .ok()??
         .value;
-    live_context(account, &owner, &sha256, headers, Timestamp::now())
+    live_context(account, &owner, &sha256, headers, now(kv))
 }
 
 fn live_context(

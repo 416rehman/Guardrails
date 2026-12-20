@@ -81,7 +81,7 @@ pub(crate) async fn create(
             "Delete a custom role you no longer need, then try again.",
         ));
     }
-    role_guard::check(state, auth, &role.id, &[], &role.permissions)?;
+    role_guard::check(&state.kv, auth, &role.id, &[], &role.permissions)?;
     let entry = role_guard::audit_entry(auth, &RoleChange::Created(&role));
     let version = match commit(state, tenant, &role.id, Expect::Absent, Some(&role), entry).await {
         Err(KvError::Mismatch { .. }) => {
@@ -113,7 +113,7 @@ pub(crate) async fn update(
         .await?;
     let before = get(&state.kv, tenant, &role.id)?.ok_or_else(|| not_found(&role.id))?;
     role_guard::check(
-        state,
+        &state.kv,
         auth,
         &role.id,
         &before.value.permissions,
@@ -146,7 +146,7 @@ pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Re
         .deliver_pending::<CustomRole>(state, &tenant_prefix(tenant))
         .await?;
     let before = get(&state.kv, tenant, id)?.ok_or_else(|| not_found(id))?;
-    role_guard::check(state, auth, id, &before.value.permissions, &[])?;
+    role_guard::check(&state.kv, auth, id, &before.value.permissions, &[])?;
     let entry = role_guard::audit_entry(auth, &RoleChange::Deleted(&before.value));
     commit(
         state,
@@ -188,20 +188,29 @@ pub(crate) async fn recover_pending_audit(state: &AppState) {
     ROLES.recover::<CustomRole>(state).await;
 }
 
-/// Logs each custom role a configured binding names that its organisation has not defined, so a
-/// typo or a role still to be created is visible at start rather than a silent deny.
+/// Logs each custom role named by a configured binding or service account that its organisation
+/// has not defined, so a typo or deleted role is visible at start rather than a silent deny.
 pub(crate) fn warn_unresolved(state: &AppState) {
     let Ok(catalogue) = catalogue() else {
         return;
     };
+    let mut holders: std::collections::BTreeMap<(String, String), usize> =
+        std::collections::BTreeMap::new();
     for (tenant, role) in state.role_bindings.bound_roles() {
+        let count = state.role_bindings.holders(&tenant, &role).len();
+        *holders.entry((tenant, role)).or_default() += count;
+    }
+    for ((tenant, role), count) in super::service_accounts::bound_roles(&state.kv) {
+        *holders.entry((tenant, role)).or_default() += count;
+    }
+    for ((tenant, role), count) in holders {
         if catalogue.role(&role).is_none() && !matches!(get(&state.kv, &tenant, &role), Ok(Some(_)))
         {
             tracing::warn!(
                 code = super::CODE_ROLE_UNRESOLVED,
                 tenant = %tenant,
                 role = %role,
-                holders = state.role_bindings.holders(&tenant, &role).len(),
+                holders = count,
                 "A role binding names a custom role this organisation has not defined; it grants nothing until the role is created"
             );
         }

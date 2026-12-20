@@ -28,6 +28,7 @@ const fn read_rpc(
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
     }
 }
@@ -48,6 +49,7 @@ const fn critical_rpc(
         rate_class: RateClass::Critical,
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
     }
 }
@@ -86,24 +88,30 @@ pub const SERVICE_ACCOUNT_METHODS: &[MethodDescriptor] = &[
         "/grdr.api.tenancy.v1alpha1.ServiceAccountService/ListServiceAccounts",
         "account.read",
     ),
-    critical_rpc(
-        SERVICE_ACCOUNT_SVC,
-        "CreateServiceAccount",
-        "/grdr.api.tenancy.v1alpha1.ServiceAccountService/CreateServiceAccount",
-        "role.assign",
-    ),
+    MethodDescriptor {
+        no_store: true,
+        ..critical_rpc(
+            SERVICE_ACCOUNT_SVC,
+            "CreateServiceAccount",
+            "/grdr.api.tenancy.v1alpha1.ServiceAccountService/CreateServiceAccount",
+            "role.assign",
+        )
+    },
     critical_rpc(
         SERVICE_ACCOUNT_SVC,
         "UpdateServiceAccount",
         "/grdr.api.tenancy.v1alpha1.ServiceAccountService/UpdateServiceAccount",
         "role.assign",
     ),
-    critical_rpc(
-        SERVICE_ACCOUNT_SVC,
-        "RotateServiceAccountToken",
-        "/grdr.api.tenancy.v1alpha1.ServiceAccountService/RotateServiceAccountToken",
-        "role.assign",
-    ),
+    MethodDescriptor {
+        no_store: true,
+        ..critical_rpc(
+            SERVICE_ACCOUNT_SVC,
+            "RotateServiceAccountToken",
+            "/grdr.api.tenancy.v1alpha1.ServiceAccountService/RotateServiceAccountToken",
+            "role.assign",
+        )
+    },
     critical_rpc(
         SERVICE_ACCOUNT_SVC,
         "DeleteServiceAccount",

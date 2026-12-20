@@ -42,10 +42,23 @@ impl AuditedNs {
         kv: &DurableKv,
         prefix: &str,
     ) -> Result<Vec<Versioned<T>>, KvError> {
+        Ok(self
+            .list_with_keys(kv, prefix)?
+            .into_iter()
+            .map(|(_, record)| record)
+            .collect())
+    }
+
+    /// The live records under `prefix` paired with their storage keys, ordered by key.
+    pub(crate) fn list_with_keys<T: DeserializeOwned>(
+        self,
+        kv: &DurableKv,
+        prefix: &str,
+    ) -> Result<Vec<(String, Versioned<T>)>, KvError> {
         Ok(kv
             .list::<Stored<T>>(self.0, prefix)?
             .into_iter()
-            .filter_map(|(_, stored)| live(stored))
+            .filter_map(|(key, stored)| live(stored).map(|record| (key, record)))
             .collect())
     }
 

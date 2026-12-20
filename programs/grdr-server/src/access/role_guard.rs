@@ -17,12 +17,12 @@ use grdr_schema::access::catalogue;
 use jiff::Timestamp;
 use uuid::Uuid;
 
+use super::RoleSource;
 use super::custom_roles::CustomRole;
 use super::refusal;
 use crate::auth::{AuthContext, PrincipalKind};
 use crate::connect_error::ApiError;
 use crate::step_up::require_step_up;
-use crate::store::AppState;
 
 /// One custom role change, with the role as it was and as it is.
 pub(crate) enum RoleChange<'a> {
@@ -66,9 +66,9 @@ impl RoleChange<'_> {
 }
 
 /// Refuses a change to role `id` from `before` to `after` permissions that the caller may not
-/// make, before anything is stored.
+/// make, before anything is stored. Pass `&state.kv` so mutating checks bypass `RoleCache`.
 pub(crate) fn check(
-    state: &AppState,
+    roles: &dyn RoleSource,
     auth: &AuthContext,
     id: &str,
     before: &[String],
@@ -81,20 +81,20 @@ pub(crate) fn check(
             "Ask another owner of your organisation to change this role.",
         ));
     }
-    require_authority(state, auth, &added(before, after))
+    require_authority(roles, auth, &added(before, after))
 }
 
 /// Refuses granting `added` permissions unless the caller holds each one and none widens access;
-/// otherwise the caller needs a fresh step-up proof.
+/// otherwise the caller needs a fresh step-up proof. Pass `&state.kv` for mutating checks.
 pub(super) fn require_authority(
-    state: &AppState,
+    roles: &dyn RoleSource,
     auth: &AuthContext,
     added: &BTreeSet<&str>,
 ) -> Result<(), ApiError> {
     if added.is_empty() {
         return Ok(());
     }
-    let held = super::held_permissions(state, auth);
+    let held = super::held_permissions(roles, auth);
     if added.iter().any(|p| widens(p) || !held.contains(*p)) {
         require_step_up(auth)?;
     }

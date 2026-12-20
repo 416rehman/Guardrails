@@ -73,11 +73,12 @@ pub async fn create_service_account(
                 roles: req.roles,
                 ttl_days: req.token_ttl_days,
             };
-            let issued = service_accounts::create(&state, &auth, draft).await?;
+            let mut issued = service_accounts::create(&state, &auth, draft).await?;
+            let plaintext_token = std::mem::take(&mut *issued.token);
             Ok((
                 CreateServiceAccountResponse {
                     account: Some(to_proto(issued.account)),
-                    plaintext_token: issued.token.to_string(),
+                    plaintext_token,
                 },
                 None,
             ))
@@ -124,7 +125,7 @@ pub async fn rotate_service_account_token(
         state,
         request,
         |state, auth, req: RotateServiceAccountTokenRequest| async move {
-            let issued = service_accounts::rotate_token(
+            let mut issued = service_accounts::rotate_token(
                 &state,
                 &auth,
                 &req.id,
@@ -132,10 +133,11 @@ pub async fn rotate_service_account_token(
                 req.version,
             )
             .await?;
+            let plaintext_token = std::mem::take(&mut *issued.token);
             Ok((
                 RotateServiceAccountTokenResponse {
                     account: Some(to_proto(issued.account)),
-                    plaintext_token: issued.token.to_string(),
+                    plaintext_token,
                 },
                 None,
             ))
