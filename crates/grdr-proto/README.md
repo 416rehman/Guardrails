@@ -44,6 +44,13 @@ node scripts/dev/proto-gate.mjs
 
 Service packages are at version `v1alpha1`, so field names and shapes can still change before a stable release.
 
+### Secret-bearing generated messages
+
+`protoc-gen-buffa` currently emits plain `Debug` implementations with no `Drop` zeroization or `debug_redact` option, and `src/gen/` must not be hand-edited because `node scripts/dev/proto-gate.mjs` checks for generated drift. Until Buffa codegen supports redaction/zeroization (or callers wrap them in `Zeroizing` / redacted types), avoid logging raw `Debug` output for:
+
+- `grdr_proto::api::inventory::CreateDeploymentKeyResponse.plaintext_token` (also addressed in parallel by PR `#1236`)
+- `grdr_proto::api::inventory::RenderMdmConfigRequest.enrolment_key`
+
 ## Related
 
 - [`contracts/proto`](../../contracts/proto/): the `.proto` schema definitions and `buf.gen.yaml`.

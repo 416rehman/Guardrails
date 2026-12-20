@@ -1614,6 +1614,7 @@ async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_s
 
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let max_depth = state.limits.server.rest.json_max_depth;
+    let max_body_bytes = state.limits.server.rest.max_body_bytes;
     let app = routes::build_router(state, None);
 
     let bad_raw = r#"{"id":"sess-1","bogusUnknownKey":123}"#;
@@ -1696,6 +1697,7 @@ async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_s
             WireEncoding::Json,
             bad_raw.as_bytes(),
             ProtoJsonOptions::client_tolerant(),
+            max_body_bytes,
         )
         .is_ok()
     );
@@ -1705,6 +1707,7 @@ async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_s
         WireEncoding::Json,
         legacy_enum,
         ProtoJsonOptions::strict(),
+        max_body_bytes,
     )
     .expect_err("strict mode must reject lowercase (wire_name) enum");
     let strict_err_json = serde_json::to_value(format!("{strict_err:?}")).unwrap_or_default();
@@ -1720,6 +1723,7 @@ async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_s
             WireEncoding::Json,
             legacy_enum,
             ProtoJsonOptions::server_pre_941_compat(),
+            max_body_bytes,
         )
         .is_ok()
     );
@@ -1731,6 +1735,7 @@ async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_s
             WireEncoding::Json,
             camel_req,
             ProtoJsonOptions::server_pre_941_compat(),
+            max_body_bytes,
         )
         .unwrap();
     let decoded_snake =
@@ -1738,6 +1743,7 @@ async fn connect_json_rejects_unknown_fields_with_invalid_argument_and_accepts_s
             WireEncoding::Json,
             snake_req,
             ProtoJsonOptions::server_pre_941_compat(),
+            max_body_bytes,
         )
         .unwrap();
     assert_eq!(decoded_camel, decoded_snake);

@@ -302,6 +302,7 @@ async fn verify_request(
             uri,
             &body,
             state.app.limits.server.rest.json_max_depth,
+            state.security.max_body_bytes,
         )
         .map_err(ProofFailure::Request)?;
         let body_key = req

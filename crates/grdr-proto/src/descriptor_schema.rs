@@ -16,9 +16,11 @@ use crate::descriptor::{
 
 #[derive(Clone, Debug)]
 pub(crate) struct FieldSchema {
+    pub number: i32,
     pub kind: FieldType,
     pub is_repeated: bool,
     pub is_map: bool,
+    pub is_optional: bool,
     pub type_name: String,
 }
 
@@ -132,9 +134,11 @@ fn collect_message_recursive(
                 .is_some_and(|entry| entry.is_map_entry);
 
         let schema = FieldSchema {
+            number: field.number,
             kind: field.kind,
             is_repeated,
             is_map,
+            is_optional: field.proto3_optional,
             type_name: field_type_fqn,
         };
 

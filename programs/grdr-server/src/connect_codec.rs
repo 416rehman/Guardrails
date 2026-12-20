@@ -26,6 +26,19 @@ use crate::connect_error::{
 
 type ExtractedPayload<'a> = (WireEncoding, Option<Cow<'a, [u8]>>);
 
+const MAX_PROTO_MESSAGE_BYTES_CAP: usize = i32::MAX as usize;
+const MAX_PROTO_UNKNOWN_FIELDS: usize = grdr_proto::unknown_fields::MAX_UNKNOWN_FIELD_COUNT;
+const PROTO_ELEMENT_MEMORY_MULTIPLIER: usize = 8;
+
+pub(crate) fn proto_decode_options(max_bytes: usize, max_depth: usize) -> buffa::DecodeOptions {
+    let max_message_size = max_bytes.min(MAX_PROTO_MESSAGE_BYTES_CAP);
+    buffa::DecodeOptions::new()
+        .with_max_message_size(max_message_size)
+        .with_recursion_limit(u32::try_from(max_depth).unwrap_or(u32::MAX))
+        .with_unknown_field_limit(MAX_PROTO_UNKNOWN_FIELDS)
+        .with_element_memory_limit(max_message_size.saturating_mul(PROTO_ELEMENT_MEMORY_MULTIPLIER))
+}
+
 pub fn extract_request_id(headers: &HeaderMap) -> String {
     if let Some(raw) = headers.get(REQUEST_ID_HEADER).and_then(|v| v.to_str().ok()) {
         let trimmed = raw.trim();
@@ -100,6 +113,7 @@ pub fn decode_connect_request<M>(
     uri: &Uri,
     body: &Bytes,
     max_json_depth: usize,
+    max_body_bytes: usize,
 ) -> Result<(WireEncoding, M), ApiError>
 where
     M: Message + MessageName + DeserializeOwned + Default,
@@ -108,7 +122,9 @@ where
         extract_connect_request_payload(desc, http_method, headers, uri, body)?;
     let parsed = match payload {
         None => M::default(),
-        Some(bytes) => decode_payload::<M>(encoding, bytes.as_ref(), max_json_depth)?,
+        Some(bytes) => {
+            decode_payload::<M>(encoding, bytes.as_ref(), max_json_depth, max_body_bytes)?
+        }
     };
     Ok((encoding, parsed))
 }
@@ -330,11 +346,13 @@ fn decode_payload<M: Message + MessageName + DeserializeOwned + Default>(
     encoding: WireEncoding,
     payload: &[u8],
     max_json_depth: usize,
+    max_body_bytes: usize,
 ) -> Result<M, ApiError> {
     decode_payload_with_options(
         encoding,
         payload,
         ProtoJsonOptions::server_pre_941_compat().with_max_depth(max_json_depth),
+        max_body_bytes,
     )
 }
 
@@ -342,6 +360,7 @@ pub(crate) fn decode_payload_with_options<M: Message + MessageName + Deserialize
     encoding: WireEncoding,
     payload: &[u8],
     json_opts: ProtoJsonOptions,
+    max_body_bytes: usize,
 ) -> Result<M, ApiError> {
     match encoding {
         WireEncoding::Json | WireEncoding::ConnectJson => {
@@ -355,14 +374,16 @@ pub(crate) fn decode_payload_with_options<M: Message + MessageName + Deserialize
             })
         }
         WireEncoding::Proto | WireEncoding::ConnectProto => {
-            M::decode_from_slice(payload).map_err(|e| {
-                ApiError::invalid_argument(
-                    CODE_API_BAD_REQUEST,
-                    "INVALID_PROTO_PAYLOAD",
-                    format!("Invalid Protobuf wire payload: {e}"),
-                    "Verify request binary payload against the .proto schema.",
-                )
-            })
+            proto_decode_options(max_body_bytes, json_opts.max_depth)
+                .decode_from_slice(payload)
+                .map_err(|e| {
+                    ApiError::invalid_argument(
+                        CODE_API_BAD_REQUEST,
+                        "INVALID_PROTO_PAYLOAD",
+                        format!("Invalid Protobuf wire payload: {e}"),
+                        "Verify request binary payload against the .proto schema.",
+                    )
+                })
         }
     }
 }
@@ -470,5 +491,95 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b.saturating_sub(b'a').saturating_add(10)),
         b'A'..=b'F' => Some(b.saturating_sub(b'A').saturating_add(10)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_proto::api::activity::GetSessionRequest;
+    use grdr_proto::buffa::encoding::{WireType, encode_varint};
+    use grdr_proto::buffa_types::google::protobuf::{ListValue, Value as ProtoValue, value::Kind};
+
+    fn nested_list_value(depth: usize) -> ProtoValue {
+        let mut cur = ProtoValue::default();
+        for _ in 0..depth {
+            let mut list = ListValue::default();
+            list.values.push(cur);
+            cur = ProtoValue {
+                kind: Some(Kind::ListValue(Box::new(list))),
+                ..ProtoValue::default()
+            };
+        }
+        cur
+    }
+
+    #[test]
+    fn proto_decode_options_rejects_excessive_recursion_depth() {
+        let max_depth = 16;
+        let opts = proto_decode_options(1024 * 1024, max_depth);
+        let deep = nested_list_value(max_depth + 4).encode_to_vec();
+        let err = opts
+            .decode_from_slice::<ProtoValue>(&deep)
+            .expect_err("deeply nested protobuf must hit recursion limit");
+        assert!(
+            matches!(err, grdr_proto::buffa::DecodeError::RecursionLimitExceeded),
+            "unexpected error: {err:?}"
+        );
+
+        let shallow = nested_list_value(4).encode_to_vec();
+        assert!(opts.decode_from_slice::<ProtoValue>(&shallow).is_ok());
+    }
+
+    #[test]
+    fn proto_decode_options_rejects_excessive_unknown_fields_and_oversized_body() {
+        let make_unknowns = |count: usize| {
+            let mut buf = Vec::new();
+            let tag = (900u64 << 3) | u64::from(WireType::Varint as u8);
+            for _ in 0..count {
+                encode_varint(tag, &mut buf);
+                encode_varint(1, &mut buf);
+            }
+            buf
+        };
+
+        let at_cap = make_unknowns(MAX_PROTO_UNKNOWN_FIELDS);
+        assert!(
+            decode_payload_with_options::<GetSessionRequest>(
+                WireEncoding::Proto,
+                &at_cap,
+                ProtoJsonOptions::server_pre_941_compat().with_max_depth(16),
+                1024 * 1024,
+            )
+            .is_ok()
+        );
+
+        let over_cap = make_unknowns(MAX_PROTO_UNKNOWN_FIELDS + 1);
+        let err = decode_payload_with_options::<GetSessionRequest>(
+            WireEncoding::Proto,
+            &over_cap,
+            ProtoJsonOptions::server_pre_941_compat().with_max_depth(16),
+            1024 * 1024,
+        )
+        .expect_err("unknown fields beyond cap must be rejected");
+        let err_dbg = format!("{err:?}");
+        assert!(
+            err_dbg.contains("INVALID_PROTO_PAYLOAD"),
+            "unexpected error: {err_dbg}"
+        );
+
+        let oversized = vec![0u8; 65];
+        let size_err = decode_payload_with_options::<GetSessionRequest>(
+            WireEncoding::Proto,
+            &oversized,
+            ProtoJsonOptions::server_pre_941_compat().with_max_depth(16),
+            64,
+        )
+        .expect_err("payload exceeding max_body_bytes must be rejected");
+        let size_err_dbg = format!("{size_err:?}");
+        assert!(
+            size_err_dbg.contains("INVALID_PROTO_PAYLOAD"),
+            "unexpected error: {size_err_dbg}"
+        );
     }
 }

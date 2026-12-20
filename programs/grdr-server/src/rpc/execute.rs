@@ -39,6 +39,7 @@ pub(super) trait WireRequest: ConfirmRequestTarget + Sized + Send + 'static {
         uri: &Uri,
         body: &axum::body::Bytes,
         max_json_depth: usize,
+        max_body_bytes: usize,
     ) -> Result<(WireEncoding, Self), ApiError>;
 
     fn encode_proto(&self) -> Vec<u8>;
@@ -125,9 +126,18 @@ where
         uri: &Uri,
         body: &axum::body::Bytes,
         max_json_depth: usize,
+        max_body_bytes: usize,
     ) -> Result<(WireEncoding, Self), ApiError> {
-        decode_connect_request::<T>(desc, http_method, headers, uri, body, max_json_depth)
-            .map(|(enc, msg)| (enc, Self(msg)))
+        decode_connect_request::<T>(
+            desc,
+            http_method,
+            headers,
+            uri,
+            body,
+            max_json_depth,
+            max_body_bytes,
+        )
+        .map(|(enc, msg)| (enc, Self(msg)))
     }
 
     fn encode_proto(&self) -> Vec<u8> {
@@ -176,6 +186,7 @@ where
         uri: &Uri,
         body: &axum::body::Bytes,
         max_json_depth: usize,
+        _max_body_bytes: usize,
     ) -> Result<(WireEncoding, Self), ApiError> {
         decode_connect_prost_request::<T>(desc, http_method, headers, uri, body, max_json_depth)
             .map(|(enc, msg)| (enc, Self(msg)))
@@ -253,6 +264,12 @@ impl Call {
             }
         };
 
+        let max_body_bytes = parts
+            .extensions
+            .get::<crate::auth::ServerSecurityConfig>()
+            .map_or(state.limits.server.rest.max_body_bytes, |cfg| {
+                cfg.max_body_bytes
+            });
         let (enc, req_msg) = match Req::decode_connect(
             self.desc,
             &parts.method,
@@ -260,6 +277,7 @@ impl Call {
             &parts.uri,
             &bytes,
             state.limits.server.rest.json_max_depth,
+            max_body_bytes,
         ) {
             Ok(pair) => pair,
             Err(err) => return fail(&err),

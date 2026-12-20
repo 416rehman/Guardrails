@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Canonical proto3 JSON validation and decoding driven by `descriptors/proto.binpb`.
 
+use std::collections::BTreeSet;
+
 use buffa::{Message, MessageName};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -123,6 +125,12 @@ where
         serde_json::from_slice(bytes).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))?;
 
     let msg_fqn = strip_leading_dot(M::FULL_NAME);
+    if val.is_null() {
+        return Err(ProtoJsonError::InvalidShape {
+            context: msg_fqn.to_owned(),
+            detail: "expected JSON object".to_owned(),
+        });
+    }
     validate_message_value(schema, msg_fqn, &mut val, opts, 1)?;
 
     serde_json::from_value(val).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))
@@ -198,6 +206,7 @@ fn validate_message_value(
     })?;
 
     let next_depth = depth.saturating_add(1);
+    let mut seen_fields = BTreeSet::new();
     let mut mutated = false;
 
     for (key, field_val) in obj.iter_mut() {
@@ -210,6 +219,10 @@ fn validate_message_value(
             }
             continue;
         };
+
+        if !seen_fields.insert(field.number) {
+            return Err(ProtoJsonError::DuplicateKey { key: key.clone() });
+        }
 
         if validate_field_value(schema, key, field, field_val, opts, next_depth)? {
             mutated = true;
@@ -228,6 +241,17 @@ fn validate_field_value(
     depth: usize,
 ) -> Result<bool, ProtoJsonError> {
     if val.is_null() {
+        if field.kind == FieldType::Enum
+            && !field.is_repeated
+            && !field.is_map
+            && !field.is_optional
+            && !opts.ignore_unknown_enum_values
+        {
+            return Err(ProtoJsonError::InvalidShape {
+                context: field_key.to_owned(),
+                detail: format!("expected enum value for `{}`, got null", field.type_name),
+            });
+        }
         return Ok(false);
     }
 
@@ -252,6 +276,11 @@ fn validate_field_value(
         };
         let next_depth = depth.saturating_add(1);
         let mut mutated = false;
+        if val_schema.kind == FieldType::Enum && opts.ignore_unknown_enum_values {
+            let before = map_obj.len();
+            map_obj.retain(|_, item| !is_unknown_enum_name(schema, &val_schema.type_name, item));
+            mutated = map_obj.len() != before;
+        }
         for (_, item) in map_obj.iter_mut() {
             if validate_singular_value(schema, field_key, val_schema, item, opts, next_depth)? {
                 mutated = true;
@@ -297,6 +326,12 @@ fn validate_singular_value(
     depth: usize,
 ) -> Result<bool, ProtoJsonError> {
     if val.is_null() {
+        if field.kind == FieldType::Enum && !opts.ignore_unknown_enum_values {
+            return Err(ProtoJsonError::InvalidShape {
+                context: field_key.to_owned(),
+                detail: format!("expected enum value for `{}`, got null", field.type_name),
+            });
+        }
         return Ok(false);
     }
     match field.kind {
@@ -313,11 +348,30 @@ fn validate_enum_value(
     val: &mut Value,
     opts: ProtoJsonOptions,
 ) -> Result<bool, ProtoJsonError> {
-    let Some(raw_str) = val.as_str() else {
-        return Ok(false);
-    };
     let Some(enum_schema) = schema.enums.get(enum_fqn) else {
         return Ok(false);
+    };
+    if let Some(num) = val.as_i64() {
+        let valid = i32::try_from(num)
+            .ok()
+            .is_some_and(|tag| enum_schema.number_to_canonical.contains_key(&tag));
+        if valid || opts.ignore_unknown_enum_values {
+            return Ok(false);
+        }
+        return Err(ProtoJsonError::NonCanonicalEnum {
+            enum_type: enum_fqn.to_owned(),
+            field: field_key.to_owned(),
+            value: num.to_string(),
+        });
+    }
+    let Some(raw_str) = val.as_str() else {
+        if opts.ignore_unknown_enum_values {
+            return Ok(false);
+        }
+        return Err(ProtoJsonError::InvalidShape {
+            context: field_key.to_owned(),
+            detail: format!("expected enum name or defined integer tag for `{enum_fqn}`"),
+        });
     };
     if enum_schema.canonical_to_number.contains_key(raw_str) {
         return Ok(false);
@@ -349,4 +403,91 @@ fn is_unknown_enum_name(schema: &DescriptorSchema, enum_fqn: &str, val: &Value) 
     };
     !enum_schema.canonical_to_number.contains_key(name)
         && !enum_schema.wire_to_canonical.contains_key(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::descriptor_schema::{EnumSchema, MessageSchema};
+
+    #[test]
+    fn client_tolerant_drops_unknown_map_enum_entries_instead_of_coercing_to_zero() {
+        let enum_fqn = "grdr.test.Color";
+        let entry_fqn = "grdr.test.Holder.ColorsEntry";
+        let val_schema = FieldSchema {
+            number: 2,
+            kind: FieldType::Enum,
+            is_repeated: false,
+            is_map: false,
+            is_optional: false,
+            type_name: enum_fqn.to_owned(),
+        };
+        let map_field = FieldSchema {
+            number: 1,
+            kind: FieldType::Message,
+            is_repeated: true,
+            is_map: true,
+            is_optional: false,
+            type_name: entry_fqn.to_owned(),
+        };
+        let mut enums = BTreeMap::new();
+        enums.insert(
+            enum_fqn.to_owned(),
+            EnumSchema {
+                canonical_to_number: BTreeMap::from([
+                    ("COLOR_UNSPECIFIED".to_owned(), 0),
+                    ("COLOR_RED".to_owned(), 1),
+                ]),
+                canonical_lower_to_number: BTreeMap::from([
+                    ("color_unspecified".to_owned(), 0),
+                    ("color_red".to_owned(), 1),
+                ]),
+                number_to_canonical: BTreeMap::from([
+                    (0, "COLOR_UNSPECIFIED".to_owned()),
+                    (1, "COLOR_RED".to_owned()),
+                ]),
+                wire_to_canonical: BTreeMap::new(),
+                wire_to_number: BTreeMap::new(),
+                wire_lower_to_number: BTreeMap::new(),
+                number_to_wire: BTreeMap::new(),
+            },
+        );
+        let mut messages = BTreeMap::new();
+        messages.insert(
+            entry_fqn.to_owned(),
+            MessageSchema {
+                is_map_entry: true,
+                fields_by_key: BTreeMap::new(),
+                map_value_field: Some(val_schema),
+            },
+        );
+        let schema = DescriptorSchema { messages, enums };
+        let mut val = json!({
+            "known": "COLOR_RED",
+            "future": "COLOR_ULTRAVIOLET",
+            "future_num": 99
+        });
+
+        let mutated = validate_field_value(
+            &schema,
+            "colors",
+            &map_field,
+            &mut val,
+            ProtoJsonOptions::client_tolerant(),
+            1,
+        )
+        .expect("client_tolerant must succeed on unknown map enum values");
+        assert!(mutated);
+        let obj = val.as_object().expect("map remains object");
+        assert_eq!(obj.get("known"), Some(&json!("COLOR_RED")));
+        assert!(
+            !obj.contains_key("future"),
+            "unknown enum name must be dropped, not coerced to 0"
+        );
+        assert_eq!(obj.get("future_num"), Some(&json!(99)));
+    }
 }

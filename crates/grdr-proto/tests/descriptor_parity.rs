@@ -1662,3 +1662,99 @@ fn operator_and_api_realms_stay_disjoint_across_descriptors_and_json() {
         Err(ProtoJsonError::UnknownField { .. })
     ));
 }
+
+#[test]
+fn proto3_json_rejects_duplicate_alias_keys_on_oneof_messages() {
+    for opts in [
+        ProtoJsonOptions::strict(),
+        ProtoJsonOptions::server_pre_941_compat(),
+        ProtoJsonOptions::client_tolerant(),
+    ] {
+        let top_k_err = decode_proto3_json_slice::<grdr_proto::api::activity::AggregateEventsRequest>(
+            br#"{"topK": 1, "top_k": 500}"#,
+            opts,
+        );
+        assert!(
+            matches!(top_k_err, Err(ProtoJsonError::DuplicateKey { .. })),
+            "duplicate topK/top_k alias must fail under {opts:?}: got {top_k_err:?}"
+        );
+
+        let value_class_err = decode_proto3_json_slice::<grdr_proto::common::MessageArg>(
+            br#"{"valueClass": "DATA_CLASS_STRUCTURAL", "value_class": "DATA_CLASS_CONTENT"}"#,
+            opts,
+        );
+        assert!(
+            matches!(value_class_err, Err(ProtoJsonError::DuplicateKey { .. })),
+            "duplicate valueClass/value_class alias must fail under {opts:?}: got {value_class_err:?}"
+        );
+    }
+}
+
+#[test]
+fn proto3_json_rejects_undefined_integer_enums_and_null_root_or_required_enum() {
+    for bad_tag in [
+        br#"{"title":"t","description":"d","mode":999,"reasonTemplate":"r"}"#.as_slice(),
+        br#"{"title":"t","description":"d","mode":-1,"reasonTemplate":"r"}"#.as_slice(),
+        br#"{"title":"t","description":"d","mode":999999999999,"reasonTemplate":"r"}"#.as_slice(),
+    ] {
+        for opts in [
+            ProtoJsonOptions::strict(),
+            ProtoJsonOptions::server_pre_941_compat(),
+        ] {
+            let err = decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+                bad_tag, opts,
+            );
+            assert!(
+                matches!(err, Err(ProtoJsonError::NonCanonicalEnum { .. })),
+                "undefined enum integer tag must fail under {opts:?}: got {err:?}"
+            );
+        }
+    }
+
+    let float_enum = br#"{"title":"t","description":"d","mode":1.5,"reasonTemplate":"r"}"#;
+    assert!(matches!(
+        decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+            float_enum,
+            ProtoJsonOptions::strict(),
+        ),
+        Err(ProtoJsonError::InvalidShape { .. })
+    ));
+
+    let tolerant_unknown_int =
+        decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+            br#"{"title":"t","description":"d","mode":999,"reasonTemplate":"r"}"#,
+            ProtoJsonOptions::client_tolerant(),
+        )
+        .expect("client_tolerant must preserve open numeric enum tags");
+    assert_eq!(tolerant_unknown_int.mode.to_i32(), 999);
+
+    for opts in [
+        ProtoJsonOptions::strict(),
+        ProtoJsonOptions::server_pre_941_compat(),
+        ProtoJsonOptions::client_tolerant(),
+    ] {
+        let null_root =
+            decode_proto3_json_slice::<grdr_proto::api::activity::GetSessionRequest>(b"null", opts);
+        assert!(
+            matches!(null_root, Err(ProtoJsonError::InvalidShape { .. })),
+            "root null must fail under {opts:?}: got {null_root:?}"
+        );
+    }
+
+    let null_required_enum = decode_proto3_json_slice::<grdr_proto::api::policy::CreateRuleRequest>(
+        br#"{"title":"t","description":"d","mode":null,"reasonTemplate":"r"}"#,
+        ProtoJsonOptions::strict(),
+    );
+    assert!(
+        matches!(null_required_enum, Err(ProtoJsonError::InvalidShape { .. })),
+        "null on non-optional enum field must fail under strict(): got {null_required_enum:?}"
+    );
+
+    let null_optional_enum =
+        decode_proto3_json_slice::<grdr_proto::api::policy::UpdateRuleRequest>(
+            br#"{"id":"rule-1","mode":null}"#,
+            ProtoJsonOptions::strict(),
+        )
+        .expect("null on optional enum field means unset in proto3 JSON");
+    assert!(null_optional_enum.mode.is_none());
+}

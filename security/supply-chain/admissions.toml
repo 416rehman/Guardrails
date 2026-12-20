@@ -799,14 +799,16 @@ checked = [
   "crates.io API, 2026-12-14: buffa 0.9.2 (published 2026-09-03T21:13:47Z), buffa-types 0.9.2 (published 2026-09-03T21:13:55Z), smoothutf8 0.2.3 (published 2026-06-29T22:18:09Z), foldhash 0.1.5 (published 2025-03-15T20:10:19Z) and hashbrown 0.15.5 (published 2025-08-07T23:58:32Z) are unyanked, checksums match Cargo.lock, licences are Apache-2.0 / Zlib / (MIT OR Apache-2.0)",
   "OSV querybatch, crates.io ecosystem, on 2026-12-14: no advisory for buffa 0.9.2, buffa-types 0.9.2, foldhash 0.1.5, hashbrown 0.15.5, or smoothutf8 0.2.3",
 ]
-# Transitive runtime dependencies beyond pre-admitted base64, bytes, jiff, once_cell, rustversion,
-# serde, serde_json, simdutf8, thiserror are smoothutf8 0.2.3 (fast UTF-8 validation under buffa's
-# fast-utf8 feature, matching connectrpc 0.9.1), foldhash 0.1.5 and hashbrown 0.15.5 (required by
-# buffa 0.9.2 HashMap usage alongside pre-existing hashbrown 0.12.3/0.16.1/0.17.2). No crate in
-# this closure runs a build script or proc macro.
+# Transitive runtime dependencies beyond pre-admitted bytes, jiff, once_cell, rustversion,
+# serde, serde_json, simdutf8, thiserror are base64 0.22.1 (checksum recorded below for
+# completeness alongside pre-existing base64 0.21.7/0.23.1), smoothutf8 0.2.3 (fast UTF-8
+# validation under buffa's fast-utf8 feature, matching connectrpc 0.9.1), foldhash 0.1.5 and
+# hashbrown 0.15.5 (required by buffa 0.9.2 HashMap usage alongside pre-existing hashbrown
+# 0.12.3/0.16.1/0.17.2). No crate in this closure runs a build script or proc macro.
 build_scripts = []
 proc_macros = []
 closure = [
+  { name = "base64", version = "0.22.1", licence = "MIT OR Apache-2.0", checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6" },
   { name = "buffa", version = "0.9.2", licence = "Apache-2.0", checksum = "a92f2f5df67a9d5ccfc65237bfc954c56328aee40a04a9b92381ecba370be246" },
   { name = "buffa-types", version = "0.9.2", licence = "Apache-2.0", checksum = "b15b05c8418f1e200e406e5b19df97400dffa833e2450e4392c506896cbc97ac" },
   { name = "foldhash", version = "0.1.5", licence = "Zlib", checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2" },
