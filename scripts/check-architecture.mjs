@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 // Enforces 5-layer workspace architecture, ARCH-006 sole crypto crate, error code registry,
 // unsafe register consistency, trust-core privileged boundary, P11 plans-lint, the D-72
-// Rust-only rule for native sources, ARCH-009 brand literals and ARCH-018 agent id literals.
+// Rust-only rule for native sources, ARCH-009 brand literals and ARCH-033 agent id literals.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -353,7 +353,7 @@ function runNegativeSelfTests(archCfg, registryCfg, brandScan) {
 
   const plantedAgent = [{ file: "programs/rogue/src/main.rs", content: 'const A: &str = "acme-agent";\n' }];
   const brokenAgent = validateAgentLiterals(plantedAgent, ["acme-agent"], { schema: "grdr.agent-literals-allow.v1" });
-  assert.ok(brokenAgent.some((e) => e.includes("ARCH-018")), "self-test must reject a planted agent id literal");
+  assert.ok(brokenAgent.some((e) => e.includes("ARCH-033")), "self-test must reject a planted agent id literal");
 }
 
 function loadAgentIds() {

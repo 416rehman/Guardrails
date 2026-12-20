@@ -440,14 +440,20 @@ pub(crate) fn build_compiled_down_payload(
         now_wall,
     )
     .map_err(|err| EngineError::InvalidBundle(format!("compile-down bundle failed: {err}")))?;
-    let claude = compile_down_json_settings(bundle.packs(), &compiled.active_rules);
-    let codex = compile_down_toml_config(bundle.packs(), &compiled.active_rules);
+    let claude = compile_down_json_settings(bundle.packs(), &compiled.active_rules)
+        .map_err(|err| EngineError::InvalidBundle(format!("compile-down json failed: {err}")))?;
+    let codex = compile_down_toml_config(bundle.packs(), &compiled.active_rules)
+        .map_err(|err| EngineError::InvalidBundle(format!("compile-down toml failed: {err}")))?;
     let claude_rules = claude.compiled_rule_ids.len();
     let codex_rules = codex.compiled_rule_ids.len();
+    let claude_settings_json = render_json_settings(&claude)
+        .map_err(|err| EngineError::InvalidBundle(format!("render json failed: {err}")))?;
+    let codex_requirements_toml = render_toml_config(&codex)
+        .map_err(|err| EngineError::InvalidBundle(format!("render toml failed: {err}")))?;
     Ok(CompiledDownPayload {
         bundle_hash: bundle.bundle_hash().to_owned(),
-        claude_settings_json: render_json_settings(&claude),
-        codex_requirements_toml: render_toml_config(&codex),
+        claude_settings_json,
+        codex_requirements_toml,
         claude_rules,
         codex_rules,
     })

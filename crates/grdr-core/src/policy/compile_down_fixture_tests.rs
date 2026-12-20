@@ -139,8 +139,67 @@ fn a_declared_toml_target_denies_mcp_servers_under_its_own_table() {
 
 #[test]
 fn the_built_in_targets_declare_both_renderer_kinds() {
-    assert!(default_target_for(TargetRenderer::JsonSettings).is_some());
-    assert!(default_target_for(TargetRenderer::TomlConfig).is_some());
+    assert!(default_target_for(TargetRenderer::JsonSettings).is_ok());
+    assert!(default_target_for(TargetRenderer::TomlConfig).is_ok());
+}
+
+#[test]
+fn rejects_duplicate_ids_unknown_keys_format_mismatch_collisions_and_unsafe_tools() {
+    let dup = format!("{FIXTURE_JSON_TARGET}  - id: acme-agent\n    format: yaml\n");
+    assert!(parse_compile_targets_yaml(&dup).is_err());
+
+    let two_defaults = format!(
+        "{FIXTURE_JSON_TARGET}  - id: second-json\n    format: json\n    renderer: json-settings\n    default: true\n    deny_path: policy.denied\n    read_tool: Open\n    write_tool: Save\n    exec_tool: Shell\n    net_tool: Fetch\n    exec_pattern_suffix: ' *'\n"
+    );
+    let two_defaults = two_defaults.replace(
+        "    renderer: json-settings\n    settings:",
+        "    renderer: json-settings\n    default: true\n    settings:",
+    );
+    assert!(parse_compile_targets_yaml(&two_defaults).is_err());
+
+    let unknown = FIXTURE_JSON_TARGET.replace(
+        "    read_tool: Open\n",
+        "    read_tool: Open\n    bogus: 1\n",
+    );
+    assert!(parse_compile_targets_yaml(&unknown).is_err());
+
+    let bad_fmt = FIXTURE_JSON_TARGET.replace("    format: json\n", "    format: toml\n");
+    assert!(parse_compile_targets_yaml(&bad_fmt).is_err());
+
+    let unsafe_tool =
+        FIXTURE_JSON_TARGET.replace("    read_tool: Open\n", "    read_tool: Open(\n");
+    assert!(parse_compile_targets_yaml(&unsafe_tool).is_err());
+
+    let empty_key = FIXTURE_JSON_TARGET.replace("      lockdown: true\n", "      \"\": true\n");
+    assert!(parse_compile_targets_yaml(&empty_key).is_err());
+
+    let toml_collision =
+        FIXTURE_TOML_TARGET.replace("      approval: always\n", "      commands: always\n");
+    assert!(parse_compile_targets_yaml(&toml_collision).is_err());
+
+    let same_table =
+        FIXTURE_TOML_TARGET.replace("      table: servers\n", "      table: commands\n");
+    assert!(parse_compile_targets_yaml(&same_table).is_err());
+
+    let empty_json = crate::policy::JsonSettings {
+        tools: Default::default(),
+        settings: Default::default(),
+        deny_path: Vec::new(),
+        deny_rules: Vec::new(),
+        compiled_rule_ids: Vec::new(),
+        skipped: Vec::new(),
+    };
+    assert!(crate::policy::render_json_settings(&empty_json).is_err());
+
+    let no_layout_toml = crate::policy::TomlConfig {
+        settings: Default::default(),
+        layout: None,
+        mcp_deny_patterns: Vec::new(),
+        prefix_rules: Vec::new(),
+        compiled_rule_ids: Vec::new(),
+        skipped: Vec::new(),
+    };
+    assert!(crate::policy::render_toml_config(&no_layout_toml).is_err());
 }
 
 #[test]

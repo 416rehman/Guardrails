@@ -8,6 +8,7 @@ use std::str::FromStr;
 use cedar_policy::{Effect, PolicySet};
 use grdr_model::{ActionClass, Mode, PolicyPack, PolicyRule, RemedyCapability};
 
+use super::PolicyError;
 use super::compile_down_patterns::json_patterns_for_rule;
 use super::compile_down_render::{
     command_and_mcp_patterns_for_rule, validate_static_cedar_clauses,
@@ -61,23 +62,16 @@ pub struct TomlConfig {
     pub skipped: Vec<CompileDownSkip>,
 }
 
-/// Compiles `packs` for the first built-in target whose renderer is `json-settings`. When no
-/// target declares it, nothing compiles down and every enabled rule is reported as skipped.
+/// Compiles `packs` for the single built-in target explicitly marked `default: true` with
+/// renderer `json-settings`. Fails closed when no unique default target exists.
 pub fn compile_down_json_settings(
     packs: &[PolicyPack],
     metas: &[CompiledRuleMeta],
-) -> JsonSettings {
-    let Some(profile) = default_target_for(TargetRenderer::JsonSettings) else {
-        return JsonSettings {
-            tools: DenyTools::default(),
-            settings: BTreeMap::new(),
-            deny_path: Vec::new(),
-            deny_rules: Vec::new(),
-            compiled_rule_ids: Vec::new(),
-            skipped: collect_all_enabled_skips(packs),
-        };
-    };
-    compile_down_json_settings_with_profile(&profile, packs, metas)
+) -> Result<JsonSettings, PolicyError> {
+    let profile = default_target_for(TargetRenderer::JsonSettings)?;
+    Ok(compile_down_json_settings_with_profile(
+        &profile, packs, metas,
+    ))
 }
 
 pub(super) fn compile_down_json_settings_with_profile(
@@ -133,20 +127,16 @@ pub(super) fn compile_down_json_settings_with_profile(
     }
 }
 
-/// Compiles `packs` for the first built-in target whose renderer is `toml-config`. When no
-/// target declares it, nothing compiles down and every enabled rule is reported as skipped.
-pub fn compile_down_toml_config(packs: &[PolicyPack], metas: &[CompiledRuleMeta]) -> TomlConfig {
-    let Some(profile) = default_target_for(TargetRenderer::TomlConfig) else {
-        return TomlConfig {
-            settings: BTreeMap::new(),
-            layout: None,
-            mcp_deny_patterns: Vec::new(),
-            prefix_rules: Vec::new(),
-            compiled_rule_ids: Vec::new(),
-            skipped: collect_all_enabled_skips(packs),
-        };
-    };
-    compile_down_toml_config_with_profile(&profile, packs, metas)
+/// Compiles `packs` for the single built-in target explicitly marked `default: true` with
+/// renderer `toml-config`. Fails closed when no unique default target exists.
+pub fn compile_down_toml_config(
+    packs: &[PolicyPack],
+    metas: &[CompiledRuleMeta],
+) -> Result<TomlConfig, PolicyError> {
+    let profile = default_target_for(TargetRenderer::TomlConfig)?;
+    Ok(compile_down_toml_config_with_profile(
+        &profile, packs, metas,
+    ))
 }
 
 pub(super) fn compile_down_toml_config_with_profile(
@@ -213,21 +203,6 @@ pub(super) fn compile_down_toml_config_with_profile(
         compiled_rule_ids,
         skipped,
     }
-}
-
-fn collect_all_enabled_skips(packs: &[PolicyPack]) -> Vec<CompileDownSkip> {
-    let mut skips = Vec::new();
-    for pack in packs {
-        for rule in &pack.rules {
-            if rule.enabled && rule.mode != Mode::Off {
-                skips.push(CompileDownSkip {
-                    rule_id: rule.id.clone(),
-                    reason: CompileDownSkipReason::UnsupportedDynamicPredicate,
-                });
-            }
-        }
-    }
-    skips
 }
 
 pub(super) fn resolve_meta<'a>(

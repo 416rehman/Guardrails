@@ -46,22 +46,28 @@ fn clean_rule_heading(raw: &str) -> String {
         .replace("data.flow", "Data transfer")
 }
 
-/// Replaces each catalogue agent id in `text` with the agent's display name. An id whose display
-/// name differs only in case is left alone, so ordinary words such as `cursor` keep their form.
+/// Replaces each standalone catalogue agent id in `text` with the agent's display name.
+/// Path/URL fragments (adjacent to `.`, `/`, `\`, `:`, or `_`) and ids whose display name
+/// differs only in case are left alone.
 fn show_agent_display_names(text: &str) -> String {
     let is_id_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let is_path_sep = |c: char| matches!(c, '.' | '/' | '\\' | ':' | '_');
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    let mut prev_char: Option<char> = None;
     while !rest.is_empty() {
         let word_len = rest.find(|c: char| !is_id_char(c)).unwrap_or(rest.len());
         let (word, tail) = rest.split_at(word_len);
+        let next_char = tail.chars().next();
+        let in_fragment = prev_char.is_some_and(is_path_sep) || next_char.is_some_and(is_path_sep);
         match grdr_fastpath::agent_display_name(word) {
-            Some(name) if !name.eq_ignore_ascii_case(word) => out.push_str(name),
+            Some(name) if !in_fragment && !name.eq_ignore_ascii_case(word) => out.push_str(name),
             _ => out.push_str(word),
         }
         let sep_len = tail.find(is_id_char).unwrap_or(tail.len());
         let (sep, next) = tail.split_at(sep_len);
         out.push_str(sep);
+        prev_char = sep.chars().last().or_else(|| word.chars().last());
         rest = next;
     }
     out
@@ -366,6 +372,10 @@ mod tests {
         assert_eq!(
             show_agent_display_names("move the cursor, then continue"),
             "move the cursor, then continue"
+        );
+        assert_eq!(
+            show_agent_display_names("edit .codex/config.toml and ~/.claude-code/settings.json"),
+            "edit .codex/config.toml and ~/.claude-code/settings.json"
         );
         assert_eq!(
             show_agent_display_names("claude-code-extra and my-bot"),

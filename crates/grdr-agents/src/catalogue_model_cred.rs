@@ -14,17 +14,37 @@ use crate::catalogue_parse::{cat_err, clean_str_list};
 
 pub(crate) const MODEL_CREDENTIAL_KEYS: [&str; 1] = ["vendor_login"];
 pub(crate) const VENDOR_LOGIN_KEYS: [&str; 2] = ["env", "flags"];
+const FORBIDDEN_VENDOR_LOGIN_ENV: [&str; 6] = [
+    "GRDR_MODEL_CRED_MODE",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "MISTRAL_API_KEY",
+];
 
 pub(crate) fn parse_model_credential(
     m: &BTreeMap<String, YamlValue>,
     id: &str,
 ) -> Result<ModelCredentialHandoff, CodedError> {
-    let Some(block) = m.get("model_credential").and_then(YamlValue::as_map) else {
+    let Some(raw_block) = m.get("model_credential") else {
         return Ok(ModelCredentialHandoff::default());
     };
-    let Some(login) = block.get("vendor_login").and_then(YamlValue::as_map) else {
+    let block = raw_block.as_map().ok_or_else(|| {
+        cat_err(
+            "GRDR-AGENTS-0004",
+            format!("agent `{id}`: `model_credential` must be a YAML map"),
+        )
+    })?;
+    let Some(raw_login) = block.get("vendor_login") else {
         return Ok(ModelCredentialHandoff::default());
     };
+    let login = raw_login.as_map().ok_or_else(|| {
+        cat_err(
+            "GRDR-AGENTS-0004",
+            format!("agent `{id}`: `model_credential.vendor_login` must be a YAML map"),
+        )
+    })?;
     Ok(ModelCredentialHandoff {
         vendor_login: VendorLoginHandoff {
             env: parse_handoff_env(login, id)?,
@@ -52,6 +72,12 @@ fn parse_handoff_env(
             return Err(cat_err(
                 "GRDR-AGENTS-0004",
                 format!("agent `{id}` names invalid vendor login environment variable `{name}`"),
+            ));
+        }
+        if FORBIDDEN_VENDOR_LOGIN_ENV.contains(&name.as_str()) {
+            return Err(cat_err(
+                "GRDR-AGENTS-0004",
+                format!("agent `{id}` cannot override reserved environment variable `{name}`"),
             ));
         }
         let text = match value {

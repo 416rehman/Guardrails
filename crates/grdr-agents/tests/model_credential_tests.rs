@@ -138,4 +138,26 @@ fn a_vendor_login_env_that_is_not_a_map_or_holds_a_nested_value_is_refused() {
     assert!(parse(&yaml).unwrap_err().contains("must be a YAML map"));
     let yaml = FIXTURE.replace("ACME_AGENT_REGION: eu", "ACME_AGENT_REGION: [eu]");
     assert!(parse(&yaml).unwrap_err().contains("must be a scalar"));
+    let non_map_cred = BARE_FIXTURE.replace("hook:", "model_credential: invalid\nhook:");
+    assert!(
+        parse(&non_map_cred)
+            .unwrap_err()
+            .contains("must be a YAML map")
+    );
+    let non_map_login =
+        BARE_FIXTURE.replace("hook:", "model_credential:\n  vendor_login: invalid\nhook:");
+    assert!(
+        parse(&non_map_login)
+            .unwrap_err()
+            .contains("must be a YAML map")
+    );
+    for reserved in ["GRDR_MODEL_CRED_MODE", "OPENAI_API_KEY"] {
+        let yaml = FIXTURE.replace("ACME_AGENT_REGION", reserved);
+        assert!(
+            parse(&yaml)
+                .unwrap_err()
+                .contains("cannot override reserved environment variable"),
+            "{reserved}"
+        );
+    }
 }

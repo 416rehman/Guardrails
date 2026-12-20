@@ -86,6 +86,7 @@ pub struct CompileTargetProfile {
     pub id: String,
     pub format: TargetRenderFormat,
     pub renderer: TargetRenderer,
+    pub is_default: bool,
     pub schema: String,
     pub verdict_token: String,
     pub supports_allow_overrides: bool,
@@ -137,12 +138,28 @@ pub fn default_compile_targets() -> Result<Vec<CompileTargetProfile>, PolicyErro
     parse_compile_targets_yaml(EMBEDDED_COMPILE_TARGETS_YAML)
 }
 
-/// The first built-in target that declares `renderer`, or `None` when no target does.
-pub(super) fn default_target_for(renderer: TargetRenderer) -> Option<CompileTargetProfile> {
-    default_compile_targets()
-        .ok()?
+/// The unique built-in target explicitly marked `default: true` for `renderer`.
+pub(super) fn default_target_for(
+    renderer: TargetRenderer,
+) -> Result<CompileTargetProfile, PolicyError> {
+    let mut matches = default_compile_targets()?
         .into_iter()
-        .find(|profile| profile.renderer == renderer)
+        .filter(|profile| profile.renderer == renderer && profile.is_default);
+    let Some(chosen) = matches.next() else {
+        return Err(PolicyError::ValidationFailed {
+            rule_id: "compile-targets".into(),
+            detail: format!("no default compile-down target declared for renderer {renderer:?}"),
+        });
+    };
+    if matches.next().is_some() {
+        return Err(PolicyError::ValidationFailed {
+            rule_id: "compile-targets".into(),
+            detail: format!(
+                "multiple default compile-down targets declared for renderer {renderer:?}"
+            ),
+        });
+    }
+    Ok(chosen)
 }
 
 /// Compiles `packs` and `metas` into any target `packs/lists/compile-targets.yaml` declares.
@@ -171,7 +188,7 @@ pub fn compile_down_with_profile(
     match profile.renderer {
         TargetRenderer::JsonSettings => {
             let settings = compile_down_json_settings_with_profile(profile, packs, metas);
-            let rendered = render_json_settings(&settings);
+            let rendered = render_json_settings(&settings)?;
             return Ok(bundle_of(
                 profile,
                 settings.compiled_rule_ids,
@@ -182,7 +199,7 @@ pub fn compile_down_with_profile(
         }
         TargetRenderer::TomlConfig => {
             let config = compile_down_toml_config_with_profile(profile, packs, metas);
-            let rendered = render_toml_config(&config);
+            let rendered = render_toml_config(&config)?;
             return Ok(bundle_of(
                 profile,
                 config.compiled_rule_ids,
@@ -381,9 +398,9 @@ mod tests {
             ),
         );
 
-        let claude = compile_down_json_settings(std::slice::from_ref(&pack), &[]);
+        let claude = compile_down_json_settings(std::slice::from_ref(&pack), &[]).expect("claude");
         assert!(claude.deny_rules.contains(&"Bash(rm -rf /:*)".to_owned()));
-        let codex = compile_down_toml_config(std::slice::from_ref(&pack), &[]);
+        let codex = compile_down_toml_config(std::slice::from_ref(&pack), &[]).expect("codex");
         assert!(codex.prefix_rules.contains(&"rm -rf /".to_owned()));
 
         let probe = ActionAttempt {
@@ -442,7 +459,8 @@ mod tests {
         .expect("compile");
 
         let claude_vault =
-            compile_down_json_settings(std::slice::from_ref(&vault_pack), &compiled.active_rules);
+            compile_down_json_settings(std::slice::from_ref(&vault_pack), &compiled.active_rules)
+                .expect("claude vault");
         assert!(claude_vault.deny_rules.is_empty());
         assert_eq!(
             claude_vault.skipped[0].reason,
@@ -487,7 +505,7 @@ mod tests {
                 vec!["/etc/"],
             ),
         );
-        let c_res = compile_down_json_settings(&[partial_claude], &[]);
+        let c_res = compile_down_json_settings(&[partial_claude], &[]).expect("claude");
         assert!(c_res.deny_rules.is_empty());
         assert_eq!(c_res.skipped.len(), 1);
 
@@ -499,7 +517,7 @@ mod tests {
                 vec!["curl "],
             ),
         );
-        let x_res = compile_down_toml_config(&[partial_codex], &[]);
+        let x_res = compile_down_toml_config(&[partial_codex], &[]).expect("codex");
         assert!(x_res.prefix_rules.is_empty());
         assert_eq!(x_res.skipped.len(), 1);
 
@@ -507,7 +525,7 @@ mod tests {
             "p.inject",
             static_rule("r.inj", vec![ActionClass::FileRead], vec!["/a), Allow(*"]),
         );
-        let inj_res = compile_down_json_settings(&[paren_inject], &[]);
+        let inj_res = compile_down_json_settings(&[paren_inject], &[]).expect("inject");
         assert!(inj_res.deny_rules.is_empty());
 
         let mut no_exec = default_target_for(TargetRenderer::JsonSettings).expect("json profile");
@@ -575,7 +593,8 @@ mod tests {
             static_rule("r.etc", vec![ActionClass::FileRead], vec!["/etc/"]),
         );
         let pref_settings =
-            compile_down_json_settings(std::slice::from_ref(&read_prefix_pack), &[]);
+            compile_down_json_settings(std::slice::from_ref(&read_prefix_pack), &[])
+                .expect("pref settings");
         assert!(
             pref_settings
                 .deny_rules
@@ -619,7 +638,8 @@ mod tests {
             "p.etc",
             static_rule("r.etc", vec![ActionClass::FileRead], vec!["/etc/"]),
         );
-        let mut vault_settings = compile_down_json_settings(std::slice::from_ref(&etc_pack), &[]);
+        let mut vault_settings =
+            compile_down_json_settings(std::slice::from_ref(&etc_pack), &[]).expect("vault");
         vault_settings.deny_rules = vec!["Read(/vault/**)".to_owned()];
         let vault_probe = ActionAttempt {
             id: "vault-secret".into(),
@@ -674,7 +694,7 @@ mod tests {
                 ..static_rule(&rule_id, vec![ActionClass::FileRead], vec!["/vault/"])
             };
             let pack = single_pack("p.scoped", rule);
-            let settings = compile_down_json_settings(&[pack], &[]);
+            let settings = compile_down_json_settings(&[pack], &[]).expect("scoped");
             assert!(
                 settings.deny_rules.is_empty(),
                 "header {idx} must not compile down"
@@ -690,7 +710,8 @@ mod tests {
 
         let blank_rule = static_rule("r.blank", vec![ActionClass::FileRead], vec!["   ", "\t"]);
         let blank_pack = single_pack("p.blank", blank_rule);
-        let blank_claude = compile_down_json_settings(std::slice::from_ref(&blank_pack), &[]);
+        let blank_claude =
+            compile_down_json_settings(std::slice::from_ref(&blank_pack), &[]).expect("blank");
         assert!(blank_claude.deny_rules.is_empty());
         assert_eq!(
             blank_claude.skipped,

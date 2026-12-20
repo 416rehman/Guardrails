@@ -43,14 +43,18 @@ pub fn compile_down_to_target(
     ) {
         Ok(bundle) => {
             let metas: Vec<_> = bundle.meta_by_policy_id.values().cloned().collect();
-            let cd = compile_down_json_settings(packs, &metas);
-            let ok_set: BTreeSet<String> = cd.compiled_rule_ids.into_iter().collect();
-            let skip_map: BTreeMap<String, String> = cd
-                .skipped
-                .into_iter()
-                .map(|s| (s.rule_id, format!("{:?}", s.reason)))
-                .collect();
-            (ok_set, skip_map)
+            match compile_down_json_settings(packs, &metas) {
+                Ok(cd) => {
+                    let ok_set: BTreeSet<String> = cd.compiled_rule_ids.into_iter().collect();
+                    let skip_map: BTreeMap<String, String> = cd
+                        .skipped
+                        .into_iter()
+                        .map(|s| (s.rule_id, format!("{:?}", s.reason)))
+                        .collect();
+                    (ok_set, skip_map)
+                }
+                Err(_) => (BTreeSet::new(), BTreeMap::new()),
+            }
         }
         Err(_) => (BTreeSet::new(), BTreeMap::new()),
     };

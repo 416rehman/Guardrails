@@ -13,6 +13,8 @@ use crate::detect::config_integrity::AgentAdapterVersion;
 
 const GATES_FORMAT: &str = "grdr.agent-version-gates.v1";
 const EMBEDDED_GATES_YAML: &str = include_str!("../../../../packs/lists/agent-version-gates.yaml");
+const GATE_KEYS: [&str; 3] = ["id", "effective_from", "effective_before"];
+const TOP_KEYS: [&str; 3] = ["format", "pack_id", "gates"];
 
 /// The gate for an agent's project settings being able to switch permission prompts off.
 pub const PROJECT_BYPASS_GATE: &str = "project-bypass-permissions";
@@ -50,17 +52,31 @@ impl VersionGates {
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let doc = parse_yaml(raw).ok()?;
+        let doc_map = doc.as_map()?;
+        if doc_map.keys().any(|k| !TOP_KEYS.contains(&k.as_str())) {
+            return None;
+        }
         if doc.get("format").and_then(YamlValue::as_str) != Some(GATES_FORMAT) {
             return None;
         }
         let mut ranges = BTreeMap::new();
         for gate in doc.get("gates").and_then(YamlValue::as_seq)? {
             let gate = gate.as_map()?;
-            let id = gate.get("id").and_then(YamlValue::as_str)?;
-            let range = VersionRange {
-                from: optional_version(gate.get("effective_from"))?,
-                before: optional_version(gate.get("effective_before"))?,
-            };
+            if gate.keys().any(|k| !GATE_KEYS.contains(&k.as_str())) {
+                return None;
+            }
+            let id = gate
+                .get("id")
+                .and_then(YamlValue::as_str)
+                .filter(|s| !s.trim().is_empty())?;
+            let from = optional_version(gate.get("effective_from"))?;
+            let before = optional_version(gate.get("effective_before"))?;
+            if let (Some(f), Some(b)) = (from, before)
+                && f >= b
+            {
+                return None;
+            }
+            let range = VersionRange { from, before };
             if ranges.insert(id.to_owned(), range).is_some() {
                 return None;
             }
@@ -129,6 +145,23 @@ gates:
             )
             .is_none()
         );
+        assert!(
+            VersionGates::parse("format: grdr.agent-version-gates.v1\ngates:\n  - id: \"\"\n")
+                .is_none()
+        );
+        assert!(
+            VersionGates::parse(
+                "format: grdr.agent-version-gates.v1\ngates:\n  - id: a\n    extra: 1\n"
+            )
+            .is_none()
+        );
+        assert!(
+            VersionGates::parse(
+                "format: grdr.agent-version-gates.v1\ngates:\n  - id: a\n    effective_from: 2.0.0\n    effective_before: 2.0.0\n"
+            )
+            .is_none()
+        );
+        assert!(AgentAdapterVersion::parse("+1.2.3").is_none());
     }
 
     #[test]

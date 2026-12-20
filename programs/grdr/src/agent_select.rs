@@ -58,7 +58,12 @@ fn resolve_agent_with(
     discover: impl FnOnce() -> Vec<AgentCandidate>,
 ) -> Result<String, ExitCode> {
     if let Some(agent) = explicit {
-        return Ok(agent.to_owned());
+        let trimmed = agent.trim();
+        if trimmed.is_empty() {
+            eprintln!("{CODE_NO_AGENT}: --agent cannot be empty. Pass a valid agent id.");
+            return Err(ExitCode::from(2));
+        }
+        return Ok(trimmed.to_owned());
     }
     match choose_agent(discover()) {
         AgentChoice::Chosen(id) => Ok(id),
@@ -157,6 +162,8 @@ mod tests {
         });
         assert_eq!(resolved.ok().as_deref(), Some("custom-bot"));
         assert!(!discovered.get());
+        assert!(resolve_agent_with(Some(""), AgentScope::Discovered, Vec::new).is_err());
+        assert!(resolve_agent_with(Some("   "), AgentScope::HookTargets, Vec::new).is_err());
     }
 
     #[test]

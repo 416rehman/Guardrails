@@ -5,16 +5,30 @@
 use grdr_model::{ActionAttempt, ActionClass, IdentityMode, KillSwitchState, PolicyPack, Verdict};
 use jiff::Timestamp;
 
+use super::PolicyError;
 use super::caps::{DeterministicEntropy, control_point_caps_without_hold};
 use super::compile_down::{JsonSettings, TomlConfig};
 use super::compile_down_patterns::format_mcp_pattern;
+use super::compile_down_profile::is_bare_toml_key;
 use super::compile_down_render::escape_quoted_string;
 use super::compile_down_targets::{DenyTools, SettingValue};
 use super::compiler::{CompileOptions, compile_packs_with_options};
 use super::request::{ActorKind, RequestBuildOptions, build_cedar_request_with_options};
 use super::verdict::{VerdictEvalConfig, resolve_verdict};
 
-pub fn render_json_settings(settings: &JsonSettings) -> String {
+pub fn render_json_settings(settings: &JsonSettings) -> Result<String, PolicyError> {
+    if settings.deny_path.is_empty() || settings.deny_path.iter().any(|s| s.is_empty()) {
+        return Err(PolicyError::ValidationFailed {
+            rule_id: "compile-targets".into(),
+            detail: "json-settings requires a non-empty deny_path".into(),
+        });
+    }
+    if settings.settings.keys().any(|k| k.trim().is_empty()) {
+        return Err(PolicyError::ValidationFailed {
+            rule_id: "compile-targets".into(),
+            detail: "json-settings setting keys must be non-empty".into(),
+        });
+    }
     let deny_list: Vec<String> = settings
         .deny_rules
         .iter()
@@ -35,20 +49,30 @@ pub fn render_json_settings(settings: &JsonSettings) -> String {
         &settings.deny_path,
         &deny_list.join(", "),
         1,
-    ));
-    format!("{{\n{}\n}}", entries.join(",\n"))
+    )?);
+    Ok(format!("{{\n{}\n}}", entries.join(",\n")))
 }
 
-fn nested_json_array(path: &[String], array_body: &str, depth: usize) -> String {
+fn nested_json_array(
+    path: &[String],
+    array_body: &str,
+    depth: usize,
+) -> Result<String, PolicyError> {
     let indent = "  ".repeat(depth);
     match path.split_first() {
-        Some((key, [])) => format!("{indent}\"{}\": [{array_body}]", escape_quoted_string(key)),
-        Some((key, rest)) => format!(
+        Some((key, [])) => Ok(format!(
+            "{indent}\"{}\": [{array_body}]",
+            escape_quoted_string(key)
+        )),
+        Some((key, rest)) => Ok(format!(
             "{indent}\"{}\": {{\n{}\n{indent}}}",
             escape_quoted_string(key),
-            nested_json_array(rest, array_body, depth.saturating_add(1))
-        ),
-        None => format!("{indent}[{array_body}]"),
+            nested_json_array(rest, array_body, depth.saturating_add(1))?
+        )),
+        None => Err(PolicyError::ValidationFailed {
+            rule_id: "compile-targets".into(),
+            detail: "json-settings deny_path cannot be empty".into(),
+        }),
     }
 }
 
@@ -59,14 +83,30 @@ fn render_scalar(value: &SettingValue) -> String {
     }
 }
 
-pub fn render_toml_config(config: &TomlConfig) -> String {
+pub fn render_toml_config(config: &TomlConfig) -> Result<String, PolicyError> {
+    let Some(layout) = &config.layout else {
+        return Err(PolicyError::ValidationFailed {
+            rule_id: "compile-targets".into(),
+            detail: "toml-config requires a declared table layout".into(),
+        });
+    };
+    let names = config.settings.keys().map(String::as_str).chain([
+        layout.exec_rules.table.as_str(),
+        layout.exec_rules.decision_key.as_str(),
+        layout.exec_rules.pattern_key.as_str(),
+        layout.mcp_deny.table.as_str(),
+        layout.mcp_deny.key.as_str(),
+    ]);
+    if let Some(bad) = names.into_iter().find(|name| !is_bare_toml_key(name)) {
+        return Err(PolicyError::ValidationFailed {
+            rule_id: "compile-targets".into(),
+            detail: format!("`{bad}` is not a bare TOML key"),
+        });
+    }
     let mut out = String::new();
     for (key, value) in &config.settings {
         out.push_str(&format!("{key} = {}\n", render_scalar(value)));
     }
-    let Some(layout) = &config.layout else {
-        return out;
-    };
     for pat in &config.prefix_rules {
         out.push_str(&format!(
             "\n[[{}]]\n{} = \"{}\"\n{} = \"{}\"\n",
@@ -85,7 +125,7 @@ pub fn render_toml_config(config: &TomlConfig) -> String {
             layout.mcp_deny.key
         ));
     }
-    out
+    Ok(out)
 }
 
 pub fn verify_compile_down_subset(

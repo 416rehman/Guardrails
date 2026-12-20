@@ -137,10 +137,15 @@ impl AgentAdapterVersion {
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let mut parts = raw.trim().split('.');
+        let parse_num = |seg: &str| -> Option<u16> {
+            (!seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| seg.parse().ok())
+                .flatten()
+        };
         let version = Self::new(
-            parts.next()?.parse().ok()?,
-            parts.next()?.parse().ok()?,
-            parts.next()?.parse().ok()?,
+            parse_num(parts.next()?)?,
+            parse_num(parts.next()?)?,
+            parse_num(parts.next()?)?,
         );
         parts.next().is_none().then_some(version)
     }
