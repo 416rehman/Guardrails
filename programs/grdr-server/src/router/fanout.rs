@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use tracing::warn;
 
 use super::declaration::ShardState;
-use super::directory::{Directory, OrganisationRoute};
+use super::directory::{Directory, OrganisationRoute, ReadOp};
 
 /// A directory shard a router reads. A shard is one region's directory; the router never
 /// assumes an organisation lives in a particular one.
@@ -24,18 +24,41 @@ pub(crate) trait DirectoryShard: Send + Sync + 'static {
         provider_id: &str,
         limit: usize,
     ) -> Result<Vec<OrganisationRoute>, CodedError>;
+    fn next_op_id(&self) -> u64 {
+        0
+    }
+    fn home_route_op(
+        &self,
+        organisation_id: &str,
+        _op: &ReadOp,
+    ) -> Result<Option<OrganisationRoute>, CodedError> {
+        self.home_route(organisation_id)
+    }
+    fn provider_routes_op(
+        &self,
+        provider_id: &str,
+        limit: usize,
+        _op: &ReadOp,
+    ) -> Result<Vec<OrganisationRoute>, CodedError> {
+        self.provider_routes(provider_id, limit)
+    }
     fn interrupt(&self) {}
+    fn interrupt_op(&self, _op_id: u64) {
+        self.interrupt();
+    }
 }
 
 struct InterruptOnDrop {
     shard: Arc<dyn DirectoryShard>,
+    op: Arc<ReadOp>,
     finished: Arc<AtomicBool>,
 }
 
 impl Drop for InterruptOnDrop {
     fn drop(&mut self) {
         if !self.finished.load(Ordering::Acquire) {
-            self.shard.interrupt();
+            self.op.cancelled.store(true, Ordering::Release);
+            self.shard.interrupt_op(self.op.id);
         }
     }
 }
@@ -70,7 +93,8 @@ impl DirectoryShard for Directory {
     }
 
     fn home_route(&self, organisation_id: &str) -> Result<Option<OrganisationRoute>, CodedError> {
-        Directory::home_route(self, organisation_id)
+        let op = ReadOp::new(self.next_op_id());
+        Directory::home_route_op(self, organisation_id, &op)
     }
 
     fn provider_routes(
@@ -78,11 +102,33 @@ impl DirectoryShard for Directory {
         provider_id: &str,
         limit: usize,
     ) -> Result<Vec<OrganisationRoute>, CodedError> {
-        Directory::provider_routes(self, provider_id, limit)
+        let op = ReadOp::new(self.next_op_id());
+        Directory::provider_routes_op(self, provider_id, limit, &op)
     }
 
-    fn interrupt(&self) {
-        Directory::interrupt(self);
+    fn next_op_id(&self) -> u64 {
+        Directory::next_op_id(self)
+    }
+
+    fn home_route_op(
+        &self,
+        organisation_id: &str,
+        op: &ReadOp,
+    ) -> Result<Option<OrganisationRoute>, CodedError> {
+        Directory::home_route_op(self, organisation_id, op)
+    }
+
+    fn provider_routes_op(
+        &self,
+        provider_id: &str,
+        limit: usize,
+        op: &ReadOp,
+    ) -> Result<Vec<OrganisationRoute>, CodedError> {
+        Directory::provider_routes_op(self, provider_id, limit, op)
+    }
+
+    fn interrupt_op(&self, op_id: u64) {
+        Directory::interrupt_op(self, op_id);
     }
 }
 
@@ -99,9 +145,9 @@ impl FanOut {
 
     pub(crate) async fn organisation(&self, organisation_id: &str) -> Gathered {
         let id = organisation_id.to_owned();
-        self.gather(&self.org_slots, move |shard| {
+        self.gather(&self.org_slots, move |shard, op| {
             shard
-                .home_route(&id)
+                .home_route_op(&id, op)
                 .map(|route| route.into_iter().collect())
         })
         .await
@@ -109,15 +155,15 @@ impl FanOut {
 
     pub(crate) async fn provider(&self, provider_id: &str, limit: usize) -> Gathered {
         let id = provider_id.to_owned();
-        self.gather(&self.provider_slots, move |shard| {
-            shard.provider_routes(&id, limit)
+        self.gather(&self.provider_slots, move |shard, op| {
+            shard.provider_routes_op(&id, limit, op)
         })
         .await
     }
 
     async fn gather<F>(&self, pool: &Arc<Semaphore>, read: F) -> Gathered
     where
-        F: Fn(&dyn DirectoryShard) -> Result<Vec<OrganisationRoute>, CodedError>
+        F: Fn(&dyn DirectoryShard, &ReadOp) -> Result<Vec<OrganisationRoute>, CodedError>
             + Clone
             + Send
             + 'static,
@@ -132,14 +178,17 @@ impl FanOut {
                 let answer = tokio::time::timeout(timeout, async {
                     let slot = slots.acquire_owned().await.ok()?;
                     let worker = Arc::clone(&shard);
+                    let op = Arc::new(ReadOp::new(shard.next_op_id()));
+                    let worker_op = Arc::clone(&op);
                     let finished = Arc::new(AtomicBool::new(false));
                     let worker_finished = Arc::clone(&finished);
                     let interrupt = InterruptOnDrop {
                         shard: Arc::clone(&shard),
+                        op,
                         finished,
                     };
                     let result = tokio::task::spawn_blocking(move || {
-                        let rows = read(worker.as_ref());
+                        let rows = read(worker.as_ref(), worker_op.as_ref());
                         worker_finished.store(true, Ordering::Release);
                         drop(slot);
                         rows

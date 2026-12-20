@@ -20,7 +20,7 @@ use tower::ServiceExt as _;
 
 use super::client::{RouterClient, RouterClientConfig};
 use super::declaration::{DirectoryDeclaration, ShardState, validate_origin};
-use super::directory::{Directory, OrganisationRoute};
+use super::directory::{Directory, OrganisationRoute, ReadOp};
 use super::fanout::{DirectoryShard, FanOut, FanOutBounds};
 use super::flags::RouterFlags;
 use super::guard::{CellGuard, ORGANISATION_HEADER};
@@ -413,6 +413,96 @@ state = "active"
         directory.home_route("org-a"),
         Ok(None),
         "an import replaces the whole directory"
+    );
+}
+
+#[test]
+fn router_directory_refuses_non_regular_path() {
+    let scratch = Scratch::new();
+    let dir_path = scratch.path("as-dir");
+    std::fs::create_dir(&dir_path).expect("create dir");
+    assert!(
+        Directory::open(&dir_path).is_err(),
+        "a directory path must be refused"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn router_directory_refuses_dangling_symlink_without_creating_target() {
+    let scratch = Scratch::new();
+    let target = scratch.path("missing-target.db");
+    let link = scratch.path("dangling.db");
+    std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+    assert!(
+        Directory::open(&link).is_err(),
+        "a dangling symlink must be refused before SQLite opens it"
+    );
+    assert!(
+        !target.exists(),
+        "refusing a dangling symlink must not create its target"
+    );
+}
+
+#[test]
+fn router_directory_interrupt_only_cancels_active_op_owner() {
+    let scratch = Scratch::new();
+    let dir = Arc::new(directory(&scratch, "eu.db"));
+    let op_a = Arc::new(ReadOp::new(dir.next_op_id()));
+    let op_b = Arc::new(ReadOp::new(dir.next_op_id()));
+    let (holding_tx, holding_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+    let holder_dir = Arc::clone(&dir);
+    let holder_op = Arc::clone(&op_a);
+    let holder = std::thread::spawn(move || {
+        holder_dir.hold_connection_for_test(&holder_op, || {
+            holding_tx.send(()).expect("signal holding");
+            release_rx.recv().expect("wait release");
+        })
+    });
+
+    holding_rx.recv().expect("holder entered");
+    let waiter_dir = Arc::clone(&dir);
+    let waiter_op = Arc::clone(&op_b);
+    let waiter = std::thread::spawn(move || waiter_dir.home_route_op("org-a", &waiter_op));
+
+    std::thread::sleep(Duration::from_millis(50));
+    op_b.cancelled.store(true, Ordering::Release);
+    dir.interrupt_op(op_b.id);
+    assert_eq!(
+        dir.interrupt_calls(),
+        0,
+        "a timed-out waiter must not interrupt the active connection holder"
+    );
+
+    release_tx.send(()).expect("release holder");
+    assert!(holder.join().expect("holder join").is_ok());
+    assert!(
+        waiter.join().expect("waiter join").is_err(),
+        "a cancelled waiter must fail without running SQL"
+    );
+    assert_eq!(
+        dir.home_route_op("org-a", &op_a)
+            .expect("holder follow-up read")
+            .expect("route")
+            .cell_id,
+        "cell-a"
+    );
+
+    let op_c = Arc::new(ReadOp::new(dir.next_op_id()));
+    let active_dir = Arc::clone(&dir);
+    let active_op = Arc::clone(&op_c);
+    active_dir
+        .hold_connection_for_test(&active_op, || {
+            active_op.cancelled.store(true, Ordering::Release);
+            active_dir.interrupt_op(active_op.id);
+        })
+        .expect("active op test");
+    assert_eq!(
+        dir.interrupt_calls(),
+        1,
+        "interrupting the active op owner must invoke SQLite interrupt"
     );
 }
 
