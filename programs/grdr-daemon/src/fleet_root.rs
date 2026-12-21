@@ -22,7 +22,7 @@ use crate::enrol_files::VerifiedRecord;
 use crate::enrolment_record::{read_signed_record, read_trusted_file_with_trust};
 use crate::types::DaemonData;
 
-pub(crate) const CODE_DAEMON_FLEET_ROOT: &str = "GRDR-DAEM-0023";
+pub(crate) const CODE_DAEMON_FLEET_ROOT: &str = "GRDR-DAEM-0028";
 
 /// Returns the pinned deployment root fingerprint stored in an enrolling or enrolled record.
 #[must_use]
@@ -52,7 +52,7 @@ pub(crate) fn record_floor_timestamp(record: &DeviceLifecycleState) -> Option<Ti
 
 /// Checks `cert.fleet_key_id` against the pinned deployment root when the enrolment record pins
 /// `deployment_root_fingerprint`. Missing, unreadable, mismatched, expired, tampered, wrong-kind,
-/// or non-delegating roots fail closed with `GRDR-DAEM-0023`.
+/// or non-delegating roots fail closed with `GRDR-DAEM-0028`.
 pub(crate) fn verify_fleet_key_for_data(
     data: &DaemonData,
     pinned_keys: &[TrustedKeyInfo],

@@ -5,7 +5,7 @@
 //! Typed JSON codecs for `grdr-daemon` storage, check-in, grant, receipt, and history messages
 //! so privileged layer-4 daemon code avoids direct `serde_json` dependency (`ARCH-004`).
 
-use grdr_model::{DecisionReceipt, DeviceCheckinRequest, Grant, PolicyPack};
+use grdr_model::{ActionAttempt, DecisionReceipt, DeviceCheckinRequest, Grant, PolicyPack};
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
@@ -36,6 +36,10 @@ pub fn decode_grant_json(bytes: &[u8]) -> Result<Grant, StoreError> {
 
 pub fn encode_receipt_json(receipt: &DecisionReceipt) -> Result<Vec<u8>, StoreError> {
     serde_json::to_vec(receipt).map_err(|e| StoreError::Codec(e.to_string()))
+}
+
+pub fn encode_attempt_json(attempt: &ActionAttempt) -> Result<Vec<u8>, StoreError> {
+    serde_json::to_vec(attempt).map_err(|e| StoreError::Codec(e.to_string()))
 }
 
 pub fn encode_receipt_list_json(receipts: &[DecisionReceipt]) -> Result<Vec<u8>, StoreError> {
