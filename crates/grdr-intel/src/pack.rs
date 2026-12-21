@@ -10,7 +10,9 @@ use serde_json::Value;
 
 use crate::canonical::normalize_observable;
 use crate::governance::{IntelGovernancePolicy, default_intel_governance};
-use crate::record::{ClaimNature, GrdrIntelId, IntelRecord, IntelStatus, compute_status};
+use crate::record::{
+    ClaimNature, GrdrIntelId, IntelRecord, IntelStatus, ObservableKind, compute_status,
+};
 use crate::validators::{
     canonicalize_strict_dns_domain, validate_http_https_url, validate_observable_syntax,
 };
@@ -36,6 +38,25 @@ pub enum Polarity {
     Protect,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GuardEntryKind {
+    Domain,
+    PackagePurl,
+    McpServer,
+    Sha256,
+    IpAddress,
+    Url,
+    SignerFingerprint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuardEntry {
+    pub kind: GuardEntryKind,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntelPackManifest {
@@ -47,6 +68,8 @@ pub struct IntelPackManifest {
     pub publisher: String,
     #[serde(default)]
     pub guard_domains: Vec<String>,
+    #[serde(default)]
+    pub guard_entries: Vec<GuardEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +105,8 @@ struct FlatIntelPackWire {
     publisher: String,
     #[serde(default)]
     guard_domains: Vec<String>,
+    #[serde(default)]
+    guard_entries: Vec<GuardEntry>,
     records: Vec<IntelRecord>,
 }
 
@@ -162,6 +187,7 @@ pub fn validate_intel_pack_json_with_governance(
                 channel: flat.channel,
                 publisher: flat.publisher,
                 guard_domains: flat.guard_domains,
+                guard_entries: flat.guard_entries,
             },
             flat.records,
         )
@@ -256,6 +282,47 @@ fn validate_manifest_and_lane_bounds(
             "intel manifest guard_domains exceed bounds or contain invalid entries".into(),
         ));
     }
+    if manifest.guard_entries.len() > MAX_GUARD_DOMAINS {
+        return Err(IntelError::NonRestrictivePack(
+            "intel manifest guard_entries exceed bounds".into(),
+        ));
+    }
+    for entry in &manifest.guard_entries {
+        if !is_bounded_non_empty(&entry.value) {
+            return Err(IntelError::NonRestrictivePack(
+                "intel manifest guard_entries contain empty or invalid value".into(),
+            ));
+        }
+        let valid = match entry.kind {
+            GuardEntryKind::Domain => {
+                validate_observable_syntax(ObservableKind::Domain, &entry.value, 253).is_ok()
+            }
+            GuardEntryKind::PackagePurl => {
+                validate_observable_syntax(ObservableKind::PackagePurl, &entry.value, 512).is_ok()
+            }
+            GuardEntryKind::Sha256 => {
+                validate_observable_syntax(ObservableKind::Sha256, &entry.value, 64).is_ok()
+            }
+            GuardEntryKind::IpAddress => {
+                validate_observable_syntax(ObservableKind::IpAddress, &entry.value, 64).is_ok()
+            }
+            GuardEntryKind::Url => {
+                validate_observable_syntax(ObservableKind::Url, &entry.value, 4_096).is_ok()
+            }
+            GuardEntryKind::SignerFingerprint => {
+                validate_observable_syntax(ObservableKind::SignerFingerprint, &entry.value, 256)
+                    .is_ok()
+            }
+            GuardEntryKind::McpServer => {
+                !entry.value.chars().any(char::is_whitespace) && entry.value.len() <= 256
+            }
+        };
+        if !valid {
+            return Err(IntelError::NonRestrictivePack(
+                "intel manifest guard_entries contain malformed entry".into(),
+            ));
+        }
+    }
     match manifest.channel.as_str() {
         "standard" => {
             if record_count > MAX_STANDARD_LANE_RECORDS {
@@ -275,9 +342,9 @@ fn validate_manifest_and_lane_bounds(
                     "rapid lane record count {record_count} exceeds {MAX_RAPID_LANE_RECORDS}"
                 )));
             }
-            if !manifest.guard_domains.is_empty() {
+            if !manifest.guard_domains.is_empty() || !manifest.guard_entries.is_empty() {
                 return Err(IntelError::NonRestrictivePack(
-                    "rapid lane packs cannot define guard_domains".into(),
+                    "rapid lane packs cannot define guard lists".into(),
                 ));
             }
         }

@@ -292,7 +292,7 @@ fn copy_tree(
     })
 }
 
-fn push_entry(transcript: &mut Sha256Hasher, rel: &Path, digest: &str) {
+pub(super) fn push_entry(transcript: &mut Sha256Hasher, rel: &Path, digest: &str) {
     transcript.update(rel.to_string_lossy().as_bytes());
     transcript.update(&[0]);
     transcript.update(digest.as_bytes());

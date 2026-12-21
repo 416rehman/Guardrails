@@ -222,6 +222,7 @@ async fn object_store_health_fails_when_its_folder_is_removed() {
         .as_ref()
         .expect("disk storage")
         .blobs_dir()
+        .expect("local blobs dir")
         .to_path_buf();
     std::fs::remove_dir_all(&blobs).expect("remove object store folder");
 
