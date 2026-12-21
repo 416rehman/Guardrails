@@ -13,6 +13,12 @@ const USERS_LIST: &str = "/grdr.api.tenancy.v1alpha1.UserService/ListUsers";
 const AUDIT_ROLE: &str = "auditor";
 const ADMIN_TOK: &str = SECOND_ADMIN_TOK;
 
+fn json_u64(v: &serde_json::Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        .unwrap()
+}
+
 struct Account {
     id: String,
     version: u64,
@@ -31,7 +37,7 @@ async fn create(app: &Router, roles: &[&str]) -> Account {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     Account {
         id: reply.body["account"]["id"].as_str().unwrap().to_owned(),
-        version: reply.body["account"]["version"].as_u64().unwrap(),
+        version: json_u64(&reply.body["account"]["version"]),
         token: reply.body["plaintextToken"].as_str().unwrap().to_owned(),
     }
 }
@@ -318,7 +324,7 @@ async fn secret_bearing_rpcs_are_no_store_and_dedupe_without_storing_tokens() {
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
     assert_eq!(first.headers[header::CACHE_CONTROL], "no-store");
     let first_id = first.body["account"]["id"].as_str().unwrap().to_owned();
-    let first_ver = first.body["account"]["version"].as_u64().unwrap();
+    let first_ver = json_u64(&first.body["account"]["version"]);
     let first_token = first.body["plaintextToken"].as_str().unwrap().to_owned();
 
     let second = call(
