@@ -36,7 +36,7 @@ use super::surfaces_types::DisclosureRecord;
 use super::{AppState, AuditActor, StoreData};
 
 #[path = "surfaces_comply_dsar.rs"]
-mod dsar;
+pub(crate) mod dsar;
 
 #[path = "surfaces_comply_ops.rs"]
 #[allow(dead_code)]

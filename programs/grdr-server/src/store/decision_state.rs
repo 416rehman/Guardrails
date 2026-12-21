@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use grdr_comply::HoldLifecycle;
 use grdr_core::detect;
 use grdr_model::eval::add_seconds;
 use grdr_model::{
@@ -94,13 +95,17 @@ fn is_review_item(receipt: &DecisionReceipt) -> bool {
     receipt.verdict != Verdict::Allow || receipt.mode_applied == Some(Mode::Watch)
 }
 
-fn owner_of<'a>(guard: &'a StoreData, receipt: &DecisionReceipt) -> &'a str {
+fn owner_opt<'a>(guard: &'a StoreData, receipt: &DecisionReceipt) -> Option<&'a str> {
     guard
         .respond
         .device_orgs
         .get(&receipt.device_id)
         .or_else(|| guard.respond.session_orgs.get(&receipt.session_id))
-        .map_or(crate::auth::DEFAULT_TENANT, String::as_str)
+        .map(String::as_str)
+}
+
+fn owner_of<'a>(guard: &'a StoreData, receipt: &DecisionReceipt) -> &'a str {
+    owner_opt(guard, receipt).unwrap_or(crate::auth::DEFAULT_TENANT)
 }
 
 /// The instant before which an organisation's decisions have aged out; `None` when it keeps
@@ -114,17 +119,86 @@ fn decision_cutoff(guard: &StoreData, org: &str, now: Timestamp) -> Option<Times
     (days > 0).then(|| add_seconds(now, -i64::from(days).saturating_mul(86_400)))
 }
 
-/// Keeps the newest routine decisions within `MAX_RETAINED_EVENTS` and every review item that is
-/// inside its organisation's decision retention window; the decisions it drops are recorded as
-/// a retention horizon so reads disclose the gap.
+fn has_any_active_hold(guard: &StoreData) -> bool {
+    guard.surfaces.compliance_by_org.values().any(|c| {
+        c.legal_holds
+            .iter()
+            .any(|h| h.lifecycle != HoldLifecycle::Released)
+    })
+}
+
+fn is_record_held(
+    guard: &StoreData,
+    org_id: Option<&str>,
+    session_id: &str,
+    device_id: &str,
+    user_id: Option<&str>,
+) -> bool {
+    let resolved_user = user_id.or_else(|| {
+        guard
+            .devices
+            .iter()
+            .find(|d| d.id == device_id)
+            .and_then(|d| d.user_id.as_deref())
+    });
+    let resolved_pseudonym = resolved_user.and_then(|uid| {
+        guard
+            .user_directory
+            .iter()
+            .find(|u| u.id == uid || u.email == uid || u.pseudonym_id == uid)
+            .map(|u| u.pseudonym_id.as_str())
+    });
+    let matches_hold = |h: &grdr_comply::Hold| {
+        h.lifecycle != HoldLifecycle::Released
+            && (h.scope.session_ids.iter().any(|s| s == session_id)
+                || resolved_user.is_some_and(|uid| h.scope.pseudonyms.iter().any(|p| p == uid))
+                || resolved_pseudonym
+                    .filter(|ps| !ps.is_empty())
+                    .is_some_and(|ps| h.scope.pseudonyms.iter().any(|p| p == ps)))
+    };
+    match org_id {
+        Some(org) => guard.compliance_for(org).is_some_and(|c| {
+            c.legal_holds
+                .iter()
+                .any(|h| h.organisation == org && matches_hold(h))
+        }),
+        None => guard
+            .surfaces
+            .compliance_by_org
+            .values()
+            .any(|c| c.legal_holds.iter().any(matches_hold)),
+    }
+}
+
+/// Keeps the newest routine decisions within `MAX_RETAINED_EVENTS`, every review item inside its
+/// organisation's decision retention window, and every record pinned by an active legal hold.
 pub(crate) fn trim_retained(guard: &mut StoreData) {
+    let enforce_holds = has_any_active_hold(guard);
     if guard.receipts.len() > MAX_RETAINED_EVENTS {
         let now = Timestamp::now();
+        let held_ids: HashSet<String> = if enforce_holds {
+            guard
+                .receipts
+                .iter()
+                .filter(|r| {
+                    is_record_held(
+                        guard,
+                        owner_opt(guard, r),
+                        &r.session_id,
+                        &r.device_id,
+                        None,
+                    )
+                })
+                .map(|r| r.receipt_id.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let mut excess = guard.receipts.len().saturating_sub(MAX_RETAINED_EVENTS);
         let mut dropped = Vec::new();
         let mut kept = Vec::with_capacity(guard.receipts.len());
         for receipt in std::mem::take(&mut guard.receipts) {
-            if excess > 0 && !is_review_item(&receipt) {
+            if excess > 0 && !is_review_item(&receipt) && !held_ids.contains(&receipt.receipt_id) {
                 excess = excess.saturating_sub(1);
                 dropped.push(receipt);
             } else {
@@ -137,6 +211,9 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
             let (aged, current): (Vec<_>, Vec<_>) = std::mem::take(&mut guard.receipts)
                 .into_iter()
                 .partition(|receipt| {
+                    if held_ids.contains(&receipt.receipt_id) {
+                        return false;
+                    }
                     let org = owner_of(guard, receipt);
                     let cutoff = *cutoffs
                         .entry(org.to_owned())
@@ -155,6 +232,7 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
                 .receipts
                 .iter()
                 .enumerate()
+                .filter(|(_, r)| !held_ids.contains(&r.receipt_id))
                 .map(|(i, r)| (i, drop_priority(r), r.decided_at))
                 .collect();
             order.sort_by_key(|(_, prio, at)| (*prio, *at));
@@ -163,7 +241,7 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
                 .take(overflow)
                 .map(|(i, _, _)| i)
                 .collect();
-            let mut kept = Vec::with_capacity(EMERGENCY_RETAINED_RECEIPTS_MAX);
+            let mut kept = Vec::with_capacity(guard.receipts.len().saturating_sub(evict.len()));
             for (i, receipt) in std::mem::take(&mut guard.receipts).into_iter().enumerate() {
                 if evict.contains(&i) {
                     dropped.push(receipt);
@@ -178,24 +256,49 @@ pub(crate) fn trim_retained(guard: &mut StoreData) {
                 .respond
                 .device_orgs
                 .get(&receipt.device_id)
-                .or_else(|| guard.respond.session_orgs.get(&receipt.session_id));
-            guard
-                .retained
-                .record(owner.map(String::as_str), receipt.decided_at, now);
+                .or_else(|| guard.respond.session_orgs.get(&receipt.session_id))
+                .map(String::as_str);
+            guard.retained.record(owner, receipt.decided_at, now);
         }
     }
     if guard.attempts.len() > MAX_RETAINED_EVENTS {
-        let referenced: HashSet<&str> = guard
+        let referenced: HashSet<String> = guard
             .receipts
             .iter()
             .filter(|receipt| is_review_item(receipt))
-            .map(|receipt| receipt.attempt_id.as_str())
+            .map(|receipt| receipt.attempt_id.clone())
             .collect();
+        let held_attempts: HashSet<String> = if enforce_holds {
+            guard
+                .attempts
+                .iter()
+                .filter(|attempt| {
+                    let owner = guard
+                        .respond
+                        .device_orgs
+                        .get(&attempt.device_id)
+                        .or_else(|| guard.respond.session_orgs.get(&attempt.session_id))
+                        .map(String::as_str);
+                    is_record_held(
+                        guard,
+                        owner,
+                        &attempt.session_id,
+                        &attempt.device_id,
+                        attempt.user_id.as_deref(),
+                    )
+                })
+                .map(|attempt| attempt.id.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let mut excess = guard.attempts.len().saturating_sub(MAX_RETAINED_EVENTS);
         let kept: Vec<_> = std::mem::take(&mut guard.attempts)
             .into_iter()
             .filter(|attempt| {
-                let drop = excess > 0 && !referenced.contains(attempt.id.as_str());
+                let drop = excess > 0
+                    && !referenced.contains(&attempt.id)
+                    && !held_attempts.contains(&attempt.id);
                 excess = excess.saturating_sub(usize::from(drop));
                 !drop
             })

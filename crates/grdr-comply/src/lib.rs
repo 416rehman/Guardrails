@@ -42,9 +42,10 @@ pub use exports::{
     resolve_default_retention,
 };
 pub use holds::{
-    CoApproverQuorumPolicy, DrillDownAuditRecord, ErasureOutcome, Hold, HoldCheckQuery,
-    HoldCheckResult, HoldLifecycle, HoldNotice, HoldReviewFinding, HoldScope, HoldsLedger,
-    PlaceHoldInput, validate_purpose_bound_drill_down, validate_works_council_quorum,
+    CoApproverQuorumPolicy, DEFAULT_MIN_APPROVERS, DrillDownAuditRecord, ErasureOutcome, Hold,
+    HoldCheckQuery, HoldCheckResult, HoldLifecycle, HoldNotice, HoldReviewFinding, HoldScope,
+    HoldsLedger, PlaceHoldInput, WORKS_COUNCIL_MIN_APPROVERS, required_quorum_count,
+    validate_purpose_bound_drill_down, validate_works_council_quorum,
 };
 pub use incident::{
     ClockAnchorKind, IncidentDeadline, IncidentFixtureInput, IncidentRegimeSpec,
@@ -64,10 +65,10 @@ pub use oscal_validate::{
 };
 pub use oversight::{
     AgentLadderSnapshot, ComputeLadderLevel, FiveEyesControlState, FiveEyesReport,
-    NcscContainmentReport, NetworkLadderLevel, OversightAssignment, OversightDecisionOutcome,
-    OversightEventInput, OversightQualityReport, QueueLatencySummary, RuleClassOversightStats,
-    compute_oversight_quality_report, evaluate_five_eyes_report, evaluate_ncsc_containment,
-    format_utc_quarter, render_oversight_markdown,
+    MIN_GROUP_SIZE_FOR_DISCLOSURE, NcscContainmentReport, NetworkLadderLevel, OversightAssignment,
+    OversightDecisionOutcome, OversightEventInput, OversightQualityReport, QueueLatencySummary,
+    RuleClassOversightStats, compute_oversight_quality_report, evaluate_five_eyes_report,
+    evaluate_ncsc_containment, format_utc_quarter, render_oversight_markdown,
 };
 pub use pack_loader::{
     LoadedCompliancePack, load_compliance_pack_from_dir, load_compliance_pack_with_trusted,

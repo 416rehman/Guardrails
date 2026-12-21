@@ -7,10 +7,12 @@
 
 use std::sync::Arc;
 
+use grdr_crypto::SigningKeypair;
 use grdr_model::CodedError;
 
 use crate::store::kv::DurableKv;
 
+use super::anchor::AuditAnchor;
 use super::archive::{VerifiedArchive, VerifiedSegment};
 use super::ledger::OperatorAuditRecord;
 use super::ledger_ops;
@@ -64,10 +66,11 @@ impl VerifiedArchive {
     pub(crate) fn history(
         &self,
         kv: &DurableKv,
-        public_key_b64: &str,
+        anchor: &AuditAnchor,
+        key: &SigningKeypair,
         cas_attempts: usize,
     ) -> Result<AuditHistory, CodedError> {
-        let verified = ledger_ops::verify_stored(kv, self, public_key_b64, cas_attempts)?;
+        let verified = ledger_ops::verify_stored(kv, self, anchor, key, cas_attempts)?;
         let mut archive = verified.archive;
         archive.reverse();
         Ok(AuditHistory {
