@@ -537,7 +537,8 @@ mod tests {
         let expected = "{\"allowManagedHooksOnly\":true}\n";
         std::fs::write(&target_file, "{\"tampered\":true}\n").unwrap();
 
-        let (exe, args) = if cfg!(windows) {
+        #[cfg(windows)]
+        let (exe, args) = {
             let ps = grdr_peer_os::trusted_windows_powershell().expect("trusted powershell");
             let script = format!(
                 "$p = '{}'; [System.IO.File]::WriteAllText($p, ('{{\"allowManagedHooksOnly\":true}}' + [char]10)); \
@@ -553,7 +554,9 @@ mod tests {
                     script,
                 ],
             )
-        } else {
+        };
+        #[cfg(not(windows))]
+        let (exe, args) = {
             let script = format!(
                 "printf '{{\"allowManagedHooksOnly\":true}}\\n' > '{}'; printf '{{\"agents\":[{{\"agent\":\"claude-code\",\"path\":\"{}\",\"status\":\"reconciled\",\"detail\":null}}]}}\\n'",
                 target_file.display(),
@@ -664,7 +667,8 @@ mod tests {
     #[test]
     fn worker_emitting_large_stderr_completes_without_pipe_deadlock() {
         let (root, state) = test_daemon_state("large-stderr");
-        let (exe, args) = if cfg!(windows) {
+        #[cfg(windows)]
+        let (exe, args) = {
             let ps = grdr_peer_os::trusted_windows_powershell().expect("trusted powershell");
             let script = "[Console]::Error.Write(('x' * 131072)); Write-Output '{\"agents\":[]}'";
             (
@@ -676,7 +680,9 @@ mod tests {
                     script.to_owned(),
                 ],
             )
-        } else {
+        };
+        #[cfg(not(windows))]
+        let (exe, args) = {
             let script = "awk 'BEGIN { for (i=0; i<131072; i++) printf \"x\" }' >&2; printf '{\"agents\":[]}\\n'";
             (
                 PathBuf::from("/bin/sh"),
