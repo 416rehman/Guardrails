@@ -21,12 +21,16 @@
 # storage.bus.url                     GRDR_NATS_URL
 # storage.bus.credentials_file        GRDR_NATS_CREDENTIALS_FILE   NATS .creds file for distributed
 # storage.outbox.key_file             GRDR_OUTBOX_KEY_FILE        32-byte key file for shared outbox
-# storage.object_store.dir            GRDR_OBJECT_STORE_DIR
-# storage.object_store.endpoint       GRDR_OBJECT_STORE_ENDPOINT
-# storage.object_store.bucket         GRDR_OBJECT_STORE_BUCKET
+# storage.object_store.dir            GRDR_OBJECT_STORE_DIR       lake in a directory; not with bucket
+# storage.object_store.endpoint       GRDR_OBJECT_STORE_ENDPOINT  S3-compatible endpoint
+# storage.object_store.bucket         GRDR_OBJECT_STORE_BUCKET    lake in this bucket; needs endpoint, region and server.data_dir
 # storage.object_store.backup_bucket  GRDR_BACKUP_BUCKET
 # storage.object_store.region         GRDR_OBJECT_STORE_REGION
 # storage.object_store.path_style     GRDR_OBJECT_STORE_PATH_STYLE
+# storage.object_store.prefix         GRDR_OBJECT_STORE_PREFIX    key prefix of the lake inside bucket
+# storage.object_store.credentials_file GRDR_OBJECT_STORE_CREDENTIALS_FILE  TOML file: access_key_id, secret_access_key, optional session_token
+#                                     Without the file, GRDR_OBJECT_STORE_ACCESS_KEY and GRDR_OBJECT_STORE_SECRET_KEY carry the values.
+#                                     The bucket's certificate chains to tls.ca_file.
 # keys.config_file                    GRDR_KEYS_CONFIG_FILE       JSON Keys back end settings; unset: the local root key in the state directory
 # tls.cert_file                       GRDR_TLS_CERT_FILE          paired with tls.key_file
 # tls.key_file                        GRDR_TLS_KEY_FILE           paired with tls.cert_file

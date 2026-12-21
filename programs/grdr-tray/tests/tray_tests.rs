@@ -83,10 +83,21 @@ fn tray_menu_places_status_pending_privacy_and_snooze_in_order() {
     assert_eq!(menu[0].id, "status");
     assert!(!menu[0].enabled);
     assert_eq!(menu[1].id, "pending-apr-demo-01");
+    assert!(!menu[1].label.contains("sandboxed"));
     assert!(matches!(
         menu[1].action,
         TrayAction::OpenApprovalPrompt { .. }
     ));
+
+    let mut sandboxed_tray = tray.clone();
+    sandboxed_tray.pending_approvals[0].requested_by = grdr_model::RequesterContainment::Contained;
+    let sandboxed_menu = build_tray_menu(
+        &sandboxed_tray,
+        Locale::EnUs,
+        false,
+        &embedded_limits().expect("limits"),
+    );
+    assert!(sandboxed_menu[1].label.contains("sandboxed"));
 
     let privacy_idx = menu
         .iter()
@@ -118,6 +129,7 @@ fn notification_budget_coalesces_and_throttles_duplicate_block_toasts() {
             reference: "r1".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credential stores".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
         NotificationCandidate {
             rule_id: "essentials.cred-store.read".to_owned(),
@@ -127,6 +139,7 @@ fn notification_budget_coalesces_and_throttles_duplicate_block_toasts() {
             reference: "r2".to_owned(),
             is_shown_in_prompt: false,
             rule_title: "Guard credential stores".to_owned(),
+            requested_by: grdr_model::RequesterContainment::Standard,
         },
     ];
     let limits = embedded_limits().expect("limits");

@@ -109,7 +109,7 @@ impl Bucket {
             ("GET", true) if q.contains_key("versions") => {
                 self.list_versions(prefix, q.get("key-marker").zip(q.get("version-id-marker")))
             }
-            ("GET", true) => self.list(prefix),
+            ("GET", true) => self.list(prefix, q.get("max-keys").and_then(|v| v.parse().ok())),
             ("POST", false) if q.contains_key("uploads") => {
                 let id = format!("up-{}", self.uploads.len().checked_add(1).unwrap());
                 self.uploads.insert(id.clone(), BTreeMap::new());
@@ -197,16 +197,21 @@ impl Bucket {
         }
     }
 
-    fn list(&self, prefix: &str) -> Reply {
+    fn list(&self, prefix: &str, max_keys: Option<usize>) -> Reply {
         let mut xml = String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
+        let mut count = 0usize;
         for (key, versions) in &self.objects {
             if let Some((_, Some(bytes))) = versions.last()
                 && key.starts_with(prefix)
             {
+                if max_keys.is_some_and(|limit| count >= limit) {
+                    break;
+                }
                 xml.push_str(&format!(
                     "<Contents><Key>{key}</Key><Size>{}</Size></Contents>",
                     bytes.len()
                 ));
+                count = count.saturating_add(1);
             }
         }
         xml.push_str("</ListBucketResult>");
@@ -341,6 +346,45 @@ fn store(endpoint: &str) -> S3BlobStore {
     .with_allow_insecure_loopback_http()
     .with_key_prefix("guardrails/lake");
     S3BlobStore::connect(cfg).unwrap()
+}
+
+#[test]
+fn strict_listing_and_has_any_key_surface_non_conforming_objects() {
+    use grdr_ports::{CODE_BLOB_IO, OrgId, TenantCtx, TenantRelPath};
+
+    let (endpoint, bucket) = start_with(Bucket {
+        versioning: true,
+        ..Bucket::default()
+    });
+    {
+        let mut b = bucket.lock().unwrap();
+        b.store(
+            "guardrails/lake/org=org-1/spaced name.json",
+            Some(b"bad".to_vec()),
+        );
+        b.store("guardrails/lake/org=org-1/valid.json", Some(b"ok".to_vec()));
+    }
+    let s3 = store(&endpoint);
+    let ctx = TenantCtx::single(OrgId::new("org-1").unwrap());
+    let all = TenantRelPath::parse_prefix("").unwrap();
+
+    assert!(s3.has_any_key(&ctx, &all).unwrap());
+    let err = s3.list_strict(&ctx, &all).unwrap_err();
+    assert_eq!(err.code, CODE_BLOB_IO);
+    assert!(err.message.contains("spaced name.json"), "{}", err.message);
+
+    let (endpoint2, bucket2) = start_with(Bucket {
+        versioning: true,
+        fault: Fault::IgnoresPrefix,
+        ..Bucket::default()
+    });
+    bucket2
+        .lock()
+        .unwrap()
+        .store("other-prefix/stray.json", Some(b"x".to_vec()));
+    let err = store(&endpoint2).list_strict(&ctx, &all).unwrap_err();
+    assert_eq!(err.code, CODE_BLOB_IO);
+    assert!(err.message.contains("stray.json"), "{}", err.message);
 }
 
 #[test]

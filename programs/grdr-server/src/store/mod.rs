@@ -35,6 +35,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+mod lake_blobs;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;
 mod operator_realm;

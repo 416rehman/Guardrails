@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use grdr_ports::ProfileKind;
-use grdr_server_config::{BootReferences, DatabaseReferences};
+use grdr_server_config::{BootReferences, ClusterLake, DatabaseReferences};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -121,6 +121,18 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
         }
     };
     let profile = boot.profile;
+    let lake = match boot.resolve_s3_lake(
+        &env,
+        ca_pem.as_deref(),
+        &crate::boot_config::verify_boot_file_trust,
+    ) {
+        Ok(Some(s3)) => Some(ClusterLake::S3(s3)),
+        Ok(None) => boot.object_store.dir.take().map(ClusterLake::Dir),
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid object-store configuration");
+            return ExitCode::FAILURE;
+        }
+    };
     let backend = match StorageBackend::from_profile_flags(
         profile,
         args.memory,
@@ -128,7 +140,7 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
         database_dsn,
         operator_database_dsn,
         boot.bus_url.take(),
-        boot.object_store.dir.take(),
+        lake,
     ) {
         Ok(b) => b,
         Err(err) => {
@@ -136,6 +148,29 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
             return ExitCode::FAILURE;
         }
     };
+    if let Some(endpoint) = boot
+        .object_store
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|endpoint| !endpoint.is_empty())
+    {
+        let policy_check = backend.transport_policy().and_then(|policy| {
+            policy.check(
+                grdr_ports::transport::BackendConnection::S3,
+                grdr_ports::transport::s3_endpoint_verification(endpoint),
+            )
+        });
+        if let Err(err) = policy_check {
+            error!(
+                code = %err.code,
+                message = %err.message,
+                next_step = %err.next_step,
+                "Invalid object-store transport configuration"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
     if args.postgres_migration_dsn_stdin
         && let Err(err) = backend.migrate_postgres_from_stdin(ca_pem.as_deref())
     {
