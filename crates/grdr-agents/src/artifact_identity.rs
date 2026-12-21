@@ -7,6 +7,8 @@
 use grdr_crypto::domain_sha256_digest;
 use grdr_model::{ArtifactKind, ArtifactScope};
 
+use crate::artifact_tables::{kind_row, scope_row};
+
 const IDENTITY_DOMAIN: &str = "grdr.artifact.identity";
 const ID_DIGEST_BYTES: usize = 16;
 const BASE32_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz234567";
@@ -24,29 +26,12 @@ pub(crate) fn artifact_id(
     route: &str,
     item: &str,
 ) -> String {
-    let payload = [kind_tag(kind), scope_tag(scope), route, item].join("\0");
+    let kind_tag = kind_row(kind).map_or("oth", |(_, tag)| tag);
+    let scope_tag = scope_row(scope).map_or("usr", |(_, tag)| tag);
+    let payload = [kind_tag, scope_tag, route, item].join("\0");
     let digest = domain_sha256_digest(IDENTITY_DOMAIN, payload.as_bytes());
     let head: Vec<u8> = digest.iter().copied().take(ID_DIGEST_BYTES).collect();
     format!("{}_{}", id_prefix(kind), encode_base32(&head))
-}
-
-pub(crate) fn kind_tag(kind: ArtifactKind) -> &'static str {
-    match kind {
-        ArtifactKind::Skill => "skl",
-        ArtifactKind::Rule => "rul",
-        ArtifactKind::Plugin => "plg",
-        ArtifactKind::Command => "cmd",
-        ArtifactKind::Subagent => "sub",
-        ArtifactKind::Other => "oth",
-    }
-}
-
-fn scope_tag(scope: ArtifactScope) -> &'static str {
-    match scope {
-        ArtifactScope::User => "usr",
-        ArtifactScope::Workspace => "ws",
-        ArtifactScope::Managed => "mng",
-    }
 }
 
 fn id_prefix(kind: ArtifactKind) -> &'static str {

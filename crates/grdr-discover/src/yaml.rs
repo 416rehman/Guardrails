@@ -6,7 +6,10 @@
 use std::fmt;
 
 use grdr_model::CodedError;
-pub use grdr_model::yaml::YamlValue;
+pub use grdr_model::yaml::{
+    YamlValue, split_map_key, strip_unquoted_comment, unescape_double_quoted_scalar,
+    unescape_single_quoted_scalar,
+};
 
 pub const CODE_YAML_INVALID: &str = "GRDR-DETECT-0001";
 

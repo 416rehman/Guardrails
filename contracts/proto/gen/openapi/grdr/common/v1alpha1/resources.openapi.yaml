@@ -295,12 +295,6 @@ components:
           type: boolean
           title: pinned
           description: True when pinned by policy or digest.
-        riskFlags:
-          type: array
-          items:
-            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactRiskFlag'
-          title: risk_flags
-          description: Automated risk flags detected on inspection.
         deviceId:
           type: string
           title: device_id
@@ -331,6 +325,12 @@ components:
             type: string
           title: source_agents
           description: Every agent harness whose route leads to this artifact, sorted by name.
+        riskSignals:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.ArtifactRiskSignal'
+          title: risk_signals
+          description: Rules of the artifact-inspection pack that matched the artifact.
       title: ArtifactEntry
       additionalProperties: false
       description: Discovered agent artifact such as a skill, rule, plugin, command, or subagent.
@@ -346,16 +346,24 @@ components:
         - ARTIFACT_KIND_SUBAGENT
         - ARTIFACT_KIND_OTHER
       description: Type of AI coding artifact discovered on an endpoint.
-    grdr.common.v1alpha1.ArtifactRiskFlag:
-      type: string
-      title: ArtifactRiskFlag
-      enum:
-        - ARTIFACT_RISK_FLAG_UNSPECIFIED
-        - ARTIFACT_RISK_FLAG_HAS_SCRIPTS
-        - ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS
-        - ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION
-        - ARTIFACT_RISK_FLAG_UNPINNED_DIGEST
-      description: Risk indicator attached to a discovered artifact.
+    grdr.common.v1alpha1.ArtifactRiskSignal:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Pack rule identifier, for example `has-scripts`; policy reads it as a set member.
+        severity:
+          title: severity
+          description: Severity the pack declares for the rule.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.FindingSeverity'
+        message:
+          type: string
+          title: message
+          description: Text the pack declares for the rule, shown to the person reviewing the artifact.
+      title: ArtifactRiskSignal
+      additionalProperties: false
+      description: One rule of the artifact-inspection pack that matched an artifact.
     grdr.common.v1alpha1.ArtifactScope:
       type: string
       title: ArtifactScope
@@ -721,6 +729,16 @@ components:
       title: DiscoveredAgent
       additionalProperties: false
       description: AI coding agent discovered on an endpoint device.
+    grdr.common.v1alpha1.FindingSeverity:
+      type: string
+      title: FindingSeverity
+      enum:
+        - FINDING_SEVERITY_UNSPECIFIED
+        - FINDING_SEVERITY_LOW
+        - FINDING_SEVERITY_MEDIUM
+        - FINDING_SEVERITY_HIGH
+        - FINDING_SEVERITY_CRITICAL
+      description: Severity level of a finding or incident.
     grdr.common.v1alpha1.Grant:
       type: object
       properties:

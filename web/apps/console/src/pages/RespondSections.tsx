@@ -10,6 +10,7 @@ import {
   type Device,
   type GrantScope,
   type Incident,
+  type StepUpMutationOptions,
 } from "@grdr/api";
 import { capitalizeLabel, presentIncidentSummary, presentIncidentTitle } from "@grdr/i18n";
 import { ApprovalCard, EntityLink, type EntityTarget, SessionLabelBadge } from "@grdr/kit";
@@ -29,6 +30,11 @@ import {
 import { CursorPagerBar } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
 import type { ConsoleSearchParams } from "../searchSchema";
+import {
+  ApprovalStepUpDialog,
+  RESPOND_APPROVAL_NOTE,
+  type PendingApprovalAction,
+} from "./ApprovalStepUpDialog";
 
 function deviceOsFor(devices: Device[], deviceId: string, deviceName: string): string | undefined {
   return devices.find((d) => d.id === deviceId || d.hostname === deviceName)?.os;
@@ -48,11 +54,12 @@ export function PendingApprovalsSection({
   refreshKey: number;
   urlSearch?: ConsoleSearchParams;
   onUpdateSearch?: (patch: Partial<ConsoleSearchParams>) => void;
-  onAllow: (id: string, scope: GrantScope) => Promise<void>;
+  onAllow: (id: string, scope: GrantScope, opts?: StepUpMutationOptions) => Promise<void>;
   onDeny: (id: string) => Promise<void>;
   onOpenEntity?: (target: EntityTarget) => void;
   onExplainReceipt?: (reference: string) => void;
 }) {
+  const [pendingApproval, setPendingApproval] = useState<PendingApprovalAction | null>(null);
   const approvalsPage = useServerPage<ApprovalRequest>(
     api.listApprovalsPage,
     'status = "pending"',
@@ -83,6 +90,7 @@ export function PendingApprovalsSection({
   const totalCount = approvalsPage.pageInfo.total_size_estimate || pending.length;
 
   return (
+    <>
     <Card padding={3}>
       <VStack gap={3}>
         <HStack justify="between" align="center" style={{ flexWrap: "wrap", gap: 8 }}>
@@ -119,7 +127,9 @@ export function PendingApprovalsSection({
                 deviceOs={deviceOsFor(devices, req.device_id, req.device_name)}
                 target={req.target}
                 reason={req.reason}
-                onAllow={onAllow}
+                onAllow={async (_id, scope) => {
+                  setPendingApproval({ approval: req, scope, note: RESPOND_APPROVAL_NOTE });
+                }}
                 onDeny={onDeny}
                 onOpenEntity={onOpenEntity}
                 onWhy={onExplainReceipt}
@@ -140,6 +150,12 @@ export function PendingApprovalsSection({
         />
       </VStack>
     </Card>
+    <ApprovalStepUpDialog
+      action={pendingApproval}
+      onClose={() => setPendingApproval(null)}
+      onSubmit={(action, opts) => onAllow(action.approval.id, action.scope, opts)}
+    />
+    </>
   );
 }
 
