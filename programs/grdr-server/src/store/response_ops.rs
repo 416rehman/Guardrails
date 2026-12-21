@@ -17,9 +17,7 @@ use crate::auth::AuthContext;
 
 use super::AppState;
 use super::kv::{Expect, tenant_key, tenant_prefix};
-use super::surfaces_exports::{
-    OutboxMode, org_owns_device, org_owns_finding, org_owns_record, owns_unassigned,
-};
+use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_finding, owns_unassigned};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
 
