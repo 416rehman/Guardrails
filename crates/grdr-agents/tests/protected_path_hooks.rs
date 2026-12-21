@@ -105,6 +105,12 @@ mod suite {
         }
     }
 
+    fn temp_home(tag: &str) -> std::path::PathBuf {
+        let raw = std::env::temp_dir().join(format!("grdr-{tag}-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&raw).expect("mkdir");
+        fs::canonicalize(&raw).expect("canonicalize temp home")
+    }
+
     #[test]
     fn catalogue_classifies_search_edit_web_task_skill_and_unknown_tools() {
         for (tool, input, expected) in [
@@ -135,7 +141,7 @@ mod suite {
 
     #[test]
     fn stale_matcher_and_missing_events_are_reported_and_repaired() {
-        let home = std::env::temp_dir().join(format!("grdr-stale-hook-{}", uuid::Uuid::now_v7()));
+        let home = temp_home("stale-hook");
         let state_dir = home.join(".local/state/grdr");
         let claude_dir = home.join(".claude");
         fs::create_dir_all(&claude_dir).expect("mkdir");
@@ -294,7 +300,7 @@ mod suite {
 
     #[test]
     fn retired_event_only_hooks_report_outdated_never_effective() {
-        let home = std::env::temp_dir().join(format!("grdr-retired-hook-{}", uuid::Uuid::now_v7()));
+        let home = temp_home("retired-hook");
         let claude_dir = home.join(".claude");
         fs::create_dir_all(&claude_dir).expect("mkdir");
         fs::write(
