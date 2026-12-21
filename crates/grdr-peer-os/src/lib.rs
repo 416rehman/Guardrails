@@ -60,9 +60,11 @@ mod win_cmdline;
 pub mod win_job;
 #[cfg(windows)]
 mod win_owner;
+pub mod win_package;
 pub mod win_peer;
 #[cfg(windows)]
 mod win_proc;
+pub mod win_session_host;
 #[cfg(windows)]
 mod win_spool_acl;
 #[cfg(windows)]
