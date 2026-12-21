@@ -173,6 +173,16 @@ jobs:
             pkg="${pkg//$'\r'/}"
             [ -n "$mpath" ] && cargo build --release --locked --manifest-path "$mpath" -p "$pkg" --target "$target" --target-dir target
           done < <(python3 -I -B deploy/release/release_tools.py list-packages --installer deb --scope standalone)
+      - name: Stage WSL2 guest helper for Windows MSI smoke
+        run: |
+          wsl_guest_stage="dist-packages/wsl-guest-stage"
+          rm -rf "$wsl_guest_stage"
+          node deploy/packaging/wix/build-wsl-guest.mjs --out-dir "$wsl_guest_stage" --platform x64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wsl-guest-stage
+          path: dist-packages/wsl-guest-stage
+          if-no-files-found: error
       - name: Build the smoke and next-patch .deb and .rpm installers from this tree
         env:
           NFPM_DIR: ${{ steps.nfpm.outputs.path }}
@@ -211,7 +221,8 @@ jobs:
 
   package-smoke-windows:
     name: package-smoke (windows msi)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    needs: [package-smoke-linux]
+    if: always() && !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)
     runs-on: windows-2025
     timeout-minutes: 45
     permissions:
@@ -266,6 +277,11 @@ jobs:
             pkg="${pkg//$'\r'/}"
             [ -n "$mpath" ] && cargo build --release --locked --manifest-path "$mpath" -p "$pkg" --target "$target" --target-dir target
           done < <("$PY" -I -B deploy/release/release_tools.py list-packages --installer msi --scope standalone)
+      - name: Download staged WSL2 guest helper from Linux job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wsl-guest-stage
+          path: dist-packages/wsl-guest-stage
       - name: Build the smoke and next-patch .msi installers from this tree with pinned WiX v5
         env:
           PY: ${{ steps.meta.outputs.py_bin }}
@@ -275,9 +291,6 @@ jobs:
           target="x86_64-pc-windows-msvc"
           bin_dir="target/${target}/release"
           wsl_guest_stage="dist-packages/wsl-guest-stage"
-          rm -rf "$wsl_guest_stage"
-          "$PY" -I -B deploy/release/release_tools.py ensure-rust-target --target x86_64-unknown-linux-musl
-          node deploy/packaging/wix/build-wsl-guest.mjs --out-dir "$wsl_guest_stage" --platform x64
           mkdir -p dist-packages/windows-old dist-packages/windows-new
           "$PY" -I -B deploy/packaging/package_tools.py build-msi --version "$VERSION_OLD" --arch x64 --target "$target" --bin-dir "$bin_dir" --wsl-guest-stage-dir "$wsl_guest_stage" --out-dir dist-packages/windows-old
           "$PY" -I -B deploy/packaging/package_tools.py build-msi --version "$VERSION_NEW" --arch x64 --target "$target" --bin-dir "$bin_dir" --wsl-guest-stage-dir "$wsl_guest_stage" --out-dir dist-packages/windows-new
