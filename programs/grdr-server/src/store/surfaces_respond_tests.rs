@@ -574,7 +574,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         operator_postgres_dsn: "postgres://grdr_operator:pw@127.0.0.1:5432/grdr"
             .to_owned()
             .into(),
-        object_store_dir: shared_dir.path().to_path_buf(),
+        lake: grdr_server_config::ClusterLake::Dir(shared_dir.path().to_path_buf()),
         state_dir: shared_dir.path().join("node-a"),
     };
     let ha_b = StorageBackend::Ha {
@@ -582,7 +582,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         operator_postgres_dsn: "postgres://grdr_operator:pw@127.0.0.1:5432/grdr"
             .to_owned()
             .into(),
-        object_store_dir: shared_dir.path().to_path_buf(),
+        lake: grdr_server_config::ClusterLake::Dir(shared_dir.path().to_path_buf()),
         state_dir: shared_dir.path().join("node-b"),
     };
     let cluster_kp = SigningKeypair::generate().unwrap();
