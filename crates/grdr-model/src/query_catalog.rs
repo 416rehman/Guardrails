@@ -225,9 +225,9 @@ const ENTITY_CATALOG: &[RawEntitySpec<'_>] = &[
                 false,
             ),
             (
-                "risk_flags",
+                "risk_rules",
                 SchemaDataClass::Metadata,
-                "Static metadata risk flags",
+                "Artifact-inspection rules that matched",
                 false,
             ),
             (
