@@ -344,10 +344,6 @@ export function presentArtifactScope(scope: string, locale?: LocaleCode): string
   return presentByEnum("ArtifactScope", scope, locale);
 }
 
-export function presentArtifactRiskFlag(flag: string, locale?: LocaleCode): string {
-  return presentByEnum("ArtifactRiskFlag", flag, locale);
-}
-
 export function presentApprovalGrade(grade: string, locale?: LocaleCode): string {
   return presentByEnum("ApprovalGrade", grade, locale);
 }
