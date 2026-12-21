@@ -509,6 +509,8 @@ mod engine_session_cap_tests;
 #[cfg(test)]
 mod schedule_tests;
 #[cfg(test)]
+mod skill_rules_tests;
+#[cfg(test)]
 mod tests_mcp_approval;
 #[cfg(test)]
 mod tests_wave1;

@@ -68,9 +68,7 @@ pub struct SkillRequestMeta {
     pub id: String,
     pub kind: String,
     pub digest_pinned: bool,
-    pub has_scripts: bool,
-    pub requests_broad_tools: bool,
-    pub bidi_obfuscation: bool,
+    pub risk_rules: BTreeSet<String>,
     pub classes: BTreeSet<String>,
 }
 
