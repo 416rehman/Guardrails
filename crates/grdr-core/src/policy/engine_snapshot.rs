@@ -469,10 +469,11 @@ impl Engine {
             return;
         }
         let written_opt = {
+            let tuned_rules = self.session_rules.clone();
             let session_entry = self
                 .sessions
                 .entry(state_key.to_owned())
-                .or_insert_with(|| SessionRuleState::new(state_key.to_owned()));
+                .or_insert_with(|| SessionRuleState::with_rules(state_key, tuned_rules));
             if session_entry.parent_session_id.is_none()
                 && let Some(parent) = parent_session_id
                 && !parent.is_empty()

@@ -55,6 +55,8 @@ impl AppState {
             let mut sess_state = session::replay_session_states(&staged.attempts, &staged.receipts)
                 .remove(&attempt.session_id)
                 .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
+            sess_state.tuned_rules =
+                super::rule_tunables::tuned_session_rules(&staged, &org_id, &attempt.device_id);
             let mut receipt = {
                 let packs = staged.packs_for(&org_id).to_vec();
                 let containments = staged.containments_for(&org_id).to_vec();

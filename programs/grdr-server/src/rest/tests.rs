@@ -1483,13 +1483,18 @@ async fn rest_confirmation_bypasses_containment_release_idempotency_and_hardenin
             Vec::new(),
         ),
     ] {
+        let tok = if uri.starts_with("/v1/findings/") {
+            "responder"
+        } else {
+            "human-admin"
+        };
         let resp = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(method)
                     .uri(uri)
-                    .header(header::AUTHORIZATION, "Bearer human-admin")
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
                     .header(PREVIEW_HEADER, "true")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(body))

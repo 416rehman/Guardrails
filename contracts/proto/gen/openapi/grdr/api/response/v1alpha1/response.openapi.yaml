@@ -4,6 +4,45 @@ info:
   description: API documentation for grdr.api.response.v1alpha1
   version: 1.0.0
 paths:
+  /grdr.api.response.v1alpha1.ResponseService/CreateSuppression:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: CreateSuppression
+      description: Creates a scoped, expiring rule suppression applied at detection time.
+      operationId: grdr.api.response.v1alpha1.ResponseService.CreateSuppression
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.CreateSuppressionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.CreateSuppressionResponse'
   /grdr.api.response.v1alpha1.ResponseService/DecideApproval:
     post:
       tags:
@@ -43,6 +82,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.response.v1alpha1.DecideApprovalResponse'
+  /grdr.api.response.v1alpha1.ResponseService/DeleteSuppression:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: DeleteSuppression
+      description: Removes a scoped suppression so future matches raise findings again.
+      operationId: grdr.api.response.v1alpha1.ResponseService.DeleteSuppression
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.DeleteSuppressionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.DeleteSuppressionResponse'
   /grdr.api.response.v1alpha1.ResponseService/ListApprovals:
     get:
       tags:
@@ -563,6 +641,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListIncidentsResponse'
+  /grdr.api.response.v1alpha1.ResponseService/ListSuppressions:
+    get:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListSuppressions
+      description: Lists scoped, expiring detection suppressions.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListSuppressions.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListSuppressionsRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListSuppressionsResponse'
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: ListSuppressions
+      description: Lists scoped, expiring detection suppressions.
+      operationId: grdr.api.response.v1alpha1.ResponseService.ListSuppressions
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListSuppressionsRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.ListSuppressionsResponse'
   /grdr.api.response.v1alpha1.ResponseService/ReleaseContainment:
     post:
       tags:
@@ -602,6 +784,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.response.v1alpha1.ReleaseContainmentResponse'
+  /grdr.api.response.v1alpha1.ResponseService/RenewSuppression:
+    post:
+      tags:
+        - grdr.api.response.v1alpha1.ResponseService
+      summary: RenewSuppression
+      description: Renews an existing scoped suppression with a fresh expiry and audited reason.
+      operationId: grdr.api.response.v1alpha1.ResponseService.RenewSuppression
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.response.v1alpha1.RenewSuppressionRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.response.v1alpha1.RenewSuppressionResponse'
   /grdr.api.response.v1alpha1.ResponseService/SetContainment:
     post:
       tags:
@@ -778,6 +999,63 @@ components:
         - proto
         - json
       description: Define which encoding or 'Message-Codec' to use
+    google.protobuf.Timestamp:
+      type: string
+      examples:
+        - "2023-01-15T01:30:15.01Z"
+        - "2024-12-25T12:00:00Z"
+      format: date-time
+      description: A point in time in RFC 3339 format, with up to nanosecond precision. Output uses UTC (`Z`); input may use an offset from UTC.
+    grdr.api.response.v1alpha1.CreateSuppressionRequest:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Rule identifier to suppress.
+        scope:
+          title: scope
+          description: Required narrowing match scope (observable, agent type, group, or device).
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.SuppressionScope'
+        justification:
+          type: string
+          title: justification
+          description: Required written justification.
+        expiresAt:
+          title: expires_at
+          description: Mandatory expiry timestamp within configured maximum days.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        owner:
+          type:
+            - string
+            - "null"
+          title: owner
+          description: Optional owning team or operator pseudonym; defaults to caller identity.
+        approverId:
+          type:
+            - string
+            - "null"
+          title: approver_id
+          description: Optional independent approver pseudonym.
+        receiptRef:
+          type:
+            - string
+            - "null"
+          title: receipt_ref
+          description: Optional receipt reference; server resolves raw target observable inside caller tenant.
+      title: CreateSuppressionRequest
+      additionalProperties: false
+      description: Request for CreateSuppression.
+    grdr.api.response.v1alpha1.CreateSuppressionResponse:
+      type: object
+      properties:
+        suppression:
+          title: suppression
+          description: Created scoped suppression record.
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.Suppression'
+      title: CreateSuppressionResponse
+      additionalProperties: false
+      description: Response for CreateSuppression.
     grdr.api.response.v1alpha1.DecideApprovalRequest:
       type: object
       properties:
@@ -820,6 +1098,27 @@ components:
       title: DecideApprovalResponse
       additionalProperties: false
       description: Response for DecideApproval.
+    grdr.api.response.v1alpha1.DeleteSuppressionRequest:
+      type: object
+      properties:
+        suppressionId:
+          type: string
+          title: suppression_id
+          description: Identifier of the suppression to remove.
+        reason:
+          type:
+            - string
+            - "null"
+          title: reason
+          description: Optional operator rationale recorded in audit logs.
+      title: DeleteSuppressionRequest
+      additionalProperties: false
+      description: Request for DeleteSuppression.
+    grdr.api.response.v1alpha1.DeleteSuppressionResponse:
+      type: object
+      title: DeleteSuppressionResponse
+      additionalProperties: false
+      description: Response for DeleteSuppression.
     grdr.api.response.v1alpha1.ListApprovalsRequest:
       type: object
       properties:
@@ -1030,6 +1329,38 @@ components:
       title: ListIncidentsResponse
       additionalProperties: false
       description: Response for ListIncidents.
+    grdr.api.response.v1alpha1.ListSuppressionsRequest:
+      type: object
+      properties:
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Optional rule identifier filter.
+        includeExpired:
+          type: boolean
+          title: include_expired
+          description: Include expired suppressions when true; defaults to active only.
+      title: ListSuppressionsRequest
+      additionalProperties: false
+      description: Request for ListSuppressions.
+    grdr.api.response.v1alpha1.ListSuppressionsResponse:
+      type: object
+      properties:
+        suppressions:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.finding.v1alpha1.Suppression'
+          title: suppressions
+          description: Matching scoped detection suppressions.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListSuppressionsResponse
+      additionalProperties: false
+      description: Response for ListSuppressions.
     grdr.api.response.v1alpha1.ReleaseContainmentRequest:
       type: object
       properties:
@@ -1054,6 +1385,40 @@ components:
       title: ReleaseContainmentResponse
       additionalProperties: false
       description: Response for ReleaseContainment.
+    grdr.api.response.v1alpha1.RenewSuppressionRequest:
+      type: object
+      properties:
+        suppressionId:
+          type: string
+          title: suppression_id
+          description: Identifier of the suppression to renew.
+        expiresAt:
+          title: expires_at
+          description: New mandatory expiry timestamp within configured maximum days from now.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        justification:
+          type: string
+          title: justification
+          description: Required written justification for the renewal.
+        approverId:
+          type:
+            - string
+            - "null"
+          title: approver_id
+          description: Optional independent approver pseudonym for the renewal.
+      title: RenewSuppressionRequest
+      additionalProperties: false
+      description: Request for RenewSuppression.
+    grdr.api.response.v1alpha1.RenewSuppressionResponse:
+      type: object
+      properties:
+        suppression:
+          title: suppression
+          description: Renewed suppression record.
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.Suppression'
+      title: RenewSuppressionResponse
+      additionalProperties: false
+      description: Response for RenewSuppression.
     grdr.api.response.v1alpha1.SetContainmentRequest:
       type: object
       properties:
@@ -1786,6 +2151,101 @@ components:
         - SESSION_LABEL_REPEATED_DENIALS
         - SESSION_LABEL_TAINTED_EXFIL_RISK
       description: Behavioural classification labels attached to a session or incident.
+    grdr.finding.v1alpha1.Suppression:
+      type: object
+      properties:
+        suppressionId:
+          type: string
+          title: suppression_id
+          description: Unique suppression identifier.
+        ruleId:
+          type: string
+          title: rule_id
+          description: Suppressed rule identifier.
+        scopeDigest:
+          type: string
+          title: scope_digest
+          description: Digest of matching target/program scope.
+        owner:
+          type: string
+          title: owner
+          description: Owning team or approver pseudonym.
+        justification:
+          type: string
+          title: justification
+          description: Required written justification.
+        expiresAt:
+          title: expires_at
+          description: Mandatory expiry timestamp (suppressions never last forever).
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        orgId:
+          type: string
+          title: org_id
+          description: Owning organisation identifier.
+        scope:
+          title: scope
+          description: Explicit narrowing match scope (observable, agent type, group, or device).
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.SuppressionScope'
+        createdAt:
+          title: created_at
+          description: Creation timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        renewedAt:
+          title: renewed_at
+          description: Most recent renewal timestamp, when renewed.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        renewalCount:
+          type: integer
+          title: renewal_count
+          description: Number of audited renewals recorded for this suppression.
+        suppressedCount:
+          type: string
+          title: suppressed_count
+          format: int64
+          description: Count of detection matches suppressed while active.
+        lastMatchedAt:
+          title: last_matched_at
+          description: Latest timestamp when this suppression matched a detection event.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        approverId:
+          type:
+            - string
+            - "null"
+          title: approver_id
+          description: Independent approver pseudonym when distinct approval is recorded.
+      title: Suppression
+      additionalProperties: false
+      description: Scoped, owned rule suppression record with mandatory expiration (D-54).
+    grdr.finding.v1alpha1.SuppressionScope:
+      type: object
+      properties:
+        observable:
+          type:
+            - string
+            - "null"
+          title: observable
+          description: Specific file path, host, command token, or other indicator to suppress.
+        agentType:
+          type:
+            - string
+            - "null"
+          title: agent_type
+          description: Specific agent type or harness identifier.
+        groupId:
+          type:
+            - string
+            - "null"
+          title: group_id
+          description: Specific device or workspace group identifier.
+        deviceId:
+          type:
+            - string
+            - "null"
+          title: device_id
+          description: Specific endpoint device identifier.
+      title: SuppressionScope
+      additionalProperties: false
+      description: Narrowing match scope for a rule suppression; at least one field must be set.
 security: []
 tags:
   - name: grdr.api.response.v1alpha1.ResponseService
