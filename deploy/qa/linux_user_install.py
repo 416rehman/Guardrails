@@ -501,10 +501,11 @@ def _dist_repository_uri(dist_orig: dict[str, Any], oidc: dict[str, str]) -> str
     repo_slug = oidc["repository"].strip("/")
     if "://" in repo_slug:
         return repo_slug
-    origin_parsed = urlsplit(str(dist_orig["endpoints"]["release_origin"]).strip())
+    targets_origin = ct.dist_targets_origin(dist_orig)
+    origin_parsed = urlsplit(targets_origin)
     if not origin_parsed.scheme or not origin_parsed.netloc:
         raise ValueError(
-            f"dist.toml endpoints.release_origin missing scheme or host: {dist_orig['endpoints']['release_origin']!r}"
+            f"dist.toml targets update source missing scheme or host: {targets_origin!r}"
         )
     return f"{origin_parsed.scheme}://{origin_parsed.netloc}/{repo_slug}"
 
@@ -591,9 +592,10 @@ def _prepare_release_staging(
         qa_troot.write_bytes((json.dumps(trusted_root_doc, indent=2) + "\n").encode("utf-8"))
 
         dist_raw = (ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8").replace("\r\n", "\n")
+        targets_origin = ct.dist_targets_origin(dist_orig)
         dist_raw = dist_raw.replace(
-            f'release_origin = "{dist_orig["endpoints"]["release_origin"]}"',
-            'release_origin = "file:///var/tmp/grdr-qa/valid"',
+            f'uri = "{targets_origin}"',
+            'uri = "file:///var/tmp/grdr-qa/valid"',
         )
         dist_raw = dist_raw.replace(
             f'trusted_root_path = "{dist_orig["trust"]["trusted_root_path"]}"',
