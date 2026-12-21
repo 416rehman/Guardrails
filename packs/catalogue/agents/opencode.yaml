@@ -32,7 +32,9 @@ routes:
   artifacts:
     skills: [.config/opencode/skills]
     plugins: [.config/opencode/plugin, .config/opencode/plugins]
-    rules: [AGENTS.md, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: AGENTS.md, mode: file}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: [.config/opencode/command]
     subagents: [.config/opencode/agent]
     transcripts: []

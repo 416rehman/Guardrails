@@ -31,7 +31,9 @@ routes:
   artifacts:
     skills: [.kiro/powers]
     plugins: []
-    rules: [.kiro/steering, $WORKSPACE/.kiro/steering]
+    rules:
+      - {path: .kiro/steering, mode: files, extension: md}
+      - {path: $WORKSPACE/.kiro/steering, mode: files, extension: md}
     commands: []
     subagents: [.kiro/agents]
     transcripts: []

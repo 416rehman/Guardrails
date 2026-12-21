@@ -31,7 +31,10 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.continue/rules, $WORKSPACE/.continue/rules, $WORKSPACE/.continuerules]
+    rules:
+      - {path: .continue/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/.continue/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/.continuerules, mode: file}
     commands: []
     subagents: []
     transcripts: [.continue/sessions]

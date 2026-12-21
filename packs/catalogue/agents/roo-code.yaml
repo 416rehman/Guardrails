@@ -31,7 +31,11 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.roorules, .roo/rules, $WORKSPACE/.roorules, $WORKSPACE/.roo/rules]
+    rules:
+      - {path: .roorules, mode: file}
+      - {path: .roo/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/.roorules, mode: file}
+      - {path: $WORKSPACE/.roo/rules, mode: files, extension: md}
     commands: [$WORKSPACE/.roo/commands]
     subagents: []
     transcripts: []

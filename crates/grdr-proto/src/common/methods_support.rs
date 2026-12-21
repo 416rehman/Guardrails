@@ -19,6 +19,7 @@ macro_rules! support_rpc {
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: false,
+            no_store: false,
             collection: None,
         }
     };

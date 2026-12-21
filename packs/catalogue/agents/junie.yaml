@@ -32,7 +32,9 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.junie/guidelines.md, $WORKSPACE/.junie/guidelines.md]
+    rules:
+      - {path: .junie/guidelines.md, mode: file}
+      - {path: $WORKSPACE/.junie/guidelines.md, mode: file}
     commands: []
     subagents: []
     transcripts: []

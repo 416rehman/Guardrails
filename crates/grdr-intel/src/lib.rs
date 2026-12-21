@@ -12,19 +12,27 @@ use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
 
 pub(crate) mod breaker;
 pub mod canonical;
+pub(crate) mod canonical_ip;
 pub mod codecs;
+pub(crate) mod codecs_tlp;
 pub mod feeds;
+pub(crate) mod feeds_purl;
 pub mod fuse;
 pub(crate) mod gov_io;
 pub mod governance;
 pub mod index;
+pub(crate) mod index_ext;
+pub(crate) mod index_lookup;
 pub mod org_intel;
 pub mod pack;
 pub mod record;
 pub mod semver;
+pub(crate) mod semver_osv;
 pub mod sightings;
 pub(crate) mod stix_pattern;
 pub(crate) mod validators;
+pub mod version_ecosystems;
+pub(crate) mod version_maven;
 
 pub use org_intel::{
     MAX_ORG_INTEL_ID_LEN, ORG_INTEL_KIND, ORG_INTEL_SIGNATURE_DOMAIN, OrgIntelPackDraft,

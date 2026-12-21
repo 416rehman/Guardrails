@@ -1,4 +1,4 @@
-// Canonical Cedar 4.x schema for Guardrails ADR runtime decisions (v1alpha1).
+// Canonical Cedar 4.x schema for Guardrails ADR runtime decisions (v1alpha2).
 // Governing spec: docs/design/12-policy-engine.md section 2 (D-08, D-51, RFC 0013).
 namespace Grdr {
   entity Organisation;
@@ -31,9 +31,7 @@ namespace Grdr {
   entity Skill {
     kind: String,
     digest_pinned: Bool,
-    has_scripts: Bool,
-    requests_broad_tools: Bool,
-    bidi_obfuscation: Bool,
+    risk_rules: Set<String>,
     classes: Set<String>,
   };
   entity Executable {
@@ -92,7 +90,12 @@ namespace Grdr {
     tamper: Long,
     fail_closed: Bool,
   };
-  type ScheduleContext = {};
+  type ScheduleContext = {
+    window_tags: Set<String>,
+    utc_hour: Long,
+    utc_weekday: Long,
+    in_maintenance: Bool,
+  };
   type CommandContext = {
     classes: Set<String>,
   };

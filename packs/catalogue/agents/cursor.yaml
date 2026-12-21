@@ -38,7 +38,10 @@ routes:
   artifacts:
     skills: [.cursor/skills, $WORKSPACE/.cursor/skills]
     plugins: []
-    rules: [.cursor/rules, $WORKSPACE/.cursorrules, $WORKSPACE/.cursor/rules]
+    rules:
+      - {path: .cursor/rules, mode: files, extension: mdc}
+      - {path: $WORKSPACE/.cursorrules, mode: file}
+      - {path: $WORKSPACE/.cursor/rules, mode: files, extension: mdc}
     commands: [.cursor/commands]
     subagents: []
     transcripts: []

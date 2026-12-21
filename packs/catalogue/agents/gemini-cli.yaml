@@ -35,7 +35,9 @@ routes:
   artifacts:
     skills: [.gemini/skills, .gemini/config/skills, $WORKSPACE/.gemini/skills]
     plugins: [.gemini/extensions, .gemini/config/plugins]
-    rules: [.gemini/GEMINI.md, $WORKSPACE/GEMINI.md]
+    rules:
+      - {path: .gemini/GEMINI.md, mode: file}
+      - {path: $WORKSPACE/GEMINI.md, mode: file}
     commands: [.gemini/commands]
     subagents: []
     transcripts: [.gemini/tmp]
