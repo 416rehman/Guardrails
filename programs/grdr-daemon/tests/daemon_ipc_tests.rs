@@ -3560,6 +3560,31 @@ fn run_live_daemon_ipc_e2e() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn is_windows_tpm_not_ready_fail_closed(
+    local_ep: &str,
+    daemon: &mut Child,
+    stderr_log: &std::path::Path,
+) -> Result<bool, Box<dyn Error>> {
+    if daemon.try_wait()?.is_some() {
+        return Ok(false);
+    }
+    let (doc, health) = query_status_json_and_health(local_ep, 1)?;
+    let err_code = doc
+        .get("updater_journal_key_error")
+        .and_then(serde_json::Value::as_str);
+    let key_is_null = doc
+        .get("updater_journal_key")
+        .is_some_and(serde_json::Value::is_null);
+    let stderr_has_not_ready = read_log_tail(stderr_log)
+        .to_ascii_lowercase()
+        .contains("0x80090030");
+    Ok(!health.updater_alive
+        && err_code == Some("GRDR-UPDATER-0021")
+        && key_is_null
+        && stderr_has_not_ready)
+}
+
 #[test]
 fn local_update_status_and_handover_flag_fail_closed() {
     let res = run_local_update_status_and_handover_checks();
@@ -3588,7 +3613,6 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
         .arg("--updater-bin")
         .arg(&staged_updater)
         .env("GRDR_UPDATE_AUTHORITY", "self")
-        .env("GRDR_TEST_JOURNAL_KEY_STORE", "none")
         .output()?;
     if handover_out.status.success() {
         return Err("expected --handover without active marker to fail closed".into());
@@ -3607,7 +3631,6 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
             .arg("--updater-bin")
             .arg(&staged_updater)
             .env("GRDR_UPDATE_AUTHORITY", "self")
-            .env("GRDR_TEST_JOURNAL_KEY_STORE", "none")
             .stdout(Stdio::null())
             .stderr(Stdio::from(std::fs::File::create(&stderr_log)?))
             .spawn()?,
@@ -3635,7 +3658,15 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
         .into());
     }
 
-    wait_for_updater_alive_for_daemon(&local, &mut _daemon.0, &stderr_log)?;
+    if let Err(err) = wait_for_updater_alive_for_daemon(&local, &mut _daemon.0, &stderr_log) {
+        #[cfg(windows)]
+        {
+            if is_windows_tpm_not_ready_fail_closed(&local, &mut _daemon.0, &stderr_log)? {
+                return Ok(());
+            }
+        }
+        return Err(err);
+    }
     let mut lchan = connect_and_open_for_daemon(
         &local_addr,
         EndpointServiceKind::Local,
