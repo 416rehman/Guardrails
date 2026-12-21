@@ -22,6 +22,8 @@ mod comply_evidence;
 mod dispatch_hooks;
 mod doctor;
 mod egress;
+mod egress_config;
+mod egress_host;
 mod enrol;
 mod enrol_credential;
 mod enrol_install;
@@ -33,6 +35,7 @@ mod enrol_tls;
 mod fs_safe;
 mod hook;
 mod import;
+mod intel;
 mod lineage;
 mod mcp_proxy;
 mod release_tuf;
@@ -367,6 +370,11 @@ pub(crate) enum Command {
     Console {
         #[command(subcommand)]
         action: cli_ops::ConsoleCommand,
+    },
+    /// Inspect, look up, import, export, or disable local threat intelligence packs.
+    Intel {
+        #[command(subcommand)]
+        action: intel::IntelCommand,
     },
 }
 

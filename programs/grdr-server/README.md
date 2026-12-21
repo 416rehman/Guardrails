@@ -1,5 +1,19 @@
 # grdr-server
 
+## Suppressions and rule thresholds
+
+A suppression silences one rule for one case: a file, host, agent, group or device. It needs a
+written reason and an expiry of at most 90 days, and a rule cannot be suppressed everywhere
+(change its Mode instead). While it is active, a match records and counts but raises no Finding
+and opens no Incident. Use `CreateSuppression`, `ListSuppressions`, `RenewSuppression` and
+`DeleteSuppression`; each change is in the audit log. The Review queue's suppress decision creates
+the same record, with a 30 day expiry.
+
+A rule can declare thresholds, such as how many deletes in a minute. `ListRuleTunables` shows each
+one against its pack default and `SetRuleTunable` changes it for the organisation, a group or a
+device. A locked value cannot be loosened by a layer below it. Bounds come from
+`[detect.tuning]` in `contracts/limits.toml`.
+
 ## Policy rule history
 
 Open **Rule history** on a rule in Protect to see its changes and the signed-in
@@ -34,7 +48,7 @@ Setup writes three separate credentials and a private CA into the data directory
 
 The DEB and RPM server packages include the setup CLI. Run it as the service account before starting `grdr-server.service`.
 
-For a network deployment, point `--browser-auth-file` at your sign-in configuration and use different HTTPS hostnames for the Console and Operator Plane. Keep the Operator listener on your management network. The two hostnames have independent sessions. See [Browser sign-in](src/bff/README.md) for identity provider setup, the first Operator passkey and session management. Automation can use `--api-token`, `--operator-token` or separate principals configured in `--principals-file`. Each principal there names its `roles` from the [permission catalogue](../../contracts/access/README.md) and an optional `kind` (`service_account`, the default, or `agent_session`). The `--api-token` holds every built-in Console role and the `--operator-token` every Operator role.
+For a network deployment, point `--browser-auth-file` at your sign-in configuration and use different HTTPS hostnames for the Console and Operator Plane. Keep the Operator listener on your management network. The two hostnames have independent sessions. See [Browser sign-in](src/bff/README.md) for identity provider setup, the first Operator passkey and session management. Automation can use `--api-token`, `--operator-token` or separate principals configured in `--principals-file`. Each principal there names its `roles` from the [permission catalogue](../../contracts/access/README.md) and an optional `kind` (`service_account`, the default, or `agent_session`). To give automation a credential without editing a file or restarting, an owner creates a service account through `ServiceAccountService` instead; its token and roles are managed at run time and described in the [access catalogue](../../contracts/access/README.md). The `--api-token` holds every built-in Console role and the `--operator-token` every Operator role.
 
 ```sh
 sudo -u grdr-server /usr/libexec/grdr-server/grdr server init --tls private-ca \
@@ -85,7 +99,7 @@ Use absolute paths for files and directories read by a service. Run `grdr server
 
 Terminate external edge TLS at a reverse proxy or load balancer only on private/loopback hops; native TLS 1.3 listeners reject external Keys backends (`kms` / `pkcs11`) in this build, which accepts the `local` Keys backend.
 
-The S3 endpoint, bucket, region and path-style settings drive preflight checks. The running server uses the configured local object store directory.
+A cluster keeps its lake in `storage.object_store.dir` or in the S3-compatible bucket named by `storage.object_store.endpoint`, `bucket`, `region`, `prefix`, `path_style` and `credentials_file` (see [Keep the lake in a bucket](../../docs/product/operate/server-profiles.md#keep-the-lake-in-a-bucket)); the two are alternatives. The server refuses to start on a bucket that fails the data-plane probe, and preflight runs the same probe with `--check-object-store-data`.
 
 The server also accepts `--memory`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
 
@@ -104,6 +118,10 @@ For containers and Kubernetes see [`deploy/`](../../deploy/).
 ## Token issuer and workload trust
 
 Set `server.public_url` in `server.toml`, `--public-url`, or `GRDR_PUBLIC_URL` to the externally visible HTTPS origin of the Console, such as `https://grdr.example.internal`. Setup writes this setting from `--server-origin`. Discovery, the signing-key URL, and the default token audience use this address. An embedded server with loopback HTTP uses its bound HTTP address when the setting is absent. HTTPS listeners and the `ha` and `distributed` profiles require an explicit address.
+
+### Connect page installers
+
+The Console's Connect page builds every install and join command from `server.public_url`. Without it the page says the server address is not configured and shows no commands. Set `server.release_manifest`, `--release-manifest` or `GRDR_RELEASE_MANIFEST` to the `release-manifest.json` published with your release and restart the server to list its endpoint installers: each macOS package, Windows MSI, and Linux deb or rpm package it names, with its version, download address and SHA-256. The command downloads the package, checks the digest and joins the server. Server packages and archive downloads are not listed. The server refuses to start when the manifest is unreadable or names a package whose file name, HTTPS address or digest cannot be put safely in a command. A release the manifest marks to avoid lists no installers.
 
 In Console **Settings**, organisation administrators can register and remove workload identity issuers. Each organisation starts with an empty list. For an online issuer, enter its exact HTTPS issuer URL to use OIDC discovery. The server refreshes signing keys after the configured cache lifetime and checks outbound destinations. For an offline or private-network issuer, import its public JWKS JSON file and replace it when keys rotate.
 
@@ -154,7 +172,7 @@ Every API method declares its rate class, idempotency, etag and audit class, and
 
 Create a deployment key in the organisation's Console or through `CreateDeploymentKey`. The key belongs to that organisation, and every machine that joins with it lands there. Set `requires_approval` to hold new machines in the admission queue until an administrator approves them (`ListDeviceAdmissions`, `ApproveDeviceAdmission`); a held machine keeps its local protection but receives no organisation packs or grants. `ReleaseDevice` lets a joined machine leave. The server keeps only a digest of each key, keyed by its `enrolment-digest.key` secret, and shows the key once when it creates it. Rotating the fleet signing key (`signing.key` in the `embedded` profile; the Keys back end holds it in `ha` and `distributed`) keeps outstanding deployment keys valid, whereas `enrol.toml` files signed with the old fleet key end and must be re-issued; replacing `enrolment-digest.key` invalidates outstanding deployment keys. Each use is counted atomically, so a key's `max_uses` holds under concurrent joins. The optional server startup enrollment secret registers a single-use key with the configured enrollment lifetime.
 
-The fleet key is the `fleet` key of the online key set that `grdr server keys init --ceremony --phase place` puts in the data directory (`deployment-keys.json`). At start the server opens that set once through the Keys back end (`root.key` in the data directory, the only back end this build supports) and unseals the `fleet` key alone. That key certifies the short-lived response keys that sign check-in replies, signs `enrol.toml` and the enrolment offer, and is the first key a machine pins, with `checkin-reply` among its purposes. The server's own `signing.key` still signs packs, grants and receipts, and the offer lists it for those purposes only, so a machine opens replies under the fleet key alone. A set that is present but does not open (another root key, a different deployment id, no `fleet` key, a damaged file) stops the server with a `GRDR-KEYS` code and never falls back to `signing.key`. With no set placed, `signing.key` stands in as the fleet key and the server logs a warning at start, so a server set up by `grdr server init` still enrols machines. Placing a set changes the fleet key: reissue `enrol.toml` files and re-enrol machines that pinned `signing.key`.
+The fleet key is the `fleet` key of the online key set that `grdr server init` or `grdr server keys init --ceremony --phase place` puts in the data directory (`deployment-keys.json`). At start the server opens that set once through the Keys back end (`root.key` in the data directory, the only back end this build supports) and unseals the `fleet` key alone. That key certifies the short-lived response keys that sign check-in replies, signs `enrol.toml` and the enrolment offer, and is the first key a machine pins, with `checkin-reply` among its purposes. The server's own `signing.key` still signs packs, grants and receipts, and the offer lists it for those purposes only, so a machine opens replies under the fleet key alone. A set that is present but does not open (another root key, a different deployment id, no `fleet` key, a damaged file) stops the server with a `GRDR-KEYS` code and never falls back to `signing.key`. With no set placed, the server refuses device enrolment and check-in replies with `GRDR-KEYS-0004` (`signing.key` never stands in as the fleet key) until you place the set and restart. Placing a set changes the fleet key: reissue `enrol.toml` files and re-enrol machines that pinned an older key.
 
 `RenderMdmConfig` builds the script or profile for an MDM from the same `grdr install apply` line the CLI parses, with the installed program's absolute path. The script writes the signed `enrol.toml` and an `install.toml` (schema `grdr.install.v1alpha1`, the one install settings file the packages read) to a private folder: Protected, protect on first run, the update authority you asked for and the server to join. Each MDM receives the enrolment key through its own secret channel, never inside a shared script:
 
@@ -174,7 +192,7 @@ Build machines, cloud workloads and machines with a hardware security chip join 
 - A workload rule names a registered issuer and one or more claim matchers, such as `repository`, `ref`, `namespace` or `service_account`. A rule must have at least one matcher, because an issuer alone would admit every workload that issuer signs for. Kubernetes-shaped subjects (`system:serviceaccount:<namespace>:<name>`), SPIFFE ids and Google service account emails are also matchable by those names.
 - A hardware rule names a vendor (`tpm2` or `apple_mda`), optionally the pinned roots and hardware models it accepts. Pin a root by registering a `hardware_ca` trust anchor with its `certificate_pem`.
 - The workload calls `EnrolWorkloadOidc` with its identity token. A machine first calls `IssueEnrolmentChallenge`, builds attestation evidence over the challenge and its new device key, and calls `EnrolAttestedHardware`. Neither call takes a bearer token, and any console credential sent with them is ignored. The organisation is the one whose trust domain the caller names. A caller that matches no rule gets `GRDR-ENROL-0011`, evidence that does not verify gets `GRDR-ENROL-0012`, and a challenge the server did not issue, or that has expired, gets `GRDR-ENROL-0013`. Each refusal after the proof verified is audited.
-- A TPM 2.0 machine sends its attestation key certificate chain, a quote (`TPMS_ATTEST`) and the signature, where the quote's `extraData` is the SHA-256 of `grdr.enrol.attestation.v1` followed by length-prefixed challenge nonce (the first 16 bytes of the decoded challenge), trust domain, hardware vendor and base64 device public key. An Apple machine sends the certificate chain Apple issued with the freshness code set to the SHA-256 of that same value. Chains must end at a pinned root. Current hardware attestation verifies the attestation key or Managed Device Attestation chain over the enrolment challenge and proposed key; it does not yet verify TPM or Secure Enclave key residency, device-key proof of possession, measured boot state, or Apple device-property OIDs, and rule-enrolled devices do not receive a `hardware` key-protection grade until that follow-up lands.
+- Both `EnrolWorkloadOidc` and `EnrolAttestedHardware` require `device_pop_signature_b64`: the base64 Ed25519 signature of `public_key_b64` under domain `grdr.enrol.device_pop.v1` over the enrolment binding (SHA-256 of `grdr.enrol.attestation.v1` followed by length-prefixed challenge nonce or JWT SHA-256 digest, trust domain, vendor or `workload_oidc`, and base64 device public key), checked before trust-anchor lookup or single-use consumption. A TPM 2.0 machine sends its attestation key certificate chain, a quote (`TPMS_ATTEST`), its quote signature, `TPM2_Certify` evidence (`certify_info_b64`, `certify_signature_b64`, `certified_public_b64`) proving the same attestation key (distinct from the certified key) certified a non-migratable unrestricted ECDSA P-256 signing key (`fixedTPM`, `fixedParent`, `sensitiveDataOrigin`, `userWithAuth` or `adminWithPolicy`, `sign_encrypt`, no `restricted`, `encryptedDuplication`, `decrypt`, or reserved bits) with a parent-chained `qualifiedName` over that binding, and `certified_pop_signature_b64`, a canonical DER ECDSA P-256 signature by that certified key over `grdr.enrol.tpm_key_pop.v1\0` followed by the binding. An Apple machine sends the certificate chain Apple issued (with `digitalSignature` KeyUsage, an ECDSA P-256 leaf key, the freshness code set to the SHA-256 of that binding, and valid single serial number `1.2.840.113635.100.8.9.1` and UDID `1.2.840.113635.100.8.9.2` extensions, which intentionally excludes Apple User Enrollment BYOD attestations) plus `leaf_pop_signature_b64`, a canonical DER ECDSA P-256 signature by the leaf key over `grdr.enrol.apple_leaf_pop.v1\0` followed by the binding. Chains must end at a pinned root. Verified hardware joins record `hardware_key_b64` (and keyed per-organisation HMAC digests of the Apple serial number and UDID, never raw values), while keeping `key_protection: "file"` until live RFC 9421 device authentication verifies directly against the attested P-256 hardware key. Measured boot PCR policy evaluation is not yet enforced.
 - A joined machine receives the same device credential as any machine, appears in the device list and authenticates its check-ins with its own key. Deleting a rule stops new joins; machines already enrolled stay until you revoke them. Calls are limited per client address by `server.enrolment.verify_rate_per_min_per_ip`; challenge lifetime, rule counts and evidence sizes are `server.federation` limits in `contracts/limits.toml`.
 
 Use `RotateDeviceKey` with signatures from the current and replacement device keys. To recover a device that lost its key, revoke it with `RevokeDevice`, then authorize a specific replacement key with `AllowDeviceReenrolment` before enrolling it again. Revoke a deployment key to stop further enrollments. Revoke an enrolled device to stop its reports. A Console administrator manages these operations on the tenant API origin.
@@ -246,6 +264,18 @@ Apply HA and Distributed destination declarations in a separate server invocatio
 serving DSN, and outbox key for that invocation. It exits after applying the settings.
 Serving replicas read the stored configuration. To stop sending to a destination, declare
 it with `paused: true` and apply the file.
+
+A destination's `env` secret references read variables scoped to its own organisation. To let
+named organisations share one variable, list it in a JSON file named by `GRDR_OUTBOX_ENV_GRANTS_FILE`
+(`{"grants":[{"variable":"SIEM_TOKEN","organisations":["org_a"]}]}`, same file rules as the
+destinations file). Any non-`GRDR_` process environment variable may be granted, so avoid listing
+host or runtime variables organisations should not read. Registering a destination whose reference names a variable granted only to
+other organisations fails with `GRDR-OUTBOX-0001`.
+
+Each organisation has its own list of email addresses its alerts no longer reach after a bounce or
+complaint. It is kept with the delivery queue, so it survives a restart. The Connect API reads it
+(`InventoryService/ListSuppressedAddresses`) and takes an address off it so mail is tried again
+(`InventoryService/DeleteSuppressedAddress`); the clear is audited.
 
 An embedded server with disk storage keeps its organisation's queue in SQLite. With memory storage, outbound
 delivery starts only with `--ephemeral-outbox`. This flag acknowledges that a restart drops pending

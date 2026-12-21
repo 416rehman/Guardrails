@@ -355,6 +355,7 @@ module "server" {
   operator_allow_cidrs               = var.operator_allow_cidrs
   api_ingress_namespaces             = var.api_ingress_namespaces
   operator_ingress_namespaces        = var.operator_ingress_namespaces
+  egress_allow_cidrs                 = var.egress_allow_cidrs
   server_existing_secret             = var.server_existing_secret
   database_existing_secret           = var.database_existing_secret
   database_owner_password            = var.database_owner_password

@@ -22,5 +22,4 @@ Shared Terraform module invoked by `deploy/terraform/aws`, `deploy/terraform/azu
 - `database_operator_username` must stay `grdr_operator` to match `crates/grdr-rel-postgres/src/migrations.rs`.
 - `tls_private_key` writes generated private keys in plaintext to Terraform state; use encrypted remote state or supply `ingress_tls_secret_name` / `operator_tls_secret_name` (and their `*_proxy_tls_secret_name` CA Secrets) externally.
 - Supply `operator_proxy_tls_secret_name` whenever `operator_client_ca_existing_secret` is set so ingress verifies the Operator backend CA explicitly.
-- Coordination note: PR `#1352` (open) updates chart `existingSecret` and `networkPolicy.allowEgressCidrs`; reconcile `helm.tf` once `#1352` merges.
 - Keep `database_roles_image` in step with `deploy/compose/ha.yml`.

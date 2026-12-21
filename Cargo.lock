@@ -2393,6 +2393,7 @@ dependencies = [
  "grdr-egress",
  "grdr-identity",
  "grdr-integrations",
+ "grdr-intel",
  "grdr-ipc-os",
  "grdr-jobs",
  "grdr-keys",
@@ -2445,6 +2446,7 @@ dependencies = [
  "grdr-fastpath",
  "grdr-ipc-os",
  "grdr-llm-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
@@ -2533,6 +2535,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "webpki-root-certs",
  "zeroize",
 ]
 
@@ -2897,6 +2900,7 @@ dependencies = [
  "grdr-export",
  "grdr-model",
  "grdr-ports",
+ "grdr-ports-testkit",
  "grdr-schema",
  "jiff 1.1.0",
  "reqwest",
@@ -3074,6 +3078,7 @@ dependencies = [
  "grdr-llm-proto",
  "grdr-mcp-proto",
  "grdr-mcp-relay",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
@@ -3141,6 +3146,7 @@ dependencies = [
  "grdr-schema",
  "grdr-strings",
  "serde",
+ "toml",
 ]
 
 [[package]]
@@ -3232,6 +3238,8 @@ dependencies = [
  "jiff 1.1.0",
  "serde",
  "serde_json",
+ "toml",
+ "url",
  "zeroize",
 ]
 
@@ -3275,6 +3283,7 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-mcp-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-os-service",
@@ -3791,10 +3800,12 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.1.0",
+ "libc",
  "prost",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
  "zeroize",
 ]
 
@@ -3802,8 +3813,15 @@ dependencies = [
 name = "grdr-wsl-guest"
 version = "0.1.0"
 dependencies = [
+ "grdr-agents",
+ "grdr-model",
+ "grdr-schema",
+ "grdr-sensor-host",
+ "grdr-sensor-linux",
  "grdr-windows-wire",
+ "jiff 1.1.0",
  "libc",
+ "serde_json",
  "zeroize",
 ]
 

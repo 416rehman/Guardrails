@@ -19,7 +19,8 @@ use super::runtime::{
     console_caller,
 };
 use super::types::{
-    EnrolledDeviceRecord, EnrolmentOrigin, FedError, FederationState, ServerEnrolmentState,
+    EnrolledDeviceRecord, EnrolmentOrigin, FedError, FederationState, KeyProtectionGrade,
+    ServerEnrolmentState, fleet_key_error,
 };
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +57,7 @@ pub async fn admit_deployment_key(
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
     require_device_administrator(ctx).map_err(|err| api_denied(&err.message))?;
+    st.app.fleet_signer().map_err(fleet_key_error)?;
     if req.device_id.trim().is_empty()
         || req.device_id.trim() != req.device_id
         || !grdr_wire::fleet_response::is_valid_rfc9421_token(&req.device_id)
@@ -116,7 +118,9 @@ pub async fn admit_deployment_key(
             boot_key_admission,
         )
         .map_err(|err| {
-            if err.code == grdr_model::error::CODE_NOT_FOUND {
+            if crate::fleet_key::is_missing_fleet_key(&err) {
+                fleet_key_error(err)
+            } else if err.code == grdr_model::error::CODE_NOT_FOUND {
                 api_not_found(&err.message)
             } else if err.code == grdr_model::error::CODE_INVALID_INPUT {
                 api_bad_request(&err.message)
@@ -184,6 +188,10 @@ pub async fn admit_deployment_key(
             deployment_key_id: req.deployment_key_id,
         },
         key_id: cert.as_ref().map(|c| c.key_id.clone()),
+        key_protection: KeyProtectionGrade::File,
+        hardware_key_b64: None,
+        hardware_serial_hmac: None,
+        hardware_udid_hmac: None,
         enrolled_at: now,
     };
 

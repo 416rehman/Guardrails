@@ -4,6 +4,7 @@
 use crate::limits_activity::{ACTIVITY_KEYS, ACTIVITY_SECTION};
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
+use crate::limits_detect::{DETECT_TUNING_KEYS, DETECT_TUNING_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
 use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
@@ -125,6 +126,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (SESSION_JOIN_SECTION, SESSION_JOIN_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
+    (DETECT_TUNING_SECTION, DETECT_TUNING_KEYS),
     (
         "packs",
         &[
@@ -133,6 +135,12 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
             "intel_base_max_mb",
             "intel_daily_segment_max_kb",
             "max_pack_bundle_mb",
+            "artifact_inspection_max_kb",
+            "artifact_scan_max_mb",
+            "artifact_scan_max_files",
+            "schedule_windows_per_layer_max",
+            "schedule_ranges_per_window_max",
+            "schedule_windows_per_bundle_max",
             "org_intel_max_kb",
             "org_intel_max_files",
         ],

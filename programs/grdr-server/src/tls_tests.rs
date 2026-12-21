@@ -346,7 +346,9 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
     )
     .expect("Operator mTLS");
 
-    let state = AppState::init(StorageBackend::Memory, false).expect("initial state");
+    let state = AppState::init(StorageBackend::Memory, false)
+        .expect("initial state")
+        .with_placed_fleet_key();
     state
         .register_bootstrap_deployment_key("enrolment-test-token")
         .expect("bootstrap enrolment key");
@@ -536,7 +538,9 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
 #[tokio::test]
 async fn enrolment_credential_verification_is_disabled_on_loopback_http() {
     let (tcp, address) = bind().await;
-    let state = AppState::init(StorageBackend::Memory, false).expect("initial state");
+    let state = AppState::init(StorageBackend::Memory, false)
+        .expect("initial state")
+        .with_placed_fleet_key();
     let security = ServerSecurityConfig {
         enroll_token: Some("enrolment-test-token".into()),
         ..Default::default()
@@ -848,7 +852,9 @@ async fn enrolment_verify_enforces_per_ip_rate_limit_over_https() {
         FipsStartupMode::BestEffort,
     )
     .expect("HTTPS");
-    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let state = AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key();
     let limit = state.limits.server.enrolment.verify_rate_per_min_per_ip;
     let security = ServerSecurityConfig {
         enroll_token: Some("enrolment-test-token".into()),

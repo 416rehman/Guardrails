@@ -74,6 +74,10 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "custom_role_summary_max_chars",
             "custom_role_cache_secs",
             "custom_role_cache_entries",
+            "service_accounts_max",
+            "service_account_name_max_chars",
+            "service_account_token_default_days",
+            "service_account_token_max_days",
         ],
     ),
     (
@@ -207,5 +211,9 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "deny_reason_max_chars",
             "identifier_max_chars",
         ],
+    ),
+    (
+        crate::limits_judge::JUDGE_SECTION,
+        crate::limits_judge::JUDGE_KEYS,
     ),
 ];

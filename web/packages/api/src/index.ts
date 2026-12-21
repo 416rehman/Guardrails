@@ -6,9 +6,11 @@ export * from "./enum_helpers";
 export * from "./types";
 export * from "./types-connect";
 export * from "./types-surfaces";
+export * from "./types-suppressions";
 export * from "./connect";
 export * from "./bff";
 export * from "./client";
+export { buildDecideApprovalRequest } from "./client";
 export {
   buildCreateRoleRequest,
   buildUpdateRoleRequest,

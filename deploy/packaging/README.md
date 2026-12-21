@@ -16,7 +16,8 @@ Release engineers, and IT teams who want to see exactly what an installer puts o
 | `user-install` | POSIX `sh` installer template (`install.sh.in`) rendered at release time from `brand.toml`, `dist.toml`, and `release-manifest.json` |
 | `launchd` | macOS launch daemons and agent (the daemon plist is generated from its `.in` template; socket paths come from the endpoint resolver): `com.guardrailshq.grdr.daemon`, `.agent` and `.server` |
 | `macos-pkg` | The macOS installer: distribution file, entitlements, install scripts and device-management profiles (`mobileconfig`) |
-| `wix` | The Windows installer (MSI) project |
+| `wix` | The Windows installer (MSI) project, its generator for the service definitions, and `build-wsl-guest.mjs`, which builds the Linux guest helper the MSI carries |
+| `msix` | The per-user Windows package: the package manifest and App Installer templates and the list of programs it carries (see its README) |
 | `windows` | Group Policy templates (`guardrails.admx` and the English language file) and a service definition file |
 
 The packages put the programs in standard locations and install the service units; the server packages run it under a dedicated service account. Their definitions are checked by `deploy/qa/test_deploy_manifests.py`.

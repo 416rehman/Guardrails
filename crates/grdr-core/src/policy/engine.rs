@@ -3,6 +3,7 @@
 //! Sans-IO Policy `Engine::{load, step, interest, snapshot, restore}` (`docs/design/03`, `D-05`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use grdr_model::eval::CacheScope;
 use grdr_model::{
@@ -16,17 +17,19 @@ use super::PolicyError;
 use super::caps::{Entropy, Obligation};
 use super::compiler::{CompileOptions, CompiledPolicyBundle, compile_packs_with_options};
 use super::engine_bundle::{
-    compile_verified_bundle, profile_layer, verify_grant_signature_for_bundle,
+    CompiledBundleParts, compile_verified_bundle, profile_layer, verify_grant_signature_for_bundle,
 };
 use super::engine_snapshot::{compute_snapshot_mac, parse_note_epoch, validate_snapshot_envelope};
 use super::engine_types::{
     EngineInput, EngineOutput, EngineSnapshot, InterestSet, SessionSnapshotEntry, VerifiedBundle,
 };
 use super::layers::EffectiveLayerRule;
+use super::schedule::ScheduleWindowCatalog;
 use crate::analyze::content_sources::OrgContentPolicy;
 use crate::session::SessionRuleState;
 use crate::session::baseline::WorkspaceBaselineTracker;
 use crate::session::file_labels::WrittenFileLabels;
+use crate::session::rules::SessionRuleSet;
 
 pub(crate) const MAX_ACTIVE_GRANTS: usize = 1024;
 pub(crate) const MAX_SPENT_TOMBSTONES: usize = 4096;
@@ -60,6 +63,7 @@ pub(crate) struct PendingGrantAttempt {
 #[derive(Debug, Clone)]
 pub(crate) struct CachedVerdictEntry {
     pub(crate) scope: CacheScope,
+    pub(crate) valid_from: Timestamp,
     pub(crate) expires_at: Timestamp,
     pub(crate) last_used_seq: u64,
     pub(crate) verdict: Verdict,
@@ -78,6 +82,7 @@ pub struct Engine {
     pub(crate) effective_packs: Vec<PolicyPack>,
     pub(crate) compiled: CompiledPolicyBundle,
     pub(crate) layer_overrides: BTreeMap<String, EffectiveLayerRule>,
+    pub(crate) schedule_windows: Arc<ScheduleWindowCatalog>,
     pub(crate) interest: InterestSet,
     pub(crate) snapshot_key: [u8; 32],
     pub(crate) kill_switch: KillSwitchState,
@@ -88,6 +93,7 @@ pub struct Engine {
     pub(crate) spent_once_grants: BTreeMap<String, Timestamp>,
     pub(crate) max_tracked_sessions: usize,
     pub(crate) sessions: BTreeMap<String, SessionRuleState>,
+    pub(crate) session_rules: Option<Arc<SessionRuleSet>>,
     pub(crate) session_lru_seq: BTreeMap<String, u64>,
     pub(crate) lru_counter: u64,
     pub(crate) cache_lru_counter: u64,
@@ -125,13 +131,19 @@ impl Engine {
             });
         }
         let max_tracked_sessions = tracked_sessions_limit()?;
-        let (effective_packs, compiled, interest, layer_overrides) =
-            compile_verified_bundle(&bundle, now)?;
+        let CompiledBundleParts {
+            effective_packs,
+            compiled,
+            interest,
+            layer_overrides,
+            schedule_windows,
+        } = compile_verified_bundle(&bundle, now)?;
         Ok(Self {
             bundle,
             effective_packs,
             compiled,
             layer_overrides,
+            schedule_windows: Arc::new(schedule_windows),
             interest,
             snapshot_key,
             kill_switch: KillSwitchState::Inactive,
@@ -142,6 +154,7 @@ impl Engine {
             spent_once_grants: BTreeMap::new(),
             max_tracked_sessions,
             sessions: BTreeMap::new(),
+            session_rules: None,
             session_lru_seq: BTreeMap::new(),
             lru_counter: 0,
             cache_lru_counter: 0,
@@ -160,6 +173,24 @@ impl Engine {
     pub fn set_org_content_policy(&mut self, policy: OrgContentPolicy) {
         self.org_content_policy = policy;
         self.verdict_cache.clear();
+    }
+
+    /// Applies the session rules resolved for this device's organisation, groups and device.
+    /// Existing and future sessions evaluate and count against these rules.
+    pub fn set_session_rules(&mut self, rules: Option<SessionRuleSet>) {
+        let shared = rules.map(Arc::new);
+        for state in self.sessions.values_mut() {
+            state.tuned_rules.clone_from(&shared);
+        }
+        self.session_rules = shared;
+    }
+
+    pub(crate) fn session_entry(&mut self, key: impl Into<String>) -> &mut SessionRuleState {
+        let key = key.into();
+        let rules = self.session_rules.clone();
+        self.sessions
+            .entry(key.clone())
+            .or_insert_with(|| SessionRuleState::with_rules(key, rules))
     }
 
     pub fn interest(&self) -> &InterestSet {
@@ -212,13 +243,13 @@ impl Engine {
         match input {
             EngineInput::ReloadBundle { bundle } => {
                 let prev_effective_hash = self.compiled.effective_hash.clone();
-                let (effective_packs, compiled, interest, layer_overrides) =
-                    compile_verified_bundle(&bundle, now)?;
+                let parts = compile_verified_bundle(&bundle, now)?;
                 self.bundle = bundle;
-                self.effective_packs = effective_packs;
-                self.compiled = compiled;
-                self.layer_overrides = layer_overrides;
-                self.interest = interest;
+                self.effective_packs = parts.effective_packs;
+                self.compiled = parts.compiled;
+                self.layer_overrides = parts.layer_overrides;
+                self.schedule_windows = Arc::new(parts.schedule_windows);
+                self.interest = parts.interest;
                 let keys = &self.bundle.trusted_keys;
                 let active = &self.compiled.active_rules;
                 self.grants.retain(|g| {

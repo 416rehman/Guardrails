@@ -55,6 +55,8 @@ impl AppState {
             let mut sess_state = session::replay_session_states(&staged.attempts, &staged.receipts)
                 .remove(&attempt.session_id)
                 .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
+            sess_state.tuned_rules =
+                super::rule_tunables::tuned_session_rules(&staged, &org_id, &attempt.device_id);
             let mut receipt = {
                 let packs = staged.packs_for(&org_id).to_vec();
                 let kill_switch = staged.kill_switch_for(&org_id).clone();
@@ -124,6 +126,7 @@ impl AppState {
         endpoint: &EndpointRequest,
         mut batch: BatchEventsInput,
     ) -> Result<BatchEventsResponse, CodedError> {
+        self.fleet_signer()?;
         let now = Timestamp::now();
         // `grdr-uplink` counts both new and idempotent records toward watermark advancement.
         let accepted = batch.attempts.len().saturating_add(batch.receipts.len());
@@ -424,15 +427,7 @@ impl AppState {
         let findings: Vec<_> = guard
             .findings
             .iter()
-            .filter(|f| {
-                super::surfaces_exports::org_owns_record(
-                    &guard,
-                    org_id,
-                    &f.session_id,
-                    &f.device_id,
-                    local,
-                )
-            })
+            .filter(|f| super::surfaces_exports::org_owns_finding(&guard, org_id, f, local))
             .cloned()
             .collect();
         let states = session::replay_session_states(&attempts, &receipts);

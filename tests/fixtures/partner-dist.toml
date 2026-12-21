@@ -1,0 +1,98 @@
+# Partner distribution test fixture for #487 (zero upstream origins).
+schema = "grdr.dist.v1alpha1"
+brand_manifest = "contracts/interface/brand/brand.toml"
+channel_default = "beta"
+phone_home = false
+
+[endpoints]
+docs_origin = "https://docs.partner.example"
+status_origin = "https://status.partner.example"
+enrol_origin = "https://enrol.partner.example"
+telemetry_origin = "https://telemetry.partner.example"
+
+[registries]
+container = "registry.partner.example/adr"
+helm_oci = "oci://registry.partner.example/charts"
+crate = "https://crates.partner.example"
+apt = "https://packages.partner.example/apt"
+rpm = "https://packages.partner.example/rpm"
+winget = "Partner.ShieldADR"
+homebrew_tap = "partner/shield-adr"
+
+[trust]
+mode = "tuf"
+initial_root_path = "partner/tuf/1.root.json"
+trusted_root_path = "partner/sigstore/trusted_root.json"
+require_slsa_provenance = true
+require_platform_signature = false
+windows_authenticode_thumbprints = []
+windows_authenticode_subjects = []
+macos_team_id = ""
+macos_signing_id_prefix = "example.partner.shield"
+linux_pgp_keyring_path = "/etc/partner-shield/release-signing.asc"
+signature_algorithms = ["ecdsa-p256-sha256", "ed25519"]
+post_quantum_hybrid_ready = true
+
+[updates]
+default_authority = "managed"
+authorities = ["self", "managed", "image"]
+default_policy = "auto-patch"
+mirror_lag_hours = 24
+timestamp_max_stale_s = 600
+
+[[updates.sources]]
+id = "partner-mirror"
+role = "mirror"
+uri = "https://mirror.partner.example/updates"
+priority = 30
+immutable_cache = true
+
+[[updates.sources]]
+id = "partner-tuf"
+role = "metadata"
+uri = "https://updates.partner.example/tuf"
+priority = 10
+immutable_cache = true
+
+[[updates.sources]]
+id = "partner-releases"
+role = "targets"
+uri = "https://downloads.partner.example/releases/download"
+priority = 20
+immutable_cache = true
+
+[signing]
+sigstore_oidc_issuer = "https://oidc.partner.example"
+workflow_repository = "partner/shield-adr"
+workflow_path = ".github/workflows/release.yml"
+source_ref = "refs/heads/release"
+slsa_builder_id = "https://ci.partner.example/runner"
+slsa_build_type = "https://ci.partner.example/buildtypes/workflow/v1"
+dsse_payload_type = "application/vnd.guardrails.pack+json"
+pack_manifest_payload_type = "application/vnd.grdr.pack-manifest+json"
+binary_manifest_payload_type = "application/vnd.grdr.binary-manifest+json"
+airgap_manifest_payload_type = "application/vnd.grdr.airgap-manifest+json"
+tuf_target_payload_type = "application/vnd.guardrails.tuf-target+json"
+
+[links]
+release_manifest_schema = "deploy/release/release-manifest.schema.json"
+compatibility_matrix = "contracts/support.toml"
+limits = "contracts/limits.toml"
+airgap_supported = true
+
+[adapters]
+tier1 = [
+  "grdr-store-local",
+  "grdr-blob",
+  "local",
+  "kms",
+  "grdr-rel-sqlite",
+  "grdr-rel-postgres",
+  "grdr-bus-log",
+  "grdr-bus-nats",
+  "grdr-lake",
+  "grdr-sensor-linux",
+  "grdr-sensor-macos",
+  "grdr-sensor-windows",
+]
+contrib_policy = "tier2-testkit-verified"

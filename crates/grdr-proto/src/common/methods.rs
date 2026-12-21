@@ -24,6 +24,8 @@ pub struct MethodDescriptor {
     pub rate_class: RateClass,
     pub confirm: ConfirmClass,
     pub mcp_exposed: bool,
+    /// Responses carry one-time secrets and must never be cached or replayed.
+    pub no_store: bool,
     /// The collection a read returns, or the one a mutation writes: its revision is the etag an
     /// `If-Match` on the mutation names (AIP-154).
     pub collection: Option<CollectionKind>,
@@ -41,6 +43,7 @@ macro_rules! rpc {
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: $mcp,
+            no_store: false,
             collection: $col,
         }
     };
@@ -375,6 +378,30 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         INVENTORY_SVC,
         "CheckIntegrationReadiness",
         "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
+        IdempotencyLevel::Unknown,
+        "integration.write",
+        AuditClass::Mutation,
+        RateClass::Interactive,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "ListSuppressedAddresses",
+        "/grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses",
+        IdempotencyLevel::NoSideEffects,
+        "integration.read",
+        AuditClass::Read,
+        RateClass::Standard,
+        ConfirmClass::None,
+        false,
+        None
+    ),
+    rpc!(
+        INVENTORY_SVC,
+        "DeleteSuppressedAddress",
+        "/grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress",
         IdempotencyLevel::Unknown,
         "integration.write",
         AuditClass::Mutation,

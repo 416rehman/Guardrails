@@ -3,6 +3,12 @@
 #![no_main]
 
 use grdr_model::api::TrustedKeyInfo;
+use grdr_wire::browser_allowlist::{
+    BrowserCallerIdentity, ExtensionAllowlist, parse_browser_caller_args,
+};
+use grdr_wire::browser_native::{
+    MAX_NATIVE_MESSAGE_BYTES, NativeClientMessage, decode_native_frame,
+};
 use grdr_wire::endpoint::{PathComponentFact, PathExpectation, PathNodeKind, check_path};
 use grdr_wire::floor_bin::{MAX_FLOOR_RULES, verify_and_decode_floor_table};
 use grdr_wire::frame::{
@@ -48,6 +54,28 @@ fuzz_target!(|data: &[u8]| {
         assert!(verify_envelope(&env, &[]).is_err());
         match verify_envelope(&env, &trusted) {
             Ok(()) | Err(_) => {}
+        }
+    }
+
+    match decode_native_frame::<NativeClientMessage>(data) {
+        Ok((_, consumed)) => {
+            assert!(consumed <= data.len() && consumed <= MAX_NATIVE_MESSAGE_BYTES + 4)
+        }
+        Err(_) => {}
+    }
+    if let Ok(text) = std::str::from_utf8(data) {
+        // A list nobody signed with a trusted key never verifies, whatever it says.
+        assert!(
+            ExtensionAllowlist::verify_signed(text, "fuzz-wire-k1", RFC8032_VEC1_PUBKEY_B64)
+                .is_err()
+        );
+        if let Ok(caller) = parse_browser_caller_args(&[text.to_owned()], None) {
+            assert!(!ExtensionAllowlist::default().permits(&caller));
+            assert!(matches!(
+                caller,
+                BrowserCallerIdentity::ChromiumOrigin { .. }
+                    | BrowserCallerIdentity::FirefoxExtension { .. }
+            ));
         }
     }
 

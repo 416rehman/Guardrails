@@ -49,7 +49,7 @@ terraform -chdir=deploy/terraform/modules/server init -backend=false && terrafor
 - They need your own cloud account and credentials. Nothing is applied until you run `terraform apply`.
 - The `grdr-server` Helm chart does not yet declare a `keys`/`kms` value in `values.schema.json` (and `grdr-keys` does not yet include an Azure Key Vault backend), so KMS key identifiers are exported as outputs rather than passed into `helm_release.grdr_server`.
 - On Azure, `backup_storage_account_endpoint` is exported as an output only and is not wired into `helm_release.grdr_server`.
-- Pin `chart_version` for repeatable applies; OCI chart publishing is tracked in `#1361`. PR `#1352` (still open) updates `existingSecret` and `networkPolicy.allowEgressCidrs` in `grdr-server`; reconcile `modules/server/helm.tf` once `#1352` merges.
+- Pin `chart_version` for repeatable applies; OCI chart publishing is tracked in `#1361`.
 
 ## Related
 
