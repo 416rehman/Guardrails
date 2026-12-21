@@ -15,7 +15,7 @@ use grdr_comply::{
 use grdr_crypto::sha256_hex;
 use grdr_integrations::{GrcEvidenceInput, GrcTarget, build_grc_evidence_push};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_POLICY_DENIED};
-use grdr_model::{AssuranceLevel, CodedError, Verdict};
+use grdr_model::{AssuranceLevel, CodedError, Finding, Verdict};
 use grdr_ports::SingleCtx;
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
@@ -91,6 +91,18 @@ pub(crate) fn org_owns_record(
         && !data.respond.device_orgs.contains_key(device_id))
 }
 
+pub(crate) fn org_owns_finding(
+    data: &StoreData,
+    org: &str,
+    finding: &Finding,
+    local: bool,
+) -> bool {
+    match data.respond.finding_orgs.get(&finding.id) {
+        Some(owner) => owner == org,
+        None => org_owns_record(data, org, &finding.session_id, &finding.device_id, local),
+    }
+}
+
 pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
     let org = ctx.organisation_id().as_str();
     let owns_unassigned = owns_unassigned(org, local);
@@ -136,7 +148,7 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
     scoped.findings.extend(
         data.findings
             .iter()
-            .filter(|r| owns(&r.session_id, &r.device_id))
+            .filter(|r| org_owns_finding(data, org, r, local))
             .cloned(),
     );
     let owned_users: std::collections::BTreeSet<&str> = scoped

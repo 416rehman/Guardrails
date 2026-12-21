@@ -197,12 +197,19 @@ pub(crate) fn assemble_workspace_response(
                 .collect()
         })
         .unwrap_or_default();
+    let effective_profile = guard.operator_ceiling().privacy_profile(
+        state
+            .as_ref()
+            .map_or(grdr_comply::PrivacyCeilingProfile::Standard, |s| {
+                s.privacy_profile
+            }),
+    );
     let reid_requests = comp
         .map(|c| {
             c.reid_requests
                 .iter()
                 .filter(|r| r.organisation == tenant_id)
-                .map(reid_to_proto)
+                .map(|r| reid_to_proto(r, effective_profile))
                 .collect()
         })
         .unwrap_or_default();
@@ -226,7 +233,26 @@ pub(crate) fn assemble_workspace_response(
         })
         .unwrap_or_default();
 
-    let disclosure_metrics = Some(compute_disclosure_metrics(&disclosures, now));
+    let mut active_principal_ids = std::collections::BTreeSet::new();
+    for user in &evidence.user_directory {
+        let id = user.id.trim().to_ascii_lowercase();
+        if !id.is_empty() {
+            active_principal_ids.insert(id);
+        }
+    }
+    for device in &evidence.devices {
+        if let Some(owner) = device.user_id.as_deref() {
+            let trimmed = owner.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                active_principal_ids.insert(trimmed);
+            }
+        }
+    }
+    let disclosure_metrics = Some(compute_disclosure_metrics(
+        &disclosures,
+        active_principal_ids.len(),
+        now,
+    ));
 
     GetComplianceWorkspaceResponse {
         frameworks,
