@@ -20,7 +20,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
         });
     }
     validate_endpoint(&cfg.endpoint)?;
-    validate_packs(&cfg.packs)?;
+    validate_packs(&cfg.packs, cfg.endpoint.ipc.max_frame_bytes)?;
     validate_uplink(&cfg.uplink)?;
     validate_retry(&cfg.retry)?;
     validate_server(&cfg.server)?;
@@ -33,22 +33,48 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     crate::limits_filter::validate_filter_limits(&cfg.filter)?;
     crate::limits_model::validate_model(&cfg.model)?;
     crate::limits_docs::validate_docs(&cfg.docs)?;
+    crate::limits_release_tuf::validate_release_tuf(&cfg.release_tuf)?;
     Ok(())
 }
 
-fn validate_packs(p: &PackLimits) -> Result<(), LimitsError> {
+fn validate_packs(p: &PackLimits, max_frame_bytes: usize) -> Result<(), LimitsError> {
     for (k, v) in [
-        ("packs.essentials_max_kb", p.essentials_max_kb),
-        ("packs.detections_max_mb", p.detections_max_mb),
-        ("packs.intel_base_max_mb", p.intel_base_max_mb),
+        ("packs.essentials_max_kb", u64::from(p.essentials_max_kb)),
+        ("packs.detections_max_mb", u64::from(p.detections_max_mb)),
+        ("packs.intel_base_max_mb", u64::from(p.intel_base_max_mb)),
         (
             "packs.intel_daily_segment_max_kb",
-            p.intel_daily_segment_max_kb,
+            u64::from(p.intel_daily_segment_max_kb),
         ),
-        ("packs.max_pack_bundle_mb", p.max_pack_bundle_mb),
+        ("packs.max_pack_bundle_mb", u64::from(p.max_pack_bundle_mb)),
+        (
+            "packs.schedule_windows_per_layer_max",
+            u64::try_from(p.schedule_windows_per_layer_max).unwrap_or(u64::MAX),
+        ),
+        (
+            "packs.schedule_ranges_per_window_max",
+            u64::try_from(p.schedule_ranges_per_window_max).unwrap_or(u64::MAX),
+        ),
+        (
+            "packs.schedule_windows_per_bundle_max",
+            u64::try_from(p.schedule_windows_per_bundle_max).unwrap_or(u64::MAX),
+        ),
+        ("packs.org_intel_max_kb", u64::from(p.org_intel_max_kb)),
+        (
+            "packs.org_intel_max_files",
+            u64::from(p.org_intel_max_files),
+        ),
     ] {
-        ensure_positive_u64(k, u64::from(v))?;
+        ensure_positive_u64(k, v)?;
     }
+    ensure_le(
+        "packs.schedule_windows_per_layer_max",
+        u64::try_from(p.schedule_windows_per_layer_max).unwrap_or(u64::MAX),
+        u64::try_from(p.schedule_windows_per_bundle_max).unwrap_or(u64::MAX),
+    )?;
+    let org_intel_bytes = u64::from(p.org_intel_max_kb).saturating_mul(1024);
+    let frame_cap = u64::try_from(max_frame_bytes).unwrap_or(u64::MAX);
+    ensure_le("packs.org_intel_max_kb * 1024", org_intel_bytes, frame_cap)?;
     Ok(())
 }
 
@@ -110,6 +136,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     crate::limits_rest::validate_mcp(&s.mcp)?;
     crate::limits_rpc::validate_rpc(&s.rpc)?;
     crate::limits_rest::validate_ingest(&s.ingest)?;
+    crate::limits_types_ops::validate_detect(&s.detect)?;
     crate::limits_tls::validate_tls(&s.tls)?;
     crate::limits_keys::validate_keys(&s.keys)?;
     crate::limits_validate_enrolment::validate_server_enrolment(&s.enrolment)?;
@@ -125,6 +152,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         (
             "server.tenancy.custom_role_name_max_chars",
             u64::from(s.tenancy.custom_role_name_max_chars),
+        ),
+        (
+            "server.tenancy.service_accounts_max",
+            u64::from(s.tenancy.service_accounts_max),
+        ),
+        (
+            "server.tenancy.service_account_name_max_chars",
+            u64::from(s.tenancy.service_account_name_max_chars),
+        ),
+        (
+            "server.tenancy.service_account_token_default_days",
+            u64::from(s.tenancy.service_account_token_default_days),
         ),
         (
             "server.lake.row_group_max_rows",
@@ -181,6 +220,11 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         "server.lake.row_group_max_rows",
         u64::from(s.lake.row_group_max_rows),
         u64::from(s.lake.segment_max_rows),
+    )?;
+    ensure_le(
+        "server.tenancy.service_account_token_default_days",
+        u64::from(s.tenancy.service_account_token_default_days),
+        u64::from(s.tenancy.service_account_token_max_days),
     )?;
     ensure_le(
         "server.lake.agg_30d_low_s",
@@ -427,6 +471,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::try_from(s.operator.max_backup_drills).unwrap_or(u64::MAX),
             1,
             4_096,
+        ),
+        (
+            "server.operator.max_release_manifests",
+            u64::try_from(s.operator.max_release_manifests).unwrap_or(u64::MAX),
+            1,
+            4_096,
+        ),
+        (
+            "server.operator.max_release_manifest_bytes",
+            s.operator.max_release_manifest_bytes,
+            1_024,
+            16_777_216,
         ),
         (
             "server.operator.max_operator_note_chars",

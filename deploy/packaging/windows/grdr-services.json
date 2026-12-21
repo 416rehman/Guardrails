@@ -9,8 +9,19 @@
   },
   "wsl_plugin": {
     "name": "grdr-wsl",
-    "dll_name": "grdr-wsl.dll",
-    "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss\\Plugins\\GuardrailsADR"
+    "dll_name": "grdr_wsl.dll",
+    "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss\\Plugins"
+  },
+  "wsl_guest": {
+    "package": "grdr-wsl-guest",
+    "targets": {
+      "x64": "x86_64-unknown-linux-musl",
+      "arm64": "aarch64-unknown-linux-musl"
+    }
+  },
+  "amsi_provider": {
+    "dll_name": "grdr_amsi.dll",
+    "clsid": "{9D4B6C21-3E7A-4F8B-9C12-7A1E4D5B8F01}"
   },
   "services": [
     {
@@ -41,101 +52,6 @@
       },
       "service_control": {
         "start_on_install": true,
-        "stop": "both",
-        "remove": "uninstall"
-      }
-    },
-    {
-      "role": "engine",
-      "var_prefix": "Engine",
-      "brand_key": "windows_engine_service",
-      "feature": "Core",
-      "display_name": "Guardrails ADR Rule Engine",
-      "description": "Sandboxed endpoint detection and policy rule worker.",
-      "binary": "grdr-engine.exe",
-      "args": ["--device-id", "local-endpoint"],
-      "msi_args": ["--device-id", "local-endpoint"],
-      "account_kind": "virtual_service",
-      "start_type": "demand",
-      "started_by": "daemon",
-      "sid_type": "restricted",
-      "network": "none",
-      "outbound_network": false,
-      "dir_acls": {
-        "DataDir": "read",
-        "StateDir": "read"
-      },
-      "service_dacl": {
-        "allow_system": true,
-        "allow_administrators": true,
-        "allow_service_sid_query": false,
-        "allow_daemon_service_sid": true
-      },
-      "service_control": {
-        "start_on_install": false,
-        "stop": "both",
-        "remove": "uninstall"
-      }
-    },
-    {
-      "role": "uplink",
-      "var_prefix": "Uplink",
-      "brand_key": "windows_uplink_service",
-      "feature": "Core",
-      "display_name": "Guardrails ADR Fleet Uplink",
-      "description": "Fleet check-in and signed evidence uploader.",
-      "binary": "grdr-uplink.exe",
-      "args": ["daemon-worker"],
-      "msi_args": ["daemon-worker"],
-      "account_kind": "virtual_service",
-      "start_type": "demand",
-      "started_by": "daemon",
-      "sid_type": "restricted",
-      "network": "outbound_server_and_updates",
-      "outbound_network": true,
-      "dir_acls": {
-        "DataDir": "read",
-        "StateDir": "read"
-      },
-      "service_dacl": {
-        "allow_system": true,
-        "allow_administrators": true,
-        "allow_service_sid_query": false,
-        "allow_daemon_service_sid": true
-      },
-      "service_control": {
-        "start_on_install": false,
-        "stop": "both",
-        "remove": "uninstall"
-      }
-    },
-    {
-      "role": "proxy",
-      "var_prefix": "Proxy",
-      "brand_key": "windows_proxy_service",
-      "feature": "Proxy",
-      "display_name": "Guardrails ADR Local Proxy",
-      "description": "Explicit local LLM and MCP inspection proxy.",
-      "binary": "grdr-proxy.exe",
-      "args": ["--protected"],
-      "msi_args": ["--protected"],
-      "account_kind": "virtual_service",
-      "start_type": "demand",
-      "started_by": "daemon",
-      "sid_type": "restricted",
-      "network": "loopback_and_policy_upstreams",
-      "outbound_network": true,
-      "dir_acls": {
-        "DataDir": "read"
-      },
-      "service_dacl": {
-        "allow_system": true,
-        "allow_administrators": true,
-        "allow_service_sid_query": false,
-        "allow_daemon_service_sid": true
-      },
-      "service_control": {
-        "start_on_install": false,
         "stop": "both",
         "remove": "uninstall"
       }

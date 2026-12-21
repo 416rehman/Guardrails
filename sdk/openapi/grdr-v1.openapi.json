@@ -3249,70 +3249,6 @@
       "mcpExposed": false
     },
     {
-      "service": "grdr.api.policy.v1alpha1.PolicyService",
-      "method": "ListPacks",
-      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
-      "permission": "policy.read",
-      "idempotency": "NoSideEffects",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.policy.v1alpha1.PolicyService",
-      "method": "CreateRule",
-      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
-      "permission": "policy.draft.write",
-      "idempotency": "Unknown",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.policy.v1alpha1.PolicyService",
-      "method": "UpdateRule",
-      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
-      "permission": "policy.draft.write",
-      "idempotency": "Unknown",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.policy.v1alpha1.PolicyService",
-      "method": "DeleteRule",
-      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
-      "permission": "policy.draft.write",
-      "idempotency": "Unknown",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.policy.v1alpha1.PolicyService",
-      "method": "UpdateRuleMode",
-      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
-      "permission": "policy.draft.write",
-      "idempotency": "Unknown",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.policy.v1alpha1.PolicyService",
-      "method": "ReplayRule",
-      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
-      "permission": "policy.read",
-      "idempotency": "NoSideEffects",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.policy.v1alpha1.PolicyService",
-      "method": "ListBrowserPolicies",
-      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
-      "permission": "policy.read",
-      "idempotency": "NoSideEffects",
-      "mcpExposed": false
-    },
-    {
-      "service": "grdr.api.policy.v1alpha1.PolicyService",
-      "method": "UpdateBrowserPolicy",
-      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
-      "permission": "policy.draft.write",
-      "idempotency": "Unknown",
-      "mcpExposed": false
-    },
-    {
       "service": "grdr.api.inventory.v1alpha1.InventoryService",
       "method": "ListDevices",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
@@ -3461,6 +3397,118 @@
       "method": "CheckIntegrationReadiness",
       "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/CheckIntegrationReadiness",
       "permission": "integration.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ListSuppressedAddresses",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses",
+      "permission": "integration.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "DeleteSuppressedAddress",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress",
+      "permission": "integration.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "ListPacks",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "CreateRule",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "UpdateRule",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateRule",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "DeleteRule",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/DeleteRule",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "UpdateRuleMode",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateRuleMode",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "ReplayRule",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ReplayRule",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "ListBrowserPolicies",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "UpdateBrowserPolicy",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "ListOrgIntelPacks",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "UpsertOrgIntelPack",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "DeleteOrgIntelPack",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
+      "permission": "policy.draft.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.policy.v1alpha1.PolicyService",
+      "method": "RegisterOrgIntelKey",
+      "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+      "permission": "keys.manage",
       "idempotency": "Unknown",
       "mcpExposed": false
     },
@@ -3889,6 +3937,46 @@
       "mcpExposed": false
     },
     {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "ListServiceAccounts",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/ListServiceAccounts",
+      "permission": "account.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "CreateServiceAccount",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/CreateServiceAccount",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "UpdateServiceAccount",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/UpdateServiceAccount",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "RotateServiceAccountToken",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/RotateServiceAccountToken",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "DeleteServiceAccount",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/DeleteServiceAccount",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
       "service": "grdr.api.operations.v1alpha1.OperationsService",
       "method": "GetOperation",
       "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/GetOperation",
@@ -3969,7 +4057,7 @@
       "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 49,
+  "x-grdr-descriptor-files": 50,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

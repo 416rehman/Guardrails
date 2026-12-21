@@ -9,7 +9,7 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::catalogue::{AgentCatalogue, AgentFlagMode, AgentManifest, HookEntryStyle, TimeoutUnit};
+use crate::catalogue::{AgentCatalogue, AgentManifest, HookEntryStyle, TimeoutUnit};
 use crate::json_edit::insert_array_entries_preserving_spans;
 use crate::parse::{json_value_contains_hook_command, runs_hook_command};
 
@@ -96,17 +96,21 @@ pub(crate) fn resolve_hook_manifest<'a>(
     Ok(manifest)
 }
 
+pub(crate) fn hook_root_key(manifest: &AgentManifest) -> &str {
+    if manifest.hook.root_key.is_empty() {
+        "hooks"
+    } else {
+        manifest.hook.root_key.as_str()
+    }
+}
+
 pub(crate) fn compute_hook_preview(
     manifest: &AgentManifest,
     existing_raw: Option<&str>,
     config_path: &Path,
     hook_command: &str,
 ) -> Result<(MergeOutcome, String, Vec<String>), String> {
-    let root_key = if manifest.hook.root_key.is_empty() {
-        "hooks"
-    } else {
-        manifest.hook.root_key.as_str()
-    };
+    let root_key = hook_root_key(manifest);
 
     if let Some(raw) = existing_raw {
         let mut root: Value = serde_json::from_str(raw)
@@ -270,10 +274,7 @@ fn rewrite_event_entries(
     }
     let serialized = serde_json::to_string_pretty(root)
         .map_err(|e| format!("failed serializing merged hook config: {e}"))?;
-    Ok(format!(
-        "{serialized}
-"
-    ))
+    Ok(format!("{serialized}\n"))
 }
 
 fn merge_new_hook_entries(
@@ -313,11 +314,7 @@ pub(crate) fn remove_grdr_entries(
     manifest: &AgentManifest,
     hook_command: &str,
 ) -> bool {
-    let root_key = if manifest.hook.root_key.is_empty() {
-        "hooks"
-    } else {
-        manifest.hook.root_key.as_str()
-    };
+    let root_key = hook_root_key(manifest);
     let Some(hooks_obj) = root.get_mut(root_key).and_then(Value::as_object_mut) else {
         return false;
     };
@@ -337,19 +334,98 @@ pub(crate) fn remove_grdr_entries(
     changed
 }
 
+/// Wraps one argument in POSIX single quotes so `/bin/sh` never splits or interprets it.
+pub(crate) fn posix_shell_quote(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len().saturating_add(2));
+    out.push('\'');
+    for ch in arg.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn is_windows_path(arg: &str) -> bool {
+    let bytes = arg.as_bytes();
+    let has_drive = matches!(bytes, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic());
+    has_drive || arg.starts_with(r"\\")
+}
+
+/// Quotes one argument for Windows `CommandLineToArgvW` command lines.
+fn windows_double_quote(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len().saturating_add(2));
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes = backslashes.saturating_add(1);
+        } else if ch == '"' {
+            for _ in 0..backslashes.saturating_mul(2).saturating_add(1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            out.push(ch);
+            backslashes = 0;
+        }
+    }
+    for _ in 0..backslashes.saturating_mul(2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn quote_if_needed(arg: &str) -> String {
+    let safe = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@'));
+    if safe {
+        arg.to_owned()
+    } else if cfg!(windows) || is_windows_path(arg) {
+        windows_double_quote(arg)
+    } else {
+        posix_shell_quote(arg)
+    }
+}
+
 /// The command one hook entry runs; `--event` binds the entry's phase so the shim never has to
-/// infer pre-action or post-action from the payload alone.
+/// infer pre-action or post-action from the payload alone. Elements with whitespace or shell
+/// metacharacters are double-quoted on Windows (or for Windows paths) and POSIX-single-quoted otherwise.
 pub(crate) fn format_hook_command(
     manifest: &AgentManifest,
     hook_command: &str,
     event_key: &str,
 ) -> String {
-    match manifest.hook.agent_flag {
-        AgentFlagMode::Append => {
-            format!("{hook_command} --agent {} --event {event_key}", manifest.id)
-        }
-        AgentFlagMode::Omit => format!("{hook_command} --event {event_key}"),
-    }
+    hook_command_argv(manifest, hook_command, event_key)
+        .into_iter()
+        .map(|arg| quote_if_needed(&arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The same command as separate arguments, for an agent that starts it without a shell.
+pub(crate) fn hook_command_argv(
+    manifest: &AgentManifest,
+    hook_command: &str,
+    event_key: &str,
+) -> Vec<String> {
+    vec![
+        hook_command.to_owned(),
+        "--agent".to_owned(),
+        manifest.id.clone(),
+        "--event".to_owned(),
+        event_key.to_owned(),
+    ]
 }
 
 pub(crate) fn build_entry_for_manifest(
@@ -477,5 +553,40 @@ mod tests {
             let (again, _, _) = compute_hook_preview(manifest, Some(&updated), path, HOOK).unwrap();
             assert_eq!(again, MergeOutcome::AlreadyPresent, "{id}");
         }
+    }
+
+    #[test]
+    fn format_hook_command_quotes_spaces_and_shell_metacharacters() {
+        let manifest = claude();
+        assert_eq!(
+            format_hook_command(&manifest, HOOK, "PreToolUse"),
+            "/opt/grdr/grdr-hook --agent claude-code --event PreToolUse"
+        );
+        let tricky = "/opt/My Hooks/grdr's; $(id)/grdr-hook";
+        let formatted = format_hook_command(&manifest, tricky, "PreToolUse");
+        if cfg!(windows) {
+            assert_eq!(
+                formatted,
+                "\"/opt/My Hooks/grdr's; $(id)/grdr-hook\" --agent claude-code --event PreToolUse"
+            );
+        } else {
+            assert_eq!(
+                formatted,
+                "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook' --agent claude-code --event PreToolUse"
+            );
+        }
+        assert_eq!(
+            posix_shell_quote(tricky),
+            "'/opt/My Hooks/grdr'\\''s; $(id)/grdr-hook'"
+        );
+        let win_path = r"C:\Program Files\grdr\grdr-hook.exe";
+        assert_eq!(
+            format_hook_command(&manifest, win_path, "PreToolUse"),
+            "\"C:\\Program Files\\grdr\\grdr-hook.exe\" --agent claude-code --event PreToolUse"
+        );
+        assert_eq!(
+            windows_double_quote(r#"C:\a\"b\grdr-hook.exe"#),
+            r#""C:\a\\\"b\grdr-hook.exe""#
+        );
     }
 }

@@ -96,6 +96,7 @@ pub enum MessageKey {
     ApproveModeOff,
     ApproveModeWatch,
     ApproveNoticeHighRisk,
+    ApproveNoticeSandboxed,
     ApproveNoticeTimeLock,
     ApproveOutcomeAllowHour,
     ApproveOutcomeAllowOnce,
@@ -110,6 +111,7 @@ pub enum MessageKey {
     ApproveRowEffectResume,
     ApproveRowFingerprint,
     ApproveRowReference,
+    ApproveRowRequestedBy,
     ApproveRowRule,
     ApproveRowRuleId,
     ApproveRowServer,
@@ -124,6 +126,7 @@ pub enum MessageKey {
     ApprovalGradeG1,
     ApprovalGradeG2,
     ApprovalGradeG3,
+    CommonApprovalSandboxedLabel,
     CommonModeProtected,
     CommonModeUser,
     CommonProfileLabel,
@@ -346,6 +349,7 @@ pub enum MessageKey {
     TrayMenuQuit,
     TrayMenuResume,
     TrayMenuReviewRequest,
+    TrayMenuReviewRequestSandboxed,
     TrayMenuSnooze,
     TrayMenuSnoozeOffAgent,
     TrayMenuSnoozeOffFrozen,
@@ -434,6 +438,7 @@ pub enum MessageKey {
     UiModelTelemetryUnavailable,
     UiNoticeActionBlocked,
     UiNoticeApprovalWaiting,
+    UiNoticeApprovalWaitingSandboxed,
     UiNoticeChangeFailed,
     UiNoticeServiceCondition,
     UiNoticeServiceUnreachable,
@@ -459,24 +464,8 @@ pub enum MessageKey {
     UiRuleUnnamedWithId,
     UiSessionAllowed,
     UiSessionCounts,
-    UiSetupCanaryDetail,
-    UiSetupCanaryLabel,
     UiSetupConfirmProfile,
-    UiSetupKeysLabel,
-    UiSetupKeysUnknown,
-    UiSetupPackKnown,
-    UiSetupPackLabel,
-    UiSetupPackUnknown,
-    UiSetupProfileDetail,
-    UiSetupProfileLabel,
     UiSetupRecommendation,
-    UiSetupScanLabel,
-    UiSetupScanMany,
-    UiSetupScanOne,
-    UiSetupStepupLabel,
-    UiSetupStepupMacos,
-    UiSetupStepupOther,
-    UiSetupStepupWindows,
     UiSummaryAllInside,
     UiSummaryAwaiting,
     UiSummaryConnecting,
@@ -1775,6 +1764,7 @@ impl MessageKey {
             Self::ApproveModeOff => "approve.mode.off",
             Self::ApproveModeWatch => "approve.mode.watch",
             Self::ApproveNoticeHighRisk => "approve.notice.high_risk",
+            Self::ApproveNoticeSandboxed => "approve.notice.sandboxed",
             Self::ApproveNoticeTimeLock => "approve.notice.time_lock",
             Self::ApproveOutcomeAllowHour => "approve.outcome.allow_hour",
             Self::ApproveOutcomeAllowOnce => "approve.outcome.allow_once",
@@ -1789,6 +1779,7 @@ impl MessageKey {
             Self::ApproveRowEffectResume => "approve.row.effect_resume",
             Self::ApproveRowFingerprint => "approve.row.fingerprint",
             Self::ApproveRowReference => "approve.row.reference",
+            Self::ApproveRowRequestedBy => "approve.row.requested_by",
             Self::ApproveRowRule => "approve.row.rule",
             Self::ApproveRowRuleId => "approve.row.rule_id",
             Self::ApproveRowServer => "approve.row.server",
@@ -1803,6 +1794,7 @@ impl MessageKey {
             Self::ApprovalGradeG1 => "approval.grade.g1",
             Self::ApprovalGradeG2 => "approval.grade.g2",
             Self::ApprovalGradeG3 => "approval.grade.g3",
+            Self::CommonApprovalSandboxedLabel => "common.approval.sandboxed_label",
             Self::CommonModeProtected => "common.mode.protected",
             Self::CommonModeUser => "common.mode.user",
             Self::CommonProfileLabel => "common.profile.label",
@@ -2025,6 +2017,7 @@ impl MessageKey {
             Self::TrayMenuQuit => "tray.menu.quit",
             Self::TrayMenuResume => "tray.menu.resume",
             Self::TrayMenuReviewRequest => "tray.menu.review_request",
+            Self::TrayMenuReviewRequestSandboxed => "tray.menu.review_request_sandboxed",
             Self::TrayMenuSnooze => "tray.menu.snooze",
             Self::TrayMenuSnoozeOffAgent => "tray.menu.snooze_off_agent",
             Self::TrayMenuSnoozeOffFrozen => "tray.menu.snooze_off_frozen",
@@ -2113,6 +2106,7 @@ impl MessageKey {
             Self::UiModelTelemetryUnavailable => "ui.model.telemetry_unavailable",
             Self::UiNoticeActionBlocked => "ui.notice.action_blocked",
             Self::UiNoticeApprovalWaiting => "ui.notice.approval_waiting",
+            Self::UiNoticeApprovalWaitingSandboxed => "ui.notice.approval_waiting_sandboxed",
             Self::UiNoticeChangeFailed => "ui.notice.change_failed",
             Self::UiNoticeServiceCondition => "ui.notice.service_condition",
             Self::UiNoticeServiceUnreachable => "ui.notice.service_unreachable",
@@ -2138,24 +2132,8 @@ impl MessageKey {
             Self::UiRuleUnnamedWithId => "ui.rule.unnamed_with_id",
             Self::UiSessionAllowed => "ui.session.allowed",
             Self::UiSessionCounts => "ui.session.counts",
-            Self::UiSetupCanaryDetail => "ui.setup.canary_detail",
-            Self::UiSetupCanaryLabel => "ui.setup.canary_label",
             Self::UiSetupConfirmProfile => "ui.setup.confirm_profile",
-            Self::UiSetupKeysLabel => "ui.setup.keys_label",
-            Self::UiSetupKeysUnknown => "ui.setup.keys_unknown",
-            Self::UiSetupPackKnown => "ui.setup.pack_known",
-            Self::UiSetupPackLabel => "ui.setup.pack_label",
-            Self::UiSetupPackUnknown => "ui.setup.pack_unknown",
-            Self::UiSetupProfileDetail => "ui.setup.profile_detail",
-            Self::UiSetupProfileLabel => "ui.setup.profile_label",
             Self::UiSetupRecommendation => "ui.setup.recommendation",
-            Self::UiSetupScanLabel => "ui.setup.scan_label",
-            Self::UiSetupScanMany => "ui.setup.scan_many",
-            Self::UiSetupScanOne => "ui.setup.scan_one",
-            Self::UiSetupStepupLabel => "ui.setup.stepup_label",
-            Self::UiSetupStepupMacos => "ui.setup.stepup_macos",
-            Self::UiSetupStepupOther => "ui.setup.stepup_other",
-            Self::UiSetupStepupWindows => "ui.setup.stepup_windows",
             Self::UiSummaryAllInside => "ui.summary.all_inside",
             Self::UiSummaryAwaiting => "ui.summary.awaiting",
             Self::UiSummaryConnecting => "ui.summary.connecting",
@@ -2273,6 +2251,9 @@ impl MessageKey {
             Self::ApproveNoticeHighRisk => {
                 ".input {$duration :string}\n{{This rule allows once only, and its buttons unlock after {$duration}.}}"
             }
+            Self::ApproveNoticeSandboxed => {
+                "Queued by a sandboxed process. Verify this matches the action you expect before approving."
+            }
             Self::ApproveNoticeTimeLock => {
                 ".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}"
             }
@@ -2289,6 +2270,7 @@ impl MessageKey {
             Self::ApproveRowEffectResume => "If you resume",
             Self::ApproveRowFingerprint => "Fingerprint",
             Self::ApproveRowReference => "Reference",
+            Self::ApproveRowRequestedBy => "Requested by",
             Self::ApproveRowRule => "Rule",
             Self::ApproveRowRuleId => "Rule ID",
             Self::ApproveRowServer => "Team server",
@@ -2305,6 +2287,7 @@ impl MessageKey {
             Self::ApprovalGradeG1 => "Approval required",
             Self::ApprovalGradeG2 => "Admin approval",
             Self::ApprovalGradeG3 => "Two approvers",
+            Self::CommonApprovalSandboxedLabel => "Sandboxed process",
             Self::CommonModeProtected => "Protected",
             Self::CommonModeUser => "User mode",
             Self::CommonProfileLabel => "Protection profile",
@@ -2611,6 +2594,9 @@ impl MessageKey {
             Self::TrayMenuReviewRequest => {
                 ".input {$rule :string}\n.input {$agent :string}\n{{Review request: {$rule} ({$agent})}}"
             }
+            Self::TrayMenuReviewRequestSandboxed => {
+                ".input {$rule :string}\n.input {$agent :string}\n{{Review request (sandboxed): {$rule} ({$agent})}}"
+            }
             Self::TrayMenuSnooze => {
                 ".input {$minutes :number}\n{{Snooze approval notices for {$minutes} min}}"
             }
@@ -2733,6 +2719,9 @@ impl MessageKey {
             Self::UiNoticeApprovalWaiting => {
                 ".input {$rule :string}\n{{Approval waiting for {$rule}}}"
             }
+            Self::UiNoticeApprovalWaitingSandboxed => {
+                ".input {$rule :string}\n{{Sandboxed approval waiting for {$rule}}}"
+            }
             Self::UiNoticeChangeFailed => {
                 "The change was not made. Run diagnostics if it keeps happening."
             }
@@ -2766,24 +2755,8 @@ impl MessageKey {
             Self::UiSessionCounts => {
                 ".input {$blocked :number}\n.input {$ask :number}\n{{{$blocked} blocked · {$ask} ask}}"
             }
-            Self::UiSetupCanaryDetail => "Verified on the first recorded action",
-            Self::UiSetupCanaryLabel => "Prove hook enforcement in the next session",
             Self::UiSetupConfirmProfile => "Confirm profile",
-            Self::UiSetupKeysLabel => "Local receipt signing keys ready",
-            Self::UiSetupKeysUnknown => "This screen cannot read the key state",
-            Self::UiSetupPackKnown => "Rules reported by the service",
-            Self::UiSetupPackLabel => "Essentials policy pack staged",
-            Self::UiSetupPackUnknown => "The service has not reported its rules",
-            Self::UiSetupProfileDetail => ".input {$profile :string}\n{{Current: {$profile}}}",
-            Self::UiSetupProfileLabel => "Protection profile",
             Self::UiSetupRecommendation => ".input {$profile :string}\n{{Recommended: {$profile}}}",
-            Self::UiSetupScanLabel => "Read-only agent scan completed",
-            Self::UiSetupScanMany => ".input {$count :number}\n{{Detected {$count} local agents}}",
-            Self::UiSetupScanOne => "Detected 1 local agent",
-            Self::UiSetupStepupLabel => "Enable biometric approval",
-            Self::UiSetupStepupMacos => "Touch ID can confirm approvals once enabled",
-            Self::UiSetupStepupOther => "The system prompt can confirm approvals once enabled",
-            Self::UiSetupStepupWindows => "Windows Hello can confirm approvals once enabled",
             Self::UiSummaryAllInside => "Every detected agent has a verified hook or sandbox.",
             Self::UiSummaryAwaiting => {
                 ".input {$agents :string}\n{{Assurance level not yet verified for {$agents}.}}"
@@ -2898,6 +2871,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.notice.high_risk" => Some(
             ".input {$duration :string}\n{{This rule allows once only, and its buttons unlock after {$duration}.}}",
         ),
+        "approve.notice.sandboxed" => Some(
+            "Queued by a sandboxed process. Verify this matches the action you expect before approving.",
+        ),
         "approve.notice.time_lock" => {
             Some(".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}")
         }
@@ -2914,6 +2890,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.row.effect_resume" => Some("If you resume"),
         "approve.row.fingerprint" => Some("Fingerprint"),
         "approve.row.reference" => Some("Reference"),
+        "approve.row.requested_by" => Some("Requested by"),
         "approve.row.rule" => Some("Rule"),
         "approve.row.rule_id" => Some("Rule ID"),
         "approve.row.server" => Some("Team server"),
@@ -2978,6 +2955,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "browser_dlp.file_upload" => Some("File upload"),
         "browser_dlp.paste_secret" => Some("Secret paste"),
         "browser_dlp.source_code" => Some("Source code"),
+        "common.approval.sandboxed_label" => Some("Sandboxed process"),
         "common.count.hook_agents" => Some(
             ".input {$count :number}\n.match $count\none {{{$count} app-hook agent}}\n* {{{$count} app-hook agents}}",
         ),
@@ -2992,6 +2970,35 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "common.provenance.observed" => Some("Observed OS"),
         "common.provenance.reconciled" => Some("Reconciled"),
         "common.provenance.unverified" => Some("Unverified"),
+        "common.setup.approval_method.done" => Some("An approval method is enrolled."),
+        "common.setup.approval_method.title" => Some("Enrol an approval method"),
+        "common.setup.approval_method.todo" => {
+            Some("No approval method is enrolled yet. Add a passkey for sensitive approvals.")
+        }
+        "common.setup.confirm_mode.done" => Some("The install mode is confirmed."),
+        "common.setup.confirm_mode.title" => Some("Confirm the install mode"),
+        "common.setup.confirm_mode.todo" => Some("Choose Protected or User mode, then confirm it."),
+        "common.setup.devices_run_mode.done" => Some("Every machine reports the confirmed mode."),
+        "common.setup.devices_run_mode.title" => Some("Machines run the chosen mode"),
+        "common.setup.devices_run_mode.todo" => {
+            Some("Waiting for every machine to report the confirmed mode.")
+        }
+        "common.setup.enrol_devices.done" => Some("A machine reported its inventory."),
+        "common.setup.enrol_devices.title" => Some("Connect a machine"),
+        "common.setup.enrol_devices.todo" => {
+            Some("No machine has reported yet. Connect your first machine.")
+        }
+        "common.setup.policy_reached.done" => Some("A machine holds the active rules."),
+        "common.setup.policy_reached.title" => Some("Rules reach a machine"),
+        "common.setup.policy_reached.todo" => Some("No machine holds the active rules yet."),
+        "common.setup.prove_hook.done" => Some("A hook fired in a real session."),
+        "common.setup.prove_hook.title" => Some("Prove a hook fires"),
+        "common.setup.prove_hook.todo" => {
+            Some("No hook has fired yet. Start an agent session on a connected machine.")
+        }
+        "common.setup.scan_agents.done" => Some("Local agents were found."),
+        "common.setup.scan_agents.title" => Some("Find local agents"),
+        "common.setup.scan_agents.todo" => Some("No local agent has been found yet."),
         "common.state.not_applicable" => Some("Not applicable"),
         "common.state.not_checked" => Some("Not checked"),
         "common.state.not_reported" => Some("Not reported"),
@@ -4165,6 +4172,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "tray.menu.review_request" => Some(
             ".input {$rule :string}\n.input {$agent :string}\n{{Review request: {$rule} ({$agent})}}",
         ),
+        "tray.menu.review_request_sandboxed" => Some(
+            ".input {$rule :string}\n.input {$agent :string}\n{{Review request (sandboxed): {$rule} ({$agent})}}",
+        ),
         "tray.menu.snooze" => {
             Some(".input {$minutes :number}\n{{Snooze approval notices for {$minutes} min}}")
         }
@@ -4289,6 +4299,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "ui.notice.approval_waiting" => {
             Some(".input {$rule :string}\n{{Approval waiting for {$rule}}}")
         }
+        "ui.notice.approval_waiting_sandboxed" => {
+            Some(".input {$rule :string}\n{{Sandboxed approval waiting for {$rule}}}")
+        }
         "ui.notice.change_failed" => {
             Some("The change was not made. Run diagnostics if it keeps happening.")
         }
@@ -4322,24 +4335,8 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "ui.session.counts" => Some(
             ".input {$blocked :number}\n.input {$ask :number}\n{{{$blocked} blocked · {$ask} ask}}",
         ),
-        "ui.setup.canary_detail" => Some("Verified on the first recorded action"),
-        "ui.setup.canary_label" => Some("Prove hook enforcement in the next session"),
         "ui.setup.confirm_profile" => Some("Confirm profile"),
-        "ui.setup.keys_label" => Some("Local receipt signing keys ready"),
-        "ui.setup.keys_unknown" => Some("This screen cannot read the key state"),
-        "ui.setup.pack_known" => Some("Rules reported by the service"),
-        "ui.setup.pack_label" => Some("Essentials policy pack staged"),
-        "ui.setup.pack_unknown" => Some("The service has not reported its rules"),
-        "ui.setup.profile_detail" => Some(".input {$profile :string}\n{{Current: {$profile}}}"),
-        "ui.setup.profile_label" => Some("Protection profile"),
         "ui.setup.recommendation" => Some(".input {$profile :string}\n{{Recommended: {$profile}}}"),
-        "ui.setup.scan_label" => Some("Read-only agent scan completed"),
-        "ui.setup.scan_many" => Some(".input {$count :number}\n{{Detected {$count} local agents}}"),
-        "ui.setup.scan_one" => Some("Detected 1 local agent"),
-        "ui.setup.stepup_label" => Some("Enable biometric approval"),
-        "ui.setup.stepup_macos" => Some("Touch ID can confirm approvals once enabled"),
-        "ui.setup.stepup_other" => Some("The system prompt can confirm approvals once enabled"),
-        "ui.setup.stepup_windows" => Some("Windows Hello can confirm approvals once enabled"),
         "ui.summary.all_inside" => Some("Every detected agent has a verified hook or sandbox."),
         "ui.summary.awaiting" => {
             Some(".input {$agents :string}\n{{Assurance level not yet verified for {$agents}.}}")

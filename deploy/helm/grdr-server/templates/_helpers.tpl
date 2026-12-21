@@ -87,6 +87,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if or (not $migrationKey) (eq $migrationKey (trim .Values.storage.database.urlKey)) -}}
 {{- fail "storage.database.migrationUrlKey must name a separate Secret key for the migration role" -}}
 {{- end -}}
+{{- $operatorKey := trim .Values.storage.database.operatorUrlKey -}}
+{{- if or (not $operatorKey) (eq $operatorKey (trim .Values.storage.database.urlKey)) (eq $operatorKey $migrationKey) -}}
+{{- fail "storage.database.operatorUrlKey must name a separate Secret key for the grdr_operator role" -}}
+{{- end -}}
 {{- end -}}
 {{- $natsUrl := trim .Values.storage.nats.url -}}
 {{- if eq .Values.profile "distributed" -}}
@@ -96,8 +100,28 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- else if or $natsUrl (trim .Values.storage.nats.existingSecret) -}}
 {{- fail "storage.nats requires the distributed profile" -}}
 {{- end -}}
-{{- if regexMatch "[@?#]" .Values.storage.objectStore.endpoint -}}
+{{- $objEndpoint := trim .Values.storage.objectStore.endpoint -}}
+{{- $objBucket := trim .Values.storage.objectStore.bucket -}}
+{{- $objPrefix := trim .Values.storage.objectStore.prefix -}}
+{{- $objRegion := trim .Values.storage.objectStore.region -}}
+{{- if $objEndpoint -}}
+{{- if regexMatch "[@?#]" $objEndpoint -}}
 {{- fail "storage.objectStore.endpoint must omit credentials, query parameters, and fragments" -}}
+{{- end -}}
+{{- if not (regexMatch "^https://[^/?#@\\s]+" $objEndpoint) -}}
+{{- fail "storage.objectStore.endpoint must use https://" -}}
+{{- end -}}
+{{- end -}}
+{{- if and $objPrefix (not $objBucket) -}}
+{{- fail "storage.objectStore.prefix requires storage.objectStore.bucket" -}}
+{{- end -}}
+{{- if $objBucket -}}
+{{- if eq .Values.profile "embedded" -}}
+{{- fail "storage.objectStore.bucket is not supported for the embedded profile" -}}
+{{- end -}}
+{{- if or (not $objEndpoint) (not $objRegion) -}}
+{{- fail "storage.objectStore.endpoint and storage.objectStore.region must be set when storage.objectStore.bucket is set" -}}
+{{- end -}}
 {{- end -}}
 {{- $objDir := trimSuffix "/" (trim .Values.storage.objectStore.dir) -}}
 {{- if or (eq $objDir "/var/lib/grdr") (hasPrefix "/var/lib/grdr/" $objDir) -}}

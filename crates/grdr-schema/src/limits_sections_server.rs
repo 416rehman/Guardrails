@@ -23,6 +23,10 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        crate::limits_types_ops::DETECT_SECTION,
+        crate::limits_types_ops::DETECT_KEYS,
+    ),
+    (
         "server.lake",
         &[
             "small_org_day_max_objects",
@@ -82,6 +86,10 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "custom_role_summary_max_chars",
             "custom_role_cache_secs",
             "custom_role_cache_entries",
+            "service_accounts_max",
+            "service_account_name_max_chars",
+            "service_account_token_default_days",
+            "service_account_token_max_days",
         ],
     ),
     (

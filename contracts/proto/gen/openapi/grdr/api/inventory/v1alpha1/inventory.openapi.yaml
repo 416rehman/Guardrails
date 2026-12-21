@@ -160,6 +160,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.CreateDeploymentKeyResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress:
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: DeleteSuppressedAddress
+      description: Takes an address off the suppression list so alerts are sent to it again.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.DeleteSuppressedAddress
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeleteSuppressedAddressRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeleteSuppressedAddressResponse'
   /grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin:
     post:
       tags:
@@ -1070,6 +1109,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListMcpServersResponse'
+  /grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses:
+    get:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListSuppressedAddresses
+      description: Lists the email addresses the organisation's alerts no longer reach after a bounce or complaint.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListSuppressedAddresses.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesResponse'
+    post:
+      tags:
+        - grdr.api.inventory.v1alpha1.InventoryService
+      summary: ListSuppressedAddresses
+      description: Lists the email addresses the organisation's alerts no longer reach after a bounce or complaint.
+      operationId: grdr.api.inventory.v1alpha1.InventoryService.ListSuppressedAddresses
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.ListSuppressedAddressesResponse'
   /grdr.api.inventory.v1alpha1.InventoryService/ReleaseDevice:
     post:
       tags:
@@ -1570,6 +1713,21 @@ components:
       title: CreateDeploymentKeyResponse
       additionalProperties: false
       description: Response for CreateDeploymentKey.
+    grdr.api.inventory.v1alpha1.DeleteSuppressedAddressRequest:
+      type: object
+      properties:
+        address:
+          type: string
+          title: address
+          description: The address to try again.
+      title: DeleteSuppressedAddressRequest
+      additionalProperties: false
+      description: Request for DeleteSuppressedAddress.
+    grdr.api.inventory.v1alpha1.DeleteSuppressedAddressResponse:
+      type: object
+      title: DeleteSuppressedAddressResponse
+      additionalProperties: false
+      description: Response for DeleteSuppressedAddress.
     grdr.api.inventory.v1alpha1.DeploymentKey:
       type: object
       properties:
@@ -1787,6 +1945,12 @@ components:
           title: enrolment
           description: The machine's enrolment as the server records it.
           $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.DeviceEnrolment'
+        orgIntelPacks:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.common.v1alpha1.SignedOrgIntelPack'
+          title: org_intel_packs
+          description: Signed organisation threat-intelligence packs delivered to this device.
       title: DeviceCheckinResponse
       additionalProperties: false
       description: Response for DeviceCheckin.
@@ -2384,6 +2548,23 @@ components:
       title: ListMcpServersResponse
       additionalProperties: false
       description: Response for ListMcpServers.
+    grdr.api.inventory.v1alpha1.ListSuppressedAddressesRequest:
+      type: object
+      title: ListSuppressedAddressesRequest
+      additionalProperties: false
+      description: Request for ListSuppressedAddresses.
+    grdr.api.inventory.v1alpha1.ListSuppressedAddressesResponse:
+      type: object
+      properties:
+        addresses:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.inventory.v1alpha1.SuppressedAddress'
+          title: addresses
+          description: Addresses the organisation's alerts no longer reach, in address order.
+      title: ListSuppressedAddressesResponse
+      additionalProperties: false
+      description: Response for ListSuppressedAddresses.
     grdr.api.inventory.v1alpha1.McpInventoryItem:
       type: object
       properties:
@@ -2606,6 +2787,24 @@ components:
       title: ServerTlsReport
       additionalProperties: false
       description: The server certificate keys an endpoint accepts, reported in every check-in.
+    grdr.api.inventory.v1alpha1.SuppressedAddress:
+      type: object
+      properties:
+        address:
+          type: string
+          title: address
+          description: The email address, in lower case.
+        reason:
+          type: string
+          title: reason
+          description: 'Why the address is listed: `bounced` or `complained`.'
+        suppressedAt:
+          type: string
+          title: suppressed_at
+          description: RFC 3339 timestamp of when the address was listed.
+      title: SuppressedAddress
+      additionalProperties: false
+      description: An email address the organisation's alerts no longer reach after a bounce or complaint.
     grdr.common.v1alpha1.ActionClass:
       type: string
       title: ActionClass
@@ -3201,6 +3400,14 @@ components:
         - ON_FAILURE_OPEN
         - ON_FAILURE_CLOSED
       description: Failure disposition when an enforcer is unreachable.
+    grdr.common.v1alpha1.OrgIntelSignerRole:
+      type: string
+      title: OrgIntelSignerRole
+      enum:
+        - ORG_INTEL_SIGNER_ROLE_UNSPECIFIED
+        - ORG_INTEL_SIGNER_ROLE_DEPLOYMENT
+        - ORG_INTEL_SIGNER_ROLE_ORGANISATION
+      description: Authorised signer role for an organisation intel pack.
     grdr.common.v1alpha1.PageInfo:
       type: object
       properties:
@@ -3265,6 +3472,12 @@ components:
             - "null"
           title: signature
           description: Base64 Ed25519 pack signature.
+        declaredReads:
+          type: array
+          items:
+            type: string
+          title: declared_reads
+          description: Declared Cedar read paths required by rules in this pack.
       title: PolicyPack
       additionalProperties: false
       description: Signed bundle of related policy rules.
@@ -3376,6 +3589,49 @@ components:
       title: RuleMatch
       additionalProperties: false
       description: Structured matcher criteria for a declarative policy rule.
+    grdr.common.v1alpha1.SignedOrgIntelPack:
+      type: object
+      properties:
+        kind:
+          type: string
+          title: kind
+          description: Envelope kind tag ("org-intel").
+        id:
+          type: string
+          title: id
+          description: Stable organisation intel pack identifier.
+        version:
+          type: string
+          title: version
+          format: int64
+          description: Monotonic positive pack version for rollback protection.
+        expiresAt:
+          type: string
+          title: expires_at
+          description: RFC 3339 expiration timestamp after which the pack stops loading.
+        mode:
+          title: mode
+          description: Declared enforcement mode (watch, ask, or block) within signer authority.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.Mode'
+        signerRole:
+          title: signer_role
+          description: Signer role whose key signed the envelope.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.OrgIntelSignerRole'
+        keyId:
+          type: string
+          title: key_id
+          description: Trusted key identifier of the signer.
+        signature:
+          type: string
+          title: signature
+          description: Base64 Ed25519 signature over the canonical envelope and pack payload.
+        pack:
+          type: string
+          title: pack
+          description: Exact UTF-8 JSON text of the inner intel pack.
+      title: SignedOrgIntelPack
+      additionalProperties: false
+      description: Signed organisation threat-intelligence pack envelope.
     grdr.common.v1alpha1.TamperGrade:
       type: string
       title: TamperGrade
@@ -3402,9 +3658,10 @@ components:
             type: string
           title: purposes
           description: |-
-            What the key may verify: policy-bundle, grant, receipt, org-intel, checkin-reply,
-             kernel-object, envelope, evidence or model-pack. A name a reader does not know
-             grants nothing, and a key with no purposes is trusted for nothing.
+            What the key may verify: policy-bundle, grant, receipt, org-intel,
+             org-intel-organisation, checkin-reply, kernel-object, envelope, evidence or
+             model-pack. A name a reader does not know grants nothing, and a key with no
+             purposes is trusted for nothing.
       title: TrustedKeyInfo
       additionalProperties: false
       description: Ed25519 trusted verification public key record.

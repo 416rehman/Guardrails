@@ -54,6 +54,17 @@ msg = '''
 {{Review request: {$rule} ({$agent})}}
 '''
 
+["tray.menu.review_request_sandboxed"]
+rust_variant = "TrayMenuReviewRequestSandboxed"
+desc = "Tray menu item that opens an approval request queued by a sandboxed process"
+max = 112
+risk = "safety"
+msg = '''
+.input {$rule :string}
+.input {$agent :string}
+{{Review request (sandboxed): {$rule} ({$agent})}}
+'''
+
 ["tray.menu.open"]
 rust_variant = "TrayMenuOpen"
 desc = "Tray menu item that opens the main window"

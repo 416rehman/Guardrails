@@ -26,6 +26,13 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 import release_tools as rt
+from workflow_checks import (
+    check_workflow_entries,
+    environment_values as _environment_values,
+    owning_jobs as _owning_jobs,
+    uncovered_environment_uses,
+    workflow_jobs,
+)
 
 REQUEST_PATH = "deploy/release/ceremony/ceremony.toml"
 REQUEST_SCHEMA = "grdr.ceremony.v1alpha1"
@@ -38,8 +45,6 @@ DRY_RUN_SECRET_PREFIX = "GRDR_TUF_DRYRUN_"
 SIGNATURE_DOMAIN_PREFIX = b"grdr.sig.v1\x00tuf.metadata.v1\x00"
 # Roles that need one key from each custodian environment (docs/design/22 section 6.1, D-37).
 TWO_ENVIRONMENT_ROLES = ("root", "targets", "binaries")
-ENVIRONMENT_LINE_RE = re.compile(r"^(\s*)environment:\s*(.*?)\s*$")
-NAME_LINE_RE = re.compile(r"^\s*name:\s*(.*?)\s*$")
 # Words that only a private key file or a leaked key would put into a public ceremony output.
 SECRET_MARKERS = ("PRIVATE KEY", "seed_b64", "secret_key", "private_key")
 
@@ -60,11 +65,7 @@ def load_request(root: Path = rt.ROOT, rel: str = REQUEST_PATH) -> dict[str, Any
     if isinstance(expires_days, bool) or not isinstance(expires_days, int) or expires_days < 1 or expires_days > max_days:
         raise ValueError(f"{rel}: expires_days must be an integer between 1 and {max_days}")
     rt._confine_repo_path(root, request["transcript_path"])
-    workflows = request.get("workflows")
-    if not isinstance(workflows, list) or not workflows or not all(isinstance(w, str) for w in workflows):
-        raise ValueError(f"{rel}: `workflows` must list the workflow files that may use a custodian environment")
-    for workflow in workflows:
-        rt._confine_repo_path(root, workflow)
+    check_workflow_entries(root, request.get("workflows"), rel)
     custodians = request.get("custodians")
     if not isinstance(custodians, list) or not custodians:
         raise ValueError(f"{rel}: list at least one [[custodians]] entry")
@@ -172,6 +173,18 @@ def environment_terms(
         "expires_days": str(request["expires_days"]),
         "env_keys": env_keys,
     }
+
+
+def signing_secret(environment: str, tuf_role: str, dry_run: bool, root: Path = rt.ROOT) -> str:
+    """The environment secret that keeps the key which signs `tuf_role` in `environment`."""
+    request = load_request(root)
+    custodian = next(
+        (c for c in request["custodians"] if c["environment"] == environment and c["role"] == f"{environment}-{tuf_role}"),
+        None,
+    )
+    if custodian is None:
+        raise ValueError(f"the {environment} environment keeps no key for the {tuf_role} role")
+    return secret_name(custodian, dry_run)
 
 
 def check_fresh(environment: str, existing: list[str], dry_run: bool, root: Path = rt.ROOT) -> None:
@@ -376,49 +389,14 @@ def check_committed(root: Path = rt.ROOT) -> str | None:
     return check_root(root_doc, json.loads(transcript_path.read_text("utf-8")), request, root=root)
 
 
-def _environment_values(text: str) -> list[tuple[int, str]]:
-    """`(line, value)` of every job `environment:`, inline or as the `name:` of a mapping."""
-    lines = text.splitlines()
-    values = []
-    for index, line in enumerate(lines):
-        match = ENVIRONMENT_LINE_RE.match(line)
-        if not match:
-            continue
-        value = match.group(2)
-        if not value:
-            indent = len(match.group(1))
-            for nested in lines[index + 1:]:
-                if nested.strip() and len(nested) - len(nested.lstrip()) <= indent:
-                    break
-                name = NAME_LINE_RE.match(nested)
-                if name:
-                    value = name.group(1)
-                    break
-        values.append((index + 1, value.split("#", 1)[0].strip().strip("'\"")))
-    return values
-
-
 def check_workflows(root: Path = rt.ROOT) -> list[str]:
-    """Only the workflows the request lists may run in a custodian environment.
+    """Only the workflows, and within them the jobs, that the request lists may use a custodian environment.
 
     Any other workflow merged to main could otherwise declare a custodian environment and read its
-    key secrets (docs/design/22 section 6.1). A workflow outside the list may name other
-    environments, but not one chosen by an expression.
+    key secrets (docs/design/22 section 6.1).
     """
     request = load_request(root)
-    allowed = {Path(w).as_posix() for w in request["workflows"]}
-    custodian_envs = set(custodian_environments(request))
-    problems = []
-    for path in sorted((root / WORKFLOWS_DIR).glob("*.y*ml")):
-        rel = path.relative_to(root).as_posix()
-        if rel in allowed:
-            continue
-        for line, value in _environment_values(path.read_text("utf-8")):
-            if value in custodian_envs:
-                problems.append(f"{rel}:{line} uses the custodian environment `{value}`")
-            elif "${{" in value:
-                problems.append(f"{rel}:{line} chooses its environment by an expression")
-    return problems
+    return uncovered_environment_uses(root / WORKFLOWS_DIR, root, workflow_jobs(request), set(custodian_environments(request)))
 
 
 def _bool_arg(value: str) -> bool:
@@ -446,6 +424,10 @@ def main(argv: list[str] | None = None) -> int:
     et.add_argument("--dry-run", type=_bool_arg, required=True)
     et.add_argument("--role")
     et.add_argument("--secret")
+    ss = sub.add_parser("signing-secret", help="print the secret that keeps the key signing a role in an environment")
+    ss.add_argument("--environment", required=True)
+    ss.add_argument("--role", required=True)
+    ss.add_argument("--dry-run", type=_bool_arg, required=True)
     fr = sub.add_parser("check-fresh", help="refuse to overwrite key secrets an environment holds (names on stdin)")
     fr.add_argument("--environment", required=True)
     fr.add_argument("--dry-run", type=_bool_arg, required=True)
@@ -461,13 +443,15 @@ def main(argv: list[str] | None = None) -> int:
     cr.add_argument("--root", type=Path, required=True)
     cr.add_argument("--transcript", type=Path, required=True)
     sub.add_parser("check-committed", help="check the committed root against its transcript")
-    sub.add_parser("check-workflows", help="check that only the ceremony workflow uses custodian environments")
+    sub.add_parser("check-workflows", help="check that only the listed workflows and jobs use custodian environments")
     args = parser.parse_args(argv)
     try:
         if args.cmd == "plan":
             _print_outputs(plan(args.dry_run))
         elif args.cmd == "env-terms":
             _print_outputs(environment_terms(args.environment, args.dry_run, args.role, args.secret))
+        elif args.cmd == "signing-secret":
+            print(signing_secret(args.environment, args.role, args.dry_run))
         elif args.cmd == "check-fresh":
             check_fresh(args.environment, sys.stdin.read().split(), args.dry_run)
         elif args.cmd == "signers":
@@ -482,8 +466,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "check-workflows":
             problems = check_workflows()
             if problems:
-                raise ValueError("custodian environments outside the ceremony workflow:\n" + "\n".join(problems))
-            print("only the ceremony workflows use the custodian environments")
+                raise ValueError("custodian environments outside the listed workflows and jobs:\n" + "\n".join(problems))
+            print("only the listed workflows and jobs use the custodian environments")
         else:
             fingerprint = check_committed()
             print(fingerprint or "no ceremony transcript committed yet; the committed root predates the ceremony")

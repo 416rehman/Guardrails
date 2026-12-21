@@ -8,8 +8,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: branch-check
-  cancel-in-progress: false
+  group: branch-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   branch-check:

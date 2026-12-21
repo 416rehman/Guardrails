@@ -4,6 +4,7 @@
 
 import fnmatch
 import inspect
+import io
 import json
 import os
 import pathlib
@@ -252,22 +253,15 @@ class DeployManifestTests(unittest.TestCase):
         self.assertEqual(win_svc["pipes"]["local"], r"\\.\pipe\grdr-protected-local")
         self.assertNotIn("child_workers", win_svc)
         by_role = {s["role"]: s for s in win_svc["services"]}
-        self.assertEqual(set(by_role), {"daemon", "engine", "uplink", "proxy"})
+        self.assertEqual(set(by_role), {"daemon"})
         self.assertEqual(by_role["daemon"]["brand_key"], "windows_daemon_service")
         self.assertEqual(by_role["daemon"]["args"], ["--service", "--profile", "protected"])
         self.assertEqual(by_role["daemon"]["account_kind"], "local_system")
         self.assertEqual(by_role["daemon"]["start_type"], "auto")
         self.assertEqual(by_role["daemon"]["sid_type"], "unrestricted")
         self.assertFalse(by_role["daemon"]["outbound_network"])
-        for role, expected_outbound in (("engine", False), ("uplink", True), ("proxy", True)):
-            entry = by_role[role]
-            self.assertEqual(entry["brand_key"], f"windows_{role}_service")
-            self.assertIn(entry["brand_key"], os_id)
-            self.assertNotIn("--sandboxed", entry["args"])
-            self.assertEqual(entry["account_kind"], "virtual_service")
-            self.assertEqual(entry["start_type"], "demand")
-            self.assertEqual(entry["sid_type"], "restricted")
-            self.assertEqual(entry["outbound_network"], expected_outbound)
+        for retired in ("engine", "uplink", "proxy"):
+            self.assertNotIn(f"windows_{retired}_service", os_id)
 
     def test_every_daemon_launch_definition_leaves_enrolment_to_the_record(self) -> None:
         brand = tomllib.loads((ROOT / "contracts/interface/brand/brand.toml").read_text("utf-8"))
@@ -281,27 +275,49 @@ class DeployManifestTests(unittest.TestCase):
             "deploy/packaging/wix/Package.wxs",
             "deploy/helm/grdr-node-sensor/templates/daemonset.yaml",
         )
+        helm_chart = "deploy/helm/grdr-node-sensor/templates/daemonset.yaml"
         for rel in launch_definitions:
             text = (ROOT / rel).read_text("utf-8")
-            for flag in ("--uplink-bin", "--server", "--spki-pin", "--pinned-key", "--deployment-id"):
+            flags = ["--uplink-bin", "--server", "--spki-pin", "--deployment-id"]
+            if rel != helm_chart:
+                flags.append("--pinned-key")
+            for flag in flags:
                 self.assertNotIn(flag, text, f"{rel} hands the daemon {flag}")
 
-        helm_args = re.search(
-            r'args:\n((?:\s+- "[^"]+"\n)+)',
-            (ROOT / "deploy/helm/grdr-node-sensor/templates/daemonset.yaml").read_text("utf-8"),
-        )
+        helm_text = (ROOT / helm_chart).read_text("utf-8")
+        helm_lines = helm_text.splitlines()
+        for idx, line in enumerate(helm_lines):
+            if "--pinned-key" not in line:
+                continue
+            self.assertEqual(line.strip(), '- "--pinned-key"', f"{helm_chart}:{idx + 1}")
+            prev_line = helm_lines[idx - 1].strip() if idx > 0 else ""
+            next_line = helm_lines[idx + 1].strip() if idx + 1 < len(helm_lines) else ""
+            is_values_pinned_key = (
+                prev_line == "{{- range .Values.server.pinnedKeys }}"
+                and next_line == "- {{ . | quote }}"
+            )
+            is_kernel_object_key = (
+                prev_line == "{{- if .Values.daemonset.kernelObject.path }}"
+                and "kernel-object:grdr-kernel-object-manifest=" in next_line
+                and ".Values.daemonset.kernelObject.manifestPublicKey" in next_line
+            )
+            self.assertTrue(
+                is_values_pinned_key or is_kernel_object_key,
+                f"{helm_chart}:{idx + 1} passes unexpected --pinned-key: {prev_line} | {next_line}",
+            )
+
+        helm_args = re.search(r'args:\n((?:\s+- "[^"]+"\n)+)', helm_text)
         self.assertIsNotNone(helm_args)
         self.assertEqual(re.findall(r'"([^"]+)"', helm_args.group(1)), ["--profile", "protected"])
 
         win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
         os_id = brand["os_identity"]
-        expected_roles = ["daemon", "engine", "uplink", "proxy"]
+        expected_roles = ["daemon"]
         self.assertEqual([s["role"] for s in win_svc["services"]], expected_roles)
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
         ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
         wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
-        for svc_key in ("windows_daemon_service", "windows_engine_service", "windows_uplink_service", "windows_proxy_service"):
-            svc_literal = os_id[svc_key]
+        for svc_literal in (os_id["windows_daemon_service"], "grdr-engine", "grdr-uplink", "grdr-proxy"):
             self.assertIsNone(
                 re.search(rf'(?:Name|Account|User|ServiceSid)\s*=\s*"[^"]*{re.escape(svc_literal)}', wxs_text),
                 f"Package.wxs must not hardcode {svc_literal}",
@@ -374,14 +390,17 @@ class DeployManifestTests(unittest.TestCase):
             "grdr-services.wxi",
             "core-datadir-aces.wxi",
             "core-statedir-aces.wxi",
-            "proxy-datadir-aces.wxi",
             "daemon-service-aces.wxi",
+        ):
+            self.assertIn(inc, wxs_text, f"Package.wxs missing generated include {inc}")
+        for retired in (
+            "proxy-datadir-aces.wxi",
             "engine-service-aces.wxi",
             "uplink-service-aces.wxi",
             "proxy-service-aces.wxi",
+            "worker-service-aces.wxi",
         ):
-            self.assertIn(inc, wxs_text, f"Package.wxs missing generated include {inc}")
-        self.assertNotIn("worker-service-aces.wxi", wxs_text)
+            self.assertNotIn(retired, wxs_text)
 
         wxs_tree = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs")
         ns = {
@@ -445,6 +464,8 @@ class DeployManifestTests(unittest.TestCase):
                 [
                     "node",
                     str(ROOT / "deploy/packaging/wix/generate-services-wxi.mjs"),
+                    "--platform",
+                    "x64",
                     "--out-dir",
                     tmpdir,
                 ],
@@ -471,6 +492,18 @@ class DeployManifestTests(unittest.TestCase):
                 win_svc["wsl_plugin"]["registry_key"].removeprefix("HKLM\\"),
             )
             self.assertEqual(flat_defines["WindowsWslPluginDll"], win_svc["wsl_plugin"]["dll_name"])
+            self.assertEqual(flat_defines["WindowsWslPluginName"], win_svc["wsl_plugin"]["name"])
+            self.assertEqual(flat_defines["WindowsAmsiProviderDll"], win_svc["amsi_provider"]["dll_name"])
+            self.assertEqual(flat_defines["WindowsAmsiProviderClsid"], win_svc["amsi_provider"]["clsid"].upper())
+            self.assertEqual(flat_defines["WindowsAmsiDisplayName"], brand["windows_display"]["amsi_display_name"])
+            self.assertEqual(
+                flat_defines["WindowsAmsiStateRegistryKey"],
+                rf"SOFTWARE\{brand['identity']['product_name']}\Amsi",
+            )
+            self.assertEqual(flat_defines["WindowsWslGuestInstallDir"], os_id["windows_wsl_guest_install_dir"])
+            self.assertEqual(flat_defines["WindowsWslGuestFile"], os_id["windows_wsl_guest_path"].rsplit("/", 1)[1])
+            self.assertEqual(flat_defines["WslGuestPackage"], win_svc["wsl_guest"]["package"])
+            self.assertEqual(flat_defines["WslGuestTarget"], win_svc["wsl_guest"]["targets"]["x64"])
             self.assertEqual(flat_defines["WindowsTrayRunName"], "GuardrailsADRTray")
             for svc in win_svc["services"]:
                 p = svc["var_prefix"]
@@ -482,25 +515,31 @@ class DeployManifestTests(unittest.TestCase):
                 self.assertEqual(flat_defines[f"{p}SidType"], svc["sid_type"])
 
             data_aces = ET.parse(pathlib.Path(tmpdir) / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual(
-                {el.attrib["User"] for el in data_aces},
-                {os_id["windows_daemon_service"], os_id["windows_engine_service"], os_id["windows_uplink_service"]},
-            )
+            self.assertEqual({el.attrib["User"] for el in data_aces}, {os_id["windows_daemon_service"]})
             state_aces = ET.parse(pathlib.Path(tmpdir) / "core-statedir-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual(
-                {el.attrib["User"] for el in state_aces},
-                {os_id["windows_daemon_service"], os_id["windows_engine_service"], os_id["windows_uplink_service"]},
-            )
-            proxy_aces = ET.parse(pathlib.Path(tmpdir) / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual({el.attrib["User"] for el in proxy_aces}, {os_id["windows_proxy_service"]})
+            self.assertEqual({el.attrib["User"] for el in state_aces}, {os_id["windows_daemon_service"]})
+            self.assertFalse((pathlib.Path(tmpdir) / "proxy-datadir-aces.wxi").exists())
             for svc in win_svc["services"]:
                 svc_aces = ET.parse(pathlib.Path(tmpdir) / f"{svc['role']}-service-aces.wxi").findall("util:PermissionEx", ns)
                 self.assertGreaterEqual(len(svc_aces), 2, f"{svc['role']}-service-aces.wxi must have ACEs")
 
-        folder_permissions = wxs_tree.findall(".//w:CreateFolder/w:Permission", ns)
-        for permission in folder_permissions:
-            self.assertNotEqual(permission.get("Domain"), "NT SERVICE")
-            self.assertFalse(permission.attrib["User"].startswith("NT SERVICE\\"))
+        self.assertEqual(
+            wxs_tree.findall(".//w:Permission", ns),
+            [],
+            "Package.wxs must use PermissionEx (MsiLockPermissionsEx) instead of LockPermissions",
+        )
+        install_sddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AC)(A;OICI;0x1200a9;;;S-1-15-2-2)"
+        data_sddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+        for comp_id, expected_sddl in (
+            ("InstallDirSecurity", install_sddl),
+            ("BinDirSecurity", install_sddl),
+            ("WslGuest", install_sddl),
+            ("DataDirSecurity", data_sddl),
+            ("StateDirSecurity", data_sddl),
+        ):
+            perm = wxs_tree.find(f".//w:Component[@Id='{comp_id}']/w:CreateFolder/w:PermissionEx", ns)
+            self.assertIsNotNone(perm, f"missing PermissionEx on {comp_id}")
+            self.assertEqual(perm.attrib["Sddl"], expected_sddl, comp_id)
 
         wxs_sources = {el.attrib["Source"] for el in wxs_tree.findall(".//w:File", ns)}
         for exe in (
@@ -602,7 +641,7 @@ polluted = "nope"
 __proto__ = "polluted"
 constructor = "polluted"
 prototype = "polluted"
-product_name = "Acme$Guard"
+product_name = "Acme & Guard (ADR)"
 short_name = "Acme"
 publisher = "Acme$(Corp)"
 [os_identity]
@@ -610,44 +649,37 @@ __proto__ = "polluted"
 windows_daemon_service = "acme-daemon"
 windows_engine_service = "acme-engine"
 windows_uplink_service = "acme-uplink"
-windows_proxy_service = "acme-proxy"
 windows_program_dir = "Acme$Dir"
 windows_data_dir = "acme"
 windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
+windows_wsl_guest_path = "/mnt/wsl/acme-guest/acme-wsl-guest"
+windows_wsl_guest_install_dir = "acme-guest"
+[windows_display]
+amsi_display_name = "Acme AMSI Provider"
 """
         custom_services = {
             "schema": "grdr.windows.services.v1alpha1",
             "wsl_plugin": {
                 "name": "acme-wsl",
                 "dll_name": "acme-wsl.dll",
-                "registry_key": r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\Plugins\AcmeGuard",
+                "registry_key": r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\Plugins",
+            },
+            "wsl_guest": {
+                "package": "acme-wsl-guest",
+                "targets": {"x64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"},
+            },
+            "amsi_provider": {
+                "dll_name": "acme_amsi.dll",
+                "clsid": "{11111111-2222-3333-4444-555555555555}",
             },
             "services": [
-                {
-                    "role": "proxy",
-                    "var_prefix": "Proxy",
-                    "brand_key": "windows_proxy_service",
-                    "feature": "Proxy",
-                    "display_name": "Proxy",
-                    "description": "Proxy $(Bin)",
-                    "account_kind": "network_service",
-                    "start_type": "demand",
-                    "sid_type": "none",
-                    "dir_acls": {"DataDir": "read"},
-                    "service_dacl": {
-                        "allow_system": False,
-                        "allow_administrators": True,
-                        "allow_service_sid_query": True,
-                        "allow_daemon_service_sid": False,
-                    },
-                },
                 {
                     "role": "uplink",
                     "var_prefix": "Uplink",
                     "brand_key": "windows_uplink_service",
                     "feature": "Core",
                     "display_name": "Uplink",
-                    "description": "Uplink",
+                    "description": "Uplink $(Bin)",
                     "account_kind": "local_service",
                     "start_type": "demand",
                     "sid_type": "restricted",
@@ -712,6 +744,8 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                     str(brand_path),
                     "--services",
                     str(services_path),
+                    "--platform",
+                    "arm64",
                     "--out-dir",
                     str(out_dir),
                 ],
@@ -720,10 +754,35 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 text=True,
             )
             wxi_text = (out_dir / "grdr-services.wxi").read_text("utf-8")
-            self.assertIn('<?define ProductName = "Acme$$Guard" ?>', wxi_text)
+            self.assertIn('<?define WslGuestTarget = "aarch64-unknown-linux-musl" ?>', wxi_text)
+            self.assertIn('<?define WindowsWslGuestFile = "acme-wsl-guest" ?>', wxi_text)
+            self.assertIn('<?define WindowsAmsiProviderDll = "acme_amsi.dll" ?>', wxi_text)
+            self.assertIn('<?define WindowsAmsiProviderClsid = "{11111111-2222-3333-4444-555555555555}" ?>', wxi_text)
+            self.assertIn('<?define WindowsAmsiDisplayName = "Acme AMSI Provider" ?>', wxi_text)
+            self.assertIn('<?define WindowsAmsiStateRegistryKey = "SOFTWARE\\Acme & Guard (ADR)\\Amsi" ?>', wxi_text)
+            for platform in ("ia64", "__proto__"):
+                refused = subprocess.run(
+                    [
+                        "node",
+                        str(ROOT / "deploy/packaging/wix/generate-services-wxi.mjs"),
+                        "--brand",
+                        str(brand_path),
+                        "--services",
+                        str(services_path),
+                        "--platform",
+                        platform,
+                        "--out-dir",
+                        str(tmp / "refused"),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(refused.returncode, 0, platform)
+                self.assertIn("wsl_guest.targets", refused.stderr)
+            self.assertIn('<?define ProductName = "Acme & Guard (ADR)" ?>', wxi_text)
             self.assertIn('<?define Manufacturer = "Acme$$(Corp)" ?>', wxi_text)
             self.assertIn('<?define WindowsProgramDir = "Acme$$Dir" ?>', wxi_text)
-            self.assertIn('<?define ProxyDescription = "Proxy $$(Bin)" ?>', wxi_text)
+            self.assertIn('<?define UplinkDescription = "Uplink $$(Bin)" ?>', wxi_text)
 
             core_data = ET.parse(out_dir / "core-datadir-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual(
@@ -735,11 +794,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                 [(el.get("Domain"), el.get("User")) for el in core_state],
                 [(None, r"NT AUTHORITY\LocalService")],
             )
-            proxy_data = ET.parse(out_dir / "proxy-datadir-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual(
-                [(el.get("Domain"), el.get("User")) for el in proxy_data],
-                [(None, r"NT AUTHORITY\NetworkService")],
-            )
+            self.assertFalse((out_dir / "proxy-datadir-aces.wxi").exists())
 
             uplink_aces = ET.parse(out_dir / "uplink-service-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual(
@@ -748,11 +803,6 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                     ("NT SERVICE", "acme-uplink", "yes", None),
                     ("NT SERVICE", "acme-daemon", None, "yes"),
                 ],
-            )
-            proxy_svc_aces = ET.parse(out_dir / "proxy-service-aces.wxi").findall("util:PermissionEx", ns)
-            self.assertEqual(
-                [(el.get("Domain"), el.get("User")) for el in proxy_svc_aces],
-                [(None, "Administrators"), ("NT SERVICE", "acme-proxy")],
             )
             daemon_aces = ET.parse(out_dir / "daemon-service-aces.wxi").findall("util:PermissionEx", ns)
             self.assertEqual(
@@ -768,7 +818,7 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
                     "-e",
                     (
                         f"import {{ generateIncludes }} from {json.dumps(gen_uri)};\n"
-                        f"generateIncludes({json.dumps(str(brand_path))}, {json.dumps(str(services_path))}, {json.dumps(str(out_dir / 'inproc'))});\n"
+                        f"generateIncludes({json.dumps(str(brand_path))}, {json.dumps(str(services_path))}, {json.dumps(str(out_dir / 'inproc'))}, 'x64');\n"
                         "if (Object.prototype.polluted !== undefined) throw new Error('prototype polluted');\n"
                     ),
                 ],
@@ -948,6 +998,8 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/server.toml"), 3)
         self.assertIn("GRDR_SCHEMA_POSTGRES_DSN", srv_rendered)
         self.assertIn("key: migration-url", srv_rendered)
+        self.assertIn("GRDR_OPERATOR_POSTGRES_DSN", srv_rendered)
+        self.assertIn("key: operator-url", srv_rendered)
         self.assertEqual(boot["storage"]["outbox"]["key_file"], "/etc/grdr/secrets/outbox-key")
         self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/secrets/outbox-key"), 2)
         self.assertNotIn("GRDR_OUTBOX_KEY_FILE", srv_rendered)
@@ -1259,7 +1311,9 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertIn("--local-endpoint", smoke_py)
         self.assertIn("--sensor-ingest-endpoint", smoke_py)
         self.assertIn("--state-dir", smoke_py)
-        self.assertIn("fail_closed_res.returncode != 2", smoke_py)
+        self.assertIn('hook_cmd = str(paths["hook_bin"])', smoke_py)
+        self.assertIn("_verify_claude_deny(block_res,", smoke_py)
+        self.assertIn("_verify_claude_deny(fail_closed_res,", smoke_py)
 
         helm_bin = shutil.which("helm")
         if helm_bin is not None:
@@ -1539,12 +1593,70 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
 
                 # install.toml start = false keeps services stopped.
                 log_file.write_text("", encoding="utf-8")
+                applier = write_exe("grdr-apply", "#!/usr/bin/env bash\necho \"grdr $*\" >> \"$MOCK_LOG\"\n")
+                failing = write_exe("grdr-apply-fails", "#!/usr/bin/env bash\nexit 1\n")
                 install_cfg.write_text("[install]\nstart = false\n", encoding="utf-8")
-                res = subprocess.run([bash, post_script], env=fresh_env, capture_output=True, text=True, check=False)
+                res = subprocess.run(
+                    [bash, post_script],
+                    env=dict(fresh_env, GRDR_BIN=str(applier)),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
                 self.assertEqual(res.returncode, 0, res.stderr)
                 nostart_calls = log_file.read_text("utf-8")
                 self.assertNotIn("systemctl start", nostart_calls)
                 self.assertNotIn("systemctl restart", nostart_calls)
+                self.assertNotIn("install apply", nostart_calls, "a stopped service cannot enrol")
+
+                # An install settings file is applied once the service is up; a failed apply
+                # leaves the package installed.
+                install_cfg.write_text('schema = "grdr.install.v1alpha1"\n', encoding="utf-8")
+                log_file.write_text("", encoding="utf-8")
+                res = subprocess.run(
+                    [bash, post_script],
+                    env=dict(fresh_env, GRDR_BIN=str(applier)),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(f"grdr install apply --install-file {install_cfg}", log_file.read_text("utf-8"))
+                res = subprocess.run(
+                    [bash, post_script],
+                    env=dict(fresh_env, GRDR_BIN=str(failing)),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("stays standalone", res.stderr)
+
+    def test_wix_applies_the_install_file_property_after_the_services_start(self) -> None:
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        wxs_root = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs").getroot()
+        prop = wxs_root.find(".//w:Property[@Id='GRDR_INSTALL_FILE']", ns)
+        self.assertIsNotNone(prop)
+        self.assertEqual(prop.attrib.get("Hidden"), "yes", "the path stays out of the MSI log")
+        action = wxs_root.find(".//w:CustomAction[@Id='GrdrInstallApply']", ns)
+        self.assertIsNotNone(action)
+        self.assertEqual(action.attrib["FileRef"], "GrdrCliExe")
+        self.assertEqual(action.attrib["Execute"], "deferred")
+        self.assertEqual(action.attrib["Return"], "ignore", "a bad file must not roll the install back")
+        self.assertTrue(action.attrib["ExeCommand"].startswith("install apply "))
+        arg = wxs_root.find(".//w:SetProperty[@Id='GrdrInstallFileArg']", ns)
+        self.assertIsNotNone(arg)
+        self.assertIn("[GRDR_INSTALL_FILE]", arg.attrib["Value"])
+        self.assertEqual(arg.attrib["Before"], "GrdrInstallApply")
+        step = wxs_root.find(".//w:InstallExecuteSequence/w:Custom[@Action='GrdrInstallApply']", ns)
+        self.assertIsNotNone(step)
+        self.assertEqual(step.attrib["After"], "StartServices")
+        self.assertIn("GRDR_INSTALL_FILE", step.attrib["Condition"])
+
+    def test_macos_postinstall_applies_the_fixed_path_install_file(self) -> None:
+        post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
+        self.assertIn('install apply --install-file "${INSTALL_FILE}"', post)
+        self.assertIn("/Library/Application Support/grdr/install.toml", post)
 
     def test_wix_optional_features_are_opt_in_via_addlocal(self) -> None:
         wxs_root = ET.parse(ROOT / "deploy/packaging/wix/Package.wxs").getroot()
@@ -1556,13 +1668,284 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
         self.assertIn("Core", features)
         self.assertEqual(features["Core"].attrib.get("Level"), "1")
         self.assertEqual(features["Core"].attrib.get("AllowAbsent"), "no")
-        for opt_id in ("Proxy", "Tray", "Desktop"):
+        for opt_id in ("Amsi", "Proxy", "Tray", "Desktop"):
             self.assertIn(opt_id, features)
             self.assertGreater(
                 int(features[opt_id].attrib["Level"]),
                 1,
                 f"WiX feature {opt_id} must be opt-in (Level > 1)",
             )
+
+    def test_wix_installs_wsl_plugin_guest_helper_and_opt_in_amsi_provider(self) -> None:
+        ns = {"w": "http://wixtoolset.org/schemas/v4/wxs"}
+        wxs_path = ROOT / "deploy/packaging/wix/Package.wxs"
+        wxs = ET.parse(wxs_path).getroot()
+        win_svc = json.loads((ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8"))
+
+        def component(comp_id: str) -> ET.Element:
+            found = wxs.find(f".//w:Component[@Id='{comp_id}']", ns)
+            self.assertIsNotNone(found, comp_id)
+            return found
+
+        def feature_of(comp_id: str) -> set[str]:
+            groups = {
+                g.attrib["Id"]
+                for g in wxs.iter("{%s}ComponentGroup" % ns["w"])
+                if g.find(f"w:Component[@Id='{comp_id}']", ns) is not None
+            }
+            return {
+                f.attrib["Id"]
+                for f in wxs.iter("{%s}Feature" % ns["w"])
+                if any(r.attrib["Id"] in groups for r in f.findall("w:ComponentGroupRef", ns))
+            }
+
+        plugin = component("WslPlugin")
+        self.assertEqual(
+            plugin.find("w:File", ns).attrib["Source"], r"$(var.BinDir)\$(var.WindowsWslPluginDll)"
+        )
+        reg = plugin.find("w:RegistryKey", ns)
+        self.assertEqual(reg.attrib["Key"], "$(var.WindowsWslPluginRegistryKey)")
+        value = reg.find("w:RegistryValue", ns)
+        self.assertEqual(value.attrib["Name"], "$(var.WindowsWslPluginName)")
+        self.assertEqual(value.attrib["Value"], "[BinDir]$(var.WindowsWslPluginDll)")
+        self.assertTrue(
+            win_svc["wsl_plugin"]["registry_key"].endswith(r"\Lxss\Plugins"),
+            "WSL reads one value per plug-in from the Plugins key, not a subkey",
+        )
+        self.assertEqual(feature_of("WslPlugin"), {"Wsl"})
+
+        guest_dir = wxs.find(".//w:Directory[@Id='WslGuestDir']", ns)
+        self.assertEqual(guest_dir.attrib["Name"], "$(var.WindowsWslGuestInstallDir)")
+        self.assertEqual(wxs.find(".//w:Directory[@Id='BinDir']", ns).find("w:Directory", ns), guest_dir)
+        guest = component("WslGuest")
+        self.assertEqual(guest.attrib["Directory"], "WslGuestDir")
+        guest_file = guest.find("w:File", ns)
+        self.assertEqual(guest_file.attrib["Name"], "$(var.WindowsWslGuestFile)")
+        self.assertEqual(
+            guest_file.attrib["Source"],
+            r"$(var.WslGuestStageDir)\$(var.WslGuestTarget)\$(var.WslGuestPackage)",
+        )
+        self.assertEqual(feature_of("WslGuest"), {"Wsl"})
+
+        guest_decl = win_svc["wsl_guest"]
+        guest_manifest = tomllib.loads(
+            (ROOT / "programs" / guest_decl["package"] / "Cargo.toml").read_text("utf-8")
+        )
+        self.assertEqual(guest_manifest["package"]["name"], guest_decl["package"])
+        self.assertEqual(
+            guest_decl["targets"],
+            {"x64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"},
+        )
+
+        amsi = component("AmsiProvider")
+        self.assertEqual(
+            amsi.find("w:File", ns).attrib["Source"], r"$(var.BinDir)\$(var.WindowsAmsiProviderDll)"
+        )
+        self.assertEqual(feature_of("AmsiProvider"), {"Amsi"})
+        wxs_text = wxs_path.read_text("utf-8")
+        self.assertNotIn("regsvr32", wxs_text.lower())
+        self.assertNotIn("WixQuietExec", wxs_text)
+        com_rs = (ROOT / "programs/grdr-amsi/src/com.rs").read_text("utf-8")
+        clsid_match = re.search(
+            r"CLSID_GRDR_PROVIDER:\s*GUID\s*=\s*GUID::from_u128\(0x([0-9a-fA-F_]+)\)", com_rs
+        )
+        self.assertIsNotNone(clsid_match)
+        clsid_hex = clsid_match.group(1).replace("_", "").upper()
+        expected_clsid = (
+            f"{{{clsid_hex[0:8]}-{clsid_hex[8:12]}-{clsid_hex[12:16]}-"
+            f"{clsid_hex[16:20]}-{clsid_hex[20:32]}}}"
+        )
+        self.assertEqual(win_svc["amsi_provider"]["clsid"].upper(), expected_clsid)
+
+        clsid_key = amsi.find(
+            "w:RegistryKey[@Root='HKLM'][@Key='SOFTWARE\\Classes\\CLSID\\$(var.WindowsAmsiProviderClsid)']",
+            ns,
+        )
+        self.assertIsNotNone(clsid_key)
+        self.assertEqual(clsid_key.find("w:RegistryValue", ns).attrib["Value"], "$(var.WindowsAmsiDisplayName)")
+        inproc_key = clsid_key.find("w:RegistryKey[@Key='InprocServer32']", ns)
+        self.assertIsNotNone(inproc_key)
+        inproc_values = {v.attrib.get("Name"): v.attrib["Value"] for v in inproc_key.findall("w:RegistryValue", ns)}
+        self.assertEqual(
+            inproc_values,
+            {None: "[BinDir]$(var.WindowsAmsiProviderDll)", "ThreadingModel": "Both"},
+        )
+        provider_key = amsi.find(
+            "w:RegistryKey[@Root='HKLM'][@Key='SOFTWARE\\Microsoft\\AMSI\\Providers\\$(var.WindowsAmsiProviderClsid)']",
+            ns,
+        )
+        self.assertIsNotNone(provider_key)
+        self.assertEqual(
+            provider_key.find("w:RegistryValue", ns).attrib["Value"],
+            "$(var.WindowsAmsiDisplayName)",
+        )
+        remove_actions = {
+            (el.attrib["Root"], el.attrib["Key"], el.attrib["Action"])
+            for el in amsi.findall("w:RemoveRegistryKey", ns)
+        }
+        self.assertEqual(
+            remove_actions,
+            {
+                ("HKLM", "$(var.WindowsAmsiStateRegistryKey)", "removeOnInstall"),
+                ("HKLM", "$(var.WindowsAmsiStateRegistryKey)", "removeOnUninstall"),
+            },
+        )
+        for action in ("GrdrAmsiRegister", "GrdrAmsiRegisterRollback", "GrdrAmsiUnregister", "GrdrAmsiUnregisterRollback"):
+            self.assertIsNone(wxs.find(f".//w:CustomAction[@Id='{action}']", ns), action)
+
+        packaging_text = wxs_text + (ROOT / "deploy/packaging/windows/grdr-services.json").read_text("utf-8")
+        self.assertNotIn("grdr-wsl.dll", packaging_text, "Cargo emits grdr_wsl.dll")
+        guest_main = (ROOT / "programs/grdr-wsl-guest/src/main.rs").read_text("utf-8")
+        self.assertNotIn("grdr-wsl.dll", guest_main)
+        self.assertIn("grdr_wsl.dll", guest_main)
+
+    def test_wsl_guest_build_script_refuses_unknown_platforms_and_missing_output(self) -> None:
+        import hashlib
+        import subprocess
+        import tempfile
+
+        script = str(ROOT / "deploy/packaging/wix/build-wsl-guest.mjs")
+        validator_uri = (ROOT / "deploy/packaging/wix/validate-wix-decl.mjs").as_uri()
+        build_uri = (ROOT / "deploy/packaging/wix/build-wsl-guest.mjs").as_uri()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for args, expected in (
+                ([], "--out-dir is required"),
+                (["--out-dir", tmpdir, "--platform", "ia64"], "no entry for platform `ia64`"),
+                (["--out-dir", tmpdir, "--platform", "__proto__"], "no entry for platform `__proto__`"),
+                (["--out-dir", tmpdir, "--platform", "-bad"], "no entry for platform `-bad`"),
+                (["--out-dir", tmpdir, "--unknown"], "unknown argument: --unknown"),
+                (["--out-dir", tmpdir, "--verify-stage", tmpdir], "mutually exclusive"),
+            ):
+                run = subprocess.run(["node", script, *args], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 1, args)
+                self.assertIn(expected, run.stderr)
+
+            def fake_elf64(e_machine: int) -> bytes:
+                buf = bytearray(64)
+                buf[0:4] = b"\x7fELF"
+                buf[4] = 2
+                buf[5] = 1
+                buf[18:20] = e_machine.to_bytes(2, "little")
+                return bytes(buf)
+
+            stage_dir = pathlib.Path(tmpdir) / "stage"
+            target_dir = stage_dir / "x86_64-unknown-linux-musl"
+            target_dir.mkdir(parents=True)
+            bin_path = target_dir / "grdr-wsl-guest"
+            sha_path = target_dir / "grdr-wsl-guest.sha256"
+
+            # Missing binary fails verification.
+            missing_bin = subprocess.run(
+                ["node", script, "--verify-stage", str(stage_dir), "--platform", "x64"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(missing_bin.returncode, 0)
+
+            # Wrong ELF architecture fails verification.
+            wrong_bytes = fake_elf64(183)
+            bin_path.write_bytes(wrong_bytes)
+            sha_path.write_text(f"{hashlib.sha256(wrong_bytes).hexdigest()}  grdr-wsl-guest\n", encoding="utf-8")
+            wrong_arch = subprocess.run(
+                ["node", script, "--verify-stage", str(stage_dir), "--platform", "x64"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(wrong_arch.returncode, 0)
+            self.assertIn("e_machine", wrong_arch.stderr)
+
+            # Valid x86_64 ELF64 + matching SHA-256 passes.
+            good_bytes = fake_elf64(62)
+            bin_path.write_bytes(good_bytes)
+            sha_path.write_text(f"{hashlib.sha256(good_bytes).hexdigest()}  grdr-wsl-guest\n", encoding="utf-8")
+            ok_run = subprocess.run(
+                ["node", script, "--verify-stage", str(stage_dir), "--platform", "x64"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok_run.returncode, 0, ok_run.stderr)
+
+            # Tampered binary fails SHA-256 check.
+            bin_path.write_bytes(good_bytes + b"\x00")
+            tampered = subprocess.run(
+                ["node", script, "--verify-stage", str(stage_dir), "--platform", "x64"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(tampered.returncode, 0)
+            self.assertIn("SHA-256 mismatch", tampered.stderr)
+
+            # Missing digest file fails.
+            bin_path.write_bytes(good_bytes)
+            sha_path.unlink()
+            missing_sha = subprocess.run(
+                ["node", script, "--verify-stage", str(stage_dir), "--platform", "x64"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(missing_sha.returncode, 0)
+
+            # Symlinked target parent directory fails verification (skip if OS denies symlink creation).
+            sym_stage = pathlib.Path(tmpdir) / "sym-stage"
+            sym_stage.mkdir()
+            sym_target = sym_stage / "x86_64-unknown-linux-musl"
+            try:
+                sym_target.symlink_to(target_dir, target_is_directory=True)
+            except OSError:
+                pass
+            else:
+                sha_path.write_text(f"{hashlib.sha256(good_bytes).hexdigest()}  grdr-wsl-guest\n", encoding="utf-8")
+                sym_run = subprocess.run(
+                    ["node", script, "--verify-stage", str(sym_stage), "--platform", "x64"],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(sym_run.returncode, 0)
+                self.assertIn("regular directory", sym_run.stderr)
+
+            probe = subprocess.run(
+                [
+                    "node",
+                    "--input-type=module",
+                    "-e",
+                    (
+                        f"import assert from 'node:assert/strict';\n"
+                        f"import * as v from {json.dumps(validator_uri)};\n"
+                        f"import {{ builtExecutable }} from {json.dumps(build_uri)};\n"
+                        "for (const bad of ['-x.dll', '../x.dll', 'a/b.dll', 'a\\\\b.dll', 'x.exe', 'bad[1].dll']) {\n"
+                        "  assert.throws(() => v.validateDllName(bad, 'dll'));\n"
+                        "}\n"
+                        "for (const bad of ['-pkg', '../pkg', 'a/b', 'a b', 'bad[1]']) {\n"
+                        "  assert.throws(() => v.validatePackageName(bad, 'pkg'));\n"
+                        "  assert.throws(() => v.validateTargetTriple(bad, 'target'));\n"
+                        "}\n"
+                        "for (const bad of ['-dir', '../dir', 'a/b', 'a\\\\b', 'd\"q', 'd\\'q', 'd[x]']) {\n"
+                        "  assert.throws(() => v.validateDirSegment(bad, 'dir'));\n"
+                        "  assert.throws(() => v.validatePluginName(bad, 'name'));\n"
+                        "}\n"
+                        "for (const bad of ['HKCU\\\\SOFTWARE\\\\x', 'HKLM\\\\SOFTWARE\\\\..\\\\x', 'HKLM\\\\SOFTWARE\\\\[x]', 'HKLM\\\\SOFTWARE\\\\\"x\"']) {\n"
+                        "  assert.throws(() => v.validateHklmRegistryKey(bad, 'key'));\n"
+                        "}\n"
+                        "for (const bad of ['rel/a/b', '/onlyfile', '/mnt/../b', '/mnt/d/a b', '/mnt/d/-bad']) {\n"
+                        "  assert.throws(() => v.validateWslGuestPath(bad));\n"
+                        "}\n"
+                        "assert.throws(() => v.validateClsid('9D4B6C21-3E7A-4F8B-9C12-7A1E4D5B8F01', 'clsid'));\n"
+                        "assert.equal(v.validateRegistryKeySegment('Acme & Guard (ADR)', 'product_name'), 'Acme & Guard (ADR)');\n"
+                        "for (const bad of ['A\\\\B', 'A/B', 'A..B', 'A[B]', 'A\"B', \"A'B\", 'A$B', 'A\\nB', 'A\\x00B', '.']) {\n"
+                        "  assert.throws(() => v.validateRegistryKeySegment(bad, 'product_name'));\n"
+                        "}\n"
+                        "const lines = [\n"
+                        "  JSON.stringify({reason:'compiler-artifact',target:{name:'grdr-wsl-guest',kind:['bin']},profile:{test:true},executable:'/tmp/test-bin'}),\n"
+                        "  JSON.stringify({reason:'compiler-artifact',target:{name:'grdr-wsl-guest',kind:['lib']},profile:{test:false},executable:'/tmp/lib-bin'}),\n"
+                        "  JSON.stringify({reason:'compiler-artifact',target:{name:'grdr-wsl-guest',kind:['bin']},profile:{test:false},executable:'/tmp/real-bin'}),\n"
+                        "].join('\\n');\n"
+                        "assert.equal(builtExecutable(lines, 'grdr-wsl-guest'), '/tmp/real-bin');\n"
+                    ),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(probe.returncode, 0, probe.stderr)
 
     def test_macos_entitlements_use_systemextension_and_team_prefix_app_group(self) -> None:
         expected_group = "$(TeamIdentifierPrefix)com.guardrailshq.grdr"
@@ -1975,6 +2358,115 @@ windows_msi_upgrade_code = "11111111-2222-3333-4444-555555555555"
             lui._dist_repository_uri(dist_cfg, {**oidc, "repository": "https://git.example.invalid/acme/shield"}),
             "https://git.example.invalid/acme/shield",
         )
+
+    def test_smoke_cell_choose_command_and_reply_denial_contract(self) -> None:
+        qa_dir = str(ROOT / "deploy" / "qa")
+        if qa_dir not in sys.path:
+            sys.path.insert(0, qa_dir)
+        import smoke_cell  # noqa: PLC0415
+
+        valid_deny = subprocess.CompletedProcess(
+            args=["grdr-hook"],
+            returncode=0,
+            stdout=json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "blocked by policy",
+                }
+            }),
+            stderr="blocked by policy\n",
+        )
+        self.assertIsNone(smoke_cell._verify_claude_deny(valid_deny, "block"))
+
+        bad_cases = [
+            subprocess.CompletedProcess(["grdr-hook"], 2, valid_deny.stdout, "blocked"),
+            subprocess.CompletedProcess(
+                ["grdr-hook"],
+                0,
+                json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "allow",
+                        "permissionDecisionReason": "allowed",
+                    }
+                }),
+                "reason",
+            ),
+            subprocess.CompletedProcess(
+                ["grdr-hook"],
+                0,
+                json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PostToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": "blocked",
+                    }
+                }),
+                "blocked",
+            ),
+            subprocess.CompletedProcess(
+                ["grdr-hook"],
+                0,
+                json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": "   ",
+                    }
+                }),
+                "blocked",
+            ),
+            subprocess.CompletedProcess(["grdr-hook"], 0, valid_deny.stdout, "   "),
+            subprocess.CompletedProcess(["grdr-hook"], 0, "{}", "blocked"),
+            subprocess.CompletedProcess(["grdr-hook"], 0, "not-json", "blocked"),
+        ]
+        for case in bad_cases:
+            self.assertIsNotNone(smoke_cell._verify_claude_deny(case, "block"), repr(case))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bin_dir = root / "Program Files" / "grdr" / "bin"
+            state_dir = root / "state"
+            claude_dir = root / ".claude"
+            bin_dir.mkdir(parents=True)
+            state_dir.mkdir(parents=True)
+            claude_dir.mkdir(parents=True)
+            hook_bin = bin_dir / ("grdr-hook.exe" if os.name == "nt" else "grdr-hook")
+            hook_journal = state_dir / "hook-backup-claude-code.json"
+            hook_journal.write_text("{}", encoding="utf-8")
+            paths = {
+                "grdr_bin": bin_dir / ("grdr.exe" if os.name == "nt" else "grdr"),
+                "hook_bin": hook_bin,
+                "hook_journal": hook_journal,
+                "claude_settings": claude_dir / "settings.json",
+            }
+            calls: list[list[str]] = []
+
+            def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                calls.append(argv)
+                if argv[1:3] == ["hook", "install"]:
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+                if argv[1:3] == ["hook", "status"]:
+                    return subprocess.CompletedProcess(
+                        argv,
+                        1,
+                        json.dumps({"data": {"installed": False, "state": "not-configured"}}),
+                        "",
+                    )
+                raise AssertionError(f"unexpected argv: {argv}")
+
+            stderr_buf = io.StringIO()
+            with (
+                unittest.mock.patch.object(smoke_cell.subprocess, "run", side_effect=fake_run),
+                unittest.mock.patch.object(sys, "stderr", stderr_buf),
+            ):
+                rc = smoke_cell._cmd_choose(paths)
+            self.assertEqual(rc, 1)
+            install_cmd = calls[0]
+            cmd_idx = install_cmd.index("--command")
+            self.assertEqual(install_cmd[cmd_idx + 1], str(hook_bin))
+            self.assertIn("not-configured", stderr_buf.getvalue())
 
 
 if __name__ == "__main__":

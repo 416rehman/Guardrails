@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Extension, State};
-use grdr_model::enrolment_join::JoinCommand;
+use grdr_model::enrolment_join::InstallApplyCommand;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthContext;
@@ -130,8 +130,9 @@ pub async fn check_golden_image_prepare(
     }))
 }
 
-/// An Intune script must join with the one `grdr join` command line the console renders
-/// ([`JoinCommand::powershell`]) and must not carry the enrolment key as an argument.
+/// An Intune script must apply the install settings with the one `grdr install apply` command
+/// line the console renders ([`InstallApplyCommand::powershell`]) and must not carry the
+/// enrolment key as an argument.
 fn validate_intune_script(body: &str) -> Result<Vec<String>, FedError> {
     let lowered = body.to_ascii_lowercase();
     if lowered.contains("enrollment_token") || lowered.contains(" --key") {
@@ -139,33 +140,32 @@ fn validate_intune_script(body: &str) -> Result<Vec<String>, FedError> {
             "Intune script passes the enrolment key on a command line; carry it in the enrolment file",
         ));
     }
-    let joins = body
+    let applies = body
         .lines()
         .map(str::trim)
         .filter(|line| line.starts_with("& "))
-        .filter_map(parse_powershell_join)
+        .filter_map(parse_powershell_apply)
         .count();
-    if joins != 1 {
+    if applies != 1 {
         return Err(api_bad_request(
-            "Intune script must run exactly one `grdr join <server> --enrol-file <file>` as the console renders it",
+            "Intune script must run exactly one `grdr install apply --install-file <file>` as the console renders it",
         ));
     }
-    Ok(vec!["intune_join_command".to_string()])
+    Ok(vec!["intune_install_apply_command".to_string()])
 }
 
-/// The join command `line` names, when the line is exactly its PowerShell rendering.
-fn parse_powershell_join(line: &str) -> Option<()> {
+/// The apply command `line` names, when the line is exactly its PowerShell rendering.
+fn parse_powershell_apply(line: &str) -> Option<()> {
     let words = powershell_words(line.strip_prefix("& ")?)?;
-    let [program, verb, server_url, flag, enrol_file] = words.as_slice() else {
+    let [program, install, apply, flag, install_file] = words.as_slice() else {
         return None;
     };
-    if verb != "join" || flag != JoinCommand::ENROL_FILE_FLAG {
+    if install != "install" || apply != "apply" || flag != InstallApplyCommand::INSTALL_FILE_FLAG {
         return None;
     }
-    let rendered = JoinCommand {
+    let rendered = InstallApplyCommand {
         program,
-        server_url,
-        enrol_file,
+        install_file,
     }
     .powershell();
     (rendered == line).then_some(())
@@ -336,7 +336,7 @@ fn is_windows_os(os: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use grdr_model::MdmFormat;
+    use grdr_model::{MdmFormat, UpdateAuthority};
 
     use super::validate_intune_script;
     use crate::store::connect_mdm_scripts::{ScriptMaterial, render_join_script};
@@ -347,6 +347,7 @@ mod tests {
             origin: "https://grdr.example.test",
             enrol_file: "version = 2
 ",
+            update_authority: UpdateAuthority::Managed,
             key_in_file: true,
         };
         let script = render_join_script(MdmFormat::IntuneWin32, &material)
@@ -355,7 +356,7 @@ mod tests {
             .payload
             .clone();
         assert!(validate_intune_script(&script).is_ok());
-        let inline = script.replace("'--enrol-file'", "'--key' 'secret'");
+        let inline = script.replace("'--install-file'", "'--key' 'secret'");
         assert!(validate_intune_script(&inline).is_err());
         let legacy = "$install_profile = \"standard\"
 $enrollment_token = \"grdr_wk_x\"

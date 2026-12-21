@@ -3413,6 +3413,7 @@ dependencies = [
  "grdr-egress",
  "grdr-identity",
  "grdr-integrations",
+ "grdr-intel",
  "grdr-ipc-os",
  "grdr-jobs",
  "grdr-keys",
@@ -3553,6 +3554,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "webpki-root-certs",
  "zeroize",
 ]
 
@@ -3716,6 +3718,7 @@ dependencies = [
  "grdr-crypto",
  "grdr-fastpath",
  "grdr-identity",
+ "grdr-intel",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
@@ -3758,6 +3761,7 @@ dependencies = [
  "axum",
  "grdr-schema",
  "grdr-wire",
+ "httpdate",
  "idna",
  "ipnet",
  "rcgen",
@@ -3788,6 +3792,7 @@ dependencies = [
  "grdr-os-service",
  "grdr-peer-os",
  "grdr-ports",
+ "grdr-schema",
  "grdr-wire",
  "jiff 1.1.0",
  "serde",
@@ -3830,6 +3835,7 @@ dependencies = [
  "grdr-core",
  "grdr-crypto",
  "grdr-fastpath",
+ "grdr-hook-capture",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
@@ -3837,6 +3843,17 @@ dependencies = [
  "grdr-schema",
  "grdr-wire",
  "jiff 1.1.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "grdr-hook-capture"
+version = "0.1.0"
+dependencies = [
+ "grdr-agents",
+ "grdr-crypto",
+ "grdr-model",
+ "grdr-schema",
  "thiserror 2.0.21",
 ]
 
@@ -4381,11 +4398,13 @@ dependencies = [
  "grdr-agents",
  "grdr-core",
  "grdr-crypto",
+ "grdr-discover",
  "grdr-fastpath",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
+ "grdr-proxy",
  "grdr-sandbox-engine",
  "grdr-schema",
  "grdr-sensor-linux",
@@ -4393,6 +4412,7 @@ dependencies = [
  "grdr-sensor-windows",
  "grdr-wire",
  "jiff 1.1.0",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4562,7 +4582,9 @@ dependencies = [
  "grdr-export",
  "grdr-identity",
  "grdr-integrations",
+ "grdr-intel",
  "grdr-jobs",
+ "grdr-keys",
  "grdr-lake",
  "grdr-messages",
  "grdr-model",
@@ -4577,6 +4599,7 @@ dependencies = [
  "grdr-schema",
  "grdr-server-config",
  "grdr-strings",
+ "grdr-update",
  "grdr-uplink",
  "grdr-wire",
  "jiff 1.1.0",
@@ -4631,18 +4654,21 @@ dependencies = [
  "grdr-model",
  "grdr-schema",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "grdr-store-local"
 version = "0.1.0"
 dependencies = [
+ "grdr-core",
  "grdr-crypto",
  "grdr-model",
  "grdr-ports",
  "grdr-ports-testkit",
  "grdr-proto",
  "grdr-schema",
+ "grdr-session-join",
  "jiff 1.1.0",
  "libc",
  "prost",
@@ -4728,6 +4754,7 @@ dependencies = [
  "clap",
  "grdr-compat",
  "grdr-crypto",
+ "grdr-intel",
  "grdr-ipc-os",
  "grdr-model",
  "grdr-os-clock",
@@ -4804,8 +4831,15 @@ dependencies = [
 name = "grdr-wsl-guest"
 version = "0.1.0"
 dependencies = [
+ "grdr-agents",
+ "grdr-model",
+ "grdr-schema",
+ "grdr-sensor-host",
+ "grdr-sensor-linux",
  "grdr-windows-wire",
+ "jiff 1.1.0",
  "libc",
+ "serde_json",
  "zeroize",
 ]
 

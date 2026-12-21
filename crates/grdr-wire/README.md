@@ -9,10 +9,12 @@ The daemon, the hook, the engine, the proxy, the uplink, the updater and the oth
 ## What it does
 
 - **Frames** (`frame`, `messages`): length-prefixed, versioned messages with size caps, replay detection and timestamp expiry.
+- **Local replies** (`messages`): the daemon's `DaemonHealthSummary` carries its build version, the strictest Mode in effect, whether the engine's rule bundle is stale, the kill switch and the ids of the active packs. A figure the daemon does not report is absent (`None`), never a default, so a screen can tell "not reported" from "false".
 - **Peer checks** (`peer_auth`, `peer_policy`, `peer_types`): decides whether a connecting process is allowed to talk, based on what the operating system says about it (owner, privilege, path).
 - **Floor file** (`floor_bin`): reads the signed binary rule table that [`grdr-fastpath`](../grdr-fastpath/) evaluates. Rules match a target by substring, prefix or any target; `OnEngineLoss` records carry a class verdict that applies only while the policy engine cannot answer. `strictest_floor_match` is the one evaluation every shim and the daemon share. A row matches a target as written and in a canonical spelling, so a Windows path (`.claude\settings.json`), a path with `.`, `..` or doubled separators, a command with quotes or extra whitespace, and split short flags (`rm -r -f /`) all meet the same row. The canonical form never removes a match, only adds one.
 - **Decision target** (`decision_target`): `resolved_decision_target` and `DecideRequestFrame::with_resolved_target` resolve a relative path-class target against the request's working directory once, so the engine, Grants, approvals and the floor judge the same path.
 - **Dialer** (`dialer`, `endpoint`): in isolated network mode, checks an outbound destination against an allow-list before a connection is opened.
+- **Install settings file** (`install_file`, `install_settings`): the one typed `install.toml` that packages, `grdr install apply` and the console's device-management scripts read and write (`contracts/install.schema.json`), and the settings the endpoint programs resolve from it. Settings come from `install.toml`, then the `config.d/*.toml` drop-ins next to it in file name order (a later file wins), and the administrator's Windows policy on top where the daemon reads one.
 - **Limits** (`limits`): the frame, credit and deadline limits, read from the embedded operating limits.
 - `GRDR-WIRE-NNNN` error codes.
 

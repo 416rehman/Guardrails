@@ -30,13 +30,13 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 - PostgreSQL major tier 1: 18
 - Supported Kubernetes versions: ["1.35", "1.36", "1.37"]
 
-## Registered Surfaces (54)
+## Registered Surfaces (55)
 
 | ID / Kind | Stability | Path |
 | --- | --- | --- |
 | `grdr-kit-schema` | `experimental` | `Verdict-free telemetry kit protobuf and ProtoJSON codecs (contracts/proto/grdr/kit/*).` |
 | `grdr-proto` | `experimental` | `Generated protobuf wire and contract messages (contracts/proto/grdr/*).` |
-| `grdr-schema` | `experimental` | `Embedded Cedar schemas (v1alpha1), operational limits loader, and validation contracts.` |
+| `grdr-schema` | `experimental` | `Embedded Cedar schemas (v1alpha2 runtime), operational limits loader, and validation contracts.` |
 | `grdr-model` | `experimental` | `Domain vocabulary, LogSafe data classification, verdicts, and policy signing extensions.` |
 | `grdr-core` | `experimental` | `Pure evaluation, session state, fastpath compilation, and audit chain verification; Cedar types tracked.` |
 | `grdr-crypto` | `experimental` | `Sole workspace consumer of sha2, ed25519-dalek, chacha20poly1305, and getrandom.` |
@@ -52,13 +52,14 @@ Generated automatically from `lifecycle.toml`, `contracts/surfaces.toml`, and `c
 | `grdr-ports-testkit` | `experimental` | `In-memory conformance suite and adapters for port implementers.` |
 | `grdr-wire` | `experimental` | `IPC/uplink framing, Ed25519 envelopes, and replay protection.` |
 | `grdr-strings` | `experimental` | `ICU4X localization runtime and MessageFormat2 token formatting.` |
+| `grdr-hook-capture` | `experimental` | `Capture-only hook stdin parser, classifier, and native observe_response table.` |
 | `grdr-mcp-relay` | `experimental` | `Decision-free stdio and Streamable HTTP/SSE MCP relay with pass-through call observation.` |
 | `grdr-messages` | `internal` | `Generated typed language token accessors from contracts/interface/.` |
 | `grdr-ui-model` | `experimental` | `Desktop/tray view-models and intents over MessageRef tokens.` |
 | `grdr-approve` | `experimental` | `OS-native out-of-band and local step-up approval prompt binary.` |
 | `grdr-tray` | `experimental` | `Status indicator tray client binary.` |
 | `protocol:wire` | `experimental` | `crates/grdr-wire (1)` |
-| `protocol:cedar_schema` | `experimental` | `contracts/cedar/v1alpha1.cedarschema (grdr.cedar.v1alpha1)` |
+| `protocol:cedar_schema` | `experimental` | `contracts/cedar/v1alpha2.cedarschema (grdr.cedar.v1alpha2)` |
 | `protocol:limits` | `experimental` | `contracts/limits.toml (grdr.limits.v1alpha1)` |
 | `proto:common.v1alpha1` | `experimental` | `contracts/proto/grdr` |
 | `proto:entity.v1alpha1` | `experimental` | `contracts/proto/grdr` |

@@ -4,6 +4,8 @@
 
 //! Peer-verified OS IPC channel connector and `grdr status` command (`LocalCommandKind::Status`).
 
+mod report;
+
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -17,8 +19,8 @@ use grdr_wire::frame::{
     IPC_WIRE_VERSION, IpcFrameError, WireFrame, WirePayload, encode_proto_payload,
 };
 use grdr_wire::messages::{
-    ChannelProfileKind, DaemonHealthSummary, DecideRequestFrame, EndpointServiceKind, HelloFrame,
-    LocalCommandKind, LocalRequestFrame, LocalResponseFrame, WireControlPoint,
+    ChannelProfileKind, DecideRequestFrame, EndpointServiceKind, HelloFrame, LocalCommandKind,
+    LocalRequestFrame, LocalResponseFrame, WireControlPoint,
 };
 use grdr_wire::peer_auth::{AuthenticatedChannel, Profile, open};
 use serde::Serialize;
@@ -26,21 +28,14 @@ use uuid::Uuid;
 
 pub(crate) use crate::brand::IpcCallError;
 use crate::brand::{
-    boot_mono_ms, brand_paths, cli_limits, client_identity_policy, extract_server_claims,
-    ipc_budget_ms, probe_product_services, remaining_dur, resolve_endpoint_override,
-    resolve_service_address, verify_unix_server_path_post, verify_unix_server_path_pre,
+    boot_mono_ms, cli_limits, client_identity_policy, extract_server_claims, ipc_budget_ms,
+    probe_product_services, remaining_dur, resolve_endpoint_override, resolve_service_address,
+    verify_unix_server_path_post, verify_unix_server_path_pre,
 };
 use crate::mcp_proxy::{model_to_wire_action, verdict_to_receipt};
 
 const MAX_CREDIT_FRAMES_PER_WAIT: usize = 16;
 const CLI_API_VERSION: &str = "grdr.cli.v1alpha1";
-
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum SubsystemHealthState {
-    Running,
-    Stopped,
-}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,24 +44,6 @@ pub(crate) struct CliEnvelope<T: Serialize> {
     #[serde(rename = "type")]
     pub(crate) kind: &'static str,
     pub(crate) data: T,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StatusPayload<'a> {
-    profile: &'static str,
-    pid: u32,
-    floor_digest: &'a str,
-    degraded_reason: &'a str,
-    key_custody_tier: &'a str,
-    engine: SubsystemHealthState,
-    uplink: SubsystemHealthState,
-    updater: SubsystemHealthState,
-    spool_bytes: u64,
-    gap_count: u64,
-    rss_bytes: u64,
-    receipts_total: u64,
-    details: serde_json::Value,
 }
 
 pub(crate) trait TimeoutConfigurableStream {
@@ -85,19 +62,6 @@ impl<L: ProtoTransportIo> TimeoutConfigurableStream for ProtoIpcStream<L> {
     ) -> Result<(), IpcFrameError> {
         self.set_timeouts(read, write)
     }
-}
-
-fn extract_key_custody_tier(details: &serde_json::Value) -> &str {
-    details
-        .get("key_custody_tier")
-        .and_then(|v| v.as_str())
-        .or_else(|| {
-            details
-                .get("device_key")
-                .and_then(|dk| dk.get("custody_tier"))
-                .and_then(|v| v.as_str())
-        })
-        .unwrap_or("unknown")
 }
 
 pub(crate) fn run_status(
@@ -135,7 +99,7 @@ pub(crate) fn run_status(
             let health = resp.health.unwrap_or_default();
             let details: serde_json::Value =
                 serde_json::from_slice(&resp.payload).unwrap_or(serde_json::Value::Null);
-            print_status_success(json, profile, &health, details)
+            report::print_status_success(json, profile, &health, details)
         }
         Ok(resp) => {
             eprintln!(
@@ -158,106 +122,6 @@ pub(crate) fn run_status(
             crate::cli_term::ExitStatusCode::NegativeAnswer.into_exit_code()
         }
     }
-}
-
-fn subsystem_state(alive: bool) -> SubsystemHealthState {
-    if alive {
-        SubsystemHealthState::Running
-    } else {
-        SubsystemHealthState::Stopped
-    }
-}
-
-fn print_status_success(
-    json: bool,
-    profile: Profile,
-    health: &DaemonHealthSummary,
-    details: serde_json::Value,
-) -> ExitCode {
-    let profile_label = match profile {
-        Profile::Protected => "protected",
-        Profile::User => "user",
-        Profile::Inherited => "inherited",
-    };
-    let key_custody_tier = extract_key_custody_tier(&details);
-    if json {
-        let env = CliEnvelope {
-            api_version: CLI_API_VERSION,
-            kind: "daemon.status",
-            data: StatusPayload {
-                profile: profile_label,
-                pid: health.pid,
-                floor_digest: &health.floor_digest,
-                degraded_reason: &health.degraded_reason,
-                key_custody_tier,
-                engine: subsystem_state(health.engine_alive),
-                uplink: subsystem_state(health.uplink_alive),
-                updater: subsystem_state(health.updater_alive),
-                spool_bytes: health.spool_bytes,
-                gap_count: health.gap_count,
-                rss_bytes: health.rss_bytes,
-                receipts_total: health.receipts_total,
-                details: details.clone(),
-            },
-        };
-        match serde_json::to_string_pretty(&env) {
-            Ok(out) => println!("{out}"),
-            Err(err) => {
-                eprintln!("GRDR-CLI-0004: failed serializing daemon status JSON: {err}");
-                return crate::cli_term::ExitStatusCode::NegativeAnswer.into_exit_code();
-            }
-        }
-        return ExitCode::SUCCESS;
-    }
-    let brand_short = brand_paths().map_or(grdr_strings::BRAND_SHORT_NAME, |p| p.short_name);
-    let device_id = details
-        .get("device_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("-");
-    let hostname = details
-        .get("hostname")
-        .and_then(|v| v.as_str())
-        .unwrap_or("-");
-    let epoch = details.get("epoch").and_then(|v| v.as_u64()).unwrap_or(0);
-    let packs_count = details
-        .get("packs_count")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let grants_count = details
-        .get("grants_count")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let uplink_state = details
-        .get("uplink")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    let agent_count = details
-        .get("discovery")
-        .and_then(|d| d.get("agents"))
-        .and_then(|a| a.as_array())
-        .map_or(0, Vec::len);
-    println!(
-        "{brand_short} daemon status ({profile_label})\nDevice: {device_id} ({hostname}) | PID: {} | Epoch: {epoch} | Key custody: {key_custody_tier}\nEngine: {} | Uplink: {} ({uplink_state}) | Updater: {}\nPacks: {packs_count} | Active grants: {grants_count} | Receipts: {} | Discovered agents: {agent_count}",
-        health.pid,
-        if health.engine_alive {
-            "running"
-        } else {
-            "stopped"
-        },
-        if health.uplink_alive {
-            "running"
-        } else {
-            "stopped"
-        },
-        if health.updater_alive {
-            "running"
-        } else {
-            "stopped"
-        },
-        health.receipts_total,
-    );
-    crate::update_cli::print_daemon_update_summary(&details);
-    ExitCode::SUCCESS
 }
 
 pub(crate) fn query_local_command(
@@ -513,19 +377,5 @@ mod tests {
             run_status(true, Profile::Protected, None),
             ExitCode::from(5)
         );
-    }
-
-    #[test]
-    fn status_extracts_device_key_custody_tier_with_safe_default() {
-        let tpm = serde_json::json!({ "key_custody_tier": "hardware-tpm" });
-        assert_eq!(extract_key_custody_tier(&tpm), "hardware-tpm");
-
-        let enclave = serde_json::json!({ "device_key": { "custody_tier": "secure-enclave" } });
-        assert_eq!(extract_key_custody_tier(&enclave), "secure-enclave");
-
-        let fallback = serde_json::json!({ "key_custody_tier": "software-fallback" });
-        assert_eq!(extract_key_custody_tier(&fallback), "software-fallback");
-
-        assert_eq!(extract_key_custody_tier(&serde_json::json!({})), "unknown");
     }
 }

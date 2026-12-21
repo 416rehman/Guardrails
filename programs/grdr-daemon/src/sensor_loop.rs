@@ -24,6 +24,16 @@ const SENSOR_INTERACTIVE_YIELD_STEP: Duration = Duration::from_millis(5);
 const MAX_SENSOR_INTERACTIVE_YIELD_STEPS: u32 = 50;
 const DISPATCH_SOURCE: &str = "sensor-dispatch";
 
+fn sensor_batch_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        grdr_schema::limits::load_embedded_limits()
+            .map(|limits| limits.endpoint.windows_sensor.wsl_stream_max_frames_per_s as usize)
+            .unwrap_or(MAX_SENSOR_BATCH)
+            .max(MAX_SENSOR_BATCH)
+    })
+}
+
 /// The thread that polls the OS sensor host and dispatches its events.
 pub(crate) enum SensorThread {
     Running {
@@ -150,18 +160,34 @@ impl FindingsSink for DaemonFindingsSink {
 
 #[cfg(target_os = "windows")]
 fn windows_sensor_config(state: &DaemonState) -> grdr_sensor_host::WindowsSensorConfig {
-    use grdr_sensor_host::{WindowsEtwConfig, WindowsSensorConfig};
+    use grdr_sensor_host::{WindowsEtwConfig, WindowsSensorConfig, WindowsWslConfig};
 
-    let (data_dir, keys) = match state.inner.lock() {
-        Ok(data) => (data.data_dir.clone(), data.operator_pinned_keys.clone()),
+    let (data_dir, dir_trust, keys, profile) = match state.inner.lock() {
+        Ok(data) => (
+            data.data_dir.clone(),
+            data.dir_trust,
+            data.operator_pinned_keys.clone(),
+            data.install_profile,
+        ),
         Err(_) => {
             return WindowsSensorConfig {
                 etw: WindowsEtwConfig::Invalid("cannot read Windows event-source settings".into()),
+                wsl: WindowsWslConfig::Off,
             };
         }
     };
     WindowsSensorConfig {
-        etw: windows_etw_config_from(&data_dir, &keys),
+        etw: windows_etw_config_from(&data_dir, &keys, dir_trust),
+        wsl: wsl_config_for(profile),
+    }
+}
+
+/// The WSL plug-in registers machine-wide, so only the Protected profile has guests to serve.
+#[cfg(target_os = "windows")]
+const fn wsl_config_for(profile: grdr_model::InstallProfile) -> grdr_sensor_host::WindowsWslConfig {
+    match profile {
+        grdr_model::InstallProfile::Protected => grdr_sensor_host::WindowsWslConfig::Serve,
+        grdr_model::InstallProfile::User => grdr_sensor_host::WindowsWslConfig::Off,
     }
 }
 
@@ -169,6 +195,7 @@ fn windows_sensor_config(state: &DaemonState) -> grdr_sensor_host::WindowsSensor
 fn windows_etw_config_from(
     data_dir: &std::path::Path,
     keys: &[grdr_model::TrustedKeyInfo],
+    dir_trust: crate::dir_guard::DirTrust,
 ) -> grdr_sensor_host::WindowsEtwConfig {
     use std::io::ErrorKind;
 
@@ -190,18 +217,18 @@ fn windows_etw_config_from(
     if manifest_absent && sig_absent {
         return WindowsEtwConfig::EmbeddedDefault;
     }
-    if let Err(err) = verify_private_dir_if_exists(data_dir) {
+    if let Err(err) = verify_private_dir_if_exists(data_dir, dir_trust) {
         return WindowsEtwConfig::Invalid(err);
     }
     let Ok(limits) = grdr_wire::limits::embedded_limits() else {
         return WindowsEtwConfig::Invalid("cannot read event-source file limit".to_owned());
     };
     let max_bytes = u64::try_from(limits.max_frame_bytes).unwrap_or(u64::MAX);
-    let raw = match read_verified_private_text(&manifest, max_bytes) {
+    let raw = match read_verified_private_text(&manifest, max_bytes, dir_trust) {
         Ok(raw) => raw,
         Err(err) => return WindowsEtwConfig::Invalid(err),
     };
-    let sig = match read_verified_private_text(&signature, max_bytes) {
+    let sig = match read_verified_private_text(&signature, max_bytes, dir_trust) {
         Ok(sig) => sig,
         Err(err) => return WindowsEtwConfig::Invalid(err),
     };
@@ -213,7 +240,7 @@ fn windows_etw_config_from(
 }
 
 fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
-    let attempts = sensor.host.poll(MAX_SENSOR_BATCH);
+    let attempts = sensor.host.poll(sensor_batch_limit());
     let mut first_dispatch_error = None;
     if !attempts.is_empty() {
         let mono_ms = SystemClock::new()
@@ -224,7 +251,13 @@ fn poll_and_dispatch_sensors(state: &DaemonState, sensor: &mut PlatformSensor) {
             wait_while_interactive_active(state);
             sensor.hook_seq = sensor.hook_seq.saturating_add(1);
             let req = decide_frame(&attempt, sensor.hook_seq, mono_ms);
-            if let Err(err) = state.decide_sensor_request(&req, attempt.workload.as_deref()) {
+            let meta = crate::decision::SensorDecisionMeta {
+                workload: attempt.workload.as_deref(),
+                attributes: Some(&attempt.attributes),
+                device_name: (!attempt.device_name.is_empty())
+                    .then_some(attempt.device_name.as_str()),
+            };
+            if let Err(err) = state.decide_sensor_request_with_meta(&req, meta) {
                 tracing::warn!(error = %err, "sensor event decide dispatch failed");
                 first_dispatch_error.get_or_insert_with(|| {
                     SensorReason::with_detail(SensorReasonCode::DispatchFailed, &err)
@@ -407,7 +440,8 @@ mod tests {
         )
         .expect("private data dir");
 
-        let default = windows_etw_config_from(&data_dir, &[])
+        let trust = crate::dir_guard::DirTrust::UserOwned;
+        let default = windows_etw_config_from(&data_dir, &[], trust)
             .resolve_descriptor()
             .expect("defaults when absent");
         assert_eq!(
@@ -453,7 +487,7 @@ mod tests {
         atomic_write_private_in_verified_dir(&manifest_path, custom_json.as_bytes())
             .expect("write manifest");
         assert!(
-            windows_etw_config_from(&data_dir, std::slice::from_ref(&valid_key))
+            windows_etw_config_from(&data_dir, std::slice::from_ref(&valid_key), trust)
                 .resolve_descriptor()
                 .is_err(),
             "manifest without signature must fail"
@@ -461,12 +495,12 @@ mod tests {
 
         atomic_write_private_in_verified_dir(&sig_path, sig.as_bytes()).expect("write sig");
         assert!(
-            windows_etw_config_from(&data_dir, &[wrong_purpose_key])
+            windows_etw_config_from(&data_dir, &[wrong_purpose_key], trust)
                 .resolve_descriptor()
                 .is_err(),
             "key without etw-sources purpose must fail"
         );
-        let loaded = windows_etw_config_from(&data_dir, &[valid_key])
+        let loaded = windows_etw_config_from(&data_dir, &[valid_key], trust)
             .resolve_descriptor()
             .expect("valid signed override loads");
         assert_eq!(
@@ -474,5 +508,18 @@ mod tests {
             default.providers().len().saturating_add(1)
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn only_the_protected_profile_hosts_the_wsl_guests_of_its_machine() {
+        use grdr_model::InstallProfile;
+        use grdr_sensor_host::WindowsWslConfig;
+
+        assert_eq!(
+            wsl_config_for(InstallProfile::Protected),
+            WindowsWslConfig::Serve
+        );
+        assert_eq!(wsl_config_for(InstallProfile::User), WindowsWslConfig::Off);
     }
 }

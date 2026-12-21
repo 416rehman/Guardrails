@@ -16,8 +16,8 @@ use crate::limits::embedded_limits;
 use crate::messages::{
     BundleLoadFrame, CreditGrantFrame, DecideAckFrame, DecideRequestFrame, DecideVerdictFrame,
     EngineForwardFrame, EngineResultFrame, ErrorFrame, HeartbeatFrame, HelloFrame,
-    LocalRequestFrame, LocalResponseFrame, ReadyFrame, UpdaterCommandFrame, UpdaterEventFrame,
-    UplinkCommandFrame, UplinkEventFrame,
+    LocalRequestFrame, LocalResponseFrame, McpObservationFrame, ReadyFrame, UpdaterCommandFrame,
+    UpdaterEventFrame, UplinkCommandFrame, UplinkEventFrame,
 };
 
 pub const IPC_WIRE_VERSION: u32 = 1;
@@ -39,6 +39,10 @@ pub enum IpcFrameError {
     Io { detail: String },
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "prost oneof matches EngineForwardFrame directly across daemon and engine"
+)]
 #[derive(Clone, PartialEq, Eq, prost::Oneof)]
 pub enum WirePayload {
     #[prost(message, tag = "10")]
@@ -75,6 +79,8 @@ pub enum WirePayload {
     UpdaterEvent(UpdaterEventFrame),
     #[prost(message, tag = "26")]
     Error(ErrorFrame),
+    #[prost(message, tag = "27")]
+    McpObservation(McpObservationFrame),
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message)]
@@ -87,7 +93,7 @@ pub struct WireFrame {
     pub credit_delta: u32,
     #[prost(
         oneof = "WirePayload",
-        tags = "10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26"
+        tags = "10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27"
     )]
     pub payload: Option<WirePayload>,
 }

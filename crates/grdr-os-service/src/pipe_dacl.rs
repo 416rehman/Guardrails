@@ -562,15 +562,6 @@ mod tests {
               "sid_type": "unrestricted",
               "network": "none",
               "outbound_network": false
-            },
-            {
-              "role": "proxy",
-              "brand_key": "windows_proxy_service",
-              "account_kind": "virtual_service",
-              "start_type": "demand",
-              "sid_type": "restricted",
-              "network": "loopback_and_policy_upstreams",
-              "outbound_network": true
             }
           ]
         }"#;
@@ -586,20 +577,17 @@ mod tests {
             ),
             Err(ServiceError::DaclViolation(_))
         ));
-        let proxy_sid = &ids
-            .service(grdr_wire::windows_identity::WindowsServiceRole::Proxy)
-            .expect("proxy")
-            .account_sid;
-        let proxy_spec = build_declared_protected_pipe_dacl(
+        let daemon_sid = &ids.daemon().expect("daemon").account_sid;
+        let daemon_spec = build_declared_protected_pipe_dacl(
             r"\\.\pipe\grdr-proxy-control",
-            proxy_sid,
+            daemon_sid,
             PipeMandatoryLabel::High,
             AppContainerClients::Refused,
             &[],
             &ids,
         )
-        .expect("proxy dacl");
-        assert!(!proxy_spec.sddl.contains(";;;SY)"));
-        assert!(!proxy_spec.sddl.contains("S-1-5-18"));
+        .expect("daemon dacl");
+        assert!(!daemon_spec.sddl.contains(";;;SY)"));
+        assert!(!daemon_spec.sddl.contains("S-1-5-18"));
     }
 }

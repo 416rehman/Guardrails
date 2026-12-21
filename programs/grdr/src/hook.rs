@@ -103,6 +103,15 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
     }
 }
 
+fn format_dry_run_message(report: &grdr_agents::HookInstallReport) -> String {
+    format!(
+        "Dry run for `{}` ({}). Only hook changes are shown; untouched sections are omitted. Pass --apply to write atomically:\n{}",
+        report.agent,
+        report.config_path.display(),
+        report.preview_json
+    )
+}
+
 pub fn run_install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
     let target = match HookTargetKind::from_name(agent) {
         Ok(t) => t,
@@ -126,12 +135,7 @@ pub fn run_install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
             }
             match report.outcome {
                 InstallOutcome::DryRunPreview => {
-                    println!(
-                        "Dry run for `{}` ({}). Pass --apply to write atomically:\n{}",
-                        report.agent,
-                        report.config_path.display(),
-                        report.preview_json
-                    );
+                    println!("{}", format_dry_run_message(&report));
                 }
                 InstallOutcome::AlreadyInstalled => {
                     println!(
@@ -277,9 +281,19 @@ mod tests {
     #[test]
     fn hook_status_reports_no_hook_format_for_an_agent_without_one() {
         let home = std::env::temp_dir().join(format!("grdr-hook-nf-{}", uuid::Uuid::now_v7()));
-        let target = HookTargetKind::from_name("roo-code").unwrap();
-        let report =
-            grdr_agents::hook_status(target, &home, "grdr-hook", &grdr_peer_os::OsLocalFs).unwrap();
+        let catalogue = grdr_agents::AgentCatalogue::from_agent_yamls([
+            "schema: grdr.catalogue/v1alpha1\nid: formatless\nname: Formatless\nroutes:\n  state_dirs: [.formatless]\nhook:\n  supported: true\n  config_rel: .formatless/hooks.json\n  events: [PreToolUse]\n",
+        ])
+        .unwrap();
+        let target = HookTargetKind::from_name_with_catalogue("formatless", &catalogue).unwrap();
+        let report = grdr_agents::hook_status_with_catalogue(
+            &target,
+            &home,
+            "grdr-hook",
+            &catalogue,
+            &grdr_peer_os::OsLocalFs,
+        )
+        .unwrap();
         let env = HookStatusEnvelope {
             api_version: CLI_API_VERSION,
             kind: HOOK_STATUS_TYPE,
@@ -292,5 +306,35 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&env).unwrap()).unwrap();
         assert_eq!(json["data"]["state"], "no-hook-format");
+    }
+
+    #[test]
+    fn dry_run_message_states_untouched_sections_are_omitted_and_hides_env() {
+        let home = std::env::temp_dir().join(format!("grdr-hook-dry-{}", uuid::Uuid::now_v7()));
+        let state_dir = home.join(".local").join("state").join("grdr");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude").join("settings.json"),
+            r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant-test-value"},"hooks":{"PreToolUse":[]}}"#,
+        )
+        .unwrap();
+
+        let report = install_hook_in_state_dir(
+            HookTargetKind::ClaudeCode,
+            &home,
+            &state_dir,
+            "grdr-hook",
+            true,
+            &grdr_peer_os::OsLocalFs,
+        )
+        .unwrap();
+        assert_eq!(report.outcome, InstallOutcome::DryRunPreview);
+        let msg = format_dry_run_message(&report);
+        assert!(msg.contains("untouched sections are omitted"), "{msg}");
+        assert!(msg.contains("grdr-hook"), "{msg}");
+        assert!(!msg.contains("ANTHROPIC_API_KEY"), "{msg}");
+        assert!(!msg.contains("sk-ant-test-value"), "{msg}");
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
