@@ -1957,14 +1957,14 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         .await;
         assert_eq!(
             rev_denied.status,
-            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
             "{tok}: {}",
             rev_denied.body
         );
+        let rev_body = rev_denied.body.to_string();
         assert!(
-            rev_denied.body.to_string().contains("GRDR-ENROL-0005"),
-            "{tok}: {}",
-            rev_denied.body
+            rev_body.contains("GRDR-API-0404") && !rev_body.contains(&ep.id),
+            "{tok}: {rev_body}"
         );
         let reenrol_denied = call(
             &app,
@@ -1976,14 +1976,14 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         .await;
         assert_eq!(
             reenrol_denied.status,
-            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
             "{tok}: {}",
             reenrol_denied.body
         );
+        let reenrol_body = reenrol_denied.body.to_string();
         assert!(
-            reenrol_denied.body.to_string().contains("GRDR-ENROL-0005"),
-            "{tok}: {}",
-            reenrol_denied.body
+            reenrol_body.contains("GRDR-API-0404") && !reenrol_body.contains(&ep.id),
+            "{tok}: {reenrol_body}"
         );
     }
 
