@@ -7,7 +7,6 @@ import {
   ACTION_CLASS_VALUES,
   APPROVAL_STATUS_VALUES,
   ARTIFACT_KIND_VALUES,
-  ARTIFACT_RISK_FLAG_VALUES,
   ARTIFACT_SCOPE_VALUES,
   ASSURANCE_LEVEL_VALUES,
   ENUM_VALUE_TABLES,
@@ -67,9 +66,7 @@ describe("generated enum value tables and console filters", () => {
     expect(enumProtoValue(APPROVAL_STATUS_VALUES, "pending")).toBe("APPROVAL_STATUS_PENDING");
     expect(enumProtoValue(ACTION_CLASS_VALUES, "file.read")).toBe("ACTION_CLASS_FILE_READ");
     expect(enumWireValue(ACTION_CLASS_VALUES, "ACTION_CLASS_FILE_READ", "exec")).toBe("file.read");
-    expect(enumWireValue(ARTIFACT_RISK_FLAG_VALUES, "ARTIFACT_RISK_FLAG_HAS_SCRIPTS", "has_scripts")).toBe(
-      "has_scripts",
-    );
+    expect(enumWireValue(FINDING_SEVERITY_VALUES, "FINDING_SEVERITY_HIGH", "low")).toBe("high");
 
     const finding = normFinding({
       id: "f-1",
@@ -109,11 +106,15 @@ describe("generated enum value tables and console filters", () => {
       id: "art-1",
       kind: "ARTIFACT_KIND_SUBAGENT",
       scope: "ARTIFACT_SCOPE_WORKSPACE",
-      riskFlags: ["ARTIFACT_RISK_FLAG_HAS_SCRIPTS"],
+      riskSignals: [
+        { ruleId: "has-scripts", severity: "FINDING_SEVERITY_MEDIUM", message: "Runs scripts." },
+      ],
     });
     expect(artifact.kind).toBe("subagent");
     expect(artifact.scope).toBe("workspace");
-    expect(artifact.risk_flags).toEqual(["has-scripts"]);
+    expect(artifact.risk_signals).toEqual([
+      { rule_id: "has-scripts", severity: "medium", message: "Runs scripts." },
+    ]);
 
     const session = normSession({ id: "s-1", assuranceLevel: "ASSURANCE_LEVEL_AL3" });
     expect(session.assurance_level).toBe("AL3");
