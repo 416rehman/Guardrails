@@ -129,6 +129,7 @@ impl AppState {
         endpoint: &EndpointRequest,
         mut batch: BatchEventsInput,
     ) -> Result<BatchEventsResponse, CodedError> {
+        self.fleet_signer()?;
         if let Some(storage) = &self.storage {
             storage.check_ingest_capacity()?;
         }

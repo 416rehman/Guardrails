@@ -71,6 +71,9 @@ pub fn fetch_offer(
     runtime.shutdown_background();
     match verdict? {
         EnrolmentVerdict::Offered(offer) => Ok(offer),
+        EnrolmentVerdict::Unavailable(status) => Err(EnrolCliError::Invalid(format!(
+            "the server is temporarily unavailable for enrolment (HTTP {status}); ask your server administrator to check server readiness and try again"
+        ))),
         EnrolmentVerdict::Refused(status) => Err(EnrolCliError::Invalid(format!(
             "GRDR-ENROL-0006: the server refused the enrolment key (HTTP {status}); ask your administrator for an active key"
         ))),
