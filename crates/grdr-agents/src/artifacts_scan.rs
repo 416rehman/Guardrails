@@ -126,7 +126,11 @@ fn scan_dir_children(
         }
         let name = file_name(&child_path, "artifact");
         if let Some(entry) = build_artifact_entry(ctx, spec, &name, &child_path, &files, warnings) {
-            out.absorb(resolved_path(ctx.fs, &child_path), kind_tag(spec.kind), entry);
+            out.absorb(
+                resolved_path(ctx.fs, &child_path),
+                kind_tag(spec.kind),
+                entry,
+            );
         }
     }
 }
