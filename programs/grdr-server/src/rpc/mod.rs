@@ -28,6 +28,7 @@ pub mod support_access;
 mod support_access_store_tests;
 #[cfg(test)]
 mod support_access_tests;
+pub mod suppressed_addresses;
 pub mod surfaces;
 pub mod tenancy;
 pub mod tenancy_routes;

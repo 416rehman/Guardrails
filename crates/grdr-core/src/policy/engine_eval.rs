@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Evaluation loop, bounded MODIFY retries, caching, and grant consumption for `Engine`.
 
+use std::sync::Arc;
+
 use grdr_model::eval::{CacheScope, ObligationKind};
 use grdr_model::{ActionAttempt, Grant, GrantScope, Verdict};
 use jiff::Timestamp;
@@ -60,6 +62,7 @@ impl Engine {
             .copied()
             .unwrap_or(0);
         options.label_epoch = label_epoch;
+        options.schedule_windows = Some(Arc::clone(&self.schedule_windows));
         // Include event_seq in cache keys only when a rule reads label_epoch dynamically.
         let session_event_seq = if self.compiled.reads_label_epoch {
             self.sessions.get(&state_key).map_or(0, |s| s.event_seq)
@@ -68,10 +71,15 @@ impl Engine {
         };
         let session_has_active_state =
             self.prepare_session_cache_and_labels(&attempt, &mut options);
+        let schedule_ctx = self
+            .compiled
+            .reads_schedule
+            .then(|| self.schedule_windows.context_at(now));
         let cache_key = verdict_cache_key(
             &self.compiled.effective_hash,
             label_epoch,
             session_event_seq,
+            schedule_ctx.as_ref(),
             &attempt,
             &options,
         );
@@ -90,7 +98,8 @@ impl Engine {
             && !session_frozen
             && !session_has_active_state
             && let Some(cached) = self.verdict_cache.get(&cache_key).cloned()
-            && cached.expires_at > now
+            && cached.valid_from <= now
+            && now < cached.expires_at
             && cached.scope != CacheScope::None
         {
             if !options.dry_run {

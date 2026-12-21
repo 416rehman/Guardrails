@@ -67,11 +67,16 @@ pub fn build_tray_menu(
         .iter()
         .take(limit_usize(limits.tray_max_pending_menu_items))
     {
+        let key = if item.requested_by == grdr_model::RequesterContainment::Contained {
+            MessageKey::TrayMenuReviewRequestSandboxed
+        } else {
+            MessageKey::TrayMenuReviewRequest
+        };
         entries.push(entry(
             format!("pending-{}", item.id),
             locale,
             MessageRef::new(
-                MessageKey::TrayMenuReviewRequest,
+                key,
                 &[("rule", &item.rule_title), ("agent", &item.agent_name)],
             ),
             !agent_caller,

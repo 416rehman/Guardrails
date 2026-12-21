@@ -316,6 +316,7 @@ fn queued_prompt(
     approval: LocalApproval,
 ) -> Result<CanonicalApprovalPrompt, ApproveError> {
     let click_approval = approval.click_approval;
+    let requested_by = approval.requested_by;
     let request = approval.request;
     let ApprovalState::Pending { expires_at } = request.state else {
         return Err(ApproveError::DeniedOrInvalid(
@@ -380,6 +381,7 @@ fn queued_prompt(
     prompt.required_grade = grade;
     prompt.challenge_nonce = approval.binding_code;
     prompt.action_digest = approval.action_digest;
+    prompt.requested_by = requested_by;
     let can_approve = !prompt.control_chars_stripped
         && click_approval == LocalClickApproval::RequiresUserPresence
         && can_approve_for_profile(profile, request.required_grade);
@@ -395,6 +397,7 @@ fn queued_prompt(
 mod tests {
     use super::*;
     use clap::Parser;
+    use grdr_approve::prompt::{prompt_notices, prompt_rows};
     use grdr_model::{ActionClass, ApprovalRequest};
     use jiff::Timestamp;
 
@@ -424,6 +427,7 @@ mod tests {
             retry_token: "stored-retry-token".to_owned(),
             binding_code: "abcdef".to_owned(),
             click_approval: LocalClickApproval::RequiresHigherGrade,
+            requested_by: grdr_model::RequesterContainment::Standard,
         };
         let prompt = queued_prompt(&cli, Profile::User, approval.clone()).unwrap();
         assert_eq!(prompt.request_id, approval.request.id);
@@ -434,8 +438,27 @@ mod tests {
 
         approval.request.required_grade = ApprovalGrade::G0;
         approval.click_approval = LocalClickApproval::RequiresUserPresence;
-        let prompt = queued_prompt(&cli, Profile::User, approval).unwrap();
+        let prompt = queued_prompt(&cli, Profile::User, approval.clone()).unwrap();
         assert!(prompt.choices.contains(&ApprovalChoice::AllowOnce));
+        assert!(prompt_notices(&prompt).is_empty());
+        assert!(
+            prompt_rows(&prompt)
+                .iter()
+                .all(|r| r.label != "Requested by")
+        );
+
+        approval.requested_by = grdr_model::RequesterContainment::Contained;
+        let sandboxed_prompt = queued_prompt(&cli, Profile::User, approval).unwrap();
+        assert!(
+            prompt_rows(&sandboxed_prompt)
+                .iter()
+                .any(|r| r.label == "Requested by" && r.value == "Sandboxed process")
+        );
+        assert!(
+            prompt_notices(&sandboxed_prompt)
+                .iter()
+                .any(|n| n.contains("sandboxed process"))
+        );
         assert!(
             Cli::try_parse_from([
                 "grdr-approve",
@@ -537,6 +560,7 @@ mod tests {
             retry_token: format!("rty_{:032x}", 1u128),
             binding_code: "abcdef".to_owned(),
             click_approval: LocalClickApproval::RequiresUserPresence,
+            requested_by: grdr_model::RequesterContainment::Standard,
         };
         let expected_calls = if matches!(tamper, QueuedTamper::None) {
             3
@@ -1014,6 +1038,7 @@ mod tests {
                 retry_token: format!("rty_{:032x}", 7u128),
                 binding_code: "prot01".to_owned(),
                 click_approval: LocalClickApproval::RequiresUserPresence,
+                requested_by: grdr_model::RequesterContainment::Standard,
             };
 
             let resp_payload = match kind {

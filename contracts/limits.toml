@@ -163,6 +163,9 @@ detections_max_mb = 4
 intel_base_max_mb = 24
 intel_daily_segment_max_kb = 100
 max_pack_bundle_mb = 32
+schedule_windows_per_layer_max = 64
+schedule_ranges_per_window_max = 128
+schedule_windows_per_bundle_max = 256
 org_intel_max_kb = 512
 org_intel_max_files = 32
 
