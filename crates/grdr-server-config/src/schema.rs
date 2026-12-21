@@ -111,6 +111,8 @@ pub(crate) struct ObjectStoreKeys {
     pub(crate) backup_bucket: Option<String>,
     pub(crate) region: Option<String>,
     pub(crate) path_style: Option<bool>,
+    pub(crate) prefix: Option<String>,
+    pub(crate) credentials_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -180,6 +182,9 @@ pub struct ObjectStoreConfig {
     pub backup_bucket: Option<String>,
     pub region: Option<String>,
     pub path_style: bool,
+    /// Key prefix inside `bucket` under which the lake lives.
+    pub prefix: Option<String>,
+    pub credentials_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -347,6 +352,16 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
             f.storage.object_store.path_style = Some(parsed);
             Ok(())
         },
+    },
+    BootKey {
+        key: "storage.object_store.prefix",
+        env: "GRDR_OBJECT_STORE_PREFIX",
+        apply: |f, v| set_text(&mut f.storage.object_store.prefix, v),
+    },
+    BootKey {
+        key: "storage.object_store.credentials_file",
+        env: "GRDR_OBJECT_STORE_CREDENTIALS_FILE",
+        apply: |f, v| set_path(&mut f.storage.object_store.credentials_file, v),
     },
     BootKey {
         key: "keys.config_file",
