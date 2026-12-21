@@ -89,6 +89,7 @@ const fn descriptor(method: &'static str, path: &'static str) -> MethodDescripto
         confirm: ConfirmClass::None,
         mcp_exposed: false,
         collection: None,
+        no_store: false,
     }
 }
 

@@ -295,6 +295,7 @@ pub(super) async fn serve(prepared: Prepared) -> ExitCode {
     };
     if serves_console {
         access::custom_roles::recover_pending_audit(&state).await;
+        access::service_accounts::recover_pending_audit(&state).await;
         access::custom_roles::warn_unresolved(&state);
     }
     let starter = crate::targets::TaskStarter::new(Arc::clone(&selection), tiers.clone());
