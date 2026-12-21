@@ -25,6 +25,16 @@ pub mod win_process;
 pub mod win_wfp;
 pub mod win_wsl_host;
 mod wsl_enroll;
+#[cfg(any(windows, test))]
+mod wsl_event_decode;
+#[cfg(any(windows, test))]
+mod wsl_event_queue;
+#[cfg(any(windows, test))]
+mod wsl_guest_session;
+#[cfg(any(windows, test))]
+mod wsl_registry;
+#[cfg(any(windows, test))]
+mod wsl_stream;
 mod wsl_tokens;
 
 #[cfg(windows)]
@@ -79,6 +89,8 @@ mod win_wfp_filters;
 mod win_wfp_sys;
 #[cfg(windows)]
 mod win_wsl_listener;
+#[cfg(windows)]
+mod wsl_guest_host;
 
 use std::collections::VecDeque;
 
@@ -181,10 +193,16 @@ pub use win_wfp_bfe::{BfeWfpEngine, WfpBfeWatch};
 pub use win_wsl_host::WslEnrollPipeServer;
 pub use win_wsl_host::{WslGuestStreamRecord, brand_wsl_guest_path, decode_wsl_guest_vsock_frame};
 #[cfg(windows)]
-pub use win_wsl_listener::{
-    WslEnrollmentEvent, WslGuestListener, register_guest_service, vsock_service_guid,
-};
+pub use win_wsl_listener::{WslGuestListener, register_guest_service, vsock_service_guid};
 pub use wsl_enroll::{accept_enrollment, read_enrollment_frame};
+#[cfg(windows)]
+pub use wsl_guest_host::{WslGuestHost, WslHostStart};
+#[cfg(windows)]
+pub use wsl_guest_session::WslEnrollmentEvent;
+#[cfg(windows)]
+pub use wsl_registry::{StreamEnd, WslGuestCoverage, WslGuestGap, WslGuestHealth};
+#[cfg(windows)]
+pub use wsl_stream::DeviceStamp;
 pub use wsl_tokens::{SingleUseWslToken, TokenRedemption, WslEnrollmentTokenStore};
 
 pub const CODE_WINSENS_ETW: &str = "GRDR-WINSENS-0001";
