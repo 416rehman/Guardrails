@@ -35,7 +35,11 @@ routes:
   artifacts:
     skills: [.windsurf/skills, $WORKSPACE/.windsurf/skills]
     plugins: []
-    rules: [.windsurfrules, .windsurf/rules, $WORKSPACE/.windsurfrules, $WORKSPACE/.windsurf/rules]
+    rules:
+      - {path: .windsurfrules, mode: file}
+      - {path: .windsurf/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/.windsurfrules, mode: file}
+      - {path: $WORKSPACE/.windsurf/rules, mode: files, extension: md}
     commands: [.windsurf/workflows]
     subagents: []
     transcripts: []
