@@ -251,3 +251,39 @@ msg = "Le capteur n’a pas pu marquer le groupe de contrôle d’une session d�
 
 ["health.session_cgroup_mark_failed.fix"]
 msg = "Vérifiez les réglages des groupes de contrôle du noyau et le diagnostic du service."
+
+["health.wsl_guest_events_dropped.meaning"]
+msg = "Événements ignorés par l’invité WSL2"
+
+["health.wsl_guest_events_dropped.cause"]
+msg = "Un capteur d’invité WSL2 ou le récepteur de l’hôte a ignoré des événements, une partie de l’activité de cette distribution peut manquer."
+
+["health.wsl_guest_events_dropped.fix"]
+msg = "Vérifiez les compteurs d’événements ignorés dans le diagnostic du service et réduisez la charge ou redémarrez la distribution WSL2."
+
+["health.wsl_guest_missing.meaning"]
+msg = "Capteur d’invité WSL2 manquant"
+
+["health.wsl_guest_missing.cause"]
+msg = "Une distribution WSL2 active n’envoie pas de battements de cœur valides depuis son capteur, son activité n’est donc pas couverte."
+
+["health.wsl_guest_missing.fix"]
+msg = "Vérifiez que l’assistant invité WSL2 est installé et démarré dans cette distribution, puis consultez le diagnostic du service."
+
+["health.wsl_guest_refused.meaning"]
+msg = "Connexion d’invité WSL2 refusée"
+
+["health.wsl_guest_refused.cause"]
+msg = "L’hôte a refusé une ou plusieurs connexions d’un capteur d’invité WSL2 car la vérification a échoué."
+
+["health.wsl_guest_refused.fix"]
+msg = "Consultez la raison du refus dans le diagnostic du service et vérifiez que l’assistant correspond à la version de l’hôte."
+
+["health.wsl_host_start_failed.meaning"]
+msg = "Échec de l’écoute des invités WSL2"
+
+["health.wsl_host_start_failed.cause"]
+msg = "Le service Windows n’a pas pu démarrer son écoute pour les invités WSL2, l’activité dans WSL2 n’est donc pas surveillée."
+
+["health.wsl_host_start_failed.fix"]
+msg = "Consultez l’erreur de démarrage dans le diagnostic du service et confirmez que WSL2 est correctement configuré sur cet appareil."

@@ -504,3 +504,75 @@ desc = "What to check or do about health code session_cgroup_mark_failed, shown 
 max = 200
 risk = "normal"
 msg = "Check the kernel control group settings and the service diagnostics."
+
+["health.wsl_guest_events_dropped.meaning"]
+desc = "Short label for health code wsl_guest_events_dropped, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "WSL2 guest dropped events"
+
+["health.wsl_guest_events_dropped.cause"]
+desc = "Why the device reports health code wsl_guest_events_dropped, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "A WSL2 guest sensor or the host receiver dropped events, so some activity inside that Linux distribution may be missing."
+
+["health.wsl_guest_events_dropped.fix"]
+desc = "What to check or do about health code wsl_guest_events_dropped, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check the dropped event counts in the service diagnostics and lower host load or restart the WSL2 distribution."
+
+["health.wsl_guest_missing.meaning"]
+desc = "Short label for health code wsl_guest_missing, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "WSL2 guest sensor missing"
+
+["health.wsl_guest_missing.cause"]
+desc = "Why the device reports health code wsl_guest_missing, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "A running WSL2 distribution is not sending healthy heartbeats from its guest sensor, so activity inside it is not covered."
+
+["health.wsl_guest_missing.fix"]
+desc = "What to check or do about health code wsl_guest_missing, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check that the Guardrails WSL2 guest helper is installed and running in that distribution, then inspect the service diagnostics."
+
+["health.wsl_guest_refused.meaning"]
+desc = "Short label for health code wsl_guest_refused, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "WSL2 guest connection refused"
+
+["health.wsl_guest_refused.cause"]
+desc = "Why the device reports health code wsl_guest_refused, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The host refused one or more connections from a WSL2 guest sensor because the connection did not pass verification."
+
+["health.wsl_guest_refused.fix"]
+desc = "What to check or do about health code wsl_guest_refused, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check the refusal reason in the service diagnostics and verify that the guest helper matches the installed host version."
+
+["health.wsl_host_start_failed.meaning"]
+desc = "Short label for health code wsl_host_start_failed, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "WSL2 guest listener failed"
+
+["health.wsl_host_start_failed.cause"]
+desc = "Why the device reports health code wsl_host_start_failed, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The Windows service could not start its listener for WSL2 guests, so activity inside WSL2 distributions is not monitored."
+
+["health.wsl_host_start_failed.fix"]
+desc = "What to check or do about health code wsl_host_start_failed, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Check the service diagnostics for the startup error and confirm that WSL2 is configured correctly on this device."

@@ -94,3 +94,15 @@ code = "self_protection_unavailable"
 
 [[sensor_reason]]
 code = "session_cgroup_mark_failed"
+
+[[sensor_reason]]
+code = "wsl_guest_events_dropped"
+
+[[sensor_reason]]
+code = "wsl_guest_missing"
+
+[[sensor_reason]]
+code = "wsl_guest_refused"
+
+[[sensor_reason]]
+code = "wsl_host_start_failed"

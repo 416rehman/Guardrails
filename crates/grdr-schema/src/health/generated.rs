@@ -51,6 +51,10 @@ pub enum SensorReasonCode {
     SeccheckUnconnected,
     SelfProtectionUnavailable,
     SessionCgroupMarkFailed,
+    WslGuestEventsDropped,
+    WslGuestMissing,
+    WslGuestRefused,
+    WslHostStartFailed,
 }
 
 impl SensorReasonCode {
@@ -81,6 +85,10 @@ impl SensorReasonCode {
         Self::SeccheckUnconnected,
         Self::SelfProtectionUnavailable,
         Self::SessionCgroupMarkFailed,
+        Self::WslGuestEventsDropped,
+        Self::WslGuestMissing,
+        Self::WslGuestRefused,
+        Self::WslHostStartFailed,
     ];
 
     #[must_use]
@@ -112,6 +120,10 @@ impl SensorReasonCode {
             Self::SeccheckUnconnected => "seccheck_unconnected",
             Self::SelfProtectionUnavailable => "self_protection_unavailable",
             Self::SessionCgroupMarkFailed => "session_cgroup_mark_failed",
+            Self::WslGuestEventsDropped => "wsl_guest_events_dropped",
+            Self::WslGuestMissing => "wsl_guest_missing",
+            Self::WslGuestRefused => "wsl_guest_refused",
+            Self::WslHostStartFailed => "wsl_host_start_failed",
         }
     }
 }

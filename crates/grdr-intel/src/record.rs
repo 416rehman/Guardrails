@@ -7,10 +7,37 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use grdr_crypto::verify_bytes;
+
 use crate::IntelError;
-use crate::governance::default_intel_governance;
+use crate::governance::{default_intel_governance, fold_confusable_ascii_char};
+use crate::validators::encode_validated_withdrawal_payload;
+#[cfg(test)]
+use crate::validators::{MAX_WITHDRAWAL_REASON_BYTES, WithdrawalPayload};
 
 pub const MIN_MALICIOUS_INDEPENDENT_SOURCES: usize = 2;
+pub const WITHDRAWAL_SIGNATURE_DOMAIN: &str = "grdr.intel.withdrawal.v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlpLevel {
+    Clear,
+    Green,
+    Amber,
+    #[serde(rename = "amber+strict")]
+    AmberStrict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WithdrawalTombstone {
+    pub record_id: GrdrIntelId,
+    pub issuer_organisation: String,
+    pub reason: String,
+    pub withdrawn_at: String,
+    pub public_key_b64: String,
+    pub signature_b64: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,6 +156,14 @@ pub struct IntelRecord {
     pub withdrawn: bool,
     pub observables: Vec<IntelObservable>,
     pub evidence: Vec<IntelEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tlp: Option<TlpLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal_tombstone: Option<WithdrawalTombstone>,
 }
 
 enum EffectiveProducer {
@@ -343,9 +378,62 @@ fn resolve_effective_producer(
     Some(EffectiveProducer::External(own_norm))
 }
 
+/// Verifies an issuer-signed withdrawal tombstone and marks `record` withdrawn.
+pub fn verify_and_apply_withdrawal(
+    record: &mut IntelRecord,
+    tombstone: WithdrawalTombstone,
+    trusted_issuers: &[(&str, &str)],
+) -> Result<(), IntelError> {
+    if tombstone.record_id != record.id {
+        return Err(IntelError::InvalidRecord(
+            "withdrawal tombstone record_id does not match target record".into(),
+        ));
+    }
+    let issuer_norm = normalize_org_token(&tombstone.issuer_organisation);
+    let payload = encode_validated_withdrawal_payload(
+        tombstone.record_id.as_str(),
+        &issuer_norm,
+        tombstone.issuer_organisation.len(),
+        tombstone.reason.trim(),
+        tombstone.withdrawn_at.trim(),
+        &tombstone.public_key_b64,
+        &tombstone.signature_b64,
+    )
+    .map_err(|msg| IntelError::InvalidRecord(msg.into()))?;
+    let authored_evidence = record
+        .evidence
+        .iter()
+        .any(|ev| normalize_org_token(&ev.organisation) == issuer_norm);
+    if !authored_evidence {
+        return Err(IntelError::InvalidRecord(
+            "withdrawal tombstone issuer has no evidence entry on record".into(),
+        ));
+    }
+    let trusted_key = trusted_issuers
+        .iter()
+        .find(|(org, key)| {
+            normalize_org_token(org) == issuer_norm && key.trim() == tombstone.public_key_b64.trim()
+        })
+        .map(|(_, key)| *key)
+        .ok_or_else(|| {
+            IntelError::InvalidRecord("withdrawal tombstone issuer key is not trusted".into())
+        })?;
+    verify_bytes(
+        trusted_key,
+        WITHDRAWAL_SIGNATURE_DOMAIN,
+        payload.as_bytes(),
+        &tombstone.signature_b64,
+    )
+    .map_err(|_| IntelError::InvalidRecord("withdrawal tombstone signature invalid".into()))?;
+    record.withdrawn = true;
+    record.withdrawal_tombstone = Some(tombstone);
+    Ok(())
+}
+
 #[must_use]
 pub fn normalize_org_token(raw: &str) -> String {
-    let words: Vec<String> = raw
+    let folded: String = raw.chars().filter_map(fold_confusable_ascii_char).collect();
+    let words: Vec<String> = folded
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase)
@@ -433,6 +521,10 @@ mod tests {
                 ClaimNature::Malicious,
                 ReviewState::Unreviewed,
             )],
+            timestamp: None,
+            valid_until: None,
+            tlp: None,
+            withdrawal_tombstone: None,
         };
         assert_eq!(compute_status(&single), IntelStatus::Suspicious);
 
@@ -526,6 +618,10 @@ mod tests {
                 ClaimNature::Malicious,
                 ReviewState::MaintainerVerified,
             )],
+            timestamp: None,
+            valid_until: None,
+            tlp: None,
+            withdrawal_tombstone: None,
         };
         assert_eq!(compute_status(&maintainer_only), IntelStatus::Suspicious);
 
@@ -714,6 +810,10 @@ mod tests {
                 version_range: None,
             }],
             evidence: vec![self_first, external_human, second_external],
+            timestamp: None,
+            valid_until: None,
+            tlp: None,
+            withdrawal_tombstone: None,
         };
         assert_eq!(compute_status(&rec), IntelStatus::Malicious);
 
@@ -746,6 +846,10 @@ mod tests {
                 version_range: None,
             }],
             evidence: vec![self_brand, self_team],
+            timestamp: None,
+            valid_until: None,
+            tlp: None,
+            withdrawal_tombstone: None,
         };
         // Both normalize to "__self__" (single internal org) -> Suspicious (never Malicious).
         assert_eq!(compute_status(&brand_rec), IntelStatus::Suspicious);
@@ -776,6 +880,10 @@ mod tests {
                 version_range: None,
             }],
             evidence: vec![spoofed_human.clone()],
+            timestamp: None,
+            valid_until: None,
+            tlp: None,
+            withdrawal_tombstone: None,
         };
         assert_eq!(compute_status(&rec_spoofed), IntelStatus::Suspicious);
 
@@ -858,5 +966,120 @@ mod tests {
             normalize_basis_url("HTTPS://Blog.Example:443/report-1#sec"),
             normalize_basis_url("https://blog.example/report-1/")
         );
+    }
+
+    #[test]
+    fn confusable_org_tokens_and_withdrawal_tombstone_verification() {
+        use grdr_crypto::SigningKeypair;
+
+        assert_eq!(normalize_org_token("L\u{043E}\u{043E}naro"), "__self__");
+        assert_eq!(normalize_org_token("\u{FF2F}SSF"), "ossf");
+        assert_eq!(
+            normalize_org_token("Org\u{0410}"),
+            normalize_org_token("OrgA")
+        );
+
+        let issuer_key = SigningKeypair::generate().unwrap();
+        let other_key = SigningKeypair::generate().unwrap();
+        let mut rec = IntelRecord {
+            id: GrdrIntelId::parse("GRDRI-2026-00501").unwrap(),
+            title: "Withdrawn test".into(),
+            severity: IntelSeverity::High,
+            withdrawn: false,
+            observables: Vec::new(),
+            evidence: vec![mk_ev(
+                EvidenceFeed::ExternalHumanReview,
+                "LabOne",
+                MethodFamily::HumanReview,
+                ClaimNature::Malicious,
+                ReviewState::PublishedExternalHumanReview,
+            )],
+            timestamp: None,
+            valid_until: None,
+            tlp: None,
+            withdrawal_tombstone: None,
+        };
+        let payload = serde_json::to_string(&WithdrawalPayload {
+            issuer_organisation: "labone",
+            reason: "false positive",
+            record_id: "GRDRI-2026-00501",
+            withdrawn_at: "2026-12-20T00:00:00Z",
+        })
+        .unwrap();
+        let sig = issuer_key.sign_bytes(WITHDRAWAL_SIGNATURE_DOMAIN, payload.as_bytes());
+        let valid_tombstone = WithdrawalTombstone {
+            record_id: rec.id.clone(),
+            issuer_organisation: "LabOne".into(),
+            reason: "false positive".into(),
+            withdrawn_at: "2026-12-20T00:00:00Z".into(),
+            public_key_b64: issuer_key.public_key_b64(),
+            signature_b64: sig,
+        };
+        let bad_ts = WithdrawalTombstone {
+            withdrawn_at: "not-rfc3339".into(),
+            ..valid_tombstone.clone()
+        };
+        assert!(
+            verify_and_apply_withdrawal(
+                &mut rec,
+                bad_ts,
+                &[("LabOne", &issuer_key.public_key_b64())]
+            )
+            .is_err()
+        );
+        for bad_offset in ["2026-12-20T00:00:00++1:00", "2026-12-20T00:00:00-+1:+0"] {
+            let bad_off_ts = WithdrawalTombstone {
+                withdrawn_at: bad_offset.into(),
+                ..valid_tombstone.clone()
+            };
+            assert!(
+                verify_and_apply_withdrawal(
+                    &mut rec,
+                    bad_off_ts,
+                    &[("LabOne", &issuer_key.public_key_b64())]
+                )
+                .is_err()
+            );
+        }
+        let non_author = WithdrawalTombstone {
+            issuer_organisation: "LabTwo".into(),
+            ..valid_tombstone.clone()
+        };
+        assert!(
+            verify_and_apply_withdrawal(
+                &mut rec,
+                non_author,
+                &[("LabTwo", &issuer_key.public_key_b64())]
+            )
+            .is_err()
+        );
+        let huge_reason = WithdrawalTombstone {
+            reason: "r".repeat(MAX_WITHDRAWAL_REASON_BYTES + 1),
+            ..valid_tombstone.clone()
+        };
+        assert!(
+            verify_and_apply_withdrawal(
+                &mut rec,
+                huge_reason,
+                &[("LabOne", &issuer_key.public_key_b64())]
+            )
+            .is_err()
+        );
+        assert!(
+            verify_and_apply_withdrawal(
+                &mut rec,
+                valid_tombstone.clone(),
+                &[("LabOne", &other_key.public_key_b64())]
+            )
+            .is_err()
+        );
+        assert!(!rec.withdrawn);
+        verify_and_apply_withdrawal(
+            &mut rec,
+            valid_tombstone,
+            &[("LabOne", &issuer_key.public_key_b64())],
+        )
+        .unwrap();
+        assert_eq!(compute_status(&rec), IntelStatus::Withdrawn);
     }
 }

@@ -251,3 +251,39 @@ msg = "センサーがエージェントセッションのコントロールグ�
 
 ["health.session_cgroup_mark_failed.fix"]
 msg = "カーネルのコントロールグループ設定と、サービスの診断結果を確認してください。"
+
+["health.wsl_guest_events_dropped.meaning"]
+msg = "WSL2 ゲストのイベントが破棄されました"
+
+["health.wsl_guest_events_dropped.cause"]
+msg = "WSL2 ゲストセンサーまたはホスト受信側がイベントを破棄したため、その Linux ディストリビューション内の一部の動作が欠落している可能性があります。"
+
+["health.wsl_guest_events_dropped.fix"]
+msg = "サービスの診断結果で破棄されたイベント数を確認し、ホストの負荷を下げるか WSL2 ディストリビューションを再起動してください。"
+
+["health.wsl_guest_missing.meaning"]
+msg = "WSL2 ゲストセンサーが見つかりません"
+
+["health.wsl_guest_missing.cause"]
+msg = "実行中の WSL2 ディストリビューションからゲストセンサーの正常な応答が届いていないため、その中の動作は監視されていません。"
+
+["health.wsl_guest_missing.fix"]
+msg = "そのディストリビューションに Guardrails WSL2 ゲストヘルパーがインストールされ稼働しているか確認し、サービスの診断結果を見てください。"
+
+["health.wsl_guest_refused.meaning"]
+msg = "WSL2 ゲスト接続が拒否されました"
+
+["health.wsl_guest_refused.cause"]
+msg = "検証を通過できなかったため、ホストが WSL2 ゲストセンサーからの接続を 1 件以上拒否しました。"
+
+["health.wsl_guest_refused.fix"]
+msg = "サービスの診断結果で拒否理由を確認し、ゲストヘルパーがホストのバージョンと一致しているか確認してください。"
+
+["health.wsl_host_start_failed.meaning"]
+msg = "WSL2 ゲスト待受の開始に失敗しました"
+
+["health.wsl_host_start_failed.cause"]
+msg = "Windows サービスが WSL2 ゲスト用の待受を開始できなかったため、WSL2 ディストリビューション内の動作は監視されていません。"
+
+["health.wsl_host_start_failed.fix"]
+msg = "サービスの診断結果で起動エラーを確認し、この端末で WSL2 が正しく構成されているか確認してください。"

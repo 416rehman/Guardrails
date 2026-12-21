@@ -251,3 +251,39 @@ msg = "تعذّر على المستشعر وسم مجموعة التحكم ال�
 
 ["health.session_cgroup_mark_failed.fix"]
 msg = "تحقق من إعدادات مجموعات التحكم في النواة ومن تشخيصات الخدمة."
+
+["health.wsl_guest_events_dropped.meaning"]
+msg = "فُقدت أحداث من ضيف WSL2"
+
+["health.wsl_guest_events_dropped.cause"]
+msg = "أسقط مستشعر ضيف WSL2 أو مستقبِل المضيف بعض الأحداث، فقد يكون جزء من النشاط داخل توزيعة Linux مفقودًا."
+
+["health.wsl_guest_events_dropped.fix"]
+msg = "تحقق من عدد الأحداث المسقطة في تشخيصات الخدمة وخفف حمل المضيف أو أعد تشغيل توزيعة WSL2."
+
+["health.wsl_guest_missing.meaning"]
+msg = "مستشعر ضيف WSL2 مفقود"
+
+["health.wsl_guest_missing.cause"]
+msg = "لا ترسل توزيعة WSL2 قيد التشغيل نبضات سليمة من مستشعر الضيف، لذا لا يُغطى النشاط بداخلها."
+
+["health.wsl_guest_missing.fix"]
+msg = "تحقق من تثبيت مساعد ضيف WSL2 وتشغيله في تلك التوزيعة، ثم راجع تشخيصات الخدمة."
+
+["health.wsl_guest_refused.meaning"]
+msg = "رُفض اتصال ضيف WSL2"
+
+["health.wsl_guest_refused.cause"]
+msg = "رفض المضيف اتصالًا واحدًا أو أكثر من مستشعر ضيف WSL2 لأن الاتصال لم يجتز التحقق."
+
+["health.wsl_guest_refused.fix"]
+msg = "تحقق من سبب الرفض في تشخيصات الخدمة وتأكد من تطابق إصدار مساعد الضيف مع إصدار المضيف المثبت."
+
+["health.wsl_host_start_failed.meaning"]
+msg = "تعذّر بدء مستمع ضيف WSL2"
+
+["health.wsl_host_start_failed.cause"]
+msg = "تعذّر على خدمة Windows بدء مستمع ضيوف WSL2، لذا لا يُراقَب النشاط داخل توزيعات WSL2."
+
+["health.wsl_host_start_failed.fix"]
+msg = "تحقق من خطأ البدء في تشخيصات الخدمة وتأكد من إعداد WSL2 بشكل صحيح على هذا الجهاز."

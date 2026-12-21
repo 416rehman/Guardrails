@@ -1,0 +1,46 @@
+# The install steps the Connect page shows for each kind of endpoint package a release manifest
+# publishes. `{{url}}`, `{{file}}`, `{{sha256}}`, `{{cli}}` and `{{arch}}` are filled from the manifest and
+# the brand; the join step follows each install step. A package kind with no entry here is not an
+# endpoint installer.
+
+[[installer]]
+kind = "macos-pkg"
+platform = "macos"
+label = "macOS installer package ({{arch}})"
+shell = "posix"
+cli = "macos"
+install = "( _f={{file}}; trap 'rm -f -- \"$_f\"' EXIT; curl -fsSL -o \"$_f\" {{url}} && printf '%s  %s\\n' {{sha256}} \"$_f\" | shasum -a 256 -c - && sudo installer -pkg \"$_f\" -target / )"
+doctor = "{{cli}} doctor"
+notes = "Needs administrator rights. Place the signed enrolment file as enrol.toml in the folder you run the command from."
+
+[[installer]]
+kind = "windows-msi"
+platform = "windows"
+label = "Windows installer ({{arch}})"
+shell = "powershell"
+cli = "windows"
+install = '''$f = Join-Path $env:TEMP {{file}}; try { Invoke-WebRequest -UseBasicParsing -Uri {{url}} -OutFile $f; if ((Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash -ne '{{sha256}}') { throw 'The download does not match the published SHA-256.' }; $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList '/i', $f, '/qn', '/norestart' -Wait -PassThru; if (@(0, 3010) -notcontains $p.ExitCode) { throw "msiexec exited with $($p.ExitCode)" } } finally { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue }'''
+doctor = "& {{cli}} doctor"
+notes = "Run from an elevated PowerShell. Place the signed enrolment file as enrol.toml in the folder you run the command from."
+
+[[installer]]
+kind = "deb"
+platform = "linux"
+label = "Debian and Ubuntu package ({{arch}})"
+shell = "posix"
+cli = "linux"
+exclude_names = ["-server"]
+install = "( _f={{file}}; trap 'rm -f -- \"$_f\"' EXIT; curl -fsSL -o \"$_f\" {{url}} && printf '%s  %s\\n' {{sha256}} \"$_f\" | sha256sum -c - && sudo apt-get install -y \"./$_f\" )"
+doctor = "{{cli}} doctor"
+notes = "Place the signed enrolment file as enrol.toml in the folder you run the command from."
+
+[[installer]]
+kind = "rpm"
+platform = "linux"
+label = "Fedora and RHEL package ({{arch}})"
+shell = "posix"
+cli = "linux"
+exclude_names = ["-server"]
+install = "( _f={{file}}; trap 'rm -f -- \"$_f\"' EXIT; curl -fsSL -o \"$_f\" {{url}} && printf '%s  %s\\n' {{sha256}} \"$_f\" | sha256sum -c - && sudo dnf install -y \"./$_f\" )"
+doctor = "{{cli}} doctor"
+notes = "Place the signed enrolment file as enrol.toml in the folder you run the command from."

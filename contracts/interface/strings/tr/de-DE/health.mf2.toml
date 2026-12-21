@@ -251,3 +251,39 @@ msg = "Der Sensor konnte die Kontrollgruppe einer Agentensitzung nicht markieren
 
 ["health.session_cgroup_mark_failed.fix"]
 msg = "Prüfen Sie die Cgroup-Einstellungen des Kernels und die Dienstdiagnose."
+
+["health.wsl_guest_events_dropped.meaning"]
+msg = "WSL2-Gast hat Ereignisse verworfen"
+
+["health.wsl_guest_events_dropped.cause"]
+msg = "Ein WSL2-Gastsensor oder der Host-Empfänger hat Ereignisse verworfen, daher fehlen eventuell Aktivitäten aus dieser Linux-Distribution."
+
+["health.wsl_guest_events_dropped.fix"]
+msg = "Prüfen Sie die Anzahl verworfener Ereignisse in der Dienstdiagnose und senken Sie die Last oder starten Sie die WSL2-Distribution neu."
+
+["health.wsl_guest_missing.meaning"]
+msg = "WSL2-Gastsensor fehlt"
+
+["health.wsl_guest_missing.cause"]
+msg = "Eine laufende WSL2-Distribution sendet keine gesunden Lebenszeichen vom Gastsensor, daher sind Aktivitäten darin nicht abgedeckt."
+
+["health.wsl_guest_missing.fix"]
+msg = "Prüfen Sie, ob der Guardrails-WSL2-Gasthelfer in dieser Distribution installiert ist und läuft, und prüfen Sie die Dienstdiagnose."
+
+["health.wsl_guest_refused.meaning"]
+msg = "WSL2-Gastverbindung abgelehnt"
+
+["health.wsl_guest_refused.cause"]
+msg = "Der Host hat eine oder mehrere Verbindungen eines WSL2-Gastsensors abgelehnt, weil die Prüfung fehlgeschlagen ist."
+
+["health.wsl_guest_refused.fix"]
+msg = "Prüfen Sie den Ablehnungsgrund in der Dienstdiagnose und stellen Sie sicher, dass der Gasthelfer zur Host-Version passt."
+
+["health.wsl_host_start_failed.meaning"]
+msg = "WSL2-Gast-Listener fehlgeschlagen"
+
+["health.wsl_host_start_failed.cause"]
+msg = "Der Windows-Dienst konnte seinen Listener für WSL2-Gäste nicht starten, daher werden WSL2-Distributionen nicht überwacht."
+
+["health.wsl_host_start_failed.fix"]
+msg = "Prüfen Sie den Startfehler in der Dienstdiagnose und bestätigen Sie, dass WSL2 auf diesem Gerät korrekt eingerichtet ist."

@@ -23,7 +23,7 @@ Match the reason code to the platform.
 - Linux monitors: `fanotify_failed`, `fanotify_pids_unmapped`, `dns_front_failed`, `self_protection_unavailable`, `not_started_observe_mode`. Check the service privileges, and run the service in the host process namespace. `not_started_observe_mode` is expected while the service only observes.
 - Containers and gVisor: `cri_listing_failed`, `seccheck_front_failed`, `seccheck_drops`, `seccheck_unattributed`, `seccheck_unconnected`. Check that the service reaches the container runtime socket and that each gVisor pod has its trace session.
 - macOS: `endpoint_security_not_attached`. Check that the Endpoint Security system extension is enabled and approved in your management profile.
-- Windows: `etw_providers_failed`, `etw_session_degraded`, `etw_session_not_running`, `etw_start_failed`. Check the service account privileges and the tracing session in the service diagnostics.
+- Windows: `etw_providers_failed`, `etw_session_degraded`, `etw_session_not_running`, `etw_start_failed`, `wsl_host_start_failed`, `wsl_guest_missing`, `wsl_guest_events_dropped`, `wsl_guest_refused`. Check the service account privileges, the tracing session and WSL2 guest helper status in the service diagnostics.
 - Any platform: `poll_failed`, `dispatch_failed`, `limits_unavailable`, `adopted_listener_path_mismatch`. Check the service diagnostics and whether the problem began after a package or configuration change, then restart the service with your service manager if the supported recovery calls for it.
 
 ## Verification

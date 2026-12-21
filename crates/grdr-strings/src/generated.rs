@@ -96,6 +96,7 @@ pub enum MessageKey {
     ApproveModeOff,
     ApproveModeWatch,
     ApproveNoticeHighRisk,
+    ApproveNoticeSandboxed,
     ApproveNoticeTimeLock,
     ApproveOutcomeAllowHour,
     ApproveOutcomeAllowOnce,
@@ -110,6 +111,7 @@ pub enum MessageKey {
     ApproveRowEffectResume,
     ApproveRowFingerprint,
     ApproveRowReference,
+    ApproveRowRequestedBy,
     ApproveRowRule,
     ApproveRowRuleId,
     ApproveRowServer,
@@ -124,6 +126,7 @@ pub enum MessageKey {
     ApprovalGradeG1,
     ApprovalGradeG2,
     ApprovalGradeG3,
+    CommonApprovalSandboxedLabel,
     CommonModeProtected,
     CommonModeUser,
     CommonProfileLabel,
@@ -346,6 +349,7 @@ pub enum MessageKey {
     TrayMenuQuit,
     TrayMenuResume,
     TrayMenuReviewRequest,
+    TrayMenuReviewRequestSandboxed,
     TrayMenuSnooze,
     TrayMenuSnoozeOffAgent,
     TrayMenuSnoozeOffFrozen,
@@ -434,6 +438,7 @@ pub enum MessageKey {
     UiModelTelemetryUnavailable,
     UiNoticeActionBlocked,
     UiNoticeApprovalWaiting,
+    UiNoticeApprovalWaitingSandboxed,
     UiNoticeChangeFailed,
     UiNoticeServiceCondition,
     UiNoticeServiceUnreachable,
@@ -1768,6 +1773,7 @@ impl MessageKey {
             Self::ApproveModeOff => "approve.mode.off",
             Self::ApproveModeWatch => "approve.mode.watch",
             Self::ApproveNoticeHighRisk => "approve.notice.high_risk",
+            Self::ApproveNoticeSandboxed => "approve.notice.sandboxed",
             Self::ApproveNoticeTimeLock => "approve.notice.time_lock",
             Self::ApproveOutcomeAllowHour => "approve.outcome.allow_hour",
             Self::ApproveOutcomeAllowOnce => "approve.outcome.allow_once",
@@ -1782,6 +1788,7 @@ impl MessageKey {
             Self::ApproveRowEffectResume => "approve.row.effect_resume",
             Self::ApproveRowFingerprint => "approve.row.fingerprint",
             Self::ApproveRowReference => "approve.row.reference",
+            Self::ApproveRowRequestedBy => "approve.row.requested_by",
             Self::ApproveRowRule => "approve.row.rule",
             Self::ApproveRowRuleId => "approve.row.rule_id",
             Self::ApproveRowServer => "approve.row.server",
@@ -1796,6 +1803,7 @@ impl MessageKey {
             Self::ApprovalGradeG1 => "approval.grade.g1",
             Self::ApprovalGradeG2 => "approval.grade.g2",
             Self::ApprovalGradeG3 => "approval.grade.g3",
+            Self::CommonApprovalSandboxedLabel => "common.approval.sandboxed_label",
             Self::CommonModeProtected => "common.mode.protected",
             Self::CommonModeUser => "common.mode.user",
             Self::CommonProfileLabel => "common.profile.label",
@@ -2018,6 +2026,7 @@ impl MessageKey {
             Self::TrayMenuQuit => "tray.menu.quit",
             Self::TrayMenuResume => "tray.menu.resume",
             Self::TrayMenuReviewRequest => "tray.menu.review_request",
+            Self::TrayMenuReviewRequestSandboxed => "tray.menu.review_request_sandboxed",
             Self::TrayMenuSnooze => "tray.menu.snooze",
             Self::TrayMenuSnoozeOffAgent => "tray.menu.snooze_off_agent",
             Self::TrayMenuSnoozeOffFrozen => "tray.menu.snooze_off_frozen",
@@ -2106,6 +2115,7 @@ impl MessageKey {
             Self::UiModelTelemetryUnavailable => "ui.model.telemetry_unavailable",
             Self::UiNoticeActionBlocked => "ui.notice.action_blocked",
             Self::UiNoticeApprovalWaiting => "ui.notice.approval_waiting",
+            Self::UiNoticeApprovalWaitingSandboxed => "ui.notice.approval_waiting_sandboxed",
             Self::UiNoticeChangeFailed => "ui.notice.change_failed",
             Self::UiNoticeServiceCondition => "ui.notice.service_condition",
             Self::UiNoticeServiceUnreachable => "ui.notice.service_unreachable",
@@ -2250,6 +2260,9 @@ impl MessageKey {
             Self::ApproveNoticeHighRisk => {
                 ".input {$duration :string}\n{{This rule allows once only, and its buttons unlock after {$duration}.}}"
             }
+            Self::ApproveNoticeSandboxed => {
+                "Queued by a sandboxed process. Verify this matches the action you expect before approving."
+            }
             Self::ApproveNoticeTimeLock => {
                 ".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}"
             }
@@ -2266,6 +2279,7 @@ impl MessageKey {
             Self::ApproveRowEffectResume => "If you resume",
             Self::ApproveRowFingerprint => "Fingerprint",
             Self::ApproveRowReference => "Reference",
+            Self::ApproveRowRequestedBy => "Requested by",
             Self::ApproveRowRule => "Rule",
             Self::ApproveRowRuleId => "Rule ID",
             Self::ApproveRowServer => "Team server",
@@ -2282,6 +2296,7 @@ impl MessageKey {
             Self::ApprovalGradeG1 => "Approval required",
             Self::ApprovalGradeG2 => "Admin approval",
             Self::ApprovalGradeG3 => "Two approvers",
+            Self::CommonApprovalSandboxedLabel => "Sandboxed process",
             Self::CommonModeProtected => "Protected",
             Self::CommonModeUser => "User mode",
             Self::CommonProfileLabel => "Protection profile",
@@ -2588,6 +2603,9 @@ impl MessageKey {
             Self::TrayMenuReviewRequest => {
                 ".input {$rule :string}\n.input {$agent :string}\n{{Review request: {$rule} ({$agent})}}"
             }
+            Self::TrayMenuReviewRequestSandboxed => {
+                ".input {$rule :string}\n.input {$agent :string}\n{{Review request (sandboxed): {$rule} ({$agent})}}"
+            }
             Self::TrayMenuSnooze => {
                 ".input {$minutes :number}\n{{Snooze approval notices for {$minutes} min}}"
             }
@@ -2709,6 +2727,9 @@ impl MessageKey {
             Self::UiNoticeActionBlocked => ".input {$rule :string}\n{{Action blocked by {$rule}}}",
             Self::UiNoticeApprovalWaiting => {
                 ".input {$rule :string}\n{{Approval waiting for {$rule}}}"
+            }
+            Self::UiNoticeApprovalWaitingSandboxed => {
+                ".input {$rule :string}\n{{Sandboxed approval waiting for {$rule}}}"
             }
             Self::UiNoticeChangeFailed => {
                 "The change was not made. Run diagnostics if it keeps happening."
@@ -2859,6 +2880,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.notice.high_risk" => Some(
             ".input {$duration :string}\n{{This rule allows once only, and its buttons unlock after {$duration}.}}",
         ),
+        "approve.notice.sandboxed" => Some(
+            "Queued by a sandboxed process. Verify this matches the action you expect before approving.",
+        ),
         "approve.notice.time_lock" => {
             Some(".input {$duration :string}\n{{Applies in {$duration}. You can cancel.}}")
         }
@@ -2875,6 +2899,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "approve.row.effect_resume" => Some("If you resume"),
         "approve.row.fingerprint" => Some("Fingerprint"),
         "approve.row.reference" => Some("Reference"),
+        "approve.row.requested_by" => Some("Requested by"),
         "approve.row.rule" => Some("Rule"),
         "approve.row.rule_id" => Some("Rule ID"),
         "approve.row.server" => Some("Team server"),
@@ -2939,6 +2964,7 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "browser_dlp.file_upload" => Some("File upload"),
         "browser_dlp.paste_secret" => Some("Secret paste"),
         "browser_dlp.source_code" => Some("Source code"),
+        "common.approval.sandboxed_label" => Some("Sandboxed process"),
         "common.count.hook_agents" => Some(
             ".input {$count :number}\n.match $count\none {{{$count} app-hook agent}}\n* {{{$count} app-hook agents}}",
         ),
@@ -3761,6 +3787,34 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
             Some("Check the kernel control group settings and the service diagnostics.")
         }
         "health.session_cgroup_mark_failed.meaning" => Some("Session marking failed"),
+        "health.wsl_guest_events_dropped.cause" => Some(
+            "A WSL2 guest sensor or the host receiver dropped events, so some activity inside that Linux distribution may be missing.",
+        ),
+        "health.wsl_guest_events_dropped.fix" => Some(
+            "Check the dropped event counts in the service diagnostics and lower host load or restart the WSL2 distribution.",
+        ),
+        "health.wsl_guest_events_dropped.meaning" => Some("WSL2 guest dropped events"),
+        "health.wsl_guest_missing.cause" => Some(
+            "A running WSL2 distribution is not sending healthy heartbeats from its guest sensor, so activity inside it is not covered.",
+        ),
+        "health.wsl_guest_missing.fix" => Some(
+            "Check that the Guardrails WSL2 guest helper is installed and running in that distribution, then inspect the service diagnostics.",
+        ),
+        "health.wsl_guest_missing.meaning" => Some("WSL2 guest sensor missing"),
+        "health.wsl_guest_refused.cause" => Some(
+            "The host refused one or more connections from a WSL2 guest sensor because the connection did not pass verification.",
+        ),
+        "health.wsl_guest_refused.fix" => Some(
+            "Check the refusal reason in the service diagnostics and verify that the guest helper matches the installed host version.",
+        ),
+        "health.wsl_guest_refused.meaning" => Some("WSL2 guest connection refused"),
+        "health.wsl_host_start_failed.cause" => Some(
+            "The Windows service could not start its listener for WSL2 guests, so activity inside WSL2 distributions is not monitored.",
+        ),
+        "health.wsl_host_start_failed.fix" => Some(
+            "Check the service diagnostics for the startup error and confirm that WSL2 is configured correctly on this device.",
+        ),
+        "health.wsl_host_start_failed.meaning" => Some("WSL2 guest listener failed"),
         "operator.context.banner" => Some(
             "Operator context: Deployment administration realm only. No route to tenant prompts or agent content.",
         ),
@@ -4351,6 +4405,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "tray.menu.review_request" => Some(
             ".input {$rule :string}\n.input {$agent :string}\n{{Review request: {$rule} ({$agent})}}",
         ),
+        "tray.menu.review_request_sandboxed" => Some(
+            ".input {$rule :string}\n.input {$agent :string}\n{{Review request (sandboxed): {$rule} ({$agent})}}",
+        ),
         "tray.menu.snooze" => {
             Some(".input {$minutes :number}\n{{Snooze approval notices for {$minutes} min}}")
         }
@@ -4474,6 +4531,9 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "ui.notice.action_blocked" => Some(".input {$rule :string}\n{{Action blocked by {$rule}}}"),
         "ui.notice.approval_waiting" => {
             Some(".input {$rule :string}\n{{Approval waiting for {$rule}}}")
+        }
+        "ui.notice.approval_waiting_sandboxed" => {
+            Some(".input {$rule :string}\n{{Sandboxed approval waiting for {$rule}}}")
         }
         "ui.notice.change_failed" => {
             Some("The change was not made. Run diagnostics if it keeps happening.")
@@ -4830,6 +4890,34 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
                 Some("تحقق من إعدادات مجموعات التحكم في النواة ومن تشخيصات الخدمة.")
             }
             "health.session_cgroup_mark_failed.meaning" => Some("تعذّر وسم الجلسة"),
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "أسقط مستشعر ضيف WSL2 أو مستقبِل المضيف بعض الأحداث، فقد يكون جزء من النشاط داخل توزيعة Linux مفقودًا.",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "تحقق من عدد الأحداث المسقطة في تشخيصات الخدمة وخفف حمل المضيف أو أعد تشغيل توزيعة WSL2.",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => Some("فُقدت أحداث من ضيف WSL2"),
+            "health.wsl_guest_missing.cause" => Some(
+                "لا ترسل توزيعة WSL2 قيد التشغيل نبضات سليمة من مستشعر الضيف، لذا لا يُغطى النشاط بداخلها.",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "تحقق من تثبيت مساعد ضيف WSL2 وتشغيله في تلك التوزيعة، ثم راجع تشخيصات الخدمة.",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("مستشعر ضيف WSL2 مفقود"),
+            "health.wsl_guest_refused.cause" => {
+                Some("رفض المضيف اتصالًا واحدًا أو أكثر من مستشعر ضيف WSL2 لأن الاتصال لم يجتز التحقق.")
+            }
+            "health.wsl_guest_refused.fix" => Some(
+                "تحقق من سبب الرفض في تشخيصات الخدمة وتأكد من تطابق إصدار مساعد الضيف مع إصدار المضيف المثبت.",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("رُفض اتصال ضيف WSL2"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "تعذّر على خدمة Windows بدء مستمع ضيوف WSL2، لذا لا يُراقَب النشاط داخل توزيعات WSL2.",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "تحقق من خطأ البدء في تشخيصات الخدمة وتأكد من إعداد WSL2 بشكل صحيح على هذا الجهاز.",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("تعذّر بدء مستمع ضيف WSL2"),
             "kit.approval.allow_hour" => Some("سماح لمدة ساعة"),
             "kit.approval.allow_once" => Some("سماح لمرة واحدة"),
             "kit.approval.allow_session" => Some("سماح لهذه الجلسة"),
@@ -5171,6 +5259,34 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "health.session_cgroup_mark_failed.meaning" => {
                 Some("Sitzungsmarkierung fehlgeschlagen")
             }
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "Ein WSL2-Gastsensor oder der Host-Empfänger hat Ereignisse verworfen, daher fehlen eventuell Aktivitäten aus dieser Linux-Distribution.",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "Prüfen Sie die Anzahl verworfener Ereignisse in der Dienstdiagnose und senken Sie die Last oder starten Sie die WSL2-Distribution neu.",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => Some("WSL2-Gast hat Ereignisse verworfen"),
+            "health.wsl_guest_missing.cause" => Some(
+                "Eine laufende WSL2-Distribution sendet keine gesunden Lebenszeichen vom Gastsensor, daher sind Aktivitäten darin nicht abgedeckt.",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "Prüfen Sie, ob der Guardrails-WSL2-Gasthelfer in dieser Distribution installiert ist und läuft, und prüfen Sie die Dienstdiagnose.",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("WSL2-Gastsensor fehlt"),
+            "health.wsl_guest_refused.cause" => Some(
+                "Der Host hat eine oder mehrere Verbindungen eines WSL2-Gastsensors abgelehnt, weil die Prüfung fehlgeschlagen ist.",
+            ),
+            "health.wsl_guest_refused.fix" => Some(
+                "Prüfen Sie den Ablehnungsgrund in der Dienstdiagnose und stellen Sie sicher, dass der Gasthelfer zur Host-Version passt.",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("WSL2-Gastverbindung abgelehnt"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "Der Windows-Dienst konnte seinen Listener für WSL2-Gäste nicht starten, daher werden WSL2-Distributionen nicht überwacht.",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "Prüfen Sie den Startfehler in der Dienstdiagnose und bestätigen Sie, dass WSL2 auf diesem Gerät korrekt eingerichtet ist.",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("WSL2-Gast-Listener fehlgeschlagen"),
             "kit.approval.allow_hour" => Some("Für eine Stunde erlauben"),
             "kit.approval.allow_once" => Some("Einmal erlauben"),
             "kit.approval.allow_session" => Some("Für Sitzung erlauben"),
@@ -5449,6 +5565,34 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
                 "Revise la configuración de grupos de control del kernel y el diagnóstico del servicio.",
             ),
             "health.session_cgroup_mark_failed.meaning" => Some("Error al marcar la sesión"),
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "Un sensor de invitado WSL2 o el receptor del host descartó eventos, por lo que podría faltar actividad de esa distribución Linux.",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "Revise los contadores de eventos descartados en el diagnóstico del servicio y reduzca la carga o reinicie la distribución WSL2.",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => Some("El invitado WSL2 descartó eventos"),
+            "health.wsl_guest_missing.cause" => Some(
+                "Una distribución WSL2 en ejecución no envía señales correctas desde su sensor de invitado, por lo que su actividad no está cubierta.",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "Compruebe que el asistente de invitado WSL2 esté instalado y en ejecución en esa distribución y revise el diagnóstico del servicio.",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("Falta el sensor de invitado WSL2"),
+            "health.wsl_guest_refused.cause" => Some(
+                "El host rechazó una o más conexiones de un sensor de invitado WSL2 porque no superaron la verificación.",
+            ),
+            "health.wsl_guest_refused.fix" => Some(
+                "Revise el motivo del rechazo en el diagnóstico del servicio y compruebe que el asistente coincida con la versión del host.",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("Conexión de invitado WSL2 rechazada"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "El servicio de Windows no pudo iniciar su escucha para invitados WSL2, por lo que no se supervisa la actividad en WSL2.",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "Revise el error de inicio en el diagnóstico del servicio y confirme que WSL2 esté bien configurado en este dispositivo.",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("Falló el escucha de invitados WSL2"),
             "kit.approval.allow_hour" => Some("Permitir una hora"),
             "kit.approval.allow_once" => Some("Permitir una vez"),
             "kit.approval.allow_session" => Some("Permitir en esta sesión"),
@@ -5723,6 +5867,36 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
                 "Vérifiez les réglages des groupes de contrôle du noyau et le diagnostic du service.",
             ),
             "health.session_cgroup_mark_failed.meaning" => Some("Échec du marquage de la session"),
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "Un capteur d’invité WSL2 ou le récepteur de l’hôte a ignoré des événements, une partie de l’activité de cette distribution peut manquer.",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "Vérifiez les compteurs d’événements ignorés dans le diagnostic du service et réduisez la charge ou redémarrez la distribution WSL2.",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => {
+                Some("Événements ignorés par l’invité WSL2")
+            }
+            "health.wsl_guest_missing.cause" => Some(
+                "Une distribution WSL2 active n’envoie pas de battements de cœur valides depuis son capteur, son activité n’est donc pas couverte.",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "Vérifiez que l’assistant invité WSL2 est installé et démarré dans cette distribution, puis consultez le diagnostic du service.",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("Capteur d’invité WSL2 manquant"),
+            "health.wsl_guest_refused.cause" => Some(
+                "L’hôte a refusé une ou plusieurs connexions d’un capteur d’invité WSL2 car la vérification a échoué.",
+            ),
+            "health.wsl_guest_refused.fix" => Some(
+                "Consultez la raison du refus dans le diagnostic du service et vérifiez que l’assistant correspond à la version de l’hôte.",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("Connexion d’invité WSL2 refusée"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "Le service Windows n’a pas pu démarrer son écoute pour les invités WSL2, l’activité dans WSL2 n’est donc pas surveillée.",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "Consultez l’erreur de démarrage dans le diagnostic du service et confirmez que WSL2 est correctement configuré sur cet appareil.",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("Échec de l’écoute des invités WSL2"),
             "kit.approval.allow_hour" => Some("Autoriser pendant une heure"),
             "kit.approval.allow_once" => Some("Autoriser une fois"),
             "kit.approval.allow_session" => Some("Autoriser pour cette session"),
@@ -5983,6 +6157,36 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             "health.session_cgroup_mark_failed.meaning" => {
                 Some("セッションのマーク付けに失敗しました")
             }
+            "health.wsl_guest_events_dropped.cause" => Some(
+                "WSL2 ゲストセンサーまたはホスト受信側がイベントを破棄したため、その Linux ディストリビューション内の一部の動作が欠落している可能性があります。",
+            ),
+            "health.wsl_guest_events_dropped.fix" => Some(
+                "サービスの診断結果で破棄されたイベント数を確認し、ホストの負荷を下げるか WSL2 ディストリビューションを再起動してください。",
+            ),
+            "health.wsl_guest_events_dropped.meaning" => {
+                Some("WSL2 ゲストのイベントが破棄されました")
+            }
+            "health.wsl_guest_missing.cause" => Some(
+                "実行中の WSL2 ディストリビューションからゲストセンサーの正常な応答が届いていないため、その中の動作は監視されていません。",
+            ),
+            "health.wsl_guest_missing.fix" => Some(
+                "そのディストリビューションに Guardrails WSL2 ゲストヘルパーがインストールされ稼働しているか確認し、サービスの診断結果を見てください。",
+            ),
+            "health.wsl_guest_missing.meaning" => Some("WSL2 ゲストセンサーが見つかりません"),
+            "health.wsl_guest_refused.cause" => Some(
+                "検証を通過できなかったため、ホストが WSL2 ゲストセンサーからの接続を 1 件以上拒否しました。",
+            ),
+            "health.wsl_guest_refused.fix" => Some(
+                "サービスの診断結果で拒否理由を確認し、ゲストヘルパーがホストのバージョンと一致しているか確認してください。",
+            ),
+            "health.wsl_guest_refused.meaning" => Some("WSL2 ゲスト接続が拒否されました"),
+            "health.wsl_host_start_failed.cause" => Some(
+                "Windows サービスが WSL2 ゲスト用の待受を開始できなかったため、WSL2 ディストリビューション内の動作は監視されていません。",
+            ),
+            "health.wsl_host_start_failed.fix" => Some(
+                "サービスの診断結果で起動エラーを確認し、この端末で WSL2 が正しく構成されているか確認してください。",
+            ),
+            "health.wsl_host_start_failed.meaning" => Some("WSL2 ゲスト待受の開始に失敗しました"),
             "kit.approval.allow_hour" => Some("1時間許可"),
             "kit.approval.allow_once" => Some("1回のみ許可"),
             "kit.approval.allow_session" => Some("このセッションで許可"),

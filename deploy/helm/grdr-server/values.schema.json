@@ -285,6 +285,7 @@
             "dir": { "type": "string", "minLength": 1, "pattern": "^\\s*\\S" },
             "endpoint": { "type": "string" },
             "bucket": { "type": "string" },
+            "prefix": { "type": "string" },
             "backupBucket": { "type": "string" },
             "region": { "type": "string" },
             "pathStyle": { "type": "boolean" },

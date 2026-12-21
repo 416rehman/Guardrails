@@ -251,3 +251,39 @@ msg = "El sensor no pudo marcar el grupo de control de una sesión de agente, po
 
 ["health.session_cgroup_mark_failed.fix"]
 msg = "Revise la configuración de grupos de control del kernel y el diagnóstico del servicio."
+
+["health.wsl_guest_events_dropped.meaning"]
+msg = "El invitado WSL2 descartó eventos"
+
+["health.wsl_guest_events_dropped.cause"]
+msg = "Un sensor de invitado WSL2 o el receptor del host descartó eventos, por lo que podría faltar actividad de esa distribución Linux."
+
+["health.wsl_guest_events_dropped.fix"]
+msg = "Revise los contadores de eventos descartados en el diagnóstico del servicio y reduzca la carga o reinicie la distribución WSL2."
+
+["health.wsl_guest_missing.meaning"]
+msg = "Falta el sensor de invitado WSL2"
+
+["health.wsl_guest_missing.cause"]
+msg = "Una distribución WSL2 en ejecución no envía señales correctas desde su sensor de invitado, por lo que su actividad no está cubierta."
+
+["health.wsl_guest_missing.fix"]
+msg = "Compruebe que el asistente de invitado WSL2 esté instalado y en ejecución en esa distribución y revise el diagnóstico del servicio."
+
+["health.wsl_guest_refused.meaning"]
+msg = "Conexión de invitado WSL2 rechazada"
+
+["health.wsl_guest_refused.cause"]
+msg = "El host rechazó una o más conexiones de un sensor de invitado WSL2 porque no superaron la verificación."
+
+["health.wsl_guest_refused.fix"]
+msg = "Revise el motivo del rechazo en el diagnóstico del servicio y compruebe que el asistente coincida con la versión del host."
+
+["health.wsl_host_start_failed.meaning"]
+msg = "Falló el escucha de invitados WSL2"
+
+["health.wsl_host_start_failed.cause"]
+msg = "El servicio de Windows no pudo iniciar su escucha para invitados WSL2, por lo que no se supervisa la actividad en WSL2."
+
+["health.wsl_host_start_failed.fix"]
+msg = "Revise el error de inicio en el diagnóstico del servicio y confirme que WSL2 esté bien configurado en este dispositivo."
