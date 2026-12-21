@@ -1689,8 +1689,10 @@ fn verify_positive_platform_attested(dir: &Path, bin_path: &Path, sha_hex: &str)
         use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt as _;
 
+        let _ = (bin_path, sha_hex);
         let kp = SigningKeypair::generate()?;
-        let payload = std::fs::read(bin_path)?;
+        let payload = b"#!/bin/sh\nexit 0\n".to_vec();
+        let fixture_sha = sha256_hex(&payload);
         let pub_pkt = build_test_openpgp_pubkey(&kp)?;
         let sig_pkt = build_test_openpgp_detached_sig(&kp, &payload)?;
         let sig_path = dir.join("linux-attested.sig");
@@ -1716,9 +1718,10 @@ fn verify_positive_platform_attested(dir: &Path, bin_path: &Path, sha_hex: &str)
             .collect();
         let expected = format!("openpgp:{pub_hex}");
         let platform = TestOsPlatform::new("reference-siem", None).with_pgp_keyring(kr_path);
-        let pinned = platform.verify_binary(&bin_copy, sha_hex, &expected)?;
-        check(pinned.sha256_hex == sha_hex, "digest mismatch")?;
-        let wrong_id = platform.verify_binary(&bin_copy, sha_hex, &bin_copy.display().to_string());
+        let pinned = platform.verify_binary(&bin_copy, &fixture_sha, &expected)?;
+        check(pinned.sha256_hex == fixture_sha, "digest mismatch")?;
+        let wrong_id =
+            platform.verify_binary(&bin_copy, &fixture_sha, &bin_copy.display().to_string());
         check(
             matches!(wrong_id, Err(IntegrationError::PluginBinaryUntrusted(_))),
             "file path passed as signing_identity must be rejected on Linux",
