@@ -140,6 +140,7 @@ pub fn build_offline_vm(
             steps: build_setup_steps(
                 locale,
                 &SetupFacts {
+                    reachable: false,
                     agents_found: agent_count,
                     profile: install_profile,
                     has_receipts: false,
@@ -298,6 +299,7 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
                 target_quoted: sanitize_untrusted_text(&request.target),
                 required_grade: crate::approval_grade_label(locale, request.required_grade),
                 expires_at: Some(expires_at),
+                requested_by: approval.requested_by,
             })
         })
         .collect();
@@ -378,6 +380,7 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
         steps: build_setup_steps(
             locale,
             &SetupFacts {
+                reachable: true,
                 agents_found: agents_seen,
                 profile: input.install_profile,
                 has_receipts: !input.receipts.is_empty(),

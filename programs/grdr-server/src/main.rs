@@ -42,6 +42,9 @@ mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
 mod feed;
+mod fleet_key;
+#[cfg(test)]
+mod fleet_key_tests;
 mod fleet_reply;
 #[cfg(test)]
 mod fleet_reply_tests;
@@ -66,6 +69,8 @@ mod startup;
 mod step_up;
 mod store;
 #[cfg(test)]
+mod surfaces_operator_preflight_tests;
+#[cfg(test)]
 mod surfaces_tests;
 mod tls_identity;
 mod tls_listener;
@@ -81,9 +86,8 @@ mod wire_headers;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_ports::ProfileKind;
-use grdr_server_config::BootReferences;
+use grdr_server_config::{BootReferences, ClusterLake, DatabaseReferences};
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
@@ -143,11 +147,13 @@ async fn main() -> ExitCode {
     }
     let BootReferences {
         database_dsn,
+        operator_database_dsn,
         bus_credentials,
         tokens,
         ca_pem,
     } = match boot.resolve_references(
         args.postgres_dsn.map(SecretToken::expose_for_boot),
+        args.operator_postgres_dsn.map(SecretToken::expose_for_boot),
         args.api_token.map(SecretToken::expose_for_boot),
         args.operator_token.map(SecretToken::expose_for_boot),
         args.enroll_token.map(SecretToken::expose_for_boot),
@@ -160,7 +166,10 @@ async fn main() -> ExitCode {
         }
     };
 
-    if let Err(err) = boot.validate_storage(database_dsn.is_some()) {
+    if let Err(err) = boot.validate_storage(DatabaseReferences {
+        runtime: database_dsn.is_some(),
+        operator: operator_database_dsn.is_some(),
+    }) {
         error!(code = %err.code, message = %err.message, "Invalid boot storage configuration");
         return ExitCode::FAILURE;
     }
@@ -172,13 +181,26 @@ async fn main() -> ExitCode {
         }
     };
     let profile = boot.profile;
+    let lake = match boot.resolve_s3_lake(
+        &env,
+        ca_pem.as_deref(),
+        &crate::boot_config::verify_boot_file_trust,
+    ) {
+        Ok(Some(s3)) => Some(ClusterLake::S3(s3)),
+        Ok(None) => boot.object_store.dir.take().map(ClusterLake::Dir),
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid object-store configuration");
+            return ExitCode::FAILURE;
+        }
+    };
     let backend = match StorageBackend::from_profile_flags(
         profile,
         args.memory,
         boot.data_dir.take(),
         database_dsn,
+        operator_database_dsn,
         boot.bus_url.take(),
-        boot.object_store.dir.take(),
+        lake,
     ) {
         Ok(b) => b,
         Err(err) => {
@@ -186,6 +208,29 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(endpoint) = boot
+        .object_store
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|endpoint| !endpoint.is_empty())
+    {
+        let policy_check = backend.transport_policy().and_then(|policy| {
+            policy.check(
+                grdr_ports::transport::BackendConnection::S3,
+                grdr_ports::transport::s3_endpoint_verification(endpoint),
+            )
+        });
+        if let Err(err) = policy_check {
+            error!(
+                code = %err.code,
+                message = %err.message,
+                next_step = %err.next_step,
+                "Invalid object-store transport configuration"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
     if args.postgres_migration_dsn_stdin
         && let Err(err) = backend.migrate_postgres_from_stdin(ca_pem.as_deref())
     {
@@ -233,9 +278,22 @@ async fn main() -> ExitCode {
     let _release_writer = state.release_store_writer_on_return();
     state.ephemeral_outbox = args.ephemeral_outbox;
     state.outbox_key_file = boot.outbox_key_file.clone();
+    let installers = match boot.release_manifest.as_deref() {
+        Some(path) => {
+            match crate::store::InstallerCatalog::load(path, &boot_config::verify_boot_file_trust) {
+                Ok(catalog) => catalog,
+                Err(err) => {
+                    error!(code = %err.code, message = %err.message, next_step = %err.next_step, "Invalid release manifest");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        None => crate::store::InstallerCatalog::default(),
+    };
     state.device_endpoint = crate::store::DeviceEndpoint {
         origin: boot.public_url_https().map(str::to_owned),
         tls_anchors: ca_pem.as_deref().map(str::to_owned),
+        installers,
     };
     if args.apply_outbox_config {
         return match state.apply_shared_outbox_config().await {
@@ -246,16 +304,7 @@ async fn main() -> ExitCode {
             }
         };
     }
-    info!(
-        deployment_id = %state.fleet_replies.deployment_id(),
-        fleet_key_id = %state.signing_key.key_id(),
-        fleet_key_fingerprint = %grdr_wire::enrolment_file::key_fingerprint(&state.signing_key.public_key_b64()).unwrap_or_default(),
-        pinned_key = %state
-            .signing_key
-            .public_info_for(&KeyPurpose::fleet_delegable())
-            .pinned_spec(),
-        "Fleet trust anchor: enrol an endpoint with --deployment-id and this --pinned-key"
-    );
+    state.announce_fleet_trust();
     if let Some(target) = args.provision_outbox_secret.as_deref() {
         return startup::provision_outbox_secret_from_stdin(&state, target).await;
     }
@@ -434,6 +483,7 @@ async fn main() -> ExitCode {
         Err(code) => return code,
     };
     access::custom_roles::recover_pending_audit(&state).await;
+    access::service_accounts::recover_pending_audit(&state).await;
     access::custom_roles::warn_unresolved(&state);
     let bootstrap_notice = services.start(&state);
     if let Some(operator) = &browser.operator {

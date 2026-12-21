@@ -622,6 +622,7 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
             nonce: reid_nonce.clone(),
             typed_name: None,
             step_up_ref: None,
+            step_up_meta: None,
             approval_key_registered: false,
         },
     };
@@ -950,7 +951,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         },
     );
 
-    // Works council policy requires council-rep@acme.example as one of the 2 co-approvers.
+    // Works council policy requires council-rep@acme.example as one of 3 distinct approvers.
     let update_bytes = serde_json::to_vec(&UpdateCompliancePolicyRequest {
         privacy_profile: "works-council".into(),
         presets: vec!["default".into()],
@@ -1017,17 +1018,20 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     let hold_id = created["hold"]["holdId"].as_str().unwrap().to_owned();
     assert_eq!(created["hold"]["lifecycle"], "pending_quorum");
 
-    // Register 3 distinct BFF passkey principals: bob, outsiders dave, and works council rep.
+    // Register 4 distinct BFF passkey principals: bob, outsiders dave and eve, and works council rep.
     let (cookie_bob, csrf_bob) =
         bff_session_cookie_and_csrf(&bff, &app, host, "bob@acme.example", "org-default").await;
     let (cookie_dave, csrf_dave) =
         bff_session_cookie_and_csrf(&bff, &app, host, "dave@acme.example", "org-default").await;
+    let (cookie_eve, csrf_eve) =
+        bff_session_cookie_and_csrf(&bff, &app, host, "eve@acme.example", "org-default").await;
     let (cookie_wc, csrf_wc) =
         bff_session_cookie_and_csrf(&bff, &app, host, "council-rep@acme.example", "org-default")
             .await;
 
     let mut passkey_bob = SoftPasskey::generate();
     let mut passkey_dave = SoftPasskey::generate();
+    let mut passkey_eve = SoftPasskey::generate();
     let mut passkey_wc = SoftPasskey::generate();
     let bob_client = BffTestClient {
         app: &app,
@@ -1043,6 +1047,13 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         cookie: &cookie_dave,
         csrf: &csrf_dave,
     };
+    let eve_client = BffTestClient {
+        app: &app,
+        host,
+        origin: &origin,
+        cookie: &cookie_eve,
+        csrf: &csrf_eve,
+    };
     let wc_client = BffTestClient {
         app: &app,
         host,
@@ -1052,6 +1063,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     };
     bff_register_passkey(&bob_client, "Bob key", &passkey_bob).await;
     bff_register_passkey(&dave_client, "Dave key", &passkey_dave).await;
+    bff_register_passkey(&eve_client, "Eve key", &passkey_eve).await;
     bff_register_passkey(&wc_client, "WC key", &passkey_wc).await;
 
     let approve_bytes = serde_json::to_vec(&ApproveLegalHoldRequest {
@@ -1060,7 +1072,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     })
     .unwrap();
 
-    // Principal 1 (bob): 1/2 stays pending_quorum.
+    // Principal 1 (bob): 1/3 stays pending_quorum.
     let proof_1 =
         bff_passkey_proof(&bob_client, APPROVE_HOLD, &approve_bytes, &mut passkey_bob).await;
     let (st_1, _, resp_1) = send_raw(
@@ -1105,7 +1117,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     .await;
     assert_eq!(st_dup, StatusCode::BAD_REQUEST, "{resp_dup}");
 
-    // Two principals outside co_approver_group are rejected by validate_works_council_quorum.
+    // Principal 2 (dave, outsider): 2/3 stays pending_quorum.
     let proof_dave = bff_passkey_proof(
         &dave_client,
         APPROVE_HOLD,
@@ -1113,7 +1125,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         &mut passkey_dave,
     )
     .await;
-    let (st_non_wc, _, resp_non_wc) = send_raw(
+    let (st_2_pending, _, resp_2_pending) = send_raw(
         &app,
         Method::POST,
         APPROVE_HOLD,
@@ -1130,12 +1142,35 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         approve_bytes.clone(),
     )
     .await;
+    assert_eq!(st_2_pending, StatusCode::OK, "{resp_2_pending}");
+    assert_eq!(resp_2_pending["hold"]["lifecycle"], "pending_quorum");
+
+    // Three principals outside co_approver_group are rejected by validate_works_council_quorum.
+    let proof_eve =
+        bff_passkey_proof(&eve_client, APPROVE_HOLD, &approve_bytes, &mut passkey_eve).await;
+    let (st_non_wc, _, resp_non_wc) = send_raw(
+        &app,
+        Method::POST,
+        APPROVE_HOLD,
+        &[
+            ("host", host),
+            ("origin", &origin),
+            ("cookie", &cookie_eve),
+            ("sec-fetch-site", "same-origin"),
+            ("x-grdr-csrf", &csrf_eve),
+            ("x-grdr-passkey-proof", &proof_eve),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ],
+        approve_bytes.clone(),
+    )
+    .await;
     assert_eq!(st_non_wc, StatusCode::BAD_REQUEST, "{resp_non_wc}");
 
-    // Works council rep as 2nd distinct passkey principal activates 2/2 and records both in audit.
-    let proof_2 =
+    // Works council rep as 3rd distinct passkey principal activates 3/3 and records all in audit.
+    let proof_3 =
         bff_passkey_proof(&wc_client, APPROVE_HOLD, &approve_bytes, &mut passkey_wc).await;
-    let (st_2, _, resp_2) = send_raw(
+    let (st_3, _, resp_3) = send_raw(
         &app,
         Method::POST,
         APPROVE_HOLD,
@@ -1145,20 +1180,21 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
             ("cookie", &cookie_wc),
             ("sec-fetch-site", "same-origin"),
             ("x-grdr-csrf", &csrf_wc),
-            ("x-grdr-passkey-proof", &proof_2),
+            ("x-grdr-passkey-proof", &proof_3),
             ("content-type", "application/json"),
             ("connect-protocol-version", "1"),
         ],
         approve_bytes,
     )
     .await;
-    assert_eq!(st_2, StatusCode::OK, "{resp_2}");
-    assert_eq!(resp_2["hold"]["lifecycle"], "active");
+    assert_eq!(st_3, StatusCode::OK, "{resp_3}");
+    assert_eq!(resp_3["hold"]["lifecycle"], "active");
 
     {
         let g = state.inner.read().await;
         let audit = g.audit.first().expect("quorum hold audit");
         assert!(audit.actor.contains("bob@acme.example"), "{}", audit.actor);
+        assert!(audit.actor.contains("dave@acme.example"), "{}", audit.actor);
         assert!(
             audit.actor.contains("council-rep@acme.example"),
             "{}",
@@ -1167,7 +1203,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         assert!(audit.summary.contains("passkey:"), "{}", audit.summary);
     }
 
-    // Verify ApproveReidentification with two distinct CLI Ed25519 step-up principals (bob + carol).
+    // Verify ApproveReidentification with three distinct step-up principals (bob, dave, carol).
     let reid_bytes = serde_json::to_vec(&RequestReidentificationRequest {
         pseudonym_id: "prn_alice_01".into(),
         reason: "Forensic attribution".into(),
@@ -1194,7 +1230,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         .unwrap()
         .to_owned();
 
-    // Update co_approver_group so bob/carol succeed.
+    // Update co_approver_group so bob/dave/carol succeed.
     {
         let mut g = state.inner.write().await;
         let comp = g.compliance_mut(crate::auth::DEFAULT_TENANT).unwrap();
@@ -1231,8 +1267,35 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     assert_eq!(st_r1, StatusCode::OK, "{r1}");
     assert!(r1["request"]["resolvedIdentity"].is_null());
 
+    let proof_reid_dave = bff_passkey_proof(
+        &dave_client,
+        APPROVE_REID,
+        &app_reid_bytes,
+        &mut passkey_dave,
+    )
+    .await;
+    let (st_r2_pending, _, r2_pending) = send_raw(
+        &app,
+        Method::POST,
+        APPROVE_REID,
+        &[
+            ("host", host),
+            ("origin", &origin),
+            ("cookie", &cookie_dave),
+            ("sec-fetch-site", "same-origin"),
+            ("x-grdr-csrf", &csrf_dave),
+            ("x-grdr-passkey-proof", &proof_reid_dave),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+        ],
+        app_reid_bytes.clone(),
+    )
+    .await;
+    assert_eq!(st_r2_pending, StatusCode::OK, "{r2_pending}");
+    assert!(r2_pending["request"]["resolvedIdentity"].is_null());
+
     let carol_auth = format!("Bearer {STEPUP_C_TOK}");
-    let (chal_r2, sig_r2) = cli_step_up_headers(
+    let (chal_r3, sig_r3) = cli_step_up_headers(
         &app,
         STEPUP_C_TOK,
         "carol",
@@ -1241,7 +1304,7 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
         &app_reid_bytes,
     )
     .await;
-    let (st_r2, _, r2) = send_raw(
+    let (st_r3, _, r3) = send_raw(
         &app,
         Method::POST,
         APPROVE_REID,
@@ -1249,25 +1312,27 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
             ("authorization", &carol_auth),
             ("content-type", "application/json"),
             ("connect-protocol-version", "1"),
-            (CHALLENGE_HEADER, &chal_r2),
-            (PROOF_HEADER, &sig_r2),
+            (CHALLENGE_HEADER, &chal_r3),
+            (PROOF_HEADER, &sig_r3),
         ],
         app_reid_bytes,
     )
     .await;
-    assert_eq!(st_r2, StatusCode::OK, "{r2}");
-    assert!(r2["request"]["resolvedIdentity"].is_string());
+    assert_eq!(st_r3, StatusCode::OK, "{r3}");
+    assert!(r3["request"]["resolvedIdentity"].is_string());
 
     {
         let g = state.inner.read().await;
         let audit = g.audit.first().expect("reid audit");
         assert!(audit.actor.contains("bob@acme.example"), "{}", audit.actor);
+        assert!(audit.actor.contains("dave@acme.example"), "{}", audit.actor);
         assert!(
             audit.actor.contains("carol@acme.example"),
             "{}",
             audit.actor
         );
         assert!(audit.summary.contains("ed25519:"), "{}", audit.summary);
+        assert!(audit.summary.contains("passkey:"), "{}", audit.summary);
     }
 }
 
@@ -2028,7 +2093,12 @@ async fn operator_support_and_breaker_rpcs_record_confirmation_evidence() {
 #[tokio::test]
 async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_audit_entries() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let (console, _) = routers(state.clone(), confirm_security());
+    let mut sec = confirm_security();
+    sec.step_up_public_keys.insert(
+        "alice@acme.example".to_owned(),
+        signing_key("alice").public_key_b64(),
+    );
+    let (console, _) = routers(state.clone(), sec);
     let auth = format!("Bearer {ADMIN_TOK}");
 
     // Seed a pending approval via VerdictService/Evaluate.
@@ -2097,6 +2167,15 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
     .unwrap();
     let preview = rpc_preview(&console, ADMIN_TOK, decide_path, &decide_bytes).await;
     let nonce = preview.nonce.unwrap();
+    let (chal, sig) = cli_step_up_headers(
+        &console,
+        ADMIN_TOK,
+        "alice",
+        "alice@acme.example",
+        decide_path,
+        &decide_bytes,
+    )
+    .await;
     let (st_dec, _, dec_val) = send_raw(
         &console,
         Method::POST,
@@ -2106,6 +2185,8 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
             ("content-type", "application/json"),
             ("connect-protocol-version", "1"),
             (NONCE_HEADER, &nonce),
+            (CHALLENGE_HEADER, &chal),
+            (PROOF_HEADER, &sig),
         ],
         decide_bytes,
     )

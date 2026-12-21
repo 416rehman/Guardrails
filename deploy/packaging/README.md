@@ -16,7 +16,8 @@ Release engineers, and IT teams who want to see exactly what an installer puts o
 | `user-install` | POSIX `sh` installer template (`install.sh.in`) rendered at release time from `brand.toml`, `dist.toml`, and `release-manifest.json` |
 | `launchd` | macOS launch daemon and agent plist templates (`{os_identity.macos_*_label}.plist.in`) whose labels and socket paths come from the brand manifest and endpoint resolver |
 | `macos-pkg` | The macOS installer templates: distribution file, entitlements, install scripts and device-management profiles (`mobileconfig`) |
-| `wix` | The Windows installer (MSI) project template (`Package.wixproj.in`, `Package.wxs`, and `generate-services-wxi.mjs`) |
+| `wix` | The Windows installer (MSI) project template (`Package.wixproj.in`, `Package.wxs`), its generator for the service definitions (`generate-services-wxi.mjs`), and `build-wsl-guest.mjs`, which builds the Linux guest helper the MSI carries |
+| `msix` | The per-user Windows package: the package manifest and App Installer templates and the list of programs it carries (see its README) |
 | `windows` | Group Policy templates (`{identity.short_name~lower}.admx.in` and language file template) and service definition template (`grdr-services.json.in`) |
 
 Every `.in` file here (except the release-time `homebrew/grdr.rb.in` and `user-install/install.sh.in`) is rendered from `contracts/interface/brand/brand.toml` and the endpoint resolver with `cargo run --locked -p grdr-interface-gen -- --render-packaging <out-dir> [--brand <path>]`. The rendered definitions are checked by `deploy/qa/test_deploy_manifests.py` and `node scripts/verify-deploy-artifacts.mjs`.

@@ -21,6 +21,8 @@ mod endpoint_path;
 #[cfg(feature = "json-envelope")]
 pub mod enrolment_file;
 pub mod hook_spool;
+pub mod host_refusal;
+pub mod install_descriptor;
 pub mod install_file;
 pub mod install_layout;
 pub mod install_settings;

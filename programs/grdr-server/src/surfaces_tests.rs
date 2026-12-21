@@ -45,7 +45,7 @@ use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
 const CONSOLE_TOK: &str = "console-admin-tok-e2e";
-const OP_TOK: &str = "operator-admin-tok-e2e";
+pub(crate) const OP_TOK: &str = "operator-admin-tok-e2e";
 const OP_STEPUP_TOK: &str = "operator-step-up-tok-e2e";
 const ALICE_TOK: &str = "alice-reviewer-tok";
 const BOB_TOK: &str = "bob-reviewer-tok";
@@ -53,7 +53,7 @@ const CHARLIE_TOK: &str = "charlie-reviewer-tok";
 const DPO_STEPUP_TOK: &str = "dpo-step-up-tok";
 const TENANT_B_TOK: &str = "tenant-b-admin-tok";
 
-fn test_security() -> ServerSecurityConfig {
+pub(crate) fn test_security() -> ServerSecurityConfig {
     let mut principal_tokens = BTreeMap::new();
     principal_tokens.insert(
         ALICE_TOK.to_owned(),
@@ -159,7 +159,7 @@ async fn narrow_operator_baseline(operator_app: &Router, token: &str) {
     assert_eq!(st, StatusCode::OK, "a narrowing apply needs no step-up");
 }
 
-async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
+pub(crate) async fn post_json<Req: Serialize, Resp: DeserializeOwned>(
     app: &Router,
     path: &str,
     token: &str,
@@ -261,7 +261,7 @@ async fn post_raw_json_with_headers<Req: Serialize>(
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-async fn post_raw_json<Req: Serialize>(
+pub(crate) async fn post_raw_json<Req: Serialize>(
     app: &Router,
     path: &str,
     token: Option<&str>,
@@ -273,7 +273,22 @@ async fn post_raw_json<Req: Serialize>(
 
 #[tokio::test]
 async fn surfaces_and_operator_rpcs_exercise_live_domains() {
-    let mut state = AppState::init(StorageBackend::Memory, true).expect("init store");
+    let state_dir = std::env::temp_dir().join(format!(
+        "grdr-surfaces-live-{}",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let releases = state_dir.join("releases");
+    std::fs::create_dir_all(&releases).expect("releases folder");
+    for version in ["0.3.0", "0.4.0"] {
+        std::fs::write(
+            releases.join(format!("{version}.json")),
+            format!(
+                r#"{{"schema_version":"grdr.release-manifest.v1","bundle_version":"{version}","channel":"stable","released_at":"2026-12-01T00:00:00Z","avoid":false,"wire_major":1,"schema_rev":1}}"#
+            ),
+        )
+        .expect("release manifest");
+    }
+    let mut state = AppState::init(StorageBackend::Disk(state_dir), true).expect("init store");
     state.ephemeral_outbox = true;
     let sec = test_security();
     let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
@@ -3658,14 +3673,22 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     };
     use grdr_proto::api::surfaces::UpdateCompliancePolicyResponse;
 
+    const DPO_A2_TOK: &str = "dpo-a2-stepup-tok";
     const REP_A_TOK: &str = "rep-a-stepup-tok";
     const DPO_B_TOK: &str = "dpo-b-stepup-tok";
+    const DPO_B2_TOK: &str = "dpo-b2-stepup-tok";
     const REP_B_TOK: &str = "rep-b-stepup-tok";
     const SHARED_A_TOK: &str = "shared-principal-org-a-tok";
     const SHARED_B_TOK: &str = "shared-principal-org-b-tok";
 
     let mut sec = test_security();
     for (tok, id, tenant_id, assurance) in [
+        (
+            DPO_A2_TOK,
+            "dpo-a2@acme.example",
+            "org-default",
+            ConfirmAssertion::StepUpVerified,
+        ),
         (
             REP_A_TOK,
             "rep-a@acme.example",
@@ -3675,6 +3698,12 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         (
             DPO_B_TOK,
             "dpo-b@beta.example",
+            "org-tenant-b",
+            ConfirmAssertion::StepUpVerified,
+        ),
+        (
+            DPO_B2_TOK,
+            "dpo-b2@beta.example",
             "org-tenant-b",
             ConfirmAssertion::StepUpVerified,
         ),
@@ -3910,6 +3939,25 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         "works-council"
     );
 
+    let (st, a_two_of_three): (_, UpdateCompliancePolicyResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+        DPO_A2_TOK,
+        true,
+        &UpdateCompliancePolicyRequest {
+            privacy_profile: "standard".into(),
+            presets: vec!["default".into()],
+            override_legal_basis: Some("Legal basis A".into()),
+            capture_level: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        a_two_of_three.retention.unwrap().privacy_profile,
+        "works-council"
+    );
+
     let (st, a_completed): (_, UpdateCompliancePolicyResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
@@ -3940,7 +3988,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         "works-council"
     );
 
-    // 2. CompleteFirstRun updates only org-default's first_run and owned devices.
+    // 2. CompleteFirstRun sets only org-default's target mode and never edits a device record.
     let (st, fr_a): (_, CompleteFirstRunResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun",
@@ -3974,7 +4022,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
                 .find(|d| d.id == "dev-alpha-iso")
                 .unwrap()
                 .install_profile,
-            InstallProfile::Protected
+            InstallProfile::User
         );
         assert_eq!(
             g.devices
@@ -4098,6 +4146,18 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
         DPO_B_TOK,
+        true,
+        &ApproveReidentificationRequest {
+            request_id: reid_b_id.clone(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _): (_, ApproveReidentificationResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
+        DPO_B2_TOK,
         true,
         &ApproveReidentificationRequest {
             request_id: reid_b_id.clone(),

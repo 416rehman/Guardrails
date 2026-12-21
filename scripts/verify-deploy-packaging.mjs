@@ -52,8 +52,14 @@ export function checkPackagingUnits(readRel, errors, brand) {
     errors.push(`${brand.macosMobileconfig}: must not contain TEAMID0000 or example.invalid placeholders`);
   }
   const wxs = readRel("deploy/packaging/wix/Package.wxs");
-  if (!wxs.includes('Hidden="yes"') || wxs.includes("MsiHiddenProperties") || !wxs.includes("Administrators")) {
-    errors.push("deploy/packaging/wix/Package.wxs: missing Hidden properties, no duplicate MsiHiddenProperties, or DataDir ACLs");
+  if (
+    !wxs.includes('Hidden="yes"')
+    || wxs.includes("MsiHiddenProperties")
+    || wxs.includes("<Permission ")
+    || !wxs.includes("FA;;;SY")
+    || !wxs.includes("FA;;;BA")
+  ) {
+    errors.push("deploy/packaging/wix/Package.wxs: missing Hidden properties, no duplicate MsiHiddenProperties, or SDDL DataDir ACLs");
   }
   if (!/<Environment\b[^>]*Name="PATH"[^>]*Value="\[BinDir\]"[^>]*System="yes"/.test(wxs)) {
     errors.push('deploy/packaging/wix/Package.wxs: missing machine PATH Environment element for [BinDir]');
@@ -79,7 +85,7 @@ export function checkPackagingUnits(readRel, errors, brand) {
     const level = attrs.match(/\bLevel="(\d+)"/)?.[1];
     if (id && level !== undefined) features.set(id, Number(level));
   }
-  for (const opt of ["Proxy", "Tray", "Desktop"]) {
+  for (const opt of ["Proxy", "Tray", "Desktop", "Wsl", "Amsi"]) {
     const level = features.get(opt);
     if (level === undefined || level <= 1) {
       errors.push(`deploy/packaging/wix/Package.wxs: optional feature ${opt} must use opt-in Level > 1`);

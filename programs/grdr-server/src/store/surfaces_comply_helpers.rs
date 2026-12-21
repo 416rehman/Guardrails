@@ -7,8 +7,9 @@ use jiff::Timestamp;
 
 use grdr_comply::{
     ComplyError, EvidenceItem, EvidencePipelineInput, EvidenceResult, HoldLifecycle, HoldNotice,
-    Responsibility, RetentionPolicy, RetentionProposal, default_compliance_pack_digest,
-    default_evidence_queries, evaluate_evidence_item, format_utc_quarter,
+    MIN_GROUP_SIZE_FOR_DISCLOSURE, PrivacyCeilingProfile, Responsibility, RetentionPolicy,
+    RetentionProposal, default_compliance_pack_digest, default_evidence_queries,
+    evaluate_evidence_item, format_utc_quarter, required_quorum_count,
     resolve_retention_policy_with_defaults, try_default_registry,
 };
 use grdr_crypto::{SigningKeypair, sha256_hex};
@@ -21,9 +22,11 @@ use grdr_proto::api::surfaces::{
     RetentionStateSummary,
 };
 use grdr_proto::common::ReidRequestStatus;
+use grdr_schema::setup::FactReading;
 use grdr_wire::defaults::RetentionDefaults;
 
 use super::StoreData;
+use super::setup_progress::{OrgSetupInputs, organisation_steps};
 use super::surfaces_types::{ComplianceGovernanceState, ReidLifecycle, ReidentificationRecord};
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -294,8 +297,19 @@ pub(crate) fn retention_summary_from_policy(
 
 pub(crate) fn compute_disclosure_metrics(
     entries: &[DisclosureLedgerEntry],
+    active_principals: usize,
     now: Timestamp,
 ) -> DisclosureMetrics {
+    // Counts activated holds only; renewals do not increment total_holds.
+    if active_principals < MIN_GROUP_SIZE_FOR_DISCLOSURE {
+        return DisclosureMetrics {
+            quarter: format_utc_quarter(now),
+            total_reidentifications: 0,
+            total_holds: 0,
+            total_erasures: 0,
+            total_exports: 0,
+        };
+    }
     let mut reids: u32 = 0;
     let mut holds: u32 = 0;
     let mut erasures: u32 = 0;
@@ -322,80 +336,41 @@ pub(crate) fn build_first_run_state(
     data: &StoreData,
     evidence: &StoreData,
     tenant_id: &str,
+    approval_method: FactReading,
 ) -> FirstRunState {
     let fr = data.first_run_for(tenant_id);
-    let agent_count = evidence
-        .devices
-        .iter()
-        .map(|d| d.agents.len())
-        .sum::<usize>();
-    let hook_count = evidence
-        .devices
-        .iter()
-        .flat_map(|d| d.agents.iter())
-        .filter(|a| a.hook_installed)
-        .count();
-    let rule_count = data
-        .packs_for(tenant_id)
-        .iter()
-        .map(|p| p.rules.len())
-        .sum::<usize>();
-
-    let steps = vec![
-        SetupStep {
-            id: "scan-agents".to_owned(),
-            label: "Read-only agent scan completed".to_owned(),
-            done: true,
-            detail: format!("{agent_count} local AI harnesses discovered"),
-        },
-        SetupStep {
-            id: "stage-baseline".to_owned(),
-            label: "Essentials protection rules staged".to_owned(),
-            done: true,
-            detail: format!("{rule_count} rules loaded with tamper locks"),
-        },
-        SetupStep {
-            id: "signing-ready".to_owned(),
-            label: "Local Ed25519 receipt signing ready".to_owned(),
-            done: true,
-            detail: "Every action writes a signed decision receipt".to_owned(),
-        },
-        SetupStep {
-            id: "confirm-profile".to_owned(),
-            label: "Confirm endpoint protection profile".to_owned(),
-            done: fr.confirmed,
-            detail: format!(
-                "Selected {} profile for enrolled hosts",
-                if fr.selected_profile == "protected" {
-                    "Protected"
-                } else {
-                    "User mode"
-                }
-            ),
-        },
-        SetupStep {
-            id: "verify-hooks".to_owned(),
-            label: "Prove pre-execution hooks in active session".to_owned(),
-            done: fr.confirmed && hook_count > 0,
-            detail: format!("{hook_count} of {agent_count} agents guarded by hooks"),
-        },
-        SetupStep {
-            id: "step-up-biometric".to_owned(),
-            label: "Enable OS step-up approval prompt".to_owned(),
-            done: fr.step_up_enabled,
-            detail: "Touch ID / Windows Hello / polkit verification".to_owned(),
-        },
-    ];
-
+    let inputs = OrgSetupInputs {
+        devices: &evidence.devices,
+        target_profile: fr.selected_profile.parse().ok(),
+        mode_confirmed: fr.confirmed,
+        enabled_rules: data
+            .packs_for(tenant_id)
+            .iter()
+            .map(|p| p.rules.iter().filter(|r| r.enabled).count())
+            .fold(0usize, usize::saturating_add),
+        approval_method,
+    };
     FirstRunState {
         selected_profile: fr.selected_profile.clone(),
         confirmed: fr.confirmed,
         step_up_enabled: fr.step_up_enabled,
-        steps,
+        steps: organisation_steps(&inputs)
+            .into_iter()
+            .map(|s| SetupStep {
+                id: s.id,
+                label: s.label,
+                done: s.done,
+                detail: s.detail,
+                action: s.action,
+            })
+            .collect(),
     }
 }
 
-pub(crate) fn reid_to_proto(r: &ReidentificationRecord) -> ReidentificationRequestEntry {
+pub(crate) fn reid_to_proto(
+    r: &ReidentificationRecord,
+    profile: PrivacyCeilingProfile,
+) -> ReidentificationRequestEntry {
     ReidentificationRequestEntry {
         request_id: r.request_id.clone(),
         pseudonym_id: r.pseudonym_id.clone(),
@@ -408,7 +383,7 @@ pub(crate) fn reid_to_proto(r: &ReidentificationRecord) -> ReidentificationReque
             ReidLifecycle::Denied => ReidRequestStatus::Denied as i32,
         },
         approvers: r.approvers.clone(),
-        required_approvals: 2,
+        required_approvals: u32::try_from(required_quorum_count(profile)).unwrap_or(u32::MAX),
         resolved_identity: r.resolved_identity.clone(),
         created_at: r.created_at.clone(),
         resolved_at: r.resolved_at.clone(),

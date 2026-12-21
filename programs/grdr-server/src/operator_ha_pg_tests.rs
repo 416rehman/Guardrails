@@ -54,6 +54,11 @@ fn ensure_schema(dsn: &str) {
     }
 }
 
+/// The operator realm's own login, which holds `operator_kv` and nothing else.
+fn operator_dsn() -> String {
+    std::env::var("GRDR_TEST_POSTGRES_OPERATOR_DSN").unwrap()
+}
+
 async fn begin_ha_pg_test(
     prefix: &str,
 ) -> (
@@ -67,25 +72,30 @@ async fn begin_ha_pg_test(
         .await;
     let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
     ensure_schema(&dsn);
-    let cfg = grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn)
+    let cfg = grdr_rel_postgres::PostgresConfig::parse_dsn(&operator_dsn())
         .unwrap()
         .with_transport_policy(ha_transport_policy());
-    let pg = grdr_rel_postgres::PostgresRelationalStore::connect(cfg).unwrap();
+    let pg = grdr_rel_postgres::PostgresOperatorStore::connect(cfg).unwrap();
     for &ns in grdr_ports::operator_namespaces::OPERATOR_ONLY_NAMESPACES {
         for (key, _) in pg.list_operator_kv(ns).unwrap() {
             pg.delete_operator_kv(ns, &key).unwrap();
         }
     }
+    let runtime_cfg = grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn)
+        .unwrap()
+        .with_transport_policy(ha_transport_policy());
+    let runtime_pg = grdr_rel_postgres::PostgresRelationalStore::connect(runtime_cfg).unwrap();
     let installation = grdr_ports::SingleCtx::new(
         grdr_ports::OrgId::new(grdr_server_config::state_layout::EMBEDDED_ORG_ID).unwrap(),
     );
     for secret in grdr_keys::ServerSecret::ALL {
-        pg.delete_kv(
-            &installation,
-            grdr_keys::SERVER_SECRETS_NAMESPACE,
-            secret.record_name(),
-        )
-        .unwrap();
+        runtime_pg
+            .delete_kv(
+                &installation,
+                grdr_keys::SERVER_SECRETS_NAMESPACE,
+                secret.record_name(),
+            )
+            .unwrap();
     }
     let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7()));
     (guard, dsn, dir)
@@ -103,7 +113,8 @@ fn replica(dsn: &str, dir: &std::path::Path, name: &str) -> (AppState, Router) {
     .to_string();
     let backend = StorageBackend::Ha {
         postgres_dsn: dsn.to_owned().into(),
-        object_store_dir: dir.join("objects"),
+        operator_postgres_dsn: operator_dsn().into(),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("objects")),
         state_dir: dir.join(name),
     };
     let state = AppState::init_with_boot_trust(
@@ -204,7 +215,7 @@ fn stage(summary: &str) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "requires GRDR_TEST_POSTGRES_DSN (runtime role) on a disposable PostgreSQL database; GRDR_TEST_POSTGRES_OWNER_DSN applies the schema"]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN (runtime role) and GRDR_TEST_POSTGRES_OPERATOR_DSN (operator role) on a disposable PostgreSQL database; GRDR_TEST_POSTGRES_OWNER_DSN applies the schema"]
 async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
     let (_guard, dsn, dir) = begin_ha_pg_test("grdr-operator-ha").await;
     let (writer, app_a) = replica(&dsn, &dir, "a");
@@ -257,7 +268,7 @@ async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
 }
 
 #[tokio::test]
-#[ignore = "requires GRDR_TEST_POSTGRES_DSN (runtime role) on a disposable PostgreSQL database; GRDR_TEST_POSTGRES_OWNER_DSN applies the schema"]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN (runtime role) and GRDR_TEST_POSTGRES_OPERATOR_DSN (operator role) on a disposable PostgreSQL database; GRDR_TEST_POSTGRES_OWNER_DSN applies the schema"]
 async fn postgres_ceiling_applied_on_one_replica_narrows_reads_on_the_other() {
     use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
     use grdr_model::IdentityMode;

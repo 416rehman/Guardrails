@@ -1079,6 +1079,7 @@ version = "0.1.0"
 dependencies = [
  "grdr-schema",
  "grdr-wire",
+ "httpdate",
  "idna",
  "ipnet",
  "reqwest",
@@ -1306,6 +1307,8 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde_json",
+ "toml",
+ "url",
  "zeroize",
 ]
 
@@ -1334,6 +1337,7 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-mcp-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-os-service",
@@ -1513,10 +1517,12 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.1.1",
+ "libc",
  "prost",
  "serde",
  "serde_json",
  "thiserror",
+ "toml",
  "zeroize",
 ]
 

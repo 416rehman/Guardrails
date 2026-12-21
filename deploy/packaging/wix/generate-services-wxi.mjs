@@ -7,6 +7,18 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  selectWslGuestTarget,
+  validateClsid,
+  validateDirSegment,
+  validateDllName,
+  validateHklmRegistryKey,
+  validatePluginName,
+  validateRegistryKeySegment,
+  validateWslGuestDecl,
+  validateWslGuestPath,
+} from "./validate-wix-decl.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..", "..");
 const DEFAULT_BRAND = join(ROOT, "contracts", "interface", "brand", "brand.toml");
@@ -102,6 +114,7 @@ function parseBrandToml(raw) {
     ["identity", new Map()],
     ["display", new Map()],
     ["os_identity", new Map()],
+    ["windows_display", new Map()],
   ]);
   let section = "";
   for (const rawLine of raw.split(/\r?\n/)) {
@@ -218,11 +231,12 @@ function requireBrandField(sectionMap, sectionName, key) {
   return value;
 }
 
-export function generateIncludes(brandPath, servicesPath, outDir) {
+export function generateIncludes(brandPath, servicesPath, outDir, platform) {
   const brand = parseBrandToml(readFileSync(brandPath, "utf8"));
   const identity = brand.get("identity");
   const display = brand.get("display");
   const osId = brand.get("os_identity");
+  const winDisplay = brand.get("windows_display");
   const decl = JSON.parse(readFileSync(servicesPath, "utf8"));
 
   const productName = identity?.get("product_name") || display?.get("name");
@@ -245,13 +259,32 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
     : "SOFTWARE\\" + compactProductId;
   const windowsTrayRunName = osId?.get("windows_tray_run_name") || compactProductId + "Tray";
   const wslPlugin = decl.wsl_plugin ?? {};
-  const windowsWslPluginDll = wslPlugin.dll_name;
-  const windowsWslPluginRegistryKey = wslPlugin.registry_key
-    ? stripHklmRoot(wslPlugin.registry_key)
-    : null;
-  if (!windowsWslPluginDll || !windowsWslPluginRegistryKey) {
-    throw new Error("grdr-services.json must define wsl_plugin.dll_name and wsl_plugin.registry_key");
-  }
+  const windowsWslPluginDll = validateDllName(wslPlugin.dll_name, "wsl_plugin.dll_name");
+  const windowsWslPluginName = validatePluginName(wslPlugin.name, "wsl_plugin.name");
+  const windowsWslPluginRegistryKey = validateHklmRegistryKey(
+    wslPlugin.registry_key,
+    "wsl_plugin.registry_key"
+  );
+  const amsiProvider = decl.amsi_provider ?? {};
+  const windowsAmsiProviderDll = validateDllName(amsiProvider.dll_name, "amsi_provider.dll_name");
+  const windowsAmsiProviderClsid = validateClsid(amsiProvider.clsid, "amsi_provider.clsid");
+  const windowsAmsiDisplayName = requireBrandField(
+    winDisplay,
+    "windows_display",
+    "amsi_display_name"
+  );
+  const windowsAmsiStateRegistryKey =
+    "SOFTWARE\\" + validateRegistryKeySegment(productName, "identity.product_name") + "\\Amsi";
+  const windowsWslGuestInstallDir = validateDirSegment(
+    requireBrandField(osId, "os_identity", "windows_wsl_guest_install_dir"),
+    "os_identity.windows_wsl_guest_install_dir"
+  );
+  const windowsWslGuestFile = validateWslGuestPath(
+    requireBrandField(osId, "os_identity", "windows_wsl_guest_path")
+  );
+  const wslGuestDecl = validateWslGuestDecl(decl);
+  const wslGuestPackage = wslGuestDecl.packageName;
+  const wslGuestTarget = selectWslGuestTarget(wslGuestDecl, platform);
 
   const services = decl.services;
   if (!Array.isArray(services) || services.length === 0) {
@@ -274,6 +307,15 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
     wixDefine("WindowsProductRegistryKey", windowsProductRegistryKey),
     wixDefine("WindowsWslPluginRegistryKey", windowsWslPluginRegistryKey),
     wixDefine("WindowsWslPluginDll", windowsWslPluginDll),
+    wixDefine("WindowsWslPluginName", windowsWslPluginName),
+    wixDefine("WindowsWslGuestInstallDir", windowsWslGuestInstallDir),
+    wixDefine("WindowsWslGuestFile", windowsWslGuestFile),
+    wixDefine("WslGuestPackage", wslGuestPackage),
+    wixDefine("WslGuestTarget", wslGuestTarget),
+    wixDefine("WindowsAmsiProviderDll", windowsAmsiProviderDll),
+    wixDefine("WindowsAmsiProviderClsid", windowsAmsiProviderClsid),
+    wixDefine("WindowsAmsiDisplayName", windowsAmsiDisplayName),
+    wixDefine("WindowsAmsiStateRegistryKey", windowsAmsiStateRegistryKey),
     wixDefine("WindowsTrayRunName", windowsTrayRunName),
   ];
   const coreDataDirAces = [];
@@ -357,17 +399,22 @@ export function generateIncludes(brandPath, servicesPath, outDir) {
   return written;
 }
 
-function nextCliArg(argv, index, flag) {
+function nextRawArg(argv, index, flag) {
   if (index >= argv.length) {
     throw new Error(`missing value for ${flag}`);
   }
-  return resolve(argv[index]);
+  return argv[index];
+}
+
+function nextCliArg(argv, index, flag) {
+  return resolve(nextRawArg(argv, index, flag));
 }
 
 function parseCliArgs(argv) {
   let brand = DEFAULT_BRAND;
   let services = null;
   let outDir = null;
+  let platform = null;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--brand") {
@@ -376,6 +423,8 @@ function parseCliArgs(argv) {
       services = nextCliArg(argv, ++i, arg);
     } else if (arg === "--out-dir") {
       outDir = nextCliArg(argv, ++i, arg);
+    } else if (arg === "--platform") {
+      platform = nextRawArg(argv, ++i, arg);
     } else {
       throw new Error(`unknown argument: ${arg}`);
     }
@@ -386,10 +435,13 @@ function parseCliArgs(argv) {
   if (!outDir) {
     throw new Error("--out-dir is required");
   }
-  return { brand, services, outDir };
+  if (!platform) {
+    throw new Error("--platform is required");
+  }
+  return { brand, services, outDir, platform };
 }
 
 if (resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1] ?? "")) {
-  const { brand, services, outDir } = parseCliArgs(process.argv.slice(2));
-  generateIncludes(brand, services, outDir);
+  const { brand, services, outDir, platform } = parseCliArgs(process.argv.slice(2));
+  generateIncludes(brand, services, outDir, platform);
 }

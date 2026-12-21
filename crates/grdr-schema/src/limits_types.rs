@@ -43,6 +43,7 @@ pub struct LimitsConfig {
     pub filter: FilterLimits,
     pub model: ModelLimits,
     pub docs: crate::limits_docs::DocsLimits,
+    pub release_tuf: crate::limits_release_tuf::ReleaseTufLimits,
 }
 
 /// Bounds of the `grdr` command line program.
@@ -188,6 +189,20 @@ pub struct EndpointWindowsSensorLimits {
     pub wsl_guest_max_connections: usize,
     pub wsl_guest_max_connections_per_vm: usize,
     pub wsl_pipe_poll_ms: u32,
+    /// Largest event payload, in bytes, a guest may send in one stream frame.
+    pub wsl_stream_max_payload_bytes: usize,
+    /// Frames per second one guest connection may send before the host drops it.
+    pub wsl_stream_max_frames_per_s: u32,
+    /// How often a guest sends a heartbeat, in milliseconds.
+    pub wsl_stream_heartbeat_ms: u32,
+    /// How often the guest sensor is polled for events, in milliseconds.
+    pub wsl_guest_poll_ms: u32,
+    /// Silence on a guest connection, in milliseconds, after which the guest counts as missing.
+    pub wsl_stream_heartbeat_timeout_ms: u32,
+    /// Guest events the host holds for the engine before it drops the newest and reports it.
+    pub wsl_stream_queue_events: usize,
+    /// Seconds a missing guest stays reported before the host forgets it.
+    pub wsl_guest_gap_retention_s: u64,
     pub eventlog_xml_queue_max: usize,
     pub ai_payload_max_chars: usize,
     pub odr_output_max_bytes: usize,
@@ -299,6 +314,12 @@ pub struct PackLimits {
     pub intel_base_max_mb: u32,
     pub intel_daily_segment_max_kb: u32,
     pub max_pack_bundle_mb: u32,
+    pub artifact_inspection_max_kb: u32,
+    pub artifact_scan_max_mb: u32,
+    pub artifact_scan_max_files: u32,
+    pub schedule_windows_per_layer_max: usize,
+    pub schedule_ranges_per_window_max: usize,
+    pub schedule_windows_per_bundle_max: usize,
     pub org_intel_max_kb: u32,
     pub org_intel_max_files: u32,
 }

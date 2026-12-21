@@ -163,6 +163,12 @@ detections_max_mb = 4
 intel_base_max_mb = 24
 intel_daily_segment_max_kb = 100
 max_pack_bundle_mb = 32
+artifact_inspection_max_kb = 256
+artifact_scan_max_mb = 10
+artifact_scan_max_files = 2000
+schedule_windows_per_layer_max = 64
+schedule_ranges_per_window_max = 128
+schedule_windows_per_bundle_max = 256
 org_intel_max_kb = 512
 org_intel_max_files = 32
 
@@ -283,6 +289,12 @@ custom_role_summary_max_chars = 280
 # keeps. A change made on this replica applies at once; one made on another applies within this.
 custom_role_cache_secs = 5
 custom_role_cache_entries = 10000
+# Service accounts one organisation may hold, the longest name one carries, in characters, and
+# how many days its token lives by default and at most (design/23 section 5: at most 90).
+service_accounts_max = 500
+service_account_name_max_chars = 80
+service_account_token_default_days = 30
+service_account_token_max_days = 90
 
 [server.preflight]
 backup_max_age_hours = 24
@@ -332,6 +344,19 @@ token_uses_per_org_per_min = 6000
 token_uses_per_principal_per_min = 600
 # PostgreSQL statement_timeout for one-time token and revocation checks on the request path.
 token_use_timeout_ms = 2000
+# Enrolment rules one organisation holds, claim matchers in one rule and recent joins kept per rule.
+max_enrolment_rules = 128
+max_rule_matchers = 16
+max_rule_joins_kept = 20
+# Characters in a rule name, description, claim name or matched value.
+max_rule_text_chars = 256
+# Seconds a server-issued attestation challenge stays valid for one hardware join.
+enrol_challenge_ttl_secs = 300
+# Pinned hardware attestation roots per vendor, certificates in one attestation chain and bytes of
+# one attestation evidence document.
+max_hardware_roots = 16
+max_attestation_chain = 5
+max_attestation_bytes = 65536
 
 [server.enrolment]
 default_rate_per_hour = 6000
@@ -400,6 +425,9 @@ bootstrap_ttl_s = 86400
 bootstrap_holder_lease_s = 90
 max_config_revisions = 32
 max_backup_drills = 64
+# Release manifests the upgrade preflight reads from the state directory, and the size of each.
+max_release_manifests = 256
+max_release_manifest_bytes = 1048576
 max_operator_note_chars = 512
 # The operator audit ledger keeps its newest max_audit_entries in one signed row. Past that, the
 # oldest audit_archive_segment_entries move to a chained archive segment; archived entries are
@@ -652,6 +680,13 @@ wsl_guest_io_timeout_ms = 2000
 wsl_guest_max_connections = 8
 wsl_guest_max_connections_per_vm = 2
 wsl_pipe_poll_ms = 5
+wsl_stream_max_payload_bytes = 16384
+wsl_stream_max_frames_per_s = 256
+wsl_stream_heartbeat_ms = 5000
+wsl_guest_poll_ms = 1000
+wsl_stream_heartbeat_timeout_ms = 15000
+wsl_stream_queue_events = 1024
+wsl_guest_gap_retention_s = 3600
 eventlog_xml_queue_max = 2048
 ai_payload_max_chars = 2048
 odr_output_max_bytes = 1048576
@@ -856,9 +891,10 @@ device_agents = 128
 device_mcp_servers = 512
 device_artifacts = 2048
 pack_rules = 2048
+pack_declared_reads = 64
 rule_match_items = 512
 attempt_secondary_actions = 256
-artifact_risk_flags = 64
+artifact_risk_signals = 64
 key_purposes = 32
 server_tls_pins = 4
 attempt_workload_field_bytes = 512
@@ -866,3 +902,20 @@ attempt_workload_field_bytes = 512
 # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
 [docs]
 max_site_versions = 6
+
+# The project TUF metadata a release signs and publishes (docs/design/22-transport-fleet-and-updates.md
+# sections 6.1 and 6.4).
+[release_tuf]
+# Days each role's metadata stays valid from the moment the release signs it.
+binaries_expires_days = 90
+targets_expires_days = 730
+snapshot_expires_days = 7
+timestamp_expires_days = 1
+# The largest size of each published metadata file; the builder refuses to write one that is bigger.
+timestamp_max_bytes = 2048
+snapshot_max_bytes = 16384
+targets_max_bytes = 262144
+binaries_max_bytes = 262144
+# How long the publish step waits for an origin to serve the file it just wrote, and how often it asks.
+origin_confirm_timeout_s = 900
+origin_confirm_poll_s = 15

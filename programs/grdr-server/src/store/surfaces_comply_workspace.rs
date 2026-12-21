@@ -15,9 +15,9 @@ use grdr_proto::common::SubjectRequestStatus;
 use crate::store::StoreData;
 use crate::store::defaults_source::{compliance_setting_sources_proto, config_options_to_proto};
 use crate::store::surfaces_comply_helpers::{
-    build_first_run_state, build_retention_summary, clean_customer_basis,
-    compute_disclosure_metrics, evaluate_live_evidence_with_lake, evidence_result_str,
-    hold_lifecycle_str, hold_notice_str, reid_to_proto, responsibility_str,
+    build_retention_summary, clean_customer_basis, compute_disclosure_metrics,
+    evaluate_live_evidence_with_lake, evidence_result_str, hold_lifecycle_str, hold_notice_str,
+    reid_to_proto, responsibility_str,
 };
 use crate::store::surfaces_types::{ComplianceGovernanceState, SubjectRequestLifecycle};
 
@@ -192,12 +192,19 @@ pub(crate) fn assemble_workspace_response(
                 .collect()
         })
         .unwrap_or_default();
+    let effective_profile = guard.operator_ceiling().privacy_profile(
+        state
+            .as_ref()
+            .map_or(grdr_comply::PrivacyCeilingProfile::Standard, |s| {
+                s.privacy_profile
+            }),
+    );
     let reid_requests = comp
         .map(|c| {
             c.reid_requests
                 .iter()
                 .filter(|r| r.organisation == tenant_id)
-                .map(reid_to_proto)
+                .map(|r| reid_to_proto(r, effective_profile))
                 .collect()
         })
         .unwrap_or_default();
@@ -220,8 +227,26 @@ pub(crate) fn assemble_workspace_response(
         })
         .unwrap_or_default();
 
-    let disclosure_metrics = Some(compute_disclosure_metrics(&disclosures, now));
-    let first_run = Some(build_first_run_state(guard, evidence, tenant_id));
+    let mut active_principal_ids = std::collections::BTreeSet::new();
+    for user in &evidence.user_directory {
+        let id = user.id.trim().to_ascii_lowercase();
+        if !id.is_empty() {
+            active_principal_ids.insert(id);
+        }
+    }
+    for device in &evidence.devices {
+        if let Some(owner) = device.user_id.as_deref() {
+            let trimmed = owner.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                active_principal_ids.insert(trimmed);
+            }
+        }
+    }
+    let disclosure_metrics = Some(compute_disclosure_metrics(
+        &disclosures,
+        active_principal_ids.len(),
+        now,
+    ));
 
     GetComplianceWorkspaceResponse {
         frameworks,
@@ -233,7 +258,7 @@ pub(crate) fn assemble_workspace_response(
         reid_requests,
         disclosures,
         disclosure_metrics,
-        first_run,
+        first_run: None,
         revision: None,
         config_options: Some(config_options_to_proto(&guard.defaults.config.options)),
         setting_sources,

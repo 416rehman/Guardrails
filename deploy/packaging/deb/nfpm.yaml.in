@@ -103,6 +103,13 @@ contents:
       owner: root
       group: root
       mode: 0644
+  - src: "deploy/packaging/install.toml"
+    dst: "/etc/grdr/install.toml"
+    type: config|noreplace
+    file_info:
+      owner: root
+      group: root
+      mode: 0644
   - dst: "/etc/grdr"
     type: dir
     file_info:

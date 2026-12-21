@@ -61,7 +61,7 @@ const overviewFixture: OverviewResponse = {
     },
   ],
   setup_steps: [
-    { id: "step-1", label: "Install daemon", done: true, detail: "Connected" },
+    { id: "step-1", label: "Install daemon", done: true, detail: "Connected", action: "" },
   ],
 };
 
@@ -118,7 +118,13 @@ const devicesFixture: Device[] = [
         total_bytes: 1200,
         usage_count: 7,
         pinned: false,
-        risk_flags: ["has-scripts"],
+        risk_signals: [
+          {
+            rule_id: "has-scripts",
+            severity: "medium",
+            message: "Contains scripts or programs that can run on this machine.",
+          },
+        ],
         device_id: "dev-1",
         device_name: "devbox.local",
         user_id: "usr-1",
@@ -424,7 +430,7 @@ function summaryBody(devices: Device[]) {
     mcpPinnedCount: mcps.filter((m) => m.pinned).length,
     mcpStdioCount: mcps.filter((m) => m.transport === "stdio").length,
     artifactCount: artifacts.length,
-    artifactFlaggedCount: artifacts.filter((a) => a.risk_flags.length > 0).length,
+    artifactFlaggedCount: artifacts.filter((a) => a.risk_signals.length > 0).length,
     artifactPinnedCount: artifacts.filter((a) => a.pinned).length,
     agentKinds: [...kinds].map(([kind, count]) => ({ kind, count })),
   };
@@ -563,7 +569,7 @@ function installFetchMock(opts?: {
         format: "intune_win32",
         filename: "guardrails-intune-install.ps1",
         content_type: "text/plain",
-        payload: "origin = \"https://guardrails.internal:8443\"\ninstall_profile = \"standard\"",
+        payload: "origin = \"https://guardrails.example.test:8443\"\ninstall_profile = \"standard\"",
         deployment_notes: ["Package as .intunewin with MSI product-code detection rule."],
       });
     }
@@ -680,13 +686,13 @@ const browserPoliciesFixture: BrowserAppPolicy[] = [
 ];
 
 const connectFixture: ConnectConfigResponse = {
-  server_origin: "https://guardrails.internal:8443",
+  server_origin: "https://guardrails.example.test:8443",
   installers: [
     {
       platform: "macos",
       label: "macOS pkg installer",
-      version: "0.4.2",
-      command: "curl -fsSL https://guardrails.internal:8443/dl/guardrails-0.4.2.pkg -o /tmp/grdr.pkg",
+      version: "1.2.3",
+      command: "curl -fsSL https://guardrails.example.test:8443/dl/guardrails-1.2.3.pkg -o /tmp/grdr.pkg",
       sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       doctor_command: "grdr doctor net",
       notes: "Signed universal installer.",
@@ -1133,7 +1139,7 @@ describe("Console and Operator Plane workflows", () => {
             total_bytes: 512,
             usage_count: 1,
             pinned: false,
-            risk_flags: [],
+            risk_signals: [],
             device_id: "dev-1",
             device_name: "host-1.acme.local",
             detected_at: "2026-11-23T11:30:00Z",

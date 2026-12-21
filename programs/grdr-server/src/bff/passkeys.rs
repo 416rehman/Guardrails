@@ -383,6 +383,7 @@ async fn step_up_finish(State(bff): State<Arc<Bff>>, request: Request) -> Result
     let stored = StoredProof {
         action: step.action,
         issued_at: Timestamp::now().as_second(),
+        backup_eligible: result.backup_eligible() || result.backup_state(),
     };
     bff.save_pending(&key, &stored, bff.passkey_lifetime())?;
     Ok(private_response(Json(serde_json::json!({ "proof": id }))))
@@ -412,6 +413,19 @@ fn ceremony_key(session: &Session, purpose: &str, id: &str) -> Result<String, Er
         "pending/webauthn/{purpose}/{}",
         sha256_hex(format!("{}/{id}", session.csrf).as_bytes())
     ))
+}
+
+/// Whether any account of `tenant` has a stored passkey, or `NotChecked` when the store cannot say.
+pub(crate) fn tenant_passkey_reading(
+    kv: &crate::store::kv::DurableKv,
+    tenant: &str,
+) -> grdr_schema::setup::FactReading {
+    use grdr_schema::setup::FactReading;
+    match kv.list_records(super::CONSOLE_REALM, &format!("passkey/{tenant}/")) {
+        Ok(records) if records.is_empty() => FactReading::Unmet,
+        Ok(_) => FactReading::Met,
+        Err(_) => FactReading::NotChecked,
+    }
 }
 
 fn credential_key(account: &Account) -> String {

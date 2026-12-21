@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Evaluation loop, bounded MODIFY retries, caching, and grant consumption for `Engine`.
 
+use std::sync::Arc;
+
 use grdr_model::eval::{CacheScope, ObligationKind};
 use grdr_model::{ActionAttempt, Grant, GrantScope, Verdict};
 use jiff::Timestamp;
@@ -41,7 +43,9 @@ impl Engine {
         };
         let state_key = options.scoped_session_key(&attempt.session_id).into_owned();
         let lineage = self.resolve_lineage_ids(&state_key, &attempt, &options);
-        self.sync_lineage_from_parent(&state_key, &lineage, now);
+        if !options.dry_run {
+            self.sync_lineage_from_parent(&state_key, &lineage, now);
+        }
         let session_frozen = self.frozen_sessions.contains(&attempt.session_id)
             || self.frozen_sessions.contains(&state_key)
             || lineage
@@ -58,6 +62,7 @@ impl Engine {
             .copied()
             .unwrap_or(0);
         options.label_epoch = label_epoch;
+        options.schedule_windows = Some(Arc::clone(&self.schedule_windows));
         // Include event_seq in cache keys only when a rule reads label_epoch dynamically.
         let session_event_seq = if self.compiled.reads_label_epoch {
             self.sessions.get(&state_key).map_or(0, |s| s.event_seq)
@@ -66,10 +71,15 @@ impl Engine {
         };
         let session_has_active_state =
             self.prepare_session_cache_and_labels(&attempt, &mut options);
+        let schedule_ctx = self
+            .compiled
+            .reads_schedule
+            .then(|| self.schedule_windows.context_at(now));
         let cache_key = verdict_cache_key(
             &self.compiled.effective_hash,
             label_epoch,
             session_event_seq,
+            schedule_ctx.as_ref(),
             &attempt,
             &options,
         );
@@ -88,23 +98,26 @@ impl Engine {
             && !session_frozen
             && !session_has_active_state
             && let Some(cached) = self.verdict_cache.get(&cache_key).cloned()
-            && cached.expires_at > now
+            && cached.valid_from <= now
+            && now < cached.expires_at
             && cached.scope != CacheScope::None
         {
-            self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);
-            if let Some(entry) = self.verdict_cache.get_mut(&cache_key) {
-                entry.last_used_seq = self.cache_lru_counter;
+            if !options.dry_run {
+                self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);
+                if let Some(entry) = self.verdict_cache.get_mut(&cache_key) {
+                    entry.last_used_seq = self.cache_lru_counter;
+                }
+                self.record_session_outcome(
+                    &state_key,
+                    lineage.immediate_parent_scoped.as_deref(),
+                    lineage.root_scoped.as_deref(),
+                    &attempt,
+                    options.content_sha256.as_deref(),
+                    cached.verdict,
+                    label_epoch,
+                    now,
+                );
             }
-            self.record_session_outcome(
-                &state_key,
-                lineage.immediate_parent_scoped.as_deref(),
-                lineage.root_scoped.as_deref(),
-                &attempt,
-                options.content_sha256.as_deref(),
-                cached.verdict,
-                label_epoch,
-                now,
-            );
             let receipt = build_receipt(
                 &attempt,
                 cached.verdict,
@@ -133,6 +146,58 @@ impl Engine {
                 local_click_eligible: false,
                 modified_attempt: None,
                 cache_hit: true,
+                session_state_seq: self.session_state_seq,
+            };
+        }
+
+        let breaker_tripped = self.sessions.get(&state_key).is_some_and(|s| {
+            s.effective_breaker_state()
+                == crate::session::baseline::MassChangeBreakerState::TrippedPausedForRestore
+        });
+        let has_quarantined_children = self
+            .sessions
+            .get(&state_key)
+            .is_some_and(|s| !s.taint.quarantined_children.is_empty());
+        if !ks_active
+            && !session_frozen
+            && !breaker_tripped
+            && !has_quarantined_children
+            && let Some(ref eligible) = options.eligible_grant_ids
+            && !eligible.is_empty()
+            && let Some(pending) = self.lookup_pending_grant_retry(
+                &state_key,
+                &attempt,
+                &options,
+                eligible,
+                label_epoch,
+                now,
+            )
+        {
+            let mut receipt = build_receipt(
+                &attempt,
+                Verdict::Allow,
+                None,
+                pending.rule_id.clone(),
+                pending.pack_id.clone(),
+                pending.mode_applied,
+                pending.grant_id.clone(),
+                options.claimed_session_id.clone(),
+                options.root_session_id.clone(),
+                pending.reason.clone(),
+                pending.next_step.clone(),
+                now,
+            );
+            receipt.receipt_id = pending.receipt_id.clone();
+            return EngineOutput::Evaluated {
+                receipt: Box::new(receipt),
+                consumed_grant_ids: pending.consumed_grant_ids.clone(),
+                executed_verb: pending.executed_verb,
+                obligations: pending.obligations.clone(),
+                retry_token: None,
+                required_grade: None,
+                local_click_eligible: false,
+                modified_attempt: None,
+                cache_hit: false,
                 session_state_seq: self.session_state_seq,
             };
         }
@@ -273,7 +338,8 @@ impl Engine {
                 now,
             );
         }
-        if options.eligible_grant_ids.is_none()
+        if !options.dry_run
+            && options.eligible_grant_ids.is_none()
             && resolved.verdict == Verdict::Allow
             && !resolved.consumed_grant_ids.is_empty()
             && self
@@ -290,7 +356,8 @@ impl Engine {
                 now,
             );
         }
-        if merged.declassification_consumed
+        if !options.dry_run
+            && merged.declassification_consumed
             && resolved.verdict == Verdict::Allow
             && let Some(sess) = self.sessions.get_mut(&state_key)
         {
@@ -306,16 +373,18 @@ impl Engine {
                 now.as_millisecond(),
             );
         }
-        self.record_session_outcome(
-            &state_key,
-            lineage.immediate_parent_scoped.as_deref(),
-            lineage.root_scoped.as_deref(),
-            &attempt,
-            options.content_sha256.as_deref(),
-            resolved.verdict,
-            label_epoch,
-            now,
-        );
+        if !options.dry_run {
+            self.record_session_outcome(
+                &state_key,
+                lineage.immediate_parent_scoped.as_deref(),
+                lineage.root_scoped.as_deref(),
+                &attempt,
+                options.content_sha256.as_deref(),
+                resolved.verdict,
+                label_epoch,
+                now,
+            );
+        }
 
         let modified_attempt = if resolved.verdict == Verdict::Modify {
             resolved.transform.take().map(|t| {
@@ -346,7 +415,8 @@ impl Engine {
             .obligations
             .iter()
             .any(|o| o.kind != ObligationKind::Receipt);
-        let cacheable = resolved.verdict == Verdict::Allow
+        let cacheable = !options.dry_run
+            && resolved.verdict == Verdict::Allow
             && !has_local_grant
             && receipt.grant_id.is_none()
             && resolved.consumed_grant_ids.is_empty()
@@ -357,6 +427,53 @@ impl Engine {
             && !ks_active;
         if cacheable {
             self.insert_cache_entry(cache_key, &receipt, resolved.executed_verb, now);
+        }
+
+        if has_local_grant
+            && resolved.verdict == Verdict::Allow
+            && !resolved.consumed_grant_ids.is_empty()
+        {
+            let post_eval_label_epoch = self
+                .session_label_epochs
+                .get(&state_key)
+                .copied()
+                .unwrap_or(0);
+            let mut grant_epochs = std::collections::BTreeMap::new();
+            for gid in &resolved.consumed_grant_ids {
+                if let Some(g) = self.grants.iter().find(|g| &g.grant_id == gid)
+                    && let Ok(note_ep) = parse_note_epoch(&g.note)
+                {
+                    let g_ep = self.grant_label_epochs.get(gid).copied().unwrap_or(0);
+                    grant_epochs.insert(gid.clone(), (g_ep, note_ep));
+                }
+            }
+            let pending = super::engine::PendingGrantAttempt {
+                bundle_hash: self.bundle.bundle_hash.clone(),
+                action_class: attempt.action_class,
+                control_point: attempt.control_point,
+                agent_name: attempt.agent_name.clone(),
+                device_id: attempt.device_id.clone(),
+                content_sha256: options.content_sha256.clone(),
+                egress_payload_digest: options
+                    .egress_payload
+                    .as_deref()
+                    .map(grdr_crypto::sha256_hex),
+                local_approval_context: self.local_approval_context(&state_key),
+                post_eval_label_epoch,
+                grant_epochs,
+                target_fingerprint: grdr_model::receipt_target_fingerprint(&attempt.target),
+                consumed_grant_ids: resolved.consumed_grant_ids.clone(),
+                executed_verb: resolved.executed_verb,
+                obligations: resolved.obligations.clone(),
+                receipt_id: receipt.receipt_id.clone(),
+                rule_id: receipt.rule_id.clone(),
+                pack_id: receipt.pack_id.clone(),
+                mode_applied: receipt.mode_applied,
+                grant_id: receipt.grant_id.clone(),
+                reason: receipt.reason.clone(),
+                next_step: receipt.next_step.clone(),
+            };
+            self.record_pending_grant_attempt(state_key, attempt.id.clone(), pending);
         }
 
         EngineOutput::Evaluated {

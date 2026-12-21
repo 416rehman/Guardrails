@@ -28,6 +28,8 @@ pub(crate) const OPERATOR_KEYS: &[&str] = &[
     "bootstrap_holder_lease_s",
     "max_config_revisions",
     "max_backup_drills",
+    "max_release_manifests",
+    "max_release_manifest_bytes",
     "max_operator_note_chars",
     "max_audit_entries",
     "audit_archive_segment_entries",
@@ -117,6 +119,8 @@ pub struct ServerOperatorLimits {
     pub bootstrap_holder_lease_s: u64,
     pub max_config_revisions: usize,
     pub max_backup_drills: usize,
+    pub max_release_manifests: usize,
+    pub max_release_manifest_bytes: u64,
     pub max_operator_note_chars: usize,
     pub max_audit_entries: usize,
     pub audit_archive_segment_entries: usize,
@@ -164,6 +168,10 @@ pub struct ServerTenancyLimits {
     pub custom_role_summary_max_chars: u32,
     pub custom_role_cache_secs: u32,
     pub custom_role_cache_entries: u32,
+    pub service_accounts_max: u32,
+    pub service_account_name_max_chars: u32,
+    pub service_account_token_default_days: u32,
+    pub service_account_token_max_days: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

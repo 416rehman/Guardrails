@@ -104,7 +104,7 @@ async fn mailer_smtp_port_sends_without_mx_and_blocks_bounces() {
             dkim_signing_enabled: false,
         },
         secrets: BTreeMap::new(),
-        ledger: Arc::clone(&ledger),
+        suppressions: ledger.clone(),
         custom_tls_config: None,
         egress: loopback_policy(),
     };
@@ -242,6 +242,7 @@ async fn importers_live_pollers_and_compile_targets_work() {
             reason_template: "blocked".to_owned(),
             cedar: None,
         }],
+        declared_reads: Default::default(),
         key_id: None,
         signature: None,
     };

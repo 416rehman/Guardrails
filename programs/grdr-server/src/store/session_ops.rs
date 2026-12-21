@@ -22,7 +22,6 @@ use super::decision_state::{
 };
 use super::device_credentials::{forbidden, invalid_proof};
 use super::device_inventory::grant_applies_to;
-use super::integrity::server_keys;
 use crate::device_auth::EndpointRequest;
 
 impl AppState {
@@ -133,10 +132,12 @@ impl AppState {
         let org_id: String;
 
         {
+            org_id = self
+                .org_for_device_or_credential(&endpoint.proof.device_id)
+                .await?;
             let mut guard = self.inner.write().await;
             let (_, device_keys) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             let device_id = endpoint.proof.device_id.as_str();
-            org_id = guard.org_for_device(device_id).to_owned();
             if batch.device_id != device_id
                 || batch
                     .attempts
@@ -423,15 +424,7 @@ impl AppState {
         let findings: Vec<_> = guard
             .findings
             .iter()
-            .filter(|f| {
-                super::surfaces_exports::org_owns_record(
-                    &guard,
-                    org_id,
-                    &f.session_id,
-                    &f.device_id,
-                    local,
-                )
-            })
+            .filter(|f| super::surfaces_exports::org_owns_finding(&guard, org_id, f, local))
             .cloned()
             .collect();
         let states = session::replay_session_states(&attempts, &receipts);
@@ -476,7 +469,7 @@ impl AppState {
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {
-        server_keys(&self.signing_key)
+        self.fleet_key.pinned_keys(&self.signing_key)
     }
 }
 

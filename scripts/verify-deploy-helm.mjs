@@ -292,10 +292,48 @@ export function checkHelmCharts(ctx, errors) {
   assertCommandFails("helm", [...validEmbedded, "--set", "operator.existingSecret="], "missing operator.existingSecret", errors);
   assertCommandFails("helm", [...validHa, "--set", "storage.database.existingSecret="], "missing ha database secret", errors);
   assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.dir=/var/lib/grdr/objects"], "overlapping objectStore.dir", errors);
+  const s3LakeOut = mustCommand("helm", [
+    ...validHa,
+    "--set", "storage.objectStore.endpoint=https://s3.example.invalid",
+    "--set", "storage.objectStore.bucket=grdr-lake",
+    "--set", "storage.objectStore.prefix=prod",
+    "--set", "storage.objectStore.region=eu-west-1",
+    "--set", "storage.objectStore.existingSecret=s3-creds",
+  ]);
+  if (!s3LakeOut.includes('bucket = "grdr-lake"') || !s3LakeOut.includes('prefix = "prod"') ||
+      !s3LakeOut.includes('region = "eu-west-1"')) {
+    errors.push("grdr-server S3 lake configmap must render bucket, prefix, and region");
+  }
+  if (s3LakeOut.includes("name: object-store-data")) {
+    errors.push("grdr-server S3 lake must omit the unused object-store-data volume and mounts");
+  }
+  if (/key: access-key\s+optional: true/.test(s3LakeOut) ||
+      /key: secret-key\s+optional: true/.test(s3LakeOut) ||
+      !/key: session-token\s+optional: true/.test(s3LakeOut)) {
+    errors.push("grdr-server S3 existingSecret must require access-key and secret-key and make session-token optional");
+  }
+  assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.prefix=prod"],
+    "objectStore.prefix without bucket", errors, "storage.objectStore.prefix requires storage.objectStore.bucket");
+  assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.bucket=grdr-lake", "--set", "storage.objectStore.region=eu-west-1"],
+    "objectStore.bucket without endpoint", errors, "storage.objectStore.endpoint and storage.objectStore.region must be set");
+  assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.bucket=grdr-lake", "--set", "storage.objectStore.endpoint=https://s3.example.invalid"],
+    "objectStore.bucket without region", errors, "storage.objectStore.endpoint and storage.objectStore.region must be set");
+  assertCommandFails("helm", [...validEmbedded, "--set", "storage.objectStore.bucket=grdr-lake", "--set", "storage.objectStore.endpoint=https://s3.example.invalid", "--set", "storage.objectStore.region=eu-west-1"],
+    "objectStore.bucket on embedded profile", errors, "storage.objectStore.bucket is not supported for the embedded profile");
+  assertCommandFails("helm", [...validHa, "--set", "storage.objectStore.endpoint=http://s3.example.invalid"],
+    "plaintext http objectStore.endpoint", errors, "storage.objectStore.endpoint must use https://");
   assertCommandFails("helm", [
     ...validHa,
     "--set", "storage.database.migrationUrlKey=database-url",
   ], "shared ha database secret key", errors, "storage.database.migrationUrlKey must name a separate Secret key");
+  assertCommandFails("helm", [
+    ...validHa,
+    "--set", "storage.database.operatorUrlKey=database-url",
+  ], "operator role sharing the runtime secret key", errors, "storage.database.operatorUrlKey must name a separate Secret key");
+  assertCommandFails("helm", [
+    ...validHa,
+    "--set", "storage.database.operatorUrlKey=migration-url",
+  ], "operator role sharing the migration secret key", errors, "storage.database.operatorUrlKey must name a separate Secret key");
   assertCommandFails("helm", [...validEmbedded, "--set", "upgrade.strategy=Recreate"], "embedded Recreate", errors);
   assertCommandFails("helm", [...validHa, "--set", "storage.database.sslMode=require"], "sslMode=require", errors);
   assertCommandFails("helm", [...validHa, "--set", "extraEnv[0].name=GRDR_API_TOKEN", "--set", "extraEnv[0].value=x"], "extraEnv secret override", errors);

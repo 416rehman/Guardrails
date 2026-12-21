@@ -9,8 +9,19 @@
   },
   "wsl_plugin": {
     "name": "grdr-wsl",
-    "dll_name": "grdr-wsl.dll",
-    "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss\\Plugins\\@brand:identity.product_name|compact|json@"
+    "dll_name": "grdr_wsl.dll",
+    "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Lxss\\Plugins"
+  },
+  "wsl_guest": {
+    "package": "grdr-wsl-guest",
+    "targets": {
+      "x64": "x86_64-unknown-linux-musl",
+      "arm64": "aarch64-unknown-linux-musl"
+    }
+  },
+  "amsi_provider": {
+    "dll_name": "grdr_amsi.dll",
+    "clsid": "{9D4B6C21-3E7A-4F8B-9C12-7A1E4D5B8F01}"
   },
   "services": [
     {

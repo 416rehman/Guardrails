@@ -59,7 +59,7 @@ use grdr_proto::common::{
 
 use crate::auth::ServerSecurityConfig;
 use crate::routes;
-use crate::store::{AppState, StorageBackend};
+use crate::store::{AppState, BackendTrust, StorageBackend, validate_backend_endpoints};
 
 async fn rpc_post_json<Req: Serialize, Resp: DeserializeOwned>(
     app: &Router,
@@ -497,7 +497,7 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
 #[tokio::test]
 async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_router(state, None);
+    let app = routes::build_router(state.clone(), None);
 
     let (st, eval_resp): (_, EvaluateResponse) = rpc_post_json(
         &app,
@@ -531,19 +531,110 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     let pending = approvals_resp.approvals.into_iter().next().unwrap();
     assert_eq!(pending.status, ApprovalStatus::Pending as i32);
 
-    let (st, decided): (_, DecideApprovalResponse) = rpc_post_json(
-        &app,
-        "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
-        &DecideApprovalRequest {
-            id: pending.id,
-            approve: true,
-            scope: Some(grant_scope_to_proto(GrantScope::Session)),
-            note: Some("Verified CI key read".into()),
-            actor: Some("tester".into()),
+    let approver_key =
+        grdr_crypto::SigningKeypair::from_seed(grdr_crypto::sha256_digest(b"tester"));
+    let decide_app = routes::build_console_router_with_security(
+        state,
+        None,
+        ServerSecurityConfig {
+            principal_tokens: std::collections::BTreeMap::from([(
+                "tester-tok".to_owned(),
+                crate::auth::PrincipalIdentity {
+                    principal_id: "tester".to_owned(),
+                    tenant_id: crate::auth::DEFAULT_TENANT.to_owned(),
+                    plane: crate::auth::AuthPlane::Console,
+                    kind: crate::auth::PrincipalKind::ServiceAccount,
+                    roles: crate::access::builtin_roles_without_response(),
+                    assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
+                },
+            )]),
+            step_up_public_keys: std::collections::BTreeMap::from([(
+                "tester".to_owned(),
+                approver_key.public_key_b64(),
+            )]),
+            ..Default::default()
         },
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
+    );
+    let chal_resp = decide_app
+        .clone()
+        .oneshot(
+            Request::post("/v1/step-up:challenge")
+                .header("authorization", "Bearer tester-tok")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(chal_resp.status(), StatusCode::OK);
+    let chal_bytes = axum::body::to_bytes(chal_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let chal_json: serde_json::Value = serde_json::from_slice(&chal_bytes).unwrap();
+    let challenge = chal_json["challenge"]["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let decide_path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
+    let decide_bytes = serde_json::to_vec(&DecideApprovalRequest {
+        id: pending.id,
+        approve: true,
+        scope: Some(grant_scope_to_proto(GrantScope::Session)),
+        note: Some("Verified CI key read".into()),
+        actor: Some("tester".into()),
+    })
+    .unwrap();
+    let sig = approver_key.sign_bytes(
+        crate::step_up::STEP_UP_DOMAIN,
+        &crate::step_up::proof_payload(
+            "tester",
+            &challenge,
+            crate::step_up::ProofScope {
+                method: "POST",
+                path: decide_path,
+                if_match: "",
+                body_sha256: &grdr_crypto::sha256_hex(&decide_bytes),
+            },
+        ),
+    );
+    let preview_resp = decide_app
+        .clone()
+        .oneshot(
+            Request::post(decide_path)
+                .header("authorization", "Bearer tester-tok")
+                .header("content-type", "application/json")
+                .header("connect-protocol-version", "1")
+                .header(crate::confirm::PREVIEW_HEADER, "true")
+                .body(Body::from(decide_bytes.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview_resp.status(), StatusCode::OK);
+    let preview_bytes = axum::body::to_bytes(preview_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let preview_json: serde_json::Value = serde_json::from_slice(&preview_bytes).unwrap();
+    let nonce = preview_json["nonce"].as_str().unwrap().to_owned();
+    let dec_resp = decide_app
+        .oneshot(
+            Request::post(decide_path)
+                .header("authorization", "Bearer tester-tok")
+                .header("content-type", "application/json")
+                .header("connect-protocol-version", "1")
+                .header(crate::confirm::NONCE_HEADER, &nonce)
+                .header(crate::step_up::CHALLENGE_HEADER, &challenge)
+                .header(crate::step_up::PROOF_HEADER, &sig)
+                .body(Body::from(decide_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dec_resp.status(), StatusCode::OK);
+    let dec_bytes = axum::body::to_bytes(dec_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let decided: DecideApprovalResponse = serde_json::from_slice(&dec_bytes).unwrap();
     assert_eq!(
         decided.approval.unwrap().status,
         ApprovalStatus::Approved as i32
@@ -824,7 +915,10 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(cfg.installers.len(), 3);
+    assert!(
+        cfg.installers.is_empty(),
+        "no release manifest is configured"
+    );
 
     let (st, created): (_, CreateDeploymentKeyResponse) = rpc_post_json(
         &app,
@@ -1138,7 +1232,8 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     assert_eq!(
         StorageBackend::Ha {
             postgres_dsn: "postgres://grdr@db:5432/grdr".to_owned().into(),
-            object_store_dir: dir.join("objects"),
+            operator_postgres_dsn: "postgres://grdr_operator@db:5432/grdr".to_owned().into(),
+            lake: grdr_server_config::ClusterLake::Dir(dir.join("objects")),
             state_dir: dir.join("state"),
         }
         .storage_mode(7),
@@ -1264,6 +1359,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
             None,
             None,
+            None,
         )
         .unwrap_err()
         .code,
@@ -1275,8 +1371,13 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             true,
             None,
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+            Some(
+                "postgres://grdr_operator@localhost:5432/grdr"
+                    .to_owned()
+                    .into()
+            ),
             None,
-            Some(dir.join("bucket")),
+            Some(grdr_server_config::ClusterLake::Dir(dir.join("bucket"))),
         )
         .unwrap_err()
         .code,
@@ -1288,8 +1389,13 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             false,
             Some(dir.join("bucket")),
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+            Some(
+                "postgres://grdr_operator@localhost:5432/grdr"
+                    .to_owned()
+                    .into()
+            ),
             None,
-            Some(dir.join("bucket")),
+            Some(grdr_server_config::ClusterLake::Dir(dir.join("bucket"))),
         )
         .unwrap_err()
         .code,
@@ -1301,8 +1407,13 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             false,
             Some(dir.join("other").join("..").join("bucket")),
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+            Some(
+                "postgres://grdr_operator@localhost:5432/grdr"
+                    .to_owned()
+                    .into()
+            ),
             None,
-            Some(dir.join("bucket")),
+            Some(grdr_server_config::ClusterLake::Dir(dir.join("bucket"))),
         )
         .unwrap_err()
         .code,
@@ -1316,25 +1427,60 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             false,
             Some(existing_bucket.join("nested-nonexistent-state")),
             Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+            Some(
+                "postgres://grdr_operator@localhost:5432/grdr"
+                    .to_owned()
+                    .into()
+            ),
             None,
-            Some(existing_bucket),
+            Some(grdr_server_config::ClusterLake::Dir(existing_bucket)),
         )
         .unwrap_err()
         .code,
         CODE_STORE_PROFILE_MISMATCH
+    );
+    let no_operator = StorageBackend::from_profile_flags(
+        ProfileKind::Ha,
+        false,
+        None,
+        Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+        None,
+        None,
+        Some(grdr_server_config::ClusterLake::Dir(dir.join("ha-bucket"))),
+    )
+    .unwrap_err();
+    assert_eq!(no_operator.code, CODE_STORE_PROFILE_MISMATCH);
+    assert!(no_operator.message.contains("--operator-postgres-dsn"));
+    let shared_role = StorageBackend::Ha {
+        postgres_dsn: "postgres://grdr@localhost:5432/grdr".to_owned().into(),
+        operator_postgres_dsn: "postgres://grdr@localhost:5432/grdr".to_owned().into(),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("shared-role-bucket")),
+        state_dir: dir.join("shared-role-state"),
+    };
+    assert_eq!(
+        validate_backend_endpoints(ProfileKind::Ha, &shared_role, BackendTrust::default())
+            .unwrap_err()
+            .code,
+        grdr_rel_postgres::CODE_PG_CONFIG,
+        "the operator realm must log in as a role of its own"
     );
     let ha_backend = StorageBackend::from_profile_flags(
         ProfileKind::Ha,
         false,
         None,
         Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
+        Some(
+            "postgres://grdr_operator@localhost:5432/grdr"
+                .to_owned()
+                .into(),
+        ),
         None,
-        Some(dir.join("ha-bucket")),
+        Some(grdr_server_config::ClusterLake::Dir(dir.join("ha-bucket"))),
     )
     .unwrap();
     match &ha_backend {
         StorageBackend::Ha {
-            object_store_dir,
+            lake: grdr_server_config::ClusterLake::Dir(object_store_dir),
             state_dir,
             ..
         } => {
@@ -1387,24 +1533,32 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         postgres_dsn: "postgres://grdr:topsecret_pg_pw@db.internal:5432/grdr?password=qpsecret"
             .to_owned()
             .into(),
-        object_store_dir: dir.join("s-bucket"),
+        operator_postgres_dsn: "postgres://grdr_operator:op_secret_pw@db.internal:5432/grdr"
+            .to_owned()
+            .into(),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("s-bucket")),
         state_dir: dir.join("s-state"),
     };
     let secret_ha_dbg = format!("{secret_ha:?}");
     assert!(!secret_ha_dbg.contains("topsecret_pg_pw"));
     assert!(!secret_ha_dbg.contains("qpsecret"));
+    assert!(!secret_ha_dbg.contains("op_secret_pw"));
     assert!(secret_ha_dbg.contains("[REDACTED]"));
 
     let secret_dist = StorageBackend::Distributed {
         postgres_dsn: "postgres://grdr:topsecret_pg_pw@db.internal:5432/grdr"
             .to_owned()
             .into(),
+        operator_postgres_dsn: "postgres://grdr_operator:op_secret_pw@db.internal:5432/grdr"
+            .to_owned()
+            .into(),
         nats_url: "nats://natsuser:natspass_secret@nats.internal:4222?token=toksecret".into(),
-        object_store_dir: dir.join("d-bucket"),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("d-bucket")),
         state_dir: dir.join("d-state"),
     };
     let secret_dist_dbg = format!("{secret_dist:?}");
     assert!(!secret_dist_dbg.contains("topsecret_pg_pw"));
+    assert!(!secret_dist_dbg.contains("op_secret_pw"));
     assert!(!secret_dist_dbg.contains("natspass_secret"));
     assert!(!secret_dist_dbg.contains("toksecret"));
     assert!(secret_dist_dbg.contains("[REDACTED]"));
@@ -1413,18 +1567,18 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     std::fs::create_dir_all(&contract_dir).unwrap();
     let db_path = contract_dir.join("relational.sqlite3");
     const NEXT_EXPAND: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 8,
-        name: "0008_expand_future",
+        version: 9,
+        name: "0009_expand_future",
         phase: grdr_ports::MigrationPhase::Expand,
         release: "0.2.0",
         requires: 0,
     };
     const NEXT_CONTRACT: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 9,
-        name: "0009_contract_future",
+        version: 10,
+        name: "0010_contract_future",
         phase: grdr_ports::MigrationPhase::Contract,
         release: "0.3.0",
-        requires: 8,
+        requires: 9,
     };
     let mut future = grdr_rel_sqlite::SQLITE_MIGRATIONS.to_vec();
     future.push(grdr_ports::DialectMigration {

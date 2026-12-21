@@ -8,9 +8,8 @@ pub mod blob;
 pub mod bus;
 pub mod clock;
 pub mod dist;
-mod dist_parse;
-mod dist_signing;
-mod dist_toml;
+mod dist_closure;
+pub mod dist_target;
 mod dist_trust;
 pub mod dlp;
 pub mod events;
@@ -47,7 +46,8 @@ pub use bus::{
 };
 pub use clock::Clock;
 pub use dist::{
-    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, DistTrust, DistUpdateSource,
+    CODE_CFG_PROFILE_CLOSURE, DistAdapters, DistEndpoints, DistLinks, DistManifest, DistRegistries,
+    DistSigning, DistSourceRole, DistTrust, DistTrustMode, DistUpdateSource, DistUpdates,
     ProfileAdapterRule, ProfileClosureRequest, ResolvedProfileClosure, is_valid_apple_team_id,
     is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex, load_embedded_dist_manifest,
     parse_dist_toml, resolve_profile_closure,
@@ -106,7 +106,7 @@ pub use schema_steps::{
     DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL, SQLITE_NO_OP_SQL,
     SQLITE_OPERATOR_KV_SQL, SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES,
     STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
-    STEP_OPERATOR_KV_REALM, STEP_TOKEN_USE_LEDGER,
+    STEP_OPERATOR_KV_REALM, STEP_OPERATOR_KV_ROLE, STEP_TOKEN_USE_LEDGER,
 };
 pub use seal::{HpkeSuite, SealKeyBroker, SealRecipient, SealedField};
 pub use tenant::{

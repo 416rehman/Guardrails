@@ -107,12 +107,21 @@ pub fn pack_to_proto(p: &PolicyPack) -> pb::PolicyPack {
         rules: p.rules.iter().map(rule_to_proto).collect(),
         key_id: p.key_id.clone(),
         signature: p.signature.clone(),
+        declared_reads: p.declared_reads.iter().cloned().collect(),
     }
 }
 
 pub fn proto_to_pack(p: pb::PolicyPack) -> Result<PolicyPack, String> {
     let rules =
         capped_collect_from_embedded(p.rules, |l| l.pack_rules, "pack.rules", proto_to_rule)?;
+    let declared_reads = capped_collect_from_embedded(
+        p.declared_reads,
+        |l| l.pack_declared_reads,
+        "pack.declared_reads",
+        Ok,
+    )?
+    .into_iter()
+    .collect();
     Ok(PolicyPack {
         id: p.id,
         name: p.name,
@@ -120,6 +129,7 @@ pub fn proto_to_pack(p: pb::PolicyPack) -> Result<PolicyPack, String> {
         version: p.version,
         channel: p.channel,
         rules,
+        declared_reads,
         key_id: p.key_id,
         signature: p.signature,
     })

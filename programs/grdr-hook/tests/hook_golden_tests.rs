@@ -348,6 +348,7 @@ fn verdict_frame(verdict: WireVerdict, rule_id: &str, reason: &str) -> DecideVer
         binding_code: None,
         claimed_session_id: None,
         root_session_id: None,
+        approval_denied: false,
     }
 }
 

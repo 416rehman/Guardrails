@@ -331,30 +331,6 @@ max = 24
 risk = "normal"
 msg = "Managed"
 
-["artifact.risk.has_scripts"]
-desc = "Artifact risk flag: has scripts"
-max = 32
-risk = "normal"
-msg = "Has scripts"
-
-["artifact.risk.requests_broad_tools"]
-desc = "Artifact risk flag: requests broad tools"
-max = 32
-risk = "normal"
-msg = "Broad tools"
-
-["artifact.risk.bidi_obfuscation"]
-desc = "Artifact risk flag: bidi obfuscation"
-max = 32
-risk = "normal"
-msg = "Bidi obfuscation"
-
-["artifact.risk.unpinned_digest"]
-desc = "Artifact risk flag: unpinned digest"
-max = 32
-risk = "normal"
-msg = "Unpinned digest"
-
 ["approval.grade.g1"]
 rust_variant = "ApprovalGradeG1"
 desc = "Approval grade label: G1 personal authentication"
@@ -375,6 +351,13 @@ desc = "Approval grade label: G3 quorum"
 max = 36
 risk = "safety"
 msg = "Two approvers"
+
+["common.approval.sandboxed_label"]
+rust_variant = "CommonApprovalSandboxedLabel"
+desc = "Label marking a local approval request queued by a sandboxed process"
+max = 32
+risk = "safety"
+msg = "Sandboxed process"
 
 ["common.count.sandboxed_devices"]
 desc = "Pluralized count of sandboxed devices"
@@ -690,6 +673,132 @@ desc = "Origin of a trace step corroborated across sources"
 max = 32
 risk = "normal"
 msg = "Reconciled"
+
+["common.setup.enrol_devices.title"]
+desc = "Setup checklist step title: connect a machine"
+max = 40
+risk = "normal"
+msg = "Connect a machine"
+
+["common.setup.enrol_devices.done"]
+desc = "Setup checklist step shown when done: connect a machine"
+max = 80
+risk = "normal"
+msg = "A machine reported its inventory."
+
+["common.setup.enrol_devices.todo"]
+desc = "Setup checklist step shown while not done: connect a machine"
+max = 120
+risk = "normal"
+msg = "No machine has reported yet. Connect your first machine."
+
+["common.setup.policy_reached.title"]
+desc = "Setup checklist step title: rules reaching a machine"
+max = 40
+risk = "normal"
+msg = "Rules reach a machine"
+
+["common.setup.policy_reached.done"]
+desc = "Setup checklist step shown when done: rules reaching a machine"
+max = 80
+risk = "normal"
+msg = "A machine holds the active rules."
+
+["common.setup.policy_reached.todo"]
+desc = "Setup checklist step shown while not done: rules reaching a machine"
+max = 120
+risk = "normal"
+msg = "No machine holds the active rules yet."
+
+["common.setup.confirm_mode.title"]
+desc = "Setup checklist step title: confirming the install mode"
+max = 40
+risk = "normal"
+msg = "Confirm the install mode"
+
+["common.setup.confirm_mode.done"]
+desc = "Setup checklist step shown when done: confirming the install mode"
+max = 80
+risk = "normal"
+msg = "The install mode is confirmed."
+
+["common.setup.confirm_mode.todo"]
+desc = "Setup checklist step shown while not done: confirming the install mode"
+max = 120
+risk = "normal"
+msg = "Choose Protected or User mode, then confirm it."
+
+["common.setup.devices_run_mode.title"]
+desc = "Setup checklist step title: machines running the chosen mode"
+max = 40
+risk = "normal"
+msg = "Machines run the chosen mode"
+
+["common.setup.devices_run_mode.done"]
+desc = "Setup checklist step shown when done: machines running the chosen mode"
+max = 80
+risk = "normal"
+msg = "Every machine reports the confirmed mode."
+
+["common.setup.devices_run_mode.todo"]
+desc = "Setup checklist step shown while not done: machines running the chosen mode"
+max = 120
+risk = "normal"
+msg = "Waiting for every machine to report the confirmed mode."
+
+["common.setup.prove_hook.title"]
+desc = "Setup checklist step title: proving a hook fires"
+max = 40
+risk = "normal"
+msg = "Prove a hook fires"
+
+["common.setup.prove_hook.done"]
+desc = "Setup checklist step shown when done: proving a hook fires"
+max = 80
+risk = "normal"
+msg = "A hook fired in a real session."
+
+["common.setup.prove_hook.todo"]
+desc = "Setup checklist step shown while not done: proving a hook fires"
+max = 120
+risk = "normal"
+msg = "No hook has fired yet. Start an agent session on a connected machine."
+
+["common.setup.approval_method.title"]
+desc = "Setup checklist step title: enrolling an approval method"
+max = 40
+risk = "normal"
+msg = "Enrol an approval method"
+
+["common.setup.approval_method.done"]
+desc = "Setup checklist step shown when done: enrolling an approval method"
+max = 80
+risk = "normal"
+msg = "An approval method is enrolled."
+
+["common.setup.approval_method.todo"]
+desc = "Setup checklist step shown while not done: enrolling an approval method"
+max = 120
+risk = "normal"
+msg = "No approval method is enrolled yet. Add a passkey for sensitive approvals."
+
+["common.setup.scan_agents.title"]
+desc = "Setup checklist step title: finding local agents"
+max = 40
+risk = "normal"
+msg = "Find local agents"
+
+["common.setup.scan_agents.done"]
+desc = "Setup checklist step shown when done: finding local agents"
+max = 80
+risk = "normal"
+msg = "Local agents were found."
+
+["common.setup.scan_agents.todo"]
+desc = "Setup checklist step shown while not done: finding local agents"
+max = 120
+risk = "normal"
+msg = "No local agent has been found yet."
 
 ["common.support.state_active"]
 desc = "Support grant state: access is open"

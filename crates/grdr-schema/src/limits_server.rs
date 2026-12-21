@@ -88,6 +88,14 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             custom_role_summary_max_chars: req_u32(sections, t, "custom_role_summary_max_chars")?,
             custom_role_cache_secs: req_u32(sections, t, "custom_role_cache_secs")?,
             custom_role_cache_entries: req_u32(sections, t, "custom_role_cache_entries")?,
+            service_accounts_max: req_u32(sections, t, "service_accounts_max")?,
+            service_account_name_max_chars: req_u32(sections, t, "service_account_name_max_chars")?,
+            service_account_token_default_days: req_u32(
+                sections,
+                t,
+                "service_account_token_default_days",
+            )?,
+            service_account_token_max_days: req_u32(sections, t, "service_account_token_max_days")?,
         },
         preflight: ServerPreflightLimits {
             backup_max_age_hours: req_u32(sections, p, "backup_max_age_hours")?,
@@ -126,6 +134,8 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             bootstrap_holder_lease_s: req_u64(sections, o, "bootstrap_holder_lease_s")?,
             max_config_revisions: req_usize(sections, o, "max_config_revisions")?,
             max_backup_drills: req_usize(sections, o, "max_backup_drills")?,
+            max_release_manifests: req_usize(sections, o, "max_release_manifests")?,
+            max_release_manifest_bytes: req_u64(sections, o, "max_release_manifest_bytes")?,
             max_operator_note_chars: req_usize(sections, o, "max_operator_note_chars")?,
             max_audit_entries: req_usize(sections, o, "max_audit_entries")?,
             audit_archive_segment_entries: req_usize(sections, o, "audit_archive_segment_entries")?,

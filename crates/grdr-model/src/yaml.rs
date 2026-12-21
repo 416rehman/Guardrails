@@ -9,8 +9,11 @@ use std::sync::OnceLock;
 use grdr_schema::limits::load_embedded_limits;
 
 use crate::yaml_scalar::{
-    MAX_YAML_NESTING_DEPTH, ParseBudget, insert_unique_key, parse_inline_or_scalar, split_map_key,
-    strip_unquoted_comment,
+    MAX_YAML_NESTING_DEPTH, ParseBudget, insert_unique_key, parse_inline_or_scalar,
+};
+pub use crate::yaml_scalar::{
+    split_map_key, strip_unquoted_comment, unescape_double_quoted_scalar,
+    unescape_single_quoted_scalar,
 };
 
 const MAX_YAML_LINES: usize = 32_768;

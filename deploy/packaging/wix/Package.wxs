@@ -36,7 +36,9 @@
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLDIR" Name="$(var.WindowsProgramDir)">
-        <Directory Id="BinDir" Name="bin" />
+        <Directory Id="BinDir" Name="bin">
+          <Directory Id="WslGuestDir" Name="$(var.WindowsWslGuestInstallDir)" />
+        </Directory>
       </Directory>
     </StandardDirectory>
 
@@ -49,16 +51,19 @@
     <ComponentGroup Id="CoreComponents" Directory="BinDir">
       <Component Id="InstallDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475608" Directory="INSTALLDIR">
         <CreateFolder>
-          <Permission User="SYSTEM" GenericAll="yes" />
-          <Permission User="Administrators" GenericAll="yes" />
-          <Permission User="Users" Read="yes" ReadAttributes="yes" ReadExtendedAttributes="yes" ReadPermission="yes" Synchronize="yes" Traverse="yes" />
+          <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AC)(A;OICI;0x1200a9;;;S-1-15-2-2)" />
+        </CreateFolder>
+      </Component>
+
+      <Component Id="BinDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475610" Directory="BinDir">
+        <CreateFolder>
+          <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AC)(A;OICI;0x1200a9;;;S-1-15-2-2)" />
         </CreateFolder>
       </Component>
 
       <Component Id="DataDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475600" Directory="DataDir">
         <CreateFolder>
-          <Permission User="SYSTEM" GenericAll="yes" />
-          <Permission User="Administrators" GenericAll="yes" />
+          <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
           <?include $(var.GeneratedWxiDir)\core-datadir-aces.wxi ?>
         </CreateFolder>
         <RegistryKey Root="HKLM" Key="$(var.WindowsProductRegistryKey)">
@@ -70,14 +75,17 @@
 
       <Component Id="StateDirSecurity" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560A" Directory="StateDir">
         <CreateFolder>
-          <Permission User="SYSTEM" GenericAll="yes" />
-          <Permission User="Administrators" GenericAll="yes" />
+          <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
           <?include $(var.GeneratedWxiDir)\core-statedir-aces.wxi ?>
         </CreateFolder>
       </Component>
 
       <Component Id="TufProjectRoot" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560C" Directory="DataDir">
         <File Id="TufProjectRootJson" Source="$(var.TufProjectRoot)" Name="project-root.json" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DefaultInstallConfig" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560D" Directory="DataDir" NeverOverwrite="yes" Permanent="yes">
+        <File Id="DefaultInstallToml" Source="$(var.DefaultInstallConfig)" Name="install.toml" KeyPath="yes" />
       </Component>
 
       <Component Id="CoreDaemon" Guid="C81B09B3-A1E2-4F4B-9C4D-102938475601">
@@ -130,7 +138,6 @@
         <File Id="GrdrAcpExe" Source="$(var.BinDir)\grdr-acp.exe" />
         <File Id="GrdrApproveExe" Source="$(var.BinDir)\grdr-approve.exe" />
         <File Id="GrdrInferExe" Source="$(var.BinDir)\grdr-infer.exe" />
-        <File Id="GrdrWslDll" Source="$(var.BinDir)\$(var.WindowsWslPluginDll)" />
         <Environment
           Id="GrdrMachinePath"
           Name="PATH"
@@ -139,9 +146,22 @@
           Part="last"
           Action="set"
           System="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="WslComponents" Directory="BinDir">
+      <Component Id="WslPlugin" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560D">
+        <File Id="GrdrWslDll" Source="$(var.BinDir)\$(var.WindowsWslPluginDll)" KeyPath="yes" />
         <RegistryKey Root="HKLM" Key="$(var.WindowsWslPluginRegistryKey)">
-          <RegistryValue Type="string" Value="[BinDir]$(var.WindowsWslPluginDll)" />
+          <RegistryValue Name="$(var.WindowsWslPluginName)" Type="string" Value="[BinDir]$(var.WindowsWslPluginDll)" />
         </RegistryKey>
+      </Component>
+
+      <Component Id="WslGuest" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560E" Directory="WslGuestDir">
+        <CreateFolder>
+          <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AC)(A;OICI;0x1200a9;;;S-1-15-2-2)" />
+        </CreateFolder>
+        <File Id="GrdrWslGuest" Source="$(var.WslGuestStageDir)\$(var.WslGuestTarget)\$(var.WslGuestPackage)" Name="$(var.WindowsWslGuestFile)" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 
@@ -166,6 +186,24 @@
       </Component>
     </ComponentGroup>
 
+    <ComponentGroup Id="AmsiComponents" Directory="BinDir">
+      <Component Id="AmsiProvider" Guid="C81B09B3-A1E2-4F4B-9C4D-10293847560F">
+        <File Id="GrdrAmsiDll" Source="$(var.BinDir)\$(var.WindowsAmsiProviderDll)" KeyPath="yes" />
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\CLSID\$(var.WindowsAmsiProviderClsid)">
+          <RegistryValue Type="string" Value="$(var.WindowsAmsiDisplayName)" />
+          <RegistryKey Key="InprocServer32">
+            <RegistryValue Type="string" Value="[BinDir]$(var.WindowsAmsiProviderDll)" />
+            <RegistryValue Name="ThreadingModel" Type="string" Value="Both" />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\AMSI\Providers\$(var.WindowsAmsiProviderClsid)">
+          <RegistryValue Type="string" Value="$(var.WindowsAmsiDisplayName)" />
+        </RegistryKey>
+        <RemoveRegistryKey Id="RemoveAmsiStateOnInstall" Action="removeOnInstall" Root="HKLM" Key="$(var.WindowsAmsiStateRegistryKey)" />
+        <RemoveRegistryKey Id="RemoveAmsiStateOnUninstall" Action="removeOnUninstall" Root="HKLM" Key="$(var.WindowsAmsiStateRegistryKey)" />
+      </Component>
+    </ComponentGroup>
+
     <SetProperty Id="GrdrKeepDataArg" Value="--keep-data" Before="GrdrUninstall" Sequence="execute" Condition="GRDR_KEEP_DATA" />
     <SetProperty Id="GrdrAuthorisationArg" Value="--authorisation &quot;[GRDR_UNINSTALL_AUTHORISATION]&quot;" Before="GrdrUninstall" Sequence="execute" Condition="GRDR_UNINSTALL_AUTHORISATION" />
     <CustomAction Id="GrdrUninstall" FileRef="GrdrCliExe" ExeCommand="uninstall --package-removal [GrdrKeepDataArg] [GrdrAuthorisationArg]" Execute="deferred" Impersonate="no" Return="check" />
@@ -178,6 +216,12 @@
 
     <Feature Id="Core" Title="Core Sensor and Daemon" Level="1" AllowAbsent="no">
       <ComponentGroupRef Id="CoreComponents" />
+    </Feature>
+    <Feature Id="Wsl" Title="Windows Subsystem for Linux (WSL2) Integration" Level="1000">
+      <ComponentGroupRef Id="WslComponents" />
+    </Feature>
+    <Feature Id="Amsi" Title="Antimalware Scan Interface (AMSI) Provider" Level="1000">
+      <ComponentGroupRef Id="AmsiComponents" />
     </Feature>
     <Feature Id="Proxy" Title="Explicit Local LLM and MCP Proxy" Level="1000">
       <ComponentGroupRef Id="ProxyComponents" />
