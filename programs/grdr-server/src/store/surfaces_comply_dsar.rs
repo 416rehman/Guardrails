@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 #[path = "surfaces_comply_dsar_cascade.rs"]
-mod cascade;
+pub(crate) mod cascade;
 
 use jiff::Timestamp;
 use uuid::Uuid;

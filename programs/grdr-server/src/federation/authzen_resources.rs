@@ -116,7 +116,14 @@ async fn stored(app: &AppState, tenant: &str, resource_type: &str, id: &str) -> 
     }
     let found = match resource_type {
         "Device" => data.devices.iter().any(|d| d.id == id),
-        "Finding" => data.findings.iter().any(|f| f.id == id),
+        "Finding" => data.findings.iter().any(|f| {
+            f.id == id
+                && data
+                    .respond
+                    .finding_orgs
+                    .get(&f.id)
+                    .is_none_or(|o| o == tenant)
+        }),
         "Integration" => data.integrations.iter().any(|i| i.id == id),
         "PolicyPack" => data.packs.iter().any(|p| p.id == id),
         "PolicyRule" => data
