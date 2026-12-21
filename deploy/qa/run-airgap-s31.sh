@@ -181,13 +181,13 @@ if [ "$PINNED_FP" != "$ROOT_FP" ]; then
   echo "ERROR: the state directory pinned $PINNED_FP, not the verified root $ROOT_FP" >&2
   exit 1
 fi
-if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "fp_not_the_enrolled_root" --state-dir "$AIRGAP_STATE" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>"$WORK_DIR/pin-conflict.err"; then
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "fp_not_the_enrolled_root" --state-dir "$AIRGAP_STATE" --accept-terms "$MANIFEST_SHA" --json >"$WORK_DIR/pin-conflict.out" 2>&1; then
   echo "ERROR: airgap verify accepted a fingerprint that conflicts with the anchored root" >&2
   exit 1
 fi
-if ! grep -q "anchored to project root" "$WORK_DIR/pin-conflict.err"; then
+if ! grep -Fq "project root fingerprint \`$ROOT_FP\` != expected \`fp_not_the_enrolled_root\`" "$WORK_DIR/pin-conflict.out"; then
   echo "ERROR: the conflicting fingerprint was refused for another reason:" >&2
-  cat "$WORK_DIR/pin-conflict.err" >&2
+  cat "$WORK_DIR/pin-conflict.out" >&2
   exit 1
 fi
 
