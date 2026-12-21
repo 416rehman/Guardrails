@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use grdr_windows_wire::wsl_frame::MAX_WSL_ENROLL_TOKEN_BYTES;
-use subtle::ConstantTimeEq;
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use zeroize::Zeroizing;
 
 use crate::WindowsSensorError;
@@ -133,20 +133,23 @@ impl WslEnrollmentTokenStore {
             return TokenRedemption::Rejected;
         };
         Self::drop_expired(&mut state, now);
-        let mut matched = None;
+        let mut found = Choice::from(0u8);
+        let mut matched: u64 = 0;
         for (index, issued) in state.issued.iter().enumerate() {
-            let same_len = issued.token.as_bytes().len() == presented.len();
-            let same_bytes = same_len && bool::from(issued.token.as_bytes().ct_eq(presented));
-            if same_bytes && issued.session_id == session_id {
-                matched = Some(index);
-            }
+            let same_bytes = issued.token.as_bytes().ct_eq(presented);
+            let same_session = issued.session_id.ct_eq(&session_id);
+            let hit = same_bytes & same_session;
+            let idx = u64::try_from(index).unwrap_or(0);
+            matched = u64::conditional_select(&matched, &idx, hit);
+            found |= hit;
         }
-        match matched {
-            Some(index) => {
-                state.issued.swap_remove(index);
-                TokenRedemption::Accepted
-            }
-            None => TokenRedemption::Rejected,
+        if bool::from(found)
+            && let Ok(idx) = usize::try_from(matched)
+        {
+            state.issued.swap_remove(idx);
+            TokenRedemption::Accepted
+        } else {
+            TokenRedemption::Rejected
         }
     }
 
@@ -156,6 +159,15 @@ impl WslEnrollmentTokenStore {
 
     pub fn issued_count(&self) -> usize {
         self.state.lock().map(|s| s.issued.len()).unwrap_or(0)
+    }
+
+    pub fn available_slots(&self) -> usize {
+        let Ok(mut state) = self.state.lock() else {
+            return 0;
+        };
+        Self::drop_expired(&mut state, Instant::now());
+        self.capacity
+            .saturating_sub(state.pending.len().saturating_add(state.issued.len()))
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, TokenState>, WindowsSensorError> {
