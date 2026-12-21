@@ -37,7 +37,9 @@ routes:
   artifacts:
     skills: [.codex/skills, $WORKSPACE/.codex/skills]
     plugins: []
-    rules: [.codex/AGENTS.md, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: .codex/AGENTS.md, mode: file}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: []
     subagents: []
     transcripts: [.codex/sessions]

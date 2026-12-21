@@ -13,6 +13,7 @@ Per-agent installers, managed-source probes and structural dialect translators (
 - No panic path in non-test code: inherits `[lints] workspace = true` (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing`, `unsafe_code = "forbid"`).
 - No `unsafe`: enforced via `#![forbid(unsafe_code)]`; OS process enumeration is injected via `ProcessSnapshotSource` from Layer 4 callers (`grdr-peer-os`).
 - Formats no text a person or an agent reads (`renders = "none"`).
+- What makes a skill, rule or plugin risky, and how each catalogue artifact route is read, are data (`packs/artifact-inspection/`, the route `mode` in `packs/catalogue/agents/*.yaml`), never patterns or path-suffix checks in Rust (`P14`).
 - Event names, tool names, matchers, routes, dialects, and SDKs are manifest data in `packs/catalogue/` and `packs/building-blocks/`, never hardcoded in Rust (`P14`).
 
 ## Allowed dependencies
@@ -25,7 +26,7 @@ Layers 0 to 2. Same-layer edges in `architecture.toml`: none (`ARCH-002`).
 Reads: none yet. Writes: none yet (first content #376). Logs: LogSafe only.
 
 ## Limits
-Bounds in contracts/limits.toml: none yet (contracts/limits.toml arrives with #279).
+Bounds in contracts/limits.toml: `packs.artifact_inspection_max_kb`, `packs.artifact_scan_max_mb` and `packs.artifact_scan_max_files` cap the inspection pack and the per-artifact bounds it declares.
 
 ## Do not
 - Link into a privileged program: its translators parse content, so the engine and the CLI link it (ARCH-004).

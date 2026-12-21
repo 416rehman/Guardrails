@@ -185,11 +185,18 @@ fn declared_control_files(agent: &AgentManifest) -> impl Iterator<Item = &String
         .config_paths
         .iter()
         .chain(&routes.mcp_config_paths)
-        .chain(&artifacts.rules)
-        .chain(&artifacts.skills)
-        .chain(&artifacts.commands)
-        .chain(&artifacts.subagents)
-        .chain(&artifacts.plugins)
+        .chain(
+            [
+                &artifacts.rules,
+                &artifacts.skills,
+                &artifacts.commands,
+                &artifacts.subagents,
+                &artifacts.plugins,
+            ]
+            .into_iter()
+            .flatten()
+            .map(|route| &route.path),
+        )
         .chain(admin.macos.iter())
         .chain(admin.linux.iter())
         .chain(admin.windows.iter())
