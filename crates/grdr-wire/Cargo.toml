@@ -34,5 +34,8 @@ zeroize = { workspace = true }
 grdr-model = { workspace = true, features = ["testkit"] }
 serde_json = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

@@ -153,4 +153,6 @@ extend google.protobuf.MethodOptions {
   bool mcp_exposed = 50005;
   // Catalogue permission (contracts/access/permissions.toml) a caller needs to invoke the method.
   string permission = 50006;
+  // Whether responses carry one-time secrets and must never be stored or replayed.
+  bool no_store = 50007;
 }

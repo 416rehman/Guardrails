@@ -209,6 +209,9 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         blobs.put(ctx, &tenant_path, &seg.bytes)?;
     }
 
+    // Manifest JSON holds metadata only (keys, counts, digests, timestamps) and stays
+    // plaintext for external audit and hash-chain verification; segments and archives are
+    // sealed with the lake KEK.
     blobs.put(
         ctx,
         &TenantPath::parse(ctx, &manifest_key)?,

@@ -103,6 +103,7 @@ jobs:
           python3 -I -B deploy/release/release_tools.py support-matrix --check-workflow .github/workflows/release.yml
           python3 -I -B deploy/release/release_tools.py check-fuzz-parity --targets security/fuzz-targets.toml --build-script .clusterfuzzlite/build.sh
           python3 -I -B deploy/release/test_release_tools.py -v
+          python3 -I -B deploy/qa/test_msix_hook_latency.py -v
           python3 -I -B deploy/release/test_ceremony_tools.py -v
           python3 -I -B deploy/release/ceremony_tools.py check-committed
           python3 -I -B deploy/release/ceremony_tools.py check-workflows
@@ -364,6 +365,65 @@ jobs:
           name: release-bin-${{ matrix.target }}-fips-${{ matrix.fips }}
           path: dist-out/
 
+  msix-bundle:
+    needs: [verify-tags, build-binaries]
+    name: Per-user MSIX bundle and App Installer file (docs/design/24 section 3)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - name: Check that the manifest and App Installer file render from the brand and distribution files
+        run: python3 -I -B deploy/release/release_tools.py render-msix-manifest --check
+      - name: Pack both architectures, bundle them and sign the bundle with a per-run test certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          BUNDLE_VER: ${{ needs.verify-tags.outputs.bundle_version }}
+        run: |
+          mkdir -p msix-in msix-out
+          gh run download "$RUN_ID" --name "release-bin-x86_64-pc-windows-msvc-fips-true" --dir msix-in
+          gh run download "$RUN_ID" --name "release-bin-aarch64-pc-windows-msvc-fips-false" --dir msix-in
+          python3 -I -B deploy/release/release_tools.py build-msix-bundle \
+            --version "$BUNDLE_VER" \
+            --target x86_64-pc-windows-msvc:true \
+            --target aarch64-pc-windows-msvc:false \
+            --archive-dir msix-in \
+            --out-dir msix-out
+      - name: Install the bundle for the runner user and hold grdr-hook to the Windows latency budget
+        run: |
+          shopt -s nullglob
+          bundle=(msix-out/*.msixbundle)
+          certificate=(msix-out/*-test-certificate.cer)
+          if [ "${#bundle[@]}" -ne 1 ] || [ "${#certificate[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one .msixbundle and one -test-certificate.cer in msix-out (got ${#bundle[@]} bundle(s), ${#certificate[@]} certificate(s))"
+            exit 1
+          fi
+          python3 -I -B deploy/qa/msix_hook_latency.py --bundle "${bundle[0]}" --certificate "${certificate[0]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-msix
+          path: msix-out/
+
   kernel-object:
     needs: verify-tags
     name: Build and sign the Linux kernel object (${{ matrix.arch }})
@@ -573,7 +633,7 @@ jobs:
           path: rebuild-out/
 
   manifest-and-advisories:
-    needs: [verify-tags, build-binaries, kernel-object, containers-and-helm, rebuilder]
+    needs: [verify-tags, build-binaries, msix-bundle, kernel-object, containers-and-helm, rebuilder]
     name: Sign multi-OS release, verify attestations, and assemble manifest
     runs-on: ubuntu-26.04
     timeout-minutes: 25
@@ -757,6 +817,23 @@ jobs:
             exit 1
           fi
           gh release upload "$BUNDLE_TAG" "${upload_files[@]}" --clobber
+      - name: Label an MSIX bundle without a platform signature in the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUNDLE_TAG: ${{ needs.verify-tags.outputs.bundle_tag }}
+        run: |
+          python3 -I -B deploy/release/release_tools.py render-install-notes \
+            --manifest bundle-dl/release-bundle/release-manifest.json \
+            --out install-notes.md
+          if [ -s install-notes.md ]; then
+            gh release view "$BUNDLE_TAG" --json body --jq .body > release-notes.md
+            if ! grep -qxF "$(head -n 1 install-notes.md)" release-notes.md; then
+              printf '\n' >> release-notes.md
+              cat install-notes.md >> release-notes.md
+              gh release edit "$BUNDLE_TAG" --notes-file release-notes.md
+            fi
+          fi
 
   tuf-build:
     needs: [verify-tags, rebuilder, manifest-and-advisories]

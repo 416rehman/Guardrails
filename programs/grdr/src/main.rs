@@ -35,6 +35,7 @@ mod enrol_tls;
 mod fs_safe;
 mod hook;
 mod import;
+mod intel;
 mod lineage;
 mod mcp_proxy;
 mod release_tuf;
@@ -369,6 +370,11 @@ pub(crate) enum Command {
     Console {
         #[command(subcommand)]
         action: cli_ops::ConsoleCommand,
+    },
+    /// Inspect, look up, import, export, or disable local threat intelligence packs.
+    Intel {
+        #[command(subcommand)]
+        action: intel::IntelCommand,
     },
 }
 

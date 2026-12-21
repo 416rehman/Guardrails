@@ -1,0 +1,6 @@
+    <Application Id="@APPLICATION_ID@" Executable="@EXECUTABLE@" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="@MULTIPLE_INSTANCES@">
+      <uap:VisualElements DisplayName="@APPLICATION_NAME@" Description="@DESCRIPTION@" BackgroundColor="transparent" Square150x150Logo="@LOGO@" Square44x44Logo="@LOGO@" AppListEntry="@APP_LIST_ENTRY@" />
+      <Extensions>
+@EXTENSIONS@
+      </Extensions>
+    </Application>

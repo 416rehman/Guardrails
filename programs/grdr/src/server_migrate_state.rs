@@ -127,6 +127,7 @@ fn copy_key_file(
     {
         return Err(io_err(format!("`{}` already exists.", dst.display())));
     }
+    sync_file_parent(dst)?;
     let copied = read(dst)?;
     Ok(ParityRecord {
         item: name.to_string(),
@@ -138,9 +139,19 @@ fn copy_key_file(
     })
 }
 
-/// Copies `src` to a new owner-only file at `dst`, hashing what it read, and syncs it.
+/// Copies `src` to a new owner-only file at `dst`, refusing symlinks or non-regular files,
+/// hashing what it read, and syncing both the file and its parent directory on Unix.
 fn stream_copy(src: &Path, dst: &Path, chunk_bytes: usize) -> Result<(u64, String), CodedError> {
-    let mut input = File::open(src).map_err(|e| source_err(src, &e))?;
+    grdr_peer_os::fs_open::check_no_ancestor_symlinks(src)
+        .map_err(|e| io_err(format!("Unsafe source path `{}`: {e}", src.display())))?;
+    grdr_peer_os::fs_open::check_no_ancestor_symlinks(dst)
+        .map_err(|e| io_err(format!("Unsafe target path `{}`: {e}", dst.display())))?;
+    let mut input = grdr_peer_os::fs_open::open_nofollow_file(
+        src,
+        grdr_peer_os::fs_open::OpenNofollowAccess::ReadOnly,
+        0,
+    )
+    .map_err(|e| io_err(format!("Failed opening `{}`: {e}", src.display())))?;
     let mut output = fs_safe::create_private_file(dst)
         .map_err(|e| io_err(format!("Failed creating `{}`: {e}", dst.display())))?;
     let mut hasher = Sha256Hasher::new();
@@ -160,7 +171,17 @@ fn stream_copy(src: &Path, dst: &Path, chunk_bytes: usize) -> Result<(u64, Strin
     output
         .sync_all()
         .map_err(|e| io_err(format!("Failed syncing `{}`: {e}", dst.display())))?;
+    sync_file_parent(dst)?;
     Ok((total, hasher.finalize_hex()))
+}
+
+fn sync_file_parent(dst: &Path) -> Result<(), CodedError> {
+    let parent = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    grdr_peer_os::fs_open::sync_parent_dir(parent)
+        .map_err(|e| io_err(format!("Failed syncing `{}`: {e}", parent.display())))
 }
 
 fn hash_file(path: &Path, chunk_bytes: usize) -> std::io::Result<(u64, String)> {
@@ -292,7 +313,7 @@ fn copy_tree(
     })
 }
 
-fn push_entry(transcript: &mut Sha256Hasher, rel: &Path, digest: &str) {
+pub(super) fn push_entry(transcript: &mut Sha256Hasher, rel: &Path, digest: &str) {
     transcript.update(rel.to_string_lossy().as_bytes());
     transcript.update(&[0]);
     transcript.update(digest.as_bytes());

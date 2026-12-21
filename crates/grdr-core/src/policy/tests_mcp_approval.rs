@@ -134,6 +134,7 @@ fn org_mode(rule_id: &str, mode: Mode) -> Vec<PolicyLayerSpec> {
             allow_list: BTreeSet::new(),
             timelock_seconds: None,
         }],
+        schedule_windows: Vec::new(),
     }]
 }
 
@@ -370,9 +371,9 @@ fn verdict_cache_key_distinguishes_provenance_and_attributes() {
     let mut claimed = approved.clone();
     claimed.provenance = ProvenanceSource::Claimed;
 
-    let k_approved = verdict_cache_key("h", 1, 1, &approved, &opts);
-    let k_unapproved = verdict_cache_key("h", 1, 1, &unapproved, &opts);
-    let k_claimed = verdict_cache_key("h", 1, 1, &claimed, &opts);
+    let k_approved = verdict_cache_key("h", 1, 1, None, &approved, &opts);
+    let k_unapproved = verdict_cache_key("h", 1, 1, None, &unapproved, &opts);
+    let k_claimed = verdict_cache_key("h", 1, 1, None, &claimed, &opts);
     assert_ne!(k_approved, k_unapproved);
     assert_ne!(k_approved, k_claimed);
 }

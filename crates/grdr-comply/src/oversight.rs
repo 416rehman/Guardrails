@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ComplyError, markdown_safe};
 
-const MIN_GROUP_SIZE_FOR_DISCLOSURE: usize = 5;
+pub const MIN_GROUP_SIZE_FOR_DISCLOSURE: usize = 5;
 const RUBBER_STAMP_MIN_DECIDED: u64 = 20;
 const RUBBER_STAMP_THRESHOLD_BP: u64 = 9_800;
 
