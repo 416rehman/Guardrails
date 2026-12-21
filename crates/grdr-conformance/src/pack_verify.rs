@@ -256,12 +256,14 @@ pub fn validate_live_packs(repo_root: &Path) -> Result<PackValidationSummary, Co
     let detections_dir = packs_dir.join("detections");
     let compliance_dir = packs_dir.join("compliance");
 
+    let essentials_pack_toml = read_regular_text(&essentials_dir.join("pack.toml"))?;
     let cedar_src = read_regular_text(&essentials_dir.join("rules").join("essentials.cedar"))?;
     for mode in [IdentityMode::Named, IdentityMode::Pseudonymous] {
         lint_cedar_policy_in_mode("grdr.essentials", &cedar_src, mode)
             .map_err(|e| conf_err("cedar-lint", &e.to_string()))?;
     }
     let ess_vectors = execute_essentials_vectors(
+        &essentials_pack_toml,
         &cedar_src,
         &essentials_dir.join("tests/essentials-vectors.yaml"),
     )?;
