@@ -44,7 +44,7 @@ mod suite {
             workspace_root: ws.clone(),
             ..AcpConductorConfig::default()
         };
-        let expected = ws.to_str().expect("utf8 ws").to_owned();
+        let expected = std::fs::canonicalize(&ws).expect("canonicalize ws");
 
         let fs_read = json!({
             "jsonrpc": "2.0",
@@ -68,7 +68,11 @@ mod suite {
         let recorded = client.attempts.lock().expect("lock").clone();
         assert_eq!(recorded.len(), 2);
         for attempt in recorded {
-            assert_eq!(attempt.attributes.get("cwd"), Some(&expected));
+            let cwd = attempt.attributes.get("cwd").expect("cwd attribute");
+            assert_eq!(
+                std::fs::canonicalize(cwd).expect("canonicalize cwd"),
+                expected
+            );
         }
 
         let _ = std::fs::remove_dir_all(&ws);
