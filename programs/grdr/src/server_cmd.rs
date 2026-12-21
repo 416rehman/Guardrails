@@ -205,6 +205,7 @@ pub fn handle_server_command(cmd: ServerCommand) -> ExitCode {
                     allow_patterns: allow,
                     mirrors,
                     update_sources: Vec::new(),
+                    endpoints: grdr_wire::install_settings::InstallEndpoints::default(),
                     server_origin: None,
                     export_sinks: sinks,
                     updates_enabled: false,

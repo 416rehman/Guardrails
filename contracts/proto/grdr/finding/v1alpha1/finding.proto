@@ -53,7 +53,24 @@ message Observable {
   reserved 900 to 999;
 }
 
-// Scoped, owned finding suppression record with mandatory expiration (D-54).
+// Narrowing match scope for a rule suppression; at least one field must be set.
+message SuppressionScope {
+  // Specific file path, host, command token, or other indicator to suppress.
+  optional string observable = 1 [
+    (grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT,
+    (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_ARGUMENT,
+    (grdr.common.v1alpha1.sealable) = true
+  ];
+  // Specific agent type or harness identifier.
+  optional string agent_type = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Specific device or workspace group identifier.
+  optional string group_id = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Specific endpoint device identifier.
+  optional string device_id = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Scoped, owned rule suppression record with mandatory expiration (D-54).
 message Suppression {
   // Unique suppression identifier.
   string suppression_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
@@ -67,6 +84,22 @@ message Suppression {
   string justification = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   // Mandatory expiry timestamp (suppressions never last forever).
   google.protobuf.Timestamp expires_at = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Owning organisation identifier.
+  string org_id = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Explicit narrowing match scope (observable, agent type, group, or device).
+  SuppressionScope scope = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Creation timestamp.
+  google.protobuf.Timestamp created_at = 9 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Most recent renewal timestamp, when renewed.
+  google.protobuf.Timestamp renewed_at = 10 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Number of audited renewals recorded for this suppression.
+  uint32 renewal_count = 11 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Count of detection matches suppressed while active.
+  uint64 suppressed_count = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Latest timestamp when this suppression matched a detection event.
+  google.protobuf.Timestamp last_matched_at = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Independent approver pseudonym when distinct approval is recorded.
+  optional string approver_id = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
   reserved 900 to 999;
 }
 

@@ -3,7 +3,7 @@
 
 #![deny(clippy::arithmetic_side_effects)]
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read as _;
 use std::os::windows::io::AsHandle as _;
 use std::path::Path;
@@ -11,11 +11,125 @@ use std::path::Path;
 use grdr_wire::hook_spool::{HOOK_OFFLINE_DROPS_MAX_BYTES, HOOK_OFFLINE_ROTATE_OVERHEAD_BYTES};
 
 use crate::PeerError;
+use crate::fs_open::is_reparse_or_symlink;
 use crate::fs_open_win::{
-    FileDisposition, WinHandleIdentity, open_nofollow_new_private_tmp, windows_handle_identity,
-    windows_rename_handle_into_dir, windows_set_dispose_on_close,
+    ClaimHandleAccess, FileDisposition, WinHandleIdentity, open_nofollow_claim_file_exclusive,
+    open_nofollow_new_private_tmp, windows_handle_identity, windows_rename_handle_into_dir,
+    windows_set_dispose_on_close,
 };
+use crate::hook_spool_fs::verify_open_dropbox_claim_file_owner;
 use crate::win_spool_acl::set_windows_protected_spool_acl;
+
+pub(crate) fn precheck_required_regular_file(path: &Path) -> Result<bool, PeerError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_reparse_or_symlink(&meta) || !meta.is_file() {
+                return Err(PeerError::PathUnsafe(format!(
+                    "spool entry {} is a symlink, reparse point, or non-regular file",
+                    path.display()
+                )));
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(PeerError::PathUnsafe(format!(
+            "stat spool entry {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
+pub(crate) fn check_optional_regular_file(path: &Path) -> Result<(), PeerError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if is_reparse_or_symlink(&meta) || !meta.is_file() => {
+            Err(PeerError::PathUnsafe(format!(
+                "spool entry {} is a symlink, reparse point, or non-regular file",
+                path.display()
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(PeerError::PathUnsafe(format!(
+            "stat spool entry {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
+pub(crate) fn open_and_verify_claim_file(
+    path: &Path,
+    src_dir_id: &WinHandleIdentity,
+    expected_leaf: &str,
+    protected: bool,
+) -> Result<Option<(File, String)>, PeerError> {
+    let Some(file) = open_verified_regular_handle(
+        path,
+        ClaimHandleAccess::ReadClaim,
+        src_dir_id,
+        expected_leaf,
+    )?
+    else {
+        return Ok(None);
+    };
+    let owner_key = verify_open_dropbox_claim_file_owner(&file, protected)?;
+    Ok(Some((file, owner_key)))
+}
+
+pub(crate) fn clear_stale_pending_file(
+    path: &Path,
+    dst_dir_id: &WinHandleIdentity,
+    expected_leaf: &str,
+) -> Result<(), PeerError> {
+    let Some(file) = open_verified_regular_handle(
+        path,
+        ClaimHandleAccess::DisposeOnly,
+        dst_dir_id,
+        expected_leaf,
+    )?
+    else {
+        return Ok(());
+    };
+    windows_set_dispose_on_close(&file, FileDisposition::DeleteOnClose)?;
+    drop(file);
+    Ok(())
+}
+
+fn open_verified_regular_handle(
+    path: &Path,
+    access: ClaimHandleAccess,
+    dir_id: &WinHandleIdentity,
+    expected_leaf: &str,
+) -> Result<Option<File>, PeerError> {
+    let Some(file) = open_nofollow_claim_file_exclusive(path, access)? else {
+        return Ok(None);
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| PeerError::PathUnsafe(format!("stat claim handle failed: {e}")))?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        return Err(PeerError::PathUnsafe(
+            "spool claim entry is a directory, symlink, or reparse point".to_string(),
+        ));
+    }
+    let id = windows_handle_identity(&file)?;
+    if !id.is_regular_non_reparse_file() {
+        return Err(PeerError::PathUnsafe(
+            "spool claim handle is a directory or reparse point".to_string(),
+        ));
+    }
+    if matches!(access, ClaimHandleAccess::ReadClaim) && id.n_number_of_links != 1 {
+        return Err(PeerError::PathUnsafe(format!(
+            "spool claim handle has link count {}, expected 1",
+            id.n_number_of_links
+        )));
+    }
+    if !id.matches_parent_and_leaf(dir_id, expected_leaf) {
+        return Err(PeerError::PathUnsafe(
+            "spool claim handle final path disagrees with pinned directory".to_string(),
+        ));
+    }
+    Ok(Some(file))
+}
 
 pub(crate) fn commit_protected_ingest_copies(
     state_dir: &Path,

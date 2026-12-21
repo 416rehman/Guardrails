@@ -326,6 +326,11 @@ fn is_allowed_bucket_owner_for(
         || owner_token.is_some_and(|tok| is_bucket_privileged_trustee_for(tok, identities))
 }
 
+pub(crate) fn is_bucket_owner_sid_privileged(owner_sid: &str) -> Result<bool, PeerError> {
+    let identities = DeclaredWindowsIdentities::embedded().map_err(PeerError::Unverifiable)?;
+    Ok(is_bucket_privileged_trustee_for(owner_sid, identities))
+}
+
 pub(crate) fn inspect_windows_bucket_owner(
     handle: BorrowedHandle<'_>,
     expected_sid: &str,
@@ -444,9 +449,9 @@ pub(crate) fn validate_dropbox_dir_dacl_sddl_for(
     unsafe_code,
     reason = "Win32 GetFileInformationByHandle inspects link count and reparse attributes on open HANDLE"
 )]
-pub(crate) fn verify_windows_dropbox_claim_file(
+pub(crate) fn verify_windows_dropbox_claim_file_owner(
     handle: BorrowedHandle<'_>,
-) -> Result<(), PeerError> {
+) -> Result<String, PeerError> {
     let raw = handle.as_raw_handle() as HANDLE;
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(PeerError::PathUnsafe(
@@ -472,7 +477,8 @@ pub(crate) fn verify_windows_dropbox_claim_file(
     }
     let sec = query_handle_security_sddl(handle)?;
     let owner_token = parse_owner_sddl_token(&sec.owner_sddl);
-    validate_dropbox_claim_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, owner_token)
+    validate_dropbox_claim_dacl_sddl(&sec.dacl_sddl, &sec.owner_sid, owner_token)?;
+    Ok(sec.owner_sid)
 }
 
 pub(crate) fn validate_dropbox_claim_dacl_sddl(
@@ -808,7 +814,9 @@ mod tests {
         .expect("open claim file");
         set_windows_protected_spool_acl(claim_file.as_handle(), false, &extra)
             .expect("set claim acl");
-        verify_windows_dropbox_claim_file(claim_file.as_handle()).expect("verify claim acl");
+        let claim_owner = verify_windows_dropbox_claim_file_owner(claim_file.as_handle())
+            .expect("verify claim acl");
+        assert!(!claim_owner.is_empty());
 
         drop(claim_file);
         drop(bucket_open);
