@@ -52,6 +52,7 @@ pub(crate) fn append_finding_jsonl(
         open_nofollow_append_create(&path).map_err(|e| format!("open findings log: {e}"))?;
     file.write_all(payload)
         .and_then(|()| file.write_all(b"\n"))
+        .and_then(|()| file.sync_all())
         .map_err(|e| format!("write finding entry: {e}"))
 }
 

@@ -2446,6 +2446,7 @@ dependencies = [
  "grdr-fastpath",
  "grdr-ipc-os",
  "grdr-llm-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
@@ -3086,6 +3087,7 @@ dependencies = [
  "grdr-llm-proto",
  "grdr-mcp-proto",
  "grdr-mcp-relay",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-peer-os",
@@ -3153,6 +3155,7 @@ dependencies = [
  "grdr-schema",
  "grdr-strings",
  "serde",
+ "toml",
 ]
 
 [[package]]
@@ -3244,6 +3247,8 @@ dependencies = [
  "jiff 1.1.0",
  "serde",
  "serde_json",
+ "toml",
+ "url",
  "zeroize",
 ]
 
@@ -3287,6 +3292,7 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-mcp-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-os-service",
@@ -3811,6 +3817,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
  "zeroize",
 ]
 

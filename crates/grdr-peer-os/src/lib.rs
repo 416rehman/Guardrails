@@ -11,6 +11,7 @@ mod fs_open_trust;
 #[cfg(windows)]
 mod fs_open_win;
 mod hook_spool_claim;
+mod hook_spool_claim_owner;
 #[cfg(windows)]
 mod hook_spool_claim_win;
 #[cfg(windows)]
