@@ -22,7 +22,17 @@ cargo run -p grdr-hook -- --action file.write --target .claude/settings.json --a
 
 `--event` names the agent event the hook entry is installed for, such as `PreToolUse`; `grdr hook install` writes it into every entry. It fixes whether the check runs before or after the action: an entry installed for a pre-action event is always checked as pre-action, even if the payload names a post-action event, so it never takes the offline allow that post-action events get.
 
-Other options: `--session-id`, `--socket` (the daemon endpoint), `--state-dir`, `--strict`, and `--native-messaging` for the browser extension.
+Other options: `--session-id`, `--socket` (the daemon endpoint), `--state-dir`, `--strict`, and `--native-messaging`, which reads each hook event as one length-prefixed message instead of plain text.
+
+## Browser native host
+
+A browser starts `grdr-hook` as the `grdr.browser` native messaging host when the Guardrails extension connects, passing the extension's identity: an origin such as `chrome-extension://<id>/` on Chrome and Edge (with `--parent-window=<handle>` on Windows), or the manifest path and extension ID on Firefox. No flag is needed. The host stays running for the browser session, reads the extension's `hello`, `decide` and `event` messages (a 4-byte little-endian length, then JSON) from standard input, and relays them to the daemon over the same local socket or pipe hooks use.
+
+- Before it reads anything, it checks the extension's identity against `browser-extensions.allowlist` in its state directory. The daemon signs that list with the same key as the floor file, and the host refuses a list it cannot verify. An extension that is not listed gets exit code 2 and `GRDR-HOOK-0010`, and the host never connects to the daemon.
+- The `hello` reply carries the daemon's identity, the policy revision and digest, and whether a degraded extension must fail closed, all signed by the daemon, plus the person's language when the host's environment names one.
+- A `decide` answer comes from the daemon within the budget the extension asks for, held to `endpoint.latency_ms.shim_hang_max` less the watchdog margin. If the daemon cannot answer, the host decides from the signed floor file and records the decision in the offline spool like any hook.
+- An `event` is recorded by the daemon as a claimed action with control point `browser`.
+- If the daemon cannot be reached for the `hello`, the host exits with `GRDR-HOOK-0011`. The extension then runs on its own floor and retries with a growing delay.
 
 ## What it does
 

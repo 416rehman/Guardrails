@@ -374,6 +374,67 @@ async fn ingest_trace_uses_device_evidence_instead_of_declared_provenance() {
 }
 
 #[tokio::test]
+async fn a_browser_event_reaches_the_event_api_with_control_point_browser() {
+    use grdr_model::proto_conv::attempt_to_proto;
+    use grdr_model::{ActionAttempt, ControlPoint, ProvenanceSource};
+    use grdr_proto::api::verdict::IngestBatchResponse;
+    use serde_json::json;
+
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "browser-origin");
+    endpoint.enrol(&app, &state, "browser-endpoint").await;
+    let attempt = ActionAttempt {
+        id: "att-browser-1".into(),
+        session_id: "sess-browser-chrome-test".into(),
+        device_id: endpoint.id.clone(),
+        agent_name: "browser-chrome".into(),
+        control_point: ControlPoint::Browser,
+        target: "chat.example.test".into(),
+        provenance: ProvenanceSource::Claimed,
+        timestamp: jiff::Timestamp::now(),
+        ..Default::default()
+    };
+    let (status, value) = crate::device_auth_tests::post(
+        &app,
+        endpoint.request(
+            grdr_wire::device_request::INGEST_PATH,
+            &json!({
+                "deviceId": endpoint.id,
+                "attempts": [attempt_to_proto(&attempt)],
+                "receipts": [],
+            }),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let ingested: IngestBatchResponse = serde_json::from_value(value).unwrap();
+    assert_eq!(ingested.accepted, 1);
+
+    let (status, detail): (_, GetSessionResponse) = rpc_post_json(
+        &app,
+        "/grdr.api.activity.v1alpha1.SessionService/GetSession",
+        &GetSessionRequest {
+            id: "sess-browser-chrome-test".into(),
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let [step] = detail.attempts.as_slice() else {
+        panic!(
+            "expected one browser attempt, got {}",
+            detail.attempts.len()
+        );
+    };
+    assert_eq!(step.id, "att-browser-1");
+    assert_eq!(
+        step.control_point,
+        grdr_proto::common::ControlPoint::Browser as i32
+    );
+}
+
+#[tokio::test]
 async fn aip158_sealed_pagination_and_aip160_filtering() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let app = routes::build_router(state.clone(), None);
@@ -1567,18 +1628,18 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     std::fs::create_dir_all(&contract_dir).unwrap();
     let db_path = contract_dir.join("relational.sqlite3");
     const NEXT_EXPAND: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 9,
-        name: "0009_expand_future",
+        version: 10,
+        name: "0010_expand_future",
         phase: grdr_ports::MigrationPhase::Expand,
         release: "0.2.0",
         requires: 0,
     };
     const NEXT_CONTRACT: grdr_ports::MigrationStep = grdr_ports::MigrationStep {
-        version: 10,
-        name: "0010_contract_future",
+        version: 11,
+        name: "0011_contract_future",
         phase: grdr_ports::MigrationPhase::Contract,
         release: "0.3.0",
-        requires: 9,
+        requires: 10,
     };
     let mut future = grdr_rel_sqlite::SQLITE_MIGRATIONS.to_vec();
     future.push(grdr_ports::DialectMigration {

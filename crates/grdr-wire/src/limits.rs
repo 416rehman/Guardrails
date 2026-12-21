@@ -124,6 +124,10 @@ pub struct EmbeddedLimits {
     pub hook_offline_write_max_attempts: usize,
     pub hook_offline_lock_timeout_ms: u64,
     pub hook_offline_lock_poll_ms: u64,
+    pub browser_field_max_bytes: usize,
+    pub browser_url_path_max_bytes: usize,
+    pub browser_list_max_items: usize,
+    pub browser_event_dedup_max: usize,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -295,6 +299,10 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         hook_offline_write_max_attempts: cfg.endpoint.hook.offline_write_max_attempts,
         hook_offline_lock_timeout_ms: cfg.endpoint.hook.offline_lock_timeout_ms,
         hook_offline_lock_poll_ms: cfg.endpoint.hook.offline_lock_poll_ms,
+        browser_field_max_bytes: cfg.endpoint.hook.browser_field_max_bytes,
+        browser_url_path_max_bytes: cfg.endpoint.hook.browser_url_path_max_bytes,
+        browser_list_max_items: cfg.endpoint.hook.browser_list_max_items,
+        browser_event_dedup_max: cfg.endpoint.hook.browser_event_dedup_max,
     })
 }
 
@@ -354,6 +362,22 @@ mod tests {
         assert_eq!(
             limits.hook_offline_lock_poll_ms,
             contract.endpoint.hook.offline_lock_poll_ms
+        );
+        assert_eq!(
+            limits.browser_field_max_bytes,
+            contract.endpoint.hook.browser_field_max_bytes
+        );
+        assert_eq!(
+            limits.browser_url_path_max_bytes,
+            contract.endpoint.hook.browser_url_path_max_bytes
+        );
+        assert_eq!(
+            limits.browser_list_max_items,
+            contract.endpoint.hook.browser_list_max_items
+        );
+        assert_eq!(
+            limits.browser_event_dedup_max,
+            contract.endpoint.hook.browser_event_dedup_max
         );
     }
 }

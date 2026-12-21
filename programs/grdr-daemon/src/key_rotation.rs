@@ -12,7 +12,7 @@ use grdr_model::{FleetKeyRotation, KeyPurpose, RotationError, TrustedKeyInfo};
 use grdr_wire::limits::EmbeddedLimits;
 use jiff::Timestamp;
 
-const CODE_DAEMON_KEY_ROTATION: &str = "GRDR-DAEM-0023";
+const CODE_DAEMON_KEY_ROTATION: &str = "GRDR-DAEM-0026";
 
 /// What a statement that holds does to the keys the device trusts.
 #[derive(Debug, Clone, PartialEq, Eq)]
