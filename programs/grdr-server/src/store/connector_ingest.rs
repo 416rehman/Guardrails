@@ -11,7 +11,9 @@ use grdr_model::{
 use jiff::Timestamp;
 
 use super::decision_state::trim_retained;
+use super::rule_tunables::tuned_session_rules;
 use super::surfaces_holds::push_compliance_audit;
+use super::surfaces_suppressions::finding_is_suppressed;
 use super::{AppState, MAX_RETAINED_EVENTS};
 
 const OBSERVED_TITLE_PREFIX: &str = "Observed: ";
@@ -54,6 +56,7 @@ impl AppState {
                             self.org_id().as_str(),
                         )
                         .to_owned();
+                    state.tuned_rules = tuned_session_rules(&guard, &org_id, &attempt.device_id);
                     let packs = guard.packs_for(&org_id).to_vec();
                     let kill_switch = guard.kill_switch_for(&org_id).clone();
                     policy::evaluate_with_session(
@@ -69,9 +72,18 @@ impl AppState {
                 if let Some(finding) = detect::finding_from_receipt(&judged, &attempt.device_name)
                     && !guard.findings.iter().any(|f| f.id == finding.id)
                 {
-                    let mut finding = finding;
-                    finding.title = format!("{OBSERVED_TITLE_PREFIX}{}", finding.title);
-                    guard.findings.insert(0, finding);
+                    let org_id = guard
+                        .org_for_record(
+                            &attempt.session_id,
+                            &attempt.device_id,
+                            self.org_id().as_str(),
+                        )
+                        .to_owned();
+                    if !finding_is_suppressed(&mut guard, &org_id, &finding, now) {
+                        let mut finding = finding;
+                        finding.title = format!("{OBSERVED_TITLE_PREFIX}{}", finding.title);
+                        guard.findings.insert(0, finding);
+                    }
                 }
                 let mut receipt = judged;
                 keep_as_observed(&mut receipt);

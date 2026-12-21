@@ -410,6 +410,8 @@ pub(super) fn validate_restored_state(s: &DetectState) -> Result<(), DetectError
         || s.hook_last_seen_sec.len() > MAX_ENGINE_LINEAGES
         || s.sensor_exec_without_hook.len() > MAX_ENGINE_LINEAGES
         || s.sensor_exec_last_seen_sec.len() > MAX_ENGINE_LINEAGES
+        || s.suppressed_counts.len()
+            > crate::detect::suppression::detect_tuning_limits().suppression_max_per_org
     {
         return Err(DetectError::StateRestore(
             "restored engine state exceeds global map bounds".into(),

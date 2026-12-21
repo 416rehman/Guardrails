@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::device_audit::keep_within_budgets;
+use super::surfaces_suppressions::finding_is_suppressed;
 use super::{MAX_RETAINED_EVENTS, StoreData};
 
 pub(crate) fn record_attempt_and_receipt(
@@ -80,7 +81,9 @@ pub(crate) fn record_receipt_side_effects(
         );
     }
 
-    if let Some(finding) = detect::finding_from_receipt(receipt, device_name) {
+    if let Some(finding) = detect::finding_from_receipt(receipt, device_name)
+        && !finding_is_suppressed(guard, org_id, &finding, now)
+    {
         guard.findings.insert(0, finding);
     }
 }

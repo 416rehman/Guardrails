@@ -287,6 +287,29 @@ impl DetectHost {
             raised.push(finding);
         }
 
+        let org_suppressions: Vec<grdr_model::Suppression> = data
+            .respond
+            .suppressions
+            .iter()
+            .filter(|s| s.org_id == org_id)
+            .cloned()
+            .collect();
+        let org_tunables: Vec<grdr_core::detect::tunables::TunableLayerOverride> = data
+            .detections
+            .tunable_overrides
+            .iter()
+            .filter(|o| o.org_id == org_id)
+            .cloned()
+            .collect();
+        let org_device_groups = data.all_device_groups_for_org(org_id);
+        {
+            let tuning = cached.engine.tuning_mut();
+            tuning.set_clock_now(clock.now);
+            tuning.set_suppressions(org_suppressions);
+            tuning.set_tunable_overrides(org_tunables);
+            tuning.device_groups = org_device_groups;
+        }
+
         let latest_believed = clock
             .now
             .as_second()
@@ -331,6 +354,19 @@ impl DetectHost {
         }
         let mut tick = DetectOutput::default();
         cached.engine.on_tick(clock.now, &mut tick);
+
+        for updated in &cached.engine.tuning().suppressions {
+            if let Some(slot) =
+                data.respond.suppressions.iter_mut().find(|s| {
+                    s.org_id == updated.org_id && s.suppression_id == updated.suppression_id
+                })
+            {
+                slot.suppressed_count = slot.suppressed_count.max(updated.suppressed_count);
+                if updated.last_matched_at.is_some() {
+                    slot.last_matched_at = updated.last_matched_at;
+                }
+            }
+        }
 
         org.engine = cached.engine.snapshot();
         let now_sec = clock.now.as_second();

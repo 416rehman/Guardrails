@@ -31,6 +31,8 @@ mod lease;
 mod open;
 #[path = "persistence_snapshot.rs"]
 mod snapshot;
+#[path = "persistence_tuning.rs"]
+mod tuning;
 
 pub(crate) use keys::destroy_secrets as destroy_organisation_secrets;
 pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig, LeaseStart};

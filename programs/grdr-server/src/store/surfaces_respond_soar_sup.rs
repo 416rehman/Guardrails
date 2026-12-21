@@ -1,35 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Server-side time-bounded finding suppressions and crash-safe SOAR orchestration (`docs/design/18`).
+//! Server-side crash-safe SOAR orchestration (`docs/design/18`).
 
-use grdr_core::detect::kill_switch::server_operational_limits;
 use grdr_core::detect::response::KillSwitchScope;
-use grdr_model::error::{CODE_CONFLICT, CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_STEP_UP};
+use grdr_model::error::{CODE_CONFLICT, CODE_POLICY_STEP_UP};
 use grdr_model::{CodedError, Device};
 
 use crate::store::AppState;
-use crate::store::surfaces_respond_hunts::record_belongs_to_org;
 use crate::store::surfaces_respond_playbooks::{
     ExecutionPrincipal, PlaybookAdvanceCtx, PlaybookMode, PlaybookPromotionProof,
     PlaybookRunJournal, PlaybookRunState, SoarPlaybookSpec, StepAdvanceOutcome,
     advance_next_pending_step, apply_blast_radius_drop, compute_soar_fleet_share_bp,
     initialize_or_validate_journal, verify_and_build_promotion_proof,
 };
-use crate::store::surfaces_respond_triage::{FindingSuppression, SuppressionStatus};
-
-const DAY_SECS: i64 = 86_400;
-const MAX_SUPPRESSION_WINDOW_DAYS: i64 = 30;
-
-pub struct ApproveSuppressionRequest<'a> {
-    pub org_id: &'a str,
-    pub suppression_id: &'a str,
-    pub finding_id: &'a str,
-    pub author_id: &'a str,
-    pub approver_id: &'a str,
-    pub expires_at_sec: i64,
-    pub now_sec: i64,
-}
 
 pub struct PromotePlaybookRequest<'a> {
     pub org_id: &'a str,
@@ -51,142 +35,6 @@ pub struct RunPlaybookRequest {
 }
 
 impl AppState {
-    pub async fn respond_approve_suppression(
-        &self,
-        req: ApproveSuppressionRequest<'_>,
-    ) -> Result<FindingSuppression, CodedError> {
-        if req.org_id.trim().is_empty()
-            || req.suppression_id.trim().is_empty()
-            || req.finding_id.trim().is_empty()
-        {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                "suppression requires org_id, suppression_id, and finding_id",
-                "Provide non-empty identifiers.",
-            ));
-        }
-        if req.author_id.trim().is_empty()
-            || req.approver_id.trim().is_empty()
-            || req
-                .author_id
-                .trim()
-                .eq_ignore_ascii_case(req.approver_id.trim())
-        {
-            return Err(CodedError::new(
-                CODE_POLICY_STEP_UP,
-                "suppression requires distinct second-person approver (cannot self-approve)",
-                "Route suppression to a second operator.",
-            ));
-        }
-        let cfg = server_operational_limits().map_err(|err| {
-            CodedError::new(
-                CODE_CONFLICT,
-                format!("operational limits unavailable: {err}"),
-                "Restore contracts/limits.toml.",
-            )
-        })?;
-        let max_suppressions = usize::try_from(cfg.max_devices_default).unwrap_or(10_000);
-        let max_secs = MAX_SUPPRESSION_WINDOW_DAYS.saturating_mul(DAY_SECS);
-        if req.expires_at_sec <= req.now_sec
-            || req.expires_at_sec.saturating_sub(req.now_sec) > max_secs
-        {
-            return Err(CodedError::new(
-                CODE_INVALID_INPUT,
-                "suppression expiry must be positive and <= 30 days",
-                "Specify bounded expiry <= 30 days.",
-            ));
-        }
-        let mut guard = self.inner.write().await;
-        guard
-            .respond
-            .suppressions
-            .retain(|s| s.status == SuppressionStatus::Active && s.expires_at_sec > req.now_sec);
-        if guard.respond.suppressions.len() >= max_suppressions {
-            return Err(CodedError::new(
-                CODE_CONFLICT,
-                "active suppression capacity reached",
-                "Expire older suppressions before adding more.",
-            ));
-        }
-        if guard
-            .respond
-            .suppressions
-            .iter()
-            .any(|s| s.suppression_id == req.suppression_id)
-        {
-            return Err(CodedError::new(
-                CODE_CONFLICT,
-                "duplicate suppression_id",
-                "Use unique suppression_id.",
-            ));
-        }
-        if guard.respond.suppressions.iter().any(|s| {
-            s.org_id == req.org_id
-                && s.finding_id == req.finding_id
-                && s.status == SuppressionStatus::Active
-                && s.expires_at_sec > req.now_sec
-        }) {
-            return Err(CodedError::new(
-                CODE_CONFLICT,
-                "overlapping active suppression already exists for finding",
-                "Wait for active suppression expiry or expire it before adding another.",
-            ));
-        }
-        let target = guard
-            .findings
-            .iter()
-            .find(|f| f.id == req.finding_id)
-            .ok_or_else(|| {
-                CodedError::new(CODE_NOT_FOUND, "finding not found", "Check finding_id.")
-            })?;
-        if !record_belongs_to_org(
-            req.org_id,
-            &target.session_id,
-            &target.device_id,
-            &guard.respond.session_orgs,
-            &guard.respond.device_orgs,
-        ) {
-            return Err(CodedError::new(
-                CODE_NOT_FOUND,
-                "finding not accessible inside tenant org_id",
-                "Verify finding belongs to active org_id.",
-            ));
-        }
-        let sup = FindingSuppression {
-            suppression_id: req.suppression_id.to_owned(),
-            org_id: req.org_id.to_owned(),
-            finding_id: req.finding_id.to_owned(),
-            author_id: req.author_id.trim().to_owned(),
-            approver_id: Some(req.approver_id.trim().to_owned()),
-            prior_lifecycle: target.lifecycle,
-            expires_at_sec: req.expires_at_sec,
-            status: SuppressionStatus::Active,
-        };
-        guard.respond.suppressions.push(sup.clone());
-        self.persist_store(&mut guard)?;
-        Ok(sup)
-    }
-
-    pub async fn respond_expire_suppressions(
-        &self,
-        org_id: &str,
-        now_sec: i64,
-    ) -> Result<usize, CodedError> {
-        let mut guard = self.inner.write().await;
-        let mut expired: usize = 0;
-        for sup in &mut guard.respond.suppressions {
-            if sup.org_id == org_id
-                && sup.status == SuppressionStatus::Active
-                && sup.expires_at_sec <= now_sec
-            {
-                sup.status = SuppressionStatus::Expired;
-                expired = expired.saturating_add(1);
-            }
-        }
-        self.persist_store(&mut guard)?;
-        Ok(expired)
-    }
-
     pub async fn respond_promote_playbook_to_live(
         &self,
         req: PromotePlaybookRequest<'_>,

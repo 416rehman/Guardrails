@@ -96,10 +96,7 @@ impl Engine {
             let _ = self.allocate_session_slot(&child_session_id, now);
         }
         let sub = {
-            let parent = self
-                .sessions
-                .entry(parent_session_id.clone())
-                .or_insert_with(|| SessionRuleState::new(parent_session_id.clone()));
+            let parent = self.session_entry(parent_session_id.clone());
             parent
                 .taint
                 .spawn_quarantined_child(
@@ -118,10 +115,7 @@ impl Engine {
                 detail: "session table saturated before registering child session".into(),
             });
         }
-        let child_state = self
-            .sessions
-            .entry(child_session_id.clone())
-            .or_insert_with(|| SessionRuleState::new(child_session_id.clone()));
+        let child_state = self.session_entry(child_session_id.clone());
         child_state
             .taint
             .quarantined_children
@@ -167,10 +161,7 @@ impl Engine {
                 detail: "session table saturated before binding baseline".into(),
             });
         }
-        let entry = self
-            .sessions
-            .entry(session_id.clone())
-            .or_insert_with(|| SessionRuleState::new(session_id.clone()));
+        let entry = self.session_entry(session_id.clone());
         entry.bind_workspace_baseline(tracker);
         if entry.breaker_state == MassChangeBreakerState::TrippedPausedForRestore {
             self.bump_session_epoch(&session_id, now);
@@ -194,10 +185,7 @@ impl Engine {
                 detail: "invalid session or capacity exhausted for declassification grant".into(),
             });
         }
-        let entry = self
-            .sessions
-            .entry(sid.clone())
-            .or_insert_with(|| SessionRuleState::new(sid));
+        let entry = self.session_entry(sid.clone());
         entry
             .taint
             .issue_declassification_grant(grant)
