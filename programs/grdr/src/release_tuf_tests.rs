@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::SigningKeypairExt as _;
-use grdr_ports::dist::{DistManifest, load_embedded_dist_manifest};
+use grdr_ports::dist::{DistManifest, DistSourceRole, load_embedded_dist_manifest};
 use grdr_ports::dist_target::TargetFile;
 use grdr_schema::limits::ReleaseTufLimits;
 use grdr_update::{
@@ -129,9 +129,10 @@ fn target_artefact(
 ) -> ManifestArtefact {
     let sha256 = canonical_sha256(bytes);
     let source = dist
-        .update_sources
+        .updates
+        .sources
         .iter()
-        .find(|s| s.role == "targets")
+        .find(|s| s.role == DistSourceRole::Targets)
         .unwrap();
     let uri = source
         .target_url(&TargetFile {

@@ -15,6 +15,7 @@ use crate::install_settings::{
 };
 use crate::install_settings_toml::{
     is_existing_bounded_regular_file, is_existing_regular_file, is_safe_path_str,
+    project_root_candidates_with_cfg_dir, push_anchored_candidate, push_unique_path,
 };
 use crate::peer_auth::Profile;
 
@@ -114,7 +115,8 @@ pub fn install_config_candidates(
         .collect()
 }
 
-/// Candidate `project-root.json` paths ordered from OS protected config dir to `data_dir`.
+/// Candidate `project-root.json` paths ordered with OS-protected `cfg_dir/project-root.json`
+/// authoritative ahead of any anchored explicit or `data_dir` fallback.
 #[must_use]
 pub fn project_root_candidates(
     profile: InstallProfile,
@@ -123,21 +125,18 @@ pub fn project_root_candidates(
     settings: &InstallSettings,
 ) -> Vec<PathBuf> {
     let custom_dir = is_custom_data_dir(profile, platform, data_dir);
-    let mut out = Vec::new();
-    if let Some(explicit) = settings.project_root_path.as_ref()
-        && (!custom_dir || profile == InstallProfile::User || explicit.starts_with(data_dir))
-    {
-        out.push(explicit.clone());
-    }
-    if !custom_dir && let Some(cfg_dir) = os_config_dir(profile, platform, &DirEnv::from_process())
-    {
-        out.push(cfg_dir.join(PROJECT_ROOT_FILENAME));
-    }
-    let data_candidate = data_dir.join(PROJECT_ROOT_FILENAME);
-    if !out.contains(&data_candidate) {
-        out.push(data_candidate);
-    }
-    out
+    let cfg_dir = if !custom_dir {
+        os_config_dir(profile, platform, &DirEnv::from_process())
+    } else {
+        None
+    };
+    project_root_candidates_with_cfg_dir(
+        profile,
+        data_dir,
+        cfg_dir.as_deref(),
+        custom_dir,
+        settings,
+    )
 }
 
 /// Candidate Linux release-signing PGP keyring paths in discovery priority order.
@@ -156,26 +155,28 @@ pub fn pgp_keyring_candidates(
     } else {
         None
     };
-    if let Some(explicit) = settings.pgp_keyring_path.as_ref()
-        && (!custom_dir || profile == InstallProfile::User || explicit.starts_with(data_dir))
-    {
-        push_unique_path(&mut out, explicit.clone());
+    if let Some(explicit) = settings.pgp_keyring_path.as_ref() {
+        push_anchored_candidate(
+            &mut out,
+            explicit,
+            cfg_dir.as_deref(),
+            data_dir,
+            custom_dir,
+            profile,
+        );
     }
     if let Some(raw_dist) = dist_pgp_keyring_path
         .map(str::trim)
         .filter(|s| is_safe_path_str(s))
     {
-        let dist_pb = PathBuf::from(raw_dist);
-        if dist_pb.is_absolute() {
-            if !custom_dir || profile == InstallProfile::User || dist_pb.starts_with(data_dir) {
-                push_unique_path(&mut out, dist_pb);
-            }
-        } else {
-            if let Some(dir) = cfg_dir.as_ref() {
-                push_unique_path(&mut out, dir.join(&dist_pb));
-            }
-            push_unique_path(&mut out, data_dir.join(&dist_pb));
-        }
+        push_anchored_candidate(
+            &mut out,
+            Path::new(raw_dist),
+            cfg_dir.as_deref(),
+            data_dir,
+            custom_dir,
+            profile,
+        );
     }
     if let Some(dir) = cfg_dir {
         push_unique_path(&mut out, dir.join(RELEASE_SIGNING_KEYRING_FILENAME));
@@ -349,11 +350,5 @@ fn push_unique_layer(
 ) {
     if !out.iter().any(|(path, _)| path == &candidate) {
         out.push((candidate, trust));
-    }
-}
-
-fn push_unique_path(out: &mut Vec<PathBuf>, candidate: PathBuf) {
-    if !out.contains(&candidate) {
-        out.push(candidate);
     }
 }

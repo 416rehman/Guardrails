@@ -282,9 +282,8 @@ fn agree_root_fingerprints(
 
 fn embedded_tuf_origins_from_dist() -> Result<Vec<String>, EnrolCliError> {
     let manifest = load_embedded_dist_manifest().map_err(verify_err)?;
-    let mut entries = manifest.update_sources;
-    entries.sort_by_key(|s| s.priority);
-    let uris: Vec<String> = entries
+    let uris: Vec<String> = manifest
+        .update_sources_by_priority()
         .into_iter()
         .map(|s| s.uri.trim().to_owned())
         .filter(|u| !u.is_empty())

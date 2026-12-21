@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use grdr_ports::dist::{DistManifest, is_valid_sha256_lower_hex};
+use grdr_ports::dist::{DistManifest, DistSourceRole, is_valid_sha256_lower_hex};
 use grdr_ports::dist_target::TargetFile;
 use grdr_schema::limits::ReleaseTufLimits;
 use grdr_update::mirror::consistent_target_path;
@@ -400,9 +400,10 @@ fn check_url(
     };
     let urls = input
         .dist
-        .update_sources
+        .updates
+        .sources
         .iter()
-        .filter(|source| source.role == "targets")
+        .filter(|source| source.role == DistSourceRole::Targets)
         .map(|source| source.target_url(&target))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| ReleaseTufError::Check(e.to_string()))?;
