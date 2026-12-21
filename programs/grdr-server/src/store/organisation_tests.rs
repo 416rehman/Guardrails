@@ -44,6 +44,7 @@ fn tenant_state_refuses_aliased_key_and_catalogue_directory() {
     std::fs::create_dir_all(&state).unwrap();
     let backend = StorageBackend::Ha {
         postgres_dsn: String::new().into(),
+        operator_postgres_dsn: String::new().into(),
         lake: grdr_server_config::ClusterLake::Dir(root.join("objects")),
         state_dir: state.clone(),
     };
