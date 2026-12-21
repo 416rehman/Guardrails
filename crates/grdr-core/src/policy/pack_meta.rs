@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 const MAX_PACK_TOML_BYTES: u64 = 65_536;
 const MAX_CEDAR_SIG_BYTES: u64 = 1_048_576;
+const MAX_DECLARED_READ_PATH_BYTES: usize = 128;
 const EMBEDDED_TRUST_ROOTS_TOML: &str = include_str!("../../../../packs/trust-roots.toml");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -414,6 +415,25 @@ fn load_signed_cedar_pack_with_trust_roots(
     compile_cedar_pack_from_sources(&pack_toml, &cedar_sources.join("\n"))
 }
 
+/// Validates a single P7 declared read path (ASCII identifier dot segments, at most 128 bytes).
+pub fn validate_declared_read_path(path: &str) -> Result<(), String> {
+    if path.len() > MAX_DECLARED_READ_PATH_BYTES {
+        return Err(format!(
+            "declared read path exceeds {MAX_DECLARED_READ_PATH_BYTES} bytes"
+        ));
+    }
+    let valid = !path.is_empty()
+        && path.split('.').all(|seg| {
+            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        });
+    if !valid {
+        return Err(format!(
+            "invalid declared read path `{path}` forbidden by P7"
+        ));
+    }
+    Ok(())
+}
+
 fn flush_read_entry(
     pending: &mut Option<PendingReadEntry>,
     out: &mut BTreeSet<String>,
@@ -424,12 +444,7 @@ fn flush_read_entry(
     let path = entry
         .path
         .ok_or_else(|| pack_toml_err("`[[reads]]` entry missing required `path`"))?;
-    if path.is_empty() || path == "*" || path.contains('*') || path.chars().any(char::is_whitespace)
-    {
-        return Err(pack_toml_err(&format!(
-            "wildcard or invalid `[[reads]]` path `{path}` forbidden by P7"
-        )));
-    }
+    validate_declared_read_path(&path).map_err(|d| pack_toml_err(&d))?;
     let _ = entry
         .data_class
         .ok_or_else(|| pack_toml_err("`[[reads]]` entry missing required `data_class`"))?;

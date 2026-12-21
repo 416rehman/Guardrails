@@ -230,6 +230,11 @@ pub(crate) fn resolve_file(
             server.principals_file,
             base_for("server.principals_file"),
         )?,
+        release_manifest: clean_optional_path(
+            "server.release_manifest",
+            server.release_manifest,
+            base_for("server.release_manifest"),
+        )?,
         enroll_token_file: clean_optional_path(
             "server.enroll_token_file",
             server.enroll_token_file,

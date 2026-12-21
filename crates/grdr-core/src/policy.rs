@@ -97,7 +97,7 @@ pub use pack_format::{CedarFormatOutcome, format_cedar_source};
 pub use pack_meta::{
     LoadedCedarPackDir, PackSignatureStatus, discover_policy_pack_dirs,
     load_cedar_policy_pack_from_dir, load_draft_cedar_pack_from_dir,
-    load_signed_cedar_policy_pack_from_dir,
+    load_signed_cedar_policy_pack_from_dir, validate_declared_read_path,
 };
 pub use pack_vectors::{
     PackTestReport, PackTestVector, VectorCaseResult, VectorSessionFixture,
