@@ -8,7 +8,6 @@ pub const GITOPS_BINDING: &str = "gitops.binding";
 pub const GITOPS_OPERATIONS: &str = "gitops.operations";
 pub const OPERATOR_GOVERNANCE: &str = "operator.governance";
 pub const OPERATOR_AUDIT: &str = "operator.audit";
-pub const OPERATOR_AUDIT_HWM: &str = "operator.audit_hwm";
 pub const OPERATOR_AUDIT_ARCHIVE: &str = "operator.audit_archive";
 pub const OPERATOR_HEALTH: &str = "operator.health";
 pub const OPERATOR_ACCESS_AUDIT: &str = "operator.access_audit";
@@ -25,7 +24,6 @@ pub const OPERATOR_ONLY_NAMESPACES: &[&str] = &[
     GITOPS_OPERATIONS,
     OPERATOR_GOVERNANCE,
     OPERATOR_AUDIT,
-    OPERATOR_AUDIT_HWM,
     OPERATOR_AUDIT_ARCHIVE,
     OPERATOR_HEALTH,
     OPERATOR_ACCESS_AUDIT,

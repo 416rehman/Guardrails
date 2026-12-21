@@ -61,6 +61,8 @@ from config_tools import (
     parse_semver as parse_semver,
     tier1_agents as tier1_agents,
 )
+import msix_build
+import msix_tools
 from manifest_tools import (
     build_release_manifest as build_release_manifest,
     build_support_matrix as build_support_matrix,
@@ -254,6 +256,8 @@ def _build_parser() -> argparse.ArgumentParser:
     hf.add_argument("--brand", type=Path, default=DEFAULT_BRAND_TOML)
     hf.add_argument("--template", type=Path, default=DEFAULT_HOMEBREW_TEMPLATE)
     hf.add_argument("--json", action="store_true")
+    msix_tools.add_parsers(sub)
+    msix_build.add_parsers(sub)
     return parser
 
 
@@ -482,6 +486,12 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "homebrew-formula":
         return _cmd_homebrew_formula(args)
+    if args.cmd == "render-msix-manifest":
+        return msix_tools.run_render_msix_manifest(args)
+    if args.cmd == "render-install-notes":
+        return msix_tools.run_render_install_notes(args)
+    if args.cmd == "build-msix-bundle":
+        return msix_build.run_build_msix_bundle(args)
     if args.cmd == "dist-value":
         print(dist_value(args.key))
         return 0

@@ -45,8 +45,10 @@ initContainers:
       - name: data
         mountPath: /var/lib/grdr
       {{- if ne .Values.profile "embedded" }}
+      {{- if not (trim .Values.storage.objectStore.bucket) }}
       - name: object-store-data
         mountPath: {{ trim .Values.storage.objectStore.dir | quote }}
+      {{- end }}
       - name: outbox-key
         mountPath: /etc/grdr/secrets/outbox-key
         subPath: key
@@ -193,8 +195,10 @@ containers:
       - name: data
         mountPath: /var/lib/grdr
       {{- if ne .Values.profile "embedded" }}
+      {{- if not (trim .Values.storage.objectStore.bucket) }}
       - name: object-store-data
         mountPath: {{ trim .Values.storage.objectStore.dir | quote }}
+      {{- end }}
       - name: outbox-key
         mountPath: /etc/grdr/secrets/outbox-key
         subPath: key
@@ -260,12 +264,17 @@ volumes:
   - name: tmp
     emptyDir: {}
   {{- if or (ne .Values.profile "embedded") (not .Values.storage.embedded.persistence.enabled) }}
+  # For ha/distributed, state_dir holds operator-audit.anchor (and local root.key when no external
+  # Keys back end is configured). Production deployments need persistent per-replica storage here;
+  # emptyDir loses the anchor across pod restarts.
   - name: data
     emptyDir: {}
   {{- end }}
   {{- if ne .Values.profile "embedded" }}
+  {{- if not (trim .Values.storage.objectStore.bucket) }}
   - name: object-store-data
     emptyDir: {}
+  {{- end }}
   - name: outbox-key
     secret:
       secretName: {{ default (printf "%s-outbox" .Release.Name) (trim .Values.secrets.outboxExistingSecret) | quote }}
@@ -339,12 +348,16 @@ volumes:
     secretKeyRef:
       name: {{ trim .Values.storage.objectStore.existingSecret }}
       key: access-key
-      optional: true
 - name: AWS_SECRET_ACCESS_KEY
   valueFrom:
     secretKeyRef:
       name: {{ trim .Values.storage.objectStore.existingSecret }}
       key: secret-key
+- name: AWS_SESSION_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ trim .Values.storage.objectStore.existingSecret }}
+      key: session-token
       optional: true
 {{- end }}
 {{- if (trim .Values.secrets.privateCAConfigMap) }}

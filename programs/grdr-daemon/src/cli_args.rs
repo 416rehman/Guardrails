@@ -24,6 +24,10 @@ pub(crate) enum DaemonError {
         "GRDR-DAEM-0020: the Protected profile needs its policy engine, and no verified grdr-engine was found in the daemon's directory or the package worker directory ({0})"
     )]
     EngineMissing(String),
+    #[error(
+        "GRDR-DAEM-0025: this Windows host serves several people at once ({0}), so the daemon does not start enforcement here"
+    )]
+    UnsupportedHost(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

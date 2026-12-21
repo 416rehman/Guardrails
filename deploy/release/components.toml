@@ -89,6 +89,9 @@ helm_chart = { suffixes = [".tgz"], kind = "helm-chart", binaries_target = false
 kernel_object = { suffixes = [".o"], kind = "kernel-object", binaries_target = false }
 kernel_object_manifest = { suffixes = [".o.manifest.json", ".o.manifest.sig"], kind = "kernel-object-manifest", binaries_target = false }
 checksums = { suffixes = [".bins.sha256", ".o.sha256", ".sha256"], kind = "checksums", binaries_target = false }
+msix_bundle = { suffixes = [".msixbundle"], kind = "windows-msixbundle", os = "windows", arch = "multi", unsigned_label = "not-installable-without-developer-mode", binaries_target = false }
+app_installer = { suffixes = [".appinstaller"], kind = "app-installer", os = "windows", arch = "multi", binaries_target = false }
+windows_test_certificate = { suffixes = ["-test-certificate.cer"], kind = "windows-test-certificate", os = "windows", arch = "multi", binaries_target = false }
 
 [[components]]
 package = "grdr"

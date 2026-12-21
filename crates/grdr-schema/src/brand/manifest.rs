@@ -87,6 +87,8 @@ pub struct BrandOsIdentity {
     /// Folder next to the WSL plug-in that holds the guest helper on the host.
     pub windows_wsl_guest_install_dir: String,
     pub windows_msi_upgrade_code: String,
+    /// Package identity `Name` of the per-user MSIX (design/24 section 3).
+    pub windows_package_name: String,
     pub windows_etw_session_name: String,
     pub windows_etw_session_guid: String,
     pub linux_systemd_unit_prefix: String,
