@@ -9,8 +9,10 @@ mod fs_blob_stream;
 mod s3_blob;
 pub mod s3_config;
 mod s3_http;
+mod s3_list;
 mod s3_probe;
 mod s3_sigv4;
+mod s3_tls;
 mod s3_xml;
 
 pub use fs_blob::FilesystemBlobStore;
@@ -19,7 +21,9 @@ pub use s3_blob::{S3BlobStore, S3ConformanceReport};
 pub use s3_config::{
     S3AddressingStyle, S3BlobConfig, S3Credentials, S3LifecycleMode, S3TransportSecurity,
 };
+pub use s3_http::MAX_S3_RESPONSE_BYTES;
 pub use s3_probe::{S3DataPlaneReport, S3Probe, S3ProbeOutcome, S3ProbeResult};
+pub use s3_tls::{build_s3_tls_config, fips_rustls_provider};
 
 #[cfg(test)]
 mod tests {

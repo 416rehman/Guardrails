@@ -300,8 +300,10 @@ pub(crate) fn write_private_windows(
     content: &[u8],
     scope: KeyFileScope,
     overwrite: bool,
+    parent_policy: crate::key_file_acl::ParentDirPolicy,
 ) -> Result<WriteOutcome, CryptoError> {
-    if let Some(parent) = path.parent()
+    if parent_policy == crate::key_file_acl::ParentDirPolicy::Ensure
+        && let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         crate::key_file_acl::ensure_private_parent_dir(parent, scope)?;

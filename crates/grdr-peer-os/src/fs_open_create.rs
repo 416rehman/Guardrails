@@ -28,7 +28,7 @@ pub fn create_new_nofollow_file(path: &Path, private: bool) -> Result<File, Peer
         }
     }
     let unix_mode = if private { 0o600 } else { 0o644 };
-    apply_platform_open_flags(&mut opts, false, unix_mode);
+    apply_platform_open_flags(&mut opts, false, false, unix_mode);
     let file = opts
         .open(path)
         .map_err(|e| io_open_error("create", path, e))?;

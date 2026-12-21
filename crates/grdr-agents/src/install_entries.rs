@@ -96,17 +96,21 @@ pub(crate) fn resolve_hook_manifest<'a>(
     Ok(manifest)
 }
 
+pub(crate) fn hook_root_key(manifest: &AgentManifest) -> &str {
+    if manifest.hook.root_key.is_empty() {
+        "hooks"
+    } else {
+        manifest.hook.root_key.as_str()
+    }
+}
+
 pub(crate) fn compute_hook_preview(
     manifest: &AgentManifest,
     existing_raw: Option<&str>,
     config_path: &Path,
     hook_command: &str,
 ) -> Result<(MergeOutcome, String, Vec<String>), String> {
-    let root_key = if manifest.hook.root_key.is_empty() {
-        "hooks"
-    } else {
-        manifest.hook.root_key.as_str()
-    };
+    let root_key = hook_root_key(manifest);
 
     if let Some(raw) = existing_raw {
         let mut root: Value = serde_json::from_str(raw)
@@ -270,10 +274,7 @@ fn rewrite_event_entries(
     }
     let serialized = serde_json::to_string_pretty(root)
         .map_err(|e| format!("failed serializing merged hook config: {e}"))?;
-    Ok(format!(
-        "{serialized}
-"
-    ))
+    Ok(format!("{serialized}\n"))
 }
 
 fn merge_new_hook_entries(
@@ -313,11 +314,7 @@ pub(crate) fn remove_grdr_entries(
     manifest: &AgentManifest,
     hook_command: &str,
 ) -> bool {
-    let root_key = if manifest.hook.root_key.is_empty() {
-        "hooks"
-    } else {
-        manifest.hook.root_key.as_str()
-    };
+    let root_key = hook_root_key(manifest);
     let Some(hooks_obj) = root.get_mut(root_key).and_then(Value::as_object_mut) else {
         return false;
     };

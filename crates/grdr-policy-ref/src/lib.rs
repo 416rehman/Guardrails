@@ -12,6 +12,7 @@ pub mod eval;
 mod eval_match;
 mod list_yaml;
 mod normalize;
+pub mod schedule;
 
 use std::collections::BTreeSet;
 
@@ -26,6 +27,7 @@ pub use eval::{
 };
 pub use grdr_model::{ChangePolarity, LayerLock, LayerModeSetting, Mode};
 pub use list_yaml::RefSignalLists;
+pub use schedule::{RefScheduleContext, RefWindow, RefWindowSpec, ref_schedule_context};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RefError {

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_crypto::{encode_lower_hex, hmac_sha256, sha256_hex};
+use grdr_server_config::ObjectStoreCredentials;
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -41,28 +42,39 @@ impl Drop for S3Credentials {
 
 impl S3Credentials {
     pub fn from_env_with_region(configured_region: Option<&str>) -> Result<Option<Self>, String> {
-        let access_key =
-            read_first_non_empty(&["GRDR_OBJECT_STORE_ACCESS_KEY", "AWS_ACCESS_KEY_ID"]);
-        let secret_key =
-            read_first_non_empty(&["GRDR_OBJECT_STORE_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"]);
-        let session_token =
-            read_first_non_empty(&["GRDR_OBJECT_STORE_SESSION_TOKEN", "AWS_SESSION_TOKEN"]);
+        let from_env = ObjectStoreCredentials::from_env(&|name| std::env::var(name).ok())
+            .map_err(|err| err.message)?;
+        Ok(from_env.map(|credentials| Self::from_credentials(&credentials, configured_region)))
+    }
+
+    /// The credentials a boot configuration names, or the environment's when it names none.
+    pub fn for_options(
+        credentials: Option<&ObjectStoreCredentials>,
+        configured_region: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        match credentials {
+            Some(credentials) => Ok(Some(Self::from_credentials(credentials, configured_region))),
+            None => Self::from_env_with_region(configured_region),
+        }
+    }
+
+    fn from_credentials(
+        credentials: &ObjectStoreCredentials,
+        configured_region: Option<&str>,
+    ) -> Self {
         let region = configured_region
             .map(str::to_owned)
             .or_else(|| read_first_non_empty(&["AWS_REGION", "AWS_DEFAULT_REGION"]))
             .unwrap_or_else(|| "us-east-1".to_string());
-
-        match (access_key, secret_key) {
-            (Some(ak), Some(sk)) => Ok(Some(Self {
-                access_key: ak,
-                secret_key: sk,
-                session_token,
-                region,
-            })),
-            (None, None) => Ok(None),
-            _ => Err(
-                "Partial S3 credentials configured; provide both access key and secret key.".into(),
-            ),
+        Self {
+            access_key: credentials.access_key_id.clone(),
+            secret_key: credentials.secret_access_key.as_str().to_owned(),
+            session_token: credentials
+                .session_token
+                .as_ref()
+                .map(|token| token.trim().to_owned())
+                .filter(|token| !token.is_empty()),
+            region,
         }
     }
 }
@@ -120,8 +132,13 @@ pub fn sign_aws_sigv4_headers(
         ),
         ("x-amz-date".to_string(), amz_date.clone()),
     ];
-    if let Some(tok) = &creds.session_token {
-        headers.push(("x-amz-security-token".to_string(), tok.clone()));
+    if let Some(tok) = creds
+        .session_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        headers.push(("x-amz-security-token".to_string(), tok.to_owned()));
     }
     headers.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -168,8 +185,13 @@ pub fn sign_aws_sigv4_headers(
         "x-amz-content-sha256".to_string(),
         EMPTY_SHA256_HEX.to_string(),
     ));
-    if let Some(tok) = &creds.session_token {
-        out.push(("x-amz-security-token".to_string(), tok.clone()));
+    if let Some(tok) = creds
+        .session_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        out.push(("x-amz-security-token".to_string(), tok.to_owned()));
     }
     out.push(("Authorization".to_string(), auth_header));
     Ok(out)
@@ -493,5 +515,35 @@ pub fn build_bucket_url(
                 })?;
             Ok(url.to_string().trim_end_matches('/').to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_session_token_is_omitted_from_sigv4_headers() {
+        let creds = S3Credentials {
+            access_key: "AKID".into(),
+            secret_key: "SECRET".into(),
+            session_token: Some("   ".into()),
+            region: "eu-west-1".into(),
+        };
+        let headers = sign_aws_sigv4_headers(
+            "GET",
+            "https://s3.example.invalid/bucket?versioning",
+            &creds,
+            1_700_000_000,
+        )
+        .unwrap();
+        assert!(!headers.iter().any(|(k, _)| k == "x-amz-security-token"));
+        let auth = headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .unwrap()
+            .1
+            .as_str();
+        assert!(!auth.contains("x-amz-security-token"));
     }
 }

@@ -10,6 +10,8 @@ pub(crate) mod browser_demo;
 mod connect;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod connect_demo;
+mod connect_installers;
+pub(crate) use connect_installers::InstallerCatalog;
 mod connect_mdm;
 pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
@@ -32,6 +34,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+mod lake_blobs;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;
 mod operator_realm;
@@ -189,7 +192,7 @@ pub use profile::{
 pub use state_types::DeviceOwner;
 pub use state_types::StoreData;
 pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
-pub(crate) use surfaces_exports::{OutboxMode, org_owns_record, outbox};
+pub(crate) use surfaces_exports::{OutboxMode, org_owns_finding, org_owns_record, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
@@ -262,11 +265,13 @@ pub struct AppState {
     pub(crate) device_endpoint: DeviceEndpoint,
 }
 
-/// The origin joining machines use and the private roots that authenticate it, from boot.
+/// The origin joining machines use, the private roots that authenticate it and the installers
+/// the release publishes, from boot.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeviceEndpoint {
     pub(crate) origin: Option<String>,
     pub(crate) tls_anchors: Option<String>,
+    pub(crate) installers: InstallerCatalog,
 }
 
 impl AppState {
@@ -368,20 +373,21 @@ impl AppState {
         let (live_tx, _) = broadcast::channel(256);
         let kv = kv::DurableKv::new(storage.clone())?;
         let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
-        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
-            &operator_kv,
-            &signing_key,
-            &limits.server.operator,
-            &defaults,
-        )?);
-        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
-        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
+        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
+            &operator_kv,
+            &signing_key,
+            &limits.server.operator,
+            &defaults,
+            operator_realm::anchor::AuditAnchor::in_state_dir(identity_dir),
+        )?);
+        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         let (fleet_key, deployment_id) =
             FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
         let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));
