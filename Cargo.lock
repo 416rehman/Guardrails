@@ -3237,6 +3237,8 @@ dependencies = [
  "jiff 1.1.0",
  "serde",
  "serde_json",
+ "toml",
+ "url",
  "zeroize",
 ]
 
@@ -3802,6 +3804,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
  "zeroize",
 ]
 
