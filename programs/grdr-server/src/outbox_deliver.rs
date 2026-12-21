@@ -14,8 +14,9 @@ use grdr_export::sinks::{
 };
 use grdr_export::{ExportError, compress_ndjson_zstd_frame};
 use grdr_integrations::IntegrationError;
-use grdr_integrations::mailer::{AddressSuppressionLedger, SmtpAuthMode, SmtpSmartHostMailer};
+use grdr_integrations::mailer::{SmtpAuthMode, SmtpSmartHostMailer};
 use grdr_integrations::notifications::{NotificationRoute, dispatch_notification};
+use grdr_integrations::suppression::SuppressionList;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -198,7 +199,7 @@ fn filter_smtp_secrets(
 #[allow(clippy::too_many_arguments)]
 pub async fn dispatch_to_destination(
     signing_key: &SigningKeypair,
-    mail_ledger: &Arc<AddressSuppressionLedger>,
+    suppressions: &Arc<dyn SuppressionList>,
     org_secrets: &BTreeMap<String, String>,
     webhook_id: &str,
     dispatch: &OutboxDispatchPayload,
@@ -230,7 +231,7 @@ pub async fn dispatch_to_destination(
             deliver_notification(&manifest, dest, org_secrets, dispatch, egress).await
         }
         Transport::SmtpSmartHost => {
-            deliver_mail(&manifest, dest, mail_ledger, org_secrets, dispatch, egress).await
+            deliver_mail(&manifest, dest, suppressions, org_secrets, dispatch, egress).await
         }
         Transport::GrpcPlugin => Err(DispatchError::Permanent(
             "grpc_plugin destinations must be delivered through the plugin supervisor".to_owned(),
@@ -358,7 +359,7 @@ async fn deliver_notification(
 async fn deliver_mail(
     manifest: &SinkManifest,
     dest: &OutboxDestinationSpec,
-    mail_ledger: &Arc<AddressSuppressionLedger>,
+    suppressions: &Arc<dyn SuppressionList>,
     org_secrets: &BTreeMap<String, String>,
     dispatch: &OutboxDispatchPayload,
     egress: &EgressPolicy,
@@ -375,7 +376,7 @@ async fn deliver_mail(
     let mailer = SmtpSmartHostMailer {
         config: config.clone(),
         secrets: filter_smtp_secrets(&config.auth, org_secrets)?,
-        ledger: Arc::clone(mail_ledger),
+        suppressions: Arc::clone(suppressions),
         custom_tls_config: None,
         egress: egress.clone(),
     };

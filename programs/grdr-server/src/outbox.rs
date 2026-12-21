@@ -19,6 +19,8 @@ pub mod egress;
 mod engine;
 #[path = "outbox_enqueue.rs"]
 mod enqueue;
+#[path = "outbox_env_grants.rs"]
+mod env_grants;
 #[path = "outbox_feed_log.rs"]
 pub mod feed_log;
 #[cfg(test)]
@@ -96,6 +98,8 @@ mod sink_tests;
 mod snapshot;
 #[path = "outbox_store.rs"]
 pub mod store;
+#[path = "outbox_suppression.rs"]
+pub(crate) mod suppression;
 #[path = "outbox_tuning.rs"]
 pub(crate) mod tuning;
 
@@ -107,7 +111,6 @@ use std::time::Duration;
 use grdr_crypto::SigningKeypair;
 use grdr_identity::keystore::OsKeystore;
 use grdr_identity::openbao_store::OpenBaoSecretStore;
-use grdr_integrations::mailer::AddressSuppressionLedger;
 use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_ports::{JobPort, OrgId, SingleCtx};
@@ -121,6 +124,7 @@ use self::bootstrap::{
 };
 use self::dispatch::{OutboxDestinationSpec, OutboxDrainSummary};
 use self::engine::OutboxEngineState;
+use self::env_grants::EnvSecretGrants;
 use self::store::OutboxStore;
 use self::tuning::tuning;
 use crate::store::AppState;
@@ -137,9 +141,9 @@ pub struct OutboxWorker {
     pub(crate) signing_key: SigningKeypair,
     pub(super) engine: Arc<Mutex<OutboxEngineState>>,
     drain_lock: AsyncMutex<()>,
-    pub(crate) mail_ledger: Arc<AddressSuppressionLedger>,
     keystore: Option<Arc<OsKeystore>>,
     openbao: Option<Arc<OpenBaoSecretStore>>,
+    env_grants: EnvSecretGrants,
     wake_notify: Arc<Notify>,
     pub(crate) loop_started: AtomicBool,
     keystore_usable: AtomicBool,
@@ -208,6 +212,7 @@ impl OutboxWorker {
             store,
             engine,
             openbao,
+            env_grants,
             declared,
         } = open()?;
         let mut built = Self::with_loaded(
@@ -219,6 +224,7 @@ impl OutboxWorker {
         )?;
         built.keystore = secrets::open_keystore(&state.backend);
         built.openbao = openbao;
+        built.env_grants = env_grants;
         built.declared_egress = declared.organisations;
         let worker = Arc::new(built);
         for (org_id, spec) in declared.destinations {
@@ -267,9 +273,9 @@ impl OutboxWorker {
             signing_key,
             engine: Arc::new(Mutex::new(loaded)),
             drain_lock: AsyncMutex::new(()),
-            mail_ledger: Arc::new(AddressSuppressionLedger::default()),
             keystore: None,
             openbao: None,
+            env_grants: EnvSecretGrants::default(),
             wake_notify: Arc::new(Notify::new()),
             loop_started: AtomicBool::new(false),
             keystore_usable: AtomicBool::new(true),
@@ -327,6 +333,7 @@ impl OutboxWorker {
         spec: OutboxDestinationSpec,
     ) -> Result<(), CodedError> {
         spec.validate()?;
+        secrets::check_env_refs(org_id, &spec, &self.env_grants)?;
         if self.store.postgres().is_some() && !spec.feed.streams.is_empty() {
             return Err(CodedError::new(
                 grdr_model::error::CODE_INVALID_INPUT,

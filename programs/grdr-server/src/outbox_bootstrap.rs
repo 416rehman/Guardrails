@@ -22,6 +22,7 @@ use super::OutboxWorker;
 use super::dispatch::OutboxDestinationSpec;
 use super::egress::DESTINATIONS_FILE_ACTOR;
 use super::engine::{OutboxEngineState, egress_policy_for};
+use super::env_grants::EnvSecretGrants;
 use super::plugin_validate::normalize_plugin_ipc_endpoint;
 use super::secrets::open_openbao;
 use super::sink_registry::load_declared_sinks;
@@ -70,6 +71,7 @@ pub struct DeclaredOutbox {
 pub struct OutboxInputs {
     pub(super) shared_key: Option<AeadKey>,
     pub(super) openbao: Option<Arc<OpenBaoSecretStore>>,
+    pub(super) env_grants: EnvSecretGrants,
     pub(super) declared: DeclaredOutbox,
 }
 
@@ -81,6 +83,7 @@ pub struct OpenedOutbox {
     pub(super) store: OutboxStore,
     pub(super) engine: OutboxEngineState,
     pub(super) openbao: Option<Arc<OpenBaoSecretStore>>,
+    pub(super) env_grants: EnvSecretGrants,
     pub(super) declared: DeclaredOutbox,
 }
 
@@ -97,6 +100,7 @@ impl OutboxInputs {
         Ok(Self {
             shared_key,
             openbao: open_openbao()?,
+            env_grants: EnvSecretGrants::from_environment()?,
             declared,
         })
     }
@@ -142,6 +146,7 @@ impl OutboxInputs {
             store,
             engine,
             openbao: self.openbao,
+            env_grants: self.env_grants,
             declared: self.declared,
         })
     }

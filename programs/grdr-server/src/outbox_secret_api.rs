@@ -105,6 +105,7 @@ impl OutboxWorker {
         secrets::SecretStores {
             keystore: self.usable_keystore(),
             openbao: self.openbao.as_deref(),
+            env_grants: &self.env_grants,
         }
     }
 

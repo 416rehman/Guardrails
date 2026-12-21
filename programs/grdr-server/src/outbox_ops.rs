@@ -250,7 +250,7 @@ impl OutboxWorker {
             }
             dispatch_to_destination(
                 &self.signing_key,
-                &self.mail_ledger,
+                &self.suppression_list(org_id),
                 org_secrets,
                 &delivery_key(org_id, &job.destination_id, &job.dedup_key, None),
                 &job.dispatch,

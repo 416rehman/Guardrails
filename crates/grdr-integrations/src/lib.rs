@@ -32,6 +32,7 @@ mod plugin_sts;
 pub mod pollers;
 pub mod portability;
 pub mod saas;
+pub mod suppression;
 pub mod vpa;
 pub(crate) mod vpa_auth;
 pub mod vpa_callout;

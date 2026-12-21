@@ -10,6 +10,7 @@ The server. Developers extending Guardrails with a new connector use its SDK hel
 
 - **Notifications and email**: Slack, Mattermost, Teams, PagerDuty, Alertmanager and signed-webhook channels with quiet hours and button policies, plus SMTP email over TLS with right-to-left aware templates (`notifications`, `mailer`).
 - **Outbox**: delivery with a circuit breaker per destination, probing, and retry limits.
+- **Suppression list**: the addresses an organisation's email has bounced or drawn complaints from (`SuppressionList`). The mailer checks the list before it sends and the server keeps one list per organisation.
 - **Governance tools**: builds evidence pushes for GRC (governance, risk and compliance) products (`GrcTarget`, `build_grc_evidence_push`).
 - **Enrichment**: adds asset and threat context to a finding (`enrich_finding_context`).
 - **Importers**: reads existing settings from Claude Code, Codex and Copilot and OpenShell, and Numbat NDJSON, and reports how exactly each item maps.
