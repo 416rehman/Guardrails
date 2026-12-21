@@ -110,6 +110,10 @@
       "key": "addresses.legal"
     },
     {
+      "value": "Loonaro.GuardrailsADR",
+      "key": "os_identity.windows_package_name"
+    },
+    {
       "value": "com.guardrailshq.grdr",
       "key": "os_identity.macos_bundle_id"
     },
