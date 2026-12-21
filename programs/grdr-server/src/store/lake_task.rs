@@ -16,7 +16,7 @@ use grdr_schema::limits::{ServerLakeLimits, load_embedded_limits};
 use super::persistence::EmbeddedStorage;
 use super::{AppState, CODE_STORE_WRITER_STANDBY};
 
-pub const CODE_INGEST_BACKPRESSURE: &str = "GRDR-STORE-0009";
+pub const CODE_INGEST_BACKPRESSURE: &str = "GRDR-STORE-0010";
 
 const MS_PER_SECOND: i64 = 1_000;
 const MS_PER_DAY: i64 = 86_400_000;

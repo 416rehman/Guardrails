@@ -77,3 +77,63 @@ impl EmbeddedStorage {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::lake_records::lake_batch_from_payload;
+    use crate::store::lake_blobs::LakeBlobs;
+    use grdr_blob::{S3BlobConfig, S3BlobStore, S3Credentials};
+    use grdr_crypto::AeadKey;
+    use grdr_lake::LakeStore;
+    use grdr_ports::{EventsPort, FencingToken, OrgId, SingleCtx, TenantCtx};
+    use jiff::Timestamp;
+
+    /// Needs a disposable versioned bucket such as SeaweedFS, set through `GRDR_TEST_S3_ENDPOINT`,
+    /// `GRDR_TEST_S3_BUCKET`, `GRDR_TEST_S3_REGION`, `GRDR_TEST_S3_ACCESS_KEY` and
+    /// `GRDR_TEST_S3_SECRET_KEY`.
+    #[test]
+    #[ignore = "requires GRDR_TEST_S3_* pointing to a disposable versioned bucket"]
+    fn a_lake_on_a_live_bucket_appends_flushes_and_records_its_segments() {
+        let var = |name: &str| std::env::var(name).unwrap();
+        let config = S3BlobConfig::new(
+            var("GRDR_TEST_S3_ENDPOINT"),
+            var("GRDR_TEST_S3_BUCKET"),
+            var("GRDR_TEST_S3_REGION"),
+            S3Credentials::new(
+                var("GRDR_TEST_S3_ACCESS_KEY"),
+                var("GRDR_TEST_S3_SECRET_KEY"),
+            ),
+        )
+        .with_allow_insecure_loopback_http()
+        .with_key_prefix(format!("grdr-live-{}", uuid::Uuid::now_v7().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("grdr-live-lake-{}", uuid::Uuid::now_v7().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lake = LakeStore::open(
+            &dir.join("catalogue.sqlite3"),
+            LakeBlobs::S3(Box::new(S3BlobStore::connect(config).unwrap())),
+            AeadKey::generate().unwrap(),
+        )
+        .unwrap();
+        let org = SingleCtx::new(OrgId::new("org-embedded").unwrap());
+        let fence = FencingToken::new(1);
+        let now_ms = Timestamp::now().as_millisecond();
+        let batch = lake_batch_from_payload(
+            0,
+            "dev-1",
+            br#"{"receipt_id":"r1","session_id":"s1","verdict":"allow"}"#,
+            now_ms,
+        );
+
+        lake.append(&org, fence, &batch).unwrap();
+        let flushed = lake.flush(&org, fence, now_ms, now_ms).unwrap();
+
+        assert!(
+            flushed.segments_written > 0 && flushed.rows_flushed == 1,
+            "{flushed:?}"
+        );
+        let manifest = lake.manifest(&TenantCtx::Single(org)).unwrap().unwrap();
+        assert!(!manifest.entries.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

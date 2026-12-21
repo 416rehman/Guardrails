@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::AeadKey;
 use grdr_lake::LakeStore;
 use grdr_model::CodedError;
@@ -15,6 +14,7 @@ use grdr_server_config::dir_lock::DirLock;
 use grdr_server_config::state_layout::EMBEDDED_ORG_ID;
 
 use super::adapters::{ServerBus, ServerOperatorKv, ServerRelational};
+use super::lake_blobs::LakeBlobs;
 use super::lake_task::{LakeSchedule, StoreActivity};
 
 #[path = "persistence_keys.rs"]
@@ -62,8 +62,8 @@ pub(crate) struct EmbeddedStorage {
     operator_kv: ServerOperatorKv,
     bus: Arc<ServerBus>,
     jobs: Arc<dyn JobPort + Send + Sync>,
-    lake: LakeStore<FilesystemBlobStore>,
-    blobs_dir: PathBuf,
+    lake: LakeStore<LakeBlobs>,
+    blobs_dir: Option<PathBuf>,
     lease: Arc<WriterLease>,
     schedule: LakeSchedule,
     store_cursor: Mutex<lake_store::StoreCursor>,
@@ -140,9 +140,9 @@ impl EmbeddedStorage {
         }
     }
 
-    /// The folder event lake blobs live in.
-    pub(crate) fn blobs_dir(&self) -> &Path {
-        &self.blobs_dir
+    /// The local folder event lake blobs live in, or `None` when backed by an S3 bucket.
+    pub(crate) fn blobs_dir(&self) -> Option<&Path> {
+        self.blobs_dir.as_deref()
     }
 
     pub(crate) fn jobs_port(&self) -> Arc<dyn JobPort + Send + Sync> {
@@ -152,7 +152,7 @@ impl EmbeddedStorage {
     fn open_with_adapters(
         dir_lock: DirLock,
         state_dir: &Path,
-        blobs_dir: &Path,
+        lake_blobs: LakeBlobs,
         adapters: StoreAdapters,
         lease: LeaseConfig,
         lake_kek: AeadKey,
@@ -166,7 +166,7 @@ impl EmbeddedStorage {
         let org = OrgId::new(EMBEDDED_ORG_ID)?;
         let org_ctx = SingleCtx::new(org);
 
-        let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
+        let blobs_dir = lake_blobs.root_dir().map(Path::to_path_buf);
         let lake = LakeStore::open(
             &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
             lake_blobs,
@@ -190,7 +190,7 @@ impl EmbeddedStorage {
             bus,
             jobs,
             lake,
-            blobs_dir: blobs_dir.to_path_buf(),
+            blobs_dir,
             lease,
             schedule: LakeSchedule::from_embedded_limits()?,
             store_cursor: Mutex::default(),

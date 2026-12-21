@@ -93,7 +93,7 @@ pub(crate) fn normalize_intel_key_token(raw: &str) -> String {
         .collect()
 }
 
-fn fold_confusable_ascii_char(ch: char) -> Option<char> {
+pub(crate) fn fold_confusable_ascii_char(ch: char) -> Option<char> {
     if ch.is_ascii() {
         return Some(ch);
     }
@@ -103,16 +103,20 @@ fn fold_confusable_ascii_char(ch: char) -> Option<char> {
     }
     match ch {
         '\u{0430}' | '\u{0410}' | '\u{03B1}' | '\u{0391}' => Some('a'),
+        '\u{0412}' | '\u{0392}' => Some('b'),
         '\u{0435}' | '\u{0415}' | '\u{03B5}' | '\u{0395}' => Some('e'),
+        '\u{041D}' | '\u{0397}' => Some('h'),
         '\u{0456}' | '\u{0406}' | '\u{03B9}' | '\u{0399}' => Some('i'),
         '\u{043E}' | '\u{041E}' | '\u{03BF}' | '\u{039F}' => Some('o'),
         '\u{0440}' | '\u{0420}' | '\u{03C1}' | '\u{03A1}' => Some('p'),
         '\u{0441}' | '\u{0421}' => Some('c'),
-        '\u{0443}' | '\u{0423}' => Some('y'),
-        '\u{0445}' | '\u{0425}' => Some('x'),
-        '\u{043A}' | '\u{041A}' => Some('k'),
-        '\u{043C}' | '\u{041C}' => Some('m'),
-        '\u{0442}' | '\u{0422}' => Some('t'),
+        '\u{0443}' | '\u{0423}' | '\u{03A5}' => Some('y'),
+        '\u{0445}' | '\u{0425}' | '\u{03A7}' => Some('x'),
+        '\u{043A}' | '\u{041A}' | '\u{039A}' => Some('k'),
+        '\u{043C}' | '\u{041C}' | '\u{039C}' => Some('m'),
+        '\u{039D}' => Some('n'),
+        '\u{0442}' | '\u{0422}' | '\u{03A4}' => Some('t'),
+        '\u{0396}' => Some('z'),
         _ => None,
     }
 }
