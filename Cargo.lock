@@ -3793,6 +3793,7 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.1.0",
+ "libc",
  "prost",
  "serde",
  "serde_json",
@@ -3804,8 +3805,15 @@ dependencies = [
 name = "grdr-wsl-guest"
 version = "0.1.0"
 dependencies = [
+ "grdr-agents",
+ "grdr-model",
+ "grdr-schema",
+ "grdr-sensor-host",
+ "grdr-sensor-linux",
  "grdr-windows-wire",
+ "jiff 1.1.0",
  "libc",
+ "serde_json",
  "zeroize",
 ]
 
