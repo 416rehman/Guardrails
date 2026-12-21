@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::Url;
 
 use crate::IntelError;
+use crate::canonical_ip::{extract_embedded_ipv4, parse_non_canonical_ipv4};
 use crate::governance::default_intel_governance;
 use crate::record::ObservableKind;
 use crate::validators::{
@@ -361,12 +362,44 @@ pub(crate) fn canonicalize_purl(raw: &str) -> String {
     let without_frag = trimmed.split('#').next().unwrap_or(trimmed);
     let without_qual = without_frag.split('?').next().unwrap_or(without_frag);
     let lower = without_qual.to_ascii_lowercase();
-    if let Some(slash_idx) = lower.rfind('/')
+    let normalized = if let Some(slash_idx) = lower.rfind('/')
         && let (Some(prefix), Some(tail)) = (lower.get(..slash_idx), lower.get(slash_idx..))
     {
-        return format!("{}{}", prefix.replace("%40", "@"), tail);
+        format!("{}{}", prefix.replace("%40", "@"), tail)
+    } else {
+        lower.replace("%40", "@")
+    };
+    normalize_pypi_pep503_purl(&normalized)
+}
+
+fn normalize_pypi_pep503_purl(purl: &str) -> String {
+    let Some(rest) = purl.strip_prefix("pkg:pypi/") else {
+        return purl.to_owned();
+    };
+    let (name_part, ver_part) = match rest.split_once('@') {
+        Some((name, ver)) => (name, Some(ver)),
+        None => (rest, None),
+    };
+    if name_part.is_empty() {
+        return purl.to_owned();
     }
-    lower.replace("%40", "@")
+    let mut normalized_name = String::with_capacity(name_part.len());
+    let mut prev_sep = false;
+    for ch in name_part.chars() {
+        if matches!(ch, '-' | '_' | '.') {
+            if !prev_sep {
+                normalized_name.push('-');
+                prev_sep = true;
+            }
+        } else {
+            normalized_name.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        }
+    }
+    match ver_part {
+        Some(ver) => format!("pkg:pypi/{normalized_name}@{ver}"),
+        None => format!("pkg:pypi/{normalized_name}"),
+    }
 }
 
 pub(crate) fn split_purl_body_and_version(body: &str) -> (&str, Option<&str>) {
@@ -392,88 +425,6 @@ fn strip_kind_prefix(kind: ObservableKind, raw_or_canonical: &str) -> &str {
     raw_or_canonical
         .strip_prefix(&prefix)
         .unwrap_or(raw_or_canonical)
-}
-
-fn extract_embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
-    if let Some(v4) = v6.to_ipv4_mapped() {
-        return Some(v4);
-    }
-    let segs = v6.segments();
-    let is_nat64 = segs.first() == Some(&0x0064)
-        && segs.get(1) == Some(&0xFF9B)
-        && segs.get(2) == Some(&0)
-        && segs.get(3) == Some(&0)
-        && segs.get(4) == Some(&0)
-        && segs.get(5) == Some(&0);
-    if is_nat64 && let (Some(&hi), Some(&lo)) = (segs.get(6), segs.get(7)) {
-        return Some(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)));
-    }
-    let is_compat = segs.first() == Some(&0)
-        && segs.get(1) == Some(&0)
-        && segs.get(2) == Some(&0)
-        && segs.get(3) == Some(&0)
-        && segs.get(4) == Some(&0)
-        && segs.get(5) == Some(&0)
-        && !(segs.get(6) == Some(&0) && matches!(segs.get(7), Some(&0) | Some(&1)));
-    if is_compat && let (Some(&hi), Some(&lo)) = (segs.get(6), segs.get(7)) {
-        return Some(Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo)));
-    }
-    None
-}
-
-fn parse_non_canonical_ipv4(raw: &str) -> Option<Ipv4Addr> {
-    let parts: Vec<&str> = raw.split('.').collect();
-    match parts.as_slice() {
-        [single] => parse_ip_part(single).map(Ipv4Addr::from),
-        [a, b] => {
-            let p0 = u8::try_from(parse_ip_part(a)?).ok()?;
-            let tail = parse_ip_part(b)?;
-            if tail > 0x00FF_FFFF {
-                return None;
-            }
-            Some(Ipv4Addr::from((u32::from(p0) << 24) | tail))
-        }
-        [a, b, c] => {
-            let p0 = u8::try_from(parse_ip_part(a)?).ok()?;
-            let p1 = u8::try_from(parse_ip_part(b)?).ok()?;
-            let tail = parse_ip_part(c)?;
-            if tail > 0xFFFF {
-                return None;
-            }
-            Some(Ipv4Addr::from(
-                (u32::from(p0) << 24) | (u32::from(p1) << 16) | tail,
-            ))
-        }
-        [a, b, c, d] => {
-            let p0 = u8::try_from(parse_ip_part(a)?).ok()?;
-            let p1 = u8::try_from(parse_ip_part(b)?).ok()?;
-            let p2 = u8::try_from(parse_ip_part(c)?).ok()?;
-            let p3 = u8::try_from(parse_ip_part(d)?).ok()?;
-            Some(Ipv4Addr::new(p0, p1, p2, p3))
-        }
-        _ => None,
-    }
-}
-
-fn parse_ip_part(part: &str) -> Option<u32> {
-    if part.is_empty() {
-        return None;
-    }
-    if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
-        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        u32::from_str_radix(hex, 16).ok()
-    } else if part.len() > 1
-        && part.starts_with('0')
-        && part.bytes().all(|b| (b'0'..=b'7').contains(&b))
-    {
-        u32::from_str_radix(part, 8).ok()
-    } else if part.bytes().all(|b| b.is_ascii_digit()) {
-        part.parse::<u32>().ok()
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -517,5 +468,25 @@ mod tests {
             "a".repeat(MAX_PUBLIC_ARTEFACT_BYTES)
         );
         assert!(validate_public_artefact(ObservableKind::Url, &over_url).is_err());
+    }
+
+    #[test]
+    fn pep503_pypi_purl_normalization_collapses_separators() {
+        let a = normalize_observable(ObservableKind::PackagePurl, "pkg:pypi/Foo_Bar@1.0");
+        let b = normalize_observable(ObservableKind::PackagePurl, "pkg:pypi/foo.bar@1.0");
+        let c = normalize_observable(ObservableKind::PackagePurl, "pkg:pypi/foo-bar@1.0");
+        let d = normalize_observable(ObservableKind::PackagePurl, "pkg:pypi/FOO__..--bar@1.0");
+        assert_eq!(a, "PackagePurl:pkg:pypi/foo-bar@1.0");
+        assert_eq!(a, b);
+        assert_eq!(b, c);
+        assert_eq!(c, d);
+        let (key_a, ver_a) =
+            canonical_index_key_and_version(ObservableKind::PackagePurl, "pkg:pypi/Foo_Bar@1.0");
+        let (key_b, ver_b) =
+            canonical_index_key_and_version(ObservableKind::PackagePurl, "pkg:pypi/foo.bar@1.0");
+        assert_eq!(key_a, "PackagePurl:pkg:pypi/foo-bar");
+        assert_eq!(key_a, key_b);
+        assert_eq!(ver_a.as_deref(), Some("1.0"));
+        assert_eq!(ver_a, ver_b);
     }
 }

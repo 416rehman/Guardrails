@@ -139,6 +139,16 @@ pub struct LocalApproval {
     pub retry_token: String,
     pub binding_code: String,
     pub click_approval: LocalClickApproval,
+    #[serde(default)]
+    pub requested_by: RequesterContainment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequesterContainment {
+    #[default]
+    Standard,
+    Contained,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

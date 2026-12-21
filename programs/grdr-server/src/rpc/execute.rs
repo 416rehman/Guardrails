@@ -7,6 +7,7 @@ use std::future::Future;
 
 use axum::body::{Body, to_bytes};
 use axum::http::request::Parts;
+use axum::http::{HeaderValue, header};
 use axum::response::Response;
 use prost::Message;
 use serde::Serialize;
@@ -86,7 +87,15 @@ impl Call {
         F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
     {
-        let fail = |err: &ApiError| encode_connect_error(self.encoding, &self.request_id, err);
+        let fail = |err: &ApiError| {
+            let mut response = encode_connect_error(self.encoding, &self.request_id, err);
+            if self.desc.no_store {
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            }
+            response
+        };
 
         let bytes = match to_bytes(body, usize::MAX).await {
             Ok(b) => b,
@@ -120,7 +129,13 @@ impl Call {
             &canonical_bytes,
             &req_msg,
         ) {
-            return preview_res.unwrap_or_else(|err| fail(&err));
+            let mut response = preview_res.unwrap_or_else(|err| fail(&err));
+            if self.desc.no_store {
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            }
+            return response;
         }
 
         let mut replay = Replay::Untracked;
@@ -298,7 +313,7 @@ impl Execution {
         let abort_replay = outcome
             .as_ref()
             .is_err_and(ExecuteFailure::should_abort_replay);
-        let response = match outcome {
+        let mut response = match outcome {
             Ok((resp_msg, rev)) => encode_connect_response(
                 enc,
                 &parts.method,
@@ -309,6 +324,11 @@ impl Execution {
             ),
             Err(failure) => encode_connect_error(enc, &call.request_id, &failure.into_error()),
         };
+        if call.desc.no_store {
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
         match replay {
             Replay::Record { composite, request } => {
                 call.rpc_contract
@@ -317,6 +337,7 @@ impl Execution {
                         &call.auth,
                         &composite,
                         &request,
+                        call.desc.no_store,
                         abort_replay,
                         response,
                     )
