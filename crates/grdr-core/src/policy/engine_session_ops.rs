@@ -486,11 +486,19 @@ impl Engine {
             }
         }
         self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);
-        let expires_at = add_seconds(now, CACHE_TTL_SECONDS);
+        let ttl_end = add_seconds(now, CACHE_TTL_SECONDS);
+        let expires_at = if self.compiled.reads_schedule {
+            self.schedule_windows
+                .first_change_in(now, ttl_end)
+                .unwrap_or(ttl_end)
+        } else {
+            ttl_end
+        };
         self.verdict_cache.insert(
             cache_key,
             CachedVerdictEntry {
                 scope: CacheScope::Session,
+                valid_from: now,
                 expires_at,
                 last_used_seq: self.cache_lru_counter,
                 verdict: receipt.verdict,

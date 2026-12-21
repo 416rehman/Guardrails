@@ -32,6 +32,12 @@ enum IdempotencyRecord {
         body_b64: String,
         completed_unix: i64,
     },
+    /// Completed `no_store` call: deduplicates retries without retaining the response body.
+    CompletedNoStore {
+        request_hash: String,
+        status: u16,
+        completed_unix: i64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +47,9 @@ pub enum IdempotencyLookup {
         status: u16,
         content_type: Option<String>,
         body: Vec<u8>,
+    },
+    NoStoreReplay {
+        status: u16,
     },
     InFlight,
     PayloadConflict,
@@ -57,16 +66,17 @@ pub struct IdempotencyCache {
 impl IdempotencyRecord {
     fn request_hash(&self) -> &str {
         match self {
-            Self::InFlight { request_hash, .. } | Self::Completed { request_hash, .. } => {
-                request_hash
-            }
+            Self::InFlight { request_hash, .. }
+            | Self::Completed { request_hash, .. }
+            | Self::CompletedNoStore { request_hash, .. } => request_hash,
         }
     }
 
     fn started_unix(&self) -> i64 {
         match self {
             Self::InFlight { started_unix, .. } => *started_unix,
-            Self::Completed { completed_unix, .. } => *completed_unix,
+            Self::Completed { completed_unix, .. }
+            | Self::CompletedNoStore { completed_unix, .. } => *completed_unix,
         }
     }
 
@@ -74,7 +84,7 @@ impl IdempotencyRecord {
         let rest = &limits.server.rest;
         let ttl = match self {
             Self::InFlight { .. } => rest.idempotency_in_flight_secs,
-            Self::Completed { .. } => rest.idempotency_ttl_secs,
+            Self::Completed { .. } | Self::CompletedNoStore { .. } => rest.idempotency_ttl_secs,
         };
         let age = now.saturating_sub(self.started_unix());
         u64::try_from(age).is_ok_and(|age| age >= ttl)
@@ -164,6 +174,28 @@ impl IdempotencyCache {
         Ok(())
     }
 
+    /// Marks a `no_store` call completed so retries are rejected without persisting its body.
+    pub async fn finish_no_store(
+        &self,
+        tenant_id: &str,
+        composite_key: &str,
+        request_bytes: &[u8],
+        status: u16,
+    ) -> Result<(), KvError> {
+        let _gate = self.kv.lock().await;
+        self.kv.put(
+            NAMESPACE,
+            &record_key(tenant_id, composite_key),
+            Expect::Any,
+            &IdempotencyRecord::CompletedNoStore {
+                request_hash: sha256_hex(request_bytes),
+                status,
+                completed_unix: Timestamp::now().as_second(),
+            },
+        )?;
+        Ok(())
+    }
+
     pub async fn abort(&self, tenant_id: &str, composite_key: &str) -> Result<(), KvError> {
         let _gate = self.kv.lock().await;
         let key = record_key(tenant_id, composite_key);
@@ -202,7 +234,13 @@ impl IdempotencyCache {
         if live.len() >= cap {
             let oldest_completed = live
                 .iter()
-                .filter(|(_, r)| matches!(r, IdempotencyRecord::Completed { .. }))
+                .filter(|(_, r)| {
+                    matches!(
+                        r,
+                        IdempotencyRecord::Completed { .. }
+                            | IdempotencyRecord::CompletedNoStore { .. }
+                    )
+                })
                 .min_by_key(|(_, r)| r.started_unix())
                 .map(|(k, _)| k.clone());
             let Some(victim) = oldest_completed else {
@@ -267,6 +305,9 @@ fn classify(record: &IdempotencyRecord, request_hash: &str) -> IdempotencyLookup
             },
             Err(_) => IdempotencyLookup::Unavailable,
         },
+        IdempotencyRecord::CompletedNoStore { status, .. } => {
+            IdempotencyLookup::NoStoreReplay { status: *status }
+        }
     }
 }
 
