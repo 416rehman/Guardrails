@@ -93,7 +93,7 @@ pub fn open_nofollow_file_for_managed_stage(
     #[cfg(unix)]
     {
         let _ = protected;
-        apply_platform_open_flags(&mut opts, false, unix_mode);
+        apply_platform_open_flags(&mut opts, false, false, unix_mode);
     }
     #[cfg(windows)]
     {

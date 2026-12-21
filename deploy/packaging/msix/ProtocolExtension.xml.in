@@ -1,0 +1,5 @@
+        <uap:Extension Category="windows.protocol" Executable="@EXECUTABLE@" EntryPoint="Windows.FullTrustApplication">
+          <uap:Protocol Name="@SCHEME@">
+            <uap:DisplayName>@PROTOCOL_NAME@</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
