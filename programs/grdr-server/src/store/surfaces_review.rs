@@ -28,6 +28,9 @@ impl AppState {
         bucket_filter: &str,
         search: &str,
     ) -> ListReviewQueueResponse {
+        if tenant_id != self.org_id().as_str() {
+            return ListReviewQueueResponse::default();
+        }
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let clusters = build_review_clusters(&guard, tenant_id, self.org_id().as_str(), local);
@@ -75,6 +78,13 @@ impl AppState {
         req: DecideReviewClusterRequest,
         auth: &AuthContext,
     ) -> Result<ReviewCluster, CodedError> {
+        if auth.tenant_id != self.org_id().as_str() {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "Review Queue decisions must target this store's bound organisation.",
+                "Run this request against the organisation's own store.",
+            ));
+        }
         let cluster_id = req.id.trim();
         if cluster_id.is_empty() {
             return Err(CodedError::new(
@@ -129,7 +139,7 @@ impl AppState {
             (cluster, found_rule, rule_author, author_sponsor)
         };
 
-        if target_state == ReviewDecisionState::Promoted {
+        let promote_snapshot = if target_state == ReviewDecisionState::Promoted {
             let requested_mode_raw = req
                 .target_mode
                 .as_deref()
@@ -217,6 +227,15 @@ impl AppState {
                     "Run rule replay against recent observations before promoting to Block.",
                 ));
             }
+            let snapshot = {
+                let guard = self.inner.read().await;
+                (
+                    guard.packs.clone(),
+                    guard.packs_by_org.clone(),
+                    guard.rule_authors.clone(),
+                    guard.audit.clone(),
+                )
+            };
             let _ = self
                 .update_rule_mode(
                     super::policy_ops::PolicyWriter::new(
@@ -230,7 +249,10 @@ impl AppState {
                     },
                 )
                 .await?;
-        }
+            Some(snapshot)
+        } else {
+            None
+        };
 
         let now = Timestamp::now();
         let actor = auth.principal_id.clone();
@@ -270,7 +292,17 @@ impl AppState {
         );
         if let Err(err) = self.persist_store(&mut guard) {
             guard.surfaces.review_overrides = prev_overrides;
-            guard.audit = prev_audit;
+            if let Some((prev_packs, prev_packs_by_org, prev_rule_authors, prev_promote_audit)) =
+                promote_snapshot
+            {
+                guard.packs = prev_packs;
+                guard.packs_by_org = prev_packs_by_org;
+                guard.rule_authors = prev_rule_authors;
+                guard.audit = prev_promote_audit;
+                let _ = self.persist_store(&mut guard);
+            } else {
+                guard.audit = prev_audit;
+            }
             return Err(err);
         }
         auth.mark_confirm_audit_recorded();

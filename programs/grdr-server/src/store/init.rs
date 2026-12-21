@@ -310,11 +310,7 @@ impl AppState {
         data.respond.validate_on_restore()?;
 
         if let Some(store) = &storage {
-            let org_ids = if matches!(backend, StorageBackend::Disk(_)) {
-                std::collections::BTreeSet::from([org.as_str().to_owned()])
-            } else {
-                data.known_tuning_org_ids(org.as_str())
-            };
+            let org_ids = std::collections::BTreeSet::from([org.as_str().to_owned()]);
             data.detections.detect = store.load_detect_states(&org_ids)?;
             data.respond.suppressions = store.load_org_suppressions(&org_ids)?;
             data.detections.tunable_overrides = store.load_org_tunables(&org_ids)?;

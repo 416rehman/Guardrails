@@ -21,6 +21,7 @@ use grdr_core::session::rules::SessionRuleSet;
 use grdr_core::session::tunables::{apply_tunables_to_session_ruleset, session_rule_tunable_decls};
 use grdr_model::error::CODE_UNAUTHORIZED;
 use grdr_model::{AuditEntry, CodedError, LayerKind, LayerLock};
+use grdr_ports::{CODE_TENANT_SCOPE_MISMATCH, OrgId};
 
 use super::{AppState, StoreData};
 use crate::access::perm;
@@ -41,7 +42,10 @@ impl StoreData {
     /// Group memberships recorded for `(org_id, device_id)`.
     #[must_use]
     pub(crate) fn device_groups_for(&self, org_id: &str, device_id: &str) -> Vec<String> {
-        let key = format!("{org_id}::{device_id}");
+        let Ok(org) = OrgId::new(org_id) else {
+            return Vec::new();
+        };
+        let key = format!("{}::{device_id}", org.as_str());
         self.respond
             .device_groups
             .get(&key)
@@ -52,7 +56,10 @@ impl StoreData {
     /// All `(device_id -> groups)` entries for one organisation.
     #[must_use]
     pub(crate) fn all_device_groups_for_org(&self, org_id: &str) -> BTreeMap<String, Vec<String>> {
-        let prefix = format!("{org_id}::");
+        let Ok(org) = OrgId::new(org_id) else {
+            return BTreeMap::new();
+        };
+        let prefix = format!("{}::", org.as_str());
         self.respond
             .device_groups
             .iter()
@@ -61,20 +68,6 @@ impl StoreData {
                     .map(|dev| (dev.to_owned(), groups.clone()))
             })
             .collect()
-    }
-
-    /// Structural set of organisation IDs that may hold tenant-scoped suppressions or tunables.
-    #[must_use]
-    pub(crate) fn known_tuning_org_ids(&self, default_org: &str) -> BTreeSet<String> {
-        let mut org_ids = BTreeSet::new();
-        org_ids.insert(default_org.to_owned());
-        org_ids.extend(self.respond.device_orgs.values().cloned());
-        org_ids.extend(self.respond.session_orgs.values().cloned());
-        org_ids.extend(self.detections.org_layers.keys().cloned());
-        org_ids.extend(self.packs_by_org.keys().cloned());
-        org_ids.extend(self.kill_switch_by_org.keys().cloned());
-        org_ids.extend(self.detections.org_tuning_index.iter().cloned());
-        org_ids
     }
 
     /// True when `rule_id` is a baseline floor rule or marked locked in the org's packs.
@@ -120,6 +113,9 @@ impl AppState {
         group_id: Option<&str>,
         device_id: Option<&str>,
     ) -> Vec<ResolvedTunable> {
+        if org_id != self.org_id().as_str() {
+            return Vec::new();
+        }
         let guard = self.inner.read().await;
         let mut groups: Vec<String> = device_id
             .map(|did| guard.device_groups_for(org_id, did))
@@ -361,6 +357,13 @@ fn declared_rules(data: &StoreData, org_id: &str) -> Vec<DeclaredRule> {
 }
 
 fn require_tunable_writer(state: &AppState, auth: &AuthContext) -> Result<(), CodedError> {
+    if auth.tenant_id != state.org_id().as_str() {
+        return Err(CodedError::new(
+            CODE_TENANT_SCOPE_MISMATCH,
+            "Rule tunable changes must target this store's bound organisation.",
+            "Run this request against the organisation's own store.",
+        ));
+    }
     if auth.plane != AuthPlane::Console
         || !crate::access::permits(state, auth, perm::POLICY_DRAFT_WRITE)
     {

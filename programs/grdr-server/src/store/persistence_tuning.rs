@@ -23,7 +23,19 @@ const KV_NAMESPACE_RULE_TUNABLES: &str = "rule_tunables";
 const KV_KEY_ORG_TUNABLES: &str = "items";
 
 impl EmbeddedStorage {
-    pub(super) fn persist_org_tuning(&self, data: &StoreData) -> Result<(), CodedError> {
+    fn require_bound_org(&self, org_id: &str) -> Result<SingleCtx, CodedError> {
+        let parsed = OrgId::new(org_id)?;
+        if parsed.as_str() != self.org_ctx.organisation_id().as_str() {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "Organisation tuning record belongs to a different organisation.",
+                "Operate only on this store's bound organisation.",
+            ));
+        }
+        Ok(self.org_ctx.clone())
+    }
+
+    pub(in crate::store) fn persist_org_tuning(&self, data: &StoreData) -> Result<(), CodedError> {
         let mut tuning_orgs = data.detections.org_tuning_index.clone();
         for sup in &data.respond.suppressions {
             tuning_orgs.insert(sup.org_id.clone());
@@ -32,6 +44,7 @@ impl EmbeddedStorage {
             tuning_orgs.insert(ov.org_id.clone());
         }
         for org_id in &tuning_orgs {
+            let ctx = self.require_bound_org(org_id)?;
             let org_sups: Vec<&Suppression> = data
                 .respond
                 .suppressions
@@ -44,7 +57,6 @@ impl EmbeddedStorage {
                 .iter()
                 .filter(|o| &o.org_id == org_id)
                 .collect();
-            let ctx = SingleCtx::new(OrgId::new(org_id)?);
             put_kv_json_if_changed(
                 &self.relational,
                 &ctx,
@@ -69,7 +81,7 @@ impl EmbeddedStorage {
     ) -> Result<Vec<Suppression>, CodedError> {
         let mut out = Vec::new();
         for org_id in org_ids {
-            let ctx = TenantCtx::Single(SingleCtx::new(OrgId::new(org_id)?));
+            let ctx = TenantCtx::Single(self.require_bound_org(org_id)?);
             if let Some(items) = load_kv_json_in::<Vec<Suppression>>(
                 &self.relational,
                 &ctx,
@@ -88,7 +100,7 @@ impl EmbeddedStorage {
     ) -> Result<Vec<TunableLayerOverride>, CodedError> {
         let mut out = Vec::new();
         for org_id in org_ids {
-            let ctx = TenantCtx::Single(SingleCtx::new(OrgId::new(org_id)?));
+            let ctx = TenantCtx::Single(self.require_bound_org(org_id)?);
             if let Some(items) = load_kv_json_in::<Vec<TunableLayerOverride>>(
                 &self.relational,
                 &ctx,
