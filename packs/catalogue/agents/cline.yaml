@@ -31,7 +31,10 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.clinerules, $WORKSPACE/.clinerules, $WORKSPACE/.clinerules/]
+    rules:
+      - {path: .clinerules, mode: file}
+      - {path: $WORKSPACE/.clinerules, mode: file}
+      - {path: $WORKSPACE/.clinerules/, mode: files, extension: md}
     commands: []
     subagents: []
     transcripts: []
