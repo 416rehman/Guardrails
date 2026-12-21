@@ -57,6 +57,14 @@ pub enum SensorReasonCode {
     EtwSessionNotRunning,
     #[cfg(target_os = "windows")]
     EtwStartFailed,
+    #[cfg(target_os = "windows")]
+    WslHostStartFailed,
+    #[cfg(target_os = "windows")]
+    WslGuestMissing,
+    #[cfg(target_os = "windows")]
+    WslGuestEventsDropped,
+    #[cfg(target_os = "windows")]
+    WslGuestRefused,
     PollFailed,
     DispatchFailed,
     #[cfg(unix)]
@@ -133,6 +141,14 @@ impl SensorReasonCode {
             Self::EtwSessionNotRunning => "etw_session_not_running",
             #[cfg(target_os = "windows")]
             Self::EtwStartFailed => "etw_start_failed",
+            #[cfg(target_os = "windows")]
+            Self::WslHostStartFailed => "wsl_host_start_failed",
+            #[cfg(target_os = "windows")]
+            Self::WslGuestMissing => "wsl_guest_missing",
+            #[cfg(target_os = "windows")]
+            Self::WslGuestEventsDropped => "wsl_guest_events_dropped",
+            #[cfg(target_os = "windows")]
+            Self::WslGuestRefused => "wsl_guest_refused",
             Self::PollFailed => "poll_failed",
             Self::DispatchFailed => "dispatch_failed",
             #[cfg(unix)]

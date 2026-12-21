@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (784 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (791 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -225,6 +225,7 @@ Generated automatically from `contracts/codes/registry.toml` (784 registered cod
 | `GRDR-DAEM-0020` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0021` | `grdr-daemon` | `programs/grdr-daemon/src/peer_transport.rs` |
 | `GRDR-DAEM-0022` | `grdr-daemon` | `programs/grdr-daemon/src/decision.rs` |
+| `GRDR-DAEM-0025` | `grdr-daemon` | `programs/grdr-daemon/src/cli_args.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -260,6 +261,7 @@ Generated automatically from `contracts/codes/registry.toml` (784 registered cod
 | `GRDR-DOC-0021` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0022` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0023` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0024` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0030` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0031` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0040` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
@@ -285,6 +287,8 @@ Generated automatically from `contracts/codes/registry.toml` (784 registered cod
 | `GRDR-DOC-0100` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0101` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0102` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0110` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0111` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-EGRESS-0001` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0002` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0003` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
@@ -567,6 +571,7 @@ Generated automatically from `contracts/codes/registry.toml` (784 registered cod
 | `GRDR-PEER-0006` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0007` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0008` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
+| `GRDR-PEER-0009` | `grdr-peer-os` | `crates/grdr-peer-os/src/win_session_host.rs` |
 | `GRDR-PG-0001` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0002` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0003` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
@@ -585,6 +590,7 @@ Generated automatically from `contracts/codes/registry.toml` (784 registered cod
 | `GRDR-POL-0010` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0012` | `grdr-server` | `programs/grdr-server/src/store/policy_ops.rs` |
+| `GRDR-POL-0013` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POLICY-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLICY-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLREF-0001` | `grdr-policy-ref` | `crates/grdr-policy-ref/src/lib.rs` |
@@ -683,6 +689,7 @@ Generated automatically from `contracts/codes/registry.toml` (784 registered cod
 | `GRDR-STORE-0006` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
 | `GRDR-STORE-0007` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
 | `GRDR-STORE-0008` | `grdr-ports` | `crates/grdr-ports/src/transport.rs` |
+| `GRDR-STORE-0009` | `grdr-server` | `programs/grdr-server/src/store/lake_blobs.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |

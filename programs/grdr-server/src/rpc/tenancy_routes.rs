@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The `grdr.api.tenancy` Connect routes: accounts, privacy settings and roles.
+//! The `grdr.api.tenancy` Connect routes: accounts, privacy settings, roles and service accounts.
 
 use axum::Router;
 use axum::routing::{get, post};
 
-use super::{roles, tenancy};
+use super::{roles, service_accounts, tenancy};
 use crate::store::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -42,5 +42,26 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/grdr.api.tenancy.v1alpha1.RoleService/DeleteRole",
             post(roles::delete_role),
+        )
+        .route(
+            "/grdr.api.tenancy.v1alpha1.ServiceAccountService/ListServiceAccounts",
+            get(service_accounts::list_service_accounts)
+                .post(service_accounts::list_service_accounts),
+        )
+        .route(
+            "/grdr.api.tenancy.v1alpha1.ServiceAccountService/CreateServiceAccount",
+            post(service_accounts::create_service_account),
+        )
+        .route(
+            "/grdr.api.tenancy.v1alpha1.ServiceAccountService/UpdateServiceAccount",
+            post(service_accounts::update_service_account),
+        )
+        .route(
+            "/grdr.api.tenancy.v1alpha1.ServiceAccountService/RotateServiceAccountToken",
+            post(service_accounts::rotate_service_account_token),
+        )
+        .route(
+            "/grdr.api.tenancy.v1alpha1.ServiceAccountService/DeleteServiceAccount",
+            post(service_accounts::delete_service_account),
         )
 }

@@ -4,12 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::AeadKey;
 use grdr_lake::LakeStore;
 use grdr_model::CodedError;
 use grdr_ports::{
-    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, OrgId, SingleCtx, TenantCtx,
+    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LegalHold, LegalHoldRequest,
+    OrgId, SingleCtx, TenantCtx,
 };
 #[cfg(test)]
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
@@ -18,6 +18,7 @@ use grdr_server_config::dir_lock::DirLock;
 use grdr_server_config::state_layout::EMBEDDED_ORG_ID;
 
 use super::adapters::{ServerBus, ServerOperatorKv, ServerRelational};
+use super::lake_blobs::LakeBlobs;
 
 #[path = "persistence_keys.rs"]
 mod keys;
@@ -53,8 +54,8 @@ pub(crate) struct EmbeddedStorage {
     operator_kv: ServerOperatorKv,
     bus: Arc<ServerBus>,
     jobs: Arc<dyn JobPort + Send + Sync>,
-    lake: LakeStore<FilesystemBlobStore>,
-    blobs_dir: PathBuf,
+    lake: LakeStore<LakeBlobs>,
+    blobs_dir: Option<PathBuf>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
     _dir_lock: DirLock,
@@ -124,9 +125,9 @@ impl EmbeddedStorage {
         }
     }
 
-    /// The folder event lake blobs live in.
-    pub(crate) fn blobs_dir(&self) -> &Path {
-        &self.blobs_dir
+    /// The local folder event lake blobs live in, or `None` when backed by an S3 bucket.
+    pub(crate) fn blobs_dir(&self) -> Option<&Path> {
+        self.blobs_dir.as_deref()
     }
 
     pub(crate) fn jobs_port(&self) -> Arc<dyn JobPort + Send + Sync> {
@@ -136,7 +137,7 @@ impl EmbeddedStorage {
     fn open_with_adapters(
         dir_lock: DirLock,
         state_dir: &Path,
-        blobs_dir: &Path,
+        lake_blobs: LakeBlobs,
         adapters: StoreAdapters,
         lease: LeaseConfig,
         lake_kek: AeadKey,
@@ -150,7 +151,7 @@ impl EmbeddedStorage {
         let org = OrgId::new(EMBEDDED_ORG_ID)?;
         let org_ctx = SingleCtx::new(org);
 
-        let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
+        let blobs_dir = lake_blobs.root_dir().map(Path::to_path_buf);
         let lake = LakeStore::open(
             &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
             lake_blobs,
@@ -166,7 +167,7 @@ impl EmbeddedStorage {
             bus,
             jobs,
             lake,
-            blobs_dir: blobs_dir.to_path_buf(),
+            blobs_dir,
             lease,
             _dir_lock: dir_lock,
         })
@@ -404,8 +405,43 @@ impl EmbeddedStorage {
             .erase_session(&self.org_ctx, root_session_id, reason, now_ms)
     }
 
+    // Embedded lake writes, compaction, and erasure share self.org_ctx until #260
+    // migrates them to per-org TenantCtx; namespace hold_id by org_id so holds
+    // protect lake segments without colliding across organisations.
+    pub(crate) fn place_lake_hold(
+        &self,
+        org_id: &OrgId,
+        hold: &LegalHoldRequest,
+    ) -> Result<LegalHold, CodedError> {
+        self.claim_store_writer()?;
+        let mut scoped = hold.clone();
+        scoped.hold_id = scoped_lake_hold_id(org_id, &hold.hold_id);
+        let mut record = self.lake.place_hold(&self.org_ctx, &scoped)?;
+        record.organisation_id = org_id.clone();
+        record.hold_id = hold.hold_id.clone();
+        Ok(record)
+    }
+
+    pub(crate) fn release_lake_hold(
+        &self,
+        org_id: &OrgId,
+        hold_id: &str,
+        now_ms: i64,
+    ) -> Result<LegalHold, CodedError> {
+        self.claim_store_writer()?;
+        let scoped_id = scoped_lake_hold_id(org_id, hold_id);
+        let mut record = self.lake.release_hold(&self.org_ctx, &scoped_id, now_ms)?;
+        record.organisation_id = org_id.clone();
+        record.hold_id = hold_id.to_owned();
+        Ok(record)
+    }
+
     pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
         let read_ctx = TenantCtx::Single(self.org_ctx.clone());
         self.lake.manifest(&read_ctx)
     }
+}
+
+fn scoped_lake_hold_id(org_id: &OrgId, hold_id: &str) -> String {
+    format!("{}:{}:{hold_id}", org_id.as_str().len(), org_id.as_str())
 }
