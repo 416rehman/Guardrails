@@ -53,6 +53,10 @@ GRDR-AI-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
+GRDR-AI-0006 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
+GRDR-AI-0007 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
+GRDR-AI-0008 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
+GRDR-AI-0009 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-ANALYZE-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/analyze/types.rs" }
 GRDR-ANALYZE-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/analyze/types.rs" }
 GRDR-ANALYZE-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/analyze/types.rs" }
