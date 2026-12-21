@@ -205,7 +205,7 @@ realm = "console"
 resource = "Role"
 kind = "write"
 widens = true
-summary = "Create, change and delete custom roles"
+summary = "Create, change and delete custom roles and service accounts, and choose the roles each holds"
 
 [[permission]]
 id = "audit.read"

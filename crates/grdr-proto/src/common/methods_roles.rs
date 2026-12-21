@@ -11,68 +11,114 @@ use super::methods_surfaces::SURFACES_METHODS;
 use super::types::{AuditClass, ConfirmClass, RateClass};
 
 const ROLE_SVC: &str = "grdr.api.tenancy.v1alpha1.RoleService";
+const SERVICE_ACCOUNT_SVC: &str = "grdr.api.tenancy.v1alpha1.ServiceAccountService";
 
-pub const ROLE_METHODS: &[MethodDescriptor] = &[
-    role_rpc(
-        "ListRoles",
-        "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
-        IdempotencyLevel::NoSideEffects,
-        "role.read",
-        AuditClass::Read,
-        RateClass::Standard,
-        ConfirmClass::None,
-    ),
-    role_rpc(
-        "CreateRole",
-        "/grdr.api.tenancy.v1alpha1.RoleService/CreateRole",
-        IdempotencyLevel::Unknown,
-        "role.assign",
-        AuditClass::CriticalMutation,
-        RateClass::Critical,
-        ConfirmClass::Consequence,
-    ),
-    role_rpc(
-        "UpdateRole",
-        "/grdr.api.tenancy.v1alpha1.RoleService/UpdateRole",
-        IdempotencyLevel::Unknown,
-        "role.assign",
-        AuditClass::CriticalMutation,
-        RateClass::Critical,
-        ConfirmClass::Consequence,
-    ),
-    role_rpc(
-        "DeleteRole",
-        "/grdr.api.tenancy.v1alpha1.RoleService/DeleteRole",
-        IdempotencyLevel::Unknown,
-        "role.assign",
-        AuditClass::CriticalMutation,
-        RateClass::Critical,
-        ConfirmClass::Consequence,
-    ),
-];
-
-const fn role_rpc(
+const fn read_rpc(
+    service: &'static str,
     method: &'static str,
     path: &'static str,
-    idempotency: IdempotencyLevel,
     permission: &'static str,
-    audit: AuditClass,
-    rate_class: RateClass,
-    confirm: ConfirmClass,
 ) -> MethodDescriptor {
     MethodDescriptor {
-        service: ROLE_SVC,
+        service,
         method,
         path,
-        idempotency,
+        idempotency: IdempotencyLevel::NoSideEffects,
         permission,
-        audit,
-        rate_class,
-        confirm,
+        audit: AuditClass::Read,
+        rate_class: RateClass::Standard,
+        confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
     }
 }
+
+const fn critical_rpc(
+    service: &'static str,
+    method: &'static str,
+    path: &'static str,
+    permission: &'static str,
+) -> MethodDescriptor {
+    MethodDescriptor {
+        service,
+        method,
+        path,
+        idempotency: IdempotencyLevel::Unknown,
+        permission,
+        audit: AuditClass::CriticalMutation,
+        rate_class: RateClass::Critical,
+        confirm: ConfirmClass::Consequence,
+        mcp_exposed: false,
+        no_store: false,
+        collection: None,
+    }
+}
+pub const ROLE_METHODS: &[MethodDescriptor] = &[
+    read_rpc(
+        ROLE_SVC,
+        "ListRoles",
+        "/grdr.api.tenancy.v1alpha1.RoleService/ListRoles",
+        "role.read",
+    ),
+    critical_rpc(
+        ROLE_SVC,
+        "CreateRole",
+        "/grdr.api.tenancy.v1alpha1.RoleService/CreateRole",
+        "role.assign",
+    ),
+    critical_rpc(
+        ROLE_SVC,
+        "UpdateRole",
+        "/grdr.api.tenancy.v1alpha1.RoleService/UpdateRole",
+        "role.assign",
+    ),
+    critical_rpc(
+        ROLE_SVC,
+        "DeleteRole",
+        "/grdr.api.tenancy.v1alpha1.RoleService/DeleteRole",
+        "role.assign",
+    ),
+];
+
+pub const SERVICE_ACCOUNT_METHODS: &[MethodDescriptor] = &[
+    read_rpc(
+        SERVICE_ACCOUNT_SVC,
+        "ListServiceAccounts",
+        "/grdr.api.tenancy.v1alpha1.ServiceAccountService/ListServiceAccounts",
+        "account.read",
+    ),
+    MethodDescriptor {
+        no_store: true,
+        ..critical_rpc(
+            SERVICE_ACCOUNT_SVC,
+            "CreateServiceAccount",
+            "/grdr.api.tenancy.v1alpha1.ServiceAccountService/CreateServiceAccount",
+            "role.assign",
+        )
+    },
+    critical_rpc(
+        SERVICE_ACCOUNT_SVC,
+        "UpdateServiceAccount",
+        "/grdr.api.tenancy.v1alpha1.ServiceAccountService/UpdateServiceAccount",
+        "role.assign",
+    ),
+    MethodDescriptor {
+        no_store: true,
+        ..critical_rpc(
+            SERVICE_ACCOUNT_SVC,
+            "RotateServiceAccountToken",
+            "/grdr.api.tenancy.v1alpha1.ServiceAccountService/RotateServiceAccountToken",
+            "role.assign",
+        )
+    },
+    critical_rpc(
+        SERVICE_ACCOUNT_SVC,
+        "DeleteServiceAccount",
+        "/grdr.api.tenancy.v1alpha1.ServiceAccountService/DeleteServiceAccount",
+        "role.assign",
+    ),
+];
 
 /// Every RPC method the server serves, across the method tables.
 pub fn served_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
@@ -83,6 +129,7 @@ pub fn served_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
         .chain(OPERATOR_METHODS.iter())
         .chain(ACTIVITY_METHODS.iter())
         .chain(ROLE_METHODS.iter())
+        .chain(SERVICE_ACCOUNT_METHODS.iter())
         .chain(OPERATIONS_METHODS.iter())
         .chain(crate::api::operator_organisation::METHODS.iter())
         .chain(SUPPORT_ACCESS_METHODS.iter())

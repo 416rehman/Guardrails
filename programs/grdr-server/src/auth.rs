@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use grdr_crypto::{AeadKey, sha256_hex};
@@ -137,6 +138,7 @@ pub struct AuthLayerState {
     pub(crate) device_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) device_unauth_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) device_ip_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
+    pub(crate) console_unauth_limiter: crate::routes::rest::rate_limit::TenantRateLimiter,
     pub(crate) trusted_proxies: Arc<Vec<crate::device_auth::TrustedProxyCidr>>,
 }
 
@@ -290,6 +292,8 @@ impl AuthLayerState {
             crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
         let device_unauth_limiter =
             crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
+        let console_unauth_limiter =
+            crate::routes::rest::rate_limit::TenantRateLimiter::new(rest_limit_cfg);
         let device_ip_limiter = crate::routes::rest::rate_limit::TenantRateLimiter::new(
             crate::routes::rest::rate_limit::RateLimitConfig {
                 window_seconds: 3600,
@@ -311,6 +315,7 @@ impl AuthLayerState {
             device_limiter,
             device_unauth_limiter,
             device_ip_limiter,
+            console_unauth_limiter,
             trusted_proxies,
         }
     }
@@ -390,12 +395,52 @@ pub async fn require_console_auth(
         );
     }
 
+    let peer_ip = crate::device_auth::client_ip(
+        request.headers(),
+        request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|i| i.0),
+        &auth_state.trusted_proxies,
+    );
+    let window_secs =
+        i64::try_from(app.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
+    if let Some(decision) = auth_state
+        .console_unauth_limiter
+        .peek(
+            "console-unauth",
+            &peer_ip,
+            crate::routes::rest::rate_limit::TrafficClass::Critical,
+        )
+        .await
+    {
+        return crate::routes::rest::rate_limit::rate_limited_response(&decision, window_secs);
+    }
+
     if let Some(ctx) = resolve_console_principal(security, token, request.headers(), app.org_id()) {
         let (ctx, request) = match with_step_up_proof(&auth_state, ctx, request).await {
             Ok(proved) => proved,
             Err(refusal) => return *refusal,
         };
         return run_console_request(&app, ctx, request, next).await;
+    }
+
+    if let Some(ctx) =
+        crate::access::authenticate_service_account(&app.kv, token, request.headers())
+    {
+        return run_console_request(&app, ctx, request, next).await;
+    }
+
+    let decision = auth_state
+        .console_unauth_limiter
+        .check(
+            "console-unauth",
+            &peer_ip,
+            crate::routes::rest::rate_limit::TrafficClass::Critical,
+        )
+        .await;
+    if !decision.allowed {
+        return crate::routes::rest::rate_limit::rate_limited_response(&decision, window_secs);
     }
 
     let req_id = extract_request_id(request.headers());

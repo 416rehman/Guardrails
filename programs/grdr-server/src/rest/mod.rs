@@ -455,6 +455,18 @@ async fn idempotency_middleware(
         } => {
             return replay_response(status, content_type, body);
         }
+        IdempotencyLookup::NoStoreReplay { .. } => {
+            let mut response = idempotency_error_response(
+                "IDEMPOTENCY_REPLAY_REDACTED",
+                StatusCode::PRECONDITION_FAILED,
+                "This request already succeeded with this Idempotency-Key, and its one-time secret response cannot be shown again.",
+            );
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+            return response;
+        }
         IdempotencyLookup::Miss => {}
     }
 

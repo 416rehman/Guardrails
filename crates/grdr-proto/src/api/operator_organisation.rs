@@ -28,6 +28,7 @@ pub const METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
         collection: None,
+        no_store: false,
     },
     MethodDescriptor {
         service: SERVICE,
@@ -40,6 +41,7 @@ pub const METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::None,
         mcp_exposed: false,
         collection: None,
+        no_store: false,
     },
     MethodDescriptor {
         service: SERVICE,
@@ -52,6 +54,7 @@ pub const METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::None,
         mcp_exposed: false,
         collection: None,
+        no_store: false,
     },
     MethodDescriptor {
         service: SERVICE,
@@ -64,6 +67,7 @@ pub const METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
         collection: None,
+        no_store: false,
     },
     MethodDescriptor {
         service: SERVICE,
@@ -76,6 +80,7 @@ pub const METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
         collection: None,
+        no_store: false,
     },
     MethodDescriptor {
         service: SERVICE,
@@ -88,6 +93,7 @@ pub const METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::Typed,
         mcp_exposed: false,
         collection: None,
+        no_store: false,
     },
     MethodDescriptor {
         service: SERVICE,
@@ -100,6 +106,7 @@ pub const METHODS: &[MethodDescriptor] = &[
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
         collection: None,
+        no_store: false,
     },
 ];
 

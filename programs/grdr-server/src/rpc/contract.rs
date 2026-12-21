@@ -88,6 +88,7 @@ impl RpcContract {
     /// Looks the call's `Idempotency-Key` up. The request digest covers the wire encoding and
     /// the Protobuf encoding of the request, so JSON whitespace or field order never makes a retry
     /// differ. A sensitive read is never kept: its data would outlive the read's access record.
+    /// A `no_store` call reserves the key to prevent duplicate execution without storing its body.
     pub(crate) async fn begin_replay(
         &self,
         limits: &LimitsConfig,
@@ -125,6 +126,7 @@ impl RpcContract {
                 content_type,
                 body,
             } => Ok(Replay::Stored(replay_response(status, content_type, body))),
+            IdempotencyLookup::NoStoreReplay { status } => Err(no_store_replay_error(status)),
             IdempotencyLookup::InFlight => Err(idempotency_error(
                 ConnectCode::Aborted,
                 "REQUEST_IN_FLIGHT",
@@ -152,20 +154,35 @@ impl RpcContract {
         }
     }
 
-    /// Keeps the response under the key, or frees the key when the call failed before
-    /// execution, failed on the server's side, or exceeded `idempotency_body_max_bytes`.
+    /// Keeps the response under the key, records only completion for `no_store` methods so
+    /// secrets are never persisted, or frees the key when the call failed before execution,
+    /// failed on the server's side, or exceeded `idempotency_body_max_bytes`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn finish_replay(
         &self,
         limits: &LimitsConfig,
         auth: &AuthContext,
         composite: &str,
         request: &[u8],
+        no_store: bool,
         abort_replay: bool,
         response: Response,
     ) -> Response {
-        if abort_replay {
+        if abort_replay || (no_store && !response.status().is_success()) {
             let freed = self.idempotency.abort(&auth.tenant_id, composite).await;
             return flag_unrecorded(response, freed.is_err());
+        }
+        if no_store {
+            let recorded = self
+                .idempotency
+                .finish_no_store(
+                    &auth.tenant_id,
+                    composite,
+                    request,
+                    response.status().as_u16(),
+                )
+                .await;
+            return flag_unrecorded(response, recorded.is_err());
         }
         let (parts, body) = response.into_parts();
         let Ok(bytes) = to_bytes(body, usize::MAX).await else {
@@ -374,6 +391,20 @@ fn idempotency_error(code: ConnectCode, reason: &str, message: &str, fix: &str) 
         message: message.into(),
         fix: fix.into(),
         metadata: BTreeMap::new(),
+    })
+}
+
+fn no_store_replay_error(status: u16) -> ApiError {
+    let mut metadata = BTreeMap::new();
+    metadata.insert("original_status".to_owned(), status.to_string());
+    ApiError::new(ApiErrorInner {
+        code: ConnectCode::FailedPrecondition,
+        grdr_code: CODE_API_IDEMPOTENCY.into(),
+        reason: "IDEMPOTENCY_REPLAY_REDACTED".into(),
+        class: ErrorClass::Conflict,
+        message: "This request already succeeded with this Idempotency-Key, and its one-time secret response cannot be shown again.".into(),
+        fix: "List the resource to confirm it exists, or send a new Idempotency-Key to issue a new secret.".into(),
+        metadata,
     })
 }
 
