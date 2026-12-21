@@ -1847,17 +1847,20 @@ fn security_regressions_b3_b5_h2_h3() {
         )
         .expect("build delivery items");
         let text = String::from_utf8(items[0].payload_json.clone()).expect("utf8");
-        for secret in [
+        for (idx, secret) in [
             "pw-secret-value",
             "ak-secret-value",
             "secret-tok",
             "aws-sec",
             "raw-body-secret",
             "SELECT password FROM users",
-        ] {
+        ]
+        .iter()
+        .enumerate()
+        {
             assert!(
                 !text.contains(secret),
-                "{ceiling:?} leaked {secret}: {text}"
+                "{ceiling:?} leaked fixture secret index {idx}"
             );
         }
         assert!(text.contains("\"verdict\":\"deny\""));
