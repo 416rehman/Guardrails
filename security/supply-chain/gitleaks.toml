@@ -117,3 +117,12 @@ regexes = [
   '''^tok-blank-sid-123456$''',
 ]
 paths = ['''^programs/grdr-proxy/src/local_control\.rs$''']
+
+# Synthetic foreign hook auth-header placeholder in grdr-agents install tests (`02291d0c`).
+[[allowlists]]
+description = "synthetic foreign hook auth header placeholder in grdr-agents install tests"
+targetRules = ["curl-auth-header"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^foreign-secret$''']
+paths = ['''^crates/grdr-agents/src/install\.rs$''']
