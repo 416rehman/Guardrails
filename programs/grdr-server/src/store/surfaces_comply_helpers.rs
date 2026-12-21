@@ -7,8 +7,9 @@ use jiff::Timestamp;
 
 use grdr_comply::{
     ComplyError, EvidenceItem, EvidencePipelineInput, EvidenceResult, HoldLifecycle, HoldNotice,
-    Responsibility, RetentionPolicy, RetentionProposal, default_compliance_pack_digest,
-    default_evidence_queries, evaluate_evidence_item, format_utc_quarter,
+    MIN_GROUP_SIZE_FOR_DISCLOSURE, PrivacyCeilingProfile, Responsibility, RetentionPolicy,
+    RetentionProposal, default_compliance_pack_digest, default_evidence_queries,
+    evaluate_evidence_item, format_utc_quarter, required_quorum_count,
     resolve_retention_policy_with_defaults, try_default_registry,
 };
 use grdr_crypto::{SigningKeypair, sha256_hex};
@@ -296,8 +297,19 @@ pub(crate) fn retention_summary_from_policy(
 
 pub(crate) fn compute_disclosure_metrics(
     entries: &[DisclosureLedgerEntry],
+    active_principals: usize,
     now: Timestamp,
 ) -> DisclosureMetrics {
+    // Counts activated holds only; renewals do not increment total_holds.
+    if active_principals < MIN_GROUP_SIZE_FOR_DISCLOSURE {
+        return DisclosureMetrics {
+            quarter: format_utc_quarter(now),
+            total_reidentifications: 0,
+            total_holds: 0,
+            total_erasures: 0,
+            total_exports: 0,
+        };
+    }
     let mut reids: u32 = 0;
     let mut holds: u32 = 0;
     let mut erasures: u32 = 0;
@@ -355,7 +367,10 @@ pub(crate) fn build_first_run_state(
     }
 }
 
-pub(crate) fn reid_to_proto(r: &ReidentificationRecord) -> ReidentificationRequestEntry {
+pub(crate) fn reid_to_proto(
+    r: &ReidentificationRecord,
+    profile: PrivacyCeilingProfile,
+) -> ReidentificationRequestEntry {
     ReidentificationRequestEntry {
         request_id: r.request_id.clone(),
         pseudonym_id: r.pseudonym_id.clone(),
@@ -368,7 +383,7 @@ pub(crate) fn reid_to_proto(r: &ReidentificationRecord) -> ReidentificationReque
             ReidLifecycle::Denied => ReidRequestStatus::Denied as i32,
         },
         approvers: r.approvers.clone(),
-        required_approvals: 2,
+        required_approvals: u32::try_from(required_quorum_count(profile)).unwrap_or(u32::MAX),
         resolved_identity: r.resolved_identity.clone(),
         created_at: r.created_at.clone(),
         resolved_at: r.resolved_at.clone(),

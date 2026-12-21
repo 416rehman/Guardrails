@@ -268,6 +268,13 @@ def build_upgrade_path_doc(
     }
 
 
+def unsigned_install_label(components_cfg: dict[str, Any], kind: str) -> str | None:
+    for spec in components_cfg.get("artefact_kinds", {}).values():
+        if spec["kind"] == kind and spec.get("unsigned_label"):
+            return str(spec["unsigned_label"])
+    return None
+
+
 def collect_release_artefacts(
     dist_dir: Path,
     bundle_version: str,
@@ -305,7 +312,10 @@ def collect_release_artefacts(
         }
         if sig_path.is_file():
             entry["sigstore_bundle"] = sig_path.name
-        items.append(entry)
+        label = unsigned_install_label(cfg, kind)
+        if label and not entry["platform_signature_present"]:
+            entry["install_label"] = label
+        items.append(mark_binaries_target(entry, cfg))
 
     if out_file is not None:
         out_file.parent.mkdir(parents=True, exist_ok=True)

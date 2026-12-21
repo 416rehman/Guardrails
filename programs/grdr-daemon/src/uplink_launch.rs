@@ -8,7 +8,7 @@ use grdr_model::{KeyPurpose, TrustedKeyInfo};
 use grdr_store_local::fs_hardening::{is_symlink_or_reparse, redact_path_label, reject_traversal};
 use grdr_wire::peer_auth::Profile;
 
-use crate::child_loop::{UplinkArgSpec, build_uplink_args};
+use crate::child_args::{UplinkArgSpec, build_uplink_args};
 use crate::dir_guard::{DirTrust, ensure_existing_dir_trusted_or_private};
 use crate::engine_bundle::ENGINE_UPDATE_PENDING;
 use crate::enrol_files::current_record;
