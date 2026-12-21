@@ -191,6 +191,10 @@ pub struct ServerTenancyLimits {
     pub custom_role_summary_max_chars: u32,
     pub custom_role_cache_secs: u32,
     pub custom_role_cache_entries: u32,
+    pub service_accounts_max: u32,
+    pub service_account_name_max_chars: u32,
+    pub service_account_token_default_days: u32,
+    pub service_account_token_max_days: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
