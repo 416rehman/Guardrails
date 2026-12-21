@@ -3083,6 +3083,33 @@ verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
 crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_package.rs"
+symbol = "read_package_full_name"
+lines = "21-48"
+invariant = "Calls GetCurrentPackageFullName twice, first with a zero length and null buffer, then with a UTF-16 buffer of exactly the length the first call reported."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_session_host.rs"
+symbol = "suite_present"
+lines = "93-130"
+invariant = "Passes a live OSVERSIONINFOEXW with its size field set and a mask built by VerSetConditionMask to VerifyVersionInfoW, and reads the thread's last error only after that call reports failure."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_session_host.rs"
+symbol = "read_edition_id"
+lines = "132-173"
+invariant = "Passes null-terminated UTF-16 key and value names to RegGetValueW with RRF_RT_REG_SZ and a stack buffer whose byte length is passed as the capacity."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/binary_sig_os.rs"
 symbol = "WvtGuard::drop"
 lines = "81-98"
