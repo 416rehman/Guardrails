@@ -10,6 +10,7 @@ use grdr_model::{ChangePolarity, LayerKind, LayerLock, LayerModeSetting, Mode, P
 
 use super::PolicyError;
 use super::compiler::CompiledRuleMeta;
+use super::schedule::ScheduleWindow;
 
 const EFFECTIVE_HASH_DOMAIN: &str = "grdr.policy-layers.effective.v1";
 
@@ -27,6 +28,7 @@ pub struct LayerRuleEntry {
 pub struct PolicyLayerSpec {
     pub layer: LayerKind,
     pub entries: Vec<LayerRuleEntry>,
+    pub schedule_windows: Vec<ScheduleWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,7 +430,7 @@ fn combine_polarity<const N: usize>(items: [ChangePolarity; N]) -> ChangePolarit
     }
 }
 
-fn layer_kind_label(layer: LayerKind) -> &'static str {
+pub(super) fn layer_kind_label(layer: LayerKind) -> &'static str {
     match layer {
         LayerKind::Provider => "provider",
         LayerKind::Org => "org",
