@@ -3352,6 +3352,22 @@
       "mcpExposed": false
     },
     {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "ListSuppressedAddresses",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses",
+      "permission": "integration.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.inventory.v1alpha1.InventoryService",
+      "method": "DeleteSuppressedAddress",
+      "connectPath": "/grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress",
+      "permission": "integration.write",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
       "service": "grdr.api.policy.v1alpha1.PolicyService",
       "method": "ListPacks",
       "connectPath": "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
