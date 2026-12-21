@@ -79,7 +79,7 @@ impl AppState {
                 now,
             },
         )? {
-            StagedAction::Pending(entry) => return Ok((entry, 0)),
+            StagedAction::Pending(entry) => return Ok((*entry, 0)),
             StagedAction::Ready {
                 approvers,
                 evidence,
@@ -232,7 +232,7 @@ impl AppState {
                 now,
             },
         )? {
-            StagedAction::Pending(entry) => return Ok(entry),
+            StagedAction::Pending(entry) => return Ok(*entry),
             StagedAction::Ready {
                 approvers,
                 evidence,

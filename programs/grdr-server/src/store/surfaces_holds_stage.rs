@@ -25,7 +25,7 @@ use super::super::{AppState, StoreData};
 use super::push_compliance_audit;
 
 pub(super) enum StagedAction {
-    Pending(LegalHoldEntry),
+    Pending(Box<LegalHoldEntry>),
     Ready {
         approvers: Vec<String>,
         evidence: Vec<QuorumApprovalEvidence>,
@@ -307,11 +307,11 @@ pub(super) fn stage_hold_action_approval(
         );
         state.persist_store(guard)?;
         auth.mark_confirm_audit_recorded();
-        return Ok(StagedAction::Pending(hold_entry_from(
+        return Ok(StagedAction::Pending(Box::new(hold_entry_from(
             &target_hold,
             pending_lifecycle,
             approvers,
-        )));
+        ))));
     }
 
     let policy = CoApproverQuorumPolicy {
