@@ -17,6 +17,7 @@ mod bff;
 mod boot_config;
 mod chat;
 mod confirm;
+mod confirm_helpers;
 mod confirm_targets;
 #[cfg(test)]
 mod confirm_tests;
