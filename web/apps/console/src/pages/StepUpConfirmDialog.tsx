@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import type { ReactNode } from "react";
 import { Quoted } from "@grdr/kit";
 import {
   Banner,
@@ -31,6 +32,8 @@ export interface StepUpConfirmDialogProps {
   cliFallbackDescription: string;
   confirmPasskeyLabel: string;
   confirmFallbackLabel: string;
+  bearerPanel?: ReactNode;
+  confirmDisabled?: boolean;
   onClose: () => void;
   onConfirm: () => void;
 }
@@ -46,6 +49,8 @@ export function StepUpConfirmDialog({
   cliFallbackDescription,
   confirmPasskeyLabel,
   confirmFallbackLabel,
+  bearerPanel,
+  confirmDisabled = false,
   onClose,
   onConfirm,
 }: StepUpConfirmDialogProps) {
@@ -114,14 +119,15 @@ export function StepUpConfirmDialog({
 
           {usesPasskey && <Text size="sm">{passkeyPrompt}</Text>}
 
-          {!usesPasskey && (
-            <Banner
-              status="warning"
-              title="Browser passkey unavailable"
-              description={cliFallbackDescription}
-              collapsible={false}
-            />
-          )}
+          {!usesPasskey &&
+            (bearerPanel ?? (
+              <Banner
+                status="warning"
+                title="Browser passkey unavailable"
+                description={cliFallbackDescription}
+                collapsible={false}
+              />
+            ))}
 
           <HStack justify="end" gap={2}>
             <Button
@@ -135,7 +141,9 @@ export function StepUpConfirmDialog({
               variant="primary"
               size="sm"
               label={submitLabel}
-              isDisabled={submitting || !usesPasskey}
+              isDisabled={
+                submitting || (usesPasskey ? false : !bearerPanel || confirmDisabled)
+              }
               onClick={onConfirm}
             />
           </HStack>
