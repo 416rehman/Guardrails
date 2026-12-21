@@ -212,7 +212,7 @@ pub use profile::{
 pub use state_types::DeviceOwner;
 pub use state_types::StoreData;
 pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
-pub(crate) use surfaces_exports::{OutboxMode, org_owns_record, outbox};
+pub(crate) use surfaces_exports::{OutboxMode, org_owns_finding, org_owns_record, outbox};
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 

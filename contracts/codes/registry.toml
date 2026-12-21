@@ -207,6 +207,7 @@ GRDR-DAEM-0019 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/floor
 GRDR-DAEM-0020 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DAEM-0021 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/peer_transport.rs" }
 GRDR-DAEM-0022 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/decision.rs" }
+GRDR-DAEM-0025 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/cli_args.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
@@ -240,6 +241,7 @@ GRDR-DOC-0020 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-DOC-0021 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-DOC-0022 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-DOC-0023 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
+GRDR-DOC-0024 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-DOC-0030 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-DOC-0031 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-DOC-0040 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
@@ -265,6 +267,8 @@ GRDR-DOC-0091 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-DOC-0100 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-DOC-0101 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-DOC-0102 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
+GRDR-DOC-0110 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
+GRDR-DOC-0111 = { owner = "grdr", file = "programs/grdr/src/doctor/codes.rs" }
 GRDR-ENGINE-0001 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
 GRDR-ENGINE-0002 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
 GRDR-ENGINE-0003 = { owner = "grdr-engine", file = "programs/grdr-engine/src/main.rs" }
@@ -541,6 +545,7 @@ GRDR-PEER-0005 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.r
 GRDR-PEER-0006 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
 GRDR-PEER-0007 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
 GRDR-PEER-0008 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/lib.rs" }
+GRDR-PEER-0009 = { owner = "grdr-peer-os", file = "crates/grdr-peer-os/src/win_session_host.rs" }
 GRDR-PG-0001 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }
 GRDR-PG-0002 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }
 GRDR-PG-0003 = { owner = "grdr-rel-postgres", file = "crates/grdr-rel-postgres/src/config.rs" }

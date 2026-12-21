@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Durable append and verification of the operator audit ledger (`operator_realm_ledger.rs`)
-//! against its high-water mark and archive chain. Every append verifies the whole archive chain
-//! first so a damaged archive is never extended.
+//! against its anchored high-water mark and archive chain. Every append verifies the whole archive
+//! chain first so a damaged archive is never extended.
 
 use std::sync::Arc;
 
@@ -17,8 +17,8 @@ use crate::store::kv::{DurableKv, Expect, KvError, Versioned};
 use crate::store::{CODE_STORE_IO, CODE_STORE_WRITER_STANDBY};
 
 use super::SERVER_ACTOR;
+use super::anchor::{AuditAnchor, VerifiedAnchor};
 use super::archive::{self, SegmentWrite, VerifiedArchive, VerifiedSegment};
-use super::hwm::{load_hwm, raise_hwm};
 use super::ledger::{LedgerPolicy, OperatorAuditLedger, OperatorAuditRecord, OperatorAuditSpec};
 
 pub(super) const KEY_LEDGER: &str = "entries";
@@ -33,7 +33,7 @@ pub(super) struct VerifiedLedger {
 }
 
 /// An append that did not complete. `committed` is the entry when the ledger row took it but the
-/// high-water mark did not, so the caller can record that the change it announced did not happen.
+/// anchor did not, so the caller can record that the change it announced did not happen.
 #[derive(Debug)]
 pub(crate) struct AppendError {
     pub error: CodedError,
@@ -55,13 +55,15 @@ pub(crate) fn load_ledger(
     kv.get(OPERATOR_AUDIT, KEY_LEDGER).map_err(audit_kv_error)
 }
 
-/// Verifies the stored ledger row against its signature and the high-water mark kept beside it,
-/// then the whole archive chain behind it. The row, the mark and the archive are read one after
-/// another, so a check that fails while another append moved the row is read again.
+/// Verifies the stored ledger row against its signature and the anchor kept outside the database,
+/// then the whole archive chain behind it, and anchors what it saw. The row and the archive are
+/// read one after another, so a check that fails while another append moved the row is read
+/// again.
 pub(super) fn verify_stored(
     kv: &DurableKv,
     archive: &VerifiedArchive,
-    public_key_b64: &str,
+    anchor: &AuditAnchor,
+    key: &SigningKeypair,
     cas_attempts: usize,
 ) -> Result<VerifiedLedger, CodedError> {
     let max_attempts = cas_attempts.max(1);
@@ -69,7 +71,7 @@ pub(super) fn verify_stored(
     loop {
         let stored = load_ledger(kv)?;
         let read_version = stored.as_ref().map(|s| s.version);
-        let err = match verify_read(kv, archive, public_key_b64, stored) {
+        let err = match verify_read(kv, archive, anchor, key, stored) {
             Ok(verified) => return Ok(verified),
             Err(err) => err,
         };
@@ -89,22 +91,32 @@ pub(super) fn verify_stored(
 fn verify_read(
     kv: &DurableKv,
     archive: &VerifiedArchive,
-    public_key_b64: &str,
+    anchor: &AuditAnchor,
+    key: &SigningKeypair,
     stored: Option<Versioned<OperatorAuditLedger>>,
 ) -> Result<VerifiedLedger, CodedError> {
-    let hwm = load_hwm(kv)?.map_or(0, |v| v.value.entry_count);
+    let public_key_b64 = key.public_key_b64();
+    let anchored = anchor.read_verified(&public_key_b64)?;
     let (version, row) = match stored {
         Some(stored) => (Some(stored.version), stored.value),
-        None if hwm == 0 => (None, OperatorAuditLedger::default()),
+        None if anchored.as_ref().is_none_or(|a| a.entry_count == 0) => {
+            (None, OperatorAuditLedger::default())
+        }
         None => return Err(tampered("the operator audit ledger is missing")),
     };
-    row.verify(public_key_b64).map_err(|e| tampered(&e))?;
-    if row.entry_count() < hwm {
+    row.verify(&public_key_b64).map_err(|e| tampered(&e))?;
+    if let Some(mark) = &anchored
+        && row.entry_count() < mark.entry_count
+    {
         return Err(tampered(
             "the operator audit ledger holds fewer entries than it has recorded",
         ));
     }
     let archive = archive.verify(kv, &row)?;
+    if let Some(mark) = &anchored {
+        verify_anchor_continuity(mark, &row, &archive)?;
+    }
+    anchor.raise(key, row.entry_count(), row.head_digest())?;
     Ok(VerifiedLedger {
         version,
         row,
@@ -112,9 +124,60 @@ fn verify_read(
     })
 }
 
+/// Ensures the verified ledger continues through the exact digest held in the external anchor.
+/// Fails closed if retention pruned past the anchored sequence number.
+fn verify_anchor_continuity(
+    mark: &VerifiedAnchor,
+    row: &OperatorAuditLedger,
+    archive: &[Arc<VerifiedSegment>],
+) -> Result<(), CodedError> {
+    if mark.entry_count == 0 {
+        return Ok(());
+    }
+    if row.entry_count() == mark.entry_count {
+        return if row.head_digest() == mark.head_digest {
+            Ok(())
+        } else {
+            Err(tampered(
+                "the operator audit ledger head does not match the anchored digest",
+            ))
+        };
+    }
+    if mark.entry_count < row.pruned_count() {
+        return Err(tampered(
+            "the operator audit ledger pruned past the anchored entry; continuity cannot be verified",
+        ));
+    }
+    let digest = if mark.entry_count == row.rotated_count() {
+        Some(row.checkpoint_digest())
+    } else if mark.entry_count > row.rotated_count() {
+        row.entries()
+            .iter()
+            .find(|entry| entry.seq == mark.entry_count)
+            .map(|entry| entry.chain_digest.as_str())
+    } else if mark.entry_count == row.pruned_count() {
+        Some(row.floor_digest())
+    } else {
+        archive
+            .iter()
+            .flat_map(|segment| segment.entries.iter())
+            .find(|entry| entry.seq == mark.entry_count)
+            .map(|entry| entry.chain_digest.as_str())
+    };
+    match digest {
+        Some(found) if found == mark.head_digest => Ok(()),
+        Some(_) => Err(tampered(
+            "the operator audit ledger diverged from the anchored digest",
+        )),
+        None => Err(tampered(
+            "the anchored operator audit entry could not be located for continuity verification",
+        )),
+    }
+}
+
 /// Appends one entry under compare-and-swap after verifying the stored ledger and its archive.
-/// Entries the row no longer holds are archived before the row is replaced, and the high-water
-/// mark is raised before the append counts as done. A ledger that fails verification is never
+/// Entries the row no longer holds are archived before the row is replaced, and the anchor is
+/// raised before the append counts as done. A ledger that fails verification is never
 /// extended.
 ///
 /// Timestamps and retention checks use the relational store's clock when backed by a shared
@@ -125,15 +188,15 @@ fn verify_read(
 pub(crate) fn append_entry(
     kv: &DurableKv,
     archive: &VerifiedArchive,
+    anchor: &AuditAnchor,
     key: &SigningKeypair,
     policy: &LedgerPolicy,
     spec: &OperatorAuditSpec,
 ) -> Result<OperatorAuditRecord, AppendError> {
-    let public_key = key.public_key_b64();
     let cas_attempts = policy.cas_attempts.max(1);
     for attempt in 0..cas_attempts {
         let retry = attempt.saturating_add(1) < cas_attempts;
-        let verified = verify_stored(kv, archive, &public_key, cas_attempts)?;
+        let verified = verify_stored(kv, archive, anchor, key, cas_attempts)?;
         let trusted = kv.trusted_clock().map_err(kv_io_error)?;
         let clock = trusted.unwrap_or_else(Timestamp::now);
         let mut ledger = verified.row;
@@ -175,7 +238,7 @@ pub(crate) fn append_entry(
         let expect = verified.version.map_or(Expect::Absent, Expect::Version);
         match kv.put(OPERATOR_AUDIT, KEY_LEDGER, expect, &ledger) {
             Ok(_) => {
-                if let Err(error) = raise_hwm(kv, ledger.entry_count(), cas_attempts) {
+                if let Err(error) = anchor.raise(key, ledger.entry_count(), ledger.head_digest()) {
                     return Err(AppendError {
                         error,
                         committed: Some(Box::new(entry)),
@@ -217,13 +280,14 @@ pub(super) fn tampered(detail: &str) -> CodedError {
         concat!(
             "If this server was just migrated, start it with the operator.key the source server ",
             "used. Otherwise treat this as a security incident: restore the operator_kv table ",
-            "from a verified backup.",
+            "from a verified backup, with the operator-audit.anchor kept beside that backup in ",
+            "this server's state directory.",
         ),
     )
 }
 
-/// Operator audit, high-water mark and archive reads fail closed with
-/// `CODE_OPERATOR_AUDIT_TAMPERED` when stored JSON cannot be decoded.
+/// Operator audit and archive reads fail closed with `CODE_OPERATOR_AUDIT_TAMPERED` when stored
+/// JSON cannot be decoded.
 pub(super) fn audit_kv_error(err: KvError) -> CodedError {
     if let KvError::Storage(coded) = &err
         && coded.code == CODE_STORE_CORRUPT

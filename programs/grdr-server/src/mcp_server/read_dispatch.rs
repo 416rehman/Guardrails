@@ -14,7 +14,7 @@ use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 use crate::rpc::activity_reads::{record_sensitive_read_with_access_audit, tenant_ctx};
 use crate::store::access_audit::AccessChannel;
-use crate::store::{AppState, OutboxMode, org_owns_record};
+use crate::store::{AppState, OutboxMode, org_owns_finding};
 
 use super::secrecy::{
     filter_device_for_mcp, is_self_lineage, method_forbidden, sanitize_finding_for_mcp,
@@ -106,14 +106,8 @@ async fn read_method(
                 .findings
                 .iter()
                 .filter(|f| {
-                    org_owns_record(
-                        &guard,
-                        &auth.tenant_id,
-                        state.org_id().as_str(),
-                        &f.session_id,
-                        &f.device_id,
-                        local,
-                    ) && is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name))
+                    org_owns_finding(&guard, &auth.tenant_id, state.org_id().as_str(), f, local)
+                        && is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name))
                 })
                 .count();
             Ok(json!({

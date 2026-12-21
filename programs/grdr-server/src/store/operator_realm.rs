@@ -2,18 +2,18 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 //! Operator-realm governance state and its audit ledger (`D-70`). Both live only in
-//! `operator_kv`; nothing here reads or writes tenant `StoreData` rows or `tenant_kv`.
+//! `operator_kv`, apart from the ledger's high-water mark, anchored in the state directory; nothing here reads or writes tenant `StoreData` rows or `tenant_kv`.
 //!
 //! Every governance change is audited write-ahead: the audit entry is committed first, then the
 //! governance record. If the governance write does not land, an abort entry names the intent, so
 //! no change is ever stored without an audit record.
 
+#[path = "operator_realm_anchor.rs"]
+pub(crate) mod anchor;
 #[path = "operator_realm_archive.rs"]
 mod archive;
 #[path = "operator_realm_history.rs"]
 mod history;
-#[path = "operator_realm_hwm.rs"]
-mod hwm;
 #[path = "operator_realm_ledger.rs"]
 mod ledger;
 #[path = "operator_realm_ledger_ops.rs"]
@@ -58,6 +58,7 @@ pub(crate) struct OperatorRealmStore {
     audit_segment_entries: usize,
     cas_attempts: usize,
     archive: archive::VerifiedArchive,
+    anchor: anchor::AuditAnchor,
     gate: Mutex<()>,
 }
 
@@ -76,6 +77,7 @@ impl OperatorRealmStore {
         server_key: &SigningKeypair,
         limits: &ServerOperatorLimits,
         defaults: &grdr_wire::defaults::ResolvedDefaults,
+        anchor: anchor::AuditAnchor,
     ) -> Result<Self, CodedError> {
         if load_governance(kv)?.is_none() {
             let initial = seed::seeded_operator_governance(Timestamp::now(), &defaults.config)?;
@@ -95,6 +97,7 @@ impl OperatorRealmStore {
             audit_segment_entries: limits.audit_archive_segment_entries.max(1),
             cas_attempts: limits.cas_attempts.max(1),
             archive: archive::VerifiedArchive::default(),
+            anchor,
             gate: Mutex::new(()),
         };
         if let Err(err) = store.verified_history(kv) {
@@ -115,7 +118,7 @@ impl OperatorRealmStore {
     /// the archive behind it.
     pub(crate) fn verified_history(&self, kv: &DurableKv) -> Result<AuditHistory, CodedError> {
         self.archive
-            .history(kv, &self.audit_key.public_key_b64(), self.cas_attempts)
+            .history(kv, &self.anchor, &self.audit_key, self.cas_attempts)
     }
 
     /// Applies one governance change, audited write-ahead, under compare-and-swap. `If-Match`
@@ -289,7 +292,14 @@ impl OperatorRealmStore {
             retention: audit_retention(kv)?,
             cas_attempts: self.cas_attempts,
         };
-        ledger_ops::append_entry(kv, &self.archive, &self.audit_key, &policy, spec)
+        ledger_ops::append_entry(
+            kv,
+            &self.archive,
+            &self.anchor,
+            &self.audit_key,
+            &policy,
+            spec,
+        )
     }
 
     /// Records that an audited change did not land. A failure here is logged: the intent entry
@@ -304,6 +314,7 @@ impl OperatorRealmStore {
         if let Err(failed) = self.append_entry(kv, &spec) {
             tracing::error!(
                 intent = %intent.id,
+                committed_seq = intent.seq,
                 code = %failed.error.code,
                 "operator audit abort entry could not be written"
             );
@@ -428,7 +439,8 @@ mod tests {
         limits.cas_attempts = cas_attempts;
         let defaults = crate::store::defaults_source::default_store_defaults();
         let key = SigningKeypair::from_seed([9_u8; 32]);
-        Arc::new(OperatorRealmStore::load_or_init(kv, &key, &limits, &defaults).unwrap())
+        let anchor = anchor::AuditAnchor::in_state_dir(None);
+        Arc::new(OperatorRealmStore::load_or_init(kv, &key, &limits, &defaults, anchor).unwrap())
     }
 
     fn bump_governance(kv: &DurableKv) {

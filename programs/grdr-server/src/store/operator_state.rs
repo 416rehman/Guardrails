@@ -229,6 +229,7 @@ impl OperatorPlaneState {
             &operator_key,
             &limits.server.operator,
             &defaults,
+            super::operator_realm::anchor::AuditAnchor::in_state_dir(state_dir.as_deref()),
         )?);
         let (version, governance) = realm.snapshot_governance(&kv)?;
         Ok(Self {

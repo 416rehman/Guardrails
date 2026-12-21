@@ -486,14 +486,7 @@ impl AppState {
             .findings
             .iter()
             .filter(|f| {
-                super::surfaces_exports::org_owns_record(
-                    &guard,
-                    org_id,
-                    server_org,
-                    &f.session_id,
-                    &f.device_id,
-                    local,
-                )
+                super::surfaces_exports::org_owns_finding(&guard, org_id, server_org, f, local)
             })
             .cloned()
             .collect();

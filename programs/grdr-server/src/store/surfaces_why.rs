@@ -9,7 +9,7 @@ use grdr_model::{
 use grdr_proto::api::surfaces::WhyExplanation;
 use grdr_strings::{Locale, MessageKey, lookup, sanitize_untrusted_text as sanitize_inert_text};
 
-use super::surfaces_exports::{OutboxMode, org_owns_record};
+use super::surfaces_exports::{OutboxMode, org_owns_finding, org_owns_record};
 use super::{AppState, StoreData};
 
 fn action_class_display(action: ActionClass) -> &'static str {
@@ -65,16 +65,7 @@ pub(crate) fn resolve_rule_meta(
     if let Some(finding_title) = data
         .findings
         .iter()
-        .filter(|f| {
-            org_owns_record(
-                data,
-                tenant_id,
-                server_org,
-                &f.session_id,
-                &f.device_id,
-                local,
-            )
-        })
+        .filter(|f| org_owns_finding(data, tenant_id, server_org, f, local))
         .find(|f| f.rule_id.as_deref() == Some(rule_id))
         .map(|f| clean_rule_heading(&f.title))
     {
@@ -160,15 +151,7 @@ impl AppState {
             })
             .or_else(|| {
                 let finding = guard.findings.iter().find(|f| {
-                    f.id == needle
-                        && org_owns_record(
-                            &guard,
-                            tenant_id,
-                            server_org,
-                            &f.session_id,
-                            &f.device_id,
-                            local,
-                        )
+                    f.id == needle && org_owns_finding(&guard, tenant_id, server_org, f, local)
                 })?;
                 guard.receipts.iter().rev().find(|r| {
                     r.session_id == finding.session_id

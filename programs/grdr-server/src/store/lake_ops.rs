@@ -13,8 +13,6 @@ use grdr_ports::{
     BusAppendMessage, BusOffsetRange, EventsPort, FencingToken, JobPort, KvSnapshotRepo, LakeBatch,
     LakeObservable, LakeRecord, LeaseState, OrgId, RetentionClass, SingleCtx, TenantCtx,
 };
-#[cfg(test)]
-use grdr_ports::{LegalHold, LegalHoldRequest};
 
 use super::{EmbeddedStorage, LakeBlobs, STORE_CONSUMER_GROUP};
 use crate::store::adapters::ServerRelational;
@@ -141,40 +139,6 @@ impl EmbeddedStorage {
             fence,
             now_ms,
         )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn place_lake_hold(&self, hold: &LegalHoldRequest) -> Result<LegalHold, CodedError> {
-        let fence = self.claim_store_writer()?;
-        let placed = self.lake.place_hold(&self.org_ctx, hold)?;
-        mirror_lake_holds_snapshot(
-            &self.relational,
-            &self.lake,
-            &self.org_ctx,
-            self.lease.holder(),
-            fence,
-            Timestamp::now().as_millisecond(),
-        )?;
-        Ok(placed)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn release_lake_hold(
-        &self,
-        hold_id: &str,
-        now_ms: i64,
-    ) -> Result<LegalHold, CodedError> {
-        let fence = self.claim_store_writer()?;
-        let released = self.lake.release_hold(&self.org_ctx, hold_id, now_ms)?;
-        mirror_lake_holds_snapshot(
-            &self.relational,
-            &self.lake,
-            &self.org_ctx,
-            self.lease.holder(),
-            fence,
-            now_ms,
-        )?;
-        Ok(released)
     }
 
     pub(crate) fn append_and_commit_event(

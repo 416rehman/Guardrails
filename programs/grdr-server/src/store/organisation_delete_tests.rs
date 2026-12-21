@@ -596,21 +596,24 @@ fn mirrored_ha_lake_holds_block_shred_and_unreported_expired_holder_is_refused()
     let now_ms = Timestamp::now().as_millisecond();
 
     let hold = storage
-        .place_lake_hold(&LegalHoldRequest {
-            hold_id: "lh-ha-remote".into(),
-            scope: LegalHoldScope {
-                tables: vec![RetentionClass::Activity],
-                day_start: None,
-                day_end: None,
-                device_ids: Vec::new(),
-                root_session_ids: Vec::new(),
+        .place_lake_hold(
+            &org,
+            &LegalHoldRequest {
+                hold_id: "lh-ha-remote".into(),
+                scope: LegalHoldScope {
+                    tables: vec![RetentionClass::Activity],
+                    day_start: None,
+                    day_end: None,
+                    device_ids: Vec::new(),
+                    root_session_ids: Vec::new(),
+                },
+                reason: "litigation".into(),
+                incident_ref: None,
+                created_by: "legal".into(),
+                created_at_ms: now_ms,
+                expires_at_ms: None,
             },
-            reason: "litigation".into(),
-            incident_ref: None,
-            created_by: "legal".into(),
-            created_at_ms: now_ms,
-            expires_at_ms: None,
-        })
+        )
         .unwrap();
     assert_eq!(hold.hold_id, "lh-ha-remote");
 
@@ -643,11 +646,12 @@ fn mirrored_ha_lake_holds_block_shred_and_unreported_expired_holder_is_refused()
         &mut remote_seen,
     )
     .unwrap();
-    assert!(remote_seen.contains("lh-ha-remote"));
+    let scoped_hold = format!("{}:{}:lh-ha-remote", org.as_str().len(), org.as_str());
+    assert!(remote_seen.contains(&scoped_hold));
 
     // Once released on the original holder and mirrored cleanly, another replica sees zero holds.
     storage
-        .release_lake_hold("lh-ha-remote", now_ms + 1)
+        .release_lake_hold(&org, "lh-ha-remote", now_ms + 1)
         .unwrap();
     let cleared_json = storage
         .kv_get(

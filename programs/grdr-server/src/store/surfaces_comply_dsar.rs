@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 #[path = "surfaces_comply_dsar_cascade.rs"]
-mod cascade;
+pub(crate) mod cascade;
 
 use jiff::Timestamp;
 use uuid::Uuid;
@@ -48,6 +48,14 @@ impl AppState {
                 CODE_INVALID_INPUT,
                 "Subject reference cannot be empty.",
                 "Provide a user identifier, email, or pseudonym.",
+            ));
+        }
+
+        if auth.tenant_id != self.org_id().as_str() {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "Subject request belongs to a different organisation.",
+                "Run this request against the organisation's own store.",
             ));
         }
 
@@ -218,6 +226,14 @@ impl AppState {
         auth: &AuthContext,
         now: Timestamp,
     ) -> Result<usize, CodedError> {
+        if auth.tenant_id != self.org_id().as_str() {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "Subject request belongs to a different organisation.",
+                "Run this request against the organisation's own store.",
+            ));
+        }
+
         let local = self.outbox_mode() != OutboxMode::Shared;
         let pending: Vec<(usize, String)> = guard
             .compliance_for(&auth.tenant_id)

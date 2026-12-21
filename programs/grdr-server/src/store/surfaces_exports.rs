@@ -6,8 +6,8 @@ mod grc;
 #[path = "../outbox.rs"]
 pub(crate) mod outbox;
 
-use grdr_model::CodedError;
 use grdr_model::error::CODE_INVALID_INPUT;
+use grdr_model::{CodedError, Finding};
 use grdr_ports::{OrgId, SingleCtx};
 
 use self::outbox::OutboxWorker;
@@ -84,6 +84,26 @@ pub(crate) fn org_owns_record(
         && !data.respond.device_orgs.contains_key(device_id))
 }
 
+pub(crate) fn org_owns_finding(
+    data: &StoreData,
+    org: &str,
+    server_org: &str,
+    finding: &Finding,
+    local: bool,
+) -> bool {
+    match data.respond.finding_orgs.get(&finding.id) {
+        Some(owner) => owner == org,
+        None => org_owns_record(
+            data,
+            org,
+            server_org,
+            &finding.session_id,
+            &finding.device_id,
+            local,
+        ),
+    }
+}
+
 pub(super) fn tenant_evidence(
     data: &StoreData,
     ctx: &SingleCtx,
@@ -137,7 +157,7 @@ pub(super) fn tenant_evidence(
     scoped.findings.extend(
         data.findings
             .iter()
-            .filter(|r| owns(&r.session_id, &r.device_id))
+            .filter(|r| org_owns_finding(data, org, server_org, r, local))
             .cloned(),
     );
     let owned_users: std::collections::BTreeSet<&str> = scoped
