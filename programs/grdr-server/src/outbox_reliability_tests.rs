@@ -43,7 +43,7 @@ pub(super) fn envelope(org: &OrgId, id: &str, revision: u64) -> StreamExportEnve
 }
 
 #[derive(Clone, Default)]
-struct CapturedLog(Arc<std::sync::Mutex<Vec<u8>>>);
+pub(super) struct CapturedLog(pub(super) Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl std::io::Write for CapturedLog {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
