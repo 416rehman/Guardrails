@@ -1309,6 +1309,8 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde_json",
+ "toml",
+ "url",
  "zeroize",
 ]
 
@@ -1337,6 +1339,7 @@ dependencies = [
  "grdr-ipc-os",
  "grdr-llm-proto",
  "grdr-mcp-proto",
+ "grdr-messages",
  "grdr-model",
  "grdr-os-clock",
  "grdr-os-service",
@@ -1521,6 +1524,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "toml",
  "zeroize",
 ]
 

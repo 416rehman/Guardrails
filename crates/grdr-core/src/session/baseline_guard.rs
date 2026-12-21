@@ -13,8 +13,8 @@ use crate::analyze::path::{OsKind, PathFacts, SymlinkResolution, VolumeCase, res
 use crate::analyze::types::Resolution;
 use crate::session::baseline::{
     EnvironmentEvidenceOrigin, HoneytokenCredential, LateLabelStatus, MAX_BASELINE_FILES,
-    MAX_MUTATION_HISTORY, MassChangeBreakerState, TargetEnvironmentClass, WorkspaceBaselineTracker,
-    WorkspaceMutation,
+    MAX_MUTATION_HISTORY, MassChangeBreakerState, MassChangeLimits, TargetEnvironmentClass,
+    WorkspaceBaselineTracker, WorkspaceMutation,
 };
 
 #[derive(Deserialize)]
@@ -157,6 +157,7 @@ impl<'de> Deserialize<'de> for WorkspaceBaselineTracker {
             latest_seen_ms: raw.latest_seen_ms,
             pending_future_ms: raw.pending_future_ms,
             breaker_state: raw.breaker_state,
+            limits: MassChangeLimits::default(),
         })
     }
 }
