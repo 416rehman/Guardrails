@@ -2090,7 +2090,7 @@ fn managed_authority_worker_writes_no_slot_binaries_on_init_or_reopen() {
 #[test]
 fn slot_preflight_enforces_required_signatures_whenever_policy_or_pin_present() {
     use grdr_updater::pack_stage::{
-        DistTrust, should_require_platform_signature, verify_staged_slot_with_trust,
+        should_require_platform_signature, verify_staged_slot_with_trust,
     };
 
     let root = unique_test_dir("grdr-updater-preflight-policy");
@@ -2104,14 +2104,15 @@ fn slot_preflight_enforces_required_signatures_whenever_policy_or_pin_present() 
     });
     std::fs::write(&bin_path, b"not-a-signed-executable").expect("write dummy binary");
 
-    let base_unenrolled = DistTrust {
-        require_platform_signature: false,
-        windows_authenticode_thumbprints: Vec::new(),
-        windows_authenticode_subjects: Vec::new(),
-        macos_team_id: String::new(),
-        macos_signing_id_prefix: "com.example.grdr".to_owned(),
-        linux_pgp_keyring_path: String::new(),
-    };
+    let mut base_unenrolled = grdr_peer_os::binary_sig::load_embedded_dist_manifest()
+        .expect("embedded dist manifest")
+        .trust;
+    base_unenrolled.require_platform_signature = false;
+    base_unenrolled.windows_authenticode_thumbprints.clear();
+    base_unenrolled.windows_authenticode_subjects.clear();
+    base_unenrolled.macos_team_id.clear();
+    base_unenrolled.macos_signing_id_prefix = "com.example.grdr".to_owned();
+    base_unenrolled.linux_pgp_keyring_path.clear();
     assert!(!should_require_platform_signature(
         &base_unenrolled,
         None,

@@ -919,3 +919,20 @@ binaries_max_bytes = 262144
 # How long the publish step waits for an origin to serve the file it just wrote, and how often it asks.
 origin_confirm_timeout_s = 900
 origin_confirm_poll_s = 15
+
+# Scoped, expiring detection suppressions and typed rule tunables (docs/design/13, 18).
+[detect.tuning]
+suppression_default_days = 30
+suppression_max_days = 90
+suppression_max_per_org = 4096
+suppression_justification_max_chars = 512
+suppression_max_matched_records = 4096
+tunable_max_list_items = 64
+tunable_max_duration_secs = 86400
+tunable_max_int_value = 10000
+tunable_max_overrides_per_org = 4096
+scope_token_max_chars = 512
+identifier_max_chars = 160
+tunable_item_max_chars = 256
+tunable_name_max_chars = 64
+tunable_description_max_chars = 256

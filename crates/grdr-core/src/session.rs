@@ -15,8 +15,10 @@ pub mod rules;
 mod rules_parse;
 pub mod taint;
 mod taint_validate;
+pub mod tunables;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdict};
 
@@ -27,7 +29,9 @@ pub use overlay::{
 pub use replay::{attach_session_labels, replay_session_states, replay_session_states_checked};
 
 use crate::analyze::TargetAnalysis;
-use crate::session::baseline::{MassChangeBreakerState, WorkspaceBaselineTracker};
+use crate::session::baseline::{
+    MassChangeBreakerState, MassChangeLimits, WorkspaceBaselineTracker,
+};
 use crate::session::file_labels::{
     WrittenFileLabels, collect_enforcing_labels_from_parts, extract_file_candidates_from_attempt,
 };
@@ -76,6 +80,8 @@ pub struct SessionRuleState {
     pub denial_count: u32,
     pub step_up_count: u32,
     pub event_seq: u64,
+    /// Session rules resolved for this session's organisation, groups and device; pack defaults when unset.
+    pub tuned_rules: Option<Arc<SessionRuleSet>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +99,32 @@ impl SessionRuleState {
             session_id: session_id.into(),
             ..Self::default()
         }
+    }
+
+    /// Creates a session whose rules were resolved for its organisation, groups and device.
+    pub fn with_rules(session_id: impl Into<String>, rules: Option<Arc<SessionRuleSet>>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            tuned_rules: rules,
+            ..Self::default()
+        }
+    }
+
+    /// Returns the mass-change breaker bounds from this session's effective rules.
+    #[must_use]
+    pub fn mass_change_limits(&self) -> MassChangeLimits {
+        match &self.tuned_rules {
+            Some(rules) => tunables::mass_change_limits_from_ruleset(rules),
+            None => MassChangeLimits::default(),
+        }
+    }
+
+    /// Returns the rules that apply to this session: the tuned set, else the pack defaults.
+    #[must_use]
+    pub fn effective_rules(&self) -> Arc<SessionRuleSet> {
+        self.tuned_rules
+            .clone()
+            .unwrap_or_else(SessionRuleSet::shared_default_dynamic)
     }
 
     pub fn labels_vec(&self) -> Vec<SessionLabel> {
@@ -265,7 +297,7 @@ impl SessionRuleState {
                 next_step: "Return typed schema output to parent session instead.".into(),
             });
         }
-        let default_rules = SessionRuleSet::load_default_dynamic();
+        let rules = self.effective_rules();
         let effective_labels = self.effective_labels();
         let enforcing = self.enforcing_cedar_labels_for_attempt(
             attempt,
@@ -273,7 +305,7 @@ impl SessionRuleState {
             external_files,
             content_sha256,
         );
-        default_rules.evaluate_with_history(
+        rules.evaluate_with_history(
             &effective_labels,
             &enforcing,
             attempt,
