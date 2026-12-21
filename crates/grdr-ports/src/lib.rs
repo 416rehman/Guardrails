@@ -8,10 +8,8 @@ pub mod blob;
 pub mod bus;
 pub mod clock;
 pub mod dist;
-mod dist_parse;
-mod dist_signing;
+mod dist_closure;
 pub mod dist_target;
-mod dist_toml;
 mod dist_trust;
 pub mod dlp;
 pub mod events;
@@ -48,7 +46,8 @@ pub use bus::{
 };
 pub use clock::Clock;
 pub use dist::{
-    CODE_CFG_PROFILE_CLOSURE, DistManifest, DistSigning, DistTrust, DistUpdateSource,
+    CODE_CFG_PROFILE_CLOSURE, DistAdapters, DistEndpoints, DistLinks, DistManifest, DistRegistries,
+    DistSigning, DistSourceRole, DistTrust, DistTrustMode, DistUpdateSource, DistUpdates,
     ProfileAdapterRule, ProfileClosureRequest, ResolvedProfileClosure, is_valid_apple_team_id,
     is_valid_macos_signing_id_prefix, is_valid_sha256_lower_hex, load_embedded_dist_manifest,
     parse_dist_toml, resolve_profile_closure,
