@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: The Guardrails ADR Authors
+# What the per-user MSIX carries and how Windows starts it (docs/design/24 section 3, 08 section 11).
+# Names of the product, publisher and protocol come from brand.toml, the signing subject and the
+# update addresses from dist.toml, the version from deploy/release/VERSION: this file holds only
+# the shape of the package. `release_tools.py render-msix-manifest` reads it.
+schema = "grdr.msix-contents.v1alpha1"
+
+[package]
+min_windows_version = "10.0.17763.0"
+max_tested_windows_version = "10.0.26100.0"
+language = "en-us"
+assets_dir = "Assets"
+
+[templates]
+manifest = "AppxManifest.xml.in"
+application = "Application.xml.in"
+console_alias = "AliasExtension.xml.in"
+startup_task = "StartupTaskExtension.xml.in"
+protocol = "ProtocolExtension.xml.in"
+app_installer = "AppInstaller.xml.in"
+
+[architectures]
+x86_64 = "x64"
+aarch64 = "arm64"
+
+[descriptor]
+file = "install-descriptor.toml"
+install_method = "msix"
+update_authority = "managed"
+
+[artefacts]
+package = "{namespace}-{version}-windows-{arch}.msix"
+bundle = "{namespace}-{version}-windows.msixbundle"
+app_installer = "{namespace}.appinstaller"
+test_certificate = "{namespace}-{version}-windows-test-certificate.cer"
+
+[test_certificate]
+subject = "CN={publisher} MSIX test certificate"
+valid_days = 30
+
+[app_installer]
+hours_between_update_checks = 24
+stable_segment = "latest"
+
+[latency_check]
+program = "grdr-hook"
+samples = 200
+warmup = 10
+hook_arguments = ["--agent", "claude-code", "--action", "read", "--target", "latency-probe"]
+
+# Every program the package carries, by artefact stem. Each must be a Windows user-archive
+# component of components.toml, and the build output must hold it.
+[[programs]]
+stem = "grdr"
+
+[[programs]]
+stem = "grdr-hook"
+
+[[programs]]
+stem = "grdr-daemon"
+
+[[programs]]
+stem = "grdr-tray"
+
+[[programs]]
+stem = "grdr-engine"
+
+[[programs]]
+stem = "grdr-updater"
+
+[[programs]]
+stem = "grdr-run"
+
+# The tray is the primary application: it owns the Start menu entry, the toast identity and the
+# protocol. Every other application is hidden and exists to give a program its own entry point.
+[[applications]]
+id = "Tray"
+program = "grdr-tray"
+app_list_entry = "default"
+protocol = true
+startup_task = "TrayStartup"
+label = "Tray"
+
+[[applications]]
+id = "Daemon"
+program = "grdr-daemon"
+app_list_entry = "none"
+startup_task = "DaemonStartup"
+label = "Background protection"
+
+[[applications]]
+id = "Cli"
+program = "grdr"
+app_list_entry = "none"
+console_alias = true
+multiple_instances = true
+label = "Command line"
+
+[[applications]]
+id = "Hook"
+program = "grdr-hook"
+app_list_entry = "none"
+console_alias = true
+multiple_instances = true
+label = "Agent hook"

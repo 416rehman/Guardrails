@@ -171,6 +171,9 @@ detections_max_mb = 4
 intel_base_max_mb = 24
 intel_daily_segment_max_kb = 100
 max_pack_bundle_mb = 32
+schedule_windows_per_layer_max = 64
+schedule_ranges_per_window_max = 128
+schedule_windows_per_bundle_max = 256
 org_intel_max_kb = 512
 org_intel_max_files = 32
 
@@ -291,6 +294,12 @@ custom_role_summary_max_chars = 280
 # keeps. A change made on this replica applies at once; one made on another applies within this.
 custom_role_cache_secs = 5
 custom_role_cache_entries = 10000
+# Service accounts one organisation may hold, the longest name one carries, in characters, and
+# how many days its token lives by default and at most (design/23 section 5: at most 90).
+service_accounts_max = 500
+service_account_name_max_chars = 80
+service_account_token_default_days = 30
+service_account_token_max_days = 90
 
 [server.preflight]
 backup_max_age_hours = 24
@@ -676,6 +685,13 @@ wsl_guest_io_timeout_ms = 2000
 wsl_guest_max_connections = 8
 wsl_guest_max_connections_per_vm = 2
 wsl_pipe_poll_ms = 5
+wsl_stream_max_payload_bytes = 16384
+wsl_stream_max_frames_per_s = 256
+wsl_stream_heartbeat_ms = 5000
+wsl_guest_poll_ms = 1000
+wsl_stream_heartbeat_timeout_ms = 15000
+wsl_stream_queue_events = 1024
+wsl_guest_gap_retention_s = 3600
 eventlog_xml_queue_max = 2048
 ai_payload_max_chars = 2048
 odr_output_max_bytes = 1048576

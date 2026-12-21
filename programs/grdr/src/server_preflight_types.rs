@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use grdr_schema::limits::{LimitsConfig, load_embedded_limits};
+use grdr_server_config::ObjectStoreCredentials;
 use serde::Serialize;
 
 pub const CODE_PG_DSN: &str = "GRDR-PREFLIGHT-0001";
@@ -122,6 +123,7 @@ pub struct PreflightReport {
 pub struct TlsTrust<'a> {
     pub cert_files: &'a [PathBuf],
     pub ssl_cert_file: Option<&'a Path>,
+    pub boot_ca_pem: Option<&'a str>,
 }
 
 pub struct PreflightOptions<'a> {
@@ -140,6 +142,8 @@ pub struct PreflightOptions<'a> {
     pub backup_bucket: Option<&'a str>,
     pub object_store_region: Option<&'a str>,
     pub object_store_addressing: S3AddressingStyle,
+    pub object_store_prefix: Option<&'a str>,
+    pub object_store_credentials: Option<&'a ObjectStoreCredentials>,
     pub cert_files: &'a [PathBuf],
     pub ssl_cert_file: Option<&'a Path>,
     pub pg_clock_probe: PgClockProbe,
@@ -168,6 +172,8 @@ impl<'a> PreflightOptions<'a> {
             backup_bucket: None,
             object_store_region: None,
             object_store_addressing: S3AddressingStyle::VirtualHosted,
+            object_store_prefix: None,
+            object_store_credentials: None,
             cert_files: &[],
             ssl_cert_file: None,
             pg_clock_probe: PgClockProbe::Skip,
@@ -186,6 +192,7 @@ impl<'a> PreflightOptions<'a> {
             ssl_cert_file: self
                 .ssl_cert_file
                 .filter(|p| !p.to_string_lossy().trim().is_empty()),
+            boot_ca_pem: self.boot_ca_pem.filter(|p| !p.trim().is_empty()),
         }
     }
 }

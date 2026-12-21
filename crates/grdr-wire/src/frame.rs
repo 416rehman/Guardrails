@@ -40,6 +40,10 @@ pub enum IpcFrameError {
     Io { detail: String },
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "prost oneof matches EngineForwardFrame directly across daemon and engine"
+)]
 #[derive(Clone, PartialEq, Eq, prost::Oneof)]
 pub enum WirePayload {
     #[prost(message, tag = "10")]

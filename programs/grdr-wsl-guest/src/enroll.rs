@@ -9,8 +9,8 @@ use std::os::unix::fs::MetadataExt;
 use std::process::ExitCode;
 
 use grdr_windows_wire::wsl_frame::{
-    MAX_WSL_ENROLL_TOKEN_BYTES, WSL_ACK_ACCEPTED, WSL_ACK_REFUSED, WSL_GUEST_ENROLLED, WslFrame,
-    encode_wsl_frame,
+    MAX_WSL_DISTRO_BYTES, MAX_WSL_ENROLL_TOKEN_BYTES, WSL_ACK_ACCEPTED, WSL_ACK_REFUSED,
+    WSL_GUEST_ENROLLED, WslFrame, encode_wsl_frame, is_valid_distro,
 };
 use zeroize::Zeroize;
 
@@ -20,7 +20,6 @@ const TIMEOUT_ARG: &str = "--timeout-ms";
 const SESSION_ARG: &str = "--session-id";
 const PID_NAMESPACE_PATH: &str = "/proc/self/ns/pid";
 const DISTRO_ENV: &str = "WSL_DISTRO_NAME";
-const MAX_DISTRO_BYTES: usize = 64;
 const MILLIS_PER_SECOND: u32 = 1_000;
 const MICROS_PER_MILLI: u32 = 1_000;
 
@@ -67,17 +66,22 @@ impl EnrollFault {
     }
 }
 
-pub(crate) fn run(args: impl Iterator<Item = String>) -> ExitCode {
-    match enroll(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(fault) => {
-            eprintln!("GRDR-WINSENS-0008: {}", fault.detail());
-            ExitCode::from(fault.exit_code())
-        }
-    }
+/// A guest the host accepted: the open connection it keeps streaming on, and its WSL session.
+pub(crate) struct EnrolledGuest {
+    pub stream: File,
+    pub session_id: u32,
 }
 
-fn enroll(args: impl Iterator<Item = String>) -> Result<(), EnrollFault> {
+/// Enrols with the host and tells the plug-in it took. A fault is reported on stderr and
+/// becomes the exit code.
+pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<EnrolledGuest, ExitCode> {
+    enroll(args).map_err(|fault| {
+        eprintln!("GRDR-WINSENS-0008: {}", fault.detail());
+        ExitCode::from(fault.exit_code())
+    })
+}
+
+fn enroll(args: impl Iterator<Item = String>) -> Result<EnrolledGuest, EnrollFault> {
     let args = parse_args(args)?;
     let mut token = read_token(std::io::stdin().lock())?;
     let distro = distro_name();
@@ -91,15 +95,19 @@ fn enroll(args: impl Iterator<Item = String>) -> Result<(), EnrollFault> {
     let mut frame = encoded.map_err(|_| EnrollFault::Token)?;
     let sent = connect_host(args).and_then(|mut stream| {
         stream.write_all(&frame).map_err(|_| EnrollFault::Send)?;
-        await_ack(&mut stream)
+        await_ack(&mut stream).map(|()| stream)
     });
     frame.zeroize();
-    sent?;
+    let stream = sent?;
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(&[WSL_GUEST_ENROLLED])
         .and_then(|()| stdout.flush())
-        .map_err(|_| EnrollFault::Send)
+        .map_err(|_| EnrollFault::Send)?;
+    Ok(EnrolledGuest {
+        stream,
+        session_id: args.session_id,
+    })
 }
 
 fn await_ack(stream: &mut impl Read) -> Result<(), EnrollFault> {
@@ -156,11 +164,7 @@ fn read_token(mut input: impl Read) -> Result<Vec<u8>, EnrollFault> {
 fn distro_name() -> String {
     std::env::var(DISTRO_ENV)
         .ok()
-        .filter(|name| {
-            !name.is_empty()
-                && name.len() <= MAX_DISTRO_BYTES
-                && name.bytes().all(|b| b.is_ascii_graphic())
-        })
+        .filter(|name| name.len() <= MAX_WSL_DISTRO_BYTES && is_valid_distro(name))
         .unwrap_or_else(|| "wsl2".to_string())
 }
 

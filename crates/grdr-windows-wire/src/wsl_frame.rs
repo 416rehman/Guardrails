@@ -5,6 +5,7 @@
 pub const WSL_FRAME_MAGIC: &[u8; 4] = b"GWSL";
 pub const WSL_FRAME_HEADER_BYTES: usize = 16;
 pub const MAX_WSL_ENROLL_TOKEN_BYTES: usize = 256;
+pub const MAX_WSL_DISTRO_BYTES: usize = 64;
 pub const MAX_WSL_FRAME_BYTES: usize = 64 * 1024;
 /// Sent by the host to a guest after it redeemed the enrolment token.
 pub const WSL_ACK_ACCEPTED: u8 = b'A';
@@ -80,6 +81,9 @@ pub fn frame_body_len(header: &[u8; WSL_FRAME_HEADER_BYTES]) -> Result<usize, Ws
         return Err(WslFrameError::BadMagic);
     }
     let distro_len = usize::from(read_u16_le(header, 12).ok_or(WslFrameError::Truncated)?);
+    if distro_len == 0 || distro_len > MAX_WSL_DISTRO_BYTES {
+        return Err(WslFrameError::DistroInvalid);
+    }
     let payload_len = usize::from(read_u16_le(header, 14).ok_or(WslFrameError::Truncated)?);
     let body = distro_len.saturating_add(payload_len);
     let total = WSL_FRAME_HEADER_BYTES.saturating_add(body);
@@ -116,13 +120,21 @@ pub fn decode_wsl_frame(bytes: &[u8]) -> Result<WslFrame<'_>, WslFrameError> {
     Ok(WslFrame {
         session_id,
         pid_namespace,
-        distro: distro.trim(),
+        distro,
         payload,
     })
 }
 
+pub fn is_valid_distro(distro: &str) -> bool {
+    !distro.is_empty()
+        && distro.len() <= MAX_WSL_DISTRO_BYTES
+        && distro
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 fn validate_distro(distro: &str) -> Result<(), WslFrameError> {
-    if distro.trim().is_empty() || distro.chars().any(char::is_control) {
+    if !is_valid_distro(distro) {
         return Err(WslFrameError::DistroInvalid);
     }
     Ok(())
@@ -186,6 +198,41 @@ mod tests {
         };
         assert_eq!(
             encode_wsl_frame(&control),
+            Err(WslFrameError::DistroInvalid)
+        );
+        for bad_distro in [
+            "",
+            " Ubuntu",
+            "Ubuntu:24",
+            "Ubuntu\u{202E}evil",
+            "Ubuntu\u{200B}",
+            "Ubuntu 24.04",
+            &"a".repeat(MAX_WSL_DISTRO_BYTES + 1),
+        ] {
+            let bad = WslFrame {
+                distro: bad_distro,
+                ..sample()
+            };
+            assert_eq!(
+                encode_wsl_frame(&bad),
+                Err(WslFrameError::DistroInvalid),
+                "expected reject for {bad_distro:?}"
+            );
+        }
+        let mut oversized_distro_header: [u8; WSL_FRAME_HEADER_BYTES] = encode_wsl_frame(&sample())
+            .expect("encode")[..WSL_FRAME_HEADER_BYTES]
+            .try_into()
+            .expect("header");
+        let bad_len = u16::try_from(MAX_WSL_DISTRO_BYTES + 1).expect("u16");
+        oversized_distro_header[12..14].copy_from_slice(&bad_len.to_le_bytes());
+        assert_eq!(
+            frame_body_len(&oversized_distro_header),
+            Err(WslFrameError::DistroInvalid)
+        );
+        let mut zero_distro_header = oversized_distro_header;
+        zero_distro_header[12..14].copy_from_slice(&0u16.to_le_bytes());
+        assert_eq!(
+            frame_body_len(&zero_distro_header),
             Err(WslFrameError::DistroInvalid)
         );
         assert!(matches!(
