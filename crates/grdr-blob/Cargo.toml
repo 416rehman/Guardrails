@@ -17,6 +17,7 @@ grdr-model = { workspace = true }
 grdr-ports = { workspace = true }
 jiff = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -24,11 +25,11 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
+webpki-root-certs = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 grdr-ports-testkit = { workspace = true }
-rustls = { workspace = true }
 
 [lints]
 workspace = true

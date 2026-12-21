@@ -45,6 +45,14 @@ CREATE TABLE IF NOT EXISTS outbox_delivery_stats (
     PRIMARY KEY (organisation_id, destination_id)
 );
 
+CREATE TABLE IF NOT EXISTS outbox_suppressed_address (
+    organisation_id TEXT NOT NULL,
+    address TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    suppressed_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (organisation_id, address)
+);
+
 CREATE TABLE IF NOT EXISTS feed_log (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     organisation_id TEXT NOT NULL,
