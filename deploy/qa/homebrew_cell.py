@@ -100,7 +100,7 @@ def build_test_manifest(
 ) -> dict[str, Any]:
     dist = tomllib.loads((root / "deploy" / "release" / "dist.toml").read_text("utf-8"))
     brand = ct.load_brand_contract(root)
-    release_origin = str(dist["endpoints"]["release_origin"]).rstrip("/")
+    release_origin = ct.dist_targets_origin(dist)
     tag = ct.bundle_tag_for_version(bundle_version)
     other_arch = "x86_64" if host_arch == "aarch64" else "aarch64"
     other_triple = f"{other_arch}-apple-darwin"
