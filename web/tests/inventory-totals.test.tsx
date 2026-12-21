@@ -92,15 +92,16 @@ describe("inventory totals come from the server", () => {
       />,
     );
     await waitFor(() => expect(listSpy).toHaveBeenCalled());
-    expect(listSpy.mock.calls.at(-1)?.[0]?.filter).toBe("NOT risk_flags:*");
+    expect(listSpy.mock.calls.at(-1)?.[0]?.filter).toBe("NOT risk_signals:*");
     await screen.findByText("Skills, rules & plugins (950)");
   });
 
   it("maps every risk signal to one server clause", () => {
     expect(signalClause("all")).toBeNull();
-    expect(signalClause("flagged")).toBe("risk_flags:*");
-    expect(signalClause("clean")).toBe("NOT risk_flags:*");
-    expect(signalClause("has_scripts")).toBe("risk_flags:ARTIFACT_RISK_FLAG_HAS_SCRIPTS");
+    expect(signalClause("flagged")).toBe("risk_signals:*");
+    expect(signalClause("clean")).toBe("NOT risk_signals:*");
+    expect(signalClause("has-scripts")).toBe("risk_signals:has-scripts");
+    expect(signalClause("-leading-dash")).toBeNull();
     expect(signalClause("not_a_flag")).toBeNull();
   });
 
