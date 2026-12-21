@@ -805,6 +805,32 @@
         "status"
       ],
       "propose_verbs": []
+    },
+    {
+      "name": "intel",
+      "kind": "noun",
+      "verbs": [
+        "status",
+        "lookup",
+        "import",
+        "export",
+        "off"
+      ],
+      "desc": "Inspect, look up, import, export, or disable local threat intelligence packs",
+      "flags": [
+        "--json",
+        "--plain",
+        "--lang",
+        "--context"
+      ],
+      "agent_callable": false,
+      "effect": "mutate",
+      "read_verbs": [
+        "status",
+        "lookup",
+        "export"
+      ],
+      "propose_verbs": []
     }
   ]
 }

@@ -41,7 +41,7 @@ use crate::fs_hardening::{
     open_nofollow_append_create, read_bounded_nofollow, redact_path_label,
 };
 pub use crate::principal_records::{
-    StoredContainment, StoredPrincipal, StoredReceiptOwner, StoredSessionOwner,
+    StoredContainment, StoredLocalApproval, StoredPrincipal, StoredReceiptOwner, StoredSessionOwner,
 };
 pub use crate::snapshot_seal::{
     CODE_STORE_MISSING_SEAL, CODE_STORE_ROLLBACK, CODE_STORE_SEAL_INVALID, PersistedSnapshotState,
@@ -130,16 +130,6 @@ pub struct PersistedDaemonSnapshot {
     pub org_intel_watermarks: BTreeMap<String, grdr_model::OrgIntelWatermark>,
     #[serde(default)]
     pub policy_revisions: Vec<policy_revisions::LocalPolicyRevision>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StoredLocalApproval {
-    pub approval: grdr_model::LocalApproval,
-    /// Who queued the request, account and containment.
-    pub owner: StoredPrincipal,
-    pub policy_context: Option<String>,
-    pub target_fingerprint: String,
 }
 
 #[derive(Debug, Clone)]
@@ -1436,6 +1426,7 @@ mod tests {
                 retry_token: "rty_1".into(),
                 binding_code: "abcdef".into(),
                 click_approval: grdr_model::LocalClickApproval::RequiresUserPresence,
+                requested_by: grdr_model::RequesterContainment::Standard,
             },
             owner: StoredPrincipal {
                 uid: Some(7),
@@ -1446,6 +1437,7 @@ mod tests {
             target_fingerprint: "fp".into(),
         };
         let mut json = serde_json::to_value(&entry).unwrap();
+        assert!(json["approval"].get("requested_by").is_none());
         assert_eq!(json["owner"]["containment"], "contained");
         assert_eq!(json["owner"]["uid"], 7);
         let decoded: StoredLocalApproval = serde_json::from_value(json.clone()).unwrap();
