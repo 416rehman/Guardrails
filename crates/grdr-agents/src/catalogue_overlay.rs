@@ -12,8 +12,7 @@ use grdr_model::discovery_probe::{
 };
 
 use crate::artifacts::build_routes_from_catalogue;
-use crate::artifacts_scan::RouteScanMode;
-use crate::catalogue::{AgentCatalogue, AgentManifest, cat_err};
+use crate::catalogue::{AgentCatalogue, AgentManifest, ArtifactRouteMode, cat_err};
 
 const WORKSPACE_PREFIX: &str = "$WORKSPACE/";
 const APPDATA_PREFIX: &str = "$APPDATA/";
@@ -85,7 +84,7 @@ impl AgentCatalogue {
         let (home_routes, _) = build_routes_from_catalogue(self);
         for spec in home_routes {
             let kind = match spec.mode {
-                RouteScanMode::SingleFile => ProbeKind::File,
+                ArtifactRouteMode::File => ProbeKind::File,
                 _ => ProbeKind::Tree,
             };
             probes.insert(home_probe(&spec.relative_path, kind));

@@ -11,7 +11,7 @@ use grdr_agents::snapshot_fs::SnapshotLocalFs;
 use grdr_agents::windows_process_parse::WindowsProcessEntry;
 use grdr_agents::{
     AgentCatalogue, AgentDeclaration, BehavioralObservation, BuildingBlockCatalogue, DiffState,
-    DriftKind, FourPassDiscoveryInput, ObservedProcessFacts, discover_four_pass,
+    DriftKind, FourPassDiscoveryInput, InspectionPack, ObservedProcessFacts, discover_four_pass,
     parse_grdr_agent_toml,
 };
 use grdr_model::discovery_probe::{
@@ -28,6 +28,7 @@ pub(crate) struct DiscoveryState {
     base: AgentCatalogue,
     effective: AgentCatalogue,
     blocks: BuildingBlockCatalogue,
+    inspection: &'static InspectionPack,
 }
 
 impl DiscoveryState {
@@ -36,10 +37,13 @@ impl DiscoveryState {
             .map_err(|err| EngineError::InvalidDiscovery(format!("embedded catalogue: {err}")))?;
         let blocks = BuildingBlockCatalogue::embedded()
             .map_err(|err| EngineError::InvalidDiscovery(format!("embedded blocks: {err}")))?;
+        let inspection = InspectionPack::embedded()
+            .map_err(|err| EngineError::InvalidDiscovery(format!("embedded inspection: {err}")))?;
         Ok(Self {
             effective: base.clone(),
             base,
             blocks,
+            inspection,
         })
     }
 
@@ -89,6 +93,7 @@ impl DiscoveryState {
             fs: &fs,
             catalogue: &self.effective,
             blocks: &self.blocks,
+            inspection: self.inspection,
             processes: &processes,
             observations: &observations,
             declarations: &declarations,

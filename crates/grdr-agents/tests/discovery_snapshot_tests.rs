@@ -9,7 +9,8 @@ use grdr_agents::snapshot_fs::SnapshotLocalFs;
 use grdr_agents::windows_process_parse::WindowsProcessEntry;
 use grdr_agents::{
     AgentCatalogue, AgentDeclaration, BehavioralObservation, BuildingBlockCatalogue, DriftKind,
-    FourPassDiscoveryInput, FourPassDiscoveryReport, ObservedProcessFacts, discover_four_pass,
+    FourPassDiscoveryInput, FourPassDiscoveryReport, InspectionPack, ObservedProcessFacts,
+    discover_four_pass,
 };
 use grdr_model::discovery_probe::{
     CataloguePackKind, DiscoveryProbeFile, DiscoveryProbeSnapshot, ProbeRoot,
@@ -61,6 +62,7 @@ impl<'a> Run<'a> {
         }
     }
 
+    #[allow(clippy::expect_used)]
     fn go(&self) -> FourPassDiscoveryReport {
         let fs = SnapshotLocalFs::from_snapshot(self.snapshot);
         discover_four_pass(&FourPassDiscoveryInput {
@@ -73,6 +75,7 @@ impl<'a> Run<'a> {
             fs: &fs,
             catalogue: self.catalogue,
             blocks: self.blocks,
+            inspection: InspectionPack::embedded().expect("embedded inspection pack"),
             processes: &self.processes,
             observations: &self.observations,
             declarations: &self.declarations,

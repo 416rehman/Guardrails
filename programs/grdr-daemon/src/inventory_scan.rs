@@ -586,7 +586,7 @@ mod tests {
                         total_bytes: u64::try_from(file.bytes.len()).unwrap_or(0),
                         usage_count: 0,
                         pinned: false,
-                        risk_flags: Vec::new(),
+                        risk_signals: Vec::new(),
                         device_id: request.device_name.clone(),
                         device_name: request.device_name.clone(),
                         user_id: None,
