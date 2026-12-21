@@ -85,6 +85,9 @@ pub struct EngineForwardFrame {
     pub ancestor_session_ids: Vec<String>,
     #[prost(bool, tag = "28")]
     pub dry_run: bool,
+    /// Host device name stamped by the daemon for built-in sensors.
+    #[prost(string, tag = "29")]
+    pub device_name: String,
     /// `Restricted`: bounded ordered search-tool glob/exclude rules (`"+"` include, `"-"` exclude).
     #[prost(string, repeated, tag = "30")]
     pub search_rules: Vec<String>,
