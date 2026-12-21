@@ -57,6 +57,7 @@ pub(crate) struct EmbeddedStorage {
     events_stream: String,
     jobs: Arc<dyn JobPort + Send + Sync>,
     lake: Arc<LakeStore<LakeBlobs>>,
+    #[cfg(test)]
     blobs_dir: Option<PathBuf>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
@@ -144,6 +145,7 @@ impl EmbeddedStorage {
     }
 
     /// The local folder event lake blobs live in, or `None` when backed by an S3 bucket.
+    #[cfg(test)]
     pub(crate) fn blobs_dir(&self) -> Option<&Path> {
         self.blobs_dir.as_deref()
     }
@@ -173,6 +175,7 @@ impl EmbeddedStorage {
             ServerBus::Log(_) => EVENTS_STREAM.into(),
         };
         let relational = Arc::new(relational);
+        #[cfg(test)]
         let blobs_dir = lake_blobs.root_dir().map(Path::to_path_buf);
         let catalogue_path = state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE);
         let lake = Arc::new(match lake_key {
@@ -216,6 +219,7 @@ impl EmbeddedStorage {
             events_stream,
             jobs,
             lake,
+            #[cfg(test)]
             blobs_dir,
             lease,
             _dir_lock: dir_lock,
