@@ -31,7 +31,9 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.aider.conf.yml, $WORKSPACE/CONVENTIONS.md]
+    rules:
+      - {path: .aider.conf.yml, mode: file}
+      - {path: $WORKSPACE/CONVENTIONS.md, mode: file}
     commands: []
     subagents: []
     transcripts: [.aider.chat.history.md]

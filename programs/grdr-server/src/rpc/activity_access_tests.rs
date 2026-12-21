@@ -1744,7 +1744,7 @@ fn test_inventory_device(
             total_bytes: 128,
             usage_count: 2,
             pinned: false,
-            risk_flags: Vec::new(),
+            risk_signals: Vec::new(),
             device_id: id,
             device_name: hostname,
             user_id: Some(user_id.into()),

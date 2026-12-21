@@ -31,7 +31,9 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [$WORKSPACE/.augment/rules, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: $WORKSPACE/.augment/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: [.augment/commands, $WORKSPACE/.augment/commands]
     subagents: [.augment/agents, $WORKSPACE/.augment/agents]
     transcripts: []
