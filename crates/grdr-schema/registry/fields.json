@@ -4283,7 +4283,7 @@
       "package": "grdr.api.inventory.v1alpha1",
       "message": "DeviceCheckinResponse",
       "field": "fleet_key_rotation",
-      "number": 9,
+      "number": 10,
       "data_class": "structural",
       "content_kind": null,
       "commitment_class": "structural",

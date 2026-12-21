@@ -4697,7 +4697,7 @@ pub const REGISTERED_FIELDS: &[RegistryFieldSpec] = &[
         package: "grdr.api.inventory.v1alpha1",
         message: "DeviceCheckinResponse",
         field: "fleet_key_rotation",
-        number: 9,
+        number: 10,
         data_class: DataClass::Structural,
         content_kind: None,
         commitment_class: CommitmentClass::Structural,
