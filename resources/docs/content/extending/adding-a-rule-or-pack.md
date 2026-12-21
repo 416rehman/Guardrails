@@ -28,7 +28,7 @@ Policy rules and Essentials baselines evaluate typed actions against Cedar polic
 
 ## Inspection rules
 
-A new warning about installed skills, rules or plugins is a rule in the [artifact-inspection pack](../../packs/README.md#artifact-inspection) (`packs/artifact-inspection/rules/inspection.yaml`), not Rust code. Add the rule, give it a severity and a one-line message, and add a fixture skill that raises it and one that does not to `crates/grdr-agents/src/inspection_tests.rs`.
+A new warning about installed skills, rules or plugins is a rule in the artifact-inspection pack (`packs/artifact-inspection/rules/inspection.yaml`; see `packs/README.md`), not Rust code. Add the rule, give it a severity and a one-line message, and add a fixture skill that raises it and one that does not to `crates/grdr-agents/src/inspection_tests.rs`.
 
 ## Verification Commands
 
