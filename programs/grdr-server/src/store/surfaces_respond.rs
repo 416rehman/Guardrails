@@ -53,6 +53,8 @@ pub struct RespondOperationsState {
     pub session_orgs: BTreeMap<String, String>,
     #[serde(default)]
     pub device_orgs: BTreeMap<String, String>,
+    #[serde(default)]
+    pub finding_orgs: BTreeMap<String, String>,
     pub response_actions: Vec<ServerResponseActionRecord>,
     pub triage_queue: Vec<TriageSessionEntry>,
     pub suppressions: Vec<FindingSuppression>,
