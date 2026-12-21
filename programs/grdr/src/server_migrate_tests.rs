@@ -38,6 +38,10 @@ const STATE_FILES: &[(&str, &[u8])] = &[
     ("deployment.id", b"dep-0001"),
     ("federation.json", b"{\"sealed\":\"federation\"}"),
 ];
+const ANCHOR_FILE: (&str, &[u8]) = (
+    "operator-audit.anchor",
+    b"{\"entry_count\":4,\"head_digest\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"key_id\":\"kid\",\"signature_b64\":\"c2ln\"}",
+);
 /// The embedded server's keys, which a cluster holds in its Keys back end instead of on disk.
 const KEY_FILES: [&str; 2] = ["signing.key", "lake.kek"];
 const DELEGATION: &str = "dlg-7";
@@ -169,6 +173,13 @@ fn seed_source(src: &Path) {
     for (name, bytes) in STATE_FILES {
         std::fs::write(src.join(name), bytes).unwrap();
     }
+    grdr_crypto::write_private_key_bytes(
+        &src.join(ANCHOR_FILE.0),
+        ANCHOR_FILE.1,
+        grdr_crypto::KeyFileScope::User,
+        true,
+    )
+    .unwrap();
     for name in KEY_FILES {
         grdr_crypto::load_or_create_keypair(&src.join(name)).unwrap();
     }
@@ -473,6 +484,14 @@ fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
     for (name, bytes) in STATE_FILES {
         assert_eq!(std::fs::read(state.join(name)).unwrap(), *bytes, "{name}");
     }
+    let copied_anchor = grdr_crypto::read_verified_key_bytes(
+        &state.join(ANCHOR_FILE.0),
+        grdr_crypto::MAX_KEY_FILE_BYTES,
+        grdr_crypto::KeyFileScope::User,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(copied_anchor.as_slice(), ANCHOR_FILE.1);
     for name in KEY_FILES {
         assert_eq!(count(name), Some(1), "{name} has a parity record");
     }

@@ -3092,6 +3092,33 @@ verification = ["cargo test -p grdr-peer-os"]
 
 [[entry]]
 crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_package.rs"
+symbol = "read_package_full_name"
+lines = "21-48"
+invariant = "Calls GetCurrentPackageFullName twice, first with a zero length and null buffer, then with a UTF-16 buffer of exactly the length the first call reported."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_session_host.rs"
+symbol = "suite_present"
+lines = "93-130"
+invariant = "Passes a live OSVERSIONINFOEXW with its size field set and a mask built by VerSetConditionMask to VerifyVersionInfoW, and reads the thread's last error only after that call reports failure."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
+file = "crates/grdr-peer-os/src/win_session_host.rs"
+symbol = "read_edition_id"
+lines = "132-173"
+invariant = "Passes null-terminated UTF-16 key and value names to RegGetValueW with RRF_RT_REG_SZ and a stack buffer whose byte length is passed as the capacity."
+owner = "endpoint"
+verification = ["cargo test -p grdr-peer-os"]
+
+[[entry]]
+crate = "grdr-peer-os"
 file = "crates/grdr-peer-os/src/binary_sig_os.rs"
 symbol = "WvtGuard::drop"
 lines = "82-99"
@@ -4057,7 +4084,7 @@ verification = ["cargo test -p grdr-peer-os"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl.rs"
 symbol = "current_euid"
-lines = "355-365"
+lines = "411-421"
 invariant = "Calls libc::geteuid with zero arguments or pointer inputs to read the process effective UID."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4111,7 +4138,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "write_private_windows"
-lines = "298-385"
+lines = "298-387"
 invariant = "Creates temporary file with CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, and valid scope SDDL security descriptor before atomic MoveFileExW and handle re-verification."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4138,7 +4165,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "parse_sddl_descriptor"
-lines = "541-563"
+lines = "543-565"
 invariant = "Converts NUL-terminated UTF-16 SDDL string into owned LocalFreeGuard via ConvertStringSecurityDescriptorToSecurityDescriptorW."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4174,7 +4201,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "sid_to_string"
-lines = "433-466"
+lines = "435-468"
 invariant = "Frees ConvertSidToStringSidW output via LocalFreeGuard and scans NUL-terminated UTF-16 buffer within MAX_SID_CHARS cap."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4183,7 +4210,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "equal_sid"
-lines = "468-477"
+lines = "470-479"
 invariant = "Checks non-null and IsValidSid on both SID pointers prior to calling EqualSid."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]
@@ -4192,7 +4219,7 @@ verification = ["cargo test -p grdr-crypto"]
 crate = "grdr-crypto"
 file = "crates/grdr-crypto/src/key_file_acl_win.rs"
 symbol = "is_well_known"
-lines = "479-491"
+lines = "481-493"
 invariant = "Checks non-null and IsValidSid prior to calling IsWellKnownSid."
 owner = "security"
 verification = ["cargo test -p grdr-crypto"]

@@ -224,6 +224,26 @@ pub fn verify_same_open_file_identity(pinned: &File, current: &File) -> Result<(
     }
 }
 
+/// Returns true only when `dir` and all of its ancestors pass non-symlink, admin/OS-protected trust.
+#[must_use]
+pub fn is_admin_protected_dir(dir: &Path) -> bool {
+    if !dir.is_absolute() || crate::fs_open::check_no_ancestor_symlinks(dir).is_err() {
+        return false;
+    }
+    for anc in dir.ancestors() {
+        if anc.as_os_str().is_empty() || anc.parent().is_none() {
+            continue;
+        }
+        let Ok(handle) = crate::fs_open::open_nofollow_dir(anc) else {
+            return false;
+        };
+        if verify_open_dir_trust(&handle, anc, true).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(not(any(unix, windows)))]
 pub fn verify_open_private_file(_file: &File) -> Result<(), PeerError> {
     Err(PeerError::Unverifiable(
