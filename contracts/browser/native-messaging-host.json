@@ -1,0 +1,74 @@
+{
+  "schema": "grdr.browser.native_messaging_host.v1",
+  "host_name": "grdr.browser",
+  "description": "Local policy host for the browser extension",
+  "allowed_extensions": {
+    "chrome": [],
+    "edge": [],
+    "firefox": [
+      "adr@guardrails.dev"
+    ]
+  },
+  "degraded_policy_rule_ids": [
+    "browser.degraded.fail-closed"
+  ],
+  "install_targets": {
+    "windows": {
+      "binary_path": "grdr-hook.exe",
+      "browsers": {
+        "chrome": {
+          "format": "chromium",
+          "manifest_filename": "grdr.browser.chrome.json",
+          "registry_key": "HKLM\\SOFTWARE\\Google\\Chrome\\NativeMessagingHosts\\grdr.browser"
+        },
+        "edge": {
+          "format": "chromium",
+          "manifest_filename": "grdr.browser.edge.json",
+          "registry_key": "HKLM\\SOFTWARE\\Microsoft\\Edge\\NativeMessagingHosts\\grdr.browser"
+        },
+        "firefox": {
+          "format": "firefox",
+          "manifest_filename": "grdr.browser.firefox.json",
+          "registry_key": "HKLM\\SOFTWARE\\Mozilla\\NativeMessagingHosts\\grdr.browser"
+        }
+      }
+    },
+    "macos": {
+      "binary_path": "/Library/Application Support/grdr/bin/grdr-hook",
+      "browsers": {
+        "chrome": {
+          "format": "chromium",
+          "manifest_path": "/Library/Google/Chrome/NativeMessagingHosts/grdr.browser.json"
+        },
+        "edge": {
+          "format": "chromium",
+          "manifest_path": "/Library/Application Support/Microsoft/Edge/NativeMessagingHosts/grdr.browser.json"
+        },
+        "firefox": {
+          "format": "firefox",
+          "manifest_path": "/Library/Application Support/Mozilla/NativeMessagingHosts/grdr.browser.json"
+        }
+      }
+    },
+    "linux": {
+      "binary_path": "/usr/bin/grdr-hook",
+      "browsers": {
+        "chrome": {
+          "format": "chromium",
+          "manifest_path": "/etc/opt/chrome/native-messaging-hosts/grdr.browser.json"
+        },
+        "edge": {
+          "format": "chromium",
+          "manifest_path": "/etc/opt/edge/native-messaging-hosts/grdr.browser.json"
+        },
+        "firefox": {
+          "format": "firefox",
+          "manifest_path": "/usr/lib/mozilla/native-messaging-hosts/grdr.browser.json",
+          "extra_manifest_paths": [
+            "/usr/lib64/mozilla/native-messaging-hosts/grdr.browser.json"
+          ]
+        }
+      }
+    }
+  }
+}

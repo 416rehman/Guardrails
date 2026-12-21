@@ -201,6 +201,12 @@ impl AppState {
             runtime_snapshots.record(&governance);
         }
         data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
+        #[cfg(feature = "demo-seed")]
+        if matches!(seed, SeedMode::Demo)
+            && let Some(dir) = identity_dir
+        {
+            crate::fleet_key::ensure_demo_online_keys(dir, &limits.server.keys)?;
+        }
         let (fleet_key, deployment_id) =
             FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
         let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));

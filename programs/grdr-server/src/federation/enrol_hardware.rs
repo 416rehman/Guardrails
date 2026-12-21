@@ -28,7 +28,9 @@ use super::enrol_gate::{
 use super::enrol_json::has_forbidden_control_bytes;
 use super::enrol_rules::matching_hardware_rule;
 use super::runtime::{api_bad_request, api_denied, tenant_for_trust_domain};
-use super::types::{EnrolmentOrigin, FedError, FederationRuntime, FederationState};
+use super::types::{
+    EnrolmentOrigin, FedError, FederationRuntime, FederationState, public_fleet_key_error,
+};
 
 const AUDIT_ADMITTED: &str = "connect.enrol.hardware.admitted";
 const AUDIT_REFUSED: &str = "connect.enrol.hardware.refused";
@@ -142,6 +144,9 @@ pub async fn enrol_attested_hardware(
             max_property_len,
         })
         .map_err(|error| attestation_refused(error.reason()))?;
+    st.app
+        .fleet_signer()
+        .map_err(|_| public_fleet_key_error())?;
     let (key_protection, hardware_key_b64) =
         key_protection_for_residency(&verified.residency, true);
     let (hardware_serial_hmac, hardware_udid_hmac) = match &verified.apple_properties {
