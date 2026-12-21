@@ -46,10 +46,12 @@ use grdr_proto::api::surfaces::{
     SwitchProviderOrgRequest, UpdateCompliancePolicyRequest,
 };
 use grdr_proto::api::tenancy::{
-    ApproveSupportAccessRequest, CreateRoleRequest, DeleteRoleRequest, DenySupportAccessRequest,
-    GetPrivacyConfigRequest, GetUserRequest, ListActiveSupportAccessRequest, ListRolesRequest,
+    ApproveSupportAccessRequest, CreateRoleRequest, CreateServiceAccountRequest, DeleteRoleRequest,
+    DeleteServiceAccountRequest, DenySupportAccessRequest, GetPrivacyConfigRequest, GetUserRequest,
+    ListActiveSupportAccessRequest, ListRolesRequest, ListServiceAccountsRequest,
     ListSupportAccessRequest, ListUsersRequest, RevokeSupportAccessRequest,
-    UpdatePrivacyConfigRequest, UpdateRoleRequest, UpdateSupportAccessSettingsRequest,
+    RotateServiceAccountTokenRequest, UpdatePrivacyConfigRequest, UpdateRoleRequest,
+    UpdateServiceAccountRequest, UpdateSupportAccessSettingsRequest,
 };
 use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
 use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
@@ -251,6 +253,11 @@ impl_non_typed_confirm_target!(
     CreateRoleRequest,
     UpdateRoleRequest,
     DeleteRoleRequest,
+    ListServiceAccountsRequest,
+    CreateServiceAccountRequest,
+    UpdateServiceAccountRequest,
+    RotateServiceAccountTokenRequest,
+    DeleteServiceAccountRequest,
     // Verdict
     EvaluateRequest,
     EvaluateBrowserRequest,

@@ -114,7 +114,7 @@ fn replica(dsn: &str, dir: &std::path::Path, name: &str) -> (AppState, Router) {
     let backend = StorageBackend::Ha {
         postgres_dsn: dsn.to_owned().into(),
         operator_postgres_dsn: operator_dsn().into(),
-        object_store_dir: dir.join("objects"),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("objects")),
         state_dir: dir.join(name),
     };
     let state = AppState::init_with_boot_trust(

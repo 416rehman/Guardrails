@@ -25,6 +25,8 @@ pub struct MethodDescriptor {
     pub rate_class: RateClass,
     pub confirm: ConfirmClass,
     pub mcp_exposed: bool,
+    /// Responses carry one-time secrets and must never be cached or replayed.
+    pub no_store: bool,
     /// The collection a read returns, or the one a mutation writes: its revision is the etag an
     /// `If-Match` on the mutation names (AIP-154).
     pub collection: Option<CollectionKind>,
@@ -42,6 +44,7 @@ macro_rules! rpc {
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: $mcp,
+            no_store: false,
             collection: $col,
         }
     };

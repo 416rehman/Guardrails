@@ -876,7 +876,10 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(cfg.installers.len(), 3);
+    assert!(
+        cfg.installers.is_empty(),
+        "no release manifest is configured"
+    );
 
     let (st, created): (_, CreateDeploymentKeyResponse) = rpc_post_json(
         &app,
@@ -1223,7 +1226,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         StorageBackend::Ha {
             postgres_dsn: "postgres://grdr@db:5432/grdr".to_owned().into(),
             operator_postgres_dsn: "postgres://grdr_operator@db:5432/grdr".to_owned().into(),
-            object_store_dir: dir.join("objects"),
+            lake: grdr_server_config::ClusterLake::Dir(dir.join("objects")),
             state_dir: dir.join("state"),
         }
         .storage_mode(7),
@@ -1368,7 +1371,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
                     .into()
             ),
             None,
-            Some(dir.join("bucket")),
+            Some(grdr_server_config::ClusterLake::Dir(dir.join("bucket"))),
         )
         .unwrap_err()
         .code,
@@ -1386,7 +1389,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
                     .into()
             ),
             None,
-            Some(dir.join("bucket")),
+            Some(grdr_server_config::ClusterLake::Dir(dir.join("bucket"))),
         )
         .unwrap_err()
         .code,
@@ -1404,7 +1407,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
                     .into()
             ),
             None,
-            Some(dir.join("bucket")),
+            Some(grdr_server_config::ClusterLake::Dir(dir.join("bucket"))),
         )
         .unwrap_err()
         .code,
@@ -1424,7 +1427,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
                     .into()
             ),
             None,
-            Some(existing_bucket),
+            Some(grdr_server_config::ClusterLake::Dir(existing_bucket)),
         )
         .unwrap_err()
         .code,
@@ -1437,7 +1440,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         Some("postgres://grdr@localhost:5432/grdr".to_owned().into()),
         None,
         None,
-        Some(dir.join("ha-bucket")),
+        Some(grdr_server_config::ClusterLake::Dir(dir.join("ha-bucket"))),
     )
     .unwrap_err();
     assert_eq!(no_operator.code, CODE_STORE_PROFILE_MISMATCH);
@@ -1445,7 +1448,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     let shared_role = StorageBackend::Ha {
         postgres_dsn: "postgres://grdr@localhost:5432/grdr".to_owned().into(),
         operator_postgres_dsn: "postgres://grdr@localhost:5432/grdr".to_owned().into(),
-        object_store_dir: dir.join("shared-role-bucket"),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("shared-role-bucket")),
         state_dir: dir.join("shared-role-state"),
     };
     assert_eq!(
@@ -1466,12 +1469,12 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
                 .into(),
         ),
         None,
-        Some(dir.join("ha-bucket")),
+        Some(grdr_server_config::ClusterLake::Dir(dir.join("ha-bucket"))),
     )
     .unwrap();
     match &ha_backend {
         StorageBackend::Ha {
-            object_store_dir,
+            lake: grdr_server_config::ClusterLake::Dir(object_store_dir),
             state_dir,
             ..
         } => {
@@ -1527,7 +1530,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         operator_postgres_dsn: "postgres://grdr_operator:op_secret_pw@db.internal:5432/grdr"
             .to_owned()
             .into(),
-        object_store_dir: dir.join("s-bucket"),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("s-bucket")),
         state_dir: dir.join("s-state"),
     };
     let secret_ha_dbg = format!("{secret_ha:?}");
@@ -1544,7 +1547,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
             .to_owned()
             .into(),
         nats_url: "nats://natsuser:natspass_secret@nats.internal:4222?token=toksecret".into(),
-        object_store_dir: dir.join("d-bucket"),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("d-bucket")),
         state_dir: dir.join("d-state"),
     };
     let secret_dist_dbg = format!("{secret_dist:?}");

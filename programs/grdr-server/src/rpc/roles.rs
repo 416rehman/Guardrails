@@ -17,6 +17,7 @@ use grdr_proto::api::tenancy::{
 use grdr_schema::access::{Realm, catalogue};
 
 use crate::access::custom_roles::{self, CustomRole, RoleDraft};
+use crate::access::service_accounts::{self, ServiceAccount as StoredAccount};
 use crate::connect_error::ApiError;
 use crate::rpc::run_rpc_ctx;
 use crate::store::AppState;
@@ -26,10 +27,28 @@ fn unavailable() -> ApiError {
     crate::access::Denial::Unavailable.into_api_error(crate::access::perm::ROLE_READ)
 }
 
-/// A custom role with the principals bound to it now, so an owner sees who a change affects.
-fn custom_to_proto(state: &AppState, tenant: &str, role: Versioned<CustomRole>) -> Role {
+/// The principals bound to `role` now, configured ones and service accounts, so an owner sees
+/// who a change affects.
+fn bound_principals(
+    state: &AppState,
+    tenant: &str,
+    accounts: &[Versioned<StoredAccount>],
+    role: &str,
+) -> Vec<String> {
+    let mut bound = state.role_bindings.holders(tenant, role);
+    bound.extend(service_accounts::holders(accounts, role));
+    bound.sort();
+    bound
+}
+
+fn custom_to_proto(
+    state: &AppState,
+    tenant: &str,
+    accounts: &[Versioned<StoredAccount>],
+    role: Versioned<CustomRole>,
+) -> Role {
     Role {
-        bound_principals: state.role_bindings.holders(tenant, &role.value.id),
+        bound_principals: bound_principals(state, tenant, accounts, &role.value.id),
         id: role.value.id,
         name: role.value.name,
         summary: role.value.summary,
@@ -47,6 +66,7 @@ pub async fn list_roles(State(state): State<AppState>, request: Request<Body>) -
         request,
         |state, auth, _req: ListRolesRequest| async move {
             let catalogue = catalogue().map_err(|_| unavailable())?;
+            let accounts = service_accounts::list(&state.kv, &auth.tenant_id)?;
             let built_in = catalogue
                 .roles()
                 .iter()
@@ -58,12 +78,17 @@ pub async fn list_roles(State(state): State<AppState>, request: Request<Body>) -
                     built_in: true,
                     permissions: role.permissions.clone(),
                     version: 0,
-                    bound_principals: state.role_bindings.holders(&auth.tenant_id, &role.id),
+                    bound_principals: bound_principals(
+                        &state,
+                        &auth.tenant_id,
+                        &accounts,
+                        &role.id,
+                    ),
                     ..Default::default()
                 });
             let custom = custom_roles::list(&state.kv, &auth.tenant_id)?
                 .into_iter()
-                .map(|role| custom_to_proto(&state, &auth.tenant_id, role));
+                .map(|role| custom_to_proto(&state, &auth.tenant_id, &accounts, role));
             let permissions = catalogue
                 .realm_permissions(Realm::Console)
                 .map(|p| CataloguePermission {
@@ -103,9 +128,10 @@ pub async fn create_role(State(state): State<AppState>, request: Request<Body>) 
                 permissions: req.permissions,
             };
             let role = custom_roles::create(&state, &auth, max, draft).await?;
+            let accounts = service_accounts::list(&state.kv, &auth.tenant_id)?;
             Ok((
                 CreateRoleResponse {
-                    role: Some(custom_to_proto(&state, &auth.tenant_id, role)).into(),
+                    role: Some(custom_to_proto(&state, &auth.tenant_id, &accounts, role)).into(),
                     ..Default::default()
                 },
                 None,
@@ -128,9 +154,10 @@ pub async fn update_role(State(state): State<AppState>, request: Request<Body>) 
                 permissions: req.permissions,
             };
             let role = custom_roles::update(&state, &auth, draft, req.version).await?;
+            let accounts = service_accounts::list(&state.kv, &auth.tenant_id)?;
             Ok((
                 UpdateRoleResponse {
-                    role: Some(custom_to_proto(&state, &auth.tenant_id, role)).into(),
+                    role: Some(custom_to_proto(&state, &auth.tenant_id, &accounts, role)).into(),
                     ..Default::default()
                 },
                 None,

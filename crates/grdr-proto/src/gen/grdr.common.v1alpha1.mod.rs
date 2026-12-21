@@ -104,6 +104,7 @@ pub mod __buffa {
         reg.register_json_ext(super::__buffa::ext::__CONFIRM_JSON_EXT);
         reg.register_json_ext(super::__buffa::ext::__MCP_EXPOSED_JSON_EXT);
         reg.register_json_ext(super::__buffa::ext::__PERMISSION_JSON_EXT);
+        reg.register_json_ext(super::__buffa::ext::__NO_STORE_JSON_EXT);
     }
 }
 #[doc(inline)]
@@ -140,5 +141,7 @@ pub use self::__buffa::ext::CONFIRM;
 pub use self::__buffa::ext::MCP_EXPOSED;
 #[doc(inline)]
 pub use self::__buffa::ext::PERMISSION;
+#[doc(inline)]
+pub use self::__buffa::ext::NO_STORE;
 #[doc(inline)]
 pub use self::__buffa::register_types;

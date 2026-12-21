@@ -508,3 +508,30 @@ pub const __PERMISSION_JSON_EXT: ::buffa::type_registry::JsonExtEntry = ::buffa:
         __from_json
     },
 };
+///Extension `no_store` on `.google.protobuf.MethodOptions` (field 50007).
+pub const NO_STORE: ::buffa::Extension<::buffa::extension::codecs::Bool> = ::buffa::Extension::new(
+    50007u32,
+    "google.protobuf.MethodOptions",
+);
+#[doc(hidden)]
+pub const __NO_STORE_JSON_EXT: ::buffa::type_registry::JsonExtEntry = ::buffa::type_registry::JsonExtEntry {
+    number: 50007u32,
+    full_name: "grdr.common.v1alpha1.no_store",
+    extendee: "google.protobuf.MethodOptions",
+    to_json: ::buffa::extension_registry::helpers::bool_to_json,
+    from_json: {
+        fn __from_json(
+            value: ::buffa::serde_json::Value,
+            number: u32,
+        ) -> ::core::result::Result<
+            ::buffa::alloc::vec::Vec<::buffa::UnknownField>,
+            ::buffa::alloc::string::String,
+        > {
+            if value.is_null() {
+                return ::core::result::Result::Ok(::buffa::alloc::vec::Vec::new());
+            }
+            ::buffa::extension_registry::helpers::bool_from_json(value, number)
+        }
+        __from_json
+    },
+};

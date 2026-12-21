@@ -16,7 +16,7 @@ fn scratch_dir(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("grdr-rpc-{name}-{}", uuid::Uuid::new_v4()))
 }
 
-fn admin_kinds(state: &AppState) -> Vec<String> {
+pub(super) fn admin_kinds(state: &AppState) -> Vec<String> {
     let store = state.inner.try_read().unwrap();
     state
         .audit_snapshot(&store)

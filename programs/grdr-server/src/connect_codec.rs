@@ -553,6 +553,7 @@ mod tests {
             rate_class: grdr_proto::common::RateClass::Standard,
             confirm: grdr_proto::common::ConfirmClass::None,
             mcp_exposed: false,
+            no_store: false,
             collection: None,
         };
         let uri: Uri = "/grdr.fleet.v1alpha1.Fleet/ReportUpdate".parse().unwrap();

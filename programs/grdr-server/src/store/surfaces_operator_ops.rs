@@ -250,7 +250,9 @@ impl AppState {
         let Some(storage) = &self.storage else {
             return Ok("No object store: this server keeps data in memory only".to_owned());
         };
-        let dir = storage.blobs_dir();
+        let Some(dir) = storage.blobs_dir() else {
+            return Ok("Object store is an S3 bucket; startup data-plane probe passed".to_owned());
+        };
         let scratch = dir.join(format!(".probe-{}", Uuid::now_v7().simple()));
         std::fs::write(&scratch, KEY_HEALTH_PROBE)
             .map_err(|err| format!("The object store folder is not writable: {err}"))?;
