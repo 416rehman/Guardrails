@@ -65,6 +65,18 @@ fn validate_packs(p: &PackLimits, max_frame_bytes: usize) -> Result<(), LimitsEr
             "packs.org_intel_max_files",
             u64::from(p.org_intel_max_files),
         ),
+        (
+            "packs.artifact_inspection_max_kb",
+            u64::from(p.artifact_inspection_max_kb),
+        ),
+        (
+            "packs.artifact_scan_max_mb",
+            u64::from(p.artifact_scan_max_mb),
+        ),
+        (
+            "packs.artifact_scan_max_files",
+            u64::from(p.artifact_scan_max_files),
+        ),
     ] {
         ensure_positive_u64(k, v)?;
     }
