@@ -286,3 +286,37 @@ pub struct CheckIntegrationReadinessResponse {
     #[prost(message, optional, tag = "1")]
     pub integration: Option<IntegrationEntry>,
 }
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SuppressedAddress {
+    #[prost(string, tag = "1")]
+    pub address: String,
+    #[prost(string, tag = "2")]
+    pub reason: String,
+    #[prost(string, tag = "3")]
+    #[serde(alias = "suppressed_at")]
+    pub suppressed_at: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListSuppressedAddressesRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListSuppressedAddressesResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub addresses: Vec<SuppressedAddress>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteSuppressedAddressRequest {
+    #[prost(string, tag = "1")]
+    pub address: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteSuppressedAddressResponse {}

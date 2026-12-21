@@ -21,6 +21,7 @@ mod deployment_credentials;
 pub(crate) mod detection_packs;
 pub(crate) mod device_admission;
 pub(crate) mod device_audit;
+mod integration_suppression;
 pub(crate) use device_audit::AUDIT_ACCESS;
 #[cfg(test)]
 mod deployment_key_tests;
