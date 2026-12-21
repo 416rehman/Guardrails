@@ -30,6 +30,8 @@ mod lease;
 mod open;
 #[path = "persistence_snapshot.rs"]
 mod snapshot;
+#[path = "persistence_tuning.rs"]
+mod tuning;
 
 use lease::WriterLease;
 pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
