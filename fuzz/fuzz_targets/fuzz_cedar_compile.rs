@@ -44,8 +44,12 @@ fuzz_target!(|data: &[u8]| {
         first.cedar = Some(ESSENTIALS_PARITY_CEDAR.into());
     }
     let packs = vec![ess];
-    let claude = compile_down_json_settings(&packs, &[]);
-    let codex = compile_down_toml_config(&packs, &[]);
+    let Ok(claude) = compile_down_json_settings(&packs, &[]) else {
+        return;
+    };
+    let Ok(codex) = compile_down_toml_config(&packs, &[]) else {
+        return;
+    };
     assert!(codex.prefix_rules.is_empty());
 
     let action_class = data

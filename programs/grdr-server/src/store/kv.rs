@@ -710,6 +710,15 @@ pub(crate) fn tenant_key(tenant_id: &str, id: &str) -> String {
     format!("{}{id}", tenant_prefix(tenant_id))
 }
 
+/// Splits a key built by `tenant_key` back into `(tenant_id, id)`.
+pub(crate) fn parse_tenant_key(key: &str) -> Option<(&str, &str)> {
+    let (len_text, rest) = key.split_once(':')?;
+    let len = len_text.parse::<usize>().ok()?;
+    let tenant = rest.get(..len)?;
+    let id = rest.get(len..)?.strip_prefix('/')?;
+    Some((tenant, id))
+}
+
 /// AIP-154 `ETAG_MISMATCH`: the caller's precondition no longer holds.
 pub(crate) fn etag_mismatch(message: &str) -> crate::connect_error::ApiError {
     use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
