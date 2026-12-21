@@ -206,7 +206,7 @@ fn contains_secret_material(text: &str, pack: &SecretMarkerPack) -> bool {
         .any(|k| compact_lower.contains(k.as_str()))
 }
 
-fn is_bidi_or_invisible(c: char) -> bool {
+pub fn is_bidi_or_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
@@ -217,6 +217,7 @@ fn is_bidi_or_invisible(c: char) -> bool {
             | '\u{2060}'..='\u{2069}'
             | '\u{FEFF}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 

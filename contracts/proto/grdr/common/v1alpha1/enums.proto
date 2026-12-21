@@ -372,20 +372,6 @@ enum ArtifactScope {
   ARTIFACT_SCOPE_MANAGED = 3 [(wire_name) = "managed"];
 }
 
-// Risk indicator attached to a discovered artifact.
-enum ArtifactRiskFlag {
-  // Unspecified risk flag.
-  ARTIFACT_RISK_FLAG_UNSPECIFIED = 0;
-  // Artifact contains executable scripts.
-  ARTIFACT_RISK_FLAG_HAS_SCRIPTS = 1 [(wire_name) = "has_scripts"];
-  // Artifact requests broad filesystem or shell permissions.
-  ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS = 2 [(wire_name) = "requests_broad_tools"];
-  // Artifact contains bidirectional Unicode obfuscation characters.
-  ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION = 3 [(wire_name) = "bidi_obfuscation"];
-  // Artifact is not pinned to an immutable digest.
-  ARTIFACT_RISK_FLAG_UNPINNED_DIGEST = 4 [(wire_name) = "unpinned_digest"];
-}
-
 // Organisation privacy visibility mode for developer identities (P8).
 enum IdentityMode {
   // Unspecified identity mode.
