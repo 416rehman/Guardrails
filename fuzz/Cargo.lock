@@ -1563,6 +1563,7 @@ dependencies = [
  "grdr-proto",
  "grdr-schema",
  "jiff 1.1.1",
+ "libc",
  "prost",
  "serde",
  "serde_json",

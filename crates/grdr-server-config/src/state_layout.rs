@@ -18,6 +18,9 @@ pub const BLOBS_DIR: &str = "blobs";
 pub const SIGNING_KEY_FILE: &str = "signing.key";
 pub const LAKE_KEK_FILE: &str = "lake.kek";
 pub const DEPLOYMENT_ID_FILE: &str = "deployment.id";
+/// The signed high-water mark of the operator audit ledger, kept apart from the database
+/// that holds the ledger so rolling the database back cannot also roll the mark back.
+pub const OPERATOR_AUDIT_ANCHOR_FILE: &str = "operator-audit.anchor";
 /// The secret enrolment keys are stored as keyed digests under, apart from the fleet key.
 pub const ENROLMENT_DIGEST_KEY_FILE: &str = "enrolment-digest.key";
 /// The online deployment keys, sealed under a KEK the Keys back end wraps.
@@ -118,6 +121,11 @@ pub const EMBEDDED_LAYOUT: &[LayoutEntry] = &[
     entry(
         DEPLOYMENT_ID_FILE,
         EntryKind::File,
+        state(ClusterHome::StateDir),
+    ),
+    entry(
+        OPERATOR_AUDIT_ANCHOR_FILE,
+        EntryKind::KeyFile,
         state(ClusterHome::StateDir),
     ),
     entry(

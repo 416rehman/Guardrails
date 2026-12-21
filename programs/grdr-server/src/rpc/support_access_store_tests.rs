@@ -11,8 +11,8 @@ use axum::http::StatusCode;
 use futures_util::future::join_all;
 use grdr_model::AuditEntry;
 use grdr_ports::operator_namespaces::{
-    OPERATOR_ACCESS_AUDIT, OPERATOR_AUDIT, OPERATOR_AUDIT_HWM, SUPPORT_GRANTS,
-    SUPPORT_PENDING_AUDIT, SUPPORT_QUOTAS, SUPPORT_READS, SUPPORT_SETTINGS,
+    OPERATOR_ACCESS_AUDIT, OPERATOR_AUDIT, SUPPORT_GRANTS, SUPPORT_PENDING_AUDIT, SUPPORT_QUOTAS,
+    SUPPORT_READS, SUPPORT_SETTINGS,
 };
 use grdr_proto::operator::RequestSupportAccessRequest;
 use jiff::{SignedDuration, Timestamp};
@@ -36,12 +36,11 @@ use crate::store::support_access_store::{
 use crate::store::support_policy::{Caller, CallerKind, SecondFactor};
 use crate::store::{AppState, StorageBackend};
 
-const OPERATOR_NAMESPACES: [&str; 5] = [
+const OPERATOR_NAMESPACES: [&str; 4] = [
     SUPPORT_GRANTS,
     SUPPORT_SETTINGS,
     SUPPORT_READS,
     OPERATOR_AUDIT,
-    OPERATOR_AUDIT_HWM,
 ];
 
 /// Every row the handle holds in `namespace`.
