@@ -4,11 +4,8 @@
 
 use std::path::Path;
 
-use grdr_core::policy::evaluate;
-use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, KillSwitchState, Mode, PolicyPack,
-    PolicyRule, RuleMatch, Verdict,
-};
+use grdr_core::policy::{compile_cedar_pack_from_sources, evaluate};
+use grdr_model::{ActionAttempt, ActionClass, ControlPoint, KillSwitchState, Verdict};
 use jiff::Timestamp;
 
 use crate::ConformanceError;
@@ -24,10 +21,12 @@ struct EssentialsVectorSpec {
 }
 
 pub fn execute_essentials_vectors(
+    pack_toml: &str,
     cedar_source: &str,
     vectors_path: &Path,
 ) -> Result<usize, ConformanceError> {
-    let pack = compile_essentials_pack_from_cedar(cedar_source)?;
+    let pack = compile_cedar_pack_from_sources(pack_toml, cedar_source)
+        .map_err(|e| conf_err("ess-vectors", &e.to_string()))?;
     let vectors_raw = read_regular_text(vectors_path)?;
     let vectors = parse_essentials_vectors_yaml(&vectors_raw)?;
     if vectors.is_empty() {
@@ -80,70 +79,6 @@ pub fn execute_essentials_vectors(
         }
     }
     Ok(vectors.len())
-}
-
-fn compile_essentials_pack_from_cedar(source: &str) -> Result<PolicyPack, ConformanceError> {
-    let stripped: String = source
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut rules = Vec::new();
-    for raw_stmt in stripped.split(';') {
-        let stmt = raw_stmt.trim();
-        if !stmt.contains("forbid") {
-            continue;
-        }
-        let cedar_stmt = format!("{stmt};");
-        let id = extract_attr(stmt, "@id(\"")
-            .ok_or_else(|| conf_err("ess-vectors", "Cedar statement missing @id"))?;
-        let locked = stmt.contains("@final(\"true\")");
-        let mode = if locked {
-            Mode::Block
-        } else if stmt.contains("@max_mode(\"Ask\")") {
-            Mode::Ask
-        } else {
-            Mode::Block
-        };
-        let min_grade = if stmt.contains("@min_grade(\"G3\")") {
-            ApprovalGrade::G3
-        } else if stmt.contains("@min_grade(\"G2\")") {
-            ApprovalGrade::G2
-        } else {
-            ApprovalGrade::G1
-        };
-        rules.push(PolicyRule {
-            id: id.clone(),
-            title: id.clone(),
-            description: String::new(),
-            mode,
-            min_grade,
-            enabled: true,
-            locked,
-            matcher: RuleMatch {
-                action_classes: Vec::new(),
-                target_prefixes: Vec::new(),
-                target_contains: Vec::new(),
-                agents: Vec::new(),
-            },
-            hits: 0,
-            would_ask_hits: 0,
-            would_block_hits: 0,
-            reason_template: format!("Matched Essentials policy rule {id}."),
-            cedar: Some(cedar_stmt),
-        });
-    }
-    Ok(PolicyPack {
-        id: "grdr.essentials".into(),
-        name: "Essentials".into(),
-        description: "Compiled live Essentials Cedar policy pack".into(),
-        version: "1.0.0".into(),
-        channel: "schema-policy".into(),
-        rules,
-        declared_reads: Default::default(),
-        key_id: None,
-        signature: None,
-    })
 }
 
 fn parse_essentials_vectors_yaml(raw: &str) -> Result<Vec<EssentialsVectorSpec>, ConformanceError> {
@@ -221,11 +156,4 @@ fn finish_vector(
             .ok_or_else(|| conf_err("ess-vectors", "vector missing action"))?,
         target: std::mem::take(target),
     })
-}
-
-fn extract_attr(src: &str, prefix: &str) -> Option<String> {
-    let start = src.find(prefix)?;
-    let rest = src.get(start.saturating_add(prefix.len())..)?;
-    let end = rest.find('"')?;
-    rest.get(..end).map(str::to_owned)
 }
