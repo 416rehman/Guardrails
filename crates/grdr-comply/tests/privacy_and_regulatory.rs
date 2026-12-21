@@ -271,11 +271,37 @@ fn works_council_quorum_drill_down_and_dsar_ropa_end_to_end() {
         )
         .is_err()
     );
-    // Privacy officer + co-approver quorum succeeds.
+    // Two approvers total (even with one co-approver) rejected under WorksCouncil.
     assert!(
         validate_works_council_quorum(
             "hold_wc_1",
             &["officer@acme.example".into(), "wc-rep-1".into()],
+            &policy,
+        )
+        .is_err()
+    );
+    // Three approvers with only one non-council approver rejected under WorksCouncil.
+    assert!(
+        validate_works_council_quorum(
+            "hold_wc_1",
+            &[
+                "officer@acme.example".into(),
+                "wc-rep-1".into(),
+                "wc-rep-2".into(),
+            ],
+            &policy,
+        )
+        .is_err()
+    );
+    // Two required approvers plus one co-approver quorum member succeeds.
+    assert!(
+        validate_works_council_quorum(
+            "hold_wc_1",
+            &[
+                "officer@acme.example".into(),
+                "owner@acme.example".into(),
+                "wc-rep-1".into(),
+            ],
             &policy,
         )
         .is_ok()
