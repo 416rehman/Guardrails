@@ -449,6 +449,20 @@ describe("Server-checked confirmations web client and UI", () => {
         overall_compatible: true,
         targets: [],
         drills: [],
+        config_options: {
+          install_profiles: [],
+          capture_levels: [],
+          operator_capture_levels: [
+            { value: "metadata", label: "Metadata only" },
+            { value: "redacted_arguments", label: "Metadata and signals" },
+            { value: "full_content", label: "Content grant only" },
+          ],
+          privacy_profiles: [],
+          retention_presets: [],
+          release_channels: [],
+          residency_zones: [],
+          deployment_key_profiles: [],
+        },
       },
     };
 
