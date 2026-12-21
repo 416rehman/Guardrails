@@ -34,12 +34,17 @@ impl AgentSourced for ArtifactEntry {
     }
 
     fn merge_from(&mut self, other: &Self) {
-        for flag in &other.risk_flags {
-            if !self.risk_flags.contains(flag) {
-                self.risk_flags.push(*flag);
+        for signal in &other.risk_signals {
+            if !self
+                .risk_signals
+                .iter()
+                .any(|held| held.rule_id == signal.rule_id)
+            {
+                self.risk_signals.push(signal.clone());
             }
         }
-        self.risk_flags.sort();
+        self.risk_signals.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
+        self.scan_incomplete |= other.scan_incomplete;
         if self.kind_other.is_none() {
             self.kind_other.clone_from(&other.kind_other);
         }
@@ -135,11 +140,11 @@ fn sorted_unique(mut agents: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grdr_model::{ArtifactKind, ArtifactRiskFlag, ArtifactScope};
+    use grdr_model::{ArtifactKind, ArtifactRiskSignal, ArtifactScope, FindingSeverity};
     use jiff::Timestamp;
 
     #[test]
-    fn absorb_unions_risk_flags_and_backfills_plugin_metadata() {
+    fn absorb_unions_risk_signals_scan_state_and_backfills_plugin_metadata() {
         let base = ArtifactEntry {
             id: "skl_a".into(),
             name: "s".into(),
@@ -154,7 +159,11 @@ mod tests {
             total_bytes: 10,
             usage_count: 0,
             pinned: false,
-            risk_flags: vec![ArtifactRiskFlag::HasScripts],
+            risk_signals: vec![ArtifactRiskSignal {
+                rule_id: "has-scripts".into(),
+                severity: FindingSeverity::Medium,
+                message: "Contains scripts.".into(),
+            }],
             device_id: "dev".into(),
             device_name: "h".into(),
             user_id: None,
@@ -163,11 +172,13 @@ mod tests {
             source_marketplace: None,
             enabled: None,
             link_target: None,
+            scan_incomplete: false,
             detected_at: Timestamp::UNIX_EPOCH,
         };
         let mut second = base.clone();
         second.source_agents = vec!["B".into()];
-        second.risk_flags = vec![ArtifactRiskFlag::ScanIncomplete];
+        second.risk_signals = Vec::new();
+        second.scan_incomplete = true;
         second.parent_id = Some("plg_1".into());
         second.version = Some("1.0.0".into());
         second.source_marketplace = Some("acme".into());
@@ -180,8 +191,13 @@ mod tests {
         assert_eq!(merged.len(), 1);
         let entry = &merged[0];
         assert_eq!(entry.source_agents, vec!["A", "B"]);
-        assert!(entry.risk_flags.contains(&ArtifactRiskFlag::HasScripts));
-        assert!(entry.risk_flags.contains(&ArtifactRiskFlag::ScanIncomplete));
+        assert!(
+            entry
+                .risk_signals
+                .iter()
+                .any(|s| s.rule_id == "has-scripts")
+        );
+        assert!(entry.scan_incomplete);
         assert_eq!(entry.parent_id.as_deref(), Some("plg_1"));
         assert_eq!(entry.version.as_deref(), Some("1.0.0"));
         assert_eq!(entry.source_marketplace.as_deref(), Some("acme"));

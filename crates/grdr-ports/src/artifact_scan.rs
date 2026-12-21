@@ -8,16 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::fs::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 
-pub const SCRIPT_EXTENSIONS: &[&str] = &["sh", "ps1", "py", "js", "mjs", "bat", "cmd"];
-pub const BROAD_TOOL_PATTERNS: &[&str] = &[
-    "bash(*)",
-    "allowed-tools: *",
-    "allowed_tools: *",
-    "dangerously-skip-permissions",
-    "bypasspermissions",
-    "tools: *",
-];
-pub const TEXT_OVERLAP_BYTES: usize = 128;
+pub const MAX_ARTIFACT_WALK_DEPTH: usize = 32;
 const MIN_REF_PROBE_CAP: usize = 64;
 const REF_PROBE_MULTIPLIER: usize = 4;
 
@@ -30,33 +21,7 @@ pub struct CollectedFiles {
     pub files: Vec<PathBuf>,
     pub mandatory: BTreeSet<PathBuf>,
     pub truncated: bool,
-}
-
-#[derive(Default)]
-pub struct TextRiskState {
-    pub has_scripts: bool,
-    pub broad_tools: bool,
-    pub bidi: bool,
-    tail: Vec<u8>,
-}
-
-impl TextRiskState {
-    pub fn feed(&mut self, chunk: &[u8]) {
-        let mut window = Vec::with_capacity(self.tail.len().saturating_add(chunk.len()));
-        window.extend_from_slice(&self.tail);
-        window.extend_from_slice(chunk);
-        scan_valid_utf8_spans(
-            &window,
-            &mut self.has_scripts,
-            &mut self.broad_tools,
-            &mut self.bidi,
-        );
-        let keep = window.len().min(TEXT_OVERLAP_BYTES);
-        self.tail.clear();
-        if let Some(suffix) = window.get(window.len().saturating_sub(keep)..) {
-            self.tail.extend_from_slice(suffix);
-        }
-    }
+    pub depth_exceeded: bool,
 }
 
 /// Rejects UNC (`\\host\share`, `//host/share`), device (`\\.\`, `\\?\UNC\`), empty, and control paths
@@ -142,17 +107,6 @@ pub fn clean_display_path(path: &Path) -> String {
     raw.strip_prefix("//?/").unwrap_or(&raw).to_owned()
 }
 
-#[must_use]
-pub fn is_script_path(file: &Path) -> bool {
-    file.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| {
-            SCRIPT_EXTENSIONS
-                .iter()
-                .any(|candidate| ext.eq_ignore_ascii_case(candidate))
-        })
-}
-
 pub fn find_skill_manifest(dir: &Path, fs: &dyn LocalFsPort) -> Option<PathBuf> {
     let entries = fs.read_dir_entries(dir).ok()?;
     for entry in entries {
@@ -230,6 +184,7 @@ pub fn collect_files_bounded(
 ) -> CollectedFiles {
     let mut all_files = Vec::new();
     let mut truncated = false;
+    let mut depth_exceeded = false;
     match fs.inspect_nofollow(root) {
         Ok(RegularEntryKind::Dir) => {}
         Ok(RegularEntryKind::Missing) => {
@@ -237,6 +192,7 @@ pub fn collect_files_bounded(
                 files: all_files,
                 mandatory: BTreeSet::new(),
                 truncated: false,
+                depth_exceeded: false,
             };
         }
         Ok(RegularEntryKind::File | RegularEntryKind::UnsafeOrOther) | Err(_) => {
@@ -244,12 +200,13 @@ pub fn collect_files_bounded(
                 files: all_files,
                 mandatory: BTreeSet::new(),
                 truncated: true,
+                depth_exceeded: false,
             };
         }
     }
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = vec![(root.to_path_buf(), 0_usize)];
     let mut seen_entries = 0usize;
-    while let Some(dir) = stack.pop() {
+    while let Some((dir, depth)) = stack.pop() {
         let Ok(entries) = fs.read_dir_entries(&dir) else {
             truncated = true;
             continue;
@@ -262,7 +219,14 @@ pub fn collect_files_bounded(
             }
             seen_entries = seen_entries.saturating_add(1);
             match fs.inspect_nofollow(&path) {
-                Ok(RegularEntryKind::Dir) => stack.push(path),
+                Ok(RegularEntryKind::Dir) => {
+                    if depth >= MAX_ARTIFACT_WALK_DEPTH {
+                        truncated = true;
+                        depth_exceeded = true;
+                        continue;
+                    }
+                    stack.push((path, depth.saturating_add(1)));
+                }
                 Ok(RegularEntryKind::File) => all_files.push(path),
                 Ok(RegularEntryKind::UnsafeOrOther) | Err(_) => truncated = true,
                 Ok(RegularEntryKind::Missing) => {}
@@ -278,6 +242,7 @@ pub fn collect_files_bounded(
         files: all_files,
         mandatory: BTreeSet::new(),
         truncated,
+        depth_exceeded,
     }
 }
 
@@ -393,53 +358,5 @@ fn collect_frontmatter_refs(text: &str, out: &mut BTreeSet<String>) {
                 out.insert(val.to_owned());
             }
         }
-    }
-}
-
-fn scan_valid_utf8_spans(
-    bytes: &[u8],
-    has_scripts: &mut bool,
-    broad_tools: &mut bool,
-    bidi: &mut bool,
-) {
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        match std::str::from_utf8(rest) {
-            Ok(valid) => {
-                inspect_text_risks(valid, has_scripts, broad_tools, bidi);
-                break;
-            }
-            Err(err) => {
-                let good = err.valid_up_to();
-                if let Some(prefix) = rest.get(..good).and_then(|s| std::str::from_utf8(s).ok()) {
-                    inspect_text_risks(prefix, has_scripts, broad_tools, bidi);
-                }
-                let skip =
-                    good.saturating_add(err.error_len().unwrap_or(rest.len().saturating_sub(good)));
-                rest = rest.get(skip..).unwrap_or(&[]);
-            }
-        }
-    }
-}
-
-fn inspect_text_risks(text: &str, has_scripts: &mut bool, broad_tools: &mut bool, bidi: &mut bool) {
-    if !*bidi
-        && text.chars().any(|ch| {
-            matches!(
-                ch,
-                '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-            )
-        })
-    {
-        *bidi = true;
-    }
-    let lower = text.to_ascii_lowercase();
-    if !*broad_tools && BROAD_TOOL_PATTERNS.iter().any(|pat| lower.contains(pat)) {
-        *broad_tools = true;
-    }
-    if !*has_scripts
-        && (lower.contains("```bash") || lower.contains("```sh") || lower.contains("```powershell"))
-    {
-        *has_scripts = true;
     }
 }

@@ -331,36 +331,6 @@ max = 24
 risk = "normal"
 msg = "Managed"
 
-["artifact.risk.has_scripts"]
-desc = "Artifact risk flag: has scripts"
-max = 32
-risk = "normal"
-msg = "Has scripts"
-
-["artifact.risk.requests_broad_tools"]
-desc = "Artifact risk flag: requests broad tools"
-max = 32
-risk = "normal"
-msg = "Broad tools"
-
-["artifact.risk.bidi_obfuscation"]
-desc = "Artifact risk flag: bidi obfuscation"
-max = 32
-risk = "normal"
-msg = "Bidi obfuscation"
-
-["artifact.risk.unpinned_digest"]
-desc = "Artifact risk flag: unpinned digest"
-max = 32
-risk = "normal"
-msg = "Unpinned digest"
-
-["artifact.risk.scan_incomplete"]
-desc = "Artifact risk flag: scan incomplete"
-max = 32
-risk = "normal"
-msg = "Scan incomplete"
-
 ["approval.grade.g1"]
 rust_variant = "ApprovalGradeG1"
 desc = "Approval grade label: G1 personal authentication"

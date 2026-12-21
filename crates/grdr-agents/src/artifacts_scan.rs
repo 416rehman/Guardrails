@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Symlink-safe filesystem walker for agent artifact discovery routes.
+//! Symlink-safe walk of the artifact routes a catalogue declares. How each route is read comes
+//! from its declared mode; what is risky comes from the inspection pack.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -18,7 +19,8 @@ pub(crate) use crate::artifacts_hash::{
     CollectedFiles, build_artifact_entry, collect_files_bounded, collect_skill_files,
 };
 use crate::artifacts_refs::find_skill_manifest;
-use crate::catalogue::PluginLayoutSpec;
+use crate::catalogue::{ArtifactRouteMode, PluginLayoutSpec};
+use crate::inspection_pack::InspectionPack;
 use crate::resolved_set::{ResolvedSet, resolved_path_via};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,21 +34,12 @@ pub struct ArtifactScanLimits {
     pub max_referenced_files: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RouteScanMode {
-    SkillDirs,
-    MarkdownFiles,
-    CursorRuleFiles,
-    SingleFile,
-    PluginDirs,
-}
-
 pub(crate) struct ArtifactRouteSpec {
     pub(crate) relative_path: String,
     pub(crate) kind: ArtifactKind,
     pub(crate) scope: ArtifactScope,
     pub(crate) source_agents: BTreeSet<String>,
-    pub(crate) mode: RouteScanMode,
+    pub(crate) mode: ArtifactRouteMode,
     pub(crate) plugin_layouts: Vec<PluginLayoutEntry>,
 }
 
@@ -66,6 +59,14 @@ pub(crate) struct EntryMetadata {
     pub(crate) enabled: Option<bool>,
     pub(crate) link_target: Option<String>,
     pub(crate) emit_incomplete_on_empty: bool,
+}
+
+pub(crate) struct ScanContext<'a> {
+    pub(crate) inspection: &'a InspectionPack,
+    pub(crate) device_name: &'a str,
+    pub(crate) now: Timestamp,
+    pub(crate) limits: ArtifactScanLimits,
+    pub(crate) fs: &'a dyn LocalFsPort,
 }
 
 impl ArtifactScanLimits {
@@ -96,15 +97,11 @@ pub(crate) fn scrubbed_warning_path(path: &Path) -> String {
     scrub_artifact_path(&clean_display_path(path))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_route_set(
     base_root: &Path,
     home_root: Option<&Path>,
     routes: &[ArtifactRouteSpec],
-    device_name: &str,
-    now: Timestamp,
-    limits: ArtifactScanLimits,
-    fs: &dyn LocalFsPort,
+    ctx: &ScanContext<'_>,
     scanned_paths: &mut Vec<String>,
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
@@ -123,58 +120,34 @@ pub(crate) fn scan_route_set(
         }
         let target = base_root.join(&spec.relative_path);
         scanned_paths.push(scrubbed_warning_path(&target));
-        match spec.mode {
-            RouteScanMode::SingleFile => {
-                scan_single_file(spec, &target, device_name, now, limits, fs, warnings, out);
-            }
-            RouteScanMode::SkillDirs => {
+        match &spec.mode {
+            ArtifactRouteMode::File => scan_single_file(spec, &target, ctx, warnings, out),
+            ArtifactRouteMode::SkillDirs => {
                 let skill_home = (spec.scope == ArtifactScope::User)
                     .then_some(home_root)
                     .flatten();
-                scan_skill_dirs(
-                    spec,
-                    &target,
-                    skill_home,
-                    device_name,
-                    now,
-                    limits,
-                    fs,
-                    warnings,
-                    out,
-                );
+                scan_skill_dirs(spec, &target, skill_home, ctx, warnings, out);
             }
-            RouteScanMode::PluginDirs => {
+            ArtifactRouteMode::PluginDirs => {
                 crate::artifacts_plugins::scan_plugin_route(
-                    spec,
-                    &target,
-                    home_root,
-                    device_name,
-                    now,
-                    limits,
-                    fs,
-                    warnings,
-                    out,
+                    spec, &target, home_root, ctx, warnings, out,
                 );
             }
-            RouteScanMode::MarkdownFiles | RouteScanMode::CursorRuleFiles => {
-                scan_markdown_children(spec, &target, device_name, now, limits, fs, warnings, out);
+            ArtifactRouteMode::Files { extension } => {
+                scan_file_children(spec, &target, extension, ctx, warnings, out);
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_single_file(
     spec: &ArtifactRouteSpec,
     target: &Path,
-    device_name: &str,
-    now: Timestamp,
-    limits: ArtifactScanLimits,
-    fs: &dyn LocalFsPort,
+    ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
-    if !is_local_non_network_path(target) || !fs.is_regular_file_nofollow(target) {
+    if !is_local_non_network_path(target) || !ctx.fs.is_regular_file_nofollow(target) {
         return;
     }
     let name = target
@@ -186,21 +159,23 @@ pub(crate) fn scan_single_file(
         files: vec![target.to_path_buf()],
         mandatory: BTreeSet::new(),
         truncated: false,
+        depth_exceeded: false,
     };
     if let Some(entry) = build_artifact_entry(
+        ctx,
         spec,
         &name,
         target,
         target,
         &collected,
         EntryMetadata::default(),
-        device_name,
-        now,
-        limits,
-        fs,
         warnings,
     ) {
-        out.absorb(resolved_path_via(fs, target), kind_tag(spec.kind), entry);
+        out.absorb(
+            resolved_path_via(ctx.fs, target),
+            kind_tag(spec.kind),
+            entry,
+        );
     }
 }
 
@@ -212,18 +187,16 @@ struct SkillQueueFrame {
     inherited_link: Option<PathBuf>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_skill_dirs(
     spec: &ArtifactRouteSpec,
     route_root: &Path,
     home_root: Option<&Path>,
-    device_name: &str,
-    now: Timestamp,
-    limits: ArtifactScanLimits,
-    fs: &dyn LocalFsPort,
+    ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
+    let fs = ctx.fs;
+    let limits = ctx.limits;
     if !is_local_non_network_path(route_root) || !fs.is_regular_dir_nofollow(route_root) {
         return;
     }
@@ -281,16 +254,13 @@ pub(crate) fn scan_skill_dirs(
                     ..EntryMetadata::default()
                 };
                 if let Some(entry) = build_artifact_entry(
+                    ctx,
                     spec,
                     &dir_name,
                     &child_display,
                     &resolved_target,
                     &collected,
                     meta,
-                    device_name,
-                    now,
-                    limits,
-                    fs,
                     warnings,
                 ) {
                     out.absorb(resolved_target, kind_tag(spec.kind), entry);
@@ -381,37 +351,26 @@ fn resolve_skill_child(
     Some((canon, None))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn scan_markdown_children(
+pub(crate) fn scan_file_children(
     spec: &ArtifactRouteSpec,
     target: &Path,
-    device_name: &str,
-    now: Timestamp,
-    limits: ArtifactScanLimits,
-    fs: &dyn LocalFsPort,
+    extension: &str,
+    ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
-    if !is_local_non_network_path(target) || !fs.is_regular_dir_nofollow(target) {
+    if !is_local_non_network_path(target) || !ctx.fs.is_regular_dir_nofollow(target) {
         return;
     }
-    let Ok(children) = fs.read_dir_entries(target) else {
+    let Ok(children) = ctx.fs.read_dir_entries(target) else {
         return;
     };
-    let expected_ext = if spec.mode == RouteScanMode::CursorRuleFiles {
-        "mdc"
-    } else {
-        "md"
-    };
-    for child_path in children.into_iter().take(limits.max_dir_entries) {
-        if !fs.is_regular_file_nofollow(&child_path) {
-            continue;
-        }
+    for child_path in children.into_iter().take(ctx.limits.max_dir_entries) {
         let matches_ext = child_path
             .extension()
             .and_then(|s| s.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(expected_ext));
-        if !matches_ext {
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension));
+        if !matches_ext || !ctx.fs.is_regular_file_nofollow(&child_path) {
             continue;
         }
         let name = child_path
@@ -423,22 +382,20 @@ pub(crate) fn scan_markdown_children(
             files: vec![child_path.clone()],
             mandatory: BTreeSet::new(),
             truncated: false,
+            depth_exceeded: false,
         };
         if let Some(entry) = build_artifact_entry(
+            ctx,
             spec,
             &name,
             &child_path,
             &child_path,
             &collected,
             EntryMetadata::default(),
-            device_name,
-            now,
-            limits,
-            fs,
             warnings,
         ) {
             out.absorb(
-                resolved_path_via(fs, &child_path),
+                resolved_path_via(ctx.fs, &child_path),
                 kind_tag(spec.kind),
                 entry,
             );

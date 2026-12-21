@@ -2,13 +2,11 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::proto_conv::{
-    artifact_kind_to_proto, artifact_risk_to_proto, artifact_scope_to_proto, assurance_to_proto,
-    install_profile_to_proto,
+    artifact_kind_to_proto, artifact_scope_to_proto, assurance_to_proto, install_profile_to_proto,
 };
 use grdr_model::{ArtifactEntry, Device, DiscoveredAgent, McpServerEntry};
 use grdr_proto::common::{
-    ARTIFACT_KIND_VALUES, ARTIFACT_RISK_FLAG_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES,
-    INSTALL_PROFILE_VALUES,
+    ARTIFACT_KIND_VALUES, ARTIFACT_SCOPE_VALUES, ASSURANCE_LEVEL_VALUES, INSTALL_PROFILE_VALUES,
 };
 
 pub use super::collections_activity::{
@@ -212,8 +210,12 @@ pub const ARTIFACT_FILTERS: &[FilterFieldSpec] = &[
         ty: FilterFieldType::U64,
     },
     FilterFieldSpec {
-        name: "risk_flags",
-        ty: FilterFieldType::EnumSet(&ARTIFACT_RISK_FLAG_VALUES),
+        name: "risk_signals",
+        ty: FilterFieldType::TextSet,
+    },
+    FilterFieldSpec {
+        name: "scan_incomplete",
+        ty: FilterFieldType::Bool,
     },
     FilterFieldSpec {
         name: "detected_at",
@@ -347,13 +349,13 @@ impl FilterRecord for ArtifactEntry {
             "enabled" => self.enabled.map(FilterValue::Bool),
             "content_digest" => Some(FilterValue::Text(self.content_digest.clone())),
             "usage_count" => Some(FilterValue::U64(u64::from(self.usage_count))),
-            "risk_flags" => Some(FilterValue::EnumSet(
-                self.risk_flags
+            "risk_signals" => Some(FilterValue::TextSet(
+                self.risk_signals
                     .iter()
-                    .copied()
-                    .map(artifact_risk_to_proto)
+                    .map(|signal| signal.rule_id.clone())
                     .collect(),
             )),
+            "scan_incomplete" => Some(FilterValue::Bool(self.scan_incomplete)),
             "detected_at" => Some(FilterValue::Timestamp(self.detected_at)),
             _ => None,
         }

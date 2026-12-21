@@ -6,10 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
-
-use grdr_model::ArtifactEntry;
-use grdr_model::ArtifactKind;
+use grdr_model::{ArtifactEntry, ArtifactKind};
 use grdr_ports::{LocalFsPort, is_local_non_network_path};
 
 use crate::artifact_identity::kind_tag;
@@ -19,70 +16,44 @@ use crate::artifacts_plugin_meta::{
     scan_unstructured_plugin_dirs,
 };
 use crate::artifacts_scan::{
-    ArtifactRouteSpec, ArtifactScanLimits, EntryMetadata, PluginLayoutEntry, RouteScanMode,
-    build_artifact_entry, canonical_dir_via, collect_files_bounded, scan_markdown_children,
+    ArtifactRouteSpec, ArtifactScanLimits, EntryMetadata, PluginLayoutEntry, ScanContext,
+    build_artifact_entry, canonical_dir_via, collect_files_bounded, scan_file_children,
     scan_single_file, scan_skill_dirs, scrubbed_warning_path,
 };
-use crate::catalogue::PluginLayoutSpec;
+use crate::catalogue::{ArtifactRouteMode, PluginLayoutSpec};
 use crate::resolved_set::ResolvedSet;
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_plugin_route(
     spec: &ArtifactRouteSpec,
     plugins_root: &Path,
     home_root: Option<&Path>,
-    device_name: &str,
-    now: Timestamp,
-    limits: ArtifactScanLimits,
-    fs: &dyn LocalFsPort,
+    ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
-    if !is_local_non_network_path(plugins_root) || !fs.is_regular_dir_nofollow(plugins_root) {
+    if !is_local_non_network_path(plugins_root) || !ctx.fs.is_regular_dir_nofollow(plugins_root) {
         return;
     }
     if spec.plugin_layouts.is_empty() {
-        scan_unstructured_plugin_dirs(
-            spec,
-            plugins_root,
-            device_name,
-            now,
-            limits,
-            fs,
-            warnings,
-            out,
-        );
+        scan_unstructured_plugin_dirs(spec, plugins_root, ctx, warnings, out);
         return;
     }
     for entry in &spec.plugin_layouts {
-        scan_with_layout(
-            spec,
-            entry,
-            plugins_root,
-            home_root,
-            device_name,
-            now,
-            limits,
-            fs,
-            warnings,
-            out,
-        );
+        scan_with_layout(spec, entry, plugins_root, home_root, ctx, warnings, out);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan_with_layout(
     spec: &ArtifactRouteSpec,
     layout_entry: &PluginLayoutEntry,
     plugins_root: &Path,
     home_root: Option<&Path>,
-    device_name: &str,
-    now: Timestamp,
-    limits: ArtifactScanLimits,
-    fs: &dyn LocalFsPort,
+    ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
+    let limits = ctx.limits;
+    let fs = ctx.fs;
     let layout = &layout_entry.layout;
     let enabled_map = load_enabled_map(layout, home_root, limits.manifest_max_bytes, fs);
     let mut plugins: BTreeMap<PathBuf, DiscoveredPlugin> = BTreeMap::new();
@@ -196,7 +167,7 @@ fn scan_with_layout(
         kind: ArtifactKind::Plugin,
         scope: spec.scope,
         source_agents: plugin_spec_agents.clone(),
-        mode: RouteScanMode::PluginDirs,
+        mode: ArtifactRouteMode::PluginDirs,
         plugin_layouts: Vec::new(),
     };
 
@@ -219,16 +190,13 @@ fn scan_with_layout(
             ..EntryMetadata::default()
         };
         let Some(parent_entry) = build_artifact_entry(
+            ctx,
             &parent_spec,
             &plugin.name,
             &plugin.display_path,
             &plugin.scan_path,
             &collected,
             meta,
-            device_name,
-            now,
-            limits,
-            fs,
             warnings,
         ) else {
             continue;
@@ -246,10 +214,7 @@ fn scan_with_layout(
             &parent_id,
             &plugin_spec_agents,
             home_root,
-            device_name,
-            now,
-            limits,
-            fs,
+            ctx,
             warnings,
             out,
         );
@@ -264,10 +229,7 @@ fn scan_plugin_children(
     parent_id: &str,
     source_agents: &BTreeSet<String>,
     home_root: Option<&Path>,
-    device_name: &str,
-    now: Timestamp,
-    limits: ArtifactScanLimits,
-    fs: &dyn LocalFsPort,
+    ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
@@ -277,17 +239,14 @@ fn scan_plugin_children(
             spec,
             format!("{}/{}/{skills_rel}", spec.relative_path, plugin.item_key),
             ArtifactKind::Skill,
-            RouteScanMode::SkillDirs,
+            ArtifactRouteMode::SkillDirs,
             source_agents,
         );
         scan_skill_dirs(
             &child_spec,
             &plugin.scan_path.join(skills_rel),
             home_root,
-            device_name,
-            now,
-            limits,
-            fs,
+            ctx,
             warnings,
             &mut children_set,
         );
@@ -297,16 +256,16 @@ fn scan_plugin_children(
             spec,
             format!("{}/{}/{commands_rel}", spec.relative_path, plugin.item_key),
             ArtifactKind::Command,
-            RouteScanMode::MarkdownFiles,
+            ArtifactRouteMode::Files {
+                extension: "md".to_owned(),
+            },
             source_agents,
         );
-        scan_markdown_children(
+        scan_file_children(
             &child_spec,
             &plugin.scan_path.join(commands_rel),
-            device_name,
-            now,
-            limits,
-            fs,
+            "md",
+            ctx,
             warnings,
             &mut children_set,
         );
@@ -316,16 +275,16 @@ fn scan_plugin_children(
             spec,
             format!("{}/{}/{agents_rel}", spec.relative_path, plugin.item_key),
             ArtifactKind::Subagent,
-            RouteScanMode::MarkdownFiles,
+            ArtifactRouteMode::Files {
+                extension: "md".to_owned(),
+            },
             source_agents,
         );
-        scan_markdown_children(
+        scan_file_children(
             &child_spec,
             &plugin.scan_path.join(agents_rel),
-            device_name,
-            now,
-            limits,
-            fs,
+            "md",
+            ctx,
             warnings,
             &mut children_set,
         );
@@ -342,20 +301,11 @@ fn scan_plugin_children(
             spec,
             format!("{}/{}/{rel}", spec.relative_path, plugin.item_key),
             ArtifactKind::Other,
-            RouteScanMode::SingleFile,
+            ArtifactRouteMode::File,
             source_agents,
         );
         let mut single_set = ResolvedSet::default();
-        scan_single_file(
-            &child_spec,
-            &target,
-            device_name,
-            now,
-            limits,
-            fs,
-            warnings,
-            &mut single_set,
-        );
+        scan_single_file(&child_spec, &target, ctx, warnings, &mut single_set);
         for mut entry in single_set.into_entries() {
             entry.kind_other = Some(label.to_owned());
             attach_parent(&mut entry, parent_id, plugin);
@@ -387,7 +337,7 @@ fn child_route_spec(
     parent: &ArtifactRouteSpec,
     relative_path: String,
     kind: ArtifactKind,
-    mode: RouteScanMode,
+    mode: ArtifactRouteMode,
     source_agents: &BTreeSet<String>,
 ) -> ArtifactRouteSpec {
     ArtifactRouteSpec {

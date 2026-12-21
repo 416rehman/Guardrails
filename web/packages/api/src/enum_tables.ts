@@ -120,18 +120,6 @@ export const ARTIFACT_KIND_VALUES = {
   ],
 } as const satisfies ProtoEnumValueTable;
 
-export const ARTIFACT_RISK_FLAG_VALUES = {
-  enumName: "ArtifactRiskFlag",
-  unspecifiedName: "ARTIFACT_RISK_FLAG_UNSPECIFIED",
-  entries: [
-    { number: 1, protoName: "ARTIFACT_RISK_FLAG_HAS_SCRIPTS", wireName: "has_scripts" },
-    { number: 2, protoName: "ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS", wireName: "requests_broad_tools" },
-    { number: 3, protoName: "ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION", wireName: "bidi_obfuscation" },
-    { number: 4, protoName: "ARTIFACT_RISK_FLAG_UNPINNED_DIGEST", wireName: "unpinned_digest" },
-    { number: 5, protoName: "ARTIFACT_RISK_FLAG_SCAN_INCOMPLETE", wireName: "scan_incomplete" },
-  ],
-} as const satisfies ProtoEnumValueTable;
-
 export const ARTIFACT_SCOPE_VALUES = {
   enumName: "ArtifactScope",
   unspecifiedName: "ARTIFACT_SCOPE_UNSPECIFIED",
@@ -859,7 +847,6 @@ export const ENUM_VALUE_TABLES = {
   ApprovalGrade: APPROVAL_GRADE_VALUES,
   ApprovalStatus: APPROVAL_STATUS_VALUES,
   ArtifactKind: ARTIFACT_KIND_VALUES,
-  ArtifactRiskFlag: ARTIFACT_RISK_FLAG_VALUES,
   ArtifactScope: ARTIFACT_SCOPE_VALUES,
   AssuranceLevel: ASSURANCE_LEVEL_VALUES,
   AttributionEvidenceKind: ATTRIBUTION_EVIDENCE_KIND_VALUES,

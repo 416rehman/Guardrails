@@ -157,7 +157,7 @@ fn scan_workspace_routes(
     let mut out = BTreeMap::new();
     for route in routes {
         let target = workspace.join(&route.rel_path);
-        match route.mode {
+        match &route.mode {
             WsScanMode::SingleFile => {
                 if fs.is_regular_file_nofollow(&target) {
                     let name = target
@@ -169,6 +169,7 @@ fn scan_workspace_routes(
                         files: vec![target.clone()],
                         mandatory: BTreeSet::new(),
                         truncated: false,
+                        depth_exceeded: false,
                     };
                     if let Some(entry) = build_entry(
                         route,
@@ -200,8 +201,8 @@ fn scan_workspace_routes(
                     &mut out,
                 );
             }
-            WsScanMode::MarkdownFiles | WsScanMode::CursorRuleFiles => {
-                scan_markdown_dir(route, &target, device_name, now, limits, fs, &mut out);
+            WsScanMode::Files(ext) => {
+                scan_file_dir(route, &target, ext, device_name, now, limits, fs, &mut out);
             }
         }
     }
@@ -319,9 +320,11 @@ fn scan_skill_dir(
     }
 }
 
-fn scan_markdown_dir(
+#[allow(clippy::too_many_arguments)]
+fn scan_file_dir(
     route: &WsRoute,
     target: &Path,
+    ext: &str,
     device_name: &str,
     now: Timestamp,
     limits: WsScanLimits,
@@ -333,11 +336,6 @@ fn scan_markdown_dir(
     }
     let Ok(children) = fs.read_dir_entries(target) else {
         return;
-    };
-    let ext = if route.mode == WsScanMode::CursorRuleFiles {
-        "mdc"
-    } else {
-        "md"
     };
     for child in children.into_iter().take(limits.max_dir_entries) {
         if !fs.is_regular_file_nofollow(&child) {
@@ -359,6 +357,7 @@ fn scan_markdown_dir(
             files: vec![child.clone()],
             mandatory: BTreeSet::new(),
             truncated: false,
+            depth_exceeded: false,
         };
         if let Some(entry) = build_entry(
             route,

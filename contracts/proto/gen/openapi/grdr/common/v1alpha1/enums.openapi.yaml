@@ -99,17 +99,6 @@ components:
         - ARTIFACT_KIND_SUBAGENT
         - ARTIFACT_KIND_OTHER
       description: Type of AI coding artifact discovered on an endpoint.
-    grdr.common.v1alpha1.ArtifactRiskFlag:
-      type: string
-      title: ArtifactRiskFlag
-      enum:
-        - ARTIFACT_RISK_FLAG_UNSPECIFIED
-        - ARTIFACT_RISK_FLAG_HAS_SCRIPTS
-        - ARTIFACT_RISK_FLAG_REQUESTS_BROAD_TOOLS
-        - ARTIFACT_RISK_FLAG_BIDI_OBFUSCATION
-        - ARTIFACT_RISK_FLAG_UNPINNED_DIGEST
-        - ARTIFACT_RISK_FLAG_SCAN_INCOMPLETE
-      description: Risk indicator attached to a discovered artifact.
     grdr.common.v1alpha1.ArtifactScope:
       type: string
       title: ArtifactScope

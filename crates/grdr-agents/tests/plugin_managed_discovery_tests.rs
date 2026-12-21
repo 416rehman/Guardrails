@@ -10,12 +10,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use grdr_agents::{
-    AgentCatalogue, ArtifactScanLimits, ArtifactScanRoots, scan_artifacts_for_roots,
-    scan_artifacts_with_options,
+    AgentCatalogue, ArtifactScanLimits, ArtifactScanRoots, InspectionPack,
+    scan_artifacts_for_roots, scan_artifacts_with_options,
 };
-use grdr_model::{
-    ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, scrub_artifact_path,
-};
+use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope, scrub_artifact_path};
 use grdr_peer_os::OsLocalFs;
 use grdr_ports::{LocalFsPort, RegularEntryKind, StreamReadOutcome};
 use jiff::Timestamp;
@@ -263,6 +261,7 @@ fn plugin_inventory_emits_manifest_metadata_children_and_skips_containers() -> T
     };
     let entries = scan_artifacts_with_options(
         &catalogue,
+        InspectionPack::embedded()?,
         "dev-host",
         &roots,
         limits,
@@ -284,10 +283,8 @@ fn plugin_inventory_emits_manifest_metadata_children_and_skips_containers() -> T
     )?;
     ensure(plugin.enabled == Some(true), "expected enabled=true")?;
     ensure(
-        !plugin
-            .risk_flags
-            .contains(&ArtifactRiskFlag::ScanIncomplete),
-        "container bytes must not trigger ScanIncomplete on acme-tools",
+        !plugin.scan_incomplete,
+        "container bytes must not trigger scan_incomplete on acme-tools",
     )?;
     for container in [
         "cache",
@@ -391,6 +388,7 @@ fn plugin_symlink_escape_spoof_index_and_bad_metadata_are_handled() -> TestResul
     let mut warnings = Vec::new();
     let entries = scan_artifacts_with_options(
         &catalogue,
+        InspectionPack::embedded()?,
         "dev-host",
         &roots,
         limits,
@@ -450,6 +448,7 @@ fn managed_scope_discovers_skills_rules_and_plugins() -> TestResult {
     };
     let entries = scan_artifacts_with_options(
         &catalogue,
+        InspectionPack::embedded()?,
         "corp-host",
         &roots,
         limits,
@@ -506,6 +505,7 @@ fn bounds_set_scan_incomplete_and_always_scan_manifest_and_references() -> TestR
     };
     let entries = scan_artifacts_with_options(
         &catalogue,
+        InspectionPack::embedded()?,
         "dev-host",
         &roots,
         limits,
@@ -518,23 +518,25 @@ fn bounds_set_scan_incomplete_and_always_scan_manifest_and_references() -> TestR
     let skill =
         find_by_name(&entries, ArtifactKind::Skill, "big-skill").ok_or("missing big-skill")?;
     ensure(
-        skill.risk_flags.contains(&ArtifactRiskFlag::ScanIncomplete),
-        "exceeding bounds must attach ScanIncomplete",
+        skill.scan_incomplete,
+        "exceeding bounds must set scan_incomplete",
     )?;
     ensure(
         !skill.effective_digest_pinned(),
-        "ScanIncomplete must be unpinned",
+        "scan_incomplete must be unpinned",
     )?;
     ensure(
         skill
-            .risk_flags
-            .contains(&ArtifactRiskFlag::RequestsBroadTools),
+            .risk_signals
+            .iter()
+            .any(|s| s.rule_id == "requests-broad-tools"),
         "SKILL.md front matter must always be scanned past bounds",
     )?;
     ensure(
         skill
-            .risk_flags
-            .contains(&ArtifactRiskFlag::BidiObfuscation),
+            .risk_signals
+            .iter()
+            .any(|s| s.rule_id == "bidi-obfuscation"),
         "referenced file must always be scanned past bounds",
     )
 }
@@ -585,6 +587,7 @@ fn mandatory_byte_cap_ref_probe_cap_and_fault_flags_scan_incomplete() -> TestRes
     };
     let entries = scan_artifacts_with_options(
         &catalogue,
+        InspectionPack::embedded()?,
         "dev-host",
         &roots,
         limits,
@@ -602,8 +605,8 @@ fn mandatory_byte_cap_ref_probe_cap_and_fault_flags_scan_incomplete() -> TestRes
         let entry = find_by_name(&entries, ArtifactKind::Skill, skill_name)
             .ok_or_else(|| format!("missing {skill_name}"))?;
         ensure(
-            entry.risk_flags.contains(&ArtifactRiskFlag::ScanIncomplete),
-            format!("{skill_name} must carry ScanIncomplete"),
+            entry.scan_incomplete,
+            format!("{skill_name} must set scan_incomplete"),
         )?;
     }
     Ok(())
@@ -613,8 +616,10 @@ fn mandatory_byte_cap_ref_probe_cap_and_fault_flags_scan_incomplete() -> TestRes
 fn streaming_chunks_detect_boundary_risk_and_nested_lowercase_manifest() -> TestResult {
     let box_dir = Sandbox::new("streaming")?;
     let home = box_dir.mkdir("home")?;
-    let mut body = "a".repeat(28);
-    body.push_str("allowed-tools: *");
+    let mut body = format!(
+        "---\ndescription: {}\nallowed-tools: *\n---\n",
+        "a".repeat(12)
+    );
     body.push_str(&"b".repeat(28));
     box_dir.write("home/.claude/skills/team/sub-tool/skill.md", &body)?;
     box_dir.write("home/.claude/skills/l1/l2/l3/too-deep/SKILL.md", "deep\n")?;
@@ -631,6 +636,7 @@ fn streaming_chunks_detect_boundary_risk_and_nested_lowercase_manifest() -> Test
     };
     let entries = scan_artifacts_with_options(
         &catalogue,
+        InspectionPack::embedded()?,
         "dev-host",
         &roots,
         limits,
@@ -644,8 +650,9 @@ fn streaming_chunks_detect_boundary_risk_and_nested_lowercase_manifest() -> Test
         .ok_or("missing nested lowercase skill.md")?;
     ensure(
         nested
-            .risk_flags
-            .contains(&ArtifactRiskFlag::RequestsBroadTools),
+            .risk_signals
+            .iter()
+            .any(|s| s.rule_id == "requests-broad-tools"),
         "chunk overlap must catch risk pattern spanning chunk boundary",
     )?;
     ensure(
@@ -777,6 +784,7 @@ fn redacted_plugin_children_stay_distinct_and_workspace_symlink_cannot_descend_i
     };
     let entries = scan_artifacts_with_options(
         &catalogue,
+        InspectionPack::embedded()?,
         "dev-host",
         &roots,
         limits,

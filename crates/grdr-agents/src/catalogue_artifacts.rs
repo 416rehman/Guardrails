@@ -100,25 +100,6 @@ pub(crate) fn parse_managed_artifacts(
     })
 }
 
-pub(crate) fn parse_rules_scan_mode(
-    art_map: Option<&BTreeMap<String, YamlValue>>,
-    id: &str,
-) -> Result<Option<String>, CodedError> {
-    let mode = match art_map {
-        Some(m) => opt_clean_str(m, "rules_scan_mode", CODE_CATALOGUE)?,
-        None => None,
-    };
-    if let Some(ref value) = mode
-        && !matches!(value.as_str(), "markdown" | "cursor-mdc")
-    {
-        return Err(cat_err(
-            CODE_CATALOGUE,
-            format!("agent `{id}` unknown rules_scan_mode `{value}`"),
-        ));
-    }
-    Ok(mode)
-}
-
 fn rel_list_field(
     map: &BTreeMap<String, YamlValue>,
     key: &str,

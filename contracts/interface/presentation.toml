@@ -472,41 +472,6 @@ icon = "security.lock"
 tone = "success"
 
 [[entry]]
-enum = "ArtifactRiskFlag"
-value = "has-scripts"
-label = "artifact.risk.has_scripts"
-icon = "status.file_code"
-tone = "warning"
-
-[[entry]]
-enum = "ArtifactRiskFlag"
-value = "requests-broad-tools"
-label = "artifact.risk.requests_broad_tools"
-icon = "security.alert"
-tone = "warning"
-
-[[entry]]
-enum = "ArtifactRiskFlag"
-value = "bidi-obfuscation"
-label = "artifact.risk.bidi_obfuscation"
-icon = "security.alert"
-tone = "danger"
-
-[[entry]]
-enum = "ArtifactRiskFlag"
-value = "unpinned-digest"
-label = "artifact.risk.unpinned_digest"
-icon = "status.warning"
-tone = "warning"
-
-[[entry]]
-enum = "ArtifactRiskFlag"
-value = "scan-incomplete"
-label = "artifact.risk.scan_incomplete"
-icon = "status.warning"
-tone = "warning"
-
-[[entry]]
 enum = "ApprovalGrade"
 value = "G1"
 label = "approval.grade.g1"

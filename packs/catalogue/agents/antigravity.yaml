@@ -35,7 +35,10 @@ routes:
   artifacts:
     skills: [.gemini/antigravity/skills, $WORKSPACE/.agents/skills]
     plugins: []
-    rules: [GEMINI.md, .agents/rules, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: GEMINI.md, mode: file}
+      - {path: .agents/rules, mode: files, extension: md}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: []
     subagents: []
     transcripts: [.gemini/antigravity/brain]

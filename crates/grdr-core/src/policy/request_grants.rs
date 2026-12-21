@@ -73,7 +73,7 @@ fn grant_satisfies_rule(rule: &CompiledRuleMeta, grant: &Grant) -> bool {
 mod tests {
     use super::super::request::SkillRequestMeta;
     use super::*;
-    use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope};
+    use grdr_model::{ArtifactEntry, ArtifactKind, ArtifactScope};
 
     #[test]
     fn scan_incomplete_artifact_is_treated_as_unpinned() {
@@ -91,7 +91,7 @@ mod tests {
             total_bytes: 1024,
             usage_count: 0,
             pinned: true,
-            risk_flags: vec![ArtifactRiskFlag::ScanIncomplete],
+            risk_signals: Vec::new(),
             device_id: "dev-1".into(),
             device_name: "host-1".into(),
             user_id: None,
@@ -100,6 +100,7 @@ mod tests {
             source_marketplace: None,
             enabled: None,
             link_target: None,
+            scan_incomplete: true,
             detected_at: Timestamp::UNIX_EPOCH,
         };
         let meta = SkillRequestMeta::from_artifact(&entry);

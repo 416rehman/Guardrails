@@ -40,9 +40,9 @@ pub use ai::{
     verify_backend_conformance,
 };
 pub use artifact_scan::{
-    CollectedFiles, SkillReferences, TextRiskState, clean_display_path, collect_files_bounded,
-    collect_skill_files, extract_skill_references, find_skill_manifest, is_local_non_network_path,
-    is_root_adjacent_dir, is_script_path,
+    CollectedFiles, MAX_ARTIFACT_WALK_DEPTH, SkillReferences, clean_display_path,
+    collect_files_bounded, collect_skill_files, extract_skill_references, find_skill_manifest,
+    is_local_non_network_path, is_root_adjacent_dir,
 };
 pub use blob::{
     BlobMetadata, BlobObject, BlobPort, BlobVersionCondition, ByteRange, CODE_BLOB_ALREADY_EXISTS,

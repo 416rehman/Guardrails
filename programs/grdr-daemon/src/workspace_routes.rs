@@ -3,7 +3,8 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Lightweight `$WORKSPACE/` route extraction for `grdr-daemon` (parser-free, `ARCH-004`).
-//! Reuses shared identity, reference, and risk primitives from `grdr-model` and `grdr-ports`.
+//! Reads structured route entries (`{path, mode, extension}`) and string lists from embedded
+//! agent catalogue YAML files without linking a YAML parser or `grdr-agents`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,11 +14,10 @@ use grdr_ports::validate_safe_rel_path;
 
 use crate::catalogue_guard::embedded_agent_yamls;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum WsScanMode {
     SkillDirs,
-    MarkdownFiles,
-    CursorRuleFiles,
+    Files(String),
     SingleFile,
 }
 
@@ -35,7 +35,7 @@ pub(crate) struct WorkspaceRouteSet {
 }
 
 pub(crate) fn load_workspace_route_set() -> WorkspaceRouteSet {
-    let mut specs: BTreeMap<(String, u8), WsRoute> = BTreeMap::new();
+    let mut specs: BTreeMap<(String, u8, WsScanMode), WsRoute> = BTreeMap::new();
     for (_, raw) in embedded_agent_yamls() {
         extract_agent_workspace_routes(raw, &mut specs);
     }
@@ -53,11 +53,12 @@ pub(crate) fn load_workspace_route_set() -> WorkspaceRouteSet {
     }
 }
 
-fn extract_agent_workspace_routes(raw: &str, out: &mut BTreeMap<(String, u8), WsRoute>) {
+fn extract_agent_workspace_routes(
+    raw: &str,
+    out: &mut BTreeMap<(String, u8, WsScanMode), WsRoute>,
+) {
     let mut agent_name = String::new();
     let mut agent_id = String::new();
-    let mut rules_scan_mode: Option<String> = None;
-    let mut pending_rules: Vec<String> = Vec::new();
     let mut in_routes = false;
     let mut in_artifacts = false;
     let mut active_kind: Option<(ArtifactKind, WsScanMode)> = None;
@@ -102,13 +103,6 @@ fn extract_agent_workspace_routes(raw: &str, out: &mut BTreeMap<(String, u8), Ws
             };
             let key = lhs.trim();
             let val = rhs.trim();
-            if key == "rules_scan_mode" {
-                let parsed = strip_quotes(val);
-                if matches!(parsed.as_str(), "markdown" | "cursor-mdc") {
-                    rules_scan_mode = Some(parsed);
-                }
-                continue;
-            }
             let Some((kind, default_mode)) = artifact_kind_for_key(key) else {
                 continue;
             };
@@ -116,60 +110,76 @@ fn extract_agent_workspace_routes(raw: &str, out: &mut BTreeMap<(String, u8), Ws
                 active_kind = Some((kind, default_mode));
             } else {
                 for item in parse_inline_list(val) {
-                    if kind == ArtifactKind::Rule {
-                        pending_rules.push(item);
-                    } else {
-                        push_ws_route(out, &item, kind, default_mode, None, label);
-                    }
+                    push_entry(out, &item, kind, default_mode.clone(), label);
                 }
             }
             continue;
         }
         if indent == 6
-            && let Some((kind, default_mode)) = active_kind
+            && let Some((kind, default_mode)) = active_kind.as_ref()
             && let Some(item_raw) = trimmed.strip_prefix("- ")
         {
-            let item = strip_quotes(item_raw);
-            if kind == ArtifactKind::Rule {
-                pending_rules.push(item);
-            } else {
-                push_ws_route(out, &item, kind, default_mode, None, label);
-            }
+            push_entry(out, item_raw, *kind, default_mode.clone(), label);
         }
-    }
-    let label = if agent_name.is_empty() {
-        agent_id.as_str()
-    } else {
-        agent_name.as_str()
-    };
-    for rule_item in pending_rules {
-        push_ws_route(
-            out,
-            &rule_item,
-            ArtifactKind::Rule,
-            WsScanMode::MarkdownFiles,
-            rules_scan_mode.as_deref(),
-            label,
-        );
     }
 }
 
 fn artifact_kind_for_key(key: &str) -> Option<(ArtifactKind, WsScanMode)> {
+    let md = || WsScanMode::Files("md".to_owned());
     match key {
         "skills" => Some((ArtifactKind::Skill, WsScanMode::SkillDirs)),
-        "rules" => Some((ArtifactKind::Rule, WsScanMode::MarkdownFiles)),
-        "commands" => Some((ArtifactKind::Command, WsScanMode::MarkdownFiles)),
-        "subagents" => Some((ArtifactKind::Subagent, WsScanMode::MarkdownFiles)),
+        "rules" => Some((ArtifactKind::Rule, md())),
+        "commands" => Some((ArtifactKind::Command, md())),
+        "subagents" => Some((ArtifactKind::Subagent, md())),
         _ => None,
     }
 }
 
-fn push_ws_route(
-    out: &mut BTreeMap<(String, u8), WsRoute>,
-    template: &str,
+fn push_entry(
+    out: &mut BTreeMap<(String, u8, WsScanMode), WsRoute>,
+    raw_item: &str,
     kind: ArtifactKind,
     default_mode: WsScanMode,
-    rules_scan_mode: Option<&str>,
+    agent_label: &str,
+) {
+    let trimmed = raw_item.trim();
+    if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        let mut path = None;
+        let mut mode_name = None;
+        let mut extension = None;
+        for part in inner.split(',') {
+            let Some((k, v)) = part.split_once(':') else {
+                continue;
+            };
+            let val = strip_quotes(v);
+            match k.trim() {
+                "path" => path = Some(val),
+                "mode" => mode_name = Some(val),
+                "extension" => extension = Some(val.to_ascii_lowercase()),
+                _ => {}
+            }
+        }
+        let Some(template) = path else {
+            return;
+        };
+        let mode = match mode_name.as_deref() {
+            Some("file") => WsScanMode::SingleFile,
+            Some("skill-dirs") => WsScanMode::SkillDirs,
+            Some("files") => WsScanMode::Files(extension.unwrap_or_else(|| "md".to_owned())),
+            _ => default_mode,
+        };
+        push_ws_route(out, &template, kind, mode, agent_label);
+        return;
+    }
+    let template = strip_quotes(trimmed);
+    push_ws_route(out, &template, kind, default_mode, agent_label);
+}
+
+fn push_ws_route(
+    out: &mut BTreeMap<(String, u8, WsScanMode), WsRoute>,
+    template: &str,
+    kind: ArtifactKind,
+    mode: WsScanMode,
     agent_label: &str,
 ) {
     let Some(rest) = template.strip_prefix("$WORKSPACE/") else {
@@ -179,18 +189,6 @@ fn push_ws_route(
     if rel.is_empty() || validate_safe_rel_path(rel, false, false, false).is_err() {
         return;
     }
-    let mode = if kind == ArtifactKind::Rule
-        && (rel.ends_with(".md")
-            || rel.ends_with(".yml")
-            || rel.ends_with(".yaml")
-            || rel.contains("rules") && rel.rsplit('/').next().is_some_and(|n| n.starts_with('.')))
-    {
-        WsScanMode::SingleFile
-    } else if kind == ArtifactKind::Rule && rules_scan_mode == Some("cursor-mdc") {
-        WsScanMode::CursorRuleFiles
-    } else {
-        default_mode
-    };
     let rank = match kind {
         ArtifactKind::Skill => 0,
         ArtifactKind::Plugin => 1,
@@ -199,39 +197,59 @@ fn push_ws_route(
         ArtifactKind::Subagent => 4,
         ArtifactKind::Other => 5,
     };
-    out.entry((rel.to_owned(), rank))
+    let entry = out
+        .entry((rel.to_owned(), rank, mode.clone()))
         .or_insert_with(|| WsRoute {
             rel_path: rel.to_owned(),
             kind,
             mode,
             source_agents: BTreeSet::new(),
-        })
-        .source_agents
-        .insert(agent_label.to_owned());
-}
-
-fn strip_quotes(val: &str) -> String {
-    let t = val.trim();
-    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        inner.to_owned()
-    } else if let Some(inner) = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        inner.to_owned()
-    } else {
-        t.to_owned()
+        });
+    if !agent_label.is_empty() {
+        entry.source_agents.insert(agent_label.to_owned());
     }
 }
 
 fn parse_inline_list(val: &str) -> Vec<String> {
-    let Some(inner) = val
-        .trim()
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-    else {
+    let Some(inner) = val.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
         return Vec::new();
     };
-    inner
-        .split(',')
-        .map(strip_quotes)
-        .filter(|s| !s.is_empty())
-        .collect()
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut brace_depth = 0usize;
+    for ch in inner.chars() {
+        match ch {
+            '{' => {
+                brace_depth = brace_depth.saturating_add(1);
+                current.push(ch);
+            }
+            '}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                current.push(ch);
+            }
+            ',' if brace_depth == 0 => {
+                let s = current.trim();
+                if !s.is_empty() {
+                    items.push(s.to_owned());
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    let s = current.trim();
+    if !s.is_empty() {
+        items.push(s.to_owned());
+    }
+    items
+}
+
+fn strip_quotes(raw: &str) -> String {
+    let t = raw.trim();
+    let unquoted = t
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(t);
+    unquoted.trim().to_owned()
 }

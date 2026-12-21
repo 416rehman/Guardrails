@@ -6,6 +6,7 @@
 pub mod abom;
 pub mod abom_formats;
 mod artifact_identity;
+mod artifact_tables;
 pub mod artifacts;
 mod artifacts_hash;
 mod artifacts_plugin_meta;
@@ -23,6 +24,7 @@ mod catalogue_hook;
 mod catalogue_keys;
 mod catalogue_parse;
 mod catalogue_parse_hook;
+mod catalogue_routes;
 pub mod cred_inventory;
 pub mod derived_lists;
 pub mod discover;
@@ -34,6 +36,13 @@ pub mod hook_codec;
 mod hook_codec_fields;
 pub mod hook_dialects;
 pub mod importers;
+mod inspection_engine;
+#[cfg(feature = "content-scan")]
+mod inspection_load;
+pub mod inspection_pack;
+#[cfg(test)]
+#[cfg(feature = "content-scan")]
+mod inspection_tests;
 pub mod install;
 mod install_entries;
 mod install_journal;
@@ -77,9 +86,10 @@ pub use canary::{
 };
 pub use catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentIcon, AgentManifest, AgentRoutes,
-    AgentSupportTier, BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
-    HookEntryStyle, HookFormat, HookInstallLayout, HookSpec, MacosSandbox, ManagedArtifactRoutes,
-    MdmIds, NativeSandbox, ObserveResponse, PluginLayoutSpec, SandboxDelegation, TimeoutUnit,
+    AgentSupportTier, ArtifactRoute, ArtifactRouteMode, BuildingBlockCatalogue,
+    BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat, HookInstallLayout,
+    HookSpec, MacosSandbox, ManagedArtifactRoutes, MdmIds, NativeSandbox, ObserveResponse,
+    PluginLayoutSpec, SandboxDelegation, TimeoutUnit,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{
@@ -105,6 +115,7 @@ pub use importers::{
     ImportSummary, QuarantineList, import_acp_registry, import_ai_detection_spec,
     import_uber_adr_signatures, lint_catalogue_pack_yaml, lint_cedar_block_on_advisory,
 };
+pub use inspection_pack::{INSPECTION_PACK_ID, InspectionBounds, InspectionPack, InspectionRule};
 pub use install::{
     HookDryRunDiff, HookInstallReport, HookInstallState, HookStatusReport, HookTargetKind,
     InstallOutcome, dry_run_hook_diff, hook_status, hook_status_with_canary,

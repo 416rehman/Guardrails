@@ -3,15 +3,14 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 //! Bounded streaming SHA-256 hashing and `ArtifactEntry` assembly for daemon workspace scans,
-//! reusing shared helpers from `grdr-model` and `grdr-ports`.
+//! reusing shared helpers from `grdr-model` and `grdr-ports`. Content risk inspection runs in
+//! unprivileged `grdr-agents` via the signed artifact-inspection pack (`ARCH-004`).
 
 use std::path::Path;
 
 use grdr_crypto::{Sha256Hasher, encode_lower_hex};
-use grdr_model::{
-    ArtifactEntry, ArtifactRiskFlag, ArtifactScope, artifact_id, scrub_artifact_path, slugify_id,
-};
-use grdr_ports::artifact_scan::{CollectedFiles, TextRiskState, is_script_path};
+use grdr_model::{ArtifactEntry, ArtifactScope, artifact_id, scrub_artifact_path, slugify_id};
+use grdr_ports::artifact_scan::CollectedFiles;
 use grdr_ports::{LocalFsPort, StreamReadOutcome};
 use jiff::Timestamp;
 
@@ -55,9 +54,6 @@ pub(crate) fn build_entry(
     let mut mandatory_bytes = 0u64;
     let mandatory_budget = limits.manifest_max_bytes.saturating_add(limits.max_bytes);
     let mut file_count = 0usize;
-    let mut has_scripts = false;
-    let mut broad_tools = false;
-    let mut bidi = false;
     let mut incomplete = collected.truncated;
 
     for file in &collected.files {
@@ -98,11 +94,9 @@ pub(crate) fn build_entry(
         let mut leaf = Sha256Hasher::new();
         leaf.update(rel.as_bytes());
         leaf.update(b"\0");
-        let mut risk = TextRiskState::default();
         let outcome =
             fs.stream_regular_file_chunks(file, max_for_file, limits.read_chunk_bytes, &mut |c| {
                 leaf.update(c);
-                risk.feed(c);
                 Ok(())
             });
         let read = match outcome {
@@ -126,30 +120,12 @@ pub(crate) fn build_entry(
         file_count = file_count.saturating_add(1);
         tree.update(rel.as_bytes());
         tree.update(&leaf.finalize_digest());
-        if is_script_path(file) || risk.has_scripts {
-            has_scripts = true;
-        }
-        broad_tools |= risk.broad_tools;
-        bidi |= risk.bidi;
     }
     if file_count == 0 && !emit_incomplete_on_empty {
         return None;
     }
     if file_count == 0 {
         incomplete = true;
-    }
-    let mut risk_flags = Vec::new();
-    if has_scripts {
-        risk_flags.push(ArtifactRiskFlag::HasScripts);
-    }
-    if broad_tools {
-        risk_flags.push(ArtifactRiskFlag::RequestsBroadTools);
-    }
-    if bidi {
-        risk_flags.push(ArtifactRiskFlag::BidiObfuscation);
-    }
-    if incomplete {
-        risk_flags.push(ArtifactRiskFlag::ScanIncomplete);
     }
     let item = item_key.unwrap_or_else(|| match route.mode {
         WsScanMode::SingleFile => String::new(),
@@ -174,7 +150,7 @@ pub(crate) fn build_entry(
         total_bytes,
         usage_count: 0,
         pinned: false,
-        risk_flags,
+        risk_signals: Vec::new(),
         device_id: slugify_id(device_name, 32, "local-device"),
         device_name: device_name.to_owned(),
         user_id: None,
@@ -183,6 +159,7 @@ pub(crate) fn build_entry(
         source_marketplace: None,
         enabled: None,
         link_target: link_target.map(|p| scrub_artifact_path(&p)),
+        scan_incomplete: incomplete,
         detected_at: now,
     })
 }

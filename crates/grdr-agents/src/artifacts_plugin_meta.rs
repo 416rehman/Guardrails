@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use jiff::Timestamp;
 use serde_json::Value;
 
 use grdr_model::{ArtifactEntry, MAX_ARTIFACT_TOKEN_CHARS, sanitize_artifact_token};
@@ -14,7 +13,7 @@ use grdr_ports::{LocalFsPort, is_local_non_network_path, validate_safe_rel_path}
 
 use crate::artifact_identity::kind_tag;
 use crate::artifacts_scan::{
-    ArtifactRouteSpec, ArtifactScanLimits, EntryMetadata, build_artifact_entry, canonical_dir_via,
+    ArtifactRouteSpec, EntryMetadata, ScanContext, build_artifact_entry, canonical_dir_via,
     collect_files_bounded, scrubbed_warning_path,
 };
 use crate::catalogue::PluginLayoutSpec;
@@ -320,25 +319,26 @@ fn split_plugin_key(key: &str) -> (Option<String>, Option<String>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_unstructured_plugin_dirs(
     spec: &ArtifactRouteSpec,
     target: &Path,
-    device_name: &str,
-    now: Timestamp,
-    limits: ArtifactScanLimits,
-    fs: &dyn LocalFsPort,
+    ctx: &ScanContext<'_>,
     warnings: &mut Vec<String>,
     out: &mut ResolvedSet<ArtifactEntry>,
 ) {
-    let Ok(children) = fs.read_dir_entries(target) else {
+    let Ok(children) = ctx.fs.read_dir_entries(target) else {
         return;
     };
-    for child in children.into_iter().take(limits.max_dir_entries) {
-        if !fs.is_regular_dir_nofollow(&child) {
+    for child in children.into_iter().take(ctx.limits.max_dir_entries) {
+        if !ctx.fs.is_regular_dir_nofollow(&child) {
             continue;
         }
-        let collected = collect_files_bounded(&child, limits.max_files, limits.max_dir_entries, fs);
+        let collected = collect_files_bounded(
+            &child,
+            ctx.limits.max_files,
+            ctx.limits.max_dir_entries,
+            ctx.fs,
+        );
         if collected.files.is_empty() {
             continue;
         }
@@ -348,20 +348,17 @@ pub(crate) fn scan_unstructured_plugin_dirs(
             .unwrap_or("plugin")
             .to_owned();
         if let Some(entry) = build_artifact_entry(
+            ctx,
             spec,
             &dir_name,
             &child,
             &child,
             &collected,
             EntryMetadata::default(),
-            device_name,
-            now,
-            limits,
-            fs,
             warnings,
         ) {
             out.absorb(
-                canonical_dir_via(fs, &child).unwrap_or(child),
+                canonical_dir_via(ctx.fs, &child).unwrap_or(child),
                 kind_tag(spec.kind),
                 entry,
             );

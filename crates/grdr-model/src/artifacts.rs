@@ -5,6 +5,8 @@ use grdr_crypto::domain_sha256_digest;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::{FindingSeverity, MAX_OTHER_LABEL_CHARS, redaction::is_bidi_or_invisible};
+
 const IDENTITY_DOMAIN: &str = "grdr.artifact.identity";
 const ID_DIGEST_BYTES: usize = 16;
 const BASE32_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz234567";
@@ -31,14 +33,12 @@ pub enum ArtifactScope {
     Managed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ArtifactRiskFlag {
-    HasScripts,
-    RequestsBroadTools,
-    BidiObfuscation,
-    UnpinnedDigest,
-    ScanIncomplete,
+/// One rule of the artifact-inspection pack that matched an artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactRiskSignal {
+    pub rule_id: String,
+    pub severity: FindingSeverity,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +59,7 @@ pub struct ArtifactEntry {
     pub usage_count: u32,
     pub pinned: bool,
     #[serde(default)]
-    pub risk_flags: Vec<ArtifactRiskFlag>,
+    pub risk_signals: Vec<ArtifactRiskSignal>,
     pub device_id: String,
     pub device_name: String,
     #[serde(default)]
@@ -74,6 +74,8 @@ pub struct ArtifactEntry {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub link_target: Option<String>,
+    #[serde(default)]
+    pub scan_incomplete: bool,
     pub detected_at: Timestamp,
 }
 
@@ -81,13 +83,7 @@ impl ArtifactEntry {
     /// Returns true only when the artifact is pinned and its scan completed cleanly.
     #[must_use]
     pub fn effective_digest_pinned(&self) -> bool {
-        self.pinned
-            && !self.risk_flags.iter().any(|f| {
-                matches!(
-                    f,
-                    ArtifactRiskFlag::UnpinnedDigest | ArtifactRiskFlag::ScanIncomplete
-                )
-            })
+        self.pinned && !self.scan_incomplete
     }
 }
 
@@ -222,6 +218,45 @@ fn encode_base32(bytes: &[u8]) -> String {
         out.extend(digits.iter().rev());
     }
     out
+}
+
+pub fn validate_risk_signal_id(id: &str) -> Result<(), String> {
+    let mut chars = id.chars();
+    let Some(first) = chars.next() else {
+        return Err("rule id must not be empty".into());
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(format!(
+            "rule id `{id}` must start with a lower-case letter or digit"
+        ));
+    }
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err(format!(
+            "rule id `{id}` may hold only lower-case letters, digits and `-`"
+        ));
+    }
+    if id.len() > MAX_OTHER_LABEL_CHARS {
+        return Err(format!(
+            "rule id `{id}` exceeds {MAX_OTHER_LABEL_CHARS} character limit"
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_risk_signal_message(message: &str, max_chars: usize) -> Result<(), String> {
+    if message.trim().is_empty() {
+        return Err("rule message must not be empty".into());
+    }
+    if message
+        .chars()
+        .any(|c| c.is_control() || is_bidi_or_invisible(c))
+    {
+        return Err("rule message must not contain control, bidi, or invisible characters".into());
+    }
+    if message.chars().count() > max_chars {
+        return Err(format!("rule message exceeds {max_chars} character limit"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

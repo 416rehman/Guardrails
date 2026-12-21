@@ -69,17 +69,15 @@ pub struct SkillRequestMeta {
     pub id: String,
     pub kind: String,
     pub digest_pinned: bool,
-    pub has_scripts: bool,
-    pub requests_broad_tools: bool,
-    pub bidi_obfuscation: bool,
+    pub risk_rules: BTreeSet<String>,
     pub classes: BTreeSet<String>,
 }
 
 impl SkillRequestMeta {
-    /// Builds Cedar skill attributes from a discovered artifact; `scan-incomplete` behaves as unpinned.
+    /// Builds Cedar skill attributes from a discovered artifact; `scan_incomplete` behaves as unpinned.
     #[must_use]
     pub fn from_artifact(entry: &grdr_model::ArtifactEntry) -> Self {
-        use grdr_model::{ArtifactKind as K, ArtifactRiskFlag as F};
+        use grdr_model::ArtifactKind as K;
         let kind = match entry.kind {
             K::Skill => "skill",
             K::Rule => "rule",
@@ -88,8 +86,13 @@ impl SkillRequestMeta {
             K::Subagent => "subagent",
             K::Other => "other",
         };
-        let has = |flag: F| entry.risk_flags.contains(&flag);
-        let classes = has(F::ScanIncomplete)
+        let risk_rules = entry
+            .risk_signals
+            .iter()
+            .map(|signal| signal.rule_id.clone())
+            .collect();
+        let classes = entry
+            .scan_incomplete
             .then(|| "scan-incomplete".to_owned())
             .into_iter()
             .collect();
@@ -97,9 +100,7 @@ impl SkillRequestMeta {
             id: entry.id.clone(),
             kind: kind.to_owned(),
             digest_pinned: entry.effective_digest_pinned(),
-            has_scripts: has(F::HasScripts),
-            requests_broad_tools: has(F::RequestsBroadTools),
-            bidi_obfuscation: has(F::BidiObfuscation),
+            risk_rules,
             classes,
         }
     }
