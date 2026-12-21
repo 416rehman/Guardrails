@@ -17,7 +17,9 @@ const CONSOLE_TOKEN: &str = "console-secret";
 
 #[tokio::test]
 async fn a_key_of_each_install_profile_admits_a_device_with_that_profile() {
-    let state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let state = AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key();
     let federation = FederationState::try_new(
         state.clone(),
         FederationState::TEST_PUBLIC_URL.to_owned(),

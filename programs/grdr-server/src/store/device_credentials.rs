@@ -250,7 +250,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn claim_endpoint_nonce(
+    pub(crate) fn claim_endpoint_nonce(
         &self,
         proof: &DeviceRequestProof,
     ) -> Result<(), CodedError> {
@@ -315,6 +315,7 @@ impl AppState {
         admission_for: impl Fn(&DeploymentKey) -> DeviceAdmission,
     ) -> Result<(DeploymentKey, EnrolRollback), CodedError> {
         ensure_tenant_realm(org_id)?;
+        self.fleet_signer()?;
         valid_key(key)?;
         if !grdr_wire::fleet_response::is_valid_rfc9421_token(device_id) {
             return Err(invalid_proof());
@@ -373,6 +374,7 @@ impl AppState {
         key: &TrustedKeyInfo,
     ) -> Result<EnrolRollback, CodedError> {
         ensure_tenant_realm(org_id)?;
+        self.fleet_signer()?;
         valid_key(key)?;
         if !grdr_wire::fleet_response::is_valid_rfc9421_token(device_id)
             || device_id != device_id_for_key(&key.public_key_b64)
@@ -413,6 +415,7 @@ impl AppState {
         token: &str,
         existing_inventory: bool,
     ) -> Result<(TrustedKeyInfo, InstallProfile, EnrolRollback), CodedError> {
+        self.fleet_signer()?;
         valid_key(key)?;
         proof
             .verify_device_key(&key.key_id, &key.public_key_b64)
@@ -532,6 +535,7 @@ impl AppState {
         Ok((device.key.clone(), keys))
     }
 
+    #[cfg(test)]
     pub(crate) fn authenticate_endpoint_with_history(
         &self,
         proof: &DeviceRequestProof,

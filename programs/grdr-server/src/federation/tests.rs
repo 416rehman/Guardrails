@@ -1118,7 +1118,9 @@ async fn authzen_decides_with_catalogue_cedar(
 
 #[tokio::test]
 async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let issuer = FederationState::TEST_PUBLIC_URL.to_owned();
     let app = routes::build_router_with_security(state.clone(), None, test_security_config());
     let tok = Some("console-secret");
@@ -1701,6 +1703,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
 async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let dir = std::env::temp_dir().join(format!("grdr-fed-test-{}", Uuid::now_v7().simple()));
     fs::create_dir_all(&dir).expect("mkdir");
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
     let app = routes::build_router_with_security(state.clone(), None, test_security_config());
     let tok = Some("console-secret");
@@ -2173,6 +2176,7 @@ async fn status_list_and_trust_management_use_only_the_console_organisation() {
 async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_back_on_error() {
     let dir = std::env::temp_dir().join(format!("grdr-fed-admit-{}", Uuid::now_v7().simple()));
     fs::create_dir_all(&dir).expect("mkdir");
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), true).expect("init disk");
     let fed = FederationState::try_new(
         state.clone(),
