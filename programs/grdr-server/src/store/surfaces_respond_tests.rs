@@ -35,11 +35,8 @@ use crate::store::surfaces_respond_playbooks::{
     ExecutionPrincipal, PlaybookMode, PlaybookRunState, PlaybookStepKind, PlaybookStepSpec,
     SoarPlaybookSpec, StepJournalStatus, import_cacao_playbook,
 };
-use crate::store::surfaces_respond_soar_sup::{
-    ApproveSuppressionRequest, PromotePlaybookRequest, RunPlaybookRequest,
-};
+use crate::store::surfaces_respond_soar_sup::{PromotePlaybookRequest, RunPlaybookRequest};
 use crate::store::surfaces_respond_store::{load_persisted_respond, save_persisted_respond};
-use crate::store::surfaces_respond_triage::SuppressionStatus;
 use crate::store::surfaces_respond_webauthn::{
     ApproverAttestationStatus, ApproverRole, ApproverRosterEntry, ApproverRosterState,
     WebAuthnStepUpAssertion,
@@ -741,63 +738,6 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
             resolved_state: "Done".into(),
         });
     }
-
-    // 4. Suppressions: case-insensitive self-approval rejected, overlap/dup rejected, lifecycle preserved.
-    assert!(
-        app.respond_approve_suppression(ApproveSuppressionRequest {
-            org_id: "org-1",
-            suppression_id: "sup-self",
-            finding_id: "f-0",
-            author_id: " Alice ",
-            approver_id: "alice",
-            expires_at_sec: now_sec + 1_000,
-            now_sec,
-        })
-        .await
-        .is_err()
-    );
-    let sup = app
-        .respond_approve_suppression(ApproveSuppressionRequest {
-            org_id: "org-1",
-            suppression_id: "sup-1",
-            finding_id: "f-0",
-            author_id: "alice",
-            approver_id: "bob",
-            expires_at_sec: now_sec + 500,
-            now_sec,
-        })
-        .await
-        .expect("second-person approved");
-    assert_eq!(sup.status, SuppressionStatus::Active);
-    {
-        let guard = app.inner.read().await;
-        let f0 = guard.findings.iter().find(|f| f.id == "f-0").unwrap();
-        assert_eq!(
-            f0.lifecycle,
-            FindingLifecycle::Open,
-            "suppression must NOT corrupt lifecycle to Resolved"
-        );
-    }
-    // Duplicate suppression_id & overlapping active suppression must fail.
-    assert!(
-        app.respond_approve_suppression(ApproveSuppressionRequest {
-            org_id: "org-1",
-            suppression_id: "sup-2",
-            finding_id: "f-0",
-            author_id: "alice",
-            approver_id: "bob",
-            expires_at_sec: now_sec + 600,
-            now_sec,
-        })
-        .await
-        .is_err()
-    );
-    assert_eq!(
-        app.respond_expire_suppressions("org-1", now_sec + 600)
-            .await
-            .unwrap(),
-        1
-    );
 
     // 5. Hunts: content table denied when include_content=false, cross-tenant isolated, retro 24h cap.
     assert!(

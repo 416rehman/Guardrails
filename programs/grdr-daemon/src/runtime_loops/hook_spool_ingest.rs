@@ -12,6 +12,10 @@
 //! state lock every `offline_ingest_records_per_lock`, so decisions never wait behind a backlog.
 
 mod claim;
+mod gap;
+#[cfg(test)]
+mod gap_tests;
+mod owner;
 mod progress;
 mod protected_buckets;
 mod records;
@@ -150,16 +154,17 @@ pub(crate) fn ingest_hook_offline_sweep_with_budget_and_cursor(
     if Instant::now() >= deadline {
         return Ok(total);
     }
+    owner::clear(state_dir)?;
     let candidates = claim::plan_candidates(state_dir, protected, budget, cursor, deadline)?;
     for candidate in &candidates {
         if remaining_records == 0 || Instant::now() >= deadline {
             break;
         }
         match claim::claim_from_candidate(candidate, state_dir, protected) {
-            Ok(false) => continue,
-            Ok(true) => {}
+            Ok(None) => continue,
+            Ok(Some(_)) => {}
             Err(err) => {
-                if !protected {
+                if claim::should_abort_claim_error(protected, state_dir) {
                     return Err(err);
                 }
                 tracing::warn!(%err, "skipping protected hook spool bucket during sweep");
@@ -218,8 +223,8 @@ fn process_pending_taken(
     match taken {
         #[cfg(test)]
         Taken::Nothing => Ok(IngestReport::default()),
-        Taken::Rejected(rejection) => {
-            let payload = records::rejected_record(rejection)?;
+        Taken::Rejected { rejection, account } => {
+            let payload = records::rejected_record(&account, rejection)?;
             with_data(state, |data| {
                 append_spine(data, &payload, true)?;
                 checkpoint(data)
@@ -231,7 +236,7 @@ fn process_pending_taken(
         }
         Taken::Batch(batch) => {
             let report = seal_batch(state, state_dir, protected, &batch, budget)?;
-            if report.remaining == 0 {
+            if report.remaining == 0 && report.rejected.is_none() {
                 claim::clear_batch(state_dir)?;
                 progress::clear(state_dir)?;
             }
@@ -266,28 +271,60 @@ fn seal_batch(
     let parsed = records::parse_batch(&batch.bytes);
     let saved = progress::load(state_dir, protected).filter(|p| p.batch_sha == batch_sha);
     let mut open = match saved {
-        Some(saved) => scan_resume(state, saved)?,
-        None => open_batch(state, state_dir, &batch_sha, batch)?,
+        Some(saved) => {
+            let resumed = scan_resume(state, saved)?;
+            if let Some(ref err) = batch.owner_error {
+                tracing::warn!(%err, batch = resumed.batch, "ignoring corrupt offline hook owner file on resume");
+            } else if protected && batch.account.as_deref() != Some(resumed.account.as_str()) {
+                tracing::warn!(
+                    batch = resumed.batch,
+                    "offline hook owner file disagrees with opening record; keeping opening record owner"
+                );
+            }
+            if protected && !owner::unix_spool_uid_matches(batch, &resumed.account) {
+                tracing::warn!(
+                    batch = resumed.batch,
+                    "quarantining resumed batch whose spool uid disagrees with owner"
+                );
+                return reject_batch(state, state_dir, &resumed.account, Rejection::Untrusted);
+            }
+            resumed
+        }
+        None => {
+            let Ok(account) = owner::resolve_first_pass_account(batch, protected) else {
+                return reject_batch(state, state_dir, "", Rejection::Untrusted);
+            };
+            if protected && !owner::unix_spool_uid_matches(batch, &account) {
+                tracing::warn!(
+                    "quarantining batch whose spool uid disagrees with owner before opening"
+                );
+                return reject_batch(state, state_dir, &account, Rejection::Untrusted);
+            }
+            open_batch(state, state_dir, &batch_sha, &account, batch)?
+        }
     };
     if open.closed {
         return Ok(IngestReport::default());
     }
 
+    let account = open.account.clone();
     let todo: Vec<_> = parsed
         .valid
         .iter()
         .filter(|(line, _)| *line > open.last_line)
         .collect();
     let (now_sealing, later) = todo.split_at(todo.len().min(budget.per_pass));
+    let complete = later.is_empty();
     for chunk in now_sealing.chunks(budget.per_lock) {
         let payloads = chunk
             .iter()
-            .map(|(line, parsed)| records::decision_record(open.batch, *line, parsed))
+            .map(|(line, parsed)| records::decision_record(&account, open.batch, *line, parsed))
             .collect::<Result<Vec<_>, _>>()?;
         with_data(state, |data| {
             let last = payloads.len().saturating_sub(1);
             for (index, payload) in payloads.iter().enumerate() {
-                append_spine(data, payload, index == last)?;
+                // When closing, the summary record fsyncs this same Spine file right after.
+                append_spine(data, payload, !complete && index == last)?;
             }
             Ok(())
         })?;
@@ -296,11 +333,31 @@ fn seal_batch(
     if let Some((line, _)) = now_sealing.last() {
         open.last_line = *line;
     }
-    let complete = later.is_empty();
     open.closed = complete;
+    let tally = parsed.tally(batch.dropped_by_shim, batch.truncated);
     let summary = complete
-        .then(|| records::summary_record(open.batch, parsed.valid.len(), parsed.malformed))
+        .then(|| records::summary_record(&account, open.batch, &tally))
         .transpose()?;
+    if complete {
+        let (target_dir, dir_trust, device_id, hostname) = with_data(state, |data| {
+            Ok((
+                data.state_dir.clone(),
+                data.dir_trust,
+                data.device_id.clone(),
+                data.hostname.clone(),
+            ))
+        })?;
+        gap::record_coverage_gap(
+            &target_dir,
+            dir_trust,
+            &device_id,
+            &hostname,
+            open.batch,
+            &batch_sha,
+            &account,
+            &tally,
+        )?;
+    }
     open.scan_after = with_data(state, |data| {
         if let Some(summary) = &summary {
             append_spine(data, summary, true)?;
@@ -311,7 +368,9 @@ fn seal_batch(
             .head_state(SpoolLane::Spine)
             .map_or(open.scan_after, |(head, _, _)| head))
     })?;
-    progress::save(state_dir, &open)?;
+    if !complete {
+        progress::save(state_dir, &open)?;
+    }
     Ok(IngestReport {
         sealed: now_sealing.len(),
         remaining: later.len(),
@@ -321,17 +380,37 @@ fn seal_batch(
     })
 }
 
+fn reject_batch(
+    state: &DaemonState,
+    state_dir: &Path,
+    account: &str,
+    rejection: Rejection,
+) -> Result<IngestReport, String> {
+    claim::quarantine(state_dir)?;
+    let payload = records::rejected_record(account, rejection)?;
+    with_data(state, |data| {
+        append_spine(data, &payload, true)?;
+        checkpoint(data)
+    })?;
+    Ok(IngestReport {
+        rejected: Some(rejection),
+        ..IngestReport::default()
+    })
+}
+
 /// Seals the opening record and saves progress before any decision record names the batch.
 fn open_batch(
     state: &DaemonState,
     state_dir: &Path,
     batch_sha: &str,
+    account: &str,
     batch: &PendingBatch,
 ) -> Result<IngestProgress, String> {
-    let payload = records::open_record(batch_sha, batch)?;
+    let payload = records::open_record(account, batch_sha, batch)?;
     let seq = with_data(state, |data| append_spine(data, &payload, true))?;
     let open = IngestProgress {
         batch_sha: batch_sha.to_owned(),
+        account: account.to_owned(),
         batch: seq,
         scan_after: seq,
         last_line: 0,
@@ -342,8 +421,26 @@ fn open_batch(
 }
 
 /// Brings saved progress up to the Spine head, a page per lock hold, so records sealed after the
-/// progress was last saved are never sealed again.
+/// progress was last saved are never sealed again, and confirms `open.account` against Spine.
 fn scan_resume(state: &DaemonState, mut open: IngestProgress) -> Result<IngestProgress, String> {
+    let open_acct = with_data(state, |data| {
+        let opener = data
+            .spool
+            .read_lane_records_paginated(
+                SpoolLane::Spine,
+                open.batch.saturating_sub(1),
+                1,
+                RESUME_SCAN_PAGE_BYTES,
+            )
+            .map_err(|e| format!("GRDR-DAEM-0002: read batch opener: {e}"))?;
+        Ok(opener
+            .first()
+            .filter(|rec| rec.seq == open.batch)
+            .and_then(|rec| records::open_account(&rec.payload)))
+    })?;
+    if let Some(acct) = open_acct {
+        open.account = acct;
+    }
     loop {
         let page = with_data(state, |data| {
             data.spool

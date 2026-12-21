@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Weighted triage queue with 0.2% HMAC sampling and analyst canaries,
-//! and second-person time-bounded finding suppressions (`docs/design/18`).
+//! Weighted triage queue with 0.2% HMAC sampling and analyst canaries (`docs/design/18`).
 
 use serde::{Deserialize, Serialize};
 
-use grdr_model::FindingLifecycle;
 use grdr_review::queue::{ReviewCandidate, should_sample_lineage};
 use grdr_review::verifier::{
     ExtendedReviewSettings, ExtendedReviewSignals, compute_extended_queue_score,
@@ -24,14 +22,6 @@ pub enum TriageBucket {
     Quiet,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SuppressionStatus {
-    PendingSecondPerson,
-    Active,
-    Expired,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TriageSessionEntry {
     pub session_id: String,
@@ -40,19 +30,6 @@ pub struct TriageSessionEntry {
     pub bucket: TriageBucket,
     pub has_deterministic_threat_or_tamper: bool,
     pub is_canary: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FindingSuppression {
-    pub suppression_id: String,
-    #[serde(default)]
-    pub org_id: String,
-    pub finding_id: String,
-    pub author_id: String,
-    pub approver_id: Option<String>,
-    pub prior_lifecycle: FindingLifecycle,
-    pub expires_at_sec: i64,
-    pub status: SuppressionStatus,
 }
 
 pub(crate) fn classify_and_enqueue_session(

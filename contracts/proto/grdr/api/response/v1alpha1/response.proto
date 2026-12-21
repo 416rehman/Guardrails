@@ -6,11 +6,12 @@ syntax = "proto3";
 
 package grdr.api.response.v1alpha1;
 
+import "google/protobuf/timestamp.proto";
 import "grdr/common/v1alpha1/options.proto";
 import "grdr/common/v1alpha1/enums.proto";
 import "grdr/common/v1alpha1/resources.proto";
-import "grdr/finding/v1alpha1/finding.proto";
 import "grdr/common/v1alpha1/types.proto";
+import "grdr/finding/v1alpha1/finding.proto";
 
 // Request for ListApprovals using AIP-158 cursor pagination and AIP-160 filters.
 message ListApprovalsRequest {
@@ -183,6 +184,82 @@ message ListAuditEventsResponse {
   reserved 900 to 999;
 }
 
+// Request for ListSuppressions.
+message ListSuppressionsRequest {
+  // Optional rule identifier filter.
+  optional string rule_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Include expired suppressions when true; defaults to active only.
+  bool include_expired = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for ListSuppressions.
+message ListSuppressionsResponse {
+  // Matching scoped detection suppressions.
+  repeated grdr.finding.v1alpha1.Suppression suppressions = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Revision and ETag metadata.
+  grdr.common.v1alpha1.RevisionMeta revision = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for CreateSuppression.
+message CreateSuppressionRequest {
+  // Rule identifier to suppress.
+  string rule_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Required narrowing match scope (observable, agent type, group, or device).
+  grdr.finding.v1alpha1.SuppressionScope scope = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Required written justification.
+  string justification = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Mandatory expiry timestamp within configured maximum days.
+  google.protobuf.Timestamp expires_at = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Optional owning team or operator pseudonym; defaults to caller identity.
+  optional string owner = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Optional independent approver pseudonym.
+  optional string approver_id = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  // Optional receipt reference; server resolves raw target observable inside caller tenant.
+  optional string receipt_ref = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Response for CreateSuppression.
+message CreateSuppressionResponse {
+  // Created scoped suppression record.
+  grdr.finding.v1alpha1.Suppression suppression = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for RenewSuppression.
+message RenewSuppressionRequest {
+  // Identifier of the suppression to renew.
+  string suppression_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // New mandatory expiry timestamp within configured maximum days from now.
+  google.protobuf.Timestamp expires_at = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Required written justification for the renewal.
+  string justification = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Optional independent approver pseudonym for the renewal.
+  optional string approver_id = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_IDENTIFIER];
+  reserved 900 to 999;
+}
+
+// Response for RenewSuppression.
+message RenewSuppressionResponse {
+  // Renewed suppression record.
+  grdr.finding.v1alpha1.Suppression suppression = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
+// Request for DeleteSuppression.
+message DeleteSuppressionRequest {
+  // Identifier of the suppression to remove.
+  string suppression_id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Optional operator rationale recorded in audit logs.
+  optional string reason = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  reserved 900 to 999;
+}
+
+// Response for DeleteSuppression.
+message DeleteSuppressionResponse {}
+
 // Approvals, findings triage, incident response, emergency kill switch, and audit log queries.
 service ResponseService {
   // Lists step-up approval requests with keyset pagination. Never MCP-exposed.
@@ -258,5 +335,42 @@ service ResponseService {
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+  }
+
+  // Lists scoped, expiring detection suppressions.
+  rpc ListSuppressions(ListSuppressionsRequest) returns (ListSuppressionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (grdr.common.v1alpha1.permission) = "finding.read";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_READ;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_STANDARD;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_NONE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Creates a scoped, expiring rule suppression applied at detection time.
+  rpc CreateSuppression(CreateSuppressionRequest) returns (CreateSuppressionResponse) {
+    option (grdr.common.v1alpha1.permission) = "finding.update";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Renews an existing scoped suppression with a fresh expiry and audited reason.
+  rpc RenewSuppression(RenewSuppressionRequest) returns (RenewSuppressionResponse) {
+    option (grdr.common.v1alpha1.permission) = "finding.update";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
+  }
+
+  // Removes a scoped suppression so future matches raise findings again.
+  rpc DeleteSuppression(DeleteSuppressionRequest) returns (DeleteSuppressionResponse) {
+    option (grdr.common.v1alpha1.permission) = "finding.update";
+    option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_MUTATION;
+    option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
+    option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.mcp_exposed) = false;
   }
 }

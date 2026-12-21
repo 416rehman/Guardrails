@@ -231,19 +231,62 @@ pub mod finding {
 
     #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", default)]
+    pub struct SuppressionScope {
+        #[prost(string, optional, tag = "1")]
+        pub observable: Option<String>,
+        #[prost(string, optional, tag = "2")]
+        #[serde(alias = "agent_type")]
+        pub agent_type: Option<String>,
+        #[prost(string, optional, tag = "3")]
+        #[serde(alias = "group_id")]
+        pub group_id: Option<String>,
+        #[prost(string, optional, tag = "4")]
+        #[serde(alias = "device_id")]
+        pub device_id: Option<String>,
+    }
+
+    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase", default)]
     pub struct Suppression {
         #[prost(string, tag = "1")]
+        #[serde(alias = "suppression_id")]
         pub suppression_id: String,
         #[prost(string, tag = "2")]
+        #[serde(alias = "rule_id")]
         pub rule_id: String,
         #[prost(string, tag = "3")]
+        #[serde(alias = "scope_digest")]
         pub scope_digest: String,
         #[prost(string, tag = "4")]
         pub owner: String,
         #[prost(string, tag = "5")]
         pub justification: String,
         #[prost(message, optional, tag = "6")]
+        #[serde(alias = "expires_at")]
         pub expires_at: Option<ProtoTimestamp>,
+        #[prost(string, tag = "7")]
+        #[serde(alias = "org_id")]
+        pub org_id: String,
+        #[prost(message, optional, tag = "8")]
+        pub scope: Option<SuppressionScope>,
+        #[prost(message, optional, tag = "9")]
+        #[serde(alias = "created_at")]
+        pub created_at: Option<ProtoTimestamp>,
+        #[prost(message, optional, tag = "10")]
+        #[serde(alias = "renewed_at")]
+        pub renewed_at: Option<ProtoTimestamp>,
+        #[prost(uint32, tag = "11")]
+        #[serde(alias = "renewal_count")]
+        pub renewal_count: u32,
+        #[prost(uint64, tag = "12")]
+        #[serde(alias = "suppressed_count")]
+        pub suppressed_count: u64,
+        #[prost(message, optional, tag = "13")]
+        #[serde(alias = "last_matched_at")]
+        pub last_matched_at: Option<ProtoTimestamp>,
+        #[prost(string, optional, tag = "14")]
+        #[serde(alias = "approver_id")]
+        pub approver_id: Option<String>,
     }
 }
 

@@ -336,7 +336,72 @@ components:
           title: expires_at
           description: Mandatory expiry timestamp (suppressions never last forever).
           $ref: '#/components/schemas/google.protobuf.Timestamp'
+        orgId:
+          type: string
+          title: org_id
+          description: Owning organisation identifier.
+        scope:
+          title: scope
+          description: Explicit narrowing match scope (observable, agent type, group, or device).
+          $ref: '#/components/schemas/grdr.finding.v1alpha1.SuppressionScope'
+        createdAt:
+          title: created_at
+          description: Creation timestamp.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        renewedAt:
+          title: renewed_at
+          description: Most recent renewal timestamp, when renewed.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        renewalCount:
+          type: integer
+          title: renewal_count
+          description: Number of audited renewals recorded for this suppression.
+        suppressedCount:
+          type: string
+          title: suppressed_count
+          format: int64
+          description: Count of detection matches suppressed while active.
+        lastMatchedAt:
+          title: last_matched_at
+          description: Latest timestamp when this suppression matched a detection event.
+          $ref: '#/components/schemas/google.protobuf.Timestamp'
+        approverId:
+          type:
+            - string
+            - "null"
+          title: approver_id
+          description: Independent approver pseudonym when distinct approval is recorded.
       title: Suppression
       additionalProperties: false
-      description: Scoped, owned finding suppression record with mandatory expiration (D-54).
+      description: Scoped, owned rule suppression record with mandatory expiration (D-54).
+    grdr.finding.v1alpha1.SuppressionScope:
+      type: object
+      properties:
+        observable:
+          type:
+            - string
+            - "null"
+          title: observable
+          description: Specific file path, host, command token, or other indicator to suppress.
+        agentType:
+          type:
+            - string
+            - "null"
+          title: agent_type
+          description: Specific agent type or harness identifier.
+        groupId:
+          type:
+            - string
+            - "null"
+          title: group_id
+          description: Specific device or workspace group identifier.
+        deviceId:
+          type:
+            - string
+            - "null"
+          title: device_id
+          description: Specific endpoint device identifier.
+      title: SuppressionScope
+      additionalProperties: false
+      description: Narrowing match scope for a rule suppression; at least one field must be set.
 security: []
