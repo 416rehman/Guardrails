@@ -804,7 +804,7 @@ service InventoryService {
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
-    option (grdr.common.v1alpha1.non_replayable_secret) = true;
+    option (grdr.common.v1alpha1.no_store) = true;
   }
 
   // Revokes an active enrolment deployment key.

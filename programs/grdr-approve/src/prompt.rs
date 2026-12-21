@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use clap::ValueEnum;
 use grdr_crypto::sha256_hex;
 use grdr_model::eval::essentials_pack;
-use grdr_model::{ApprovalGrade, GrantScope, InstallProfile, PolicyRule};
+use grdr_model::{ApprovalGrade, GrantScope, InstallProfile, PolicyRule, RequesterContainment};
 use grdr_schema::special_actions::{
     SpecialActionClass, is_high_risk_action_class, special_action_class,
 };
@@ -190,6 +190,8 @@ pub struct CanonicalApprovalPrompt {
     pub reference_chars: usize,
     pub join_server_url: Option<String>,
     pub join_fingerprint: Option<String>,
+    #[serde(default)]
+    pub requested_by: RequesterContainment,
 }
 
 impl CanonicalApprovalPrompt {
@@ -487,6 +489,7 @@ pub fn build_prompt(input: &PromptInput) -> Result<CanonicalApprovalPrompt, Appr
         reference_chars: usize::try_from(limits.dialog_reference_chars).unwrap_or(usize::MAX),
         join_server_url: clean_url,
         join_fingerprint: clean_fp,
+        requested_by: RequesterContainment::Standard,
     })
 }
 

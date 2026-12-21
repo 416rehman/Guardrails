@@ -55,8 +55,7 @@ use endpoints::{
 };
 use etag::source_collection;
 use idempotency::{
-    IdempotencyCache, IdempotencyLookup, idempotency_error_response,
-    non_replayable_secret_response, replay_response, set_no_store,
+    IdempotencyCache, IdempotencyLookup, idempotency_error_response, replay_response, set_no_store,
 };
 use rate_limit::{TenantRateLimiter, attach_rate_limit_headers, rate_limited_response};
 
@@ -298,13 +297,12 @@ async fn idempotency_middleware(
 ) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    let non_replayable_secret = find_endpoint(&method, &path)
-        .is_some_and(endpoints::EndpointSpec::is_non_replayable_secret);
+    let no_store = find_endpoint(&method, &path).is_some_and(endpoints::EndpointSpec::is_no_store);
     if !requires_idempotency_key(&method, &path)
         || crate::confirm::is_preview_request(request.headers())
     {
         let mut response = next.run(request).await;
-        if non_replayable_secret {
+        if no_store {
             set_no_store(response.headers_mut());
         }
         return response;
@@ -382,8 +380,14 @@ async fn idempotency_middleware(
         } => {
             return replay_response(status, content_type, body);
         }
-        IdempotencyLookup::CompletedNoReplay => {
-            return non_replayable_secret_response();
+        IdempotencyLookup::NoStoreReplay { .. } => {
+            let mut response = idempotency_error_response(
+                "IDEMPOTENCY_REPLAY_REDACTED",
+                StatusCode::PRECONDITION_FAILED,
+                "This request already succeeded with this Idempotency-Key, and its one-time secret response cannot be shown again.",
+            );
+            set_no_store(response.headers_mut());
+            return response;
         }
         IdempotencyLookup::Miss => {}
     }
@@ -403,8 +407,8 @@ async fn idempotency_middleware(
         }
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let too_large = !non_replayable_secret
-        && resp_bytes.len() > app.limits.server.rpc.idempotency_body_max_bytes;
+    let too_large =
+        !no_store && resp_bytes.len() > app.limits.server.rpc.idempotency_body_max_bytes;
     let pre_execution_rejected = resp_parts
         .extensions
         .get::<authz::PreExecutionRejection>()
@@ -412,7 +416,7 @@ async fn idempotency_middleware(
     let abort = status.is_server_error()
         || pre_execution_rejected
         || too_large
-        || (non_replayable_secret && !status.is_success());
+        || (no_store && !status.is_success());
     let recorded = if abort {
         let freed = cache.abort(&auth.tenant_id, &composite).await;
         if too_large {
@@ -420,9 +424,9 @@ async fn idempotency_middleware(
         } else {
             freed.map_err(|_| ())
         }
-    } else if non_replayable_secret {
+    } else if no_store {
         cache
-            .finish_redacted(&auth.tenant_id, &composite, &bytes)
+            .finish_no_store(&auth.tenant_id, &composite, &bytes, status.as_u16())
             .await
             .map_err(|_| ())
     } else {
@@ -439,7 +443,7 @@ async fn idempotency_middleware(
             .map_err(|_| ())
     };
     let mut response = Response::from_parts(resp_parts, Body::from(resp_bytes));
-    if non_replayable_secret {
+    if no_store {
         set_no_store(response.headers_mut());
     }
     if recorded.is_err() {

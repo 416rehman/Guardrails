@@ -7,6 +7,7 @@ use std::future::Future;
 
 use axum::body::{Body, to_bytes};
 use axum::http::request::Parts;
+use axum::http::{HeaderValue, header};
 use axum::response::Response;
 use prost::Message;
 use serde::Serialize;
@@ -86,13 +87,14 @@ impl Call {
         F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
         Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
     {
-        let non_replayable_secret = self.desc.non_replayable_secret;
         let fail = |err: &ApiError| {
-            let mut resp = encode_connect_error(self.encoding, &self.request_id, err);
-            if non_replayable_secret {
-                crate::routes::rest::idempotency::set_no_store(resp.headers_mut());
+            let mut response = encode_connect_error(self.encoding, &self.request_id, err);
+            if self.desc.no_store {
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             }
-            resp
+            response
         };
 
         let bytes = match to_bytes(body, usize::MAX).await {
@@ -127,7 +129,13 @@ impl Call {
             &canonical_bytes,
             &req_msg,
         ) {
-            return preview_res.unwrap_or_else(|err| fail(&err));
+            let mut response = preview_res.unwrap_or_else(|err| fail(&err));
+            if self.desc.no_store {
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            }
+            return response;
         }
 
         let mut replay = Replay::Untracked;
@@ -309,7 +317,7 @@ impl Execution {
             .await;
         let abort_replay = outcome
             .as_ref()
-            .is_err_and(|f| f.should_abort_replay() || call.desc.non_replayable_secret);
+            .is_err_and(ExecuteFailure::should_abort_replay);
         let mut response = match outcome {
             Ok((resp_msg, rev)) => encode_connect_response(
                 enc,
@@ -321,8 +329,10 @@ impl Execution {
             ),
             Err(failure) => encode_connect_error(enc, &call.request_id, &failure.into_error()),
         };
-        if call.desc.non_replayable_secret {
-            crate::routes::rest::idempotency::set_no_store(response.headers_mut());
+        if call.desc.no_store {
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
         match replay {
             Replay::Record { composite, request } => {
@@ -330,12 +340,10 @@ impl Execution {
                     .finish_replay(
                         &state.limits,
                         &call.auth,
-                        call.desc,
-                        contract::ReplayFinish {
-                            composite: &composite,
-                            request: &request,
-                            abort: abort_replay,
-                        },
+                        &composite,
+                        &request,
+                        call.desc.no_store,
+                        abort_replay,
                         response,
                     )
                     .await

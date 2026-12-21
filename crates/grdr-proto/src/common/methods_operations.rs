@@ -17,8 +17,8 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: OPERATIONS_SVC,
@@ -30,8 +30,8 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: OPERATIONS_SVC,
@@ -43,8 +43,8 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: OPERATIONS_SVC,
@@ -56,7 +56,7 @@ pub const OPERATIONS_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     },
 ];

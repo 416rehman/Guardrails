@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use grdr_messages::{AgentNoticeInput, AgentVerb, NextStepKind, build_block_card};
-use grdr_model::ActionClass;
 use grdr_model::eval::essentials_pack;
+use grdr_model::{ActionClass, RequesterContainment};
 use grdr_schema::setup::{FactReading, SetupFact, SetupLists, SetupPersona};
 use grdr_strings::{Locale, MessageKey, lookup, lookup_by_id, sanitize_untrusted_text};
 use jiff::civil::{Date, Weekday};
@@ -45,6 +45,8 @@ pub struct NotificationCandidate {
     pub reference: String,
     pub is_shown_in_prompt: bool,
     pub rule_title: String,
+    #[serde(default)]
+    pub requested_by: RequesterContainment,
 }
 
 pub(crate) type ReceiptProjection = (
@@ -69,8 +71,12 @@ pub fn coalesce_notifications(candidates: &[NotificationCandidate]) -> Vec<Notif
             NotificationKind::ActionBlocked => "block",
             NotificationKind::DaemonHealth => "health",
         };
+        let origin_tag = match item.requested_by {
+            RequesterContainment::Standard => "standard",
+            RequesterContainment::Contained => "contained",
+        };
         let key = format!(
-            "{kind_tag}:{}:{}:{}",
+            "{kind_tag}:{origin_tag}:{}:{}:{}",
             item.rule_id, item.target_digest, item.session_id
         );
         if let Some(existing) = grouped.get_mut(&key) {
@@ -78,6 +84,11 @@ pub fn coalesce_notifications(candidates: &[NotificationCandidate]) -> Vec<Notif
             continue;
         }
         let title_key = match item.kind {
+            NotificationKind::ApprovalWaiting
+                if item.requested_by == RequesterContainment::Contained =>
+            {
+                MessageKey::UiNoticeApprovalWaitingSandboxed
+            }
             NotificationKind::ApprovalWaiting => MessageKey::UiNoticeApprovalWaiting,
             NotificationKind::ActionBlocked => MessageKey::UiNoticeActionBlocked,
             NotificationKind::DaemonHealth => MessageKey::UiNoticeServiceCondition,

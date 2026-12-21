@@ -125,6 +125,12 @@ impl DeviceKeySupportStatus {
 }
 
 impl SupportContract {
+    /// Whether a WSL release (`wsl --version`) is new enough for the Windows sensor.
+    #[must_use]
+    pub const fn supports_wsl_release(&self, release: SemVer) -> bool {
+        release.major >= self.platform.windows_wsl_min_major
+    }
+
     pub fn requires_verified_tls(&self, profile: &str) -> Result<bool, CompatError> {
         self.profile_tls.get(profile).copied().ok_or_else(|| {
             CompatError::InvalidSupportContract(format!(

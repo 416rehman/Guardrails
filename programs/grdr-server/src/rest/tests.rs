@@ -252,7 +252,7 @@ async fn openapi_etag_conditional_get_guard_and_idempotency() {
     assert!(!String::from_utf8_lossy(&r2_bytes).contains(&issued_token));
     let r2_json: Value = serde_json::from_slice(&r2_bytes).unwrap();
     assert_eq!(r2_json["code"], "failed_precondition");
-    assert_eq!(r2_json["reason"], "IDEMPOTENCY_RESPONSE_NOT_REPLAYABLE");
+    assert_eq!(r2_json["reason"], "IDEMPOTENCY_REPLAY_REDACTED");
 
     let r_conflict = oneshot_confirmed(
         &app,

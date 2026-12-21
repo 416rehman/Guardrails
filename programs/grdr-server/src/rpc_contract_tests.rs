@@ -25,6 +25,8 @@ use crate::store::{AppState, StorageBackend};
 
 #[path = "rpc_contract_hardening_tests.rs"]
 mod hardening;
+#[path = "rpc_service_account_tests.rs"]
+mod service_accounts;
 #[path = "rpc_suppressed_addresses_tests.rs"]
 mod suppressed_addresses;
 
@@ -357,7 +359,7 @@ async fn idempotency_key_deduplicates_secret_creation_without_storing_or_replayi
 
     let replay = call(&app, CONSOLE_TOK, CREATE_KEY, create.clone(), &keyed).await;
     assert_eq!(replay.status, StatusCode::PRECONDITION_FAILED);
-    assert_eq!(reason(&replay), "IDEMPOTENCY_RESPONSE_NOT_REPLAYABLE");
+    assert_eq!(reason(&replay), "IDEMPOTENCY_REPLAY_REDACTED");
     assert_eq!(
         replay.headers.get(header::CACHE_CONTROL),
         Some(&axum::http::HeaderValue::from_static("no-store"))

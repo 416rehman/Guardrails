@@ -20,8 +20,8 @@ macro_rules! ext_rpc {
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: $mcp,
+            no_store: false,
             collection: $col,
-            non_replayable_secret: false,
         }
     };
 }

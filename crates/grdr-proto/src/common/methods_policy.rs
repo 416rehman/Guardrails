@@ -17,8 +17,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::Packs),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -30,8 +30,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::Packs),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -43,8 +43,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::Packs),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -56,8 +56,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::Typed,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::Packs),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -69,8 +69,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Critical,
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::Packs),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -82,8 +82,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Bulk,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -95,8 +95,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::BrowserPolicies),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -108,8 +108,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::BrowserPolicies),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -121,8 +121,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::Packs),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -134,8 +134,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::Consequence,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::Packs),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -147,8 +147,8 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::Typed,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::Packs),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: POLICY_SVC,
@@ -160,7 +160,7 @@ pub const POLICY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Critical,
         confirm: ConfirmClass::Typed,
         mcp_exposed: false,
+        no_store: false,
         collection: Some(CollectionKind::Packs),
-        non_replayable_secret: false,
     },
 ];

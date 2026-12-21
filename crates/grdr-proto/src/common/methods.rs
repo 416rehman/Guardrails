@@ -24,11 +24,11 @@ pub struct MethodDescriptor {
     pub rate_class: RateClass,
     pub confirm: ConfirmClass,
     pub mcp_exposed: bool,
+    /// Responses carry one-time secrets and must never be cached or replayed.
+    pub no_store: bool,
     /// The collection a read returns, or the one a mutation writes: its revision is the etag an
     /// `If-Match` on the mutation names (AIP-154).
     pub collection: Option<CollectionKind>,
-    /// True when the response carries a one-time secret that must never be stored for replay.
-    pub non_replayable_secret: bool,
 }
 
 macro_rules! rpc {
@@ -47,7 +47,7 @@ macro_rules! rpc {
             false
         )
     };
-    ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr, $secret:expr) => {
+    ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr, $no_store:expr) => {
         MethodDescriptor {
             service: $svc,
             method: $name,
@@ -58,8 +58,8 @@ macro_rules! rpc {
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: $mcp,
+            no_store: $no_store,
             collection: $col,
-            non_replayable_secret: $secret,
         }
     };
 }

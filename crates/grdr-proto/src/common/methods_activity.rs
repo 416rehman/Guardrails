@@ -19,8 +19,8 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: true,
+        no_store: false,
         collection: Some(CollectionKind::Sessions),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -32,8 +32,8 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::None,
         mcp_exposed: true,
+        no_store: false,
         collection: Some(CollectionKind::Sessions),
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -45,8 +45,8 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -58,8 +58,8 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -71,8 +71,8 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     },
     MethodDescriptor {
         service: SESSION_SVC,
@@ -84,8 +84,8 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     },
     read(
         ACTIVITY_SVC,
@@ -205,8 +205,8 @@ const fn read(
         rate_class,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     }
 }
 
@@ -221,7 +221,7 @@ const fn write(method: &'static str, path: &'static str) -> MethodDescriptor {
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
-        non_replayable_secret: false,
     }
 }

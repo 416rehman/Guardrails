@@ -1684,10 +1684,7 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
         StatusCode::PRECONDITION_FAILED,
         "{body_no_replay}"
     );
-    assert_eq!(
-        error_reason(&body_no_replay),
-        "IDEMPOTENCY_RESPONSE_NOT_REPLAYABLE"
-    );
+    assert_eq!(error_reason(&body_no_replay), "IDEMPOTENCY_REPLAY_REDACTED");
     assert_eq!(hdr_no_replay.get("cache-control").unwrap(), "no-store");
 
     // Retrying a replayable confirmation-gated RPC with the same consumed nonce + Idempotency-Key
