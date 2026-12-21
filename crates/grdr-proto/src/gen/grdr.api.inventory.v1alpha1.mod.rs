@@ -66,6 +66,11 @@ pub mod __buffa {
         reg.register_json_any(super::__LIST_INTEGRATIONS_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__CHECK_INTEGRATION_READINESS_REQUEST_JSON_ANY);
         reg.register_json_any(super::__CHECK_INTEGRATION_READINESS_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__SUPPRESSED_ADDRESS_JSON_ANY);
+        reg.register_json_any(super::__LIST_SUPPRESSED_ADDRESSES_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__LIST_SUPPRESSED_ADDRESSES_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__DELETE_SUPPRESSED_ADDRESS_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__DELETE_SUPPRESSED_ADDRESS_RESPONSE_JSON_ANY);
     }
 }
 #[doc(inline)]
