@@ -386,17 +386,17 @@ fn protected_dropbox_root_direct_drop_attributes_to_claim_file_owner() {
 
     let sealed = fx.of_type(RECORD_TYPE);
     assert_eq!(sealed.len(), 1);
-    let account = sealed[0]["account"].as_str().expect("account string");
+    let owner_key = sealed[0]["account"].as_str().expect("owner key string");
     let prefix = if cfg!(unix) { "u-" } else { "s-" };
     assert!(
-        account.starts_with(prefix),
-        "direct drop must attribute to claim file owner, got {account:?}"
+        owner_key.starts_with(prefix),
+        "direct drop must attribute to claim file owner with expected prefix"
     );
-    assert_eq!(fx.of_type(SUMMARY_TYPE)[0]["account"], account);
+    assert_eq!(fx.of_type(SUMMARY_TYPE)[0]["account"], owner_key);
     assert!(
         offline_findings(&fx)[0]
             .summary
-            .ends_with(&format!("account={account}"))
+            .ends_with(&format!("account={owner_key}"))
     );
     let _ = std::fs::remove_dir_all(&fx.base);
 }
