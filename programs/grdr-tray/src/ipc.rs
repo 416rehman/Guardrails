@@ -127,6 +127,7 @@ pub fn poll_daemon_or_offline(
                     reference: "daemon-offline".to_owned(),
                     is_shown_in_prompt: false,
                     rule_title: say(detect_locale(), MessageKey::UiNoticeServiceUnreachable, &[]),
+                    requested_by: grdr_model::RequesterContainment::Standard,
                 }],
                 daemon_connected: false,
             }
@@ -290,6 +291,7 @@ fn query_daemon_snapshot(
             reference: approval.request.id.clone(),
             is_shown_in_prompt: false,
             rule_title: approval.request.rule_title.clone(),
+            requested_by: approval.requested_by,
         })
         .collect();
     for r in raw_receipts {
@@ -311,6 +313,7 @@ fn query_daemon_snapshot(
                 reference: r.receipt_id.clone(),
                 is_shown_in_prompt: false,
                 rule_title: rule_title_in(locale, &rules, &rule_id),
+                requested_by: grdr_model::RequesterContainment::Standard,
             });
         }
         receipts.push(LiveReceiptInput {

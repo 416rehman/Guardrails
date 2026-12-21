@@ -299,6 +299,7 @@ pub fn hydrate_from_live(app: &mut AppVm, input: LiveSyncInput) {
                 target_quoted: sanitize_untrusted_text(&request.target),
                 required_grade: crate::approval_grade_label(locale, request.required_grade),
                 expires_at: Some(expires_at),
+                requested_by: approval.requested_by,
             })
         })
         .collect();

@@ -10,8 +10,8 @@ use grdr_crypto::{encode_lower_hex, sha256_digest};
 use crate::IntelError;
 use crate::record::{GrdrIntelId, IntelObservable, ObservableKind};
 use crate::validators::{
-    canonicalize_strict_dns_domain, validate_cve_syntax, validate_http_https_url,
-    validate_sha256_syntax,
+    canonicalize_strict_dns_domain, validate_cve_syntax, validate_ghsa_syntax,
+    validate_http_https_url, validate_purl_syntax, validate_sha256_syntax,
 };
 
 pub(crate) fn fallback_stix_id(
@@ -48,7 +48,10 @@ pub(crate) fn stix_pattern_for_observable(obs: &IntelObservable) -> Option<Strin
                 Some(format!("[ipv4-addr:value = '{escaped}']"))
             }
         }
-        _ => None,
+        ObservableKind::PackagePurl => Some(format!("[x-grdr-purl:value = '{escaped}']")),
+        ObservableKind::Cve => Some(format!("[x-grdr-cve:value = '{escaped}']")),
+        ObservableKind::Ghsa => Some(format!("[x-grdr-ghsa:value = '{escaped}']")),
+        ObservableKind::SignerFingerprint => Some(format!("[x-grdr-signer:value = '{escaped}']")),
     }
 }
 
@@ -106,6 +109,10 @@ pub(crate) fn parse_stix_pattern(pattern: &str) -> Result<IntelObservable, Intel
             }
             ObservableKind::IpAddress
         }
+        "x-grdr-purl:value" => ObservableKind::PackagePurl,
+        "x-grdr-cve:value" => ObservableKind::Cve,
+        "x-grdr-ghsa:value" => ObservableKind::Ghsa,
+        "x-grdr-signer:value" => ObservableKind::SignerFingerprint,
         _ => {
             return Err(IntelError::CodecParse(
                 "unsupported STIX pattern observable".into(),
@@ -189,7 +196,19 @@ pub(crate) fn validate_observable_value(kind: ObservableKind, val: &str) -> Resu
         ObservableKind::Cve => {
             validate_cve_syntax(val).map_err(|msg| IntelError::CodecParse(msg.into()))?;
         }
-        _ => {}
+        ObservableKind::Ghsa => {
+            validate_ghsa_syntax(val).map_err(|msg| IntelError::CodecParse(msg.into()))?;
+        }
+        ObservableKind::PackagePurl => {
+            validate_purl_syntax(val).map_err(|msg| IntelError::CodecParse(msg.into()))?;
+        }
+        ObservableKind::SignerFingerprint => {
+            if val != val.trim() || val.chars().any(char::is_whitespace) {
+                return Err(IntelError::CodecParse(
+                    "invalid signer fingerprint observable".into(),
+                ));
+            }
+        }
     }
     Ok(())
 }

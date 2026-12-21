@@ -13,11 +13,11 @@ use grdr_ports::{
 
 use crate::s3_config::{S3BlobConfig, S3LifecycleMode};
 use crate::s3_http::{S3HttpClient, S3HttpMethod, S3HttpRequest, S3HttpResponse, S3ResponseStatus};
-use crate::s3_xml::{
-    parse_lifecycle_present, parse_list_objects_v2, parse_s3_error, parse_versioning_status,
-};
+use crate::s3_list::sanitize_error_text;
+use crate::s3_xml::{parse_lifecycle_present, parse_s3_error, parse_versioning_status};
 
-const MAX_LIST_PAGES: usize = 1_000;
+const MAX_ERROR_CODE_CHARS: usize = 64;
+const MAX_ERROR_MSG_CHARS: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3ConformanceReport {
@@ -125,7 +125,7 @@ impl S3BlobStore {
         }
     }
 
-    fn list_prefix_key(&self, org: &OrgId, prefix: &TenantRelPath) -> String {
+    pub(crate) fn list_prefix_key(&self, org: &OrgId, prefix: &TenantRelPath) -> String {
         let base = if prefix.as_str().is_empty() {
             format!("org={}/", org.as_str())
         } else {
@@ -139,7 +139,7 @@ impl S3BlobStore {
         }
     }
 
-    fn strip_org_prefix(&self, org: &OrgId, key: &str) -> Option<String> {
+    pub(crate) fn strip_org_prefix(&self, org: &OrgId, key: &str) -> Option<String> {
         let root_prefix = self.http.config().normalized_prefix();
         let expected_org = format!("org={}/", org.as_str());
         let after_root = if root_prefix.is_empty() {
@@ -373,68 +373,7 @@ impl BlobPort for S3BlobStore {
         ctx: &TenantCtx,
         prefix: &TenantRelPath,
     ) -> Result<Vec<BlobMetadata>, CodedError> {
-        let mut out = Vec::new();
-        for org in ctx.organisation_ids() {
-            let s3_prefix = self.list_prefix_key(org, prefix);
-            let mut continuation: Option<String> = None;
-            let mut completed = false;
-            for _page in 0..MAX_LIST_PAGES {
-                let mut query = vec![
-                    ("list-type".into(), "2".into()),
-                    ("prefix".into(), s3_prefix.clone()),
-                ];
-                if let Some(ref token) = continuation {
-                    query.push(("continuation-token".into(), token.clone()));
-                }
-                let resp = self.http.execute(S3HttpRequest {
-                    method: S3HttpMethod::Get,
-                    key: None,
-                    query,
-                    extra_headers: Vec::new(),
-                    body: Vec::new(),
-                })?;
-                if resp.status.is_error() {
-                    return Err(s3_status_error("ListObjectsV2", &resp));
-                }
-                let xml = String::from_utf8_lossy(&resp.body);
-                let page = parse_list_objects_v2(&xml)?;
-                for entry in page.entries {
-                    let Some(rel_str) = self.strip_org_prefix(org, &entry.key) else {
-                        continue;
-                    };
-                    if let Ok(rel_path) = TenantRelPath::parse(&rel_str) {
-                        out.push(BlobMetadata {
-                            path: TenantPath::for_org(org.clone(), rel_path),
-                            size_bytes: entry.size_bytes,
-                            version_id: Some(entry.etag.clone()),
-                            etag: entry.etag,
-                            updated_at_ms: entry.last_modified_ms,
-                        });
-                    }
-                }
-                if !page.is_truncated {
-                    completed = true;
-                    break;
-                }
-                let Some(next_token) = page.next_continuation_token else {
-                    return Err(CodedError::new(
-                        CODE_BLOB_IO,
-                        "S3 ListObjectsV2 reported IsTruncated=true without NextContinuationToken.",
-                        "Inspect S3 ListObjectsV2 response integrity.",
-                    ));
-                };
-                continuation = Some(next_token);
-            }
-            if !completed {
-                return Err(CodedError::new(
-                    CODE_BLOB_IO,
-                    format!("S3 ListObjectsV2 exceeded {MAX_LIST_PAGES} pages without finishing."),
-                    "Narrow list prefix or check S3 bucket continuation loop.",
-                ));
-            }
-        }
-        out.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(out)
+        self.list_entries(ctx, prefix, false)
     }
 
     fn delete(&self, ctx: &SingleCtx, path: &TenantPath) -> Result<bool, CodedError> {
@@ -505,7 +444,11 @@ pub(crate) fn s3_status_error(op: &str, resp: &S3HttpResponse) -> CodedError {
     let body_text = String::from_utf8_lossy(&resp.body);
     let code = resp.status.code();
     let detail = match parse_s3_error(&body_text) {
-        Some(err) => format!("{op} failed (HTTP {code}, {}): {}", err.code, err.message),
+        Some(err) => {
+            let err_code = sanitize_error_text(&err.code, MAX_ERROR_CODE_CHARS);
+            let err_msg = sanitize_error_text(&err.message, MAX_ERROR_MSG_CHARS);
+            format!("{op} failed (HTTP {code}, {err_code}): {err_msg}")
+        }
         None => format!("{op} failed with HTTP status {code}"),
     };
     CodedError::new(

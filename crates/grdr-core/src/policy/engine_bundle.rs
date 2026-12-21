@@ -23,13 +23,18 @@ use super::layers::{EffectiveLayerRule, LayerRuleEntry, PolicyLayerSpec, merge_p
 use super::lint::extract_policy_actions;
 use super::render::{parse_optional_final, parse_optional_mode};
 use super::request_ctx::agent_entity_id;
+use super::schedule::{
+    ScheduleWindowCatalog, default_schedule_window_catalog, merge_layer_windows,
+    validate_bundle_schedule_windows,
+};
 
-pub(crate) type CompiledBundleParts = (
-    Vec<PolicyPack>,
-    CompiledPolicyBundle,
-    InterestSet,
-    BTreeMap<String, EffectiveLayerRule>,
-);
+pub(crate) struct CompiledBundleParts {
+    pub(crate) effective_packs: Vec<PolicyPack>,
+    pub(crate) compiled: CompiledPolicyBundle,
+    pub(crate) interest: InterestSet,
+    pub(crate) layer_overrides: BTreeMap<String, EffectiveLayerRule>,
+    pub(crate) schedule_windows: ScheduleWindowCatalog,
+}
 
 pub(crate) fn compute_bundle_hash_parts(
     packs: &[PolicyPack],
@@ -67,7 +72,15 @@ pub(crate) fn compute_bundle_hash_parts(
     }
     buf.push_str(&format!("L{};", layers.len()));
     for spec in layers {
-        buf.push_str(&format!("{:?}:E{};", spec.layer, spec.entries.len()));
+        buf.push_str(&format!(
+            "{:?}:E{}:W{};",
+            spec.layer,
+            spec.entries.len(),
+            spec.schedule_windows.len()
+        ));
+        for window in &spec.schedule_windows {
+            push_len(&mut buf, &window.canonical());
+        }
         for e in &spec.entries {
             push_len(&mut buf, &e.rule_id);
             push_len(&mut buf, e.mode.label());
@@ -131,7 +144,11 @@ pub(crate) fn verify_bundle_contents(bundle: &VerifiedBundle) -> Result<(), Poli
             }
         }
     }
+    validate_bundle_schedule_windows(&bundle.bundle_id, &bundle.layers)?;
     for layer in &bundle.layers {
+        for window in &layer.schedule_windows {
+            bundle_bytes = bundle_bytes.saturating_add(window.canonical().len());
+        }
         for entry in &layer.entries {
             bundle_bytes = bundle_bytes.saturating_add(entry.rule_id.len());
             for item in entry.protect_list.iter().chain(entry.allow_list.iter()) {
@@ -263,12 +280,14 @@ pub(crate) fn compile_verified_bundle(
         all_layers.push(PolicyLayerSpec {
             layer: LayerKind::Provider,
             entries: provider_entries,
+            schedule_windows: Vec::new(),
         });
     }
     if !base_entries.is_empty() {
         all_layers.push(PolicyLayerSpec {
             layer: base_layer,
             entries: base_entries,
+            schedule_windows: Vec::new(),
         });
     }
     all_layers.extend(bundle.layers.iter().cloned());
@@ -304,21 +323,27 @@ pub(crate) fn compile_verified_bundle(
         },
         now,
     )?;
+    let schedule_windows = merge_layer_windows(default_schedule_window_catalog()?, &bundle.layers)?;
     let layers_hash = merged_layers
         .as_ref()
         .map_or("none", |l| l.effective_hash.as_str());
-    let combined = format!(
-        "{}:{}:{:?}:{:?}:{}:{:?}",
-        compiled.effective_hash,
-        layers_hash,
-        bundle.identity_mode,
-        bundle.host_profile,
-        bundle.user_timelock_enabled,
-        bundle.device_max_grade,
-    );
+    let mut combined = String::new();
+    push_len(&mut combined, &compiled.effective_hash);
+    push_len(&mut combined, layers_hash);
+    push_len(&mut combined, &schedule_windows.canonical());
+    push_len(&mut combined, &format!("{:?}", bundle.identity_mode));
+    push_len(&mut combined, &format!("{:?}", bundle.host_profile));
+    push_len(&mut combined, &bundle.user_timelock_enabled.to_string());
+    push_len(&mut combined, &format!("{:?}", bundle.device_max_grade));
     compiled.effective_hash = domain_sha256_hex("grdr.bundle.effective.v1", combined.as_bytes());
     let interest = derive_interest_set(&effective_packs);
-    Ok((effective_packs, compiled, interest, layer_overrides))
+    Ok(CompiledBundleParts {
+        effective_packs,
+        compiled,
+        interest,
+        layer_overrides,
+        schedule_windows,
+    })
 }
 
 pub(crate) fn profile_layer(profile: InstallProfile) -> LayerKind {

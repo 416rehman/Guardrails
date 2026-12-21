@@ -966,6 +966,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: None,
                 }],
+                schedule_windows: Vec::new(),
             },
             PolicyLayerSpec {
                 layer: LayerKind::User,
@@ -977,6 +978,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: None,
                 }],
+                schedule_windows: Vec::new(),
             },
         ];
         let merged = merge_policy_layers(&layers);
@@ -2033,6 +2035,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: None,
                 }],
+                schedule_windows: Vec::new(),
             },
             PolicyLayerSpec {
                 layer: LayerKind::User,
@@ -2044,6 +2047,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: None,
                 }],
+                schedule_windows: Vec::new(),
             },
         ];
         assert!(matches!(
@@ -2061,6 +2065,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                     allow_list: BTreeSet::new(),
                     timelock_seconds: Some(0),
                 }],
+                schedule_windows: Vec::new(),
             }]),
             Err(PolicyError::LayerViolation { .. })
         ));
@@ -2076,6 +2081,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                         allow_list: BTreeSet::new(),
                         timelock_seconds: None,
                     }],
+                    schedule_windows: Vec::new(),
                 },
                 PolicyLayerSpec {
                     layer: LayerKind::User,
@@ -2087,6 +2093,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                         allow_list: BTreeSet::new(),
                         timelock_seconds: None,
                     }],
+                    schedule_windows: Vec::new(),
                 },
             ]),
             Err(PolicyError::LayerViolation { .. })
@@ -2412,6 +2419,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 allow_list: BTreeSet::new(),
                 timelock_seconds: None,
             }],
+            schedule_windows: Vec::new(),
         };
         let multi_packs = vec![base.clone(), agents_pack.clone()];
         let multi_hash = VerifiedBundle::compute_bundle_hash(
@@ -2512,6 +2520,7 @@ forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource) wh
                 allow_list: BTreeSet::from(["/etc/safe/**".into()]),
                 timelock_seconds: None,
             }],
+            schedule_windows: Vec::new(),
         };
         let p_packs = vec![base.clone(), prot_pack];
         let p_hash = VerifiedBundle::compute_bundle_hash(
