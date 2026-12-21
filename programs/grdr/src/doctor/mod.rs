@@ -978,6 +978,7 @@ mod tests {
         };
         let processes = MockProcesses(Vec::new());
 
+        let install = plain_install();
         let tier1_ctx = DoctorProbeContext {
             requested_profile: InstallProfile::Protected,
             detected_profile: InstallProfile::Protected,
@@ -990,6 +991,7 @@ mod tests {
             install_apply: None,
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &tls,
             telemetry_reader: &non_win,
