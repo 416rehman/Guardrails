@@ -11,6 +11,16 @@ use crate::ComplyError;
 use crate::holds::validate_dual_approvers;
 use crate::retention::PrivacyCeilingProfile;
 
+pub const DEFAULT_MIN_APPROVERS: usize = 2;
+pub const WORKS_COUNCIL_MIN_APPROVERS: usize = 3;
+
+pub const fn required_quorum_count(profile: PrivacyCeilingProfile) -> usize {
+    match profile {
+        PrivacyCeilingProfile::WorksCouncil => WORKS_COUNCIL_MIN_APPROVERS,
+        _ => DEFAULT_MIN_APPROVERS,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoApproverQuorumPolicy {
     pub profile: PrivacyCeilingProfile,
@@ -54,13 +64,18 @@ pub fn validate_works_council_quorum(
                     .into(),
             });
         }
-        let has_co_approver = distinct
+        let co_approver_count = distinct
             .iter()
-            .any(|a| norm_group.contains(&a.trim().to_ascii_lowercase()));
-        if !has_co_approver {
+            .filter(|a| norm_group.contains(&a.trim().to_ascii_lowercase()))
+            .count();
+        let non_co_approver_count = distinct.len().saturating_sub(co_approver_count);
+        if co_approver_count == 0
+            || non_co_approver_count < DEFAULT_MIN_APPROVERS
+            || distinct.len() < WORKS_COUNCIL_MIN_APPROVERS
+        {
             return Err(ComplyError::InvalidHold {
                 hold_id: operation_id.to_owned(),
-                detail: "works-council quorum requires at least one co_approver_group member"
+                detail: "works-council quorum requires two distinct approvers plus a co_approver_group member (three distinct approvers total)"
                     .into(),
             });
         }
