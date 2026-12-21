@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_detect::parse_detect;
+pub use crate::limits_detect::{DetectLimits, DetectTuningLimits};
 use std::sync::OnceLock;
 
 use crate::limits_airgap::parse_airgap;
@@ -59,6 +61,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         airgap: parse_airgap(&sections)?,
         updater: parse_updater(&sections)?,
         egress: parse_egress(&sections)?,
+        detect: parse_detect(&sections)?,
         cli: crate::limits_cli::parse_cli(&sections)?,
         activity: crate::limits_activity::parse_activity(&sections)?,
         filter: crate::limits_filter::parse_filter_limits(&sections)?,

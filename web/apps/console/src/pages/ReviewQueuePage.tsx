@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Device, type ReviewBucket, type ReviewCluster, type ReviewQueueResponse } from "@grdr/api";
@@ -65,12 +67,26 @@ export function ReviewQueuePage({
   ) {
     setPhase({ kind: "busy", clusterId: cluster.id });
     try {
-      await api.decideReviewCluster({
-        id: cluster.id,
-        decision,
-        target_mode: decision === "promote" ? cluster.suggested_mode : undefined,
-        note: `${decision} from Review Queue`,
-      });
+      if (decision === "suppress") {
+        const expires = new Date(Date.now() + (30 * 86_400 - 60) * 1000);
+        await api.createSuppression({
+          rule_id: cluster.rule_id,
+          receipt_ref: cluster.receipt_ref || undefined,
+          scope: {
+            agent_type: cluster.agent_name?.trim() || undefined,
+            device_id: cluster.device_id?.trim() || undefined,
+          },
+          justification: "Suppressed from Review Queue",
+          expires_at: expires.toISOString(),
+        });
+      } else {
+        await api.decideReviewCluster({
+          id: cluster.id,
+          decision,
+          target_mode: decision === "promote" ? cluster.suggested_mode : undefined,
+          note: `${decision} from Review Queue`,
+        });
+      }
       setPhase({
         kind: "ok",
         message: `Recorded decision (${decision}) for ${cluster.rule_title}.`,

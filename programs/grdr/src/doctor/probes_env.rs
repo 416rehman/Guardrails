@@ -209,6 +209,7 @@ pub fn probe_net(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
         allow_patterns: ctx.allow_patterns.to_vec(),
         mirrors: Vec::new(),
         update_sources: Vec::new(),
+        endpoints: grdr_wire::install_settings::InstallEndpoints::default(),
         server_origin: enrolled_server.as_ref().map(|(url, _)| url.clone()),
         export_sinks: Vec::new(),
         updates_enabled: ctx.install_config.updates_enabled.unwrap_or(true),
