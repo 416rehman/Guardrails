@@ -407,10 +407,10 @@ mod tests {
             uuid::Uuid::now_v7().simple()
         );
         #[cfg(not(windows))]
-        let endpoint = missing_dir
-            .join("S-1-5-21-999-missing.sock")
-            .display()
-            .to_string();
+        let endpoint = format!(
+            "/run/grdr-acp-missing-{}/S-1-5-21-999-missing.sock",
+            uuid::Uuid::now_v7().simple()
+        );
         let client = PeerDaemonClient::new(Profile::User, Some(endpoint), Some(missing_dir), 100)
             .expect("client constructs");
         let receipt = client
