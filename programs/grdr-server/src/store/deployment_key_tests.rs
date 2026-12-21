@@ -324,16 +324,19 @@ async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
     );
     assert_eq!(
         state
-            .decide_approval(
+            .decide_approval_inner(
                 DEFAULT_TENANT,
                 "apr-missing",
-                "",
                 grdr_model::DecideApprovalInput {
                     approve: false,
                     scope: None,
                     note: None,
                     actor: None,
                 },
+                "",
+                None,
+                None,
+                |_| Ok(()),
             )
             .await
             .expect_err("blank approval actor")
