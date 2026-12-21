@@ -25,6 +25,8 @@ use crate::store::{AppState, StorageBackend};
 
 #[path = "rpc_contract_hardening_tests.rs"]
 mod hardening;
+#[path = "rpc_suppressed_addresses_tests.rs"]
+mod suppressed_addresses;
 
 const ALPHA_TOK: &str = "alpha-admin-token";
 const ALPHA_RESPONDER_TOK: &str = "alpha-responder-token";
@@ -1963,7 +1965,7 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         );
         let rev_body = rev_denied.body.to_string();
         assert!(
-            rev_body.contains("GRDR-API-0404") && !rev_body.contains(&ep.id),
+            rev_body.contains(grdr_model::error::CODE_NOT_FOUND) && !rev_body.contains(&ep.id),
             "{tok}: {rev_body}"
         );
         let reenrol_denied = call(
@@ -1982,7 +1984,8 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
         );
         let reenrol_body = reenrol_denied.body.to_string();
         assert!(
-            reenrol_body.contains("GRDR-API-0404") && !reenrol_body.contains(&ep.id),
+            reenrol_body.contains(grdr_model::error::CODE_NOT_FOUND)
+                && !reenrol_body.contains(&ep.id),
             "{tok}: {reenrol_body}"
         );
     }

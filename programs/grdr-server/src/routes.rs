@@ -154,6 +154,14 @@ pub(crate) fn try_build_console_router_with_federation(
             post(rpc::device_admission::release_device),
         )
         .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/ListSuppressedAddresses",
+            post(rpc::suppressed_addresses::list_suppressed_addresses),
+        )
+        .route(
+            "/grdr.api.inventory.v1alpha1.InventoryService/DeleteSuppressedAddress",
+            post(rpc::suppressed_addresses::delete_suppressed_address),
+        )
+        .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/AllowDeviceReenrolment",
             post(rpc::device_keys::allow_device_reenrolment),
         )
