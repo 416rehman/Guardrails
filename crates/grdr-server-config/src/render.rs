@@ -149,6 +149,8 @@ pub fn is_unconfigured_defaults(path: &Path, trust: BootFileTrust<'_>) -> Result
         && parsed.storage.object_store.bucket.is_none()
         && parsed.storage.object_store.backup_bucket.is_none()
         && parsed.storage.object_store.region.is_none()
+        && parsed.storage.object_store.prefix.is_none()
+        && parsed.storage.object_store.credentials_file.is_none()
         && parsed.storage.object_store.path_style.is_none();
     let tls_empty = parsed.tls.cert_file.is_none()
         && parsed.tls.key_file.is_none()

@@ -507,7 +507,7 @@ path = "programs/grdr-server/src/store/connect_mdm.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
 values = ["Guardrails"]
-count = 6
+count = 4
 
 [[allow]]
 path = "programs/grdr-server/src/store/surfaces_exports.rs"

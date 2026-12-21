@@ -407,7 +407,7 @@ GRDR-HOOK-0007 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture
 GRDR-HOOK-0008 = { owner = "grdr-hook", file = "programs/grdr-hook/src/ipc_client.rs" }
 GRDR-HOOK-0009 = { owner = "grdr-hook", file = "programs/grdr-hook/benches/hook_lookup.rs" }
 GRDR-INTEL-0001 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
-GRDR-INTEL-0002 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
+GRDR-INTEL-0002 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs", shared_with = ["grdr"] }
 GRDR-INTEL-0003 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0004 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0005 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
@@ -651,6 +651,7 @@ GRDR-STORE-0005 = { owner = "grdr-server", file = "programs/grdr-server/src/stor
 GRDR-STORE-0006 = { owner = "grdr-server-config", file = "crates/grdr-server-config/src/dir_lock.rs" }
 GRDR-STORE-0007 = { owner = "grdr-server-config", file = "crates/grdr-server-config/src/dir_lock.rs" }
 GRDR-STORE-0008 = { owner = "grdr-ports", file = "crates/grdr-ports/src/transport.rs" }
+GRDR-STORE-0009 = { owner = "grdr-server", file = "programs/grdr-server/src/store/lake_blobs.rs" }
 GRDR-STR-0001 = { owner = "grdr-strings", file = "crates/grdr-strings/src/lib.rs" }
 GRDR-SUP-0001 = { owner = "grdr", file = "programs/grdr/src/support_bundle.rs" }
 GRDR-SUP-0002 = { owner = "grdr", file = "programs/grdr/src/support_bundle.rs" }

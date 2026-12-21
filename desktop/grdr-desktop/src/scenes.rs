@@ -3,6 +3,7 @@
 
 //! Fixture scenes for screenshots. Built only with the `dev-scenes` feature, never in a release.
 
+use grdr_model::RequesterContainment;
 use grdr_strings::Locale;
 use grdr_ui_model::{
     AppVm, ClusterVerdict, InstallProfile, Intent, OsKind, ReviewClusterVm, Screen, ThemeChoice,
@@ -105,6 +106,14 @@ pub const SCENES: &[SceneSpec] = &[
         );
         s.vm.screen = Screen::Home;
         s.vm.preferences.theme = ThemeChoice::Light;
+    }),
+    ("home-sandboxed-approval", |s| {
+        s.vm = AppVm::demo();
+        s.vm.screen = Screen::Home;
+        s.vm.preferences.theme = ThemeChoice::Light;
+        if let Some(apr) = s.vm.home.pending_approvals.first_mut() {
+            apr.requested_by = RequesterContainment::Contained;
+        }
     }),
     ("settings-widening", |s| {
         s.vm = AppVm::demo();

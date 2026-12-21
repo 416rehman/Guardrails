@@ -59,6 +59,13 @@ max = 24
 risk = "safety"
 msg = "Agent"
 
+["approve.row.requested_by"]
+rust_variant = "ApproveRowRequestedBy"
+desc = "Approval dialog row label identifying whether the requester ran sandboxed"
+max = 24
+risk = "safety"
+msg = "Requested by"
+
 ["approve.row.session"]
 rust_variant = "ApproveRowSession"
 desc = "Approval dialog row label for the session id"
@@ -579,3 +586,10 @@ desc = "Approval outcome: a proposal was sent for another approver to decide"
 max = 40
 risk = "safety"
 msg = "Proposal submitted"
+
+["approve.notice.sandboxed"]
+rust_variant = "ApproveNoticeSandboxed"
+desc = "Safety notice in an approval prompt when the request came from a sandboxed process"
+max = 120
+risk = "safety"
+msg = "Queued by a sandboxed process. Verify this matches the action you expect before approving."
