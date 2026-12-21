@@ -16,6 +16,7 @@ pub const PUSH_BATCH_METHOD: MethodDescriptor = MethodDescriptor {
     rate_class: RateClass::Ingest,
     confirm: ConfirmClass::None,
     mcp_exposed: false,
+    no_store: false,
     collection: None,
 };
 

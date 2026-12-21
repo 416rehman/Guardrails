@@ -68,9 +68,17 @@ fn idempotency_wire_to_rust(raw: u64) -> Result<IdempotencyLevel, String> {
     }
 }
 
-fn resolve_method_option_tags(
-    set: &DescriptorSet,
-) -> Result<(i32, i32, i32, i32, i32, i32), String> {
+struct MethodOptionTags {
+    permission: i32,
+    audit: i32,
+    rate: i32,
+    confirm: i32,
+    mcp_exposed: i32,
+    no_store: i32,
+    idempotency: i32,
+}
+
+fn resolve_method_option_tags(set: &DescriptorSet) -> Result<MethodOptionTags, String> {
     let options_file = set
         .files
         .iter()
@@ -103,14 +111,15 @@ fn resolve_method_option_tags(
             .copied()
             .ok_or_else(|| format!("MethodOptions.{k} missing"))
     };
-    Ok((
-        get("permission")?,
-        get("audit")?,
-        get("rate_class")?,
-        get("confirm")?,
-        get("mcp_exposed")?,
-        idem_tag,
-    ))
+    Ok(MethodOptionTags {
+        permission: get("permission")?,
+        audit: get("audit")?,
+        rate: get("rate_class")?,
+        confirm: get("confirm")?,
+        mcp_exposed: get("mcp_exposed")?,
+        no_store: get("no_store")?,
+        idempotency: idem_tag,
+    })
 }
 
 fn ensure(cond: bool, msg: String) -> Result<(), String> {
@@ -128,8 +137,7 @@ fn ensure_eq<T: PartialEq + core::fmt::Debug>(a: &T, b: &T, ctx: &str) -> Result
 #[test]
 fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), String> {
     let set = load_embedded_descriptor_set().map_err(|e| e.to_string())?;
-    let (permission_tag, audit_tag, rate_tag, confirm_tag, mcp_tag, idem_tag) =
-        resolve_method_option_tags(&set)?;
+    let tags = resolve_method_option_tags(&set)?;
 
     let mut rust_methods = BTreeMap::new();
     for entry in served_methods() {
@@ -173,23 +181,27 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
                     )
                 })?;
 
-                let permission = read_string_option(&method.raw_options, permission_tag)
+                let permission = read_string_option(&method.raw_options, tags.permission)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("missing permission on {}.{}", svc_fqn, method.name))?;
-                let audit = read_varint_option(&method.raw_options, audit_tag)
+                let audit = read_varint_option(&method.raw_options, tags.audit)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("missing audit on {}.{}", svc_fqn, method.name))?;
-                let rate = read_varint_option(&method.raw_options, rate_tag)
+                let rate = read_varint_option(&method.raw_options, tags.rate)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("missing rate_class on {}.{}", svc_fqn, method.name))?;
-                let confirm = read_varint_option(&method.raw_options, confirm_tag)
+                let confirm = read_varint_option(&method.raw_options, tags.confirm)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("missing confirm on {}.{}", svc_fqn, method.name))?;
-                let mcp = read_varint_option(&method.raw_options, mcp_tag)
+                let mcp = read_varint_option(&method.raw_options, tags.mcp_exposed)
                     .map_err(|e| e.to_string())?
                     .unwrap_or(0)
                     != 0;
-                let idem = read_varint_option(&method.raw_options, idem_tag)
+                let no_store = read_varint_option(&method.raw_options, tags.no_store)
+                    .map_err(|e| e.to_string())?
+                    .unwrap_or(0)
+                    != 0;
+                let idem = read_varint_option(&method.raw_options, tags.idempotency)
                     .map_err(|e| e.to_string())?
                     .unwrap_or(0);
 
@@ -217,6 +229,11 @@ fn proto_binpb_api_rpc_options_match_method_tables_one_to_one() -> Result<(), St
                     &mcp,
                     &rust.mcp_exposed,
                     &format!("mcp_exposed drift on {}.{}", svc_fqn, method.name),
+                )?;
+                ensure_eq(
+                    &no_store,
+                    &rust.no_store,
+                    &format!("no_store drift on {}.{}", svc_fqn, method.name),
                 )?;
                 ensure_eq(
                     &idempotency_wire_to_rust(idem)?,
