@@ -2393,6 +2393,7 @@ dependencies = [
  "grdr-egress",
  "grdr-identity",
  "grdr-integrations",
+ "grdr-intel",
  "grdr-ipc-os",
  "grdr-jobs",
  "grdr-keys",
@@ -2552,6 +2553,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "webpki-root-certs",
  "zeroize",
 ]
 
