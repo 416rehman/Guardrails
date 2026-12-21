@@ -12,6 +12,7 @@ mod probes_core;
 mod probes_crypto;
 mod probes_enrolment;
 mod probes_env;
+mod probes_install;
 pub mod render;
 mod service_probe;
 pub mod table;
@@ -36,7 +37,7 @@ use crate::doctor::daemon_probe::SystemDaemonProbe;
 use crate::doctor::model::{
     DOCTOR_SCHEMA_VERSION, DaemonProbePort, DaemonProbeResult, DoctorProbeContext,
     DoctorProbeOptions, DoctorReport, DoctorSectionReport, DoctorSectionState, EnrolmentLoadResult,
-    NetworkEnvSnapshot, ServiceProbePort, tamper_grade_for_profile,
+    InstallFacts, NetworkEnvSnapshot, ServiceProbePort, tamper_grade_for_profile,
 };
 use crate::doctor::probes_enrolment::SystemServerTlsProbe;
 use crate::doctor::render::{compute_verdict, print_human_report, validate_doctor_report_json};
@@ -56,7 +57,7 @@ const STATE_FILE_NAME: &str = ENROLMENT_RECORD_FILE;
 
 #[derive(Debug, Args)]
 pub struct DoctorCliArgs {
-    /// Optional section filter (`service`, `daemon`, `profile`, `enrolment`, `hooks`, `updates`, `net`, `telemetry`, `processes`).
+    /// Optional section filter (`service`, `daemon`, `profile`, `enrolment`, `hooks`, `updates`, `install`, `net`, `telemetry`, `processes`).
     pub section: Option<String>,
 
     #[command(flatten)]
@@ -220,7 +221,11 @@ pub fn collect_doctor_report_with_options(opts: &DoctorProbeOptions) -> DoctorRe
     let process_source = PeerOsWindowsProcessSource;
 
     let service_result = service_probe.probe_service(opts.profile);
-    let daemon_result = daemon_probe.probe_daemon(opts.profile, opts.endpoint_override.as_deref());
+    let daemon_result = daemon_probe.probe_daemon(
+        opts.profile,
+        opts.state_dir.as_deref(),
+        opts.endpoint_override.as_deref(),
+    );
     let daemon_version = match &daemon_result {
         DaemonProbeResult::Reachable { daemon_version, .. } => daemon_version.as_deref(),
         _ => None,
@@ -230,6 +235,7 @@ pub fn collect_doctor_report_with_options(opts: &DoctorProbeOptions) -> DoctorRe
     let discovery = discover_local_agents(opts.profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
     let version_report =
         collect_version_report(opts.profile, opts.state_dir.as_deref(), daemon_version);
+    let install = InstallFacts::from_system();
     let network_env = NetworkEnvSnapshot::from_system();
     let now = Timestamp::now();
 
@@ -245,6 +251,7 @@ pub fn collect_doctor_report_with_options(opts: &DoctorProbeOptions) -> DoctorRe
         install_apply: install_apply.as_ref(),
         discovery: &discovery,
         version_report: &version_report,
+        install: &install,
         network_env: &network_env,
         tls_probe: &tls_probe,
         telemetry_reader: &telemetry_reader,
@@ -423,6 +430,7 @@ mod tests {
         AssuranceLevel, AssuranceRecord, ControlStrength, DiscoveredAgent, DiscoveryReport,
         OnFailure, TamperGrade, Visibility,
     };
+    use grdr_wire::install_descriptor::{DescriptorState, InstallMethod};
 
     struct MockTelemetry {
         windows: bool,
@@ -456,6 +464,14 @@ mod tests {
     impl ServerTlsProbePort for MockTls {
         fn probe_server_tls(&self, _host: &str, _port: u16) -> Result<(), String> {
             self.0.clone()
+        }
+    }
+
+    fn plain_install() -> InstallFacts {
+        InstallFacts {
+            install_method: InstallMethod::Archive,
+            descriptor: DescriptorState::Absent,
+            package_full_name: None,
         }
     }
 
@@ -539,6 +555,7 @@ mod tests {
             snapshot: WindowsTelemetryRegistrySnapshot::default(),
         };
         let processes = MockProcesses(Vec::new());
+        let install = plain_install();
         let failed = InstallApplyRecord::Failed {
             code: "GRDR-INST-0001".into(),
             reason: "GRDR-INST-0001: line 3: unknown field `key`".into(),
@@ -557,6 +574,7 @@ mod tests {
             install_apply: Some(&failed),
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &tls,
             telemetry_reader: &telemetry,
@@ -641,6 +659,7 @@ mod tests {
             },
         ]);
 
+        let install = plain_install();
         let ctx = DoctorProbeContext {
             requested_profile: InstallProfile::Protected,
             detected_profile: InstallProfile::User,
@@ -653,6 +672,7 @@ mod tests {
             install_apply: None,
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &tls,
             telemetry_reader: &telemetry,
@@ -754,6 +774,7 @@ mod tests {
         };
         let processes = MockProcesses(Vec::new());
 
+        let install = plain_install();
         let ctx = DoctorProbeContext {
             requested_profile: InstallProfile::Protected,
             detected_profile: InstallProfile::Protected,
@@ -766,6 +787,7 @@ mod tests {
             install_apply: None,
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &tls,
             telemetry_reader: &non_win,
@@ -869,6 +891,7 @@ mod tests {
         };
         let processes = MockProcesses(Vec::new());
 
+        let install = plain_install();
         let tls_fail_ctx = DoctorProbeContext {
             requested_profile: InstallProfile::Protected,
             detected_profile: InstallProfile::Protected,
@@ -881,6 +904,7 @@ mod tests {
             install_apply: None,
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &failing_tls,
             telemetry_reader: &non_win,
@@ -1010,6 +1034,7 @@ mod tests {
             snapshot: WindowsTelemetryRegistrySnapshot::default(),
         };
         let processes = MockProcesses(Vec::new());
+        let install = plain_install();
         let ctx = DoctorProbeContext {
             requested_profile: InstallProfile::Protected,
             detected_profile: InstallProfile::Protected,
@@ -1022,6 +1047,7 @@ mod tests {
             install_apply: None,
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &tls,
             telemetry_reader: &non_win,
@@ -1081,6 +1107,7 @@ mod tests {
             snapshot: WindowsTelemetryRegistrySnapshot::default(),
         };
         let processes = MockProcesses(Vec::new());
+        let install = plain_install();
         let ctx = DoctorProbeContext {
             requested_profile: InstallProfile::Protected,
             detected_profile: InstallProfile::Protected,
@@ -1093,6 +1120,7 @@ mod tests {
             install_apply: None,
             discovery: &discovery,
             version_report: &versions,
+            install: &install,
             network_env: &net_env,
             tls_probe: &tls,
             telemetry_reader: &non_win,
