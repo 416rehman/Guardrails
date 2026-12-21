@@ -8,7 +8,8 @@ use std::path::Path;
 use grdr_model::InstallProfile;
 use grdr_wire::data_dirs::{current_platform, data_dirs};
 use grdr_wire::install_settings::{
-    InstallNetworkMode, InstallSettings, load_install_settings, merge_config_dropins,
+    InstallNetworkMode, InstallSettings, load_install_settings, load_install_settings_from_paths,
+    merge_config_dropins,
 };
 use grdr_wire::peer_auth::Profile;
 
@@ -80,7 +81,18 @@ pub(crate) fn resolve_egress_options_with_install(
 fn load_effective_install_settings(state_dir: Option<&Path>) -> InstallSettings {
     let platform = current_platform();
     if let Some(dir) = state_dir {
-        let base = load_install_settings(InstallProfile::Protected, platform, dir, Some(dir));
+        let is_protected_dir =
+            data_dirs(Profile::Protected).is_some_and(|dirs| dirs.data_dir == dir);
+        let base = if is_protected_dir {
+            load_install_settings(InstallProfile::Protected, platform, dir, Some(dir))
+        } else {
+            // An explicit non-system --state-dir is inspected as-is, without pulling OS layers
+            // or stripping its own network/update keys as an untrusted Protected override.
+            load_install_settings_from_paths(&[
+                dir.join("install.toml"),
+                dir.join("state").join("install.toml"),
+            ])
+        };
         return merge_config_dropins(base, &dir.join("config.d"));
     }
     for (install_profile, wire_profile) in [
