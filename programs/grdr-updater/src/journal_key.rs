@@ -258,6 +258,12 @@ pub fn remove_journal_key(
     let location = resolve_journal_key_location(profile, state_root);
     let lock = if path_exists_nofollow(&root)? {
         ensure_not_symlink(&root)?;
+        if path_exists_nofollow(&keys_dir)? {
+            ensure_not_symlink(&keys_dir)?;
+            if std::fs::symlink_metadata(&keys_dir).is_ok_and(|meta| meta.is_dir()) {
+                let _ = path_exists_nofollow(&location.path)?;
+            }
+        }
         let lock = StateLock::acquire(&root)?;
         remove_signed_state(&root, &present_journals(&root)?)?;
         Some(lock)

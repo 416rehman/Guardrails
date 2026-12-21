@@ -3588,6 +3588,7 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
         .arg("--updater-bin")
         .arg(&staged_updater)
         .env("GRDR_UPDATE_AUTHORITY", "self")
+        .env("GRDR_TEST_JOURNAL_KEY_STORE", "none")
         .output()?;
     if handover_out.status.success() {
         return Err("expected --handover without active marker to fail closed".into());
@@ -3606,6 +3607,7 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
             .arg("--updater-bin")
             .arg(&staged_updater)
             .env("GRDR_UPDATE_AUTHORITY", "self")
+            .env("GRDR_TEST_JOURNAL_KEY_STORE", "none")
             .stdout(Stdio::null())
             .stderr(Stdio::from(std::fs::File::create(&stderr_log)?))
             .spawn()?,
