@@ -4,7 +4,7 @@
 use std::process::{Command, ExitCode, Stdio};
 
 use clap::Subcommand;
-use grdr_model::{ApprovalState, LocalApproval};
+use grdr_model::{ApprovalState, LocalApproval, RequesterContainment};
 use grdr_wire::messages::{
     AnswerApprovalFrame, ApprovalAnswer, GetApprovalFrame, LocalCommandKind,
 };
@@ -125,8 +125,19 @@ fn print_approval(approval: &LocalApproval) {
         ApprovalState::Denied { .. } => "denied".to_owned(),
         ApprovalState::Expired { .. } => "expired".to_owned(),
     };
+    let origin = if approval.requested_by == RequesterContainment::Contained {
+        format!(
+            "  [{}]",
+            grdr_strings::lookup(
+                grdr_strings::Locale::EnUs,
+                grdr_strings::MessageKey::CommonApprovalSandboxedLabel,
+            )
+        )
+    } else {
+        String::new()
+    };
     println!(
-        "{}  {}  {}  \"{}\"  {}",
+        "{}  {}  {}{origin}  \"{}\"  {}",
         request.id,
         status,
         grdr_wire::approval_frames::grade_name(request.required_grade),

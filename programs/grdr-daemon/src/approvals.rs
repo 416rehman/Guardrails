@@ -5,9 +5,10 @@
 use grdr_crypto::{encode_lower_hex, random_bytes_16, sha256_hex};
 use grdr_model::{
     ApprovalGrade, ApprovalRequest, ApprovalState, Grant, GrantScope, InstallProfile,
-    LocalApproval, LocalClickApproval, receipt_target_fingerprint, sanitize_log_fragment,
+    LocalApproval, LocalClickApproval, RequesterContainment, receipt_target_fingerprint,
+    sanitize_log_fragment,
 };
-use grdr_store_local::StoredLocalApproval;
+use grdr_store_local::{StoredContainment, StoredLocalApproval};
 use grdr_wire::approval_frames::{
     APPROVAL_BINDING_CODE_LENGTH, QueuedApprovalProof, is_retry_token,
 };
@@ -181,7 +182,8 @@ pub(crate) fn queue(
                 || availability != existing.approval.click_approval;
             existing.approval.request.required_grade = grade;
             existing.approval.click_approval = availability;
-            let approval = existing.approval.clone();
+            let mut approval = existing.approval.clone();
+            approval.requested_by = requester_containment(existing.owner.containment);
             if changed {
                 if persist {
                     save_approvals(data, approvals, data.approval_streaks.clone(), now)?;
@@ -238,6 +240,7 @@ pub(crate) fn queue(
         binding_code,
         retry_token,
         click_approval,
+        requested_by: RequesterContainment::Standard,
     };
     let entry = StoredLocalApproval {
         approval: approval.clone(),
@@ -245,6 +248,8 @@ pub(crate) fn queue(
         policy_context: requirement.policy_context,
         target_fingerprint: receipt_target_fingerprint(target),
     };
+    let mut visible = approval;
+    visible.requested_by = requester_containment(entry.owner.containment);
     let mut streaks = data.approval_streaks.clone();
     evict_for_capacity(
         &mut approvals,
@@ -266,8 +271,15 @@ pub(crate) fn queue(
     } else {
         stage_approvals_in_memory(data, approvals, streaks, now);
     }
-    remember_target(data, &approval, target);
-    Ok(approval)
+    remember_target(data, &visible, target);
+    Ok(visible)
+}
+
+fn requester_containment(containment: StoredContainment) -> RequesterContainment {
+    match containment {
+        StoredContainment::Standard => RequesterContainment::Standard,
+        StoredContainment::Contained => RequesterContainment::Contained,
+    }
 }
 
 fn remember_target(data: &mut DaemonData, approval: &LocalApproval, target: &str) {
@@ -280,6 +292,7 @@ fn remember_target(data: &mut DaemonData, approval: &LocalApproval, target: &str
 
 fn visible_approval(data: &DaemonData, entry: &StoredLocalApproval) -> LocalApproval {
     let mut approval = entry.approval.clone();
+    approval.requested_by = requester_containment(entry.owner.containment);
     if pending(&approval.request.state)
         && approval.click_approval == LocalClickApproval::RequiresUserPresence
         && crate::queued_proofs::approval_target(data, entry).is_none()
@@ -311,7 +324,9 @@ fn answer(
     match request.state {
         ApprovalState::Pending { expires_at } if now < expires_at => {}
         ApprovalState::Denied { .. } if decision == ApprovalAnswer::Deny => {
-            return Ok(entry.approval.clone());
+            let mut denied = entry.approval.clone();
+            denied.requested_by = requester_containment(entry.owner.containment);
+            return Ok(denied);
         }
         _ => return Err("This approval is no longer waiting.".to_owned()),
     }
@@ -349,7 +364,8 @@ fn answer(
             }
         }
     };
-    let updated = entry.approval.clone();
+    let mut updated = entry.approval.clone();
+    updated.requested_by = requester_containment(entry.owner.containment);
     record_outcome(&mut streaks, entry, now);
     if let Err(err) = save_approvals(data, approvals, streaks, now) {
         if let Some(before) = previous_grant_state {

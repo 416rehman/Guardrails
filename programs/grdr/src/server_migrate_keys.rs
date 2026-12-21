@@ -153,7 +153,7 @@ pub(super) fn import_into(
             systemd_credential: None,
         }
     );
-    let state_root = plan.dirs.state_dir.join(ROOT_KEY_FILE);
+    let state_root = plan.layout.state_dir.join(ROOT_KEY_FILE);
     let staged_root = staged.state.staging.join(ROOT_KEY_FILE);
 
     let (mut port, local_origin) = select_existing_port(
@@ -192,7 +192,7 @@ pub(super) fn import_into(
         drop(port.take());
         remove_runtime_lock(&staged.state.staging)?;
         if matches!(local_origin, LocalRootOrigin::StateDir { .. }) {
-            let _ = remove_runtime_lock(&plan.dirs.state_dir);
+            let _ = remove_runtime_lock(&plan.layout.state_dir);
         }
         return Ok(parity);
     }
@@ -209,7 +209,7 @@ pub(super) fn import_into(
     drop(open_port);
     remove_runtime_lock(&staged.state.staging)?;
     if is_default_local {
-        let _ = remove_runtime_lock(&plan.dirs.state_dir);
+        let _ = remove_runtime_lock(&plan.layout.state_dir);
     }
     Ok(parity)
 }
@@ -280,10 +280,10 @@ fn open_persisted_port(
     match (port, origin) {
         (Some(open_port), LocalRootOrigin::StagingOnly) => {
             let created_dir =
-                stage::prepare_stamped_target(&plan.dirs.state_dir, &plan.inventory.fingerprint)?;
+                stage::prepare_stamped_target(&plan.layout.state_dir, &plan.inventory.fingerprint)?;
             if let Err(err) = copy_root_key(staged_root, state_root, max_bytes) {
                 if created_dir {
-                    let _ = crate::fs_safe::secure_remove_dir_tree_nofollow(&plan.dirs.state_dir);
+                    let _ = crate::fs_safe::secure_remove_dir_tree_nofollow(&plan.layout.state_dir);
                 }
                 return Err(err);
             }
@@ -301,13 +301,13 @@ fn open_persisted_port(
         (Some(open_port), _) => Ok(open_port),
         (None, LocalRootOrigin::CreateInStateDir) => {
             let created_dir =
-                stage::prepare_stamped_target(&plan.dirs.state_dir, &plan.inventory.fingerprint)?;
+                stage::prepare_stamped_target(&plan.layout.state_dir, &plan.inventory.fingerprint)?;
             let open_port = match open_key_port(config, state_root, limits) {
                 Ok(port) => port,
                 Err(err) => {
                     if created_dir {
                         let _ =
-                            crate::fs_safe::secure_remove_dir_tree_nofollow(&plan.dirs.state_dir);
+                            crate::fs_safe::secure_remove_dir_tree_nofollow(&plan.layout.state_dir);
                     }
                     return Err(err.into());
                 }
@@ -315,10 +315,10 @@ fn open_persisted_port(
             if let Err(err) = copy_root_key(state_root, staged_root, max_bytes) {
                 drop(open_port);
                 if created_dir {
-                    let _ = crate::fs_safe::secure_remove_dir_tree_nofollow(&plan.dirs.state_dir);
+                    let _ = crate::fs_safe::secure_remove_dir_tree_nofollow(&plan.layout.state_dir);
                 } else {
                     let _ = std::fs::remove_file(state_root);
-                    let _ = remove_runtime_lock(&plan.dirs.state_dir);
+                    let _ = remove_runtime_lock(&plan.layout.state_dir);
                 }
                 return Err(err);
             }

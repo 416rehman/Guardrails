@@ -17,6 +17,8 @@ use grdr_server_config::state_layout::{IMPORT_LEASE, event_store_lease};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::server_migrate::lake::ClusterLayout;
+use crate::server_migrate::objects::LakeBucket;
 use crate::server_migrate::organisations::DirectoryTarget;
 use crate::server_migrate::{
     CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_TARGET_NOT_EMPTY, CODE_MIGRATE_TARGET_UNREADY,
@@ -63,6 +65,8 @@ pub(super) struct Targets {
     /// The shared outbox's row count, which needs no key, so a populated target is refused
     /// even when nothing moves into it.
     pub(super) outbox_rows: Arc<dyn OutboxRowCount>,
+    /// The lake bucket, when the cluster keeps its lake in one rather than a directory.
+    pub(super) lake_bucket: Option<Box<dyn LakeBucket>>,
 }
 
 /// The deployment-scoped lease this run holds while it writes.
@@ -141,7 +145,7 @@ fn missing_target(profile: ProfileKind, flag: &str, env: &str) -> CodedError {
 pub(super) fn preflight_gate(
     profile: ProfileKind,
     opts: &MigrateOptions<'_>,
-    object_store_dir: &std::path::Path,
+    layout: &ClusterLayout,
 ) -> Result<(), CodedError> {
     let mut pf = PreflightOptions::for_profile(profile.as_str());
     pf.postgres_dsn = opts.postgres_dsn;
@@ -149,7 +153,7 @@ pub(super) fn preflight_gate(
     pf.boot_ca_pem = opts.ca_pem;
     pf.nats_url = opts.nats_url;
     pf.nats_credentials = opts.nats_credentials;
-    pf.object_store_dir = Some(object_store_dir);
+    layout.apply_to_preflight(&mut pf);
     let report = build_preflight_report_with_probes(&pf, true);
     let failed: Vec<String> = report
         .checks
@@ -177,6 +181,7 @@ pub(super) fn preflight_gate(
 pub(super) fn connect(
     profile: ProfileKind,
     opts: &MigrateOptions<'_>,
+    layout: &ClusterLayout,
 ) -> Result<Targets, CodedError> {
     let policy = BackendTransportPolicy::for_profile(profile)?;
     let dsn = opts
@@ -219,6 +224,7 @@ pub(super) fn connect(
         organisations,
         bus,
         outbox: None,
+        lake_bucket: layout.open_bucket()?,
     })
 }
 

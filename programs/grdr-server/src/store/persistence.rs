@@ -6,7 +6,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::AeadKey;
 use grdr_lake::{LakeStore, LocalLakeKek};
 use grdr_model::CodedError;
@@ -19,6 +18,7 @@ use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_server_config::dir_lock::DirLock;
 
 use super::adapters::{ServerBus, ServerOperatorKv, ServerRelational};
+use super::lake_blobs::LakeBlobs;
 
 #[path = "persistence_keys.rs"]
 mod keys;
@@ -55,9 +55,8 @@ pub(crate) struct EmbeddedStorage {
     bus: Arc<ServerBus>,
     events_stream: String,
     jobs: Arc<dyn JobPort + Send + Sync>,
-    lake: Arc<LakeStore<FilesystemBlobStore>>,
-    #[cfg(test)]
-    blobs_dir: PathBuf,
+    lake: Arc<LakeStore<LakeBlobs>>,
+    blobs_dir: Option<PathBuf>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
     _dir_lock: Arc<DirLock>,
@@ -143,10 +142,9 @@ impl EmbeddedStorage {
         }
     }
 
-    /// The folder event lake blobs live in.
-    #[cfg(test)]
-    pub(crate) fn blobs_dir(&self) -> &Path {
-        &self.blobs_dir
+    /// The local folder event lake blobs live in, or `None` when backed by an S3 bucket.
+    pub(crate) fn blobs_dir(&self) -> Option<&Path> {
+        self.blobs_dir.as_deref()
     }
 
     pub(crate) fn jobs_port(&self) -> Arc<dyn JobPort + Send + Sync> {
@@ -156,7 +154,7 @@ impl EmbeddedStorage {
     fn open_with_adapters(
         dir_lock: Arc<DirLock>,
         state_dir: &Path,
-        blobs_dir: &Path,
+        lake_blobs: LakeBlobs,
         adapters: StoreAdapters,
         lease: LeaseConfig,
         org: &OrgId,
@@ -174,7 +172,7 @@ impl EmbeddedStorage {
             ServerBus::Log(_) => EVENTS_STREAM.into(),
         };
         let relational = Arc::new(relational);
-        let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
+        let blobs_dir = lake_blobs.root_dir().map(Path::to_path_buf);
         let catalogue_path = state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE);
         let lake = Arc::new(match lake_key {
             LakeKeySource::Local(local) => {
@@ -217,8 +215,7 @@ impl EmbeddedStorage {
             events_stream,
             jobs,
             lake,
-            #[cfg(test)]
-            blobs_dir: blobs_dir.to_path_buf(),
+            blobs_dir,
             lease,
             _dir_lock: dir_lock,
         })

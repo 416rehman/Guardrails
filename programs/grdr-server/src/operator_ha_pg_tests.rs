@@ -133,7 +133,7 @@ fn replica(
     let backend = StorageBackend::Ha {
         postgres_dsn: tenant_dsn.to_owned().into(),
         operator_postgres_dsn: directory_dsn.to_owned().into(),
-        object_store_dir: dir.join("objects"),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("objects")),
         state_dir: dir.join(name),
     };
     let state = AppState::init_with_boot_trust_and_org(

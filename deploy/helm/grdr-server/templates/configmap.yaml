@@ -50,7 +50,7 @@ data:
     {{- if $hasObjStore }}
 
     [storage.object_store]
-    {{- if ne .Values.profile "embedded" }}
+    {{- if and (ne .Values.profile "embedded") (not (trim .Values.storage.objectStore.bucket)) }}
     dir = {{ trim .Values.storage.objectStore.dir | quote }}
     {{- end }}
     {{- if (trim .Values.storage.objectStore.endpoint) }}
@@ -58,6 +58,9 @@ data:
     {{- end }}
     {{- if (trim .Values.storage.objectStore.bucket) }}
     bucket = {{ trim .Values.storage.objectStore.bucket | quote }}
+    {{- end }}
+    {{- if and (trim .Values.storage.objectStore.bucket) (trim .Values.storage.objectStore.prefix) }}
+    prefix = {{ trim .Values.storage.objectStore.prefix | quote }}
     {{- end }}
     {{- if (trim .Values.storage.objectStore.backupBucket) }}
     backup_bucket = {{ trim .Values.storage.objectStore.backupBucket | quote }}

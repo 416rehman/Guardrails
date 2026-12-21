@@ -64,14 +64,14 @@ pub(super) fn open_signing_key_and_storage(
         StorageBackend::Ha {
             postgres_dsn,
             operator_postgres_dsn,
-            object_store_dir,
+            lake,
             state_dir,
         } => {
             let keys_state_dir = keys_state_dir(operator_plane, state_dir);
             let cluster = EmbeddedStorage::open_ha(
                 state_dir,
                 keys_state_dir,
-                object_store_dir,
+                lake,
                 postgres_dsn,
                 operator_postgres_dsn,
                 org,
@@ -85,14 +85,14 @@ pub(super) fn open_signing_key_and_storage(
             postgres_dsn,
             operator_postgres_dsn,
             nats_url,
-            object_store_dir,
+            lake,
             state_dir,
         } => {
             let keys_state_dir = keys_state_dir(operator_plane, state_dir);
             let cluster = EmbeddedStorage::open_distributed(
                 state_dir,
                 keys_state_dir,
-                object_store_dir,
+                lake,
                 postgres_dsn,
                 operator_postgres_dsn,
                 nats_url,

@@ -226,6 +226,8 @@ pub struct PendingApprovalVm {
     pub target_quoted: String,
     pub required_grade: String,
     pub expires_at: Option<jiff::Timestamp>,
+    #[serde(default)]
+    pub requested_by: grdr_model::RequesterContainment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

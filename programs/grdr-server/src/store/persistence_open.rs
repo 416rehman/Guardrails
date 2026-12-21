@@ -18,10 +18,11 @@ use grdr_rel_sqlite::SqliteRelationalStore;
 
 use super::keys::{self, ClusterSecrets};
 use super::{
-    EmbeddedStorage, LAKE_KEK_DOMAIN, LakeKeySource, LeaseConfig, LeaseStart, ServerBus,
+    EmbeddedStorage, LAKE_KEK_DOMAIN, LakeBlobs, LakeKeySource, LeaseConfig, LeaseStart, ServerBus,
     ServerOperatorKv, ServerRelational, StoreAdapters,
 };
 use crate::store::{BackendTrust, StorageBackend};
+use grdr_server_config::ClusterLake;
 use grdr_server_config::dir_lock::DirLock;
 
 use grdr_crypto::SigningKeypair;
@@ -122,7 +123,7 @@ impl EmbeddedStorage {
         Self::open_with_adapters(
             dir_lock,
             dir,
-            &dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            LakeBlobs::open_directory(&dir.join(grdr_server_config::state_layout::BLOBS_DIR))?,
             StoreAdapters {
                 relational,
                 operator_kv,
@@ -139,7 +140,7 @@ impl EmbeddedStorage {
     pub(crate) fn open_ha(
         state_dir: &Path,
         keys_state_dir: &Path,
-        object_store_dir: &Path,
+        lake: &ClusterLake,
         postgres_dsn: &str,
         operator_postgres_dsn: &str,
         org: &OrgId,
@@ -157,7 +158,7 @@ impl EmbeddedStorage {
         Self::open_cluster(
             dir_lock,
             state_dir,
-            object_store_dir,
+            LakeBlobs::open(lake)?,
             StoreAdapters {
                 relational,
                 operator_kv,
@@ -174,7 +175,7 @@ impl EmbeddedStorage {
     pub(crate) fn open_distributed(
         state_dir: &Path,
         keys_state_dir: &Path,
-        object_store_dir: &Path,
+        lake: &ClusterLake,
         postgres_dsn: &str,
         operator_postgres_dsn: &str,
         nats_url: &str,
@@ -193,7 +194,7 @@ impl EmbeddedStorage {
         Self::open_cluster(
             dir_lock,
             state_dir,
-            object_store_dir,
+            LakeBlobs::open(lake)?,
             StoreAdapters {
                 relational,
                 operator_kv,
@@ -209,7 +210,7 @@ impl EmbeddedStorage {
     fn open_cluster(
         dir_lock: Arc<DirLock>,
         state_dir: &Path,
-        object_store_dir: &Path,
+        lake_blobs: LakeBlobs,
         adapters: StoreAdapters,
         lease: LeaseConfig,
         org: &OrgId,
@@ -218,7 +219,7 @@ impl EmbeddedStorage {
         let storage = Self::open_with_adapters(
             dir_lock,
             state_dir,
-            object_store_dir,
+            lake_blobs,
             adapters,
             lease,
             org,
@@ -250,7 +251,9 @@ impl EmbeddedStorage {
         Self::open_with_adapters(
             dir_lock,
             state_dir,
-            &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            LakeBlobs::open_directory(
+                &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            )?,
             StoreAdapters {
                 relational,
                 operator_kv,
@@ -286,7 +289,9 @@ impl EmbeddedStorage {
         Self::open_cluster(
             dir_lock,
             state_dir,
-            &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            LakeBlobs::open_directory(
+                &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            )?,
             StoreAdapters {
                 relational,
                 operator_kv,

@@ -241,7 +241,17 @@ impl OperatorPlaneState {
     /// full directory shows as degraded without reading any organisation's objects.
     fn probe_object_store(&self) -> Result<String, String> {
         let Some(root) = self.object_store_root() else {
-            return Ok("No object store: this server keeps data in memory only".to_owned());
+            return Ok(match &self.backend {
+                super::StorageBackend::Ha {
+                    lake: grdr_server_config::ClusterLake::S3(_),
+                    ..
+                }
+                | super::StorageBackend::Distributed {
+                    lake: grdr_server_config::ClusterLake::S3(_),
+                    ..
+                } => "Object store is an S3 bucket; startup data-plane probe passed".to_owned(),
+                _ => "No object store: this server keeps data in memory only".to_owned(),
+            });
         };
         let scratch = root.join(format!(".probe-{}", Uuid::now_v7().simple()));
         std::fs::write(&scratch, KEY_HEALTH_PROBE)

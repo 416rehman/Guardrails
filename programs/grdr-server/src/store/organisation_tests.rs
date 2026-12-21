@@ -44,7 +44,7 @@ fn tenant_state_refuses_aliased_key_and_catalogue_directory() {
     std::fs::create_dir_all(&state).unwrap();
     let backend = StorageBackend::Ha {
         postgres_dsn: String::new().into(),
-        object_store_dir: root.join("objects"),
+        lake: grdr_server_config::ClusterLake::Dir(root.join("objects")),
         state_dir: state.clone(),
     };
     let org_a = OrgId::new("org_a").unwrap();
@@ -525,7 +525,7 @@ async fn postgres_listener_routes_authenticated_principals_to_distinct_organisat
     let backend = StorageBackend::Ha {
         postgres_dsn: postgres_dsn.clone().into(),
         operator_postgres_dsn: directory_dsn.clone().into(),
-        object_store_dir: dir.join("blobs"),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("blobs")),
         state_dir: dir.join("state"),
     };
     let state = AppState::init_with_profile(
@@ -845,7 +845,7 @@ fn respond_state_is_isolated_per_organisation_in_shared_object_store() {
         operator_postgres_dsn: "postgres://grdr_operator:pw@127.0.0.1:5432/grdr"
             .to_owned()
             .into(),
-        object_store_dir: shared_dir.clone(),
+        lake: grdr_server_config::ClusterLake::Dir(shared_dir.clone()),
         state_dir: shared_dir.join("node-a"),
     };
     let ha_b = StorageBackend::Ha {
@@ -853,7 +853,7 @@ fn respond_state_is_isolated_per_organisation_in_shared_object_store() {
         operator_postgres_dsn: "postgres://grdr_operator:pw@127.0.0.1:5432/grdr"
             .to_owned()
             .into(),
-        object_store_dir: shared_dir.clone(),
+        lake: grdr_server_config::ClusterLake::Dir(shared_dir.clone()),
         state_dir: shared_dir.join("node-b"),
     };
     let org_a = OrgId::new("org_alpha_resp").unwrap();

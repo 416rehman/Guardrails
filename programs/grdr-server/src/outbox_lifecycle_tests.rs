@@ -351,7 +351,7 @@ async fn shared_outbox_worker_survives_initial_org_shred_and_secondary_org_lru_e
             "postgres://grdr_operator:secret_pw@127.0.0.1:5432/guardrails?sslmode=disable"
                 .to_owned()
                 .into(),
-        object_store_dir: dir.join("objects"),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("objects")),
         state_dir: dir.join("state"),
     };
     let initial_org = primary.org_id().clone();
@@ -367,7 +367,7 @@ async fn shared_outbox_worker_survives_initial_org_shred_and_secondary_org_lru_e
                 .to_owned()
                 .into(),
         nats_url: "nats://127.0.0.1:4222".into(),
-        object_store_dir: dir.join("objects"),
+        lake: grdr_server_config::ClusterLake::Dir(dir.join("objects")),
         state_dir: dir.join("state"),
     };
 

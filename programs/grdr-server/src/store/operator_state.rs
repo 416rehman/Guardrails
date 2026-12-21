@@ -329,12 +329,12 @@ impl OperatorPlaneState {
             StorageBackend::Disk(dir) => {
                 Some(dir.join(grdr_server_config::state_layout::BLOBS_DIR))
             }
-            StorageBackend::Ha {
-                object_store_dir, ..
+            StorageBackend::Ha { lake, .. } | StorageBackend::Distributed { lake, .. } => {
+                match lake {
+                    grdr_server_config::ClusterLake::Dir(dir) => Some(dir.clone()),
+                    grdr_server_config::ClusterLake::S3(_) => None,
+                }
             }
-            | StorageBackend::Distributed {
-                object_store_dir, ..
-            } => Some(object_store_dir.clone()),
         }
     }
 }

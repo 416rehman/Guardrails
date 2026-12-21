@@ -378,16 +378,23 @@ impl TenantMaintenance {
                     .purge_organisation(org)?;
             }
             StorageBackend::Ha {
-                postgres_dsn,
-                object_store_dir,
-                ..
+                postgres_dsn, lake, ..
             }
             | StorageBackend::Distributed {
-                postgres_dsn,
-                object_store_dir,
-                ..
+                postgres_dsn, lake, ..
             } => {
-                FilesystemBlobStore::open(object_store_dir)?.purge_organisation(org)?;
+                match lake {
+                    grdr_server_config::ClusterLake::Dir(object_store_dir) => {
+                        FilesystemBlobStore::open(object_store_dir)?.purge_organisation(org)?;
+                    }
+                    grdr_server_config::ClusterLake::S3(_) => {
+                        return Err(CodedError::new(
+                            grdr_model::error::CODE_STORE_IO,
+                            "Organisation purge is not yet implemented for S3-backed object stores.",
+                            "Purge S3 objects manually before retrying, or use a directory-backed lake.",
+                        ));
+                    }
+                }
                 let postgres = self.tenant_postgres(postgres_dsn)?;
                 postgres.purge_organisation(&ctx)?;
                 postgres.purge_lease(&state_layout::event_store_lease(org.as_str()))?;
