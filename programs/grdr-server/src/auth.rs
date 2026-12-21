@@ -52,6 +52,14 @@ pub enum AuthPlane {
     Device,
 }
 
+/// Verified presence evidence attached to a step-up proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalProofMeta {
+    pub proof_ref: String,
+    pub proven_grade: grdr_model::ApprovalGrade,
+    pub backup_eligible: bool,
+}
+
 /// Server-verified confirmation evidence recorded when a nonce, typed phrase, or step-up proof passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedConfirmEvidence {
@@ -60,6 +68,7 @@ pub struct VerifiedConfirmEvidence {
     pub request_digest: String,
     pub typed_name: Option<String>,
     pub proof_ref: Option<String>,
+    pub proof_meta: Option<ApprovalProofMeta>,
 }
 
 /// Per-request shared marker tracking whether a confirmed handler already emitted a tagged audit record.
@@ -81,12 +90,14 @@ pub enum ConfirmAssertion {
     StepUpVerified,
     StepUpProof {
         proof_ref: String,
+        meta: ApprovalProofMeta,
     },
     /// Request carried `X-Grdr-Confirm-Nonce` in headers prior to server verification.
     NonceSubmitted {
         nonce: String,
         typed_name: Option<String>,
         step_up_ref: Option<String>,
+        step_up_meta: Option<ApprovalProofMeta>,
         approval_key_registered: bool,
     },
     /// Confirmation verified and consumed by the server for this exact request.

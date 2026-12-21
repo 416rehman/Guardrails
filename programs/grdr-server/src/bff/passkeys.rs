@@ -402,6 +402,7 @@ async fn step_up_finish(State(bff): State<Arc<Bff>>, request: Request) -> Result
     let stored = StoredProof {
         action: step.action,
         issued_at: Timestamp::now().as_second(),
+        backup_eligible: result.backup_eligible() || result.backup_state(),
     };
     bff.save_pending(&key, &stored, bff.passkey_lifetime())?;
     Ok(private_response(Json(serde_json::json!({ "proof": id }))))

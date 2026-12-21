@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -242,6 +242,65 @@ async function stopServerAndCleanup(
   rmSync(dataDir, { recursive: true, force: true });
 }
 
+function generateE2eStepUpKey(): { publicKeyB64: string; privateKeyDerB64: string } {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const { x } = publicKey.export({ format: "jwk" });
+  if (!x) {
+    throw new Error("Ed25519 step-up test key has no public coordinate");
+  }
+  return {
+    publicKeyB64: Buffer.from(x, "base64url").toString("base64"),
+    privateKeyDerB64: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
+  };
+}
+
+function writeE2ePrincipalsFile(
+  dataDir: string,
+  orgId: string,
+  evaluateToken: string,
+  approverId: string,
+  approverToken: string,
+  stepUpPublicKeyB64: string,
+): string {
+  const principalsPath = join(dataDir, "principals.json");
+  const evaluateTokenSha256 = createHash("sha256").update(evaluateToken, "utf8").digest("hex");
+  const approverTokenSha256 = createHash("sha256").update(approverToken, "utf8").digest("hex");
+  writeFileSync(
+    principalsPath,
+    JSON.stringify(
+      {
+        schema: "grdr.principals.v1alpha1",
+        principals: [
+          {
+            id: "e2e-agent-requester",
+            tenant: orgId,
+            plane: "console",
+            roles: ["gateway"],
+            token_sha256: evaluateTokenSha256,
+          },
+          {
+            id: approverId,
+            tenant: orgId,
+            plane: "console",
+            roles: ["owner", "policy-approver", "responder", "privacy-officer"],
+            token_sha256: approverTokenSha256,
+            step_up_public_key: stepUpPublicKeyB64,
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    { mode: 0o600 },
+  );
+  if (process.platform === "win32") {
+    restrictWindowsPrivateFile(principalsPath);
+  } else {
+    chmodSync(principalsPath, 0o600);
+  }
+  return principalsPath;
+}
+
 async function startEphemeralServer(
   serverBin: string,
   repoRoot: string,
@@ -252,6 +311,9 @@ async function startEphemeralServer(
   operatorBaseUrl: string;
   consoleToken: string;
   evaluateToken: string;
+  approverId: string;
+  approverToken: string;
+  stepUpPrivateKeyDerB64: string;
   deploymentId: string;
   operatorToken: string;
   child: ChildProcess;
@@ -259,6 +321,9 @@ async function startEphemeralServer(
 }> {
   const consoleToken = `e2e-console-${randomBytes(16).toString("hex")}`;
   const evaluateToken = `e2e-eval-${randomBytes(16).toString("hex")}`;
+  const approverId = "e2e-console-approver";
+  const approverToken = `e2e-approver-${randomBytes(16).toString("hex")}`;
+  const stepUpKey = generateE2eStepUpKey();
   const operatorToken = `e2e-operator-${randomBytes(16).toString("hex")}`;
   const dataDir = mkdtempSync(join(tmpdir(), "grdr-e2e-"));
   seedE2eReleaseCatalogue(dataDir, repoRoot);
@@ -337,33 +402,14 @@ async function startEphemeralServer(
     await stopServerProcess(bootstrap.child);
     activeChild = null;
 
-    const principalsPath = join(dataDir, "principals.json");
-    const tokenSha256 = createHash("sha256").update(evaluateToken, "utf8").digest("hex");
-    writeFileSync(
-      principalsPath,
-      JSON.stringify(
-        {
-          schema: "grdr.principals.v1alpha1",
-          principals: [
-            {
-              id: "e2e-agent-requester",
-              tenant: orgId,
-              plane: "console",
-              roles: ["gateway"],
-              token_sha256: tokenSha256,
-            },
-          ],
-        },
-        null,
-        2,
-      ),
-      { mode: 0o600 },
+    const principalsPath = writeE2ePrincipalsFile(
+      dataDir,
+      orgId,
+      evaluateToken,
+      approverId,
+      approverToken,
+      stepUpKey.publicKeyB64,
     );
-    if (process.platform === "win32") {
-      restrictWindowsPrivateFile(principalsPath);
-    } else {
-      chmodSync(principalsPath, 0o600);
-    }
 
     const run = await spawnInstance(["--principals-file", principalsPath]);
     activeChild = run.child;
@@ -374,6 +420,9 @@ async function startEphemeralServer(
       operatorBaseUrl: run.operatorBaseUrl,
       consoleToken,
       evaluateToken,
+      approverId,
+      approverToken,
+      stepUpPrivateKeyDerB64: stepUpKey.privateKeyDerB64,
       deploymentId,
       operatorToken,
       child: run.child,
@@ -419,6 +468,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   process.env.GRDR_E2E_BASE_URL = srv.baseUrl;
   process.env.GRDR_E2E_CONSOLE_TOKEN = srv.consoleToken;
   process.env.GRDR_E2E_EVALUATE_TOKEN = srv.evaluateToken;
+  process.env.GRDR_E2E_APPROVER_ID = srv.approverId;
+  process.env.GRDR_E2E_APPROVER_TOKEN = srv.approverToken;
+  process.env.GRDR_E2E_STEP_UP_PRIVATE_KEY = srv.stepUpPrivateKeyDerB64;
   process.env.GRDR_E2E_DEPLOYMENT_ID = srv.deploymentId;
   if (hasOperatorDist) {
     process.env.GRDR_E2E_OPERATOR_BASE_URL = srv.operatorBaseUrl;

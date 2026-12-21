@@ -194,12 +194,14 @@ where
             return Err(confirm_required_err(requirement, desc.method, class));
         }
         let proof_ref = auth.confirmation.proof_ref().map(ToOwned::to_owned);
+        let proof_meta = auth.confirmation.approval_proof();
         return Ok(ConfirmGateOutcome::Proceed(Some(VerifiedConfirmEvidence {
             confirm_class: confirm_class_wire(class).to_owned(),
             nonce_id: None,
             request_digest,
             typed_name: None,
             proof_ref,
+            proof_meta,
         })));
     }
 
@@ -436,6 +438,7 @@ pub(crate) fn verify_and_consume_nonce_at<S: RpcState + ?Sized>(
         request_digest,
         typed_name: verified_typed,
         proof_ref: auth.confirmation.proof_ref().map(ToOwned::to_owned),
+        proof_meta: auth.confirmation.approval_proof(),
     })
 }
 

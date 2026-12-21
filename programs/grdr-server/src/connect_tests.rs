@@ -57,7 +57,7 @@ use grdr_proto::common::{
     KillScope, KillState, RuleMatch, SecondaryAction, Verdict,
 };
 
-use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
+use crate::auth::ServerSecurityConfig;
 use crate::routes;
 use crate::store::{AppState, BackendTrust, StorageBackend, validate_backend_endpoints};
 
@@ -507,22 +507,11 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
 #[tokio::test]
 async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let mut security = ServerSecurityConfig {
+    let security = ServerSecurityConfig {
         api_token: Some("test-console-token".into()),
         ..Default::default()
     };
-    security.principal_tokens.insert(
-        "reviewer-token".into(),
-        PrincipalIdentity {
-            principal_id: "acc_reviewer".into(),
-            tenant_id: state.org_id().to_string(),
-            plane: AuthPlane::Console,
-            kind: crate::auth::PrincipalKind::Person,
-            roles: vec!["policy-approver".into()],
-            assurance: ConfirmAssertion::None,
-        },
-    );
-    let app = routes::build_router_with_security(state, None, security);
+    let app = routes::build_router_with_security(state.clone(), None, security);
 
     let (st, eval_resp): (_, EvaluateResponse) = rpc_post_json(
         &app,
@@ -557,18 +546,120 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     assert_eq!(pending.status, ApprovalStatus::Pending as i32);
 
     let decide_path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
-    let decision = DecideApprovalRequest {
+    let unprivileged = DecideApprovalRequest {
+        id: pending.id.clone(),
+        approve: true,
+        scope: Some(grant_scope_to_proto(GrantScope::Session)),
+        note: Some("Verified CI key read".into()),
+        actor: Some("tester".into()),
+    };
+    let (status, _, _) = rpc_post_raw(&app, decide_path, &unprivileged).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let approver_key =
+        grdr_crypto::SigningKeypair::from_seed(grdr_crypto::sha256_digest(b"tester"));
+    let tester_tenant = state.org_id().to_string();
+    let decide_app = routes::build_console_router_with_security(
+        state,
+        None,
+        ServerSecurityConfig {
+            principal_tokens: std::collections::BTreeMap::from([(
+                "tester-tok".to_owned(),
+                crate::auth::PrincipalIdentity {
+                    principal_id: "tester".to_owned(),
+                    tenant_id: tester_tenant,
+                    plane: crate::auth::AuthPlane::Console,
+                    kind: crate::auth::PrincipalKind::ServiceAccount,
+                    roles: crate::access::builtin_roles_without_response(),
+                    assurance: crate::auth::ConfirmAssertion::ConfirmedIntent,
+                },
+            )]),
+            step_up_public_keys: std::collections::BTreeMap::from([(
+                "tester".to_owned(),
+                approver_key.public_key_b64(),
+            )]),
+            ..Default::default()
+        },
+    );
+    let chal_resp = decide_app
+        .clone()
+        .oneshot(
+            Request::post("/v1/step-up:challenge")
+                .header("authorization", "Bearer tester-tok")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(chal_resp.status(), StatusCode::OK);
+    let chal_bytes = axum::body::to_bytes(chal_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let chal_json: serde_json::Value = serde_json::from_slice(&chal_bytes).unwrap();
+    let challenge = chal_json["challenge"]["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let decide_bytes = serde_json::to_vec(&DecideApprovalRequest {
         id: pending.id,
         approve: true,
         scope: Some(grant_scope_to_proto(GrantScope::Session)),
         note: Some("Verified CI key read".into()),
-        actor: Some("acc_reviewer".into()),
-    };
-    let (status, _, _) = rpc_post_raw(&app, decide_path, &decision).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (st, decided): (_, DecideApprovalResponse) =
-        rpc_post_json_with_token(&app, decide_path, "reviewer-token", &decision).await;
-    assert_eq!(st, StatusCode::OK);
+        actor: Some("tester".into()),
+    })
+    .unwrap();
+    let sig = approver_key.sign_bytes(
+        crate::step_up::STEP_UP_DOMAIN,
+        &crate::step_up::proof_payload(
+            "tester",
+            &challenge,
+            crate::step_up::ProofScope {
+                method: "POST",
+                path: decide_path,
+                if_match: "",
+                body_sha256: &grdr_crypto::sha256_hex(&decide_bytes),
+            },
+        ),
+    );
+    let preview_resp = decide_app
+        .clone()
+        .oneshot(
+            Request::post(decide_path)
+                .header("authorization", "Bearer tester-tok")
+                .header("content-type", "application/json")
+                .header("connect-protocol-version", "1")
+                .header(crate::confirm::PREVIEW_HEADER, "true")
+                .body(Body::from(decide_bytes.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview_resp.status(), StatusCode::OK);
+    let preview_bytes = axum::body::to_bytes(preview_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let preview_json: serde_json::Value = serde_json::from_slice(&preview_bytes).unwrap();
+    let nonce = preview_json["nonce"].as_str().unwrap().to_owned();
+    let dec_resp = decide_app
+        .oneshot(
+            Request::post(decide_path)
+                .header("authorization", "Bearer tester-tok")
+                .header("content-type", "application/json")
+                .header("connect-protocol-version", "1")
+                .header(crate::confirm::NONCE_HEADER, &nonce)
+                .header(crate::step_up::CHALLENGE_HEADER, &challenge)
+                .header(crate::step_up::PROOF_HEADER, &sig)
+                .body(Body::from(decide_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dec_resp.status(), StatusCode::OK);
+    let dec_bytes = axum::body::to_bytes(dec_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let decided: DecideApprovalResponse = serde_json::from_slice(&dec_bytes).unwrap();
     assert_eq!(
         decided.approval.unwrap().status,
         ApprovalStatus::Approved as i32

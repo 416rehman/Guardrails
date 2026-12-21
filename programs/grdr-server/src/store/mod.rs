@@ -4,6 +4,10 @@
 pub(crate) mod access_audit;
 pub(crate) mod activity_reads;
 mod adapters;
+mod approval_decision;
+#[cfg(test)]
+mod approval_decision_tests;
+mod approval_policy;
 mod browser;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod browser_demo;
@@ -25,7 +29,6 @@ pub(crate) mod device_admission;
 pub(crate) mod device_audit;
 mod integration_suppression;
 pub(crate) use device_audit::AUDIT_ACCESS;
-mod approval_decide;
 pub(crate) mod device_credentials;
 mod device_inventory;
 #[cfg(test)]

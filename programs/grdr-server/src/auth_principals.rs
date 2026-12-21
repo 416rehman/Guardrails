@@ -14,10 +14,10 @@ use crate::connect_codec::extract_request_id;
 use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
 
 use crate::auth::{
-    AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion, ConfirmAuditFlag,
-    DEVICE_CHECKIN, DEVICE_INGEST, ENROLL_HEADER, OPERATOR_ADMIN_ID, PrincipalIdentity,
-    PrincipalKind, ServerSecurityConfig, VerifiedConfirmEvidence, bearer_token, constant_time_eq,
-    is_operator_credential, single_header,
+    ApprovalProofMeta, AuthContext, AuthLayerState, AuthPlane, CONSOLE_ADMIN_ID, ConfirmAssertion,
+    ConfirmAuditFlag, DEVICE_CHECKIN, DEVICE_INGEST, ENROLL_HEADER, OPERATOR_ADMIN_ID,
+    PrincipalIdentity, PrincipalKind, ServerSecurityConfig, VerifiedConfirmEvidence, bearer_token,
+    constant_time_eq, is_operator_credential, single_header,
 };
 use grdr_server_config::valid_bearer_token;
 use grdr_wire::device_request::ENROL_DEVICE_PATH;
@@ -41,7 +41,7 @@ impl ConfirmAssertion {
 
     pub(crate) fn proof_ref(&self) -> Option<&str> {
         match self {
-            Self::StepUpProof { proof_ref }
+            Self::StepUpProof { proof_ref, .. }
             | Self::NonceSubmitted {
                 step_up_ref: Some(proof_ref),
                 ..
@@ -49,6 +49,21 @@ impl ConfirmAssertion {
             Self::ServerConfirmed { evidence, .. } => evidence.proof_ref.as_deref(),
             #[cfg(test)]
             Self::StepUpVerified => Some("step-up-verified"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn approval_proof(&self) -> Option<ApprovalProofMeta> {
+        match self {
+            Self::StepUpProof { meta, .. } => Some(meta.clone()),
+            Self::NonceSubmitted { step_up_meta, .. } => step_up_meta.clone(),
+            Self::ServerConfirmed { evidence, .. } => evidence.proof_meta.clone(),
+            #[cfg(test)]
+            Self::StepUpVerified => Some(ApprovalProofMeta {
+                proof_ref: "step-up-verified".to_owned(),
+                proven_grade: grdr_model::ApprovalGrade::G3,
+                backup_eligible: false,
+            }),
             _ => None,
         }
     }
@@ -68,7 +83,8 @@ impl ConfirmAssertion {
         )
     }
 
-    pub(crate) fn with_step_up_proof(self, proof_ref: String) -> Self {
+    pub(crate) fn with_step_up_proof(self, meta: ApprovalProofMeta) -> Self {
+        let proof_ref = meta.proof_ref.clone();
         match self {
             Self::NonceSubmitted {
                 nonce,
@@ -79,6 +95,7 @@ impl ConfirmAssertion {
                 nonce,
                 typed_name,
                 step_up_ref: Some(proof_ref),
+                step_up_meta: Some(meta),
                 approval_key_registered,
             },
             Self::ServerConfirmed {
@@ -87,13 +104,14 @@ impl ConfirmAssertion {
                 audit_recorded,
             } => {
                 evidence.proof_ref = Some(proof_ref);
+                evidence.proof_meta = Some(meta);
                 Self::ServerConfirmed {
                     evidence,
                     approval_key_registered,
                     audit_recorded,
                 }
             }
-            _ => Self::StepUpProof { proof_ref },
+            _ => Self::StepUpProof { proof_ref, meta },
         }
     }
 
@@ -103,11 +121,13 @@ impl ConfirmAssertion {
                 nonce,
                 typed_name,
                 step_up_ref,
+                step_up_meta,
                 ..
             } => Self::NonceSubmitted {
                 nonce,
                 typed_name,
                 step_up_ref,
+                step_up_meta,
                 approval_key_registered: true,
             },
             Self::ServerConfirmed {
@@ -136,6 +156,9 @@ impl ConfirmAssertion {
         {
             evidence.proof_ref = Some(proof.to_owned());
         }
+        if evidence.proof_meta.is_none() {
+            evidence.proof_meta = self.approval_proof();
+        }
         Self::ServerConfirmed {
             evidence,
             approval_key_registered,
@@ -162,7 +185,7 @@ impl ConfirmAssertion {
     pub(crate) fn audit_note(&self) -> Option<String> {
         match self {
             Self::ServerConfirmed { evidence, .. } => Some(evidence.audit_note()),
-            Self::StepUpProof { proof_ref } => Some(format!("proof={proof_ref}")),
+            Self::StepUpProof { proof_ref, .. } => Some(format!("proof={proof_ref}")),
             #[cfg(test)]
             Self::StepUpVerified => Some("proof=step-up-verified".to_owned()),
             _ => None,
@@ -384,10 +407,16 @@ pub(crate) fn parse_confirm_assertion(
         } else {
             None
         };
+        let step_up_meta = if base.is_step_up() {
+            base.approval_proof()
+        } else {
+            None
+        };
         return ConfirmAssertion::NonceSubmitted {
             nonce,
             typed_name,
             step_up_ref,
+            step_up_meta,
             approval_key_registered,
         };
     }
@@ -467,8 +496,15 @@ pub(crate) async fn with_step_up_proof(
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .unwrap_or("challenge");
+        let digest = sha256_hex(chal.as_bytes());
+        let short = digest.get(..12).unwrap_or(digest.as_str());
         let existing = std::mem::replace(&mut ctx.confirmation, ConfirmAssertion::None);
-        ctx.confirmation = existing.with_step_up_proof(format!("ed25519:{chal}"));
+        // Unattested CLI Ed25519 keys are copyable files, so cap at G1 and mark backup-eligible.
+        ctx.confirmation = existing.with_step_up_proof(ApprovalProofMeta {
+            proof_ref: format!("ed25519:{short}"),
+            proven_grade: grdr_model::ApprovalGrade::G1,
+            backup_eligible: true,
+        });
     }
     Ok((
         ctx,

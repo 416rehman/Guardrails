@@ -893,7 +893,12 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     use grdr_proto::common::{KillAction, KillScope, RuleMatch};
 
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = app_with(state.clone(), 1024 * 1024);
+    let alpha_key =
+        grdr_crypto::SigningKeypair::from_seed(grdr_crypto::sha256_digest(b"alpha-581"));
+    let mut sec = security(1024 * 1024);
+    sec.step_up_public_keys
+        .insert(ALPHA_PRINCIPAL.to_owned(), alpha_key.public_key_b64());
+    let app = routes::build_router_with_security(state.clone(), None, sec);
     let (beta_state, beta) = beta_state_and_app(false);
     let mut rx = state.live_tx.subscribe();
 
@@ -954,6 +959,38 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             claimed_session_id: None,
             root_session_id: None,
         });
+        let mut alpha_packs = data.packs.clone();
+        alpha_packs.push(grdr_model::PolicyPack {
+            id: "pack-alpha-neg".into(),
+            name: "Alpha Test Pack".into(),
+            description: "Seeded rule for isolation test".into(),
+            version: "1.0.0".into(),
+            channel: "stable".into(),
+            rules: vec![grdr_model::PolicyRule {
+                id: "rule-alpha-neg".into(),
+                title: "Alpha SSH Guard".into(),
+                description: "Guard SSH reads".into(),
+                mode: Mode::Ask,
+                min_grade: ApprovalGrade::G1,
+                enabled: true,
+                locked: false,
+                matcher: grdr_model::RuleMatch {
+                    action_classes: vec![ActionClass::FileRead],
+                    target_prefixes: Vec::new(),
+                    target_contains: vec![".ssh".into()],
+                    agents: Vec::new(),
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "secret path read".into(),
+                cedar: None,
+            }],
+            declared_reads: Default::default(),
+            key_id: None,
+            signature: None,
+        });
+        data.packs_by_org.insert(ALPHA_TENANT.into(), alpha_packs);
         data.approvals.push(ApprovalRequest {
             organisation: Some(ALPHA_TENANT.into()),
             requested_by: Some("usr_contract".into()),
@@ -967,7 +1004,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             target: "/Users/alpha/.ssh/id_rsa".into(),
             rule_id: "rule-alpha-neg".into(),
             rule_title: "Alpha SSH Guard".into(),
-            required_grade: ApprovalGrade::G2,
+            required_grade: ApprovalGrade::G1,
             reason: "secret path read".into(),
             requested_at: now,
             state: ApprovalState::Pending { expires_at: future },
@@ -1360,19 +1397,43 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             .contains("apr-alpha-neg-1")
     );
 
+    let decide_path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
+    let decide_body = serde_json::to_value(DecideApprovalRequest {
+        id: "apr-alpha-neg-1".into(),
+        approve: true,
+        scope: Some(grant_scope_to_proto(GrantScope::Once)),
+        note: Some("alpha approved".into()),
+        actor: None,
+    })
+    .unwrap();
+    let chal = call(&app, ALPHA_TOK, "/v1/step-up:challenge", json!({}), &[]).await;
+    assert_eq!(chal.status, StatusCode::OK, "{}", chal.body);
+    let challenge = chal.body["challenge"]["challenge"]
+        .as_str()
+        .expect("step-up challenge")
+        .to_owned();
+    let sig = alpha_key.sign_bytes(
+        crate::step_up::STEP_UP_DOMAIN,
+        &crate::step_up::proof_payload(
+            ALPHA_PRINCIPAL,
+            &challenge,
+            crate::step_up::ProofScope {
+                method: "POST",
+                path: decide_path,
+                if_match: "",
+                body_sha256: &grdr_crypto::sha256_hex(decide_body.to_string().as_bytes()),
+            },
+        ),
+    );
     let decided = call(
         &app,
         ALPHA_TOK,
-        "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
-        serde_json::to_value(DecideApprovalRequest {
-            id: "apr-alpha-neg-1".into(),
-            approve: true,
-            scope: Some(grant_scope_to_proto(GrantScope::Once)),
-            note: Some("alpha approved".into()),
-            actor: None,
-        })
-        .unwrap(),
-        &[],
+        decide_path,
+        decide_body,
+        &[
+            (crate::step_up::CHALLENGE_HEADER, &challenge),
+            (crate::step_up::PROOF_HEADER, &sig),
+        ],
     )
     .await;
     assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);

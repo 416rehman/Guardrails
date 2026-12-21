@@ -8,11 +8,16 @@ import {
   expect,
   rpcConfirmedPost,
   rpcPost,
+  signStepUpProof,
   test,
   trackRpcSettling,
 } from "./helpers";
 
+const DECIDE_APPROVAL_PATH = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
+
 test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE", () => {
+  test.use({ consoleAuthRole: "approver" });
+
   test("exercises ethical-friction kill switch modal, mints and consumes single-use Ask grant, denies approval, and receives live SSE updates", async ({
     page,
     request,
@@ -61,6 +66,53 @@ test.describe("Respond Kill Switch, Single-Use Approvals, Findings, and Live SSE
       const confirmBtn = approvalCard.getByRole("button", { name: "Confirm Allow once" });
       await expect(confirmBtn).toBeVisible({ timeout: 5_000 });
       await confirmBtn.click();
+
+      const stepUpDialog = page.getByRole("alertdialog", { name: "Confirm approval" });
+      await expect(stepUpDialog).toBeVisible();
+      await expect(
+        stepUpDialog.getByRole("heading", { name: "Approve one-time access" }),
+      ).toBeVisible();
+      const dialogConfirmBtn = stepUpDialog.getByRole("button", { name: "Confirm Allow once" });
+      await expect(dialogConfirmBtn).toBeDisabled();
+
+      const challengeResponsePromise = page.waitForResponse(
+        (res) => res.url().endsWith("/v1/step-up:challenge") && res.status() === 200,
+      );
+      await stepUpDialog.getByRole("button", { name: "Request step-up challenge" }).click();
+      await challengeResponsePromise;
+
+      const challengeInput = stepUpDialog.getByLabel("Step-up challenge (X-Grdr-Step-Up-Challenge)");
+      await expect(challengeInput).not.toHaveValue("");
+      const challenge = await challengeInput.inputValue();
+
+      const bodyHashText = (
+        await stepUpDialog
+          .locator(".grdr-ui-quoted")
+          .filter({ hasText: /^[0-9a-f]{64}$/ })
+          .first()
+          .innerText()
+      ).trim();
+      expect(bodyHashText).toMatch(/^[0-9a-f]{64}$/);
+      await assertNoHorizontalOverflow(page, "Approval step-up dialog open");
+      await captureVerifiedScreenshot(page, testInfo.project.name, "1391-approval-step-up");
+
+      const privateKeyDerB64 = process.env.GRDR_E2E_STEP_UP_PRIVATE_KEY?.trim() ?? "";
+      const principalId = process.env.GRDR_E2E_APPROVER_ID?.trim() ?? "";
+      expect(privateKeyDerB64.length).toBeGreaterThan(0);
+      expect(principalId.length).toBeGreaterThan(0);
+
+      const proof = signStepUpProof({
+        privateKeyDerB64,
+        principalId,
+        challenge,
+        method: "POST",
+        path: DECIDE_APPROVAL_PATH,
+        bodySha256: bodyHashText,
+      });
+      await stepUpDialog.getByLabel("Step-up signature proof (X-Grdr-Step-Up-Proof)").fill(proof);
+      await expect(dialogConfirmBtn).toBeEnabled();
+      await dialogConfirmBtn.click();
+      await expect(stepUpDialog).toHaveCount(0);
       await expect(
         page.locator(".grdr-attention-card").filter({ hasText: sshTarget }),
       ).toHaveCount(0);
