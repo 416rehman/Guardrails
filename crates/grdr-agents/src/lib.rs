@@ -33,6 +33,7 @@ pub mod install;
 mod install_entries;
 mod install_journal;
 mod install_layout;
+mod install_preview;
 mod install_types;
 mod json_edit;
 pub mod lineage;

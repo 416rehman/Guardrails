@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use cedar_policy::{Effect, PolicySet, Schema, ValidationMode, Validator};
+use cedar_policy::{Effect, PolicySet, Schema, SchemaFragment, ValidationMode, Validator};
 use grdr_model::IdentityMode;
 use grdr_schema::cedar::{CANONICAL_ACTIONS, CedarPlane, parse_schema};
 
@@ -14,6 +14,15 @@ use crate::{
     LintDomain, LintError, LintFinding, LintSeverity, MAX_LINT_FILE_BYTES, canonicalize_real_dir,
     is_symlink_or_reparse, read_bounded_regular_file, reject_symlinks_under,
 };
+
+const RUNTIME_SCHEMA_FILE: &str = "v1alpha2.cedarschema";
+
+const REQUIRED_SCHEDULE_FIELDS: &[&str] = &[
+    "window_tags: Set<String>",
+    "utc_hour: Long",
+    "utc_weekday: Long",
+    "in_maintenance: Bool",
+];
 
 const REQUIRED_RUNTIME_ENTITIES: &[&str] = &[
     "Organisation",
@@ -128,7 +137,7 @@ pub fn lint_cedar_schema_file(file_label: &str, source: &str, findings: &mut Vec
         }
     };
 
-    if file_label == "v1alpha1.cedarschema" {
+    if file_label == RUNTIME_SCHEMA_FILE {
         let action_names: BTreeSet<String> = schema
             .actions()
             .map(|a| a.id().escaped().to_string())
@@ -170,15 +179,75 @@ pub fn lint_cedar_schema_file(file_label: &str, source: &str, findings: &mut Vec
                 });
             }
         }
-        if !source.contains("type ScheduleContext = {};") {
+        for field in missing_schedule_fields(source) {
             findings.push(LintFinding {
                 code: "GRDR-LINT-0003".into(),
                 domain: LintDomain::Cedar,
                 severity: LintSeverity::Error,
                 target: file_label.into(),
-                message: "v1alpha1 runtime schema must keep `type ScheduleContext = {};`".into(),
+                message: format!("runtime schema `ScheduleContext` must declare `{field}`"),
             });
         }
+    }
+}
+
+fn missing_schedule_fields(source: &str) -> Vec<&'static str> {
+    let Ok((fragment, _warnings)) = SchemaFragment::from_cedarschema_str(source) else {
+        return REQUIRED_SCHEDULE_FIELDS.to_vec();
+    };
+    let Ok(json) = fragment.to_json_value() else {
+        return REQUIRED_SCHEDULE_FIELDS.to_vec();
+    };
+    let Some(attrs) = json
+        .pointer("/Grdr/commonTypes/ScheduleContext")
+        .filter(|node| node.get("type").and_then(serde_json::Value::as_str) == Some("Record"))
+        .and_then(|node| node.get("attributes"))
+        .and_then(serde_json::Value::as_object)
+    else {
+        return REQUIRED_SCHEDULE_FIELDS.to_vec();
+    };
+    REQUIRED_SCHEDULE_FIELDS
+        .iter()
+        .copied()
+        .filter(|spec| {
+            let Some((name, _)) = spec.split_once(':') else {
+                return true;
+            };
+            let Some(attr) = attrs.get(name) else {
+                return true;
+            };
+            if !attr
+                .get("required")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true)
+            {
+                return true;
+            }
+            !matches_schedule_field_type(name, attr)
+        })
+        .collect()
+}
+
+fn schema_type_name(node: &serde_json::Value) -> Option<&str> {
+    match node.get("type").and_then(serde_json::Value::as_str)? {
+        "EntityOrCommon" => node.get("name").and_then(serde_json::Value::as_str),
+        other => Some(other),
+    }
+}
+
+fn matches_schedule_field_type(name: &str, attr: &serde_json::Value) -> bool {
+    let kind = schema_type_name(attr);
+    match name {
+        "window_tags" => {
+            kind == Some("Set")
+                && attr
+                    .get("element")
+                    .and_then(schema_type_name)
+                    .is_some_and(|el| matches!(el, "String" | "__cedar::String"))
+        }
+        "utc_hour" | "utc_weekday" => matches!(kind, Some("Long" | "__cedar::Long")),
+        "in_maintenance" => matches!(kind, Some("Boolean" | "Bool" | "__cedar::Bool")),
+        _ => false,
     }
 }
 
@@ -234,4 +303,60 @@ fn policy_references_user_entity(policy: &cedar_policy::Policy) -> bool {
     let canonical = policy.to_string();
     let stripped: String = canonical.chars().filter(|c| !c.is_whitespace()).collect();
     stripped.contains("Grdr::User")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RUNTIME_SCHEMA: &str = include_str!("../../../contracts/cedar/v1alpha2.cedarschema");
+
+    fn findings_for(file: &str, source: &str) -> Vec<LintFinding> {
+        let mut findings = Vec::new();
+        lint_cedar_schema_file(file, source, &mut findings);
+        findings
+    }
+
+    #[test]
+    fn the_shipped_runtime_schema_declares_every_schedule_field() {
+        assert!(missing_schedule_fields(RUNTIME_SCHEMA).is_empty());
+        assert!(findings_for(RUNTIME_SCHEMA_FILE, RUNTIME_SCHEMA).is_empty());
+    }
+
+    #[test]
+    fn an_empty_schedule_context_is_reported_field_by_field() {
+        let reserved = RUNTIME_SCHEMA.replacen(
+            "type ScheduleContext = {\n    window_tags: Set<String>,\n    utc_hour: Long,\n    utc_weekday: Long,\n    in_maintenance: Bool,\n  };",
+            "type ScheduleContext = {};",
+            1,
+        );
+        assert_ne!(reserved, RUNTIME_SCHEMA);
+        assert_eq!(missing_schedule_fields(&reserved), REQUIRED_SCHEDULE_FIELDS);
+        assert_eq!(
+            findings_for(RUNTIME_SCHEMA_FILE, &reserved).len(),
+            REQUIRED_SCHEDULE_FIELDS.len()
+        );
+    }
+
+    #[test]
+    fn a_schedule_field_with_the_wrong_type_is_reported() {
+        let wrong = RUNTIME_SCHEMA.replacen("utc_hour: Long", "utc_hour: String", 1);
+        assert_eq!(missing_schedule_fields(&wrong), ["utc_hour: Long"]);
+    }
+
+    #[test]
+    fn comments_and_optional_fields_are_handled_via_parsed_schema() {
+        let commented = format!(
+            "// type ScheduleContext = {{}}\n{}",
+            RUNTIME_SCHEMA.replacen(
+                "utc_hour: Long,",
+                "utc_hour: Long, // decision hour in UTC",
+                1
+            )
+        );
+        assert!(missing_schedule_fields(&commented).is_empty());
+
+        let optional = RUNTIME_SCHEMA.replacen("utc_hour: Long", "utc_hour?: Long", 1);
+        assert_eq!(missing_schedule_fields(&optional), ["utc_hour: Long"]);
+    }
 }
