@@ -60,6 +60,20 @@ pub struct EnrolmentSection {
     pub server_fingerprint: Option<String>,
 }
 
+/// `[endpoints]`: non-update service origins populated from the distribution manifest.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndpointsSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrol_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_origin: Option<String>,
+}
+
 /// `[updates]`: endpoint update policy.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +115,8 @@ pub struct InstallFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrolment: Option<EnrolmentSection>,
     #[serde(default, skip_serializing_if = "is_unset")]
+    pub endpoints: EndpointsSection,
+    #[serde(default, skip_serializing_if = "is_unset")]
     pub updates: UpdatesSection,
     #[serde(default, skip_serializing_if = "is_unset")]
     pub network: NetworkSection,
@@ -123,6 +139,7 @@ impl Default for InstallFile {
             schema: INSTALL_FILE_SCHEMA.to_owned(),
             install: InstallSection::default(),
             enrolment: None,
+            endpoints: EndpointsSection::default(),
             updates: UpdatesSection::default(),
             network: NetworkSection::default(),
         }
@@ -256,6 +273,12 @@ mod tests {
                 key_file: Some(PathBuf::from("key")),
                 server_fingerprint: Some("sha256:00".to_owned()),
             }),
+            endpoints: EndpointsSection {
+                docs_origin: Some("https://docs.example.test".to_owned()),
+                status_origin: Some(String::new()),
+                enrol_origin: Some(String::new()),
+                telemetry_origin: Some(String::new()),
+            },
             updates: UpdatesSection {
                 enabled: Some(true),
                 channel: Some("stable".to_owned()),
@@ -289,7 +312,7 @@ mod tests {
                 .expect("schema json");
         let written = serde_json::to_value(full_file()).expect("serialise");
         assert_eq!(key_set(&schema["properties"]), key_set(&written));
-        for section in ["install", "enrolment", "updates", "network"] {
+        for section in ["install", "enrolment", "endpoints", "updates", "network"] {
             assert_eq!(
                 key_set(&schema["properties"][section]["properties"]),
                 key_set(&written[section]),
@@ -325,6 +348,44 @@ mod tests {
         let settings = crate::install_settings::parse_install_toml(text);
         assert_eq!(settings.update_authority, Some(UpdateAuthority::Managed));
         assert_eq!(settings.network_allow, [".fleet.test"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shipped_default_install_toml_validates_as_install_file_and_defaults_layer() {
+        let raw = include_str!("../../../deploy/packaging/install.toml");
+        let file: InstallFile = toml::from_str(raw).expect("shipped install.toml parses strictly");
+        file.validate().expect("shipped install.toml validates");
+        assert!(file.enrolment.is_none());
+        assert_eq!(file.updates.channel.as_deref(), Some("stable"));
+        assert_eq!(file.updates.sources.len(), 3);
+        assert_eq!(
+            file.updates.project_root.as_deref(),
+            Some(Path::new("project-root.json"))
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-shipped-install-file-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("install.toml");
+        std::fs::write(&path, raw).expect("write");
+        let defaults = crate::defaults::load_effective_defaults_from(
+            &|_| None,
+            &crate::defaults::DefaultsLoadPaths {
+                install_file: Some(&path),
+                ..Default::default()
+            },
+        )
+        .expect("defaults layer accepts shipped install.toml");
+        assert_eq!(defaults.config.schema, "grdr.defaults.v1alpha1");
+        let settings = crate::install_settings::parse_install_toml(raw);
+        assert!(settings.parse_error.is_none());
+        assert_eq!(settings.channel.as_deref(), Some("stable"));
+        assert_eq!(settings.update_sources.len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
