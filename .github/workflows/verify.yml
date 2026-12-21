@@ -596,14 +596,21 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Fetch main for licence diff baseline
         run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+      - id: kubeconform
+        uses: $/.github/actions/pins
+        with:
+          tool: kubeconform
+          keys: image
       - name: Run architecture, licence, and Helm checks
+        env:
+          KUBECONFORM: docker run --rm -i ${{ steps.kubeconform.outputs.image }}
         run: |
           node scripts/check-architecture.mjs
           node scripts/licence-lint.mjs
-          if command -v helm >/dev/null 2>&1; then
-            helm lint deploy/helm/grdr-server --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
-            helm lint deploy/helm/grdr-node-sensor --set image.digest=sha256:1111111111111111111111111111111111111111111111111111111111111111
-          fi
+          helm lint deploy/helm/grdr-server
+          helm lint deploy/helm/grdr-node-sensor
+          node scripts/verify-helm-kubeconform.mjs
+          python3 -I -B deploy/qa/test_helm_server_chart.py -v
 
   cargo-vet-and-unsafe:
     needs: plan

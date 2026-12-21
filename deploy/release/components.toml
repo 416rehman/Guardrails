@@ -14,6 +14,14 @@ feature = "fips"
 asset_suffix = "-fips"
 extra_test_packages = ["grdr-crypto"]
 
+[[charts]]
+path = "deploy/helm/grdr-server"
+component = "grdr-server"
+
+[[charts]]
+path = "deploy/helm/grdr-node-sensor"
+component = "grdr-node-sensor"
+
 [drift_checks]
 wix_manifests = ["deploy/packaging/wix/Package.wxs"]
 nfpm_manifests = [

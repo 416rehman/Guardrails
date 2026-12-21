@@ -26,6 +26,7 @@ from asset_kind_tools import (
     binaries_target_component as binaries_target_component,
     validate_binaries_targets as validate_binaries_targets,
 )
+from chart_tools import stamp_chart_digests as stamp_chart_digests
 from component_tools import (
     REPO_SLUG_RE as REPO_SLUG_RE,
     ROOT as ROOT,
@@ -65,6 +66,7 @@ from config_tools import (
     parse_semver as parse_semver,
     tier1_agents as tier1_agents,
 )
+from dist_tools import dist_source_origin as dist_source_origin
 import msix_build
 import msix_tools
 from manifest_tools import (
@@ -104,6 +106,7 @@ from template_tools import (
     _sh_single_quote as _sh_single_quote,
     _sh_write_file_body as _sh_write_file_body,
     homebrew_tap_github_repo as homebrew_tap_github_repo,
+    render_default_install_config as render_default_install_config,
     render_homebrew_formula as render_homebrew_formula,
     render_user_install as render_user_install,
 )
@@ -151,6 +154,10 @@ def _build_parser() -> argparse.ArgumentParser:
     rm.add_argument("--artefacts-json", type=Path, required=True)
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
+    rm.add_argument("--component-digest", action="append", default=[], metavar="COMPONENT=SHA256")
+
+    sc = sub.add_parser("stamp-chart-digests")
+    sc.add_argument("--manifest", type=Path, required=True)
 
     ca = sub.add_parser("collect-artefacts")
     ca.add_argument("--dist-dir", type=Path, required=True)
@@ -244,6 +251,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ru.add_argument("--brand", type=Path)
     ru.add_argument("--dist", type=Path)
 
+    rdc = sub.add_parser("render-default-install-config")
+    rdc.add_argument("--dist", type=Path, default=DEFAULT_DIST_TOML)
+    rdc.add_argument("--out", type=Path)
+
     fp = sub.add_parser("check-fuzz-parity")
     fp.add_argument("--targets", type=Path, default=ROOT / "security" / "fuzz-targets.toml")
     fp.add_argument("--build-script", type=Path, default=ROOT / ".clusterfuzzlite" / "build.sh")
@@ -257,6 +268,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     dv = sub.add_parser("dist-value", help="print one string of dist.toml, named by its dotted key")
     dv.add_argument("--key", required=True)
+
+    dso = sub.add_parser("dist-source-origin", help="print the highest-priority [[updates.sources]] URI for a role")
+    dso.add_argument("--role", required=True)
 
     hf = sub.add_parser("homebrew-formula")
     hf.add_argument("--manifest", type=Path, required=True)
@@ -287,7 +301,23 @@ def _cmd_support_matrix(args: argparse.Namespace) -> int:
 
 def _cmd_build_manifest(args: argparse.Namespace) -> int:
     artefacts = json.loads(args.artefacts_json.read_text("utf-8"))
-    manifest = build_release_manifest(args.version, args.commit, args.channel, artefacts)
+    component_digests: dict[str, str] = {}
+    for raw in args.component_digest:
+        if "=" not in raw:
+            raise ValueError(f"--component-digest must be COMPONENT=SHA256, got {raw!r}")
+        comp, digest = raw.split("=", 1)
+        if not comp or comp != comp.strip():
+            raise ValueError(f"--component-digest component name must not be empty or whitespace-padded: {comp!r}")
+        if comp in component_digests:
+            raise ValueError(f"duplicate --component-digest for component {comp!r}")
+        component_digests[comp] = digest
+    manifest = build_release_manifest(
+        args.version,
+        args.commit,
+        args.channel,
+        artefacts,
+        component_digests=component_digests or None,
+    )
     args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
     args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
     upgrade_path = build_upgrade_path_doc(args.version, manifest)
@@ -353,6 +383,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "build-manifest":
         return _cmd_build_manifest(args)
+    if args.cmd == "stamp-chart-digests":
+        stamped = stamp_chart_digests(args.manifest)
+        print(f"stamp-chart-digests PASS ({len(stamped)} charts)")
+        return 0
     if args.cmd == "collect-artefacts":
         items = collect_release_artefacts(args.dist_dir, args.version, args.repo, args.out)
         print(f"collect-artefacts PASS ({len(items)} artefacts -> {args.out})")
@@ -505,6 +539,9 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "dist-value":
         print(dist_value(args.key))
         return 0
+    if args.cmd == "dist-source-origin":
+        print(dist_source_origin(tomllib.loads(DEFAULT_DIST_TOML.read_text("utf-8")), args.role))
+        return 0
     if args.cmd == "render-user-install":
         script_out, unit_out = render_user_install(
             args.manifest,
@@ -513,6 +550,13 @@ def _dispatch(args: argparse.Namespace) -> int:
             dist_path=args.dist,
         )
         print(f"render-user-install PASS ({script_out}, {unit_out})")
+        return 0
+    if args.cmd == "render-default-install-config":
+        rendered = render_default_install_config(dist_path=args.dist, out_path=args.out)
+        if args.out is None:
+            sys.stdout.write(rendered)
+        else:
+            print(f"render-default-install-config PASS ({args.out})")
         return 0
     return 2
 

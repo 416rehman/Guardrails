@@ -106,11 +106,33 @@ ensure_dir "/Library/Logs/grdr" 0755 "root:wheel"
 ensure_dir "/var/lib/grdr-server" 0750 "_grdr-server:_grdr-server"
 ensure_dir "/Library/Logs/grdr/server" 0750 "_grdr-server:_grdr-server"
 
+install_native_host_manifest() {
+  src_file="$1"
+  dst_dir="$2"
+  dst_file="${dst_dir}/grdr.browser.json"
+  refuse_if_symlink "${src_file}" "${dst_dir}" "${dst_file}"
+  if [ -f "${src_file}" ]; then
+    ensure_dir "${dst_dir}" 0755 "root:wheel"
+    refuse_if_symlink "${dst_file}"
+    install -o root -g wheel -m 0644 "${src_file}" "${dst_file}"
+  fi
+}
+
+NATIVE_HOST_SRC="/Library/Application Support/grdr/browser-native-hosts"
+install_native_host_manifest "${NATIVE_HOST_SRC}/grdr.browser.firefox.json" "/Library/Application Support/Mozilla/NativeMessagingHosts"
+
 PROJECT_ROOT="/Library/Application Support/grdr/project-root.json"
 refuse_if_symlink "${PROJECT_ROOT}"
 if [ -f "${PROJECT_ROOT}" ]; then
   chmod 0644 "${PROJECT_ROOT}"
   chown root:wheel "${PROJECT_ROOT}"
+fi
+
+INSTALL_TOML="/Library/Application Support/grdr/install.toml"
+refuse_if_symlink "${INSTALL_TOML}"
+if [ -f "${INSTALL_TOML}" ]; then
+  chmod go-w "${INSTALL_TOML}"
+  chown root:wheel "${INSTALL_TOML}"
 fi
 
 UNINSTALL="/Library/Application Support/grdr/uninstall.sh"

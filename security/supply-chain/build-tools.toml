@@ -63,6 +63,30 @@ image = "ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7
 config = "security/supply-chain/gitleaks.toml"
 install = "docker pull ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
 
+[tool.kubeconform]
+version = "0.8.0"
+licence = "Apache-2.0"
+source = "https://github.com/yannh/kubeconform"
+image = "ghcr.io/yannh/kubeconform@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e"
+install = "docker pull ghcr.io/yannh/kubeconform@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e"
+
+# Runs the Kubernetes node of the chart install job (.github/workflows/helm-install.yml). The kind
+# command comes with the runner image; this pins the cluster it creates.
+[tool.kind-node]
+version = "1.35.8"
+licence = "Apache-2.0"
+source = "https://github.com/kubernetes-sigs/kind"
+image = "docker.io/kindest/node@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
+install = "docker pull docker.io/kindest/node@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0"
+
+# The registry the chart install job pushes the server image to, so the chart can pin it by digest.
+[tool.registry]
+version = "3.0.0"
+licence = "Apache-2.0"
+source = "https://github.com/distribution/distribution"
+image = "docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
+install = "docker pull docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
+
 [tool.zizmor]
 version = "1.32.0"
 licence = "MIT"
