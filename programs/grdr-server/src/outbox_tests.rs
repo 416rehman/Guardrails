@@ -617,6 +617,7 @@ fn an_embedded_queue_refuses_poller_organisations_it_cannot_serve() {
         store,
         engine: Default::default(),
         openbao: None,
+        env_grants: Default::default(),
         declared: super::bootstrap::DeclaredOutbox {
             organisations: vec![(org_a.clone(), Default::default())],
             destinations: Vec::new(),
