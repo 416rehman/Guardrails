@@ -17,7 +17,7 @@ use crate::ai::{
     JudgePurpose, JudgeRequest, JudgeResponse, ResidencyClass, TokenUsageLedger,
 };
 use crate::ai_conformance::{
-    ConformanceThresholds, is_floating_model_alias, verify_backend_conformance,
+    ConformanceThresholds, fresh_probe_nonce, is_floating_model_alias, verify_backend_conformance,
     verify_backend_conformance_with,
 };
 use crate::ai_setting::{
@@ -399,7 +399,7 @@ fn conformance_passes_both_protocols_and_enforces_canary_pin_and_duplicate_keys(
             &floating,
             ConformanceThresholds::from_limits().unwrap(),
             1,
-            42
+            fresh_probe_nonce(),
         ))
         .unwrap_err()
         .error
@@ -501,7 +501,14 @@ fn setting_validation_blocks_floating_aliases_plaintext_keys_and_bad_urls() {
         "claude-sonnet-4-20250514",
         "no_change",
     );
-    assert!(block_on(save_org_judge_setting_checked(&valid, &backend, 1)).is_ok());
+    assert!(
+        block_on(save_org_judge_setting_checked(
+            &valid,
+            &backend,
+            fresh_probe_nonce(),
+        ))
+        .is_ok()
+    );
 
     for bad_url in [
         "",

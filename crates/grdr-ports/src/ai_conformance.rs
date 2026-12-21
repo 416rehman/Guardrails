@@ -3,6 +3,10 @@
 
 //! Async conformance suite for [`JudgeBackend`] implementations (`docs/design/19-ai-and-ml.md`).
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher as _, Hasher as _};
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use grdr_schema::json_scan::{JsonBounds, parse_json_bytes};
 use grdr_schema::limits::ServerJudgeLimits;
 use serde_json::{Value, json};
@@ -101,7 +105,7 @@ pub async fn verify_backend_conformance<B: JudgeBackend + ?Sized>(
     backend: &B,
 ) -> Result<ConformanceReport, JudgeError> {
     let thresholds = ConformanceThresholds::from_limits()?;
-    verify_backend_conformance_with(backend, thresholds, 1, 0).await
+    verify_backend_conformance_with(backend, thresholds, 1, fresh_probe_nonce()).await
 }
 
 /// Runs full backend certification driving repeat rounds from `server.judge.conformance_sample_requests`.
@@ -334,6 +338,13 @@ fn check_probe_model_pin(resp: &JudgeResponse, pinned: &str) -> Result<(), Judge
         ));
     }
     Ok(())
+}
+
+pub(crate) fn fresh_probe_nonce() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(NEXT.fetch_add(1, Ordering::Relaxed));
+    hasher.finish()
 }
 
 fn probe_record_id(job_id: &str, nonce: u64) -> String {
