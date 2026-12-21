@@ -182,6 +182,11 @@ export interface StepUpProof {
   proof: string;
 }
 
+export interface StepUpMutationOptions {
+  passkey?: boolean;
+  step_up_proof?: StepUpProof;
+}
+
 export function connectLiveUrl(): string {
   return getApiToken() ? CONNECT_PATHS.liveEvents : BFF_LIVE_PATH;
 }
