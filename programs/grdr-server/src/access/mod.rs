@@ -6,16 +6,23 @@
 //! (D-55). Built-in roles come from the catalogue in this build; custom roles are read from the
 //! organisation's store only when the caller holds one.
 
+mod audited_store;
 mod bindings;
 mod cache;
 mod cedar;
 pub(crate) mod custom_roles;
 mod denial;
 pub(crate) mod perm;
+mod refusal;
 mod role_guard;
+mod service_account_guard;
+mod service_account_token;
+pub(crate) mod service_accounts;
 
 #[cfg(test)]
 mod role_tests;
+#[cfg(test)]
+mod service_account_tests;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +46,7 @@ pub(crate) use bindings::{
 pub(crate) use cache::RoleCache;
 pub(crate) use cedar::preflight;
 pub(crate) use denial::Denial;
+pub(crate) use service_account_token::authenticate as authenticate_service_account;
 
 /// What a request acts on. Most checks are against the organisation's collection of the
 /// permission's resource type; a decision about one record names it and its owner.
@@ -280,6 +288,20 @@ pub(crate) fn is_bindable_role(plane: AuthPlane, id: &str) -> bool {
         (AuthPlane::Operator, Some(role)) => role.realm == Realm::Operator,
         (AuthPlane::Console, None) => grdr_schema::access::is_role_id(id),
         (AuthPlane::Operator | AuthPlane::Device, None) | (AuthPlane::Device, Some(_)) => false,
+    }
+}
+
+/// The permissions Console role `id` grants an organisation: a built-in role's, or the
+/// organisation's custom role's. `None` when the organisation has no such role.
+pub(crate) fn console_role_permissions(
+    roles: &dyn RoleSource,
+    tenant: &str,
+    id: &str,
+) -> Option<Vec<String>> {
+    match catalogue().ok()?.role(id) {
+        Some(builtin) if builtin.realm == Realm::Console => Some(builtin.permissions.clone()),
+        Some(_) => None,
+        None => roles.custom_role_permissions(tenant, id),
     }
 }
 
