@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (789 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (793 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -56,6 +56,10 @@ Generated automatically from `contracts/codes/registry.toml` (789 registered cod
 | `GRDR-AI-0003` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0004` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0005` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+| `GRDR-AI-0006` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+| `GRDR-AI-0007` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+| `GRDR-AI-0008` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+| `GRDR-AI-0009` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AIRGAP-0001` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0002` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0003` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
