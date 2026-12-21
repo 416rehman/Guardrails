@@ -3937,6 +3937,46 @@
       "mcpExposed": false
     },
     {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "ListServiceAccounts",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/ListServiceAccounts",
+      "permission": "account.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "CreateServiceAccount",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/CreateServiceAccount",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "UpdateServiceAccount",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/UpdateServiceAccount",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "RotateServiceAccountToken",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/RotateServiceAccountToken",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.tenancy.v1alpha1.ServiceAccountService",
+      "method": "DeleteServiceAccount",
+      "connectPath": "/grdr.api.tenancy.v1alpha1.ServiceAccountService/DeleteServiceAccount",
+      "permission": "role.assign",
+      "idempotency": "Unknown",
+      "mcpExposed": false
+    },
+    {
       "service": "grdr.api.operations.v1alpha1.OperationsService",
       "method": "GetOperation",
       "connectPath": "/grdr.api.operations.v1alpha1.OperationsService/GetOperation",
@@ -4017,7 +4057,7 @@
       "mcpExposed": false
     }
   ],
-  "x-grdr-descriptor-files": 48,
+  "x-grdr-descriptor-files": 49,
   "components": {
     "securitySchemes": {
       "bearerAuth": {

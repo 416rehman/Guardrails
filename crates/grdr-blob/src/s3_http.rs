@@ -7,19 +7,20 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use reqwest::{Certificate, Client, Method, redirect};
+use reqwest::{Client, Method, redirect};
 use url::Url;
 
 use grdr_model::CodedError;
 use grdr_ports::CODE_BLOB_IO;
 
-use crate::s3_config::{S3AddressingStyle, S3BlobConfig, S3TransportSecurity, parse_ca_pem_certs};
+use crate::s3_config::{S3AddressingStyle, S3BlobConfig, S3TransportSecurity};
 use crate::s3_sigv4::{
     SigV4SignInput, aws_uri_encode, build_canonical_query_string, is_reserved_sigv4_header,
     sign_s3_request,
 };
+use crate::s3_tls::build_s3_tls_config;
 
-const MAX_S3_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_S3_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum S3HttpMethod {
@@ -237,9 +238,9 @@ impl Drop for S3HttpClient {
 }
 
 fn build_reqwest_client(config: &S3BlobConfig) -> Result<Client, CodedError> {
+    let tls_cfg = build_s3_tls_config(config.ca_cert_pem.as_deref())?;
     let mut builder = Client::builder()
-        .tls_backend_rustls()
-        .tls_version_min(reqwest::tls::Version::TLS_1_2)
+        .tls_backend_preconfigured(tls_cfg)
         .redirect(redirect::Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_millis(config.connect_timeout_ms))
@@ -247,22 +248,6 @@ fn build_reqwest_client(config: &S3BlobConfig) -> Result<Client, CodedError> {
 
     if config.security == S3TransportSecurity::RequireTls {
         builder = builder.https_only(true);
-    }
-
-    if let Some(ref pem) = config.ca_cert_pem {
-        let ders = parse_ca_pem_certs(pem)?;
-        let mut certs = Vec::with_capacity(ders.len());
-        for der in ders {
-            let cert = Certificate::from_der(&der).map_err(|e| {
-                CodedError::new(
-                    CODE_BLOB_IO,
-                    format!("Invalid DER certificate in S3 CA bundle: {e}"),
-                    "Provide valid X.509 PEM certificates.",
-                )
-            })?;
-            certs.push(cert);
-        }
-        builder = builder.tls_certs_only(certs);
     }
 
     builder.build().map_err(|e| {
@@ -433,10 +418,10 @@ fn build_s3_target(
     config: &S3BlobConfig,
     key: Option<&str>,
 ) -> Result<(String, String, String), CodedError> {
-    let base = Url::parse(config.endpoint.trim()).map_err(|e| {
+    let base = Url::parse(config.endpoint.trim()).map_err(|_| {
         CodedError::new(
             CODE_BLOB_IO,
-            format!("Invalid S3 endpoint `{}`: {e}", config.endpoint),
+            "Invalid S3 endpoint URL.",
             "Provide a valid S3 URL.",
         )
     })?;
