@@ -4,12 +4,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { SupportAccessBanner } from "./pages/SupportAccessSection";
+import { consoleHomeApprovalNote } from "./pages/ApprovalStepUpDialog";
 import {
   api,
   getApiToken,
   setApiToken,
   type ActionAttempt,
   type GrantScope,
+  type StepUpMutationOptions,
 } from "@grdr/api";
 import {
   CONSOLE_HOME,
@@ -171,12 +173,18 @@ export function ConsoleShell() {
   );
 
   const handleDecideApproval = useCallback(
-    async (id: string, approve: boolean, scope: GrantScope) => {
+    async (
+      id: string,
+      approve: boolean,
+      scope: GrantScope,
+      opts?: StepUpMutationOptions,
+    ) => {
       await api.decideApproval(
         id,
         approve,
         scope,
-        approve ? `Approved (${scope}) from Console Home` : "Denied from Console Home",
+        approve ? consoleHomeApprovalNote(scope) : "Denied from Console Home",
+        opts,
       );
       await invalidateAll();
     },

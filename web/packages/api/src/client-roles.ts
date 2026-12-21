@@ -6,7 +6,7 @@ import {
   connectConfirmedPost,
   connectPasskeyPost,
   connectPost,
-  type StepUpProof,
+  type StepUpMutationOptions,
 } from "./connect";
 import { num, rec, recArr, str, strArr, type RawRecord } from "./normalize";
 
@@ -36,10 +36,7 @@ export interface RoleCatalogue {
   permissions: CataloguePermission[];
 }
 
-export interface RoleMutationOptions {
-  passkey?: boolean;
-  step_up_proof?: StepUpProof;
-}
+export type RoleMutationOptions = StepUpMutationOptions;
 
 export interface CreateRolePayload {
   id: string;
