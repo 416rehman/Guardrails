@@ -12,8 +12,8 @@ use grdr_os_clock::{Clock, SystemClock};
 use grdr_tray::ipc::{TrayError, detect_profile, poll_daemon_or_offline};
 use grdr_tray::ipc_transport::detect_agent_caller;
 use grdr_tray::shell::{
-    NativeOsTrayShell, NotificationBudgetTracker, TrayAction, TrayMenuEntry, TrayShell,
-    autostart_spec, build_tray_menu,
+    AutostartPlan, NativeOsTrayShell, NotificationBudgetTracker, TrayAction, TrayMenuEntry,
+    TrayShell, build_tray_menu, current_autostart_plan,
 };
 use grdr_tray::{DeepLinkTarget, parse_deep_link, select_render_tier};
 use grdr_ui_model::detect_locale;
@@ -155,19 +155,26 @@ fn main() -> ExitCode {
         let exe = std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "grdr-tray".to_owned());
-        let spec = match autostart_spec(&exe) {
-            Ok(s) => s,
+        let plan = match current_autostart_plan(&exe) {
+            Ok(plan) => plan,
             Err(err) => {
                 eprintln!("{err}");
                 return ExitCode::from(2);
             }
         };
         if cli.json {
-            if let Ok(json) = serde_json::to_string_pretty(&spec) {
+            if let Ok(json) = serde_json::to_string_pretty(&plan) {
                 println!("{json}");
             }
         } else {
-            println!("{} ({}):\n{}", spec.os_target, spec.path_hint, spec.payload);
+            match plan {
+                AutostartPlan::Tray(spec) => {
+                    println!("{} ({}):\n{}", spec.os_target, spec.path_hint, spec.payload);
+                }
+                AutostartPlan::Package { package_full_name } => {
+                    println!("package-startup-task ({package_full_name})");
+                }
+            }
         }
         return ExitCode::SUCCESS;
     }
