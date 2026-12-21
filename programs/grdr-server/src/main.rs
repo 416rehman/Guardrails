@@ -17,6 +17,7 @@ mod chat;
 mod cli_args;
 mod compose;
 mod confirm;
+mod confirm_helpers;
 mod confirm_targets;
 #[cfg(test)]
 mod confirm_tests;

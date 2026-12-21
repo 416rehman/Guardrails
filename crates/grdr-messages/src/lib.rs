@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: The Guardrails ADR Authors
+
 mod generated;
 
 pub use generated::{GENERATED_BRAND_NAME, PresentedValue, present_enum};
@@ -6,6 +9,14 @@ use serde::{Deserialize, Serialize};
 
 /// Maximum UTF-8 scalar count permitted for agent-facing notices (`design/28` section 11).
 pub const MAX_AGENT_MESSAGE_CHARS: usize = 600;
+
+/// Next-step line for actions requiring approval while the local protection service is offline.
+pub const OFFLINE_FLOOR_STEP_UP_NEXT_STEP: &str =
+    "Approval is required while protection is offline. Run grdr doctor.";
+
+/// Next-step line for actions blocked by the offline rule set while protection is offline.
+pub const OFFLINE_FLOOR_BLOCKED_NEXT_STEP: &str =
+    "Blocked by the offline rule set. Run grdr doctor to restore protection.";
 
 /// Verdict verb rendered into the agent-facing three-line notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +116,42 @@ pub fn format_agent_message(input: &AgentNoticeInput) -> String {
     truncate_chars(&full, MAX_AGENT_MESSAGE_CHARS)
 }
 
+/// Formats a plain-English reason when the local protection service cannot be reached,
+/// without exposing IPC pipe names, socket paths, or raw OS error strings.
+#[must_use]
+pub fn format_protection_stopped_reason(brand: &str, code: &str) -> String {
+    let brand = sanitize_untrusted_text(brand);
+    let code = sanitize_untrusted_text(code);
+    format!("{brand} protection is not running [{code}]. Run grdr doctor to check it.")
+}
+
+/// Formats a plain-English reason when a decision comes from the verified offline floor table.
+#[must_use]
+pub fn format_offline_floor_reason(brand: &str, rule_id: &str, stale: bool) -> String {
+    let brand = sanitize_untrusted_text(brand);
+    let rule_id = sanitize_untrusted_text(rule_id);
+    if stale {
+        format!(
+            "{brand} is using its offline rule set (out of date) and matched rule {rule_id}. Run grdr doctor to restore protection."
+        )
+    } else {
+        format!(
+            "{brand} is using its offline rule set and matched rule {rule_id}. Run grdr doctor to restore protection."
+        )
+    }
+}
+
+/// Formats a plain-English fail-closed reason when the protection service is stopped and no
+/// trusted offline floor rule could be verified or matched.
+#[must_use]
+pub fn format_offline_floor_unavailable_reason(brand: &str, code: &str) -> String {
+    let brand = sanitize_untrusted_text(brand);
+    let code = sanitize_untrusted_text(code);
+    format!(
+        "{brand} protection is not running and its offline rule set could not be verified [{code}]. Run grdr doctor to restore protection."
+    )
+}
+
 /// Person-facing structured explanation card rendered across Home, Activity, and `grdr why`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockCard {
@@ -200,5 +247,28 @@ mod tests {
         };
         let rendered = format_agent_message(&input);
         assert_eq!(rendered.chars().count(), MAX_AGENT_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn offline_and_stopped_reasons_stay_plain_and_sanitize_inputs() {
+        let stopped = format_protection_stopped_reason("Guardrails ADR", "GRDR-ACP-0005");
+        assert!(stopped.contains("protection is not running"));
+        assert!(stopped.contains("GRDR-ACP-0005"));
+        assert!(stopped.contains("grdr doctor"));
+        assert!(!stopped.contains("\\\\.\\pipe"));
+
+        let fresh = format_offline_floor_reason("Guardrails ADR", "essentials.cred", false);
+        assert!(fresh.contains("offline rule set"));
+        assert!(!fresh.contains("out of date"));
+        assert!(fresh.contains("essentials.cred"));
+
+        let stale = format_offline_floor_reason("Guardrails ADR", "essentials.cred", true);
+        assert!(stale.contains("out of date"));
+
+        let unavailable =
+            format_offline_floor_unavailable_reason("Guardrails ADR", "GRDR-MCP-0006");
+        assert!(unavailable.contains("could not be verified"));
+        assert!(unavailable.contains("GRDR-MCP-0006"));
+        assert!(unavailable.contains("grdr doctor"));
     }
 }
