@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_activity::ActivityLimits;
 pub use crate::limits_airgap::AirgapLimits;
+use crate::limits_detect::DetectLimits;
 use crate::limits_discovery::EndpointDiscoveryLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_federation::ServerFederationLimits;
@@ -39,6 +40,7 @@ pub struct LimitsConfig {
     pub airgap: AirgapLimits,
     pub updater: UpdaterLimits,
     pub egress: EgressLimits,
+    pub detect: DetectLimits,
     pub cli: CliLimits,
     pub activity: ActivityLimits,
     pub filter: FilterLimits,
