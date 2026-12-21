@@ -17,6 +17,7 @@ use grdr_core::detect::response::GranularKillSwitchState;
 use grdr_crypto::{SigningKeypair, constant_time_eq, open_token, seal_token};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_CONFLICT, CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_server_config::ClusterLake;
 
 use crate::store::StorageBackend;
 use crate::store::surfaces_respond::RespondOperationsState;
@@ -72,11 +73,14 @@ fn respond_state_dir(backend: &StorageBackend) -> Option<&Path> {
         StorageBackend::Memory => None,
         StorageBackend::Disk(dir) => Some(dir.as_path()),
         StorageBackend::Ha {
-            object_store_dir, ..
+            lake, state_dir, ..
         }
         | StorageBackend::Distributed {
-            object_store_dir, ..
-        } => Some(object_store_dir.as_path()),
+            lake, state_dir, ..
+        } => Some(match lake {
+            ClusterLake::Dir(object_store_dir) => object_store_dir.as_path(),
+            ClusterLake::S3(_) => state_dir.as_path(),
+        }),
     }
 }
 

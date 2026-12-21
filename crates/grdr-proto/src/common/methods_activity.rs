@@ -19,6 +19,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: true,
+        no_store: false,
         collection: Some(CollectionKind::Sessions),
     },
     MethodDescriptor {
@@ -31,6 +32,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::None,
         mcp_exposed: true,
+        no_store: false,
         collection: Some(CollectionKind::Sessions),
     },
     MethodDescriptor {
@@ -43,6 +45,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
     },
     MethodDescriptor {
@@ -55,6 +58,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
     },
     MethodDescriptor {
@@ -67,6 +71,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Standard,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
     },
     MethodDescriptor {
@@ -79,6 +84,7 @@ pub const ACTIVITY_METHODS: &[MethodDescriptor] = &[
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
     },
     read(
@@ -199,6 +205,7 @@ const fn read(
         rate_class,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
     }
 }
@@ -214,6 +221,7 @@ const fn write(method: &'static str, path: &'static str) -> MethodDescriptor {
         rate_class: RateClass::Interactive,
         confirm: ConfirmClass::None,
         mcp_exposed: false,
+        no_store: false,
         collection: None,
     }
 }

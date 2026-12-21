@@ -206,3 +206,116 @@ pub struct DeleteRoleRequest {
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DeleteRoleResponse {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ServiceAccount {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(string, tag = "2")]
+    pub name: String,
+    #[prost(string, repeated, tag = "3")]
+    pub roles: Vec<String>,
+    #[prost(uint64, tag = "4")]
+    pub version: u64,
+    #[prost(string, tag = "5")]
+    #[serde(alias = "token_preview")]
+    pub token_preview: String,
+    #[prost(string, tag = "6")]
+    #[serde(alias = "token_expires_at")]
+    pub token_expires_at: String,
+    #[prost(string, tag = "7")]
+    #[serde(alias = "created_by")]
+    pub created_by: String,
+    #[prost(string, tag = "8")]
+    #[serde(alias = "created_at")]
+    pub created_at: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListServiceAccountsRequest {}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListServiceAccountsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub accounts: Vec<ServiceAccount>,
+    #[prost(message, optional, tag = "2")]
+    pub revision: Option<RevisionMeta>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CreateServiceAccountRequest {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(string, repeated, tag = "2")]
+    pub roles: Vec<String>,
+    #[prost(uint32, tag = "3")]
+    #[serde(alias = "token_ttl_days")]
+    pub token_ttl_days: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CreateServiceAccountResponse {
+    #[prost(message, optional, tag = "1")]
+    pub account: Option<ServiceAccount>,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "plaintext_token")]
+    pub plaintext_token: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdateServiceAccountRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(string, tag = "2")]
+    pub name: String,
+    #[prost(string, repeated, tag = "3")]
+    pub roles: Vec<String>,
+    #[prost(uint64, tag = "4")]
+    pub version: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdateServiceAccountResponse {
+    #[prost(message, optional, tag = "1")]
+    pub account: Option<ServiceAccount>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RotateServiceAccountTokenRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(uint32, tag = "2")]
+    #[serde(alias = "token_ttl_days")]
+    pub token_ttl_days: u32,
+    #[prost(uint64, tag = "3")]
+    pub version: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RotateServiceAccountTokenResponse {
+    #[prost(message, optional, tag = "1")]
+    pub account: Option<ServiceAccount>,
+    #[prost(string, tag = "2")]
+    #[serde(alias = "plaintext_token")]
+    pub plaintext_token: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteServiceAccountRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteServiceAccountResponse {}
