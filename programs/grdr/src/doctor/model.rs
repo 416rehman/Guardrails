@@ -4,13 +4,14 @@
 
 //! Data model, probe traits, and versioned JSON contract types for `grdr doctor`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use grdr_agents::{
     AgentExecutionSurface, DoctorSeverity, HookFormatState, HookHealthState, ProcessSnapshotSource,
     WindowsTelemetryAdvisory, WindowsTelemetryRegistryReader,
 };
 use grdr_model::{AssuranceLevel, DiscoveryReport, InstallProfile, TamperGrade};
+use grdr_wire::install_descriptor::{DescriptorState, InstallMethod};
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -132,6 +133,11 @@ pub enum DaemonProbeResult {
         error_code: String,
         detail: String,
     },
+    /// The daemon declined to run on this host and left its reason in the state directory.
+    HostRefused {
+        error_code: String,
+        detail: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -162,6 +168,22 @@ pub enum ServerTlsProbeResult {
         port: u16,
         detail: String,
     },
+}
+
+/// The A/B slot state of an install: none under `managed` authority, else the active slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstallSlotState {
+    None,
+    Active { slot: String },
+}
+
+/// What this machine says about how the programs were installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallFacts {
+    pub install_method: InstallMethod,
+    pub descriptor: DescriptorState,
+    pub package_full_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -246,6 +268,13 @@ pub enum DoctorSectionDetails {
         pack_channels: Vec<PackDigestSummary>,
         components: Vec<ComponentVersionEntry>,
     },
+    Install {
+        install_method: InstallMethod,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        package_full_name: Option<String>,
+        update_authority: UpdateAuthorityKind,
+        slot_state: InstallSlotState,
+    },
     Net {
         network_mode: NetworkMode,
         allow_patterns: Vec<String>,
@@ -328,6 +357,7 @@ pub trait DaemonProbePort {
     fn probe_daemon(
         &self,
         profile: InstallProfile,
+        state_dir_override: Option<&Path>,
         endpoint_override: Option<&str>,
     ) -> DaemonProbeResult;
 }
@@ -348,6 +378,7 @@ pub struct DoctorProbeContext<'a> {
     pub install_apply: Option<&'a InstallApplyRecord>,
     pub discovery: &'a DiscoveryReport,
     pub version_report: &'a VersionReport,
+    pub install: &'a InstallFacts,
     pub network_env: &'a NetworkEnvSnapshot,
     pub tls_probe: &'a dyn ServerTlsProbePort,
     pub telemetry_reader: &'a dyn WindowsTelemetryRegistryReader,

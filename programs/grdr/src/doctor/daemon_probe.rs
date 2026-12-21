@@ -4,7 +4,11 @@
 
 //! Peer-verified local and decide IPC daemon probes for `grdr doctor`.
 
+use std::path::Path;
+
 use grdr_model::InstallProfile;
+use grdr_wire::data_dirs::state_dir;
+use grdr_wire::host_refusal::read_host_refusal;
 use grdr_wire::messages::{EndpointServiceKind, LocalCommandKind};
 use grdr_wire::peer_auth::Profile;
 
@@ -23,13 +27,18 @@ impl DaemonProbePort for SystemDaemonProbe {
     fn probe_daemon(
         &self,
         profile: InstallProfile,
+        state_dir_override: Option<&Path>,
         endpoint_override: Option<&str>,
     ) -> DaemonProbeResult {
-        probe_daemon_ipc(profile, endpoint_override)
+        probe_daemon_ipc(profile, state_dir_override, endpoint_override)
     }
 }
 
-fn probe_daemon_ipc(profile: InstallProfile, endpoint_override: Option<&str>) -> DaemonProbeResult {
+fn probe_daemon_ipc(
+    profile: InstallProfile,
+    state_dir_override: Option<&Path>,
+    endpoint_override: Option<&str>,
+) -> DaemonProbeResult {
     let wire_profile = match profile {
         InstallProfile::Protected => Profile::Protected,
         InstallProfile::User => Profile::User,
@@ -103,7 +112,17 @@ fn probe_daemon_ipc(profile: InstallProfile, endpoint_override: Option<&str>) ->
             error_code: resp.error_code,
             detail: resp.message,
         },
-        Err(IpcCallError::Unreachable(detail)) => DaemonProbeResult::Unreachable { detail },
+        Err(IpcCallError::Unreachable(detail)) => {
+            let refusal_dir =
+                state_dir_override.map_or_else(|| state_dir(wire_profile), Path::to_path_buf);
+            read_host_refusal(&refusal_dir).map_or(
+                DaemonProbeResult::Unreachable { detail },
+                |refusal| DaemonProbeResult::HostRefused {
+                    error_code: refusal.code,
+                    detail: refusal.detail,
+                },
+            )
+        }
         Err(
             IpcCallError::InvalidUsage(detail)
             | IpcCallError::Refused(detail)

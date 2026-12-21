@@ -242,6 +242,9 @@ volumes:
   - name: tmp
     emptyDir: {}
   {{- if or (ne .Values.profile "embedded") (not .Values.storage.embedded.persistence.enabled) }}
+  # For ha/distributed, state_dir holds operator-audit.anchor (and local root.key when no external
+  # Keys back end is configured). Production deployments need persistent per-replica storage here;
+  # emptyDir loses the anchor across pod restarts.
   - name: data
     emptyDir: {}
   {{- end }}

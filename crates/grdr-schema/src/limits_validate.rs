@@ -154,6 +154,18 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::from(s.tenancy.custom_role_name_max_chars),
         ),
         (
+            "server.tenancy.service_accounts_max",
+            u64::from(s.tenancy.service_accounts_max),
+        ),
+        (
+            "server.tenancy.service_account_name_max_chars",
+            u64::from(s.tenancy.service_account_name_max_chars),
+        ),
+        (
+            "server.tenancy.service_account_token_default_days",
+            u64::from(s.tenancy.service_account_token_default_days),
+        ),
+        (
             "server.lake.row_group_max_rows",
             u64::from(s.lake.row_group_max_rows),
         ),
@@ -161,6 +173,11 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     ] {
         ensure_positive_u64(k, v)?;
     }
+    ensure_le(
+        "server.tenancy.service_account_token_default_days",
+        u64::from(s.tenancy.service_account_token_default_days),
+        u64::from(s.tenancy.service_account_token_max_days),
+    )?;
     ensure_le(
         "server.lake.agg_30d_low_s",
         u64::from(s.lake.agg_30d_low_s),
