@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::surfaces_comply_helpers::build_retention_summary;
+use super::surfaces_suppressions::finding_is_suppressed;
 use super::{MAX_RETAINED_EVENTS, StoreData};
 
 /// Hard ceiling on retained review items in memory so adversarial Deny/StepUp/Watch floods stay
@@ -84,7 +85,9 @@ pub(crate) fn record_receipt_side_effects(
         );
     }
 
-    if let Some(finding) = detect::finding_from_receipt(receipt, device_name) {
+    if let Some(finding) = detect::finding_from_receipt(receipt, device_name)
+        && !finding_is_suppressed(guard, org_id, &finding, now)
+    {
         guard.findings.insert(0, finding);
     }
 }

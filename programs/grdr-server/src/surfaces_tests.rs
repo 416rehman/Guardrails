@@ -348,7 +348,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &DecideReviewClusterRequest {
             id: first_cluster.id.clone(),
-            decision: "suppress".into(),
+            decision: "dismiss".into(),
             target_mode: None,
             note: Some("Expected dev test read".into()),
         },
@@ -1307,7 +1307,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         true,
         &DecideReviewClusterRequest {
             id: locked_cluster.id.clone(),
-            decision: "suppress".into(),
+            decision: "dismiss".into(),
             target_mode: None,
             note: Some("Tenant A note".into()),
         },
@@ -1336,7 +1336,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         true,
         &DecideReviewClusterRequest {
             id: locked_cluster.id.clone(),
-            decision: "suppress".into(),
+            decision: "dismiss".into(),
             target_mode: None,
             note: Some("Cross-tenant override attempt".into()),
         },

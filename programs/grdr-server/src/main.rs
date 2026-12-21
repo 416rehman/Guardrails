@@ -19,6 +19,7 @@ mod boot_config;
 mod chat;
 mod cli_args;
 mod confirm;
+mod confirm_helpers;
 mod confirm_targets;
 #[cfg(test)]
 mod confirm_tests;

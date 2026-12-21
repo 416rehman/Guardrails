@@ -1532,7 +1532,9 @@ async fn every_non_none_confirm_class_rpc_refuses_bare_header_at_single_enforcem
             };
             (&operator, tok)
         } else {
-            let tok = if desc.permission.starts_with("response.execute") {
+            let tok = if desc.permission.starts_with("response.execute")
+                || desc.permission == "finding.update"
+            {
                 RESPONDER_TOK
             } else {
                 ADMIN_TOK
