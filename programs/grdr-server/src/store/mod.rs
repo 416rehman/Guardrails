@@ -55,6 +55,7 @@ mod query_ir;
 mod receipt_audit;
 mod receipt_dedup;
 mod response_ops;
+pub(crate) mod rule_tunables;
 mod runtime_snapshot;
 #[cfg(test)]
 mod runtime_snapshot_tests;
@@ -150,6 +151,9 @@ mod surfaces_respond_triage;
 )]
 mod surfaces_respond_webauthn;
 mod surfaces_review;
+pub(crate) mod surfaces_suppressions;
+#[cfg(test)]
+mod surfaces_suppressions_tests;
 mod surfaces_types;
 mod surfaces_why;
 pub(crate) mod tls_pins;

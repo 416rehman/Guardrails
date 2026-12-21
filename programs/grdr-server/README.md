@@ -1,5 +1,19 @@
 # grdr-server
 
+## Suppressions and rule thresholds
+
+A suppression silences one rule for one case: a file, host, agent, group or device. It needs a
+written reason and an expiry of at most 90 days, and a rule cannot be suppressed everywhere
+(change its Mode instead). While it is active, a match records and counts but raises no Finding
+and opens no Incident. Use `CreateSuppression`, `ListSuppressions`, `RenewSuppression` and
+`DeleteSuppression`; each change is in the audit log. The Review queue's suppress decision creates
+the same record, with a 30 day expiry.
+
+A rule can declare thresholds, such as how many deletes in a minute. `ListRuleTunables` shows each
+one against its pack default and `SetRuleTunable` changes it for the organisation, a group or a
+device. A locked value cannot be loosened by a layer below it. Bounds come from
+`[detect.tuning]` in `contracts/limits.toml`.
+
 ## Policy rule history
 
 Open **Rule history** on a rule in Protect to see its changes and the signed-in

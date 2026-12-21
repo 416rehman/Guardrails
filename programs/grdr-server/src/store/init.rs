@@ -158,12 +158,10 @@ impl AppState {
         }
         data.respond.validate_on_restore()?;
         if let Some(store) = &storage {
-            let mut org_ids = std::collections::BTreeSet::new();
-            org_ids.insert(crate::auth::DEFAULT_TENANT.to_owned());
-            org_ids.extend(data.respond.device_orgs.values().cloned());
-            org_ids.extend(data.respond.session_orgs.values().cloned());
-            org_ids.extend(data.detections.org_layers.keys().cloned());
+            let org_ids = data.known_tuning_org_ids();
             data.detections.detect = store.load_detect_states(&org_ids)?;
+            data.respond.suppressions = store.load_org_suppressions(&org_ids)?;
+            data.detections.tunable_overrides = store.load_org_tunables(&org_ids)?;
         }
 
         match seed {

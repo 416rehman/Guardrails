@@ -30,6 +30,8 @@ mod lease;
 mod open;
 #[path = "persistence_snapshot.rs"]
 mod snapshot;
+#[path = "persistence_tuning.rs"]
+mod tuning;
 
 pub(in crate::store) use keys::{SnapshotKey, SnapshotOpenError};
 use lease::WriterLease;
