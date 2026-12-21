@@ -37,6 +37,18 @@ fn semver_parse_and_range_matching_work() {
 }
 
 #[test]
+fn wsl_two_point_x_releases_meet_the_support_contract() {
+    let support = load_embedded_support_contract().expect("parse embedded support.toml");
+    assert_eq!(support.platform.windows_wsl_min_major, 2);
+    for release in ["2.0.0", "2.4.13", "2.6.1", "3.0.5"] {
+        let release = SemVer::parse(release).expect("release");
+        assert!(support.supports_wsl_release(release), "{release:?}");
+    }
+    let wsl_one = SemVer::parse("1.0.0").expect("release");
+    assert!(!support.supports_wsl_release(wsl_one));
+}
+
+#[test]
 fn support_toml_drives_compat_matrix_and_negotiation() {
     let support = load_embedded_support_contract().expect("parse embedded support.toml");
     let lifecycle = load_embedded_lifecycle_contract().expect("parse embedded lifecycle.toml");

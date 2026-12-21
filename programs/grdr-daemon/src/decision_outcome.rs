@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_fastpath::FastVerdict;
 use grdr_wire::messages::{
@@ -332,4 +332,30 @@ pub(crate) fn validate_control_point_for_origin(
         );
     }
     Ok(())
+}
+/// Returns allowlisted host-stamped `wsl.*` attributes for `BuiltInSensor` decisions only.
+pub(crate) fn extract_trusted_sensor_attributes(
+    req: &DecideRequestFrame,
+    origin: DecisionOrigin,
+    host_sensor_attributes: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, String> {
+    const SENSOR_ALLOWED_KEYS: &[&str] = &["wsl.session_id", "wsl.vm_id", "wsl.distro"];
+    let mut out = BTreeMap::new();
+    if origin != DecisionOrigin::BuiltInSensor
+        || req.control_point != WireControlPoint::Sensor as i32
+    {
+        return out;
+    }
+    let Some(attrs) = host_sensor_attributes else {
+        return out;
+    };
+    for key in SENSOR_ALLOWED_KEYS {
+        if let Some(value) = attrs.get(*key)
+            && value.len() <= 256
+            && !value.chars().any(char::is_control)
+        {
+            out.insert((*key).to_owned(), value.clone());
+        }
+    }
+    out
 }
