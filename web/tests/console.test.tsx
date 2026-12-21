@@ -118,7 +118,13 @@ const devicesFixture: Device[] = [
         total_bytes: 1200,
         usage_count: 7,
         pinned: false,
-        risk_flags: ["has-scripts"],
+        risk_signals: [
+          {
+            rule_id: "has-scripts",
+            severity: "medium",
+            message: "Contains scripts or programs that can run on this machine.",
+          },
+        ],
         device_id: "dev-1",
         device_name: "devbox.local",
         user_id: "usr-1",
@@ -427,7 +433,7 @@ function summaryBody(devices: Device[]) {
     mcpPinnedCount: mcps.filter((m) => m.pinned).length,
     mcpStdioCount: mcps.filter((m) => m.transport === "stdio").length,
     artifactCount: artifacts.length,
-    artifactFlaggedCount: artifacts.filter((a) => a.risk_flags.length > 0).length,
+    artifactFlaggedCount: artifacts.filter((a) => a.risk_signals.length > 0).length,
     artifactPinnedCount: artifacts.filter((a) => a.pinned).length,
     agentKinds: [...kinds].map(([kind, count]) => ({ kind, count })),
   };
@@ -1136,7 +1142,7 @@ describe("Console and Operator Plane workflows", () => {
             total_bytes: 512,
             usage_count: 1,
             pinned: false,
-            risk_flags: [],
+            risk_signals: [],
             device_id: "dev-1",
             device_name: "host-1.acme.local",
             detected_at: "2026-11-23T11:30:00Z",
