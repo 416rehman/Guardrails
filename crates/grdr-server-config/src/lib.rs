@@ -10,6 +10,7 @@ pub mod dir_lock;
 pub mod identity;
 mod io;
 pub mod judge;
+pub mod object_store;
 pub mod outbox_key;
 pub mod outbox_keystore;
 pub mod outbox_queries;
@@ -32,6 +33,7 @@ pub use io::{
     BootFileKind, BootFileTrust, BootReferences, BootTokens, read_trusted_file, valid_bearer_token,
 };
 pub use judge::{JudgePayer, JudgeSecretRef, parse_org_judge_setting_toml, save_org_judge_setting};
+pub use object_store::{ClusterLake, ObjectStoreCredentials, S3Lake};
 pub use schema::{
     BootConfig, ListenerConfig, ObjectStoreConfig, OperatorConfig, ServerTlsConfig, TlsConfig,
 };
@@ -211,5 +213,7 @@ pub(crate) fn invalid(message: String) -> CodedError {
     )
 }
 
+#[cfg(test)]
+mod object_store_tests;
 #[cfg(test)]
 mod tests;
