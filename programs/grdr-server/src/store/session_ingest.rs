@@ -17,7 +17,7 @@ use super::AppState;
 use super::decision_state::{record_receipt_side_effects, trim_retained};
 use super::device_credentials::{forbidden, invalid_proof};
 use super::device_inventory::grant_applies_to;
-use super::session_capture::{capture_attempts, capture_level_in_force};
+use super::session_capture::{SealedContent, capture_attempts, capture_level_in_force};
 use crate::device_auth::EndpointRequest;
 
 impl AppState {
@@ -218,6 +218,7 @@ impl AppState {
                 target_disposition,
             );
             let sealed = capture_attempts(&mut batch.attempts, capture_level, device_id)?;
+            let detect_attempts = attempts_for_detect(&batch.attempts, &sealed, &restamped);
             staged.attempts.extend(batch.attempts.iter().cloned());
             batch.attempts.extend(restamped);
             for (position, grant) in staged.grants.iter_mut().enumerate() {
@@ -237,7 +238,13 @@ impl AppState {
                 staged.receipts.push(receipt.clone());
             }
             let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
-            let observed = crate::detect::observe_batch(&batch, &staged.attempts, &device_name)?;
+            let detect_batch = BatchEventsInput {
+                device_id: batch.device_id.clone(),
+                attempts: detect_attempts,
+                receipts: batch.receipts.clone(),
+            };
+            let observed =
+                crate::detect::observe_batch(&detect_batch, &staged.attempts, &device_name)?;
             let detect_report = self.detect.evaluate(
                 &mut staged,
                 &org_id,
@@ -329,4 +336,27 @@ fn receipt_matches_grant(
         ..Default::default()
     };
     grant.matches(&probe, receipt.decided_at)
+}
+
+/// Restores only secret-free target values allowed by the capture level for in-memory detection
+/// while keeping `batch` and `staged.attempts` stripped for sealed storage.
+fn attempts_for_detect(
+    captured: &[ActionAttempt],
+    sealed: &SealedContent,
+    restamped: &[ActionAttempt],
+) -> Vec<ActionAttempt> {
+    let mut attempts = Vec::with_capacity(captured.len().saturating_add(restamped.len()));
+    for attempt in captured {
+        let mut copy = attempt.clone();
+        if copy.target.is_empty()
+            && let Some(target) = sealed
+                .for_attempt(&copy.id)
+                .and_then(|fields| fields.get("target"))
+        {
+            target.clone_into(&mut copy.target);
+        }
+        attempts.push(copy);
+    }
+    attempts.extend(restamped.iter().cloned());
+    attempts
 }

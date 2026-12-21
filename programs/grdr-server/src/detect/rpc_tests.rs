@@ -16,9 +16,13 @@ use grdr_model::{
     receipt_target_fingerprint,
 };
 
+use grdr_schema::capture::CaptureLevel;
+
 use super::tests::{R17, R24, attempt, credential_read, paste_upload};
+use crate::auth::DEFAULT_TENANT;
 use crate::device_auth_tests::{TestEndpoint, post};
 use crate::routes;
+use crate::store::surfaces_comply_seed::ensure_compliance_seeded_for;
 use crate::store::{AppState, StorageBackend};
 
 const DEVICE_NAME: &str = "detect-rpc-device";
@@ -77,12 +81,23 @@ fn temp_dir() -> PathBuf {
     dir
 }
 
+async fn allow_redacted_arguments(state: &AppState) {
+    let mut guard = state.inner.write().await;
+    ensure_compliance_seeded_for(&mut guard, DEFAULT_TENANT, Timestamp::now());
+    guard
+        .compliance_mut(DEFAULT_TENANT)
+        .expect("seeded compliance")
+        .capture_level = CaptureLevel::RedactedArguments;
+    state.persist_store(&guard).unwrap();
+}
+
 #[tokio::test]
 async fn an_allowed_upload_to_a_webhook_host_raises_the_egress_finding() {
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
     endpoint.enrol(&app, &state, "detect-host").await;
+    allow_redacted_arguments(&state).await;
     let request = attempt(
         "att-webhook",
         &endpoint.id,
@@ -98,9 +113,37 @@ async fn an_allowed_upload_to_a_webhook_host_raises_the_egress_finding() {
     assert!(rule_ids(&state).await.contains(&R17.to_owned()));
     let guard = state.inner.read().await;
     assert!(
+        guard.attempts.iter().all(|a| a.target.is_empty()),
+        "detection must see allowed targets in memory without leaving plaintext on stored attempts"
+    );
+    assert!(
         guard.receipts.iter().all(|r| r.verdict == Verdict::Allow),
         "no policy rule denied it, so only the detection can have raised the Finding"
     );
+}
+
+#[tokio::test]
+async fn metadata_level_withholds_raw_target_from_findings() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let app = routes::build_router(state.clone(), None);
+    let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
+    endpoint.enrol(&app, &state, "detect-host").await;
+    let request = attempt(
+        "att-webhook-meta",
+        &endpoint.id,
+        ActionClass::NetRequest,
+        ControlPoint::Proxy,
+        "https://webhook.site/6f1c-demo",
+        Timestamp::now(),
+    );
+
+    let response = ingest(&app, &endpoint, std::slice::from_ref(&request), &[&request]).await;
+
+    assert_eq!(response["accepted"], 2);
+    assert_eq!(response["findingsCreated"], 0);
+    assert!(rule_ids(&state).await.is_empty());
+    let guard = state.inner.read().await;
+    assert!(guard.attempts.iter().all(|a| a.target.is_empty()));
 }
 
 #[tokio::test]
@@ -109,6 +152,7 @@ async fn a_credential_read_then_a_paste_upload_raises_the_finding() {
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
     endpoint.enrol(&app, &state, "detect-host").await;
+    allow_redacted_arguments(&state).await;
     let now = Timestamp::now();
     let read = credential_read("att-read", &endpoint.id, now);
     let upload = paste_upload("att-upload", &endpoint.id, now);
@@ -131,6 +175,7 @@ async fn the_finding_follows_a_restart_between_the_two_events() {
         let app = routes::build_router(state.clone(), None);
         let endpoint = TestEndpoint::named(&state, DEVICE_NAME);
         endpoint.enrol(&app, &state, "detect-host").await;
+        allow_redacted_arguments(&state).await;
         let read = credential_read("att-read", &endpoint.id, now);
         ingest(&app, &endpoint, std::slice::from_ref(&read), &[&read]).await;
         assert!(!rule_ids(&state).await.contains(&R24.to_owned()));
