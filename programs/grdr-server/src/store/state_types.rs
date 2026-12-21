@@ -419,7 +419,10 @@ impl RetainedHorizons {
 }
 
 impl AppState {
-    fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, grdr_model::CodedError> {
+    pub(super) fn disk_storage(
+        &self,
+        op: &str,
+    ) -> Result<&EmbeddedStorage, grdr_model::CodedError> {
         self.storage.as_deref().ok_or_else(|| coded_store_io(op))
     }
 

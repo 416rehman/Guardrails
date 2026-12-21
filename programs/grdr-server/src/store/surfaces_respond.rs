@@ -57,6 +57,8 @@ pub struct RespondOperationsState {
     /// Per-organisation device group memberships keyed by `"{org_id}::{device_id}"`.
     #[serde(default)]
     pub device_groups: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub finding_orgs: BTreeMap<String, String>,
     pub response_actions: Vec<ServerResponseActionRecord>,
     pub incidents: Vec<RespondIncident>,
     pub triage_queue: Vec<TriageSessionEntry>,
