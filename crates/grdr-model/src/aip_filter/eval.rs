@@ -73,6 +73,14 @@ fn compare_values(actual: &FilterValue, op: CompareOp, expected: &FilterValue) -
             _ => false,
         },
         (FilterValue::EnumSet(set), FilterValue::Present) => !set.is_empty(),
+        (FilterValue::TextSet(set), FilterValue::Text(wanted)) => match op {
+            CompareOp::Eq | CompareOp::Has => {
+                set.iter().any(|item| item.eq_ignore_ascii_case(wanted))
+            }
+            CompareOp::Ne => !set.iter().any(|item| item.eq_ignore_ascii_case(wanted)),
+            _ => false,
+        },
+        (FilterValue::TextSet(set), FilterValue::Present) => !set.is_empty(),
         _ => false,
     }
 }

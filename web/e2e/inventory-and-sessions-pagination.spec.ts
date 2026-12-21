@@ -112,6 +112,7 @@ test.describe("AIP-158 Sealed Keyset Pagination & AIP-160 Search/Filters", () =>
     await skillSearch.fill("deploy-helper");
     await expect(page).toHaveURL(/q=deploy-helper/);
     await expect(page.locator("table").getByText("deploy-helper").first()).toBeVisible();
+    await captureVerifiedScreenshot(page, testInfo.project.name, "04b-inventory-skills");
     await skillSearch.fill("");
     await waitRpcsSettled();
 
