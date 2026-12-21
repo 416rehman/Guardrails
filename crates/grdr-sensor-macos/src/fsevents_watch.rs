@@ -303,19 +303,37 @@ mod tests {
                 .is_empty()
         );
 
-        // Removing root_a clears its mtime cache; retaining root_b keeps its cache.
+        // Removing root_a clears its mtime cache. The stat fallback keeps root_b's cache,
+        // while macOS CoreServicesStream clears seeding so retained roots are rescanned across
+        // the stream swap window.
         watch.set_roots(vec![root_b.clone()]);
-        assert!(
-            watch
-                .poll_changed_paths(limit)
-                .expect("retained poll")
-                .is_empty()
-        );
+        assert!(!watch.last_mtimes.contains_key(&file_a));
+        let retained = watch.poll_changed_paths(limit).expect("retained poll");
+        match watch.backend_kind() {
+            FseventsBackendKind::StatFallback => {
+                assert!(watch.last_mtimes.contains_key(&file_b));
+                assert!(retained.is_empty());
+            }
+            FseventsBackendKind::CoreServicesStream => {
+                assert!(
+                    retained.contains(&file_b) && !retained.contains(&file_a),
+                    "expected retained root rescan only, got {retained:?}"
+                );
+            }
+        }
 
-        // Re-adding root_a reports file_a again because its cached mtime was pruned.
+        // Re-adding root_a reports file_a again (and rescans root_b on CoreServicesStream).
         watch.set_roots(vec![root_a.clone(), root_b.clone()]);
         let readded = watch.poll_changed_paths(limit).expect("readded poll");
-        assert_eq!(readded, vec![file_a]);
+        match watch.backend_kind() {
+            FseventsBackendKind::StatFallback => assert_eq!(readded, vec![file_a]),
+            FseventsBackendKind::CoreServicesStream => {
+                assert!(
+                    readded.contains(&file_a) && readded.contains(&file_b),
+                    "expected both roots rescanned, got {readded:?}"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }
