@@ -252,7 +252,7 @@ class DeployManifestTests(unittest.TestCase):
         self.assertIn("ReadWritePaths=/var/lib/grdr", systemd_managed)
         self.assertIn("PrivateNetwork=true", systemd_managed)
         self.assertIn(
-            "ExecStart=/usr/bin/grdr hook install --scope machine --agent all --apply",
+            "ExecStart=/usr/bin/env /usr/bin/grdr hook install --scope machine --agent all --apply",
             systemd_managed,
         )
         self.assertIn("UMask=0022", systemd_managed)

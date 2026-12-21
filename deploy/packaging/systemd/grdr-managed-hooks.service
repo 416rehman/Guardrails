@@ -8,7 +8,8 @@ After=local-fs.target
 Type=oneshot
 User=root
 Group=root
-ExecStart=/usr/bin/grdr hook install --scope machine --agent all --apply
+# Absolute binary invoked via /usr/bin/env (no PATH search) so offline systemd-analyze verify passes.
+ExecStart=/usr/bin/env /usr/bin/grdr hook install --scope machine --agent all --apply
 StateDirectory=grdr
 StateDirectoryMode=0750
 ConfigurationDirectory=claude-code codex cursor github-copilot gemini-cli windsurf
