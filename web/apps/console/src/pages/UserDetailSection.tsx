@@ -164,8 +164,8 @@ export function UserDetailSection({
                     />
                     <HStack gap={1}>
                       <Badge variant="neutral" label={art.kind} />
-                      {art.risk_flags.length > 0 && (
-                        <Badge variant="warning" label={pluralize(art.risk_flags.length, "flag")} />
+                      {art.risk_signals.length > 0 && (
+                        <Badge variant="warning" label={pluralize(art.risk_signals.length, "flag")} />
                       )}
                     </HStack>
                   </HStack>
