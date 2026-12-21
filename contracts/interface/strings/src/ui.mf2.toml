@@ -277,6 +277,16 @@ msg = '''
 {{Approval waiting for {$rule}}}
 '''
 
+["ui.notice.approval_waiting_sandboxed"]
+rust_variant = "UiNoticeApprovalWaitingSandboxed"
+desc = "Notification title: an approval queued by a sandboxed process is waiting; {rule} is the rule title"
+max = 140
+risk = "safety"
+msg = '''
+.input {$rule :string}
+{{Sandboxed approval waiting for {$rule}}}
+'''
+
 ["ui.notice.action_blocked"]
 rust_variant = "UiNoticeActionBlocked"
 desc = "Notification title: an action was blocked; {rule} is the rule title"

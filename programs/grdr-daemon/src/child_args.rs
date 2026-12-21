@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 #![deny(clippy::arithmetic_side_effects)]
 
-//! `grdr-updater` worker argument assembly, launch specification, and config reconciliation.
+//! Command-line assembly for the daemon's engine, uplink and updater children, and the updater
+//! child's restart spec.
 
 use std::path::Path;
 
@@ -10,10 +11,31 @@ use grdr_model::InstallProfile;
 use grdr_wire::install_layout::UpdateAuthorityKind;
 use jiff::Timestamp;
 
-use super::slot_supervision::retire_slot;
 use crate::DaemonError;
+use crate::child_loop::retire_slot;
 use crate::state::DaemonState;
 use crate::supervisor::{ChildRole, RestartSpec};
+
+pub(crate) struct UplinkArgSpec<'a> {
+    pub state_dir: &'a Path,
+    pub device_id: &'a str,
+    pub server: Option<&'a str>,
+    pub isolated: bool,
+    pub protected: bool,
+    pub deployment_id: Option<&'a str>,
+    pub pinned_keys: &'a [String],
+    pub spki_pins: &'a [String],
+    pub tls_ca_file: Option<&'a Path>,
+}
+
+/// Where the updater's authority comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdaterAuthority {
+    /// The package that installed the programs declares it, and no setting changes it.
+    Package(UpdateAuthorityKind),
+    /// Resolved from install settings, the environment and the platform default.
+    Settings(UpdateAuthorityKind),
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct UpdaterSpecConfig<'a> {
@@ -21,15 +43,77 @@ pub(crate) struct UpdaterSpecConfig<'a> {
     pub data_dir: &'a Path,
     pub deployment_id: Option<&'a str>,
     pub is_protected: bool,
-    pub authority: UpdateAuthorityKind,
+    pub authority: UpdaterAuthority,
 }
 
-fn build_updater_args(
+pub(crate) fn build_engine_args(
+    device_id: &str,
+    infer_bin: Option<&Path>,
+    protected: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "--device-id".to_string(),
+        device_id.to_string(),
+        "--profile".to_string(),
+        if protected {
+            "protected".to_string()
+        } else {
+            "user".to_string()
+        },
+    ];
+    if let Some(infer) = infer_bin {
+        args.push("--infer-bin".to_string());
+        args.push(infer.display().to_string());
+    }
+    args
+}
+
+pub(crate) fn build_uplink_args(spec: UplinkArgSpec<'_>) -> Vec<String> {
+    let staging = spec.state_dir.join("uplink-staging");
+    let mut args = vec![
+        "daemon-worker".to_string(),
+        "--staging-root".to_string(),
+        staging.display().to_string(),
+        "--device-id".to_string(),
+        spec.device_id.to_string(),
+    ];
+    if spec.isolated {
+        args.push("--isolated".to_string());
+    }
+    if spec.protected {
+        args.push("--protected".to_string());
+    }
+    if let Some(srv) = spec.server {
+        args.push("--server".to_string());
+        args.push(srv.to_string());
+        args.push("--allow".to_string());
+        args.push(srv.to_string());
+    }
+    if let Some(dep) = spec.deployment_id {
+        args.push("--deployment-id".to_string());
+        args.push(dep.to_string());
+        for pk in spec.pinned_keys {
+            args.push("--pinned-key".to_string());
+            args.push(pk.clone());
+        }
+    }
+    for pin in spec.spki_pins {
+        args.push("--spki-pin".to_string());
+        args.push(pin.clone());
+    }
+    if let Some(ca_file) = spec.tls_ca_file {
+        args.push("--tls-ca-file".to_string());
+        args.push(ca_file.display().to_string());
+    }
+    args
+}
+
+pub(crate) fn build_updater_args(
     state_dir: &Path,
     data_dir: &Path,
     deployment_id: Option<&str>,
     install_profile: InstallProfile,
-    authority: UpdateAuthorityKind,
+    authority: UpdaterAuthority,
 ) -> Result<Vec<String>, DaemonError> {
     let dist_keyring = grdr_ports::dist::load_embedded_dist_manifest()
         .map_err(|e| DaemonError::InitFailed(format!("load embedded dist.toml: {e}")))?
@@ -61,10 +145,19 @@ fn build_updater_args(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .is_some_and(|s| s.parse::<grdr_model::UpdateAuthority>().is_ok());
-    let effective_authority = if explicit_authority_override {
-        update_env.authority.as_str()
-    } else {
-        authority.as_str()
+    let effective_authority = match authority {
+        UpdaterAuthority::Package(kind) => kind.as_str(),
+        UpdaterAuthority::Settings(kind) => {
+            if install_profile == InstallProfile::User
+                && let Some(reg) = registry_authority
+            {
+                reg.as_str()
+            } else if explicit_authority_override {
+                update_env.authority.as_str()
+            } else {
+                kind.as_str()
+            }
+        }
     };
 
     let updater_root = state_dir.join(grdr_wire::data_dirs::UPDATER_STATE_LEAF);
@@ -195,7 +288,7 @@ mod tests {
             &data_dir,
             Some("dep-prod-1"),
             InstallProfile::User,
-            UpdateAuthorityKind::Managed,
+            UpdaterAuthority::Settings(UpdateAuthorityKind::Managed),
         )
         .unwrap();
         assert!(args.windows(2).any(|w| w == ["--install-profile", "user"]));
@@ -205,7 +298,7 @@ mod tests {
             &data_dir,
             Some("dep-prod-1"),
             InstallProfile::Protected,
-            UpdateAuthorityKind::SelfManaged,
+            UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
         )
         .unwrap();
         assert!(
@@ -228,7 +321,7 @@ mod tests {
             &data_dir,
             Some("dep-prod-1"),
             InstallProfile::Protected,
-            UpdateAuthorityKind::SelfManaged,
+            UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
         )
         .unwrap();
         assert!(
@@ -267,7 +360,7 @@ mod tests {
                     &data_dir,
                     Some(bad),
                     InstallProfile::User,
-                    UpdateAuthorityKind::Managed,
+                    UpdaterAuthority::Settings(UpdateAuthorityKind::Managed),
                 )
                 .is_err(),
                 "invalid deployment_id `{bad}` must fail closed instead of being ignored"
@@ -303,7 +396,7 @@ mod tests {
                         data_dir: &data_dir,
                         deployment_id: Some("dep-initial"),
                         is_protected: true,
-                        authority: UpdateAuthorityKind::SelfManaged,
+                        authority: UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
                     },
                 )
                 .expect("initial spec"),
@@ -318,7 +411,7 @@ mod tests {
                 data_dir: &data_dir,
                 deployment_id: Some("dep invalid"),
                 is_protected: true,
-                authority: UpdateAuthorityKind::SelfManaged,
+                authority: UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
             },
             now,
         );
@@ -339,7 +432,7 @@ mod tests {
                 data_dir: &data_dir,
                 deployment_id: Some("dep-recovered"),
                 is_protected: true,
-                authority: UpdateAuthorityKind::SelfManaged,
+                authority: UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
             },
             now,
         );
@@ -373,7 +466,7 @@ mod tests {
             &data_dir,
             None,
             InstallProfile::Protected,
-            UpdateAuthorityKind::SelfManaged,
+            UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
         )
         .unwrap();
         assert!(!no_keyring_args.iter().any(|a| a == "--pgp-keyring"));
@@ -385,7 +478,7 @@ mod tests {
             &data_dir,
             None,
             InstallProfile::Protected,
-            UpdateAuthorityKind::SelfManaged,
+            UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
         )
         .unwrap();
         assert!(
@@ -409,13 +502,51 @@ mod tests {
             &data_dir,
             None,
             InstallProfile::Protected,
-            UpdateAuthorityKind::SelfManaged,
+            UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
         )
         .unwrap();
         assert!(
             configured_args
                 .windows(2)
                 .any(|w| { w == ["--pgp-keyring", &configured_keyring.display().to_string(),] })
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_package_authority_outranks_every_install_setting() {
+        let base = std::env::temp_dir().join(format!(
+            "grdr-daemon-package-authority-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let state_dir = base.join("state");
+        let data_dir = base.join("data");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(
+            data_dir.join("install.toml"),
+            "[updates]\nauthority = \"self\"\n",
+        )
+        .unwrap();
+        let authority_of = |authority| {
+            let args =
+                build_updater_args(&state_dir, &data_dir, None, InstallProfile::User, authority)
+                    .unwrap();
+            args.windows(2)
+                .find(|w| w[0] == "--authority")
+                .map(|w| w[1].clone())
+        };
+
+        assert_eq!(
+            authority_of(UpdaterAuthority::Package(UpdateAuthorityKind::Managed)).as_deref(),
+            Some("managed"),
+            "a package that owns its binaries is never switched to self by a setting"
+        );
+        assert_eq!(
+            authority_of(UpdaterAuthority::Settings(UpdateAuthorityKind::Managed)).as_deref(),
+            Some("self"),
+            "without a package, the install setting still decides"
         );
 
         let _ = std::fs::remove_dir_all(&base);

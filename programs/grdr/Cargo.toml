@@ -30,6 +30,7 @@ grdr-core = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-egress = { workspace = true }
 grdr-identity = { workspace = true }
+grdr-intel = { workspace = true }
 grdr-ipc-os = { workspace = true }
 grdr-jobs = { workspace = true }
 grdr-keys = { workspace = true }

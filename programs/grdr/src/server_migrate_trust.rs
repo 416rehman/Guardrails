@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use grdr_model::CodedError;
 use grdr_ports::ProfileKind;
 use grdr_server_config::state_layout::same_dir;
-use grdr_server_config::{BootFileKind, BootFileTrust, BootSettings, read_trusted_file};
+use grdr_server_config::{BootFileKind, BootFileTrust, BootSettings, S3Lake, read_trusted_file};
 use zeroize::Zeroizing;
 
 use crate::server_migrate::CODE_MIGRATE_INVALID_TARGET;
@@ -37,6 +37,8 @@ pub(crate) struct TargetSettings {
     pub(crate) bus_credentials: Option<Zeroizing<String>>,
     pub(crate) ca_pem: Option<String>,
     pub(crate) outbox_key_file: Option<PathBuf>,
+    /// The cluster's lake bucket, when its boot configuration names one.
+    pub(crate) s3_lake: Option<S3Lake>,
     /// The target's Keys back end settings, from its boot configuration or `GRDR_KEYS_CONFIG_FILE`.
     pub(crate) keys_config: Option<String>,
 }
@@ -73,12 +75,12 @@ fn resolve_target_with_env(
             bus_credentials: None,
             ca_pem: None,
             outbox_key_file: flags.outbox_key_file,
+            s3_lake: None,
             keys_config,
         });
     };
     let boot = BootSettings::load_installed(Some(config), env, trust)?.resolve()?;
-    let refs =
-        boot.resolve_references(dsn, operator_dsn, None, None, None, &verify_boot_file_trust)?;
+    let refs = boot.resolve_references(dsn, operator_dsn, None, None, None, trust)?;
     if boot.profile == ProfileKind::Embedded {
         return Err(CodedError::new(
             CODE_MIGRATE_INVALID_TARGET,
@@ -89,6 +91,11 @@ fn resolve_target_with_env(
             "Pass the boot configuration of the ha or distributed server you are migrating to.",
         ));
     }
+    boot.validate_storage(grdr_server_config::DatabaseReferences {
+        runtime: refs.database_dsn.is_some(),
+        operator: refs.operator_database_dsn.is_some(),
+    })?;
+    let s3_lake = boot.resolve_s3_lake(env, refs.ca_pem.as_deref(), trust)?;
     let profile = agree(
         "--to",
         flags.to,
@@ -129,6 +136,7 @@ fn resolve_target_with_env(
         bus_credentials: refs.bus_credentials,
         ca_pem: refs.ca_pem,
         outbox_key_file,
+        s3_lake,
         keys_config: boot.read_keys_config(trust)?,
     })
 }
@@ -243,6 +251,36 @@ mod tests {
             panic!("expected trust error");
         };
         assert_eq!(err.code, "GRDR-CFG-0030");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_target_validates_storage_of_the_boot_configuration() {
+        let dir = crate::fs_safe::private_test_base_dir()
+            .join(format!("grdr-migrate-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        grdr_peer_os::fs_open::create_private_dir_all(&dir).unwrap();
+        let cfg = dir.join("server.toml");
+        grdr_peer_os::local_fs::atomic_write_private_in_verified_dir(
+            &cfg,
+            b"[server]\nprofile = \"ha\"\npublic_url = \"https://grdr.example.internal\"\n",
+        )
+        .unwrap();
+        let err = resolve_target(
+            Some(&cfg),
+            TargetFlags {
+                to: None,
+                data_dir: None,
+                object_store_dir: None,
+                postgres_dsn: Some("postgres://grdr@db.example.invalid/grdr".to_owned().into()),
+                operator_postgres_dsn: None,
+                nats_url: None,
+                outbox_key_file: None,
+            },
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.code, grdr_server_config::CODE_BOOT_CONFIG_INVALID);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

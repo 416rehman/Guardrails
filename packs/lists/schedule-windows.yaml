@@ -1,0 +1,12 @@
+format: grdr.schedule-windows.v1
+pack_id: grdr.lists.schedule-windows
+windows:
+  - name: business-hours
+    kind: recurring
+    timezone: UTC
+    days: [mon, tue, wed, thu, fri]
+    start: "09:00"
+    end: "17:00"
+  - name: change-freeze
+    kind: maintenance
+    ranges: []
