@@ -314,7 +314,7 @@ fn validate_canonical_option_ext(pkg: &str, ext: &FieldDescriptor) -> Result<(),
         (".google.protobuf.MethodOptions", "audit") => (FieldType::Enum, audit_ty.as_str()),
         (".google.protobuf.MethodOptions", "rate_class") => (FieldType::Enum, rate_ty.as_str()),
         (".google.protobuf.MethodOptions", "confirm") => (FieldType::Enum, confirm_ty.as_str()),
-        (".google.protobuf.MethodOptions", "mcp_exposed") => (FieldType::Bool, ""),
+        (".google.protobuf.MethodOptions", "mcp_exposed" | "no_store") => (FieldType::Bool, ""),
         _ => {
             return Err(ProtoError::ConstraintViolation(format!(
                 "unexpected option extension `{}` on `{}`",
