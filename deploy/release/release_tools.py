@@ -60,6 +60,7 @@ from config_tools import (
     parse_semver as parse_semver,
     tier1_agents as tier1_agents,
 )
+from dist_tools import dist_source_origin as dist_source_origin
 import msix_build
 import msix_tools
 from manifest_tools import (
@@ -99,6 +100,7 @@ from template_tools import (
     _sh_single_quote as _sh_single_quote,
     _sh_write_file_body as _sh_write_file_body,
     homebrew_tap_github_repo as homebrew_tap_github_repo,
+    render_default_install_config as render_default_install_config,
     render_homebrew_formula as render_homebrew_formula,
     render_user_install as render_user_install,
 )
@@ -230,6 +232,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ru.add_argument("--brand", type=Path)
     ru.add_argument("--dist", type=Path)
 
+    rdc = sub.add_parser("render-default-install-config")
+    rdc.add_argument("--dist", type=Path, default=DEFAULT_DIST_TOML)
+    rdc.add_argument("--out", type=Path)
+
     fp = sub.add_parser("check-fuzz-parity")
     fp.add_argument("--targets", type=Path, default=ROOT / "security" / "fuzz-targets.toml")
     fp.add_argument("--build-script", type=Path, default=ROOT / ".clusterfuzzlite" / "build.sh")
@@ -243,6 +249,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     dv = sub.add_parser("dist-value", help="print one string of dist.toml, named by its dotted key")
     dv.add_argument("--key", required=True)
+
+    dso = sub.add_parser("dist-source-origin", help="print the highest-priority [[updates.sources]] URI for a role")
+    dso.add_argument("--role", required=True)
 
     hf = sub.add_parser("homebrew-formula")
     hf.add_argument("--manifest", type=Path, required=True)
@@ -470,6 +479,9 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "dist-value":
         print(dist_value(args.key))
         return 0
+    if args.cmd == "dist-source-origin":
+        print(dist_source_origin(tomllib.loads(DEFAULT_DIST_TOML.read_text("utf-8")), args.role))
+        return 0
     if args.cmd == "render-user-install":
         script_out, unit_out = render_user_install(
             args.manifest,
@@ -478,6 +490,13 @@ def _dispatch(args: argparse.Namespace) -> int:
             dist_path=args.dist,
         )
         print(f"render-user-install PASS ({script_out}, {unit_out})")
+        return 0
+    if args.cmd == "render-default-install-config":
+        rendered = render_default_install_config(dist_path=args.dist, out_path=args.out)
+        if args.out is None:
+            sys.stdout.write(rendered)
+        else:
+            print(f"render-default-install-config PASS ({args.out})")
         return 0
     return 2
 

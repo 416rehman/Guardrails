@@ -108,14 +108,8 @@ impl IpcDaemonDecisionSource {
     pub(crate) fn evaluate_with_signed_floor_fallback(
         &self,
         attempt: &ActionAttempt,
-        daemon_err: &str,
     ) -> Option<DecisionReceipt> {
-        evaluate_signed_floor(
-            attempt,
-            &self.state_dir,
-            self.profile == Profile::Protected,
-            daemon_err,
-        )
+        evaluate_signed_floor(attempt, &self.state_dir, self.profile == Profile::Protected)
     }
 }
 
@@ -136,15 +130,24 @@ impl AsyncDecisionSource for IpcDaemonDecisionSource {
                     false,
                 ) {
                     Ok(frame) => Ok(verdict_to_receipt(&owned, frame, now)),
-                    Err(RoundError::Unreachable(err)) => {
-                        if let Some(floor_receipt) =
-                            src.evaluate_with_signed_floor_fallback(&owned, &err)
+                    Err(RoundError::Unreachable(_)) => {
+                        if let Some(floor_receipt) = src.evaluate_with_signed_floor_fallback(&owned)
                         {
                             return Ok(floor_receipt);
                         }
-                        Err(McpBrokerError::Transport(err))
+                        Err(McpBrokerError::Transport(
+                            grdr_messages::format_offline_floor_unavailable_reason(
+                                grdr_messages::GENERATED_BRAND_NAME,
+                                crate::CODE_MCP_FLOOR_UNTRUSTED,
+                            ),
+                        ))
                     }
-                    Err(RoundError::FailClosed(err)) => Err(McpBrokerError::FailClosed(err)),
+                    Err(RoundError::FailClosed(_)) => Err(McpBrokerError::FailClosed(
+                        grdr_messages::format_protection_stopped_reason(
+                            grdr_messages::GENERATED_BRAND_NAME,
+                            crate::CODE_MCP_FLOOR_UNTRUSTED,
+                        ),
+                    )),
                 }
             })
             .await
