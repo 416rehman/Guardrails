@@ -140,6 +140,47 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "kind": { "const": "install" } },
+                "required": ["kind"]
+              },
+              "then": { "$ref": "#/$defs/install_details" }
+            }
+          ]
+        }
+      }
+    },
+    "install_details": {
+      "type": "object",
+      "required": ["install_method", "update_authority", "slot_state"],
+      "properties": {
+        "install_method": {
+          "type": "string",
+          "enum": ["msix", "msi", "archive", "source", "unknown"]
+        },
+        "package_full_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "update_authority": {
+          "type": "string",
+          "enum": ["self", "managed", "image"]
+        },
+        "slot_state": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": ["none", "active"]
+            },
+            "slot": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         }
       }

@@ -9,6 +9,7 @@ use grdr_model::{CodedError, StorageMode};
 use grdr_ports::ProfileKind;
 use grdr_ports::transport::{BackendConnection, BackendTransportPolicy, s3_endpoint_verification};
 use grdr_rel_postgres::{PostgresConfig, PostgresOperatorStore, PostgresTransport};
+use grdr_server_config::ClusterLake;
 use grdr_server_config::state_layout::{self, resolve_cluster_dirs};
 use zeroize::Zeroizing;
 
@@ -54,14 +55,14 @@ pub enum StorageBackend {
         postgres_dsn: Zeroizing<String>,
         /// The operator realm's own database role, the only one granted `operator_kv`.
         operator_postgres_dsn: Zeroizing<String>,
-        object_store_dir: PathBuf,
+        lake: ClusterLake,
         state_dir: PathBuf,
     },
     Distributed {
         postgres_dsn: Zeroizing<String>,
         operator_postgres_dsn: Zeroizing<String>,
         nats_url: String,
-        object_store_dir: PathBuf,
+        lake: ClusterLake,
         state_dir: PathBuf,
     },
 }
@@ -155,7 +156,7 @@ pub fn validate_backend_endpoints(
         StorageBackend::Ha {
             postgres_dsn,
             operator_postgres_dsn,
-            object_store_dir,
+            lake,
             state_dir,
         } => {
             PostgresConfig::parse_dsn_for_policy(postgres_dsn, policy, trust.ca_pem)?;
@@ -165,13 +166,13 @@ pub fn validate_backend_endpoints(
                 policy,
                 trust.ca_pem,
             )?;
-            validate_separated_dirs(object_store_dir, state_dir, "HA")?;
+            validate_lake(lake, state_dir, "HA", policy)?;
         }
         StorageBackend::Distributed {
             postgres_dsn,
             operator_postgres_dsn,
             nats_url,
-            object_store_dir,
+            lake,
             state_dir,
         } => {
             PostgresConfig::parse_dsn_for_policy(postgres_dsn, policy, trust.ca_pem)?;
@@ -182,7 +183,7 @@ pub fn validate_backend_endpoints(
                 trust.ca_pem,
             )?;
             NatsConfig::for_policy(nats_url, trust.ca_pem, trust.bus_credentials, policy)?;
-            validate_separated_dirs(object_store_dir, state_dir, "Distributed")?;
+            validate_lake(lake, state_dir, "Distributed", policy)?;
         }
     }
     if let Some(endpoint) = trust
@@ -195,31 +196,64 @@ pub fn validate_backend_endpoints(
     Ok(())
 }
 
-pub(crate) fn resolve_ha_dirs(
+/// A directory lake is separated from the state directory; a bucket lake keeps the state
+/// directory where a data directory with no object-store directory puts it.
+pub(crate) fn resolve_cluster_lake(
+    data_dir: Option<PathBuf>,
+    lake: Option<ClusterLake>,
+    profile_label: &str,
+) -> Result<(ClusterLake, PathBuf), CodedError> {
+    match lake {
+        Some(ClusterLake::S3(s3)) => {
+            let data_dir = data_dir
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .ok_or_else(|| {
+                    CodedError::new(
+                        CODE_STORE_PROFILE_MISMATCH,
+                        format!("{profile_label} profile with an S3 lake requires --data-dir."),
+                        "Set server.data_dir: the server keeps its keys and state there.",
+                    )
+                })?;
+            let (_, state_dir) = resolve_dir_lake(Some(data_dir), None, profile_label)?;
+            Ok((ClusterLake::S3(s3), state_dir))
+        }
+        Some(ClusterLake::Dir(dir)) => resolve_dir_lake(data_dir, Some(dir), profile_label),
+        None => resolve_dir_lake(data_dir, None, profile_label),
+    }
+}
+
+fn resolve_dir_lake(
     data_dir: Option<PathBuf>,
     object_store_dir: Option<PathBuf>,
     profile_label: &str,
-) -> Result<(PathBuf, PathBuf), CodedError> {
+) -> Result<(ClusterLake, PathBuf), CodedError> {
     let dirs = resolve_cluster_dirs(
         data_dir,
         object_store_dir,
         profile_label,
         CODE_STORE_PROFILE_MISMATCH,
     )?;
-    Ok((dirs.object_store_dir, dirs.state_dir))
+    Ok((ClusterLake::Dir(dirs.object_store_dir), dirs.state_dir))
 }
 
-fn validate_separated_dirs(
-    object_store_dir: &Path,
+fn validate_lake(
+    lake: &ClusterLake,
     state_dir: &Path,
     profile_label: &str,
+    policy: BackendTransportPolicy,
 ) -> Result<(), CodedError> {
-    state_layout::validate_separated_dirs(
-        object_store_dir,
-        state_dir,
-        profile_label,
-        CODE_STORE_PROFILE_MISMATCH,
-    )
+    match lake {
+        ClusterLake::Dir(object_store_dir) => state_layout::validate_separated_dirs(
+            object_store_dir,
+            state_dir,
+            profile_label,
+            CODE_STORE_PROFILE_MISMATCH,
+        ),
+        ClusterLake::S3(s3) => policy.check(
+            BackendConnection::S3,
+            s3_endpoint_verification(&s3.endpoint),
+        ),
+    }
 }
 
 impl StorageBackend {
@@ -241,14 +275,14 @@ impl StorageBackend {
         postgres_dsn: Option<Zeroizing<String>>,
         operator_postgres_dsn: Option<Zeroizing<String>>,
         nats_url: Option<String>,
-        object_store_dir: Option<PathBuf>,
+        lake: Option<ClusterLake>,
     ) -> Result<Self, CodedError> {
         match profile {
             ProfileKind::Embedded => {
                 if postgres_dsn.is_some()
                     || operator_postgres_dsn.is_some()
                     || nats_url.is_some()
-                    || object_store_dir.is_some()
+                    || lake.is_some()
                 {
                     return Err(CodedError::new(
                         CODE_STORE_PROFILE_MISMATCH,
@@ -281,12 +315,11 @@ impl StorageBackend {
                     )
                 })?;
                 let operator_dsn = operator_postgres_dsn.ok_or_else(missing_operator_dsn)?;
-                let (object_store_dir, state_dir) =
-                    resolve_ha_dirs(data_dir, object_store_dir, "HA")?;
+                let (lake, state_dir) = resolve_cluster_lake(data_dir, lake, "HA")?;
                 Ok(Self::Ha {
                     postgres_dsn: dsn,
                     operator_postgres_dsn: operator_dsn,
-                    object_store_dir,
+                    lake,
                     state_dir,
                 })
             }
@@ -313,13 +346,12 @@ impl StorageBackend {
                     )
                 })?;
                 let operator_dsn = operator_postgres_dsn.ok_or_else(missing_operator_dsn)?;
-                let (object_store_dir, state_dir) =
-                    resolve_ha_dirs(data_dir, object_store_dir, "Distributed")?;
+                let (lake, state_dir) = resolve_cluster_lake(data_dir, lake, "Distributed")?;
                 Ok(Self::Distributed {
                     postgres_dsn: dsn,
                     operator_postgres_dsn: operator_dsn,
                     nats_url: nats,
-                    object_store_dir,
+                    lake,
                     state_dir,
                 })
             }
@@ -346,7 +378,7 @@ impl fmt::Debug for StorageBackend {
             Self::Ha {
                 postgres_dsn,
                 operator_postgres_dsn,
-                object_store_dir,
+                lake,
                 state_dir,
             } => f
                 .debug_struct("Ha")
@@ -355,14 +387,14 @@ impl fmt::Debug for StorageBackend {
                     "operator_postgres_dsn",
                     &redact_pg_dsn_for_debug(operator_postgres_dsn),
                 )
-                .field("object_store_dir", object_store_dir)
+                .field("lake", lake)
                 .field("state_dir", state_dir)
                 .finish(),
             Self::Distributed {
                 postgres_dsn,
                 operator_postgres_dsn,
                 nats_url,
-                object_store_dir,
+                lake,
                 state_dir,
             } => f
                 .debug_struct("Distributed")
@@ -372,7 +404,7 @@ impl fmt::Debug for StorageBackend {
                     &redact_pg_dsn_for_debug(operator_postgres_dsn),
                 )
                 .field("nats_url", &redact_url_for_debug(nats_url))
-                .field("object_store_dir", object_store_dir)
+                .field("lake", lake)
                 .field("state_dir", state_dir)
                 .finish(),
         }
@@ -418,4 +450,133 @@ fn redact_url_for_debug(raw: &str) -> String {
         None => auth.to_string(),
     };
     format!("{scheme}://{host}{path_suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_server_config::{ObjectStoreCredentials, S3Lake};
+
+    use super::*;
+
+    fn s3_lake() -> S3Lake {
+        S3Lake {
+            endpoint: "https://s3.example.invalid".into(),
+            bucket: "grdr-lake".into(),
+            region: "eu-west-1".into(),
+            prefix: None,
+            path_style: true,
+            credentials: ObjectStoreCredentials {
+                access_key_id: "AKIDLAKE".into(),
+                secret_access_key: "s3cr3t".to_owned().into(),
+                session_token: None,
+            },
+            ca_pem: None,
+        }
+    }
+
+    fn bucket_lake() -> ClusterLake {
+        ClusterLake::S3(s3_lake())
+    }
+
+    fn dsn() -> Option<Zeroizing<String>> {
+        Some(
+            "postgres://grdr@db.example.invalid:5432/grdr"
+                .to_owned()
+                .into(),
+        )
+    }
+
+    fn op_dsn() -> Option<Zeroizing<String>> {
+        Some(
+            "postgres://grdr_operator@db.example.invalid:5432/grdr"
+                .to_owned()
+                .into(),
+        )
+    }
+
+    #[test]
+    fn a_bucket_lake_keeps_state_where_a_data_directory_alone_puts_it() {
+        let backend = StorageBackend::from_profile_flags(
+            ProfileKind::Ha,
+            false,
+            Some(PathBuf::from("/var/lib/grdr")),
+            dsn(),
+            op_dsn(),
+            None,
+            Some(bucket_lake()),
+        )
+        .unwrap();
+        let StorageBackend::Ha {
+            lake, state_dir, ..
+        } = &backend
+        else {
+            panic!("expected an HA backend, got {backend:?}");
+        };
+        assert_eq!(state_dir, Path::new("/var/lib/grdr/state"));
+        assert_eq!(lake, &bucket_lake());
+        let shown = format!("{backend:?}");
+        assert!(!shown.contains("s3cr3t"), "{shown}");
+    }
+
+    #[test]
+    fn a_bucket_lake_without_a_data_directory_is_refused() {
+        for (profile, nats_url) in [
+            (ProfileKind::Ha, None),
+            (
+                ProfileKind::Distributed,
+                Some("tls://nats.example.invalid:4222".to_owned()),
+            ),
+        ] {
+            let err = StorageBackend::from_profile_flags(
+                profile,
+                false,
+                None,
+                dsn(),
+                op_dsn(),
+                nats_url,
+                Some(bucket_lake()),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, CODE_STORE_PROFILE_MISMATCH);
+            assert!(err.message.contains("--data-dir"), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn a_bucket_lake_must_use_verified_tls_in_a_cluster_profile() {
+        let s3 = S3Lake {
+            endpoint: "http://s3.example.invalid".into(),
+            ..s3_lake()
+        };
+        let backend = StorageBackend::from_profile_flags(
+            ProfileKind::Ha,
+            false,
+            Some(PathBuf::from("/var/lib/grdr")),
+            dsn(),
+            op_dsn(),
+            None,
+            Some(ClusterLake::S3(s3)),
+        )
+        .unwrap();
+
+        let err = validate_backend_endpoints(ProfileKind::Ha, &backend, BackendTrust::default())
+            .unwrap_err();
+
+        assert_eq!(err.code, "GRDR-STORE-0008");
+    }
+
+    #[test]
+    fn an_embedded_profile_refuses_any_lake() {
+        let err = StorageBackend::from_profile_flags(
+            ProfileKind::Embedded,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some(bucket_lake()),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, CODE_STORE_PROFILE_MISMATCH);
+    }
 }

@@ -36,19 +36,20 @@ pub fn probe_s3_object_store(
         ));
         return out;
     }
-    let creds = match S3Credentials::from_env_with_region(opts.object_store_region) {
-        Ok(c) => c,
-        Err(msg) => {
-            out.push(s3_res(
-                "PF-04",
-                "object_store_endpoint_reachability",
-                ProbeOutcomeKind::Fail,
-                msg,
-                Some("Set both access key and secret key or clear partial S3 credentials."),
-            ));
-            return out;
-        }
-    };
+    let creds =
+        match S3Credentials::for_options(opts.object_store_credentials, opts.object_store_region) {
+            Ok(c) => c,
+            Err(msg) => {
+                out.push(s3_res(
+                    "PF-04",
+                    "object_store_endpoint_reachability",
+                    ProbeOutcomeKind::Fail,
+                    msg,
+                    Some("Set both access key and secret key or clear partial S3 credentials."),
+                ));
+                return out;
+            }
+        };
     let client = match build_s3_client(opts.tls_trust(), thresholds) {
         Ok(c) => c,
         Err(detail) => {
