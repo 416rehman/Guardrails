@@ -1749,6 +1749,55 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertEqual(upgrade_doc["version"], "0.4.0")
             self.assertEqual(upgrade_doc["tested"]["postgresql_major"], 18)
 
+    def test_build_manifest_rejects_bad_and_colliding_component_digests(self) -> None:
+        digest = "sha256:" + "1" * 64
+        artefacts = [
+            {
+                "name": "grdr-server-1.0.0-linux-x86_64",
+                "kind": "server-binary",
+                "os": "linux",
+                "arch": "x86_64",
+                "uri": "https://example.invalid/grdr-server",
+                "sha256": "2" * 64,
+                "size_bytes": 1,
+                "platform_signature_present": False,
+            }
+        ]
+        for bad_name, pattern in (
+            ("", "invalid component name"),
+            (" grdr-server", "invalid component name"),
+            ("grdr-server ", "invalid component name"),
+            ("grdr-bundle", "cannot overwrite existing component"),
+        ):
+            with self.subTest(component=bad_name), self.assertRaisesRegex(ValueError, pattern):
+                mt.build_release_manifest(
+                    "1.0.0",
+                    "a" * 40,
+                    "stable",
+                    artefacts,
+                    component_digests={bad_name: digest},
+                )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            artefacts_path = tmp_path / "artefacts.json"
+            artefacts_path.write_text(json.dumps(artefacts), "utf-8")
+            for raw, pattern in (
+                (f" grdr-server={digest}", "whitespace-padded"),
+                (f"grdr-server ={digest}", "whitespace-padded"),
+                (f"grdr-bundle={digest}", "cannot overwrite existing component"),
+            ):
+                args = rt._build_parser().parse_args([
+                    "build-manifest",
+                    "--version", "1.0.0",
+                    "--commit", "a" * 40,
+                    "--artefacts-json", str(artefacts_path),
+                    "--out-manifest", str(tmp_path / "m.json"),
+                    "--out-upgrade-path", str(tmp_path / "u.json"),
+                    "--component-digest", raw,
+                ])
+                with self.subTest(cli=raw), self.assertRaisesRegex(ValueError, pattern):
+                    rt._cmd_build_manifest(args)
+
 
 class MsixToolsTests(unittest.TestCase):
     PUBLISHER = "CN=Test Publisher"

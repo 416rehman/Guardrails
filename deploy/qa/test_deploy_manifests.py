@@ -59,12 +59,13 @@ TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111
 CONSOLE_ORIGIN = "https://grdr.example.invalid"
 SERVER_PUBLIC_URL = f"publicUrl={CONSOLE_ORIGIN}"
 SERVER_HELM_VALUES = [
+    "--set", "profile=ha",
     "--set", SERVER_PUBLIC_URL,
-    "--set", "secrets.bootstrapExistingSecret=api-sec",
+    "--set", "existingSecret=server-sec",
     "--set", "secrets.tlsExistingSecret=api-tls",
-    "--set", "operator.existingSecret=op-sec",
     "--set", "operator.tlsExistingSecret=ops-tls",
     "--set", "storage.database.existingSecret=db-sec",
+    "--set", "networkPolicy.allowEgressNamespaces[0]=postgres",
 ]
 BOOT_DEFAULTS = ROOT / "contracts/server-boot.toml"
 
@@ -1047,7 +1048,7 @@ amsi_display_name = "Acme AMSI Provider"
         self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/secrets/outbox-key"), 2)
         self.assertNotIn("GRDR_OUTBOX_KEY_FILE", srv_rendered)
         self.assertEqual(boot["server"]["operator"]["web_dir"], "/usr/share/grdr/operator-web")
-        self.assertEqual(boot["storage"]["object_store"]["dir"], "/var/lib/grdr-objects")
+        self.assertNotIn("dir", boot["storage"]["object_store"])
         self.assertEqual(boot["storage"]["object_store"]["bucket"], "grdr-data")
         self.assertEqual(boot["storage"]["object_store"]["region"], "eu-central-1")
         self.assertIs(boot["storage"]["object_store"]["path_style"], True)
@@ -1058,12 +1059,23 @@ amsi_display_name = "Acme AMSI Provider"
         self.assertIn("checksum/boot-config:", srv_rendered)
         self.assertIn("--strict", srv_rendered)
         self.assertIn("--check-pg-clock", srv_rendered)
-        self.assertIn('dir = "/var/lib/grdr-objects"', srv_rendered)
+        self.assertNotIn('dir = "/var/lib/grdr-objects"', srv_rendered)
         self.assertIn("memory: 256Mi", srv_rendered)
         self.assertIn("cpu: 250m", srv_rendered)
         self.assertIn("GRDR_OPERATOR_TOKEN", srv_rendered)
         self.assertEqual(boot["tls"]["cert_file"], "/etc/grdr/tls/console/tls.crt")
         self.assertEqual(boot["tls"]["operator_cert_file"], "/etc/grdr/tls/operator/tls.crt")
+        for mount in (
+            "/etc/grdr/tls/console/tls.crt",
+            "/etc/grdr/tls/console/tls.key",
+            "/etc/grdr/tls/operator/tls.crt",
+            "/etc/grdr/tls/operator/tls.key",
+        ):
+            self.assertEqual(srv_rendered.count(f"mountPath: {mount}\n"), 2)
+        self.assertEqual(srv_rendered.count("subPath: tls.crt\n"), 4)
+        self.assertEqual(srv_rendered.count("subPath: tls.key\n"), 4)
+        self.assertNotIn("mountPath: /etc/grdr/tls/console\n", srv_rendered)
+        self.assertNotIn("mountPath: /etc/grdr/tls/operator\n", srv_rendered)
         self.assertEqual(boot["server"]["operator"]["host"], "w5-grdr-server-operator")
         self.assertIn("appProtocol: https", srv_rendered)
         self.assertNotIn("name: w5-grdr-server-metrics", srv_rendered)
@@ -1129,7 +1141,7 @@ amsi_display_name = "Acme AMSI Provider"
                 "--set",
                 "operator.enabled=false",
                 "--set",
-                "secrets.bootstrapExistingSecret=api-sec",
+                "existingSecret=server-sec",
                 "--set",
                 "secrets.tlsExistingSecret=api-tls",
                 "--set",
@@ -1153,18 +1165,18 @@ amsi_display_name = "Acme AMSI Provider"
             helm_bin, "template", "w5-invalid", str(pkg_path("deploy/helm/grdr-server")),
             "--set", f"image.digest={TEST_DIGEST}",
             "--set", "profile=embedded",
-            "--set", "secrets.bootstrapExistingSecret=api-sec",
+            "--set", "existingSecret=server-sec",
             "--set", "secrets.tlsExistingSecret=api-tls",
             "--set", f"publicUrl={CONSOLE_ORIGIN}",
         ]
         for settings, detail in [
             (["operator.enabled=false", "probes.port=44444"], "probes.port must be distinct"),
             (["operator.enabled=false", "service.targetPort=44444"], "service.targetPort must be distinct"),
-            (["operator.existingSecret=op-sec", "operator.tlsExistingSecret=ops-tls", "metrics.enabled=true", "metrics.port=44444"], "metrics.port must be distinct"),
+            (["operator.tlsExistingSecret=ops-tls", "metrics.enabled=true", "metrics.port=44444"], "metrics.port must be distinct"),
             (["operator.enabled=false", "metrics.enabled=true", "metrics.port=8443"], "metrics.port must be distinct"),
             (["profile=distributed", "operator.enabled=false", "storage.database.existingSecret=db-sec", "storage.nats.url=tls://name:secret@nats:4222"], "storage.nats.url must be a tls://host:port address"),
             (["operator.enabled=false", "storage.objectStore.endpoint=https://storage.example.invalid/?token=secret"], "storage.objectStore.endpoint must omit credentials"),
-            (["operator.existingSecret=op-sec", "operator.ingress.enabled=true", "operator.ingress.host=app.example.invalid", "operator.ingress.tls.secretName=ops-tls", "operator.ingress.proxyTlsExistingSecret=ops-proxy-ca", "publicUrl=https://APP.example.invalid.:443"], "publicUrl must use a hostname distinct"),
+            (["operator.tlsExistingSecret=ops-tls", "operator.ingress.enabled=true", "operator.ingress.host=app.example.invalid", "operator.ingress.tls.secretName=ops-tls", "operator.ingress.proxyTlsExistingSecret=ops-proxy-ca", "publicUrl=https://APP.example.invalid.:443"], "publicUrl must use a hostname distinct"),
         ]:
             with self.subTest(settings=settings):
                 flags = [arg for setting in settings for arg in ("--set", setting)]
@@ -1178,7 +1190,7 @@ amsi_display_name = "Acme AMSI Provider"
                 "--set", f"image.digest={TEST_DIGEST}",
                 "--set", "profile=embedded",
                 "--set", "operator.enabled=false",
-                "--set", "secrets.bootstrapExistingSecret=api-sec",
+                "--set", "existingSecret=server-sec",
                 "--set", f"publicUrl={CONSOLE_ORIGIN}",
             ],
             cwd=ROOT,
@@ -1194,6 +1206,7 @@ amsi_display_name = "Acme AMSI Provider"
                 "--set", "profile=distributed",
                 "--set", "operator.enabled=false",
                 "--set", "storage.database.existingSecret=db-sec",
+                "--set", "networkPolicy.allowEgressNamespaces[0]=postgres",
                 "--set", "storage.nats.url=tls://nats.example.invalid:4222",
                 "--set", "storage.nats.existingSecret=bus-auth",
             ],
@@ -1248,9 +1261,8 @@ amsi_display_name = "Acme AMSI Provider"
                 "--values", "deploy/airgap/values-airgap.yaml",
                 "--set", f"image.digest={TEST_DIGEST}",
                 "--set", SERVER_PUBLIC_URL,
-                "--set", "secrets.bootstrapExistingSecret=site-console",
+                "--set", "existingSecret=site-server",
                 "--set", "secrets.tlsExistingSecret=site-tls",
-                "--set", "operator.existingSecret=site-operator",
                 "--set", "operator.tlsExistingSecret=site-ops-tls",
                 "--set", "storage.database.existingSecret=site-db",
             ],
@@ -1271,8 +1283,9 @@ amsi_display_name = "Acme AMSI Provider"
             self.assertEqual(main_txt.count("{"), main_txt.count("}"))
             self.assertEqual(vars_txt.count("{"), vars_txt.count("}"))
             self.assertEqual(test_txt.count("{"), test_txt.count("}"))
-            self.assertIn("operator_existing_secret", vars_txt)
-            self.assertIn("existingSecret = var.operator_existing_secret", main_txt)
+            self.assertIn("server_existing_secret", vars_txt)
+            self.assertIn("existingSecret = var.server_existing_secret", main_txt)
+            self.assertIn("allowEgressCidrs           = var.egress_allow_cidrs", main_txt)
             self.assertIn('dir            = "/var/lib/grdr-objects"', main_txt)
             self.assertIn("trimsuffix(lower(trimspace(", main_txt)
             self.assertIn("precondition", main_txt)

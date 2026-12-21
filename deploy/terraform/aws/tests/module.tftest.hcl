@@ -61,17 +61,17 @@ run "reject_same_operator_host_d70" {
   expect_failures = [helm_release.grdr_server]
 }
 
-run "reject_empty_operator_secret" {
+run "reject_empty_server_secret" {
   command = plan
 
   variables {
-    ingress_host             = "grdr.example.invalid"
-    operator_host            = "ops.grdr.example.invalid"
-    operator_existing_secret = ""
-    server_image_digest      = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    ingress_host           = "grdr.example.invalid"
+    operator_host          = "ops.grdr.example.invalid"
+    server_existing_secret = ""
+    server_image_digest    = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
   }
 
-  expect_failures = [var.operator_existing_secret]
+  expect_failures = [var.server_existing_secret]
 }
 
 run "reject_case_normalized_operator_host_d70" {
