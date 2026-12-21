@@ -57,7 +57,7 @@ fn mailer_for(port: u16) -> Result<SmtpSmartHostMailer, EgressError> {
             dkim_signing_enabled: false,
         },
         secrets: BTreeMap::new(),
-        ledger: Arc::new(AddressSuppressionLedger::default()),
+        suppressions: Arc::new(AddressSuppressionLedger::default()),
         custom_tls_config: None,
         egress: EgressPolicy::for_org(&OrgEgressSettings {
             allowed_internal_ranges: vec!["127.0.0.0/8".to_owned()],
