@@ -41,6 +41,7 @@ folders = [
 
 # The signed packs reject extra files. Their documentation lives in the pack index.
 parent_readme_folders = [
+  "packs/artifact-inspection",
   "packs/compliance",
   "packs/detections",
   "packs/essentials",
