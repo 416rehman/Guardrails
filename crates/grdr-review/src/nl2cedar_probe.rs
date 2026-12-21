@@ -14,6 +14,9 @@ use grdr_schema::cedar::{CedarPlane, parse_schema, validate_policy_source};
 
 use crate::inert::is_disallowed_display_char;
 use crate::nl2cedar::CODE_REV_NL2CEDAR_FORBIDDEN;
+use crate::nl2cedar_schedule_probe::{
+    ScheduleProbeState, build_schedule_probe_states, reject_schedule_permits,
+};
 
 pub(crate) struct InvarianceProbe<'a> {
     pub baseline_src: &'a str,
@@ -109,6 +112,13 @@ pub(crate) fn verify_no_new_allows(probe: &InvarianceProbe<'_>) -> Result<(), Co
                 "Provide valid Grdr runtime schema Cedar baseline policies.",
             )
         })?;
+    let draft_set = validate_policy_source(CedarPlane::Runtime, probe.draft_src).map_err(|e| {
+        probe_err(
+            format!("draft policy schema validation failed: {e}"),
+            "Verify draft Cedar statements.",
+        )
+    })?;
+    reject_schedule_permits(&draft_set)?;
     let combined_source = format!("{}\n{}", probe.baseline_src, probe.draft_src);
     let combined = validate_policy_source(CedarPlane::Runtime, &combined_source).map_err(|e| {
         probe_err(
@@ -134,26 +144,34 @@ pub(crate) fn verify_no_new_allows(probe: &InvarianceProbe<'_>) -> Result<(), Co
         label_variants.push((refs, true));
     }
 
-    for (labels, recursive) in label_variants {
-        let ctx_json =
-            build_probe_context_json(probe.action_name, probe.resource_class, &labels, recursive);
-        let ctx = Context::from_json_value(ctx_json, Some((&schema, &action)))
-            .map_err(|e| probe_err(format!("probe context error: {e}"), "Retry."))?;
-        let req = Request::new(
-            principal.clone(),
-            action.clone(),
-            resource.clone(),
-            ctx,
-            Some(&schema),
-        )
-        .map_err(|e| probe_err(format!("probe request error: {e}"), "Retry."))?;
-        let before = authorizer.is_authorized(&req, &baseline_set, &entities);
-        let after = authorizer.is_authorized(&req, &combined, &entities);
-        if after.decision() == Decision::Allow && before.decision() != Decision::Allow {
-            return Err(probe_err(
-                "draft policy would turn a baseline non-Allow into Allow",
-                "Authoring rules must never widen baseline policy.",
-            ));
+    let schedule_states = build_schedule_probe_states(probe.baseline_src, probe.draft_src)?;
+    for (labels, recursive) in &label_variants {
+        for schedule in &schedule_states {
+            let ctx_json = build_probe_context_json(
+                probe.action_name,
+                probe.resource_class,
+                labels,
+                *recursive,
+                schedule,
+            );
+            let ctx = Context::from_json_value(ctx_json, Some((&schema, &action)))
+                .map_err(|e| probe_err(format!("probe context error: {e}"), "Retry."))?;
+            let req = Request::new(
+                principal.clone(),
+                action.clone(),
+                resource.clone(),
+                ctx,
+                Some(&schema),
+            )
+            .map_err(|e| probe_err(format!("probe request error: {e}"), "Retry."))?;
+            let before = authorizer.is_authorized(&req, &baseline_set, &entities);
+            let after = authorizer.is_authorized(&req, &combined, &entities);
+            if after.decision() == Decision::Allow && before.decision() != Decision::Allow {
+                return Err(probe_err(
+                    "draft policy would turn a baseline non-Allow into Allow",
+                    "Authoring rules must never widen baseline policy.",
+                ));
+            }
         }
     }
     Ok(())
@@ -193,6 +211,7 @@ fn build_probe_context_json(
     resource_class: &str,
     labels: &[&str],
     recursive: bool,
+    schedule: &ScheduleProbeState,
 ) -> serde_json::Value {
     let mut map = serde_json::Map::from_iter([
         (
@@ -210,7 +229,7 @@ fn build_probe_context_json(
         ),
         ("facts".into(), serde_json::json!([])),
         ("control_point".into(), serde_json::json!("hook")),
-        ("schedule".into(), serde_json::json!({})),
+        ("schedule".into(), schedule.to_json()),
     ]);
     match action_name {
         "exec" => {
@@ -264,4 +283,42 @@ fn build_probe_context_json(
         _ => {}
     }
     serde_json::Value::Object(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invariance_probe_catches_schedule_gated_widening_drafts() {
+        let widening_drafts = [
+            r#"@id("draft.maint") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.in_maintenance };"#,
+            r#"@id("draft.tag") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.window_tags.contains("custom-window") };"#,
+            r#"@id("draft.hour") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.utc_hour >= 18 };"#,
+            r#"@id("draft.weekend") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.utc_weekday >= 6 };"#,
+            r#"@id("draft.conj") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.window_tags.contains("a") && context.schedule.utc_weekday >= 6 };"#,
+            r#"@id("draft.all") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule.window_tags.containsAll(["a", "b"]) };"#,
+            r#"@id("draft.rev") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { 18 <= context.schedule.utc_hour };"#,
+            r#"@id("draft.bracket") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context.schedule["utc_hour"] >= 18 };"#,
+            r#"@id("draft.lhs") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { 1 + context.schedule.utc_hour >= 10 };"#,
+            r#"@id("draft.neg") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { !(context.schedule.window_tags.contains("a") && context.schedule.utc_weekday >= 6) };"#,
+            r#"@id("draft.has") permit (principal is Grdr::Session, action == Grdr::Action::"exec", resource is Grdr::Executable) when { context has schedule };"#,
+        ];
+        for draft in widening_drafts {
+            let probe = InvarianceProbe {
+                baseline_src: "",
+                draft_src: draft,
+                action_name: "exec",
+                resource_type: "Grdr::Executable",
+                resource_class: "shell",
+                probe_labels: &[],
+            };
+            let err = verify_no_new_allows(&probe)
+                .expect_err(&format!("expected widening draft to be rejected: {draft}"));
+            assert!(
+                err.to_string().contains("context.schedule"),
+                "unexpected error for {draft}: {err}"
+            );
+        }
+    }
 }

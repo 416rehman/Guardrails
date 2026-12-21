@@ -7,6 +7,7 @@ pub mod inert;
 pub(crate) mod job_frame;
 pub mod nl2cedar;
 mod nl2cedar_probe;
+mod nl2cedar_schedule_probe;
 pub mod packs;
 pub mod packs_budget;
 pub mod pipeline;
