@@ -394,3 +394,53 @@ fn the_delivery_signer_opens_under_exactly_one_outbox_key() {
         OutboxDeliveryKey::Opened(first)
     );
 }
+
+#[test]
+#[ignore = "requires GRDR_TEST_POSTGRES_DSN pointing to a disposable PostgreSQL database"]
+fn suppressed_addresses_belong_to_one_organisation_and_clear_on_request() {
+    const ADDRESS: &str = "alerts@example.com";
+    let db = runtime_store().unwrap();
+    let ticks = jiff::Timestamp::now().as_nanosecond();
+    let org_a = SingleCtx::new(OrgId::new(format!("org-pg-suppress-a-{ticks}")).unwrap());
+    let org_b = SingleCtx::new(OrgId::new(format!("org-pg-suppress-b-{ticks}")).unwrap());
+
+    db.suppress_outbox_address(&org_a, ADDRESS, "bounced", 1_700_000_000_000)
+        .unwrap();
+    db.suppress_outbox_address(&org_a, ADDRESS, "complained", 1_700_000_001_000)
+        .unwrap();
+
+    assert!(db.outbox_address_suppressed(&org_a, ADDRESS).unwrap());
+    assert!(!db.outbox_address_suppressed(&org_b, ADDRESS).unwrap());
+    assert!(db.outbox_suppressed_addresses(&org_b).unwrap().is_empty());
+    let listed = db.outbox_suppressed_addresses(&org_a).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].reason, "complained");
+    assert_eq!(listed[0].suppressed_at_ms, 1_700_000_000_000);
+
+    assert!(
+        db.clear_outbox_suppressed_address(&org_b, ADDRESS)
+            .unwrap()
+            .is_none()
+    );
+    let cleared = db
+        .clear_outbox_suppressed_address(&org_a, ADDRESS)
+        .unwrap()
+        .expect("deleted row");
+    assert_eq!(cleared.address, ADDRESS);
+    assert_eq!(cleared.reason, "complained");
+    assert_eq!(cleared.suppressed_at_ms, 1_700_000_000_000);
+    db.restore_outbox_suppressed_address(&org_a, ADDRESS, "bounced", 1_699_999_999_000)
+        .unwrap();
+    db.restore_outbox_suppressed_address(&org_a, ADDRESS, "complained", 1_700_000_001_000)
+        .unwrap();
+    let restored = db.outbox_suppressed_addresses(&org_a).unwrap();
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].reason, "bounced");
+    assert_eq!(restored[0].suppressed_at_ms, 1_699_999_999_000);
+    assert!(
+        db.clear_outbox_suppressed_address(&org_a, ADDRESS)
+            .unwrap()
+            .is_some()
+    );
+    assert!(!db.outbox_address_suppressed(&org_a, ADDRESS).unwrap());
+}
