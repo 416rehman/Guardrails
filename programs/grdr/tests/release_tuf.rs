@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 
 use grdr_crypto::SigningKeypair;
 use grdr_model::SigningKeypairExt as _;
-use grdr_ports::dist::load_embedded_dist_manifest;
+use grdr_ports::dist::{DistSourceRole, load_embedded_dist_manifest};
 use grdr_ports::dist_target::TargetFile;
 use grdr_update::tuf_types::canonical_json;
 use grdr_update::{
@@ -178,9 +178,10 @@ impl Release {
         let dist = load_embedded_dist_manifest()?;
         let namespace = grdr_schema::brand::embedded()?.identity.namespace.clone();
         let source = dist
-            .update_sources
+            .updates
+            .sources
             .iter()
-            .find(|s| s.role == "targets")
+            .find(|s| s.role == DistSourceRole::Targets)
             .ok_or("the distribution has no targets source")?;
         let mut artefacts = Vec::new();
         let mut reproduced = serde_json::Map::new();

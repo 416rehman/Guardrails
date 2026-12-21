@@ -61,6 +61,13 @@ if [ -f "${PROJECT_ROOT}" ]; then
   chown root:wheel "${PROJECT_ROOT}"
 fi
 
+INSTALL_TOML="/Library/Application Support/grdr/install.toml"
+refuse_if_symlink "${INSTALL_TOML}"
+if [ -f "${INSTALL_TOML}" ]; then
+  chmod go-w "${INSTALL_TOML}"
+  chown root:wheel "${INSTALL_TOML}"
+fi
+
 UNINSTALL="/Library/Application Support/grdr/uninstall.sh"
 refuse_if_symlink "${UNINSTALL}"
 cat > "${UNINSTALL}" <<'SH'

@@ -22,6 +22,7 @@ mod limits_airgap;
 mod limits_checkin;
 mod limits_cli;
 mod limits_connector_wasm;
+mod limits_detect;
 mod limits_docs;
 mod limits_egress;
 mod limits_federation;

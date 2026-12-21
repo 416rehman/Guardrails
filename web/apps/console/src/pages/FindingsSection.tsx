@@ -29,6 +29,7 @@ import {
 import { CursorPagerBar } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
 import type { ConsoleSearchParams } from "../searchSchema";
+import { SuppressFindingDialog } from "./SuppressFindingDialog";
 
 function deviceOsFor(devices: Device[], deviceId: string, deviceName: string): string | undefined {
   return devices.find((d) => d.id === deviceId || d.hostname === deviceName)?.os;
@@ -43,6 +44,7 @@ export function FindingsSection({
   onOpenEntity,
   onOpenSessionTurn,
   onExplainReceipt,
+  onSuppressed,
 }: {
   devices: Device[];
   refreshKey: number;
@@ -52,10 +54,12 @@ export function FindingsSection({
   onOpenEntity?: (target: EntityTarget) => void;
   onOpenSessionTurn?: (sessionId: string, turnIndex: number) => void;
   onExplainReceipt?: (reference: string) => void;
+  onSuppressed?: () => void;
 }) {
   const { locale } = useGrdrLocale();
   const [fallbackSeverity, setFallbackSeverity] = useState("all");
   const [fallbackLifecycle, setFallbackLifecycle] = useState("all");
+  const [suppressing, setSuppressing] = useState<Finding | null>(null);
 
   const severityFilter = urlSearch?.findingSeverity ?? fallbackSeverity;
   const lifecycleFilter = urlSearch?.findingLifecycle ?? fallbackLifecycle;
@@ -264,6 +268,15 @@ export function FindingsSection({
                               onClick={() => void onUpdateLifecycle(f.id, "acknowledged")}
                             />
                           )}
+                          {f.rule_id && f.lifecycle === "open" && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={<GrdrIcon name="circle-off" size={12} />}
+                              label="Suppress"
+                              onClick={() => setSuppressing(f)}
+                            />
+                          )}
                           {f.lifecycle !== "resolved" && (
                             <Button
                               size="sm"
@@ -281,6 +294,15 @@ export function FindingsSection({
             </table>
           </div>
         )}
+
+        <SuppressFindingDialog
+          finding={suppressing}
+          onClose={() => setSuppressing(null)}
+          onCreated={() => {
+            findingsPage.refresh();
+            onSuppressed?.();
+          }}
+        />
 
         <CursorPagerBar
           pageIndex={findingsPage.pageIndex}
