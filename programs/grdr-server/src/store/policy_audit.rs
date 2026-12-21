@@ -244,7 +244,10 @@ pub(super) fn sign_policy_pack(
     })
 }
 
-fn authorize_pack_edit(before: &PolicyPack, after: &PolicyPack) -> Result<(), CodedError> {
+pub(super) fn authorize_pack_edit(
+    before: &PolicyPack,
+    after: &PolicyPack,
+) -> Result<(), CodedError> {
     if before == after {
         return Ok(());
     }

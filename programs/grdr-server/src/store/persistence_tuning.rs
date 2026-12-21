@@ -24,14 +24,15 @@ const KV_KEY_ORG_TUNABLES: &str = "items";
 
 impl EmbeddedStorage {
     fn require_bound_org(&self, org_id: &str) -> Result<SingleCtx, CodedError> {
-        let parsed = OrgId::new(org_id)?;
-        if parsed.as_str() != self.org_ctx.organisation_id().as_str() {
+        let bound = self.org_ctx.organisation_id().as_str();
+        if org_id != bound {
             return Err(CodedError::new(
                 grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
                 "Organisation tuning record belongs to a different organisation.",
                 "Operate only on this store's bound organisation.",
             ));
         }
+        let _ = OrgId::new(org_id)?;
         Ok(self.org_ctx.clone())
     }
 
@@ -43,8 +44,11 @@ impl EmbeddedStorage {
         for ov in &data.detections.tunable_overrides {
             tuning_orgs.insert(ov.org_id.clone());
         }
+        let mut validated = Vec::with_capacity(tuning_orgs.len());
         for org_id in &tuning_orgs {
-            let ctx = self.require_bound_org(org_id)?;
+            validated.push((org_id, self.require_bound_org(org_id)?));
+        }
+        for (org_id, ctx) in validated {
             let org_sups: Vec<&Suppression> = data
                 .respond
                 .suppressions

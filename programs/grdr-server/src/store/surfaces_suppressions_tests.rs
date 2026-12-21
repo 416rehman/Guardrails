@@ -909,18 +909,51 @@ async fn tuning_and_ingest_refuse_foreign_org_and_defer_confirm_audit_mark() {
     );
     let invalid_set = BTreeSet::from(["bad/org".to_owned()]);
     assert!(storage.load_org_suppressions(&invalid_set).is_err());
+    let padded_set = BTreeSet::from([format!(" {ORG} ")]);
+    assert_eq!(
+        storage
+            .load_org_suppressions(&padded_set)
+            .expect_err("padded org id must fail exact match")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
 
     let mut bad_data = state.inner.read().await.clone();
+    bad_data.detections.org_tuning_index.insert(ORG.into());
+    bad_data.respond.suppressions.push(grdr_model::Suppression {
+        suppression_id: "sup-should-not-write".into(),
+        org_id: ORG.into(),
+        rule_id: RULE.into(),
+        scope_digest: "cafebabe".into(),
+        owner: "owner@example".into(),
+        justification: "must not partially persist".into(),
+        expires_at: in_days(7),
+        scope: Some(credential_scope("dev-no-write")),
+        created_at: None,
+        renewed_at: None,
+        renewal_count: 0,
+        suppressed_count: 0,
+        last_matched_at: None,
+        approver_id: None,
+    });
     bad_data
         .detections
         .org_tuning_index
-        .insert("org-other".into());
+        .insert("org-zzz".into());
     assert_eq!(
         storage
             .persist_org_tuning(&bad_data)
             .expect_err("foreign tuning index write")
             .code,
         grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    let own_set = BTreeSet::from([ORG.to_owned()]);
+    assert!(
+        storage
+            .load_org_suppressions(&own_set)
+            .expect("load own suppressions")
+            .is_empty(),
+        "pre-validation must prevent partial writes for self org when a later org fails"
     );
 
     let foreign_auth = AuthContext {

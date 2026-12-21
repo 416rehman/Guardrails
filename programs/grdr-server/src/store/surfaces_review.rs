@@ -2,19 +2,25 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use jiff::Timestamp;
+use uuid::Uuid;
 
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
-use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput};
+use grdr_model::{
+    AuditEntry, CodedError, Mode, PolicyAuditChange, PolicyAuditSource, pack_revision_digest,
+};
 use grdr_proto::api::surfaces::{
     DecideReviewClusterRequest, ListReviewQueueResponse, ReviewCluster,
 };
+use grdr_proto::common::CollectionKind;
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
 
+use super::policy_audit::{authorize_pack_edit, pack_revision_error, rule_pack, sign_policy_pack};
+use super::state_types::RuleAuthor;
 use super::surfaces_exports::OutboxMode;
 use super::surfaces_types::{ReviewDecisionOverride, ReviewDecisionState};
-use super::{AppState, is_baseline_rule, resolve_rule_author};
+use super::{AppState, StoreData, is_baseline_rule, resolve_rule_author};
 
 #[path = "surfaces_review_clusters.rs"]
 mod clusters;
@@ -139,7 +145,7 @@ impl AppState {
             (cluster, found_rule, rule_author, author_sponsor)
         };
 
-        let promote_snapshot = if target_state == ReviewDecisionState::Promoted {
+        let promote_plan = if target_state == ReviewDecisionState::Promoted {
             let requested_mode_raw = req
                 .target_mode
                 .as_deref()
@@ -227,29 +233,14 @@ impl AppState {
                     "Run rule replay against recent observations before promoting to Block.",
                 ));
             }
-            let snapshot = {
-                let guard = self.inner.read().await;
-                (
-                    guard.packs.clone(),
-                    guard.packs_by_org.clone(),
-                    guard.rule_authors.clone(),
-                    guard.audit.clone(),
-                )
-            };
-            let _ = self
-                .update_rule_mode(
-                    super::policy_ops::PolicyWriter::new(
-                        auth,
-                        grdr_model::PolicyAuditSource::Console,
-                    )?,
-                    &existing.rule_id,
-                    UpdateRuleModeInput {
-                        mode: next_mode,
-                        replay_confirmed: Some(replay_verified),
-                    },
-                )
-                .await?;
-            Some(snapshot)
+            if auth.principal_id.trim().is_empty() {
+                return Err(
+                    super::policy_ops::PolicyWriter::new(auth, PolicyAuditSource::Console)
+                        .err()
+                        .unwrap_or_else(pack_revision_error),
+                );
+            }
+            Some((next_mode, replay_verified))
         } else {
             None
         };
@@ -264,8 +255,26 @@ impl AppState {
         });
 
         let mut guard = self.inner.write().await;
+        let prev_packs_by_org = guard.packs_by_org.clone();
+        let prev_rule_authors = guard.rule_authors.clone();
         let prev_overrides = guard.surfaces.review_overrides.clone();
         let prev_audit = guard.audit.clone();
+        if let Some((next_mode, replay_verified)) = promote_plan
+            && let Err(err) = stage_promote_rule(
+                self,
+                &mut guard,
+                auth,
+                &existing.rule_id,
+                next_mode,
+                replay_verified,
+                now,
+            )
+        {
+            guard.packs_by_org = prev_packs_by_org;
+            guard.rule_authors = prev_rule_authors;
+            guard.audit = prev_audit;
+            return Err(err);
+        }
         guard.surfaces.review_overrides.insert(
             review_override_key(&auth.tenant_id, cluster_id),
             ReviewDecisionOverride {
@@ -290,20 +299,18 @@ impl AppState {
                 target: existing.rule_id.clone(),
             },
         );
+        super::device_audit::keep_within_budgets(&mut guard.audit);
         if let Err(err) = self.persist_store(&mut guard) {
+            guard.packs_by_org = prev_packs_by_org;
+            guard.rule_authors = prev_rule_authors;
             guard.surfaces.review_overrides = prev_overrides;
-            if let Some((prev_packs, prev_packs_by_org, prev_rule_authors, prev_promote_audit)) =
-                promote_snapshot
-            {
-                guard.packs = prev_packs;
-                guard.packs_by_org = prev_packs_by_org;
-                guard.rule_authors = prev_rule_authors;
-                guard.audit = prev_promote_audit;
-                let _ = self.persist_store(&mut guard);
-            } else {
-                guard.audit = prev_audit;
-            }
+            guard.audit = prev_audit;
             return Err(err);
+        }
+        if promote_plan.is_some() {
+            self.observe_live_feed(&guard);
+            self.bump_revision(CollectionKind::Packs);
+            self.bump_revision(CollectionKind::AuditEvents);
         }
         auth.mark_confirm_audit_recorded();
 
@@ -322,6 +329,114 @@ impl AppState {
         );
         Ok(updated)
     }
+}
+
+fn stage_promote_rule(
+    state: &AppState,
+    data: &mut StoreData,
+    auth: &AuthContext,
+    rule_id: &str,
+    next_mode: Mode,
+    replay_verified: bool,
+    now: Timestamp,
+) -> Result<(), CodedError> {
+    let (slot, mut pack) = rule_pack(data, &auth.tenant_id, rule_id)?;
+    let rule = pack
+        .rules
+        .iter_mut()
+        .find(|r| r.id == rule_id)
+        .ok_or_else(pack_revision_error)?;
+    if rule.locked {
+        return Err(CodedError::new(
+            CODE_INVALID_INPUT,
+            format!(
+                "Locked baseline floor rule `{}` cannot be modified via Review Queue.",
+                rule.id
+            ),
+            "Use policy exceptions or create a scoped rule instead.",
+        ));
+    }
+    if mode_rank(next_mode) < mode_rank(rule.mode) && !auth.confirmation.is_step_up() {
+        return Err(CodedError::new(
+            CODE_INVALID_INPUT,
+            format!(
+                "Weakening rule `{}` from {} to {} requires step-up verification.",
+                rule.id,
+                rule.mode.label(),
+                next_mode.label()
+            ),
+            "Send a step-up proof signed with your registered approval key before weakening.",
+        ));
+    }
+    let before = rule.clone();
+    rule.mode = next_mode;
+    rule.enabled = next_mode != Mode::Off;
+    let after = rule.clone();
+    let current = data
+        .packs_for(&auth.tenant_id)
+        .get(slot)
+        .ok_or_else(pack_revision_error)?;
+    authorize_pack_edit(current, &pack)?;
+    if current != &pack {
+        sign_policy_pack(&state.signing_key, &mut pack)?;
+    } else {
+        state.sign_published_pack(&mut pack)?;
+    }
+    let digest = pack_revision_digest(&pack).map_err(|_| pack_revision_error())?;
+    let pack_id = pack.id.clone();
+    {
+        let packs = data.org_packs_mut(&auth.tenant_id);
+        let slot_ref = packs.get_mut(slot).ok_or_else(pack_revision_error)?;
+        *slot_ref = pack;
+        let unsigned_essentials = grdr_core::policy::essentials_pack();
+        for existing in packs.iter_mut() {
+            if existing.signature.is_none() && *existing == unsigned_essentials {
+                sign_policy_pack(&state.signing_key, existing)?;
+            }
+        }
+    }
+    data.rule_authors.insert(
+        after.id.clone(),
+        RuleAuthor {
+            author: auth.principal_id.clone(),
+            author_sponsor: None,
+        },
+    );
+    let id = format!("aud_{}", Uuid::now_v7().simple());
+    let summary = auth.with_confirm_note(format!(
+        "Changed `{}` mode from {} to {}{}",
+        after.id,
+        before.mode.label(),
+        after.mode.label(),
+        if replay_verified {
+            " (replay verified)"
+        } else {
+            ""
+        },
+    ));
+    data.audit.insert(
+        0,
+        AuditEntry {
+            organisation: Some(auth.tenant_id.clone()),
+            timestamp: now,
+            kind: "policy.rule.mode_updated".into(),
+            actor: auth.principal_id.clone(),
+            summary,
+            target: after.id.clone(),
+            policy_change: Some(Box::new(PolicyAuditChange {
+                change_id: id.clone(),
+                source: PolicyAuditSource::Console,
+                source_ref: None,
+                approver: None,
+                pack_id,
+                revision_digest: Some(digest),
+                before: Some(before),
+                after: Some(after),
+            })),
+            id,
+        },
+    );
+    Ok(())
 }
 
 fn mode_rank(mode: Mode) -> u8 {

@@ -42,6 +42,8 @@ impl AppState {
             let prev_findings = guard.findings.clone();
             let prev_attempts = guard.attempts.clone();
             let prev_receipts = guard.receipts.clone();
+            let prev_retained = guard.retained.clone();
+            let prev_audit = guard.audit.clone();
             let mut known: BTreeSet<String> = guard.attempts.iter().map(|a| a.id.clone()).collect();
             let mut sessions = session::replay_session_states(&guard.attempts, &guard.receipts);
             let mut taken = 0_usize;
@@ -57,6 +59,8 @@ impl AppState {
                     guard.findings = prev_findings;
                     guard.attempts = prev_attempts;
                     guard.receipts = prev_receipts;
+                    guard.retained = prev_retained;
+                    guard.audit = prev_audit;
                     return Err(CodedError::new(
                         grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
                         "Observed attempt belongs to a different organisation.",
@@ -96,6 +100,8 @@ impl AppState {
                     guard.findings = prev_findings;
                     guard.attempts = prev_attempts;
                     guard.receipts = prev_receipts;
+                    guard.retained = prev_retained;
+                    guard.audit = prev_audit;
                     return Err(CodedError::new(
                         grdr_model::error::CODE_STORE_IO,
                         format!("Signing an observed-activity receipt failed: {err}"),
@@ -113,6 +119,8 @@ impl AppState {
                     guard.findings = prev_findings;
                     guard.attempts = prev_attempts;
                     guard.receipts = prev_receipts;
+                    guard.retained = prev_retained;
+                    guard.audit = prev_audit;
                     return Err(err);
                 }
             }
