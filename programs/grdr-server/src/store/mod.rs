@@ -25,6 +25,7 @@ pub(crate) mod detection_packs;
 pub(crate) mod device_admission;
 pub(crate) mod device_audit;
 pub(crate) use audit_actor::AuditActor;
+mod integration_suppression;
 pub(crate) use device_audit::AUDIT_ACCESS;
 mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
