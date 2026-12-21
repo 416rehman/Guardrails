@@ -39,7 +39,32 @@ struct TestDir(PathBuf);
 
 impl TestDir {
     fn new() -> Self {
-        let path = crate::fs_safe::private_test_base_dir().join(format!(
+        Self::at_base(crate::fs_safe::private_test_base_dir())
+    }
+
+    fn new_on_disk() -> Self {
+        #[cfg(unix)]
+        {
+            // Prefer disk-backed HOME over XDG_RUNTIME_DIR, which is often a small tmpfs on CI.
+            if let Some(val) = std::env::var_os("HOME") {
+                let candidate = PathBuf::from(val);
+                if candidate.is_absolute()
+                    && grdr_peer_os::fs_open::check_no_ancestor_symlinks(&candidate).is_ok()
+                    && grdr_peer_os::fs_open::open_nofollow_dir(&candidate)
+                        .and_then(|dir| {
+                            grdr_peer_os::fs_open::verify_open_dir_trust(&dir, &candidate, false)
+                        })
+                        .is_ok()
+                {
+                    return Self::at_base(candidate);
+                }
+            }
+        }
+        Self::new()
+    }
+
+    fn at_base(base: PathBuf) -> Self {
+        let path = base.join(format!(
             "grdr-airgap-stream-{}",
             uuid::Uuid::now_v7().simple()
         ));
@@ -544,16 +569,13 @@ impl PeakRss {
     }
 }
 
-#[test]
-fn multi_gigabyte_split_bundle_imports_with_bounded_memory() {
-    const PAYLOAD: u64 = 2 * GIB + 64 * MIB;
-    const MEMORY_CEILING: u64 = 128 * MIB;
-    let base = TestDir::new();
-    let part_limit = crate::airgap_limits::airgap_limits()
-        .unwrap()
-        .max_part_bytes;
-    assert_eq!(part_limit, 2 * GIB, "bundle parts are at most 2 GiB");
-    let parts_json = write_sparse_split_bundle(&base.0, PAYLOAD, part_limit);
+fn assert_split_bundle_imports_with_bounded_memory(
+    payload: u64,
+    part_bytes: u64,
+    memory_ceiling: u64,
+) {
+    let base = TestDir::new_on_disk();
+    let parts_json = write_sparse_split_bundle(&base.0, payload, part_bytes);
 
     let baseline = current_process_rss_bytes();
     let sampler = PeakRss::start();
@@ -570,7 +592,7 @@ fn multi_gigabyte_split_bundle_imports_with_bounded_memory() {
         .find(|d| d.path == "images/big.bin")
         .unwrap()
         .clone();
-    assert_eq!(big.length, PAYLOAD);
+    assert_eq!(big.length, payload);
 
     let ctx = SingleCtx::new(OrgId::new("site-airgap").unwrap());
     let plan = BlobStagingPlan {
@@ -592,8 +614,8 @@ fn multi_gigabyte_split_bundle_imports_with_bounded_memory() {
 
     let growth = peak.saturating_sub(baseline);
     assert!(
-        growth < MEMORY_CEILING,
-        "importing {PAYLOAD} bytes grew resident memory by {growth} bytes (ceiling {MEMORY_CEILING})"
+        growth < memory_ceiling,
+        "importing {payload} bytes grew resident memory by {growth} bytes (ceiling {memory_ceiling})"
     );
 
     let store = grdr_blob::FilesystemBlobStore::open(&base.join("blobs")).unwrap();
@@ -602,7 +624,7 @@ fn multi_gigabyte_split_bundle_imports_with_bounded_memory() {
         .digest(&TenantCtx::Single(ctx.clone()), &final_path, 1 << 20)
         .unwrap()
         .unwrap();
-    assert_eq!((sha256, length), (big.sha256, PAYLOAD));
+    assert_eq!((sha256, length), (big.sha256, payload));
     let staged_path = TenantPath::parse(&ctx, "staging/sparse/1.0.0/images/big.bin").unwrap();
     assert!(
         store
@@ -610,6 +632,30 @@ fn multi_gigabyte_split_bundle_imports_with_bounded_memory() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn split_bundle_exceeding_memory_ceiling_imports_with_bounded_memory() {
+    const PAYLOAD: u64 = 192 * MIB;
+    const PART_BYTES: u64 = 128 * MIB;
+    const MEMORY_CEILING: u64 = 64 * MIB;
+    let part_limit = crate::airgap_limits::airgap_limits()
+        .unwrap()
+        .max_part_bytes;
+    assert_eq!(part_limit, 2 * GIB, "bundle parts are at most 2 GiB");
+    assert_split_bundle_imports_with_bounded_memory(PAYLOAD, PART_BYTES, MEMORY_CEILING);
+}
+
+#[test]
+#[ignore = "writes a 2 GiB+ dense staged blob; run on disk with >3 GiB free"]
+fn multi_gigabyte_split_bundle_imports_with_bounded_memory() {
+    const PAYLOAD: u64 = 2 * GIB + 64 * MIB;
+    const MEMORY_CEILING: u64 = 128 * MIB;
+    let part_limit = crate::airgap_limits::airgap_limits()
+        .unwrap()
+        .max_part_bytes;
+    assert_eq!(part_limit, 2 * GIB, "bundle parts are at most 2 GiB");
+    assert_split_bundle_imports_with_bounded_memory(PAYLOAD, part_limit, MEMORY_CEILING);
 }
 
 #[test]

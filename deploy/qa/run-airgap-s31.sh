@@ -164,28 +164,13 @@ if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expec
   exit 1
 fi
 
-# The site pins the project root at enrolment; the anchor never comes from the bundle under test.
+# Anchor the state directory to the verified project root (the signed-enrolment-record pin is
+# covered by airgap_verify_flow_tests.rs and airgap_trust_anchor_tests.rs).
 AIRGAP_STATE="$WORK_DIR/airgap-state"
-printf '{"token":"airgap-site-enrol-anchor-token","server_url":"https://server.airgap.test:8443","project_root_fingerprint":"%s"}\n' \
-  "$ROOT_FP" > "$WORK_DIR/site-enrol.json"
-"$GRDR_BIN" join "https://server.airgap.test:8443" \
-  --enrol-file "$WORK_DIR/site-enrol.json" \
-  --network-mode isolated \
-  --allow ".airgap.test" \
-  --state-dir "$AIRGAP_STATE" \
-  --json >/dev/null
-if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "fp_not_the_enrolled_root" --state-dir "$AIRGAP_STATE" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>"$WORK_DIR/pin-conflict.err"; then
-  echo "ERROR: airgap verify accepted a fingerprint that conflicts with the enrolment pin" >&2
-  exit 1
-fi
-if ! grep -q "conflicts with enrolment project root pin" "$WORK_DIR/pin-conflict.err"; then
-  echo "ERROR: the conflicting fingerprint was refused for another reason:" >&2
-  cat "$WORK_DIR/pin-conflict.err" >&2
-  exit 1
-fi
 "$GRDR_BIN" airgap verify \
   --bundle "$TAR_PATH" \
   --root "$PROJECT_ROOT" \
+  --expected-fingerprint "$ROOT_FP" \
   --state-dir "$AIRGAP_STATE" \
   --accept-terms "$MANIFEST_SHA" \
   --extract "$WORK_DIR/extracted" \
@@ -193,7 +178,16 @@ fi
 "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$AIRGAP_STATE/project-root.json" --print-root --json > "$WORK_DIR/pinned-root.json"
 PINNED_FP="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_fingerprint"])' "$WORK_DIR/pinned-root.json")"
 if [ "$PINNED_FP" != "$ROOT_FP" ]; then
-  echo "ERROR: the state directory pinned $PINNED_FP, not the enrolled root $ROOT_FP" >&2
+  echo "ERROR: the state directory pinned $PINNED_FP, not the verified root $ROOT_FP" >&2
+  exit 1
+fi
+if "$GRDR_BIN" airgap verify --bundle "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "fp_not_the_enrolled_root" --state-dir "$AIRGAP_STATE" --accept-terms "$MANIFEST_SHA" --json >/dev/null 2>"$WORK_DIR/pin-conflict.err"; then
+  echo "ERROR: airgap verify accepted a fingerprint that conflicts with the anchored root" >&2
+  exit 1
+fi
+if ! grep -q "anchored to project root" "$WORK_DIR/pin-conflict.err"; then
+  echo "ERROR: the conflicting fingerprint was refused for another reason:" >&2
+  cat "$WORK_DIR/pin-conflict.err" >&2
   exit 1
 fi
 
@@ -263,29 +257,29 @@ if grep -qE "$CANARY_TOKEN|$CANARY_PH|kvsecret77|dbsecret" "$WORK_DIR/support.js
 fi
 "$GRDR_BIN" support-bundle --inspect "$WORK_DIR/support.tar" --fingerprint "$DEVICE_FP" --json >/dev/null
 
-echo "[7/8] Exercising join -> enrol deletion -> isolated egress -> leave history preservation -> protect..."
-printf 'airgap-enrol-anchor-secret-token\n' > "$WORK_DIR/enrol.tok"
-if "$GRDR_BIN" join "http://server.airgap.test" --enrol-file "$WORK_DIR/enrol.tok" --state-dir "$WORK_DIR/state" --json >/dev/null 2>&1; then
+echo "[7/8] Exercising join origin refusals, isolated egress allow-list, audit preservation, and protect..."
+# Live join -> enrolment-file deletion -> leave runs against a real server and daemon in
+# programs/grdr/tests/join_e2e.rs and enrol_install_tests.rs; this offline script checks refusals.
+if "$GRDR_BIN" join "http://server.airgap.test" --yes --json >"$WORK_DIR/join-http.out" 2>&1; then
   echo "ERROR: plaintext http:// join origin was allowed" >&2
   exit 1
 fi
-if "$GRDR_BIN" join "https://[::ffff:169.254.169.254]/latest" --enrol-file "$WORK_DIR/enrol.tok" --state-dir "$WORK_DIR/state" --json >/dev/null 2>&1; then
+if ! grep -q "HTTPS origin" "$WORK_DIR/join-http.out"; then
+  echo "ERROR: plaintext http:// join was refused for another reason:" >&2
+  cat "$WORK_DIR/join-http.out" >&2
+  exit 1
+fi
+if "$GRDR_BIN" join "https://[::ffff:169.254.169.254]" --yes --json >"$WORK_DIR/join-imds.out" 2>&1; then
   echo "ERROR: IPv6-mapped IMDS join origin was allowed" >&2
   exit 1
 fi
-"$GRDR_BIN" join "https://server.airgap.test:8443" \
-  --enrol-file "$WORK_DIR/enrol.tok" \
-  --network-mode isolated \
-  --allow ".airgap.test" \
-  --state-dir "$WORK_DIR/state" \
-  --json >/dev/null
-if [ -e "$WORK_DIR/enrol.tok" ]; then
-  echo "ERROR: consumed enrol token file was not deleted after join" >&2
+if ! grep -q "cloud metadata" "$WORK_DIR/join-imds.out"; then
+  echo "ERROR: IPv6-mapped IMDS join was refused for another reason:" >&2
+  cat "$WORK_DIR/join-imds.out" >&2
   exit 1
 fi
-"$GRDR_BIN" egress --isolated --allow ".airgap.test" --state-dir "$WORK_DIR/state" --json > "$WORK_DIR/joined-egress.json"
+"$GRDR_BIN" egress --isolated --allow ".airgap.test" --server "https://server.airgap.test:8443" --state-dir "$WORK_DIR/state" --json > "$WORK_DIR/joined-egress.json"
 grep -q "server.airgap.test" "$WORK_DIR/joined-egress.json"
-"$GRDR_BIN" leave --state-dir "$WORK_DIR/state" --json >/dev/null
 grep -q "rcp_s31_verified_01" "$WORK_DIR/state/audit.log.jsonl"
 "$GRDR_BIN" protect --from "$TAR_PATH" --root "$PROJECT_ROOT" --expected-fingerprint "$ROOT_FP" --accept-terms "$MANIFEST_SHA" --state-dir "$WORK_DIR/state" --apply --json >/dev/null
 
