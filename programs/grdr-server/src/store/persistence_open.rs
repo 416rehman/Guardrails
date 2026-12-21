@@ -18,10 +18,11 @@ use grdr_rel_sqlite::SqliteRelationalStore;
 
 use super::keys::{self, ClusterSecrets, SnapshotKey};
 use super::{
-    EmbeddedStorage, LAKE_KEK_DOMAIN, LeaseConfig, ServerBus, ServerOperatorKv, ServerRelational,
-    StoreAdapters,
+    EmbeddedStorage, LAKE_KEK_DOMAIN, LakeBlobs, LeaseConfig, ServerBus, ServerOperatorKv,
+    ServerRelational, StoreAdapters,
 };
 use crate::store::{BackendTrust, StorageBackend};
+use grdr_server_config::ClusterLake;
 use grdr_server_config::dir_lock::DirLock;
 
 /// A cluster replica's store with the secrets every replica shares and the opened Keys port.
@@ -107,7 +108,7 @@ impl EmbeddedStorage {
         Self::open_with_adapters(
             dir_lock,
             dir,
-            &dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            LakeBlobs::open_directory(&dir.join(grdr_server_config::state_layout::BLOBS_DIR))?,
             StoreAdapters {
                 relational,
                 operator_kv,
@@ -121,7 +122,7 @@ impl EmbeddedStorage {
 
     pub(crate) fn open_ha(
         state_dir: &Path,
-        object_store_dir: &Path,
+        lake: &ClusterLake,
         postgres_dsn: &str,
         operator_postgres_dsn: &str,
         policy: BackendTransportPolicy,
@@ -137,7 +138,7 @@ impl EmbeddedStorage {
         Self::open_cluster(
             dir_lock,
             state_dir,
-            object_store_dir,
+            LakeBlobs::open(lake)?,
             StoreAdapters {
                 relational,
                 operator_kv,
@@ -152,7 +153,7 @@ impl EmbeddedStorage {
 
     pub(crate) fn open_distributed(
         state_dir: &Path,
-        object_store_dir: &Path,
+        lake: &ClusterLake,
         postgres_dsn: &str,
         operator_postgres_dsn: &str,
         nats_url: &str,
@@ -169,7 +170,7 @@ impl EmbeddedStorage {
         Self::open_cluster(
             dir_lock,
             state_dir,
-            object_store_dir,
+            LakeBlobs::open(lake)?,
             StoreAdapters {
                 relational,
                 operator_kv,
@@ -185,7 +186,7 @@ impl EmbeddedStorage {
     fn open_cluster(
         dir_lock: DirLock,
         state_dir: &Path,
-        object_store_dir: &Path,
+        lake_blobs: LakeBlobs,
         adapters: StoreAdapters,
         lease: LeaseConfig,
         secrets: ClusterSecrets,
@@ -194,7 +195,7 @@ impl EmbeddedStorage {
         let storage = Self::open_with_adapters(
             dir_lock,
             state_dir,
-            object_store_dir,
+            lake_blobs,
             adapters,
             lease,
             secrets.lake_kek,
@@ -225,7 +226,9 @@ impl EmbeddedStorage {
         Self::open_with_adapters(
             dir_lock,
             state_dir,
-            &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            LakeBlobs::open_directory(
+                &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            )?,
             StoreAdapters {
                 relational,
                 operator_kv,
@@ -258,7 +261,9 @@ impl EmbeddedStorage {
         Self::open_cluster(
             dir_lock,
             state_dir,
-            &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            LakeBlobs::open_directory(
+                &state_dir.join(grdr_server_config::state_layout::BLOBS_DIR),
+            )?,
             StoreAdapters {
                 relational,
                 operator_kv,
@@ -306,12 +311,12 @@ pub(crate) fn open_signing_key_and_storage(
         StorageBackend::Ha {
             postgres_dsn,
             operator_postgres_dsn,
-            object_store_dir,
+            lake,
             state_dir,
         } => {
             let cluster = EmbeddedStorage::open_ha(
                 state_dir,
-                object_store_dir,
+                lake,
                 postgres_dsn,
                 operator_postgres_dsn,
                 policy,
@@ -331,12 +336,12 @@ pub(crate) fn open_signing_key_and_storage(
             postgres_dsn,
             operator_postgres_dsn,
             nats_url,
-            object_store_dir,
+            lake,
             state_dir,
         } => {
             let cluster = EmbeddedStorage::open_distributed(
                 state_dir,
-                object_store_dir,
+                lake,
                 postgres_dsn,
                 operator_postgres_dsn,
                 nats_url,

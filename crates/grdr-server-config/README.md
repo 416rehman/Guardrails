@@ -24,6 +24,8 @@ or `capture`) stops the start with `GRDR-CFG-0031`, which says the key is a runt
 setting to change in the Operator app. Any other unknown key fails the same way and
 says it is unknown.
 
+`object_store` reads the S3 lake settings (`storage.object_store.bucket`, `prefix`, `credentials_file`) into `S3Lake`, which the server, `grdr server preflight` and `grdr server migrate` all open the same way; a lake is a directory or a bucket, never both.
+
 `keys.config_file` names the Keys back end settings (JSON, as `grdr server keys --keys-config`
 takes) the `ha` and `distributed` profiles open their signing key and lake KEK through;
 `BootConfig::read_keys_config` reads it under the same trust checks as the other boot files.

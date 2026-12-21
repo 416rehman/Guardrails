@@ -45,7 +45,7 @@ impl Site {
         let backend = StorageBackend::Ha {
             postgres_dsn: UNREACHABLE_DSN.to_owned().into(),
             operator_postgres_dsn: UNREACHABLE_OPERATOR_DSN.to_owned().into(),
-            object_store_dir: root.join("objects"),
+            lake: grdr_server_config::ClusterLake::Dir(root.join("objects")),
             state_dir,
         };
         Self {
@@ -288,7 +288,7 @@ fn a_tls_refusal_stops_the_start_instead_of_using_the_snapshot() {
         postgres_dsn: format!("postgres://grdr@{addr}/grdr?sslmode=verify-full").into(),
         operator_postgres_dsn: format!("postgres://grdr_operator@{addr}/grdr?sslmode=verify-full")
             .into(),
-        object_store_dir: site.root.join("objects"),
+        lake: grdr_server_config::ClusterLake::Dir(site.root.join("objects")),
         state_dir: site.state_dir(),
     };
     let err =
@@ -307,7 +307,7 @@ fn only_an_unreachable_store_is_covered_by_the_snapshot() {
     let backend = StorageBackend::Ha {
         postgres_dsn: "not a dsn".to_owned().into(),
         operator_postgres_dsn: UNREACHABLE_OPERATOR_DSN.to_owned().into(),
-        object_store_dir: site.root.join("objects"),
+        lake: grdr_server_config::ClusterLake::Dir(site.root.join("objects")),
         state_dir: site.state_dir(),
     };
     let err =

@@ -607,7 +607,7 @@ mod tests {
         let ha = StorageBackend::Ha {
             postgres_dsn: grdr_crypto::Zeroizing::new(String::new()),
             operator_postgres_dsn: grdr_crypto::Zeroizing::new(String::new()),
-            object_store_dir: PathBuf::from("objects"),
+            lake: grdr_server_config::ClusterLake::Dir(PathBuf::from("objects")),
             state_dir: PathBuf::from("state"),
         };
         assert!(matches!(
