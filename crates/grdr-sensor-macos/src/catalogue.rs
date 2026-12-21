@@ -475,7 +475,7 @@ mod tests {
         );
         assert_eq!(
             codex.admin_config_path_macos.as_deref(),
-            Some("/Library/Managed Preferences/codex-requirements.toml")
+            Some("/etc/codex/requirements.toml")
         );
 
         let home = Path::new("/Users/dev");

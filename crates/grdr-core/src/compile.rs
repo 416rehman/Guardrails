@@ -427,7 +427,7 @@ mod tests {
             (ActionClass::FileWrite, "/mnt/var/lib/grdr/leases.db", true),
             (
                 ActionClass::FileWrite,
-                "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+                "/Volumes/Backup/etc/codex/requirements.toml",
                 true,
             ),
             (ActionClass::FileWrite, "/rootfs/etc/grdr", true),

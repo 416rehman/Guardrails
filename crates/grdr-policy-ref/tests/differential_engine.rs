@@ -392,7 +392,7 @@ fn randomized_differential_parity_core_ref_and_binary_floor() {
         (ActionClass::FileWrite, "/mnt/var/lib/grdr/leases.db"),
         (
             ActionClass::FileWrite,
-            "/Volumes/Backup/Library/Managed Preferences/codex-requirements.toml",
+            "/Volumes/Backup/etc/codex/requirements.toml",
         ),
         (ActionClass::FileWrite, "/rootfs/etc/grdr"),
         (ActionClass::FileWrite, "/rootfs/etc/grdr-backup/cfg.toml"),
