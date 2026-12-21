@@ -23,9 +23,9 @@ use serde::Serialize;
 pub(crate) use crate::linux_notifications::notify_once as dispatch_os_notification;
 
 use crate::ipc::TrayError;
-use crate::shell::AutostartSpec;
 #[cfg(feature = "dev")]
 use crate::shell::TrayMenuEntry;
+use crate::shell::{AutostartPlan, AutostartSpec};
 
 #[cfg(windows)]
 pub(crate) const MENU_WRAP_FUNCTION: &str = r#"
@@ -346,15 +346,49 @@ pub fn autostart_spec_for_platform(
     }
 }
 
-pub fn autostart_spec(binary_path: &str) -> Result<AutostartSpec, TrayError> {
-    let target = if cfg!(target_os = "macos") {
+const fn current_os_target() -> &'static str {
+    if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(target_os = "linux") {
         "linux"
     } else {
         "windows"
-    };
-    autostart_spec_for_platform(binary_path, target)
+    }
+}
+
+pub fn autostart_spec(binary_path: &str) -> Result<AutostartSpec, TrayError> {
+    autostart_spec_for_platform(binary_path, current_os_target())
+}
+
+/// The autostart of `os_target`: the package's startup task when the tray runs with verified
+/// brand package identity on Windows, else the tray's own entry.
+pub fn autostart_plan(
+    binary_path: &str,
+    os_target: &str,
+    package_full_name: Option<&str>,
+) -> Result<AutostartPlan, TrayError> {
+    match package_full_name {
+        Some(name)
+            if os_target == "windows"
+                && grdr_wire::install_descriptor::has_verified_brand_package_identity(Some(
+                    name,
+                )) =>
+        {
+            Ok(AutostartPlan::Package {
+                package_full_name: name.to_owned(),
+            })
+        }
+        _ => autostart_spec_for_platform(binary_path, os_target).map(AutostartPlan::Tray),
+    }
+}
+
+/// [`autostart_plan`] for this machine and this process's package identity.
+pub fn current_autostart_plan(binary_path: &str) -> Result<AutostartPlan, TrayError> {
+    autostart_plan(
+        binary_path,
+        current_os_target(),
+        grdr_peer_os::win_package::current_package_full_name().as_deref(),
+    )
 }
 
 #[cfg(not(target_os = "linux"))]
