@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use grdr_core::policy::validate_declared_read_path;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{ActionClass, ApprovalGrade, Mode, PolicyPack, PolicyRule, RuleMatch};
 use grdr_schema::limits::ServerRestLimits;
@@ -114,6 +115,7 @@ fn parse_policy_pack(val: &Value, bounds: ProposalBounds) -> Result<PolicyPack, 
             "version",
             "channel",
             "rules",
+            "declared_reads",
             "key_id",
             "signature",
         ],
@@ -124,6 +126,7 @@ fn parse_policy_pack(val: &Value, bounds: ProposalBounds) -> Result<PolicyPack, 
     for item in rules_arr {
         rules.push(parse_policy_rule(item, bounds)?);
     }
+    let declared_reads = opt_declared_reads(obj, bounds.matcher_items)?;
     Ok(PolicyPack {
         id: req_str(obj, "id", None)?,
         name: req_str(obj, "name", None)?,
@@ -131,7 +134,7 @@ fn parse_policy_pack(val: &Value, bounds: ProposalBounds) -> Result<PolicyPack, 
         version: req_str(obj, "version", None)?,
         channel: req_str(obj, "channel", None)?,
         rules,
-        declared_reads: Default::default(),
+        declared_reads,
         key_id: opt_str(obj, "key_id", None)?,
         signature: opt_str(obj, "signature", None)?,
     })
@@ -328,6 +331,33 @@ fn req_str_array(obj: &Map<String, Value>, key: &str, max: usize) -> Result<Vec<
     Ok(out)
 }
 
+fn opt_declared_reads(obj: &Map<String, Value>, max: usize) -> Result<BTreeSet<String>, ApiError> {
+    let Some(val) = obj.get("declared_reads") else {
+        return Ok(BTreeSet::new());
+    };
+    if val.is_null() {
+        return Ok(BTreeSet::new());
+    }
+    let arr = val
+        .as_array()
+        .ok_or_else(|| invalid_proposal("`declared_reads` must be an array"))?;
+    if arr.len() > max {
+        return Err(invalid_proposal(format!(
+            "`declared_reads` count {} exceeds maximum {max}",
+            arr.len()
+        )));
+    }
+    let mut out = BTreeSet::new();
+    for item in arr {
+        let path = item
+            .as_str()
+            .ok_or_else(|| invalid_proposal("`declared_reads` entries must be strings"))?;
+        validate_declared_read_path(path).map_err(invalid_proposal)?;
+        out.insert(path.to_owned());
+    }
+    Ok(out)
+}
+
 fn invalid_proposal(detail: impl Into<String>) -> ApiError {
     ApiError::invalid_argument(
         CODE_INVALID_INPUT,
@@ -335,4 +365,139 @@ fn invalid_proposal(detail: impl Into<String>) -> ApiError {
         detail,
         "Provide valid operations.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grdr_core::policy::{CompileOptions, compile_packs_with_options};
+    use grdr_model::KillSwitchState;
+    use jiff::Timestamp;
+    use serde_json::json;
+
+    const CEDAR_READING_CLASSES: &str = r#"forbid(principal, action == Grdr::Action::"file.read", resource) when { resource.classes.contains("secret") };"#;
+
+    fn bounds() -> ProposalBounds {
+        ProposalBounds {
+            operations: 4,
+            packs: 4,
+            rules: 8,
+            matcher_items: 4,
+        }
+    }
+
+    fn replace_req(declared_reads: Option<Value>, cedar: Option<&str>) -> Value {
+        let mut pack = json!({
+            "id": "org-custom",
+            "name": "Org Custom",
+            "description": "Custom pack",
+            "version": "1.0.0",
+            "channel": "org",
+            "rules": [{
+                "id": "rule-secret-read",
+                "title": "Secret read",
+                "description": "Block secret reads",
+                "mode": "block",
+                "min_grade": "G1",
+                "enabled": true,
+                "locked": false,
+                "matcher": {
+                    "action_classes": ["file.read"],
+                    "target_prefixes": [],
+                    "target_contains": [],
+                    "agents": []
+                },
+                "hits": 0,
+                "would_ask_hits": 0,
+                "would_block_hits": 0,
+                "reason_template": "blocked",
+                "cedar": cedar
+            }]
+        });
+        if let Some(reads) = declared_reads {
+            pack.as_object_mut()
+                .unwrap()
+                .insert("declared_reads".into(), reads);
+        }
+        json!({
+            "title": "Replace pack",
+            "operations": [{
+                "kind": "replace_pack_rules",
+                "pack_id": "org-custom",
+                "packs": [pack]
+            }]
+        })
+    }
+
+    #[test]
+    fn replace_pack_rules_accepts_and_compiles_valid_declared_reads() {
+        let req = parse_policy_change_request(
+            &replace_req(
+                Some(json!(["resource.classes", "resource.classes"])),
+                Some(CEDAR_READING_CLASSES),
+            ),
+            bounds(),
+        )
+        .unwrap();
+        let PolicyChangeOp::ReplacePackRules { packs, .. } = &req.operations[0] else {
+            panic!("expected ReplacePackRules");
+        };
+        assert_eq!(
+            packs[0].declared_reads,
+            BTreeSet::from(["resource.classes".to_owned()])
+        );
+        compile_packs_with_options(
+            packs,
+            &KillSwitchState::Inactive,
+            "sess-1",
+            "dev-1",
+            &CompileOptions::default(),
+            Timestamp::UNIX_EPOCH,
+        )
+        .expect("declared_reads should satisfy Cedar compiler");
+    }
+
+    #[test]
+    fn replace_pack_rules_omitted_declared_reads_defaults_empty() {
+        let req = parse_policy_change_request(&replace_req(None, None), bounds()).unwrap();
+        let PolicyChangeOp::ReplacePackRules { packs, .. } = &req.operations[0] else {
+            panic!("expected ReplacePackRules");
+        };
+        assert!(packs[0].declared_reads.is_empty());
+    }
+
+    #[test]
+    fn replace_pack_rules_rejects_invalid_declared_reads() {
+        let too_long = "a".repeat(129);
+        for bad in [
+            json!(["*"]),
+            json!(["resource.*"]),
+            json!(["resource classes"]),
+            json!([""]),
+            json!(["resource\nclasses"]),
+            json!([too_long]),
+            json!(["../etc/passwd"]),
+            json!(["foo;bar"]),
+            json!(["a..b"]),
+            json!([".a"]),
+            json!(["a."]),
+            json!("resource.classes"),
+            json!([123]),
+            json!(["a", "b", "c", "d", "e"]),
+        ] {
+            let err = parse_policy_change_request(&replace_req(Some(bad.clone()), None), bounds())
+                .expect_err(&format!("expected rejection for {bad}"));
+            assert_eq!(err.reason(), "INVALID_PROPOSAL", "{bad}");
+            assert!(
+                !err.message().contains("[[reads]]"),
+                "{bad}: {}",
+                err.message()
+            );
+            assert!(
+                !err.message().contains("pack.toml"),
+                "{bad}: {}",
+                err.message()
+            );
+        }
+    }
 }

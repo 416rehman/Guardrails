@@ -6,7 +6,8 @@
 use std::time::{Duration, Instant};
 
 use grdr_windows_wire::wsl_frame::decode_wsl_frame;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use zeroize::Zeroizing;
 
 #[cfg(windows)]
 use grdr_os_service::{
@@ -26,6 +27,24 @@ pub use grdr_windows_wire::wsl_frame::{
 #[cfg(windows)]
 const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
 
+mod zeroizing_bytes {
+    use super::*;
+
+    pub(crate) fn serialize<S>(bytes: &Zeroizing<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        bytes.as_slice().serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D>(deserializer: D) -> Result<Zeroizing<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Vec::<u8>::deserialize(deserializer).map(Zeroizing::new)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WslGuestStreamRecord {
     pub session_id: u32,
@@ -33,7 +52,8 @@ pub struct WslGuestStreamRecord {
     pub vm_id: String,
     pub pid_namespace: u32,
     pub distro_name: String,
-    pub payload: Vec<u8>,
+    #[serde(with = "zeroizing_bytes")]
+    pub payload: Zeroizing<Vec<u8>>,
 }
 
 #[cfg(windows)]
@@ -165,10 +185,21 @@ impl WslEnrollPipeServer {
         &self.dacl_spec
     }
 
+    /// Serves one plug-in request and returns the WSL session it handed a token to, if any.
     pub fn dispense_one(
         &self,
         store: &crate::wsl_tokens::WslEnrollmentTokenStore,
-    ) -> Result<bool, WindowsSensorError> {
+    ) -> Result<Option<u32>, WindowsSensorError> {
+        self.dispense_one_with_hook(store, |_| {})
+    }
+
+    /// Serves one plug-in request, invoking `on_before_write` with the session id after a token
+    /// is bound to it and before the token bytes are written to the pipe.
+    pub fn dispense_one_with_hook(
+        &self,
+        store: &crate::wsl_tokens::WslEnrollmentTokenStore,
+        on_before_write: impl FnOnce(u32),
+    ) -> Result<Option<u32>, WindowsSensorError> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError, HANDLE};
         use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, WriteFile};
@@ -226,7 +257,10 @@ impl WslEnrollPipeServer {
             Duration::from_millis(u64::from(limits.wsl_guest_io_timeout_ms)),
             Duration::from_millis(u64::from(limits.wsl_pipe_poll_ms)),
         );
-        let dispensed = if let Some(tok) = session.and_then(|id| store.dispense_token(id)) {
+        let dispensed = if let Some((id, tok)) =
+            session.and_then(|id| store.dispense_token(id).map(|tok| (id, tok)))
+        {
+            on_before_write(id);
             let bytes = tok.as_bytes();
             let mut written: u32 = 0;
             #[allow(
@@ -243,9 +277,9 @@ impl WslEnrollPipeServer {
                     std::ptr::null_mut(),
                 )
             };
-            ok != 0 && written == u32::try_from(bytes.len()).unwrap_or(0)
+            (ok != 0 && written == u32::try_from(bytes.len()).unwrap_or(0)).then_some(id)
         } else {
-            false
+            None
         };
         #[allow(
             unsafe_code,
@@ -435,7 +469,7 @@ pub fn decode_wsl_guest_vsock_frame(
         vm_id: vm_id.to_string(),
         pid_namespace: decoded.pid_namespace,
         distro_name: decoded.distro.to_string(),
-        payload: decoded.payload.to_vec(),
+        payload: Zeroizing::new(decoded.payload.to_vec()),
     })
 }
 
@@ -472,7 +506,7 @@ mod tests {
         assert_eq!(rec.session_id, 7);
         assert_eq!(rec.vm_id, "vm-guid");
         assert_eq!(rec.distro_name, "Ubuntu");
-        assert_eq!(rec.payload, b"event");
+        assert_eq!(rec.payload.as_slice(), b"event");
 
         let mut trailing = frame.clone();
         trailing.push(0);
@@ -514,7 +548,7 @@ mod tests {
             let read = pipe.read(&mut buf).expect("read token");
             buf[..read].to_vec()
         });
-        assert!(server.dispense_one(&store).expect("dispense"));
+        assert_eq!(server.dispense_one(&store).expect("dispense"), Some(9));
         assert_eq!(client.join().expect("client"), b"tok-pipe");
         assert_eq!(
             store.redeem(b"tok-pipe", 8),
@@ -544,7 +578,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(4));
             drop(pipe);
         });
-        assert!(!server.dispense_one(&store).expect("dispense"));
+        assert_eq!(server.dispense_one(&store).expect("dispense"), None);
         assert_eq!(store.pending_count(), 1, "the token was not handed out");
         client.join().expect("client");
     }

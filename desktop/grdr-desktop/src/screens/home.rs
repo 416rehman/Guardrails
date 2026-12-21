@@ -246,6 +246,17 @@ pub fn render(app: &DesktopApp, t: &StudioTheme, compact: bool) -> El {
                 t.c.ask,
                 t,
             ))
+            .children(
+                (apr.requested_by == grdr_model::RequesterContainment::Contained).then(|| {
+                    status_pill_with_icon(
+                        &say(locale, MessageKey::CommonApprovalSandboxedLabel, &[]),
+                        Some(meaning_glyph("status.box")),
+                        t.c.ask_bg,
+                        t.c.ask,
+                        t,
+                    )
+                }),
+            )
             .child(if compact {
                 rule_title.w_full()
             } else {
