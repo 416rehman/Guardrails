@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { createContext, useContext } from "react";
-import type { ActionAttempt, GrantScope } from "@grdr/api";
+import type { ActionAttempt, GrantScope, StepUpMutationOptions } from "@grdr/api";
 import type { ConsoleRouteId } from "@grdr/i18n";
 import type { EntityTarget } from "@grdr/kit";
 import type { GrdrThemeMode } from "@grdr/ui";
@@ -37,6 +37,7 @@ export interface ConsoleWorkspaceContextValue {
     id: string,
     approve: boolean,
     scope: GrantScope,
+    opts?: StepUpMutationOptions,
   ) => Promise<void>;
   onStreamVersionBump: () => void;
 }

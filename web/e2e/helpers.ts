@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+import { createPrivateKey, sign } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test as baseTest, expect, type APIRequestContext, type Page, type Request } from "@playwright/test";
@@ -23,10 +24,14 @@ function isLiveStreamUrl(rawUrl: string): boolean {
   }
 }
 
-export const test = baseTest.extend({
-  page: async ({ page }, use) => {
+export const test = baseTest.extend<{ consoleAuthRole: "admin" | "approver" }>({
+  consoleAuthRole: ["admin", { option: true }],
+  page: async ({ page, consoleAuthRole }, use) => {
     const consoleUrl = process.env.GRDR_E2E_BASE_URL?.trim() ?? "";
-    const consoleTok = process.env.GRDR_E2E_CONSOLE_TOKEN?.trim() ?? "";
+    const consoleTok =
+      consoleAuthRole === "approver"
+        ? (process.env.GRDR_E2E_APPROVER_TOKEN?.trim() ?? "")
+        : (process.env.GRDR_E2E_CONSOLE_TOKEN?.trim() ?? "");
     const operatorUrl = process.env.GRDR_E2E_OPERATOR_BASE_URL?.trim() ?? "";
     const operatorTok = process.env.GRDR_E2E_OPERATOR_TOKEN?.trim() ?? "";
     const consoleOrigin = consoleUrl ? new URL(consoleUrl).origin : "";
@@ -36,7 +41,8 @@ export const test = baseTest.extend({
       (url) => {
         if (consoleOrigin && consoleTok && url.origin === consoleOrigin) {
           return (
-            url.pathname.startsWith("/grdr.api.") && !isLiveStreamPath(url.pathname)
+            (url.pathname.startsWith("/grdr.api.") && !isLiveStreamPath(url.pathname)) ||
+            url.pathname === "/v1/step-up:challenge"
           );
         }
         if (operatorOrigin && operatorTok && url.origin === operatorOrigin) {
@@ -185,6 +191,25 @@ export async function assertNoHorizontalOverflow(page: Page, contextLabel: strin
     metrics.scrollWidth,
     `Horizontal overflow on ${contextLabel}: scrollWidth=${metrics.scrollWidth} > innerWidth=${metrics.innerWidth}`,
   ).toBeLessThanOrEqual(metrics.innerWidth);
+}
+
+export function signStepUpProof(args: {
+  privateKeyDerB64: string;
+  principalId: string;
+  challenge: string;
+  method: string;
+  path: string;
+  ifMatch?: string;
+  bodySha256: string;
+}): string {
+  const privateKey = createPrivateKey({
+    key: Buffer.from(args.privateKeyDerB64, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+  const payload = `${args.principalId}|${args.challenge}|${args.method}|${args.path}|${args.ifMatch ?? ""}|${args.bodySha256}`;
+  const message = Buffer.from(`grdr.sig.v1\0grdr.step-up.v1\0${payload}`, "utf8");
+  return sign(null, message, privateKey).toString("base64");
 }
 
 export async function captureVerifiedScreenshot(
