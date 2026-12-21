@@ -34,6 +34,7 @@ pub(crate) struct ServerKeys {
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) public_url: Option<String>,
     pub(crate) principals_file: Option<PathBuf>,
+    pub(crate) release_manifest: Option<PathBuf>,
     pub(crate) enroll_token_file: Option<PathBuf>,
     #[serde(default)]
     pub(crate) api: ApiKeys,
@@ -110,6 +111,8 @@ pub(crate) struct ObjectStoreKeys {
     pub(crate) backup_bucket: Option<String>,
     pub(crate) region: Option<String>,
     pub(crate) path_style: Option<bool>,
+    pub(crate) prefix: Option<String>,
+    pub(crate) credentials_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -138,6 +141,7 @@ pub struct BootConfig {
     pub data_dir: Option<PathBuf>,
     pub(crate) public_url: Option<String>,
     pub principals_file: Option<PathBuf>,
+    pub release_manifest: Option<PathBuf>,
     pub enroll_token_file: Option<PathBuf>,
     pub api: ListenerConfig,
     pub operator: OperatorConfig,
@@ -178,6 +182,9 @@ pub struct ObjectStoreConfig {
     pub backup_bucket: Option<String>,
     pub region: Option<String>,
     pub path_style: bool,
+    /// Key prefix inside `bucket` under which the lake lives.
+    pub prefix: Option<String>,
+    pub credentials_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,6 +230,11 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
         key: "server.principals_file",
         env: "GRDR_PRINCIPALS_FILE",
         apply: |f, v| set_path(&mut f.server.principals_file, v),
+    },
+    BootKey {
+        key: "server.release_manifest",
+        env: "GRDR_RELEASE_MANIFEST",
+        apply: |f, v| set_path(&mut f.server.release_manifest, v),
     },
     BootKey {
         key: "server.enroll_token_file",
@@ -340,6 +352,16 @@ pub(crate) const BOOT_KEYS: &[BootKey] = &[
             f.storage.object_store.path_style = Some(parsed);
             Ok(())
         },
+    },
+    BootKey {
+        key: "storage.object_store.prefix",
+        env: "GRDR_OBJECT_STORE_PREFIX",
+        apply: |f, v| set_text(&mut f.storage.object_store.prefix, v),
+    },
+    BootKey {
+        key: "storage.object_store.credentials_file",
+        env: "GRDR_OBJECT_STORE_CREDENTIALS_FILE",
+        apply: |f, v| set_path(&mut f.storage.object_store.credentials_file, v),
     },
     BootKey {
         key: "keys.config_file",

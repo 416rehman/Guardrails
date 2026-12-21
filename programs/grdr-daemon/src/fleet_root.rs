@@ -429,7 +429,7 @@ mod tests {
         let valid_root = h.signed_root(Some(&h.fleet_key), 3_600);
         let fp = root_fingerprint(&valid_root.signed).expect("fp");
         let root_path = deployment_root_path(&h.base.join("data"));
-        let without_file = crate::child_loop::build_uplink_args(crate::child_loop::UplinkArgSpec {
+        let without_file = crate::child_args::build_uplink_args(crate::child_args::UplinkArgSpec {
             state_dir: &h.base.join("state"),
             device_id: "dev-1",
             server: Some("https://fleet.example.test"),
@@ -446,7 +446,7 @@ mod tests {
         assert!(without_file.contains(&"--deployment-root-fingerprint".to_owned()));
         assert!(!without_file.contains(&"--deployment-root-json".to_owned()));
         assert!(without_file.contains(&"--server-time-floor-s".to_owned()));
-        let with_file = crate::child_loop::build_uplink_args(crate::child_loop::UplinkArgSpec {
+        let with_file = crate::child_args::build_uplink_args(crate::child_args::UplinkArgSpec {
             state_dir: &h.base.join("state"),
             device_id: "dev-1",
             server: Some("https://fleet.example.test"),
