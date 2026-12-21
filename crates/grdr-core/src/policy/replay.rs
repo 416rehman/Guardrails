@@ -3,6 +3,7 @@
 //! Replays PolicyRules across historical sequences (4-bucket classification & prompt budgets).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use cedar_policy::{Authorizer, Decision, PolicySet};
 use grdr_model::eval::{FourBucketSummary, ReplayBucket, promotion_gate_passes};
@@ -17,6 +18,7 @@ use super::compiler::compile_single_rule_for_replay;
 use super::lint::compute_cedar_reads;
 use super::render::render_rule_cedar;
 use super::request::{ContextField, RequestBuildOptions, build_cedar_request_with_options};
+use super::schedule::ScheduleWindowCatalog;
 use crate::analyze::classify_target;
 use crate::session::SessionRuleState;
 
@@ -46,10 +48,22 @@ pub struct FourBucketReplayResult {
     pub samples: Vec<ReplaySample>,
 }
 
+/// Replays a single rule against the shipped schedule windows.
 pub fn replay_rule(
     attempts: &[ActionAttempt],
     rule: &PolicyRule,
     candidate_mode: Mode,
+) -> ReplaySummary {
+    replay_rule_with_windows(attempts, rule, candidate_mode, None)
+}
+
+/// Replays a single rule with each attempt's schedule context rebuilt from its own recorded
+/// timestamp and the given windows.
+pub fn replay_rule_with_windows(
+    attempts: &[ActionAttempt],
+    rule: &PolicyRule,
+    candidate_mode: Mode,
+    schedule_windows: Option<Arc<ScheduleWindowCatalog>>,
 ) -> ReplaySummary {
     let current_compiled = compile_single_rule_for_replay(rule, rule.mode);
     let candidate_compiled = compile_single_rule_for_replay(rule, candidate_mode);
@@ -67,6 +81,10 @@ pub fn replay_rule(
     let mut samples = Vec::new();
     let replay_pack = single_rule_replay_pack(rule, candidate_mode);
     let empty_reads = BTreeSet::new();
+    let opts = RequestBuildOptions {
+        schedule_windows,
+        ..Default::default()
+    };
 
     for attempt in attempts {
         total_scanned = total_scanned.saturating_add(1);
@@ -82,7 +100,7 @@ pub fn replay_rule(
                     &replay_pack,
                     &empty_reads,
                     None,
-                    &RequestBuildOptions::default(),
+                    &opts,
                 )
                 .map_or(true, |o| o.matched)
             })
@@ -98,7 +116,7 @@ pub fn replay_rule(
                     &replay_pack,
                     &empty_reads,
                     None,
-                    &RequestBuildOptions::default(),
+                    &opts,
                 )
                 .map_or(true, |o| o.matched)
             })
@@ -149,12 +167,33 @@ pub fn replay_rule(
     }
 }
 
+/// Replays against the shipped schedule windows.
 pub fn replay_pack_4bucket(
     records: &[ReplayAttemptRecord],
     rule: &PolicyRule,
     candidate_mode: Mode,
     watched_days: u32,
     developer_days: u32,
+) -> Result<FourBucketReplayResult, PolicyError> {
+    replay_pack_4bucket_with_windows(
+        records,
+        rule,
+        candidate_mode,
+        watched_days,
+        developer_days,
+        None,
+    )
+}
+
+/// Replays with each record's schedule context rebuilt from its own recorded timestamp and the
+/// given windows, so the result does not depend on when the replay runs.
+pub fn replay_pack_4bucket_with_windows(
+    records: &[ReplayAttemptRecord],
+    rule: &PolicyRule,
+    candidate_mode: Mode,
+    watched_days: u32,
+    developer_days: u32,
+    schedule_windows: Option<Arc<ScheduleWindowCatalog>>,
 ) -> Result<FourBucketReplayResult, PolicyError> {
     if records.len() > MAX_REPLAY_EVALS {
         return Err(PolicyError::ReplayBudgetExceeded {
@@ -209,6 +248,7 @@ pub fn replay_pack_4bucket(
         let opts = RequestBuildOptions {
             extra_absent: record.absent_fields.clone(),
             extra_pending: record.pending_fields.clone(),
+            schedule_windows: schedule_windows.clone(),
             ..Default::default()
         };
 

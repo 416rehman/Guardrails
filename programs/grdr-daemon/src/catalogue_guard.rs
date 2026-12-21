@@ -5,12 +5,10 @@
 //! P14 data-driven agent harness catalogue for process matching (`packs/catalogue/agents/*.yaml`).
 //! Uses a lightweight field scanner so `grdr-daemon` remains parser-free under `ARCH-004`.
 
-#[cfg(target_os = "linux")]
-use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 #[cfg(target_os = "linux")]
-use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchKind, HarnessMatchRule};
+use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchRule};
 
 include!(concat!(env!("OUT_DIR"), "/embedded_catalogue.rs"));
 
@@ -148,31 +146,22 @@ pub(crate) fn matches_agent_cmdline_lower(cmdline_lower: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn build_linux_harness_catalogue() -> HarnessCatalogue {
-    let mut rules = Vec::new();
-    for spec in catalogue_specs() {
-        let mut patterns = BTreeSet::new();
-        for item in spec
-            .binaries
+    HarnessCatalogue::from_rules(
+        catalogue_specs()
             .iter()
-            .chain(spec.wsl_harnesses.iter())
-            .chain(spec.aliases.iter())
-        {
-            let trimmed = item.trim();
-            if !trimmed.is_empty() {
-                patterns.insert(trimmed.to_owned());
-            }
-        }
-        patterns.insert(spec.id.clone());
-        if !patterns.is_empty() {
-            rules.push(HarnessMatchRule {
-                id: spec.id.clone(),
-                display_name: spec.display_name.clone(),
-                kind: HarnessMatchKind::CommExact,
-                patterns: patterns.into_iter().collect(),
-            });
-        }
-    }
-    HarnessCatalogue::from_rules(rules)
+            .map(|spec| {
+                HarnessMatchRule::comm_exact(
+                    &spec.id,
+                    &spec.display_name,
+                    spec.binaries
+                        .iter()
+                        .chain(spec.wsl_harnesses.iter())
+                        .chain(spec.aliases.iter())
+                        .map(String::as_str),
+                )
+            })
+            .collect(),
+    )
 }
 
 fn load_embedded_specs() -> Vec<CatalogueAgentSpec> {
