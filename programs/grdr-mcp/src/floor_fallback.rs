@@ -5,6 +5,10 @@ use std::io::Read;
 use std::path::Path;
 
 use grdr_fastpath::{FastActionClass, FastVerdict};
+use grdr_messages::{
+    GENERATED_BRAND_NAME, OFFLINE_FLOOR_BLOCKED_NEXT_STEP, OFFLINE_FLOOR_STEP_UP_NEXT_STEP,
+    format_offline_floor_reason, format_offline_floor_unavailable_reason,
+};
 use grdr_model::{ActionAttempt, ActionClass, DecisionReceipt, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_peer_os::fs_open::{
@@ -26,13 +30,15 @@ pub(crate) fn evaluate_signed_floor(
     attempt: &ActionAttempt,
     state_dir: &Path,
     protected: bool,
-    daemon_err: &str,
 ) -> Option<DecisionReceipt> {
     if protected && state_dir != system_state_dir() {
         return Some(synthetic_deny_receipt(
             attempt,
-            "GRDR-MCP-0006",
-            "protected profile prohibits custom floor state directory",
+            crate::CODE_MCP_FLOOR_UNTRUSTED,
+            &format_offline_floor_unavailable_reason(
+                GENERATED_BRAND_NAME,
+                crate::CODE_MCP_FLOOR_UNTRUSTED,
+            ),
         ));
     }
     let dir_file = open_nofollow_dir(state_dir).ok()?;
@@ -51,11 +57,7 @@ pub(crate) fn evaluate_signed_floor(
         now.as_second(),
     )
     .ok()?;
-    let stale_tag = if matches!(verified.freshness, FloorTableFreshness::Stale { .. }) {
-        "-stale"
-    } else {
-        ""
-    };
+    let stale = matches!(verified.freshness, FloorTableFreshness::Stale { .. });
     let fast_action = model_to_fast_action(attempt.action_class);
     let matched = strictest_floor_match(
         &verified.document.rules,
@@ -65,11 +67,14 @@ pub(crate) fn evaluate_signed_floor(
         EngineReach::Unavailable,
     );
     match matched {
-        Some(rule) => Some(rule_to_receipt(attempt, rule, stale_tag, now)),
+        Some(rule) => Some(rule_to_receipt(attempt, rule, stale, now)),
         None => Some(synthetic_deny_receipt(
             attempt,
             "floor.fail-closed",
-            &format!("daemon unreachable ({daemon_err}); no signed floor rule matched"),
+            &format_offline_floor_unavailable_reason(
+                GENERATED_BRAND_NAME,
+                crate::CODE_MCP_FLOOR_UNTRUSTED,
+            ),
         )),
     }
 }
@@ -107,7 +112,7 @@ fn read_trusted_bounded_file(
 fn rule_to_receipt(
     attempt: &ActionAttempt,
     rule: &FloorRuleRecord,
-    stale_tag: &str,
+    stale: bool,
     now: Timestamp,
 ) -> DecisionReceipt {
     let verdict = match rule.verdict {
@@ -117,14 +122,14 @@ fn rule_to_receipt(
     };
     let next_step = match verdict {
         Verdict::Allow => "",
-        Verdict::StepUp => "Step-up approval required while daemon offline",
-        _ => "Blocked by signed floor rule",
+        Verdict::StepUp => OFFLINE_FLOOR_STEP_UP_NEXT_STEP,
+        _ => OFFLINE_FLOOR_BLOCKED_NEXT_STEP,
     };
     build_mcp_receipt(
         attempt,
         verdict,
         Some(&rule.rule_id),
-        &format!("signed floor{stale_tag} matched rule {}", rule.rule_id),
+        &format_offline_floor_reason(GENERATED_BRAND_NAME, &rule.rule_id, stale),
         next_step,
         None,
         now,
@@ -266,9 +271,8 @@ mod tests {
             (ActionClass::Exec, "rm -r -f /", "FLOOR-EXEC-RM"),
             (ActionClass::Exec, "rm \"-r\" '-f' /", "FLOOR-EXEC-RM"),
         ] {
-            let receipt =
-                evaluate_signed_floor(&attempt(class, target), &state.0, false, "daemon-down")
-                    .expect("a verified floor answers");
+            let receipt = evaluate_signed_floor(&attempt(class, target), &state.0, false)
+                .expect("a verified floor answers");
             assert_eq!(receipt.verdict, Verdict::Deny, "{target}");
             assert_eq!(receipt.rule_id.as_deref(), Some(rule_id), "{target}");
         }
@@ -276,9 +280,11 @@ mod tests {
             &attempt(ActionClass::FileWrite, "src/main.rs"),
             &state.0,
             false,
-            "daemon-down",
         )
         .expect("a verified floor answers");
         assert_eq!(unmatched.rule_id.as_deref(), Some("floor.fail-closed"));
+        assert!(unmatched.reason.contains("protection is not running"));
+        assert!(!unmatched.reason.contains(r"\\.\pipe"));
+        assert!(!unmatched.reason.contains("S-1-5-21"));
     }
 }

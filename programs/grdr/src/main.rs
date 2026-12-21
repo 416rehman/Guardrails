@@ -24,6 +24,8 @@ mod comply_evidence;
 mod dispatch_hooks;
 mod doctor;
 mod egress;
+mod egress_config;
+mod egress_host;
 mod enrol;
 mod enrol_credential;
 mod enrol_install;
