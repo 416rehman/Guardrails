@@ -23,6 +23,11 @@ use crate::store::{AppState, StorageBackend};
 
 const DEVICE_NAME: &str = "detect-rpc-device";
 
+fn json_u64(v: &serde_json::Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+}
+
 async fn ingest(
     app: &Router,
     endpoint: &TestEndpoint,
@@ -94,7 +99,7 @@ async fn an_allowed_upload_to_a_webhook_host_raises_the_egress_finding() {
 
     let response = ingest(&app, &endpoint, std::slice::from_ref(&request), &[&request]).await;
 
-    assert_eq!(response["accepted"], 2);
+    assert_eq!(json_u64(&response["accepted"]), Some(2), "{response}");
     assert!(rule_ids(&state).await.contains(&R17.to_owned()));
     let guard = state.inner.read().await;
     assert!(
@@ -116,7 +121,7 @@ async fn a_credential_read_then_a_paste_upload_raises_the_finding() {
     let response = ingest(&app, &endpoint, &[read.clone(), upload], &[&read]).await;
 
     assert!(
-        response["findingsCreated"].as_u64().unwrap_or(0) >= 1,
+        json_u64(&response["findingsCreated"]).unwrap_or(0) >= 1,
         "{response}"
     );
     assert!(rule_ids(&state).await.contains(&R24.to_owned()));
