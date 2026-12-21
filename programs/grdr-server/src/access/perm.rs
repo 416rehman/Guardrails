@@ -13,6 +13,7 @@ pub(crate) const DEVICE_SELF_PENDING_COMMANDS: &str = "device.self.pending_comma
 pub(crate) const DEVICE_SELF_REPORT_UPDATE: &str = "device.self.report_update";
 pub(crate) const EXCEPTION_APPROVE: &str = "exception.approve";
 pub(crate) const FINDING_READ: &str = "finding.read";
+pub(crate) const FINDING_UPDATE: &str = "finding.update";
 pub(crate) const IDP_READ: &str = "idp.read";
 pub(crate) const INVENTORY_READ: &str = "inventory.read";
 pub(crate) const OVERVIEW_READ: &str = "overview.read";
@@ -40,6 +41,7 @@ pub(crate) const ALL: &[&str] = &[
     DEVICE_SELF_REPORT_UPDATE,
     EXCEPTION_APPROVE,
     FINDING_READ,
+    FINDING_UPDATE,
     IDP_READ,
     INVENTORY_READ,
     OVERVIEW_READ,

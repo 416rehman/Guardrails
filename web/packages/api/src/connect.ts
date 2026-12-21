@@ -59,6 +59,12 @@ export const CONNECT_PATHS = {
   getKillSwitch: "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
   setKillSwitch: "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
   listAuditEvents: "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
+  listSuppressions: "/grdr.api.response.v1alpha1.ResponseService/ListSuppressions",
+  createSuppression: "/grdr.api.response.v1alpha1.ResponseService/CreateSuppression",
+  renewSuppression: "/grdr.api.response.v1alpha1.ResponseService/RenewSuppression",
+  deleteSuppression: "/grdr.api.response.v1alpha1.ResponseService/DeleteSuppression",
+  listRuleTunables: "/grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables",
+  setRuleTunable: "/grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable",
   issueLiveTicket: "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
   issueOperatorLiveTicket: "/grdr.operator.v1alpha1.OperatorService/IssueLiveTicket",
   operatorLiveEvents: "/grdr.operator.v1alpha1.OperatorService/LiveEvents",
@@ -169,6 +175,7 @@ export interface ConfirmPostOptions {
   stepUpProof?: StepUpProofHeaders;
   quorum?: boolean;
   previewNonce?: string;
+  ifMatch?: string;
   onPreview?: (preview: ConfirmPreview) => Promise<boolean> | boolean | void;
 }
 
@@ -468,6 +475,9 @@ export async function connectConfirmedPost<T>(
   if (opts.stepUpProof) {
     headers["X-Grdr-Step-Up-Challenge"] = opts.stepUpProof.challenge;
     headers["X-Grdr-Step-Up-Proof"] = opts.stepUpProof.proof;
+  }
+  if (opts.ifMatch?.trim()) {
+    headers["If-Match"] = opts.ifMatch.trim();
   }
   return connectPost<T>(path, body, headers);
 }
