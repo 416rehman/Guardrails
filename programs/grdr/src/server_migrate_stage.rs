@@ -31,9 +31,16 @@ pub(super) struct StagedDir {
     sensitive: bool,
 }
 
-/// The object-store and state directories, committed together or not at all.
+/// Where the lake's objects are staged: a directory renamed into place with the state, or a
+/// bucket the migration writes to directly.
+enum StagedLake {
+    Directory(StagedDir),
+    Bucket,
+}
+
+/// The lake and state directories, committed together or not at all.
 pub(super) struct StagedPair {
-    pub(super) objects: StagedDir,
+    lake: StagedLake,
     pub(super) state: StagedDir,
 }
 
@@ -107,30 +114,53 @@ impl StagedDir {
 }
 
 impl StagedPair {
+    /// `lake_dir` is `None` when the lake is a bucket.
     pub(super) fn create(
-        objects: &Path,
+        lake_dir: Option<&Path>,
         state: &Path,
         fingerprint: &str,
     ) -> Result<Self, CodedError> {
-        let objects = StagedDir::create(objects, fingerprint, false)?;
+        let lake = match lake_dir {
+            Some(dir) => StagedLake::Directory(StagedDir::create(dir, fingerprint, false)?),
+            None => StagedLake::Bucket,
+        };
         match StagedDir::create(state, fingerprint, true) {
-            Ok(state) => Ok(Self { objects, state }),
+            Ok(state) => Ok(Self { lake, state }),
             Err(err) => {
-                objects.discard();
+                if let StagedLake::Directory(objects) = &lake {
+                    objects.discard();
+                }
                 Err(err)
             }
         }
     }
 
+    /// The directory the lake's objects are copied into; `None` when they go to a bucket.
+    pub(super) fn lake_staging(&self) -> Option<&Path> {
+        match &self.lake {
+            StagedLake::Directory(objects) => Some(objects.staging.as_path()),
+            StagedLake::Bucket => None,
+        }
+    }
+
     pub(super) fn discard(&self) {
-        self.objects.discard();
+        if let StagedLake::Directory(objects) = &self.lake {
+            objects.discard();
+        }
         self.state.discard();
     }
 
-    /// Puts both directories in place. On failure neither target changed and both staging
-    /// directories are gone.
+    /// Puts the directories in place. On failure neither target changed and every staging
+    /// directory is gone.
     pub(super) fn commit(self) -> Result<(), CodedError> {
-        let objects_aside = match self.objects.commit() {
+        let StagedLake::Directory(objects) = &self.lake else {
+            let aside = self.state.commit().inspect_err(|_| self.state.discard())?;
+            if let Some(old) = aside {
+                remove_tree(&old, true);
+            }
+            return Ok(());
+        };
+        let objects_aside = match objects.commit() {
             Ok(aside) => aside,
             Err(err) => {
                 self.discard();
@@ -140,7 +170,7 @@ impl StagedPair {
         let state_aside = match self.state.commit() {
             Ok(aside) => aside,
             Err(err) => {
-                if let Err(undo) = self.objects.roll_back(objects_aside.as_deref()) {
+                if let Err(undo) = objects.roll_back(objects_aside.as_deref()) {
                     self.state.discard();
                     return Err(io_err(format!(
                         "{} Undoing the object-store move also failed: {}",
