@@ -2,12 +2,13 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use grdr_model::{
-    ActionClass, DecideApprovalInput, DecideInput, GrantScope, Mode, PolicyPack, RuleMatch, Verdict,
+    ActionClass, DecideApprovalInput, DecideInput, GrantScope, Mode, PolicyPack, RuleMatch,
+    SigningKeypairExt as _, Verdict,
 };
 use serde_json::Value;
 
 use super::{AppState, StorageBackend};
-use crate::auth::DEFAULT_TENANT;
+use crate::auth::{ApprovalProofMeta, DEFAULT_TENANT};
 use crate::routes::gitops::diff::compute_policy_diff;
 use crate::routes::gitops::types::PolicyChangeOp;
 
@@ -47,6 +48,31 @@ async fn state_with_open_approval() -> AppState {
         .expect("real evaluation");
     assert_eq!(receipt.verdict, Verdict::StepUp);
     state
+}
+
+async fn approve_once(state: &AppState, approval_id: &str) {
+    let required_grade = state.inner.read().await.approvals[0].required_grade;
+    state
+        .decide_approval_inner(
+            DEFAULT_TENANT,
+            approval_id,
+            DecideApprovalInput {
+                approve: true,
+                scope: Some(GrantScope::Once),
+                note: None,
+                actor: None,
+            },
+            "tester",
+            Some(ApprovalProofMeta {
+                proof_ref: "test:dry-run".into(),
+                proven_grade: required_grade,
+                backup_eligible: false,
+            }),
+            None,
+            |grant| state.signing_key.sign_grant(grant),
+        )
+        .await
+        .expect("approve once");
 }
 
 #[tokio::test]
@@ -97,19 +123,7 @@ async fn a_dry_run_needs_no_device_and_invents_none() {
 async fn a_dry_run_reports_a_single_use_grant_and_leaves_it_unspent() {
     let state = state_with_open_approval().await;
     let approval_id = state.inner.read().await.approvals[0].id.clone();
-    state
-        .decide_approval(
-            DEFAULT_TENANT,
-            &approval_id,
-            DecideApprovalInput {
-                approve: true,
-                scope: Some(GrantScope::Once),
-                note: None,
-                actor: Some("tester".into()),
-            },
-        )
-        .await
-        .expect("approve once");
+    approve_once(&state, &approval_id).await;
     let before = everything_stored(&state).await;
 
     let receipt = state
@@ -251,19 +265,7 @@ async fn a_real_evaluation_without_its_device_is_refused() {
 async fn a_dry_run_cannot_read_device_owned_by_another_org_when_session_org_is_missing() {
     let state = state_with_open_approval().await;
     let approval_id = state.inner.read().await.approvals[0].id.clone();
-    state
-        .decide_approval(
-            DEFAULT_TENANT,
-            &approval_id,
-            DecideApprovalInput {
-                approve: true,
-                scope: Some(GrantScope::Once),
-                note: None,
-                actor: Some("tester".into()),
-            },
-        )
-        .await
-        .expect("approve once");
+    approve_once(&state, &approval_id).await;
     {
         let mut guard = state.inner.write().await;
         guard.respond.session_orgs.remove(SESSION);
@@ -290,19 +292,7 @@ async fn a_dry_run_cannot_read_device_owned_by_another_org_when_session_org_is_m
 async fn a_dry_run_skips_unassigned_records_for_non_default_org_and_shared_outbox() {
     let state = state_with_open_approval().await;
     let approval_id = state.inner.read().await.approvals[0].id.clone();
-    state
-        .decide_approval(
-            DEFAULT_TENANT,
-            &approval_id,
-            DecideApprovalInput {
-                approve: true,
-                scope: Some(GrantScope::Once),
-                note: None,
-                actor: Some("tester".into()),
-            },
-        )
-        .await
-        .expect("approve once");
+    approve_once(&state, &approval_id).await;
     {
         let mut guard = state.inner.write().await;
         guard.respond.session_orgs.remove(SESSION);
@@ -330,19 +320,7 @@ async fn a_dry_run_skips_unassigned_records_for_non_default_org_and_shared_outbo
 async fn a_dry_run_skips_non_wildcard_grants_when_device_is_omitted() {
     let state = state_with_open_approval().await;
     let approval_id = state.inner.read().await.approvals[0].id.clone();
-    state
-        .decide_approval(
-            DEFAULT_TENANT,
-            &approval_id,
-            DecideApprovalInput {
-                approve: true,
-                scope: Some(GrantScope::Once),
-                note: None,
-                actor: Some("tester".into()),
-            },
-        )
-        .await
-        .expect("approve once");
+    approve_once(&state, &approval_id).await;
     state.inner.write().await.grants[0].device_id.clear();
 
     let receipt = state
