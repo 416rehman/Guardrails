@@ -100,6 +100,14 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             custom_role_summary_max_chars: req_u32(sections, t, "custom_role_summary_max_chars")?,
             custom_role_cache_secs: req_u32(sections, t, "custom_role_cache_secs")?,
             custom_role_cache_entries: req_u32(sections, t, "custom_role_cache_entries")?,
+            service_accounts_max: req_u32(sections, t, "service_accounts_max")?,
+            service_account_name_max_chars: req_u32(sections, t, "service_account_name_max_chars")?,
+            service_account_token_default_days: req_u32(
+                sections,
+                t,
+                "service_account_token_default_days",
+            )?,
+            service_account_token_max_days: req_u32(sections, t, "service_account_token_max_days")?,
         },
         preflight: ServerPreflightLimits {
             backup_max_age_hours: req_u32(sections, p, "backup_max_age_hours")?,
