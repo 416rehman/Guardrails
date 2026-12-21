@@ -9,7 +9,7 @@ use super::enums::{
     visibility_serde,
 };
 use super::enums_ext::{
-    artifact_kind_serde, artifact_risk_flag_serde, artifact_scope_serde, provenance_source_serde,
+    artifact_kind_serde, artifact_scope_serde, finding_severity_serde, provenance_source_serde,
     session_label_serde, span_kind_serde, telemetry_gap_status_serde,
 };
 
@@ -169,13 +169,6 @@ pub struct ArtifactEntry {
     pub usage_count: u32,
     #[prost(bool, tag = "11")]
     pub pinned: bool,
-    #[prost(
-        enumeration = "super::enums_ext::ArtifactRiskFlag",
-        repeated,
-        tag = "12"
-    )]
-    #[serde(with = "artifact_risk_flag_serde::vec", alias = "risk_flags")]
-    pub risk_flags: Vec<i32>,
     #[prost(string, tag = "13")]
     #[serde(alias = "device_id")]
     pub device_id: String,
@@ -194,6 +187,22 @@ pub struct ArtifactEntry {
     #[prost(string, repeated, tag = "18")]
     #[serde(alias = "source_agents")]
     pub source_agents: Vec<String>,
+    #[prost(message, repeated, tag = "19")]
+    #[serde(alias = "risk_signals")]
+    pub risk_signals: Vec<ArtifactRiskSignal>,
+}
+
+#[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ArtifactRiskSignal {
+    #[prost(string, tag = "1")]
+    #[serde(alias = "rule_id")]
+    pub rule_id: String,
+    #[prost(enumeration = "super::enums_ext::FindingSeverity", tag = "2")]
+    #[serde(with = "finding_severity_serde")]
+    pub severity: i32,
+    #[prost(string, tag = "3")]
+    pub message: String,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

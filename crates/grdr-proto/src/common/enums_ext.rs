@@ -154,27 +154,6 @@ proto_enum_codec_from_table!(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
 #[repr(i32)]
-pub enum ArtifactRiskFlag {
-    Unspecified = 0,
-    HasScripts = 1,
-    RequestsBroadTools = 2,
-    BidiObfuscation = 3,
-    UnpinnedDigest = 4,
-}
-proto_enum_codec_from_table!(
-    ArtifactRiskFlag,
-    artifact_risk_flag_serde,
-    super::enum_tables::ARTIFACT_RISK_FLAG_VALUES,
-    aliases: [
-        "has-scripts" => ArtifactRiskFlag::HasScripts,
-        "requests-broad-tools" => ArtifactRiskFlag::RequestsBroadTools,
-        "bidi-obfuscation" => ArtifactRiskFlag::BidiObfuscation,
-        "unpinned-digest" => ArtifactRiskFlag::UnpinnedDigest,
-    ]
-);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
-#[repr(i32)]
 pub enum IdentityMode {
     Unspecified = 0,
     Named = 1,

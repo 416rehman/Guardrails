@@ -5,11 +5,11 @@ import { enumWireValue } from "./enum_helpers";
 import {
   ACTION_CLASS_VALUES,
   ARTIFACT_KIND_VALUES,
-  ARTIFACT_RISK_FLAG_VALUES,
   ARTIFACT_SCOPE_VALUES,
   ASSURANCE_LEVEL_VALUES,
   CONTROL_POINT_VALUES,
   CONTROL_STRENGTH_VALUES,
+  FINDING_SEVERITY_VALUES,
   GAP_REASON_VALUES,
   INSTALL_PROFILE_VALUES,
   LANE_VALUES,
@@ -29,7 +29,7 @@ import type {
   ActionClass,
   ArtifactEntry,
   ArtifactKind,
-  ArtifactRiskFlag,
+  ArtifactRiskSignal,
   ArtifactScope,
   AssuranceLevel,
   DecisionReceipt,
@@ -159,13 +159,17 @@ export function normMcpServer(raw: RawRecord): McpServerEntry {
   };
 }
 
+function normRiskSignal(raw: RawRecord): ArtifactRiskSignal {
+  return {
+    rule_id: str(raw.ruleId ?? raw.rule_id),
+    severity: enumWireValue(FINDING_SEVERITY_VALUES, raw.severity, "low"),
+    message: str(raw.message),
+  };
+}
+
 export function normArtifact(raw: RawRecord): ArtifactEntry {
   const kind = enumWireValue(ARTIFACT_KIND_VALUES, raw.kind, "skill") as ArtifactKind;
   const scope = enumWireValue(ARTIFACT_SCOPE_VALUES, raw.scope, "user") as ArtifactScope;
-  const rawFlags = raw.riskFlags ?? raw.risk_flags;
-  const flags = (Array.isArray(rawFlags) ? rawFlags : []).map((f: unknown) =>
-    enumWireValue(ARTIFACT_RISK_FLAG_VALUES, f, "unpinned_digest").replace(/_/g, "-"),
-  ) as ArtifactRiskFlag[];
   return {
     id: str(raw.id),
     name: str(raw.name),
@@ -178,7 +182,7 @@ export function normArtifact(raw: RawRecord): ArtifactEntry {
     total_bytes: num(raw.totalBytes ?? raw.total_bytes),
     usage_count: num(raw.usageCount ?? raw.usage_count),
     pinned: Boolean(raw.pinned),
-    risk_flags: flags,
+    risk_signals: recArr(raw.riskSignals ?? raw.risk_signals).map(normRiskSignal),
     device_id: str(raw.deviceId ?? raw.device_id),
     device_name: str(raw.deviceName ?? raw.device_name),
     user_id: optStr(raw.userId ?? raw.user_id),

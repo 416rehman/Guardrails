@@ -90,7 +90,7 @@ impl InventorySummary {
                 summary.artifact_count = summary.artifact_count.saturating_add(1);
                 summary.artifact_flagged_count = bump_if(
                     summary.artifact_flagged_count,
-                    !artifact.risk_flags.is_empty(),
+                    !artifact.risk_signals.is_empty(),
                 );
                 summary.artifact_pinned_count =
                     bump_if(summary.artifact_pinned_count, artifact.pinned);
@@ -118,8 +118,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, AssuranceRecord,
-        ControlStrength, InstallProfile, McpServerEntry, OnFailure, TamperGrade, Visibility,
+        ArtifactEntry, ArtifactKind, ArtifactRiskSignal, ArtifactScope, AssuranceRecord,
+        ControlStrength, FindingSeverity, InstallProfile, McpServerEntry, OnFailure, TamperGrade,
+        Visibility,
     };
 
     fn agent(kind: &str, hook_installed: bool, level: AssuranceLevel) -> DiscoveredAgent {
@@ -154,7 +155,7 @@ mod tests {
         }
     }
 
-    fn artifact(flags: Vec<ArtifactRiskFlag>, pinned: bool) -> ArtifactEntry {
+    fn artifact(signals: Vec<ArtifactRiskSignal>, pinned: bool) -> ArtifactEntry {
         ArtifactEntry {
             id: "a".into(),
             name: "a".into(),
@@ -169,7 +170,7 @@ mod tests {
             total_bytes: 0,
             usage_count: 0,
             pinned,
-            risk_flags: flags,
+            risk_signals: signals,
             device_id: "d".into(),
             device_name: "d".into(),
             user_id: None,
@@ -243,7 +244,14 @@ mod tests {
         ];
         first.mcp_servers = vec![server("stdio", true), server("http", false)];
         first.artifacts = vec![
-            artifact(vec![ArtifactRiskFlag::HasScripts], false),
+            artifact(
+                vec![ArtifactRiskSignal {
+                    rule_id: "has-scripts".into(),
+                    severity: FindingSeverity::Medium,
+                    message: "Contains scripts.".into(),
+                }],
+                false,
+            ),
             artifact(Vec::new(), true),
         ];
         let mut second = device("d2", false);
