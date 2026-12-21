@@ -95,7 +95,10 @@ pub use org_bundle::{
 pub use org_bundle_delta::{
     ChangeEffect, PolicyDelta, RuleDelta, classify_policy_change, classify_rule_delta, mode_rank,
 };
-pub use pack_meta::{load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir};
+pub use pack_meta::{
+    load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir,
+    validate_declared_read_path,
+};
 pub use render::{render_rule_cedar, validate_cedar_rule};
 pub use replay::{FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket, replay_rule};
 pub use request::{

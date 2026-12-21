@@ -116,6 +116,10 @@ The import is refused with `NO_TRUSTED_ORG_SIGNER` when no key is pinned, `UNTRU
 
 Set `server.public_url` in `server.toml`, `--public-url`, or `GRDR_PUBLIC_URL` to the externally visible HTTPS origin of the Console, such as `https://grdr.example.internal`. Setup writes this setting from `--server-origin`. Discovery, the signing-key URL, and the default token audience use this address. An embedded server with loopback HTTP uses its bound HTTP address when the setting is absent. HTTPS listeners and the `ha` and `distributed` profiles require an explicit address.
 
+### Connect page installers
+
+The Console's Connect page builds every install and join command from `server.public_url`. Without it the page says the server address is not configured and shows no commands. Set `server.release_manifest`, `--release-manifest` or `GRDR_RELEASE_MANIFEST` to the `release-manifest.json` published with your release and restart the server to list its endpoint installers: each macOS package, Windows MSI, and Linux deb or rpm package it names, with its version, download address and SHA-256. The command downloads the package, checks the digest and joins the server. Server packages and archive downloads are not listed. The server refuses to start when the manifest is unreadable or names a package whose file name, HTTPS address or digest cannot be put safely in a command. A release the manifest marks to avoid lists no installers.
+
 In Console **Settings**, organisation administrators can register and remove workload identity issuers. Each organisation starts with an empty list. For an online issuer, enter its exact HTTPS issuer URL to use OIDC discovery. The server refreshes signing keys after the configured cache lifetime and checks outbound destinations. For an offline or private-network issuer, import its public JWKS JSON file and replace it when keys rotate.
 
 Deployments upgrading from an earlier beta must register external issuers again. Previously stored signing keys were not associated with individual issuers.
