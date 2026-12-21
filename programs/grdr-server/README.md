@@ -255,6 +255,18 @@ serving DSN, and outbox key for that invocation. It exits after applying the set
 Serving replicas read the stored configuration. To stop sending to a destination, declare
 it with `paused: true` and apply the file.
 
+A destination's `env` secret references read variables scoped to its own organisation. To let
+named organisations share one variable, list it in a JSON file named by `GRDR_OUTBOX_ENV_GRANTS_FILE`
+(`{"grants":[{"variable":"SIEM_TOKEN","organisations":["org_a"]}]}`, same file rules as the
+destinations file). Any non-`GRDR_` process environment variable may be granted, so avoid listing
+host or runtime variables organisations should not read. Registering a destination whose reference names a variable granted only to
+other organisations fails with `GRDR-OUTBOX-0001`.
+
+Each organisation has its own list of email addresses its alerts no longer reach after a bounce or
+complaint. It is kept with the delivery queue, so it survives a restart. The Connect API reads it
+(`InventoryService/ListSuppressedAddresses`) and takes an address off it so mail is tried again
+(`InventoryService/DeleteSuppressedAddress`); the clear is audited.
+
 An embedded server with disk storage keeps its organisation's queue in SQLite. With memory storage, outbound
 delivery starts only with `--ephemeral-outbox`. This flag acknowledges that a restart drops pending
 deliveries. The health response includes the `grdr-outbox-mode` header.
