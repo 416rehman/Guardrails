@@ -96,6 +96,9 @@ impl EmbeddedStorage {
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "approvals")? {
             data.approvals = v;
         }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "approval_quorum")? {
+            data.approval_quorum_by_org = v;
+        }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "grants")? {
             data.grants = v;
         }
@@ -222,6 +225,12 @@ impl EmbeddedStorage {
             &self.org_ctx,
             "approvals",
             &data.approvals,
+        )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "approval_quorum",
+            &data.approval_quorum_by_org,
         )?;
         put_kv_json(&self.relational, &self.org_ctx, "grants", &data.grants)?;
         put_kv_json(
