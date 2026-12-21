@@ -33,7 +33,8 @@ use crate::tray_menu::max_snooze_minutes;
 #[cfg(feature = "dev")]
 pub use crate::shell_os::render_tray_preview_png;
 pub use crate::shell_os::{
-    autostart_spec, autostart_spec_for_platform, escape_desktop_exec, escape_plist_xml,
+    autostart_plan, autostart_spec, autostart_spec_for_platform, current_autostart_plan,
+    escape_desktop_exec, escape_plist_xml,
 };
 pub use crate::tray_menu::{build_tray_menu, menu_divider_after};
 
@@ -66,6 +67,16 @@ pub struct AutostartSpec {
     pub os_target: String,
     pub path_hint: String,
     pub payload: String,
+}
+
+/// Who starts the tray at sign-in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "owner", rename_all = "snake_case")]
+pub enum AutostartPlan {
+    /// The tray carries its own autostart entry.
+    Tray(AutostartSpec),
+    /// The package's startup task starts the tray; a person turns it off in Windows Settings.
+    Package { package_full_name: String },
 }
 
 #[derive(Clone, Debug)]

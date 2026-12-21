@@ -131,9 +131,9 @@ pub(crate) fn run_cli_prepare_handover(
     let is_protected = install_profile == InstallProfile::Protected;
     let authority =
         crate::runtime_loops::resolve_effective_update_authority(is_protected, data_dir, state_dir);
-    let spec = crate::child_loop::build_updater_spec(
+    let spec = crate::child_args::build_updater_spec(
         bin_path,
-        crate::child_loop::UpdaterSpecConfig {
+        crate::child_args::UpdaterSpecConfig {
             state_dir,
             data_dir,
             deployment_id,
