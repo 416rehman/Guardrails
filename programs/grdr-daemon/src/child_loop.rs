@@ -7,14 +7,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
+use crate::DaemonError;
+use crate::supervisor::{RestartSpec, SupervisorError};
 use grdr_model::InstallProfile;
 use grdr_peer_os::fs_open::create_private_dir_all;
 use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
 use grdr_sandbox_engine::worker::engine_worker_spec;
 use grdr_store_local::fs_hardening::redact_path_label;
-use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
-use crate::DaemonError;
-use crate::supervisor::{RestartSpec, SupervisorError};
 
 #[cfg(test)]
 mod containment_tests;
