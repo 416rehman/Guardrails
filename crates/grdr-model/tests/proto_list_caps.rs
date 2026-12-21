@@ -276,22 +276,31 @@ fn run_source_agent_caps() -> Result<(), String> {
 fn run_artifact_and_key_caps() -> Result<(), String> {
     let limits = caps()?;
 
-    let flag_cap = to_len(limits.artifact_risk_flags)?;
+    let flag_cap = to_len(limits.artifact_risk_signals)?;
+    let make_signals = |count: usize| -> Vec<pb::ArtifactRiskSignal> {
+        (0..count)
+            .map(|i| pb::ArtifactRiskSignal {
+                rule_id: format!("rule-{i}"),
+                severity: pb::FindingSeverity::Low as i32,
+                message: "Risk signal.".into(),
+            })
+            .collect()
+    };
     let ok_art = pb::ArtifactEntry {
-        risk_flags: vec![pb::ArtifactRiskFlag::HasScripts as i32; flag_cap],
+        risk_signals: make_signals(flag_cap),
         ..Default::default()
     };
     check_len(
-        proto_to_artifact(ok_art)?.risk_flags.len(),
+        proto_to_artifact(ok_art)?.risk_signals.len(),
         flag_cap,
-        "artifact.risk_flags",
+        "artifact.risk_signals",
     )?;
     check_over_limit(
         proto_to_artifact(pb::ArtifactEntry {
-            risk_flags: vec![pb::ArtifactRiskFlag::HasScripts as i32; flag_cap.saturating_add(1)],
+            risk_signals: make_signals(flag_cap.saturating_add(1)),
             ..Default::default()
         }),
-        "artifact.risk_flags",
+        "artifact.risk_signals",
     )?;
 
     let key_cap = to_len(limits.key_purposes)?;
