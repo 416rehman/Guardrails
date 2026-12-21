@@ -124,6 +124,7 @@ impl AppState {
         endpoint: &EndpointRequest,
         push: SequencedBatch,
     ) -> Result<PushOutcome, CodedError> {
+        self.fleet_signer()?;
         let SequencedBatch {
             device_id,
             epoch,

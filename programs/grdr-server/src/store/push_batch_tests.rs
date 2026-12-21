@@ -43,7 +43,9 @@ fn records(device_id: &str, ids: &[&str]) -> BatchEventsInput {
 }
 
 async fn enrolled() -> (AppState, TestEndpoint) {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, "push-device");
     endpoint.enrol(&app, &state, "push-host").await;
@@ -459,7 +461,9 @@ async fn foreign_org_gap_is_refused_and_gap_only_batch_persists_on_disk() {
 
     let dir = std::env::temp_dir().join(format!("grdr-gap-archive-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&dir);
-    let disk_state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let disk_state = AppState::init(StorageBackend::Disk(dir.clone()), false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(disk_state.clone(), None);
     let ep = TestEndpoint::named(&disk_state, "disk-gap");
     ep.enrol(&app, &disk_state, "disk-gap-host").await;
@@ -529,7 +533,9 @@ async fn foreign_org_gap_is_refused_and_gap_only_batch_persists_on_disk() {
 async fn disk_archive_records_only_uncovered_applied_gap_subranges() {
     let dir = std::env::temp_dir().join(format!("grdr-gap-uncovered-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&dir);
-    let disk_state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let disk_state = AppState::init(StorageBackend::Disk(dir.clone()), false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(disk_state.clone(), None);
     let ep = TestEndpoint::named(&disk_state, "disk-gap-sub");
     ep.enrol(&app, &disk_state, "disk-gap-sub-host").await;

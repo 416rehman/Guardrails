@@ -18,7 +18,7 @@ use super::enrol_rules::{EnrolmentRule, RuleJoin};
 use super::runtime::{api_bad_request, api_conflict, api_denied, api_internal};
 use super::types::{
     EnrolledDeviceRecord, EnrolmentOrigin, FedError, FederationRuntime, FederationState,
-    KeyProtectionGrade, ServerEnrolmentState,
+    KeyProtectionGrade, ServerEnrolmentState, public_fleet_key_error,
 };
 
 const UNKNOWN_PLATFORM: &str = "unknown";
@@ -184,7 +184,9 @@ pub(super) async fn commit_rule_join(
         .app
         .admit_rule_endpoint(join.tenant_id, &join.rule.id, join.device_id, &device_key)
         .map_err(|err| {
-            if err.message == "Device cannot be enrolled." {
+            if crate::fleet_key::is_missing_fleet_key(&err) {
+                public_fleet_key_error()
+            } else if err.message == "Device cannot be enrolled." {
                 api_conflict("Device cannot be enrolled.")
             } else {
                 api_denied(&err.message)
