@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use grdr_model::{
-    ArtifactEntry, ArtifactKind, ArtifactRiskFlag, ArtifactScope, AssuranceLevel, AssuranceRecord,
-    ControlStrength, Device, DiscoveredAgent, InstallProfile, McpServerEntry, OnFailure,
-    TamperGrade, Visibility,
+    ArtifactEntry, ArtifactKind, ArtifactRiskSignal, ArtifactScope, AssuranceLevel,
+    AssuranceRecord, ControlStrength, Device, DiscoveredAgent, FindingSeverity, InstallProfile,
+    McpServerEntry, OnFailure, TamperGrade, Visibility,
 };
 use grdr_proto::descriptor::{
-    DescriptorSet, FieldType, MessageDescriptor, load_embedded_descriptor_set, read_varint_option,
+    DescriptorSet, MessageDescriptor, load_embedded_descriptor_set, read_varint_option,
     resolve_options_extensions,
 };
 
@@ -76,10 +76,18 @@ fn digest_of(device: usize, slot: usize) -> String {
     format!("{:064x}", device * ARTIFACTS_PER_DEVICE + slot)
 }
 
-fn artifact_flags(device: usize, slot: usize) -> Vec<ArtifactRiskFlag> {
+fn artifact_signals(device: usize, slot: usize) -> Vec<ArtifactRiskSignal> {
     match slot {
-        0 => vec![ArtifactRiskFlag::HasScripts],
-        1 if device.is_multiple_of(10) => vec![ArtifactRiskFlag::BidiObfuscation],
+        0 => vec![ArtifactRiskSignal {
+            rule_id: "has-scripts".into(),
+            severity: FindingSeverity::Medium,
+            message: "Contains scripts.".into(),
+        }],
+        1 if device.is_multiple_of(10) => vec![ArtifactRiskSignal {
+            rule_id: "bidi-obfuscation".into(),
+            severity: FindingSeverity::High,
+            message: "Contains bidirectional controls.".into(),
+        }],
         _ => Vec::new(),
     }
 }
@@ -99,7 +107,7 @@ fn artifact(device: usize, slot: usize) -> ArtifactEntry {
         total_bytes: 64,
         usage_count: u32::try_from(device * ARTIFACTS_PER_DEVICE + slot).unwrap_or(u32::MAX),
         pinned: slot == 2,
-        risk_flags: artifact_flags(device, slot),
+        risk_signals: artifact_signals(device, slot),
         device_id: format!("dev-{device:04}"),
         device_name: format!("host-{device:04}"),
         user_id: None,
@@ -278,13 +286,13 @@ async fn flagged_filter_fills_pages_and_reports_the_matching_total() {
     let flagged = devices + count_devices(|i| i.is_multiple_of(10));
     let clean = devices * ARTIFACTS_PER_DEVICE as u64 - flagged;
 
-    let flagged_page = artifacts(&app, "risk_flags:*", "").await;
+    let flagged_page = artifacts(&app, "risk_signals:*", "").await;
     assert_eq!(total_of(&flagged_page), flagged);
     assert_eq!(rows_of(&flagged_page) as u64, PAGE);
     let first = &flagged_page["artifacts"][0];
-    assert!(!first["riskFlags"].as_array().unwrap().is_empty());
+    assert!(!first["riskSignals"].as_array().unwrap().is_empty());
 
-    let clean_page = artifacts(&app, "NOT risk_flags:*", "").await;
+    let clean_page = artifacts(&app, "NOT risk_signals:*", "").await;
     assert_eq!(total_of(&clean_page), clean);
     assert_eq!(rows_of(&clean_page) as u64, PAGE);
     assert!(
@@ -292,18 +300,18 @@ async fn flagged_filter_fills_pages_and_reports_the_matching_total() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row["riskFlags"].as_array().is_none_or(Vec::is_empty))
+            .all(|row| row["riskSignals"].as_array().is_none_or(Vec::is_empty))
     );
 }
 
 #[tokio::test]
-async fn risk_flag_filter_matches_one_flag_across_the_fleet() {
+async fn risk_signal_filter_matches_one_rule_across_the_fleet() {
     let app = fleet_app().await;
-    let scripts = artifacts(&app, "risk_flags:has_scripts", "").await;
+    let scripts = artifacts(&app, "risk_signals:has-scripts", "").await;
     assert_eq!(total_of(&scripts), DEVICE_TOTAL as u64);
-    let bidi = artifacts(&app, "risk_flags:bidi_obfuscation", "").await;
+    let bidi = artifacts(&app, "risk_signals:bidi-obfuscation", "").await;
     assert_eq!(total_of(&bidi), count_devices(|i| i.is_multiple_of(10)));
-    let neither = artifacts(&app, "NOT risk_flags:has_scripts AND risk_flags:*", "").await;
+    let neither = artifacts(&app, "NOT risk_signals:has-scripts AND risk_signals:*", "").await;
     assert_eq!(total_of(&neither), count_devices(|i| i.is_multiple_of(10)));
 }
 
@@ -349,11 +357,7 @@ async fn usage_count_filters_and_sorts_on_the_server() {
 #[tokio::test]
 async fn unknown_artifact_filters_are_still_refused() {
     let app = fleet_app().await;
-    for filter in [
-        "risk_flag:*",
-        "risk_flags:not_a_flag",
-        "risk_flags > has_scripts",
-    ] {
+    for filter in ["risk_flag:*", "risk_flags:*", "risk_signals > has-scripts"] {
         let (status, _) = call(
             &app,
             ARTIFACTS_RPC,
@@ -385,7 +389,6 @@ fn proto_filterable_fields(set: &DescriptorSet, messages: &[&str]) -> Vec<String
     let mut names: Vec<String> = messages
         .iter()
         .flat_map(|name| find_message(set, name).fields.iter())
-        .filter(|field| field.kind != FieldType::Message)
         .filter(|field| {
             read_varint_option(&field.raw_options, tag)
                 .unwrap()

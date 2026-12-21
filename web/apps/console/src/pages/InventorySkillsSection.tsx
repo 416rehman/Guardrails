@@ -4,13 +4,11 @@ import { useMemo, useState } from "react";
 import {
   api,
   ARTIFACT_KIND_VALUES,
-  ARTIFACT_RISK_FLAG_VALUES,
   ARTIFACT_SCOPE_VALUES,
   enumProtoValue,
 } from "@grdr/api";
 import {
   presentArtifactKind,
-  presentArtifactRiskFlag,
   presentArtifactScope,
 } from "@grdr/i18n";
 import { EntityLink, type EntityTarget, Quoted } from "@grdr/kit";
@@ -42,16 +40,21 @@ import {
   signalClause,
 } from "./inventorySignals";
 
-function signalOptions() {
-  return [
+function signalOptions(selected: string) {
+  const options = [
     { value: SIGNAL_ALL, label: "Signals: All" },
     { value: SIGNAL_FLAGGED, label: "Flagged only" },
     { value: SIGNAL_CLEAN, label: "Clean only" },
-    ...ARTIFACT_RISK_FLAG_VALUES.entries.map((entry) => ({
-      value: entry.wireName,
-      label: presentArtifactRiskFlag(entry.wireName),
-    })),
   ];
+  if (
+    selected !== SIGNAL_ALL &&
+    selected !== SIGNAL_FLAGGED &&
+    selected !== SIGNAL_CLEAN &&
+    signalClause(selected) !== null
+  ) {
+    options.push({ value: selected, label: selected });
+  }
+  return options;
 }
 
 export function SkillsAndRulesView({
@@ -244,7 +247,7 @@ export function SkillsAndRulesView({
             size="sm"
             variant="secondary"
             value={signalFilter}
-            options={signalOptions()}
+            options={signalOptions(signalFilter)}
             onChange={(val) => setSignalFilter(val)}
           />
           {hasFilters && (
@@ -327,7 +330,7 @@ export function SkillsAndRulesView({
                       <td data-label="Digest" className="nowrap-cell"><Quoted text={artifact.content_digest.slice(0, 8)} /></td>
                       <td data-label="Usage" className="tabular">{artifact.usage_count}</td>
                       <td data-label="Signals">
-                        {artifact.risk_flags.length === 0 ? (
+                        {artifact.risk_signals.length === 0 ? (
                           <StatusInline
                             tone="allow"
                             icon={<GrdrIcon name="check-circle" size={12} />}
@@ -335,12 +338,16 @@ export function SkillsAndRulesView({
                           />
                         ) : (
                           <HStack gap={1} style={{ flexWrap: "wrap" }}>
-                            {artifact.risk_flags.map((flag) => (
+                            {artifact.risk_signals.map((signal) => (
                               <Badge
-                                key={flag}
-                                variant={flag === "bidi-obfuscation" ? "error" : "warning"}
+                                key={signal.rule_id}
+                                variant={
+                                  signal.severity === "high" || signal.severity === "critical"
+                                    ? "error"
+                                    : "warning"
+                                }
                                 icon={<GrdrIcon name="alert-triangle" size={11} />}
-                                label={presentArtifactRiskFlag(flag)}
+                                label={signal.message}
                               />
                             ))}
                           </HStack>
