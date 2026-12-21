@@ -246,9 +246,22 @@ async fn main() -> ExitCode {
     let _release_writer = state.release_store_writer_on_return();
     state.ephemeral_outbox = args.ephemeral_outbox;
     state.outbox_key_file = boot.outbox_key_file.clone();
+    let installers = match boot.release_manifest.as_deref() {
+        Some(path) => {
+            match crate::store::InstallerCatalog::load(path, &boot_config::verify_boot_file_trust) {
+                Ok(catalog) => catalog,
+                Err(err) => {
+                    error!(code = %err.code, message = %err.message, next_step = %err.next_step, "Invalid release manifest");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        None => crate::store::InstallerCatalog::default(),
+    };
     state.device_endpoint = crate::store::DeviceEndpoint {
         origin: boot.public_url_https().map(str::to_owned),
         tls_anchors: ca_pem.as_deref().map(str::to_owned),
+        installers,
     };
     if args.apply_outbox_config {
         return match state.apply_shared_outbox_config().await {

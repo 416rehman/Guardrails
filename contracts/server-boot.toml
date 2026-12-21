@@ -5,6 +5,7 @@
 # server.data_dir                     GRDR_DATA_DIR               unset: state is held in memory
 # server.public_url                   GRDR_PUBLIC_URL             public Console origin
 # server.principals_file              GRDR_PRINCIPALS_FILE
+# server.release_manifest             GRDR_RELEASE_MANIFEST       release-manifest.json the Connect page lists installers from
 # server.enroll_token_file            GRDR_ENROLL_TOKEN_FILE      GRDR_ENROLL_TOKEN carries the value
 # server.api.listen                   GRDR_SERVER_BIND
 # server.api.web_dir                  GRDR_WEB_DIR
