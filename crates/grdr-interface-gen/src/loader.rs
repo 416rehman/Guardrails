@@ -143,15 +143,42 @@ fn load_brand(repo_root: &Path) -> Result<BrandSpec, GenError> {
 fn load_source_url(repo_root: &Path) -> Result<String, GenError> {
     let file = "deploy/release/dist.toml";
     let doc = parse_toml_file(&repo_root.join(file))?;
-    let endpoints = req_table(&doc, "endpoints", file)?;
-    let release_origin = req_str(endpoints, "release_origin", file)?;
-    release_origin
+    let sources = req_table_array(&doc, "updates.sources", file)?;
+    let mut best: Option<(u32, String)> = None;
+    for source in sources {
+        if opt_str(source, "role").as_deref() != Some("targets") {
+            continue;
+        }
+        let priority = match source.get("priority") {
+            None => 100_u32,
+            Some(value) => value
+                .as_i64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| GenError::Validation {
+                    file: file.to_owned(),
+                    detail: "updates.sources.priority must be a non-negative 32-bit integer"
+                        .to_owned(),
+                })?,
+        };
+        let uri = req_str(source, "uri", file)?;
+        if best.as_ref().is_none_or(|(cur, _)| priority < *cur) {
+            best = Some((priority, uri));
+        }
+    }
+    let Some((_, targets_origin)) = best else {
+        return Err(GenError::Validation {
+            file: file.to_owned(),
+            detail: "missing [[updates.sources]] entry with role = 'targets'".to_owned(),
+        });
+    };
+    targets_origin
+        .trim_end_matches('/')
         .strip_suffix("/releases/download")
         .filter(|base| !base.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| GenError::Validation {
             file: file.to_owned(),
-            detail: "endpoints.release_origin must end with '/releases/download'".to_owned(),
+            detail: "targets update source uri must end with '/releases/download'".to_owned(),
         })
 }
 
