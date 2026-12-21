@@ -29,6 +29,7 @@ import type { ConsoleSearchParams } from "../searchSchema";
 import { BrowserPoliciesSection } from "./BrowserPoliciesSection";
 import { RuleHistoryDialog } from "./RuleHistoryDialog";
 import { CedarProjectionPanel, ReplayImpactCard, RuleEditorCard } from "./ProtectRuleViews";
+import { RuleTunablesCard } from "./RuleTunablesCard";
 import { ProtectDeleteDialog, type DeleteRuleResult } from "./ProtectDeleteDialog";
 
 type EditorViewMode = (typeof CONSOLE_ROUTES)["protect.rules"]["views"][number];
@@ -457,6 +458,7 @@ export function ProtectPage({
               </div>
             </section>
           ))}
+          <RuleTunablesCard onOpenEntity={onOpenEntity} />
         </>
       )}
       <ProtectDeleteDialog
