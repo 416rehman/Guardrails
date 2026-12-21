@@ -114,7 +114,9 @@ fn store_files_holding(dir: &Path, needle: &str) -> Vec<std::path::PathBuf> {
 
 #[tokio::test]
 async fn metadata_stores_and_returns_an_attempt_without_target_or_summary() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let endpoint = enrolled(&state, "cap-meta").await;
 
     ingest(
@@ -140,7 +142,9 @@ async fn metadata_stores_and_returns_an_attempt_without_target_or_summary() {
 
 #[tokio::test]
 async fn redacted_arguments_withhold_an_argument_that_still_holds_a_secret() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let endpoint = enrolled(&state, "cap-secret").await;
     set_level(&state, CaptureLevel::RedactedArguments).await;
     let leaked = format!("git clone https://ci:{}@git.invalid/app.git", token());
@@ -165,6 +169,7 @@ async fn redacted_arguments_withhold_an_argument_that_still_holds_a_secret() {
 async fn allowed_content_is_sealed_in_the_store_and_readable_through_the_lake() {
     let dir = std::env::temp_dir().join(format!("grdr-capture-{}", uuid::Uuid::now_v7()));
     let _ = std::fs::remove_dir_all(&dir);
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     let endpoint = enrolled(&state, "cap-seal").await;
     set_level(&state, CaptureLevel::RedactedContent).await;
@@ -204,7 +209,9 @@ async fn allowed_content_is_sealed_in_the_store_and_readable_through_the_lake() 
 
 #[tokio::test]
 async fn a_widening_whose_notice_has_run_out_takes_effect_on_ingest_and_is_audited() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let endpoint = enrolled(&state, "cap-widen").await;
     {
         let mut guard = state.inner.write().await;
@@ -245,7 +252,9 @@ async fn a_widening_whose_notice_has_run_out_takes_effect_on_ingest_and_is_audit
 #[tokio::test]
 async fn a_signed_receipt_that_carries_content_is_refused() {
     use grdr_model::SigningKeypairExt as _;
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let endpoint = enrolled(&state, "cap-receipt").await;
     let seen = attempt(&endpoint.id, "att-rcpt", COMMAND);
     let build = |target: String| {
@@ -372,7 +381,9 @@ async fn ingest_pair(
 async fn device_captured_mediated_attempts_keep_provenance_at_metadata_and_redacted_levels() {
     use grdr_model::ProvenanceSource;
 
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let endpoint = enrolled(&state, "cap-prov").await;
 
     let meta_pair = signed_proxy_pair(
@@ -405,7 +416,9 @@ async fn device_captured_mediated_attempts_keep_provenance_at_metadata_and_redac
 async fn mismatched_target_receipt_never_promotes_to_mediated() {
     use grdr_model::ProvenanceSource;
 
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let endpoint = enrolled(&state, "cap-prov-bad").await;
 
     let meta_unwithheld = signed_proxy_pair(

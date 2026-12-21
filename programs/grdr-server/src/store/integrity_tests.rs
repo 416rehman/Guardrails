@@ -32,6 +32,7 @@ impl StateDir {
     }
 
     fn open(&self) -> AppState {
+        crate::fleet_key::ensure_online_keys(&self.0);
         AppState::init(StorageBackend::Disk(self.0.clone()), false).unwrap()
     }
 }
