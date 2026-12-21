@@ -31,7 +31,7 @@ use crate::supervisor::child_link::ChildLink;
 const CATALOGUE_PACKS_SUBDIR: &str = "catalogue-packs";
 const CATALOGUE_PACK_EXTENSION: &str = "json";
 const CATALOGUE_PACK_SIGNATURE_DOMAIN: &str = "grdr.catalogue-pack.v2";
-const CATALOGUE_PACK_REFUSAL_CODE: &str = "GRDR-DAEM-0023";
+const CATALOGUE_PACK_REFUSAL_CODE: &str = "GRDR-DAEM-0026";
 const ENGINE_CMD_CATALOGUE_PACKS_SYNC: &str = "catalogue_packs_sync";
 pub(crate) const FRAME_HEADROOM_BYTES: usize = 4_096;
 const DEFAULT_DIR_ENTRY_CAP: usize = 1_024;

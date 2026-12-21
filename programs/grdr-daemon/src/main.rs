@@ -16,6 +16,8 @@ mod approval_streaks;
 mod approvals;
 mod approver_roster;
 mod brand;
+mod browser_host;
+mod browser_policy;
 mod catalogue_guard;
 mod catalogue_packs;
 mod child_args;
