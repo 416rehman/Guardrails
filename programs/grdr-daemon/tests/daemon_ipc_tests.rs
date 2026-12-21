@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+mod browser_native;
+mod support;
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -42,6 +45,9 @@ use grdr_wire::messages::{
 use grdr_wire::peer_auth::{ClientIdentityPolicy, Evidence, OsPeerClaims, Profile, Refusal, open};
 use jiff::Timestamp;
 use prost::Message;
+use support::{
+    open_daemon_sealed_snapshot_store, stage_trusted_test_bin, stage_trusted_test_bin_as,
+};
 
 /// One staged engine copy at a time: each copy is a full debug binary, and the test root may be
 /// a small per-user runtime directory (`/run/user/<uid>` on Linux).
@@ -283,35 +289,6 @@ fn craft_signed_org_intel(
         &env.signing_payload(),
     );
     Ok(serde_json::to_string(&env)?)
-}
-
-fn open_daemon_sealed_snapshot_store(
-    data_dir: &std::path::Path,
-) -> Result<LocalStore, Box<dyn Error>> {
-    grdr_peer_os::fs_open::create_private_dir_all(data_dir)?;
-    let signing_key = grdr_crypto::load_or_create_keypair_with_scope(
-        &data_dir.join("daemon-signing.key"),
-        grdr_crypto::KeyFileScope::User,
-    )?;
-    let key_id = format!("snapshot-seal-{}", signing_key.key_id());
-    let sealing_key =
-        grdr_identity::resolve_snapshot_sealing_key(grdr_identity::SnapshotSealingRequest {
-            vault_dir: &data_dir.join("snapshot-keystore"),
-            fallback_key_path: &data_dir.join("snapshot-sealing.key"),
-            key_id: &key_id,
-            key_scope: grdr_crypto::KeyFileScope::User,
-            create_if_missing: true,
-        })?
-        .ok_or("missing snapshot sealing key")?;
-    Ok(LocalStore::open_sealed(
-        data_dir.join("snapshot-store"),
-        grdr_store_local::SnapshotSealConfig {
-            sealing_key: Some(sealing_key.key),
-            signing_key,
-            hwm_path: data_dir.join("daemon-snapshot-hwm.sig"),
-            read_only: false,
-        },
-    )?)
 }
 
 fn read_log_tail(path: &std::path::Path) -> String {
@@ -3748,47 +3725,6 @@ fn run_local_update_status_and_handover_checks() -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
-}
-
-fn stage_trusted_test_bin(
-    bin_dir: &std::path::Path,
-    src: &std::path::Path,
-) -> Result<PathBuf, Box<dyn Error>> {
-    let name = src
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("missing binary filename")?;
-    stage_trusted_test_bin_as(bin_dir, src, name)
-}
-
-fn stage_trusted_test_bin_as(
-    bin_dir: &std::path::Path,
-    src: &std::path::Path,
-    target_name: &str,
-) -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(parent) = bin_dir.parent()
-        && !parent.exists()
-    {
-        let _ = grdr_peer_os::fs_open::create_private_dir_all(parent)?;
-    }
-    let _ = grdr_peer_os::fs_open::create_private_dir_all(bin_dir)?;
-    let dst = bin_dir.join(target_name);
-    std::fs::copy(src, &dst)?;
-    #[cfg(windows)]
-    if target_name.starts_with("grdr-") {
-        // Trigger first-run OS image validation on the copied binary before daemon enforces the 1.5s child handshake budget.
-        let _ = Command::new(&dst)
-            .arg("--help")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(dst)
 }
 
 fn note_unprivileged_test_caller(skipped: &str) {
