@@ -131,6 +131,10 @@ pub struct EmbeddedLimits {
     pub discovery_artifact_manifest_max_bytes: u64,
     pub discovery_artifact_max_referenced_files: usize,
     pub discovery_artifact_max_workspace_cache_entries: usize,
+    pub browser_field_max_bytes: usize,
+    pub browser_url_path_max_bytes: usize,
+    pub browser_list_max_items: usize,
+    pub browser_event_dedup_max: usize,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -315,6 +319,10 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
             .endpoint
             .discovery
             .artifact_max_workspace_cache_entries,
+        browser_field_max_bytes: cfg.endpoint.hook.browser_field_max_bytes,
+        browser_url_path_max_bytes: cfg.endpoint.hook.browser_url_path_max_bytes,
+        browser_list_max_items: cfg.endpoint.hook.browser_list_max_items,
+        browser_event_dedup_max: cfg.endpoint.hook.browser_event_dedup_max,
     })
 }
 
@@ -409,6 +417,22 @@ mod tests {
                 .endpoint
                 .discovery
                 .artifact_max_workspace_cache_entries
+        );
+        assert_eq!(
+            limits.browser_field_max_bytes,
+            contract.endpoint.hook.browser_field_max_bytes
+        );
+        assert_eq!(
+            limits.browser_url_path_max_bytes,
+            contract.endpoint.hook.browser_url_path_max_bytes
+        );
+        assert_eq!(
+            limits.browser_list_max_items,
+            contract.endpoint.hook.browser_list_max_items
+        );
+        assert_eq!(
+            limits.browser_event_dedup_max,
+            contract.endpoint.hook.browser_event_dedup_max
         );
     }
 }
