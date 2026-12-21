@@ -4,7 +4,10 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_comply::{CoApproverQuorumPolicy, format_utc_quarter, validate_works_council_quorum};
+use grdr_comply::{
+    CoApproverQuorumPolicy, format_utc_quarter, required_quorum_count,
+    validate_works_council_quorum,
+};
 use grdr_model::CodedError;
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_STEP_UP};
 use grdr_proto::api::surfaces::{
@@ -105,9 +108,16 @@ impl AppState {
             )),
             rec.request_id.clone(),
         );
+        let profile = guard.operator_ceiling().privacy_profile(
+            guard
+                .compliance_for(&auth.tenant_id)
+                .map_or(grdr_comply::PrivacyCeilingProfile::Standard, |c| {
+                    c.privacy_profile
+                }),
+        );
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();
-        Ok(reid_to_proto(&rec))
+        Ok(reid_to_proto(&rec, profile))
     }
 
     pub async fn approve_reidentification(
@@ -195,10 +205,13 @@ impl AppState {
                     .to_owned(),
                 approved_at: now.to_string(),
             });
+        let effective_profile = ceiling.privacy_profile(comp.privacy_profile);
+        let required = required_quorum_count(effective_profile);
         let mut newly_resolved = false;
-        if updated_rec.approvers.len() >= 2 && updated_rec.status != ReidLifecycle::Approved {
+        if updated_rec.approvers.len() >= required && updated_rec.status != ReidLifecycle::Approved
+        {
             let quorum_policy = CoApproverQuorumPolicy {
-                profile: ceiling.privacy_profile(comp.privacy_profile),
+                profile: effective_profile,
                 co_approver_group: comp.co_approver_group.iter().cloned().collect(),
             };
             validate_works_council_quorum(req_id, &updated_rec.approvers, &quorum_policy)
@@ -256,7 +269,7 @@ impl AppState {
             "privacy.reidentification.approved",
             audit_actor,
             auth.with_confirm_note(format!(
-                "Approval {}/2 recorded for {} [quorum: {}]",
+                "Approval {}/{required} recorded for {} [quorum: {}]",
                 updated_rec.approvers.len(),
                 updated_rec.pseudonym_id,
                 evidence_list.join(", ")
@@ -265,6 +278,6 @@ impl AppState {
         );
         self.persist_store(&guard)?;
         auth.mark_confirm_audit_recorded();
-        Ok(reid_to_proto(&updated_rec))
+        Ok(reid_to_proto(&updated_rec, effective_profile))
     }
 }
