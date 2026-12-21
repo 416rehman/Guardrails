@@ -10,6 +10,7 @@ pub use crate::limits_connector_wasm::WasmComponentLimits;
 pub use crate::limits_docs::DocsLimits;
 use crate::limits_egress::parse_egress;
 pub use crate::limits_egress::{EgressDeliveryLimits, EgressLimits};
+pub use crate::limits_judge::ServerJudgeLimits;
 pub use crate::limits_kit::KitLimits;
 use crate::limits_mcp::parse_mcp;
 pub use crate::limits_mcp::{EndpointMcpLimits, MAX_MCP_FRAME_CEILING_BYTES};
