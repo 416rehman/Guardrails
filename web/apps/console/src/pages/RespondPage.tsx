@@ -13,6 +13,7 @@ import {
   type GrantScope,
   type Incident,
   type KillScope,
+  type StepUpMutationOptions,
 } from "@grdr/api";
 import {
   CONSOLE_ROUTES,
@@ -31,6 +32,7 @@ import {
 import type { ConsoleSearchParams } from "../searchSchema";
 import { ContainmentRecordsList } from "./ContainmentRecordsList";
 import { KillSwitchSection, type KillSwitchFlow, type KillSwitchTriggerResult } from "./KillSwitchControls";
+import { RESPOND_APPROVAL_NOTE } from "./ApprovalStepUpDialog";
 import { KillSwitchReleaseDialog } from "./KillSwitchDialogs";
 import { FindingsSection } from "./FindingsSection";
 import {
@@ -195,13 +197,13 @@ export function RespondPage({
     onUpdated();
   }
 
-  async function handleAllow(reqId: string, grantScope: GrantScope) {
-    try {
-      await api.decideApproval(reqId, true, grantScope, "Approved via Respond console");
-      bumpRefresh();
-    } catch (err) {
-      setFeedback({ kind: "error", message: (err as Error).message });
-    }
+  async function handleAllow(
+    reqId: string,
+    grantScope: GrantScope,
+    opts?: StepUpMutationOptions,
+  ) {
+    await api.decideApproval(reqId, true, grantScope, RESPOND_APPROVAL_NOTE, opts);
+    bumpRefresh();
   }
 
   async function handleDeny(reqId: string) {

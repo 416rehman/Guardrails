@@ -234,14 +234,14 @@ pub(crate) fn find_rule_metadata(
     rule_id: Option<&str>,
 ) -> (String, ApprovalGrade) {
     let Some(target) = rule_id else {
-        return ("Policy approval required".into(), ApprovalGrade::G1);
+        return ("Policy approval required".into(), ApprovalGrade::G3);
     };
     packs
         .iter()
         .flat_map(|p| p.rules.iter())
         .find(|r| r.id == target)
         .map(|r| (r.title.clone(), r.min_grade))
-        .unwrap_or_else(|| (target.into(), ApprovalGrade::G1))
+        .unwrap_or_else(|| (target.into(), ApprovalGrade::G3))
 }
 
 pub(crate) fn expire_pending_approvals(approvals: &mut [ApprovalRequest], now: Timestamp) -> bool {

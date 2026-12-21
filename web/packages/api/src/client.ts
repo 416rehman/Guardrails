@@ -9,6 +9,7 @@ import {
   connectGet,
   connectPasskeyPost,
   connectPost,
+  type StepUpMutationOptions,
   type StepUpProofHeaders,
 } from "./connect";
 import { roleApi } from "./client-roles";
@@ -120,6 +121,15 @@ function triggerDownload(filename: string, contentType: string, payload: string)
   anchor.click();
   anchor.remove();
   URL.revokeObjectURL(objectUrl);
+}
+
+export function buildDecideApprovalRequest(
+  id: string,
+  approve: boolean,
+  scope: GrantScope,
+  note: string,
+): { id: string; approve: boolean; scope: GrantScope; note: string } {
+  return { id, approve, scope, note };
 }
 
 export const api = {
@@ -348,13 +358,15 @@ export const api = {
     approve: boolean,
     scope: GrantScope,
     note: string,
+    opts?: StepUpMutationOptions,
   ): Promise<ApprovalRequest> => {
-    const res = await connectConfirmedPost<Raw>(CONNECT_PATHS.decideApproval, {
-      id,
-      approve,
-      scope,
-      note,
-    });
+    const request = buildDecideApprovalRequest(id, approve, scope, note);
+    const res =
+      approve && opts?.passkey
+        ? await connectPasskeyPost<Raw>(CONNECT_PATHS.decideApproval, request)
+        : await connectConfirmedPost<Raw>(CONNECT_PATHS.decideApproval, request, "confirmed", {
+            stepUpProof: approve ? opts?.step_up_proof : undefined,
+          });
     return normApproval(rec(res.approval ?? res));
   },
 
