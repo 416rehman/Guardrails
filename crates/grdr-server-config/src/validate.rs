@@ -55,9 +55,12 @@ impl BootConfig {
         }
         let problem = match self.profile {
             ProfileKind::Embedded
-                if has_database || self.bus_url.is_some() || self.object_store.dir.is_some() =>
+                if has_database
+                    || self.bus_url.is_some()
+                    || self.object_store.dir.is_some()
+                    || self.object_store.names_s3_lake() =>
             {
-                "Embedded storage cannot use a PostgreSQL DSN, a NATS URL, or an object store directory"
+                "Embedded storage cannot use a PostgreSQL DSN, a NATS URL, an object store directory, or an S3 lake"
             }
             ProfileKind::Embedded => return Ok(()),
             ProfileKind::Ha if self.bus_url.is_some() => "HA storage cannot use a NATS URL",
@@ -71,10 +74,13 @@ impl BootConfig {
             _ if self.outbox_key_file.is_none() => {
                 "HA and distributed storage require storage.outbox.key_file"
             }
-            _ if self.data_dir.is_none() && self.object_store.dir.is_none() => {
+            _ if self.data_dir.is_none()
+                && self.object_store.dir.is_none()
+                && self.object_store.bucket.is_none() =>
+            {
                 "HA and distributed storage require server.data_dir or storage.object_store.dir"
             }
-            _ => return Ok(()),
+            _ => return self.object_store.validate_lake(self.data_dir.is_some()),
         };
         Err(invalid(problem.into()))
     }
@@ -290,6 +296,15 @@ pub(crate) fn resolve_file(
                 .object_store
                 .path_style
                 .ok_or_else(|| missing("storage.object_store.path_style"))?,
+            prefix: clean_optional_text(
+                "storage.object_store.prefix",
+                storage.object_store.prefix,
+            )?,
+            credentials_file: clean_optional_path(
+                "storage.object_store.credentials_file",
+                storage.object_store.credentials_file,
+                base_for("storage.object_store.credentials_file"),
+            )?,
         },
         keys_config_file: clean_optional_path(
             "keys.config_file",

@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (778 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (780 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -573,6 +573,7 @@ Generated automatically from `contracts/codes/registry.toml` (778 registered cod
 | `GRDR-POL-0010` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0012` | `grdr-server` | `programs/grdr-server/src/store/policy_ops.rs` |
+| `GRDR-POL-0013` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POLBUNDLE-0001` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
 | `GRDR-POLBUNDLE-0002` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
 | `GRDR-POLBUNDLE-0003` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
@@ -677,6 +678,7 @@ Generated automatically from `contracts/codes/registry.toml` (778 registered cod
 | `GRDR-STORE-0006` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
 | `GRDR-STORE-0007` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
 | `GRDR-STORE-0008` | `grdr-ports` | `crates/grdr-ports/src/transport.rs` |
+| `GRDR-STORE-0009` | `grdr-server` | `programs/grdr-server/src/store/lake_blobs.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |
