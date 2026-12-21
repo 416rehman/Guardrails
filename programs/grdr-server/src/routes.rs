@@ -199,6 +199,15 @@ pub(crate) fn try_build_console_router_with_federation(
         )
         .merge(rpc::policy_org_intel::policy_routes())
         .route(
+            "/grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables",
+            get(rpc::tunables::list_rule_tunables).post(rpc::tunables::list_rule_tunables),
+        )
+        .route(
+            "/grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable",
+            post(rpc::tunables::set_rule_tunable)
+                .route_layer(middleware::from_fn(gitops::enforce_gitops_lock_middleware)),
+        )
+        .route(
             "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices",
             get(rpc::inventory::list_devices).post(rpc::inventory::list_devices),
         )
@@ -294,6 +303,22 @@ pub(crate) fn try_build_console_router_with_federation(
         .route(
             "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
             post(rpc::response::set_kill_switch),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/ListSuppressions",
+            get(rpc::suppressions::list_suppressions).post(rpc::suppressions::list_suppressions),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/CreateSuppression",
+            post(rpc::suppressions::create_suppression),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/RenewSuppression",
+            post(rpc::suppressions::renew_suppression),
+        )
+        .route(
+            "/grdr.api.response.v1alpha1.ResponseService/DeleteSuppression",
+            post(rpc::suppressions::delete_suppression),
         )
         .route(
             "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",

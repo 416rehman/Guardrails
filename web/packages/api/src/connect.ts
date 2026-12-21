@@ -60,6 +60,12 @@ export const CONNECT_PATHS = {
   getKillSwitch: "/grdr.api.response.v1alpha1.ResponseService/GetKillSwitch",
   setKillSwitch: "/grdr.api.response.v1alpha1.ResponseService/SetKillSwitch",
   listAuditEvents: "/grdr.api.response.v1alpha1.ResponseService/ListAuditEvents",
+  listSuppressions: "/grdr.api.response.v1alpha1.ResponseService/ListSuppressions",
+  createSuppression: "/grdr.api.response.v1alpha1.ResponseService/CreateSuppression",
+  renewSuppression: "/grdr.api.response.v1alpha1.ResponseService/RenewSuppression",
+  deleteSuppression: "/grdr.api.response.v1alpha1.ResponseService/DeleteSuppression",
+  listRuleTunables: "/grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables",
+  setRuleTunable: "/grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable",
   issueLiveTicket: "/grdr.api.overview.v1alpha1.OverviewService/IssueLiveTicket",
   explainReceipt: "/grdr.api.surfaces.v1alpha1.SurfaceService/ExplainReceipt",
   listReviewQueue: "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
@@ -169,6 +175,7 @@ export interface ConfirmPostOptions {
   quorum?: boolean;
   previewNonce?: string;
   idempotencyKey?: string;
+  ifMatch?: string;
   onPreview?: (preview: ConfirmPreview) => Promise<boolean> | boolean | void;
 }
 
@@ -446,6 +453,9 @@ export async function connectConfirmedPost<T>(
   const idempotencyKey = opts.idempotencyKey?.trim();
   if (idempotencyKey) {
     headers["Idempotency-Key"] = idempotencyKey;
+  }
+  if (opts.ifMatch?.trim()) {
+    headers["If-Match"] = opts.ifMatch.trim();
   }
   return connectPost<T>(path, body, headers);
 }
