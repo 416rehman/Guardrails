@@ -4,7 +4,7 @@
 
 //! The words of an approval: its labelled rows, notices and the plain-text form.
 
-use grdr_model::ActionClass;
+use grdr_model::{ActionClass, RequesterContainment};
 use grdr_schema::special_actions::special_action_class;
 use grdr_strings::{Locale, MessageKey};
 use grdr_ui_model::{ApprovalChoice, action_class_id, format_clock, format_duration, say};
@@ -72,6 +72,16 @@ fn action_rows(prompt: &CanonicalApprovalPrompt) -> Vec<PromptRow> {
             ValueSize::Long,
         ),
     ];
+    if prompt.requested_by == RequesterContainment::Contained {
+        rows.insert(
+            1,
+            row(
+                say(l, MessageKey::ApproveRowRequestedBy, &[]),
+                say(l, MessageKey::CommonApprovalSandboxedLabel, &[]),
+                ValueSize::Short,
+            ),
+        );
+    }
     rows.extend(rule_rows(prompt));
     rows.push(row(
         say(l, MessageKey::ApproveRowWhy, &[]),
@@ -175,6 +185,9 @@ fn device_rows(prompt: &CanonicalApprovalPrompt) -> Vec<PromptRow> {
 pub fn prompt_notices(prompt: &CanonicalApprovalPrompt) -> Vec<String> {
     let l = prompt.locale;
     let mut notices = Vec::new();
+    if prompt.requested_by == RequesterContainment::Contained {
+        notices.push(say(l, MessageKey::ApproveNoticeSandboxed, &[]));
+    }
     if prompt.control_chars_stripped {
         notices.push(say(l, MessageKey::ApproveWarningStripped, &[]));
     }

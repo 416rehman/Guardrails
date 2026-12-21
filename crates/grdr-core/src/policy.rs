@@ -33,6 +33,8 @@ mod request;
 mod request_ctx;
 mod request_effects;
 mod request_mcp;
+mod schedule;
+mod schedule_yaml;
 mod session_eval;
 mod signals;
 mod signals_scan;
@@ -84,9 +86,15 @@ pub(crate) use lint_scan::{
     strip_comments_and_strings as strip_comments_for_compile,
 };
 pub use matrix::{degrade_verdict, derive_verdict, effective_timelock_allowance};
-pub use pack_meta::{load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir};
+pub use pack_meta::{
+    load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir,
+    validate_declared_read_path,
+};
 pub use render::{render_rule_cedar, validate_cedar_rule};
-pub use replay::{FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket, replay_rule};
+pub use replay::{
+    FourBucketReplayResult, ReplayAttemptRecord, replay_pack_4bucket,
+    replay_pack_4bucket_with_windows, replay_rule, replay_rule_with_windows,
+};
 pub use request::{
     ActorKind, AssuranceHints, CedarRequest, ContextField, CredUseMode, McpRequestHints,
     RequestBuildOptions, SessionFreezeState, SkillRequestMeta, VerificationHints,
@@ -94,6 +102,9 @@ pub use request::{
 };
 pub use request_effects::EffectRequest;
 pub use request_mcp::{default_mcp_approval_rule_ids, mcp_approval_rule_ids};
+pub use schedule::{
+    ScheduleContext, ScheduleWindow, ScheduleWindowCatalog, default_schedule_window_catalog,
+};
 pub use verdict::{VerdictEvalConfig, VerdictEvalOutput, resolve_verdict};
 pub use views::{
     AdvancedRuleAst, PrincipalFilter, RecursionFilter, RuleAnnotations, SimpleRuleView,
@@ -119,7 +130,7 @@ pub enum PolicyError {
     ValidationFailed { rule_id: String, detail: String },
     #[error("GRDR-POL-0005: failed to build Cedar request: {detail}")]
     RequestBuildFailed { detail: String },
-    #[error("GRDR-POL-0006: layer `{layer}` violated locked ceiling on `{rule_id}`: {detail}")]
+    #[error("GRDR-POL-0006: layer `{layer}` violated policy hierarchy on `{rule_id}`: {detail}")]
     LayerViolation {
         layer: String,
         rule_id: String,
@@ -141,6 +152,8 @@ pub enum PolicyError {
     LimitsUnavailable {
         source: grdr_schema::limits::LimitsError,
     },
+    #[error("GRDR-POL-0013: invalid schedule window `{window}`: {detail}")]
+    ScheduleInvalid { window: String, detail: String },
 }
 
 pub struct ReceiptDigestInput<'a> {
@@ -497,6 +510,8 @@ fn build_receipt(
 mod compile_down_fixture_tests;
 #[cfg(test)]
 mod engine_session_cap_tests;
+#[cfg(test)]
+mod schedule_tests;
 #[cfg(test)]
 mod tests_mcp_approval;
 #[cfg(test)]
