@@ -186,24 +186,28 @@ fn evaluate_decide_or_floor(
         now,
     ) {
         Ok(receipt) => Ok(receipt),
-        Err(RoundError::Unreachable(daemon_err)) => {
+        Err(RoundError::Unreachable(_)) => {
             let protected = profile == Profile::Protected;
-            if let Some(receipt) =
-                evaluate_signed_floor(attempt, state_dir, protected, &daemon_err, now)
-            {
+            if let Some(receipt) = evaluate_signed_floor(attempt, state_dir, protected, now) {
                 return Ok(receipt);
             }
             Ok(synthetic_deny_receipt(
                 attempt,
                 "proxy.fail-closed",
-                &format!("daemon unreachable ({daemon_err}); signed floor missing or invalid"),
+                &grdr_messages::format_offline_floor_unavailable_reason(
+                    grdr_messages::GENERATED_BRAND_NAME,
+                    crate::CODE_PROXY_DEGRADED,
+                ),
                 now,
             ))
         }
-        Err(RoundError::FailClosed(reason)) => Ok(synthetic_deny_receipt(
+        Err(RoundError::FailClosed(_reason)) => Ok(synthetic_deny_receipt(
             attempt,
             "proxy.fail-closed",
-            &format!("GRDR-PROXY-0006: fail-closed IPC refusal: {reason}"),
+            &grdr_messages::format_protection_stopped_reason(
+                grdr_messages::GENERATED_BRAND_NAME,
+                crate::CODE_PROXY_DEGRADED,
+            ),
             now,
         )),
     }
