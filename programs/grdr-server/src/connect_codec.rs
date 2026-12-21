@@ -378,7 +378,8 @@ pub(crate) fn decode_payload_with_options<M: Message + MessageName + Deserialize
 ) -> Result<M, ApiError> {
     match encoding {
         WireEncoding::Json | WireEncoding::ConnectJson => {
-            decode_proto3_json_slice(payload, json_opts).map_err(|e| {
+            let bounded = json_opts.with_max_bytes(json_opts.max_bytes.min(max_body_bytes));
+            decode_proto3_json_slice(payload, bounded).map_err(|e| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
                     "INVALID_JSON_PAYLOAD",
@@ -517,6 +518,20 @@ mod tests {
         assert!(
             size_err_dbg.contains("INVALID_PROTO_PAYLOAD"),
             "unexpected error: {size_err_dbg}"
+        );
+
+        let oversized_json = format!(r#"{{"id":"{}"}}"#, "x".repeat(64));
+        let json_size_err = decode_payload_with_options::<GetSessionRequest>(
+            WireEncoding::Json,
+            oversized_json.as_bytes(),
+            ProtoJsonOptions::server_pre_941_compat().with_max_depth(16),
+            32,
+        )
+        .expect_err("JSON payload exceeding max_body_bytes must be rejected");
+        let json_size_dbg = format!("{json_size_err:?}");
+        assert!(
+            json_size_dbg.contains("INVALID_JSON_PAYLOAD"),
+            "unexpected error: {json_size_dbg}"
         );
     }
 

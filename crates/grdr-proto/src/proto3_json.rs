@@ -15,9 +15,11 @@ use crate::descriptor_schema::{
     DescriptorSchema, FieldSchema, embedded_schema, is_well_known_freeform_object,
     is_well_known_non_object, strip_leading_dot,
 };
-use crate::proto3_json_scan::scan_json_bytes;
+use crate::proto3_json_scan::parse_json_bytes;
 
+pub const DEFAULT_MAX_JSON_BYTES: usize = 10_485_760;
 pub const DEFAULT_MAX_JSON_DEPTH: usize = 64;
+pub const DEFAULT_MAX_JSON_COLLECTION_ITEMS: usize = 4_096;
 
 /// Controls proto3 JSON strictness during request decoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +29,9 @@ pub struct ProtoJsonOptions {
     /// Decode an enum name this build does not know as the field default (repeated entries are
     /// dropped) instead of failing, so an older client survives an additive server enum value.
     pub ignore_unknown_enum_values: bool,
+    pub max_bytes: usize,
     pub max_depth: usize,
+    pub max_collection_items: usize,
 }
 
 /// Error returned when a JSON payload violates proto3 JSON mapping rules.
@@ -63,7 +67,9 @@ impl ProtoJsonOptions {
             reject_unknown_fields: true,
             reject_legacy_wire_enums: true,
             ignore_unknown_enum_values: false,
+            max_bytes: DEFAULT_MAX_JSON_BYTES,
             max_depth: DEFAULT_MAX_JSON_DEPTH,
+            max_collection_items: DEFAULT_MAX_JSON_COLLECTION_ITEMS,
         }
     }
 
@@ -76,7 +82,9 @@ impl ProtoJsonOptions {
             reject_unknown_fields: true,
             reject_legacy_wire_enums: false,
             ignore_unknown_enum_values: false,
+            max_bytes: DEFAULT_MAX_JSON_BYTES,
             max_depth: DEFAULT_MAX_JSON_DEPTH,
+            max_collection_items: DEFAULT_MAX_JSON_COLLECTION_ITEMS,
         }
     }
 
@@ -89,13 +97,27 @@ impl ProtoJsonOptions {
             reject_unknown_fields: false,
             reject_legacy_wire_enums: false,
             ignore_unknown_enum_values: true,
+            max_bytes: DEFAULT_MAX_JSON_BYTES,
             max_depth: DEFAULT_MAX_JSON_DEPTH,
+            max_collection_items: DEFAULT_MAX_JSON_COLLECTION_ITEMS,
         }
+    }
+
+    /// Overrides the maximum input JSON byte length.
+    pub const fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes;
+        self
     }
 
     /// Overrides the JSON container nesting depth limit.
     pub const fn with_max_depth(mut self, max_depth: usize) -> Self {
         self.max_depth = max_depth;
+        self
+    }
+
+    /// Overrides the maximum number of keys per JSON object or items per JSON array.
+    pub const fn with_max_collection_items(mut self, max_collection_items: usize) -> Self {
+        self.max_collection_items = max_collection_items;
         self
     }
 }
@@ -106,9 +128,15 @@ impl Default for ProtoJsonOptions {
     }
 }
 
-/// Validates JSON syntax, rejects empty payloads and duplicate keys, and enforces `max_depth`.
+/// Validates JSON syntax, UTF-8, byte size, duplicate keys, collection limits, and `max_depth`.
 pub fn validate_json_bytes(bytes: &[u8], max_depth: usize) -> Result<(), ProtoJsonError> {
-    scan_json_bytes(bytes, max_depth)
+    parse_json_bytes(
+        bytes,
+        DEFAULT_MAX_JSON_BYTES,
+        max_depth,
+        DEFAULT_MAX_JSON_COLLECTION_ITEMS,
+    )
+    .map(|_| ())
 }
 
 /// Validates and decodes a generated `buffa` message from canonical proto3 JSON bytes.
@@ -119,10 +147,19 @@ pub fn decode_proto3_json_slice<M>(
 where
     M: Message + MessageName + DeserializeOwned,
 {
-    scan_json_bytes(bytes, opts.max_depth)?;
+    if bytes.len() > opts.max_bytes {
+        return Err(ProtoJsonError::MalformedJson(format!(
+            "JSON payload exceeds maximum size of {} bytes",
+            opts.max_bytes
+        )));
+    }
+    let mut val = parse_json_bytes(
+        bytes,
+        opts.max_bytes,
+        opts.max_depth,
+        opts.max_collection_items,
+    )?;
     let schema = embedded_schema()?;
-    let mut val: Value =
-        serde_json::from_slice(bytes).map_err(|e| ProtoJsonError::MalformedJson(e.to_string()))?;
 
     let msg_fqn = strip_leading_dot(M::FULL_NAME);
     if val.is_null() {
@@ -516,5 +553,79 @@ mod tests {
             );
             assert!(err.to_string().contains("GRDR-PROTO-0007"));
         }
+    }
+
+    #[test]
+    fn enforces_max_bytes_collection_items_utf8_and_malformed_json() {
+        let payload = br#"{"id":"sess-1"}"#;
+        let err = decode_proto3_json_slice::<crate::api::activity::GetSessionRequest>(
+            payload,
+            ProtoJsonOptions::strict().with_max_bytes(payload.len().saturating_sub(1)),
+        )
+        .expect_err("oversized payload must be rejected");
+        assert!(matches!(err, ProtoJsonError::MalformedJson(_)));
+        assert!(
+            decode_proto3_json_slice::<crate::api::activity::GetSessionRequest>(
+                payload,
+                ProtoJsonOptions::strict().with_max_bytes(payload.len()),
+            )
+            .is_ok()
+        );
+
+        let deep = format!("{}{}", "[".repeat(5), "]".repeat(5));
+        assert_eq!(
+            parse_json_bytes(deep.as_bytes(), 128, 4, 16),
+            Err(ProtoJsonError::DepthExceeded(4))
+        );
+
+        let too_many_items = br#"{"toolNames":["a","b","c"]}"#;
+        assert!(matches!(
+            parse_json_bytes(too_many_items, 128, 8, 2),
+            Err(ProtoJsonError::MalformedJson(_))
+        ));
+        let too_many_keys = br#"{"a":1,"b":2,"c":3}"#;
+        assert!(matches!(
+            parse_json_bytes(too_many_keys, 128, 8, 2),
+            Err(ProtoJsonError::MalformedJson(_))
+        ));
+        assert!(matches!(
+            parse_json_bytes(br#"{"a":1}"#, 128, 8, 0),
+            Err(ProtoJsonError::MalformedJson(_))
+        ));
+
+        for bad in [
+            b"\xff\xfe".as_slice(),
+            br#"{"id":"\xff"}"#.as_slice(),
+            br#"{"id":"a",}"#.as_slice(),
+            br#"{"id":"a"} trailing"#.as_slice(),
+            br#"{"n":01}"#.as_slice(),
+            br#"{"n":1e400}"#.as_slice(),
+            br#"{"s":"\uD83D"}"#.as_slice(),
+            br#"{"a":[1,]}"#.as_slice(),
+            b"   ".as_slice(),
+        ] {
+            assert!(
+                matches!(
+                    parse_json_bytes(bad, 128, 8, 16),
+                    Err(ProtoJsonError::MalformedJson(_))
+                ),
+                "expected MalformedJson for {bad:?}"
+            );
+        }
+
+        let parsed = parse_json_bytes(
+            br#"{"i":-42,"u":18446744073709551615,"f":1.5,"negZero":-0,"emoji":"\uD83D\uDE00","ok":true,"nil":null}"#,
+            256,
+            8,
+            16,
+        )
+        .expect("valid JSON document must parse");
+        assert_eq!(parsed["i"], json!(-42));
+        assert_eq!(parsed["u"], json!(u64::MAX));
+        assert_eq!(parsed["f"], json!(1.5));
+        assert_eq!(parsed["negZero"], json!(0));
+        assert_eq!(parsed["emoji"], json!("\u{1F600}"));
+        assert_eq!(parsed["ok"], json!(true));
+        assert!(parsed["nil"].is_null());
     }
 }
