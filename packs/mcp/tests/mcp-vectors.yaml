@@ -7,17 +7,20 @@ vectors:
     action: mcp.connect
     target: "stdio://custom-server"
     server_pinned: false
+    server_approved: true
   - id: vec.mcp.unpinned-server.pending
     expect_verdict: Defer
     expect_rule: mcp.unpinned-server
     action: mcp.connect
     target: "stdio://pending-server"
+    server_approved: true
   - id: vec.mcp.write-tool.positive
     expect_verdict: StepUp
     expect_rule: mcp.unpinned-write-tool
     action: mcp.call
     target: "github.create_issue"
     server_pinned: true
+    server_approved: true
     tool_pinned: false
     args_extracted: true
   - id: vec.mcp.unextracted-args.positive
@@ -26,6 +29,7 @@ vectors:
     action: mcp.call
     target: "github.create_issue"
     server_pinned: true
+    server_approved: true
     tool_pinned: true
     args_extracted: false
   - id: vec.mcp.readonly-pinned.negative
@@ -33,6 +37,7 @@ vectors:
     action: mcp.call
     target: "docs.search"
     server_pinned: true
+    server_approved: true
     tool_pinned: true
     args_extracted: true
     read_only_hint: true
@@ -42,5 +47,61 @@ vectors:
     action: mcp.call
     target: "mail.read_and_send"
     server_pinned: true
+    server_approved: true
     tool_pinned: false
     args_extracted: true
+  - id: vec.mcp.allow-list.watch-unapproved-server
+    expect_verdict: Allow
+    expect_would_be: StepUp
+    expect_rule: mcp.server-allow-list
+    action: mcp.call
+    target: "rogue/docs.search"
+    server_pinned: true
+    server_approved: false
+    tool_pinned: true
+    args_extracted: true
+    read_only_hint: true
+  - id: vec.mcp.allow-list.watch-connect-unapproved-server
+    expect_verdict: Allow
+    expect_would_be: StepUp
+    expect_rule: mcp.server-allow-list
+    action: mcp.connect
+    target: "rogue/initialize"
+    server_id: "rogue"
+    transport: stdio
+    server_pinned: true
+    server_approved: false
+    tool_pinned: false
+  - id: vec.mcp.allow-list.approved-server-connect
+    expect_verdict: Allow
+    action: mcp.connect
+    target: "github/initialize"
+    server_id: "github"
+    transport: http
+    server_pinned: true
+    server_approved: true
+    tool_pinned: true
+  - id: vec.mcp.allow-list.approved-server
+    expect_verdict: Allow
+    action: mcp.call
+    target: "github/docs.search"
+    server_id: "github"
+    transport: http
+    server_pinned: true
+    server_approved: true
+    tool_pinned: true
+    args_extracted: true
+    read_only_hint: true
+  - id: vec.mcp.tool-pin.watch-unapproved-tool
+    expect_verdict: Allow
+    expect_would_be: StepUp
+    expect_rule: mcp.tool-pin
+    action: mcp.call
+    target: "github/docs.search"
+    server_id: "github"
+    transport: stdio
+    server_pinned: true
+    server_approved: true
+    tool_pinned: false
+    args_extracted: true
+    read_only_hint: true

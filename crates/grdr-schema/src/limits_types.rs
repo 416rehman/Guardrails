@@ -43,6 +43,7 @@ pub struct LimitsConfig {
     pub filter: FilterLimits,
     pub model: ModelLimits,
     pub docs: crate::limits_docs::DocsLimits,
+    pub release_tuf: crate::limits_release_tuf::ReleaseTufLimits,
 }
 
 /// Bounds of the `grdr` command line program.
@@ -299,6 +300,9 @@ pub struct PackLimits {
     pub intel_base_max_mb: u32,
     pub intel_daily_segment_max_kb: u32,
     pub max_pack_bundle_mb: u32,
+    pub schedule_windows_per_layer_max: usize,
+    pub schedule_ranges_per_window_max: usize,
+    pub schedule_windows_per_bundle_max: usize,
     pub org_intel_max_kb: u32,
     pub org_intel_max_files: u32,
 }

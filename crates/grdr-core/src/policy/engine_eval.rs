@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Evaluation loop, bounded MODIFY retries, caching, and grant consumption for `Engine`.
 
+use std::sync::Arc;
+
 use grdr_model::eval::{CacheScope, ObligationKind};
 use grdr_model::{ActionAttempt, Grant, GrantScope, Verdict};
 use jiff::Timestamp;
@@ -41,7 +43,9 @@ impl Engine {
         };
         let state_key = options.scoped_session_key(&attempt.session_id).into_owned();
         let lineage = self.resolve_lineage_ids(&state_key, &attempt, &options);
-        self.sync_lineage_from_parent(&state_key, &lineage, now);
+        if !options.dry_run {
+            self.sync_lineage_from_parent(&state_key, &lineage, now);
+        }
         let session_frozen = self.frozen_sessions.contains(&attempt.session_id)
             || self.frozen_sessions.contains(&state_key)
             || lineage
@@ -58,6 +62,7 @@ impl Engine {
             .copied()
             .unwrap_or(0);
         options.label_epoch = label_epoch;
+        options.schedule_windows = Some(Arc::clone(&self.schedule_windows));
         // Include event_seq in cache keys only when a rule reads label_epoch dynamically.
         let session_event_seq = if self.compiled.reads_label_epoch {
             self.sessions.get(&state_key).map_or(0, |s| s.event_seq)
@@ -66,10 +71,15 @@ impl Engine {
         };
         let session_has_active_state =
             self.prepare_session_cache_and_labels(&attempt, &mut options);
+        let schedule_ctx = self
+            .compiled
+            .reads_schedule
+            .then(|| self.schedule_windows.context_at(now));
         let cache_key = verdict_cache_key(
             &self.compiled.effective_hash,
             label_epoch,
             session_event_seq,
+            schedule_ctx.as_ref(),
             &attempt,
             &options,
         );
@@ -88,23 +98,26 @@ impl Engine {
             && !session_frozen
             && !session_has_active_state
             && let Some(cached) = self.verdict_cache.get(&cache_key).cloned()
-            && cached.expires_at > now
+            && cached.valid_from <= now
+            && now < cached.expires_at
             && cached.scope != CacheScope::None
         {
-            self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);
-            if let Some(entry) = self.verdict_cache.get_mut(&cache_key) {
-                entry.last_used_seq = self.cache_lru_counter;
+            if !options.dry_run {
+                self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);
+                if let Some(entry) = self.verdict_cache.get_mut(&cache_key) {
+                    entry.last_used_seq = self.cache_lru_counter;
+                }
+                self.record_session_outcome(
+                    &state_key,
+                    lineage.immediate_parent_scoped.as_deref(),
+                    lineage.root_scoped.as_deref(),
+                    &attempt,
+                    options.content_sha256.as_deref(),
+                    cached.verdict,
+                    label_epoch,
+                    now,
+                );
             }
-            self.record_session_outcome(
-                &state_key,
-                lineage.immediate_parent_scoped.as_deref(),
-                lineage.root_scoped.as_deref(),
-                &attempt,
-                options.content_sha256.as_deref(),
-                cached.verdict,
-                label_epoch,
-                now,
-            );
             let receipt = build_receipt(
                 &attempt,
                 cached.verdict,
@@ -325,7 +338,8 @@ impl Engine {
                 now,
             );
         }
-        if options.eligible_grant_ids.is_none()
+        if !options.dry_run
+            && options.eligible_grant_ids.is_none()
             && resolved.verdict == Verdict::Allow
             && !resolved.consumed_grant_ids.is_empty()
             && self
@@ -342,7 +356,8 @@ impl Engine {
                 now,
             );
         }
-        if merged.declassification_consumed
+        if !options.dry_run
+            && merged.declassification_consumed
             && resolved.verdict == Verdict::Allow
             && let Some(sess) = self.sessions.get_mut(&state_key)
         {
@@ -358,16 +373,18 @@ impl Engine {
                 now.as_millisecond(),
             );
         }
-        self.record_session_outcome(
-            &state_key,
-            lineage.immediate_parent_scoped.as_deref(),
-            lineage.root_scoped.as_deref(),
-            &attempt,
-            options.content_sha256.as_deref(),
-            resolved.verdict,
-            label_epoch,
-            now,
-        );
+        if !options.dry_run {
+            self.record_session_outcome(
+                &state_key,
+                lineage.immediate_parent_scoped.as_deref(),
+                lineage.root_scoped.as_deref(),
+                &attempt,
+                options.content_sha256.as_deref(),
+                resolved.verdict,
+                label_epoch,
+                now,
+            );
+        }
 
         let modified_attempt = if resolved.verdict == Verdict::Modify {
             resolved.transform.take().map(|t| {
@@ -398,7 +415,8 @@ impl Engine {
             .obligations
             .iter()
             .any(|o| o.kind != ObligationKind::Receipt);
-        let cacheable = resolved.verdict == Verdict::Allow
+        let cacheable = !options.dry_run
+            && resolved.verdict == Verdict::Allow
             && !has_local_grant
             && receipt.grant_id.is_none()
             && resolved.consumed_grant_ids.is_empty()

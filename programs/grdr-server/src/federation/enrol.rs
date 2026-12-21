@@ -19,8 +19,8 @@ use super::runtime::{
     console_caller,
 };
 use super::types::{
-    EnrolledDeviceRecord, EnrolmentOrigin, FedError, FederationState, ServerEnrolmentState,
-    fleet_key_error,
+    EnrolledDeviceRecord, EnrolmentOrigin, FedError, FederationState, KeyProtectionGrade,
+    ServerEnrolmentState, fleet_key_error,
 };
 
 #[derive(Debug, Deserialize)]
@@ -188,6 +188,10 @@ pub async fn admit_deployment_key(
             deployment_key_id: req.deployment_key_id,
         },
         key_id: cert.as_ref().map(|c| c.key_id.clone()),
+        key_protection: KeyProtectionGrade::File,
+        hardware_key_b64: None,
+        hardware_serial_hmac: None,
+        hardware_udid_hmac: None,
         enrolled_at: now,
     };
 

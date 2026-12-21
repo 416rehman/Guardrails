@@ -18,6 +18,8 @@ use crate::limits_parse::{
 };
 pub use crate::limits_proxy_mitm::EndpointProxyMitmLimits;
 use crate::limits_proxy_mitm::parse_proxy_mitm;
+pub use crate::limits_release_tuf::ReleaseTufLimits;
+use crate::limits_release_tuf::parse_release_tuf;
 pub use crate::limits_response_scan::ResponseScanLimits;
 use crate::limits_server::parse_server;
 pub use crate::limits_session::EndpointSessionLimits;
@@ -61,6 +63,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         filter: crate::limits_filter::parse_filter_limits(&sections)?,
         model: parse_model(&sections)?,
         docs: crate::limits_docs::parse_docs(&sections)?,
+        release_tuf: parse_release_tuf(&sections)?,
     };
     validate_limits(&cfg)?;
     Ok(cfg)
@@ -184,6 +187,9 @@ fn parse_packs(sections: &SectionMap<'_>) -> Result<PackLimits, LimitsError> {
         intel_base_max_mb: req_u32(sections, s, "intel_base_max_mb")?,
         intel_daily_segment_max_kb: req_u32(sections, s, "intel_daily_segment_max_kb")?,
         max_pack_bundle_mb: req_u32(sections, s, "max_pack_bundle_mb")?,
+        schedule_windows_per_layer_max: req_usize(sections, s, "schedule_windows_per_layer_max")?,
+        schedule_ranges_per_window_max: req_usize(sections, s, "schedule_ranges_per_window_max")?,
+        schedule_windows_per_bundle_max: req_usize(sections, s, "schedule_windows_per_bundle_max")?,
         org_intel_max_kb: req_u32(sections, s, "org_intel_max_kb")?,
         org_intel_max_files: req_u32(sections, s, "org_intel_max_files")?,
     })

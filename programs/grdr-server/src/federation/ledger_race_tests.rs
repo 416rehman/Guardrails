@@ -38,8 +38,8 @@ use crate::federation::types::FedError;
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
 
-use super::attestation::attestation_binding;
-use super::attestation::fixtures::{AkKey, Ca, quote, sign_quote};
+use super::attestation::fixtures::{AkKey, Ca, sign_device_pop, tpm_evidence_json};
+use super::attestation::{attestation_binding, workload_pop_binding};
 use super::ledger_tests::{TempDirGuard, federation_replica, setup_tenant_fixtures};
 use super::runtime::test_limits;
 use super::tests::{dpop_header, send_json, test_security_config};
@@ -574,6 +574,8 @@ fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, _label: &str) -> serde_js
         .expect("id jwt");
     let device_key = SigningKeypair::generate().expect("device key");
     let device_id = device_id_for_key(&device_key.public_key_b64());
+    let pop_binding = workload_pop_binding(&id_jwt, "org-default", &device_key.public_key_b64());
+    let pop_sig = sign_device_pop(&device_key, &pop_binding);
     serde_json::json!({
         "id_token_jwt": id_jwt,
         "claim": {
@@ -591,7 +593,8 @@ fn workload_enrol_body(ring: &TokenKeyRing, jti: &str, _label: &str) -> serde_js
         "device_id": device_id,
         "hostname": "gha-runner",
         "boot_id": "boot_gha",
-        "public_key_b64": device_key.public_key_b64()
+        "public_key_b64": device_key.public_key_b64(),
+        "device_pop_signature_b64": pop_sig
     })
 }
 
@@ -665,13 +668,14 @@ async fn hardware_enrol_body(app: &axum::Router, ca: &Ca, _label: &str) -> serde
     let device_key = SigningKeypair::generate().expect("device key");
     let device_id = device_id_for_key(&device_key.public_key_b64());
     let ak = ca.tpm_ak(AkKey::Ecdsa, None);
-    let quote_bytes = quote(&attestation_binding(
+    let binding = attestation_binding(
         raw.get(..16).expect("nonce"),
         "org-default",
         HARDWARE_VENDOR,
         &device_key.public_key_b64(),
-    ));
-    let standard = base64::engine::general_purpose::STANDARD;
+    );
+    let evidence = tpm_evidence_json(&AkKey::Ecdsa, &ak, &binding);
+    let pop_sig = sign_device_pop(&device_key, &binding);
     serde_json::json!({
         "trust_domain": "org-default",
         "device_id": device_id,
@@ -679,13 +683,9 @@ async fn hardware_enrol_body(app: &axum::Router, ca: &Ca, _label: &str) -> serde
         "boot_id": "boot_hw",
         "hardware_vendor": HARDWARE_VENDOR,
         "public_key_b64": device_key.public_key_b64(),
+        "device_pop_signature_b64": pop_sig,
         "challenge": challenge,
-        "attestation_evidence": serde_json::json!({
-            "ak_chain_b64": ak.chain_der.iter().map(|der| standard.encode(der)).collect::<Vec<_>>(),
-            "quote_b64": standard.encode(&quote_bytes),
-            "signature_b64": standard.encode(sign_quote(&AkKey::Ecdsa, &ak.key, &quote_bytes)),
-        })
-        .to_string()
+        "attestation_evidence": evidence
     })
 }
 

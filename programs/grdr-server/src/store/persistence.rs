@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::AeadKey;
 use grdr_lake::LakeStore;
 use grdr_model::CodedError;
@@ -18,6 +17,7 @@ use grdr_server_config::dir_lock::DirLock;
 use grdr_server_config::state_layout::EMBEDDED_ORG_ID;
 
 use super::adapters::{ServerBus, ServerOperatorKv, ServerRelational};
+use super::lake_blobs::LakeBlobs;
 
 #[path = "persistence_keys.rs"]
 mod keys;
@@ -53,7 +53,8 @@ pub(crate) struct EmbeddedStorage {
     operator_kv: ServerOperatorKv,
     bus: Arc<ServerBus>,
     jobs: Arc<dyn JobPort + Send + Sync>,
-    lake: LakeStore<FilesystemBlobStore>,
+    lake: LakeStore<LakeBlobs>,
+    blobs_dir: Option<PathBuf>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
     _dir_lock: DirLock,
@@ -123,6 +124,11 @@ impl EmbeddedStorage {
         }
     }
 
+    /// The local folder event lake blobs live in, or `None` when backed by an S3 bucket.
+    pub(crate) fn blobs_dir(&self) -> Option<&Path> {
+        self.blobs_dir.as_deref()
+    }
+
     pub(crate) fn jobs_port(&self) -> Arc<dyn JobPort + Send + Sync> {
         Arc::clone(&self.jobs)
     }
@@ -130,7 +136,7 @@ impl EmbeddedStorage {
     fn open_with_adapters(
         dir_lock: DirLock,
         state_dir: &Path,
-        blobs_dir: &Path,
+        lake_blobs: LakeBlobs,
         adapters: StoreAdapters,
         lease: LeaseConfig,
         lake_kek: AeadKey,
@@ -144,7 +150,7 @@ impl EmbeddedStorage {
         let org = OrgId::new(EMBEDDED_ORG_ID)?;
         let org_ctx = SingleCtx::new(org);
 
-        let lake_blobs = FilesystemBlobStore::open(blobs_dir)?;
+        let blobs_dir = lake_blobs.root_dir().map(Path::to_path_buf);
         let lake = LakeStore::open(
             &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
             lake_blobs,
@@ -160,6 +166,7 @@ impl EmbeddedStorage {
             bus,
             jobs,
             lake,
+            blobs_dir,
             lease,
             _dir_lock: dir_lock,
         })

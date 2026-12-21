@@ -58,7 +58,7 @@ The shim holds a third, smaller copy of the fail-closed rules (the fail-safe tab
 
 ### 2. Cedar schema
 
-Namespace `Grdr`, Cedar 4.14.x (language 4.6) pinned; an upgrade is a trust-core change. The schema is frozen together with the wire format. The schema file is `schema/cedar/v1alpha1.cedarschema`, embedded by layer-0 `grdr_schema::cedar`, and changes by RFC (D-61; RFC 0013, ADR-0053). Cedar has no regex, path type or set quantifier (brief 20), so the schema carries classes, not raw strings.
+Namespace `Grdr`, Cedar 4.14.x (language 4.6) pinned; an upgrade is a trust-core change. The schema is frozen together with the wire format. The schema file is `contracts/cedar/v1alpha2.cedarschema` (`v1alpha2` adds the schedule attributes below and replaced `v1alpha1` outright), embedded by layer-0 `grdr_schema::cedar`, and changes by RFC (D-61; RFC 0013, ADR-0053). Cedar has no regex, path type or set quantifier (brief 20), so the schema carries classes, not raw strings.
 
 **Principals.** `Session` when `actor_kind` is agent, which requires the catalogue entry's `min_attribution_grade` (2 in shared hosts); otherwise `Process` (a human, system or undetermined actor). Below that grade the actor is `undetermined` and each rule class states its handling (R-07). Agent versus human is the principal type. A `Session` is in its `AgentInstance`, which is in its `Agent`, `Device` and `Group`, so `principal in Grdr::Agent::"claude-code"` or `principal in Grdr::Group::"platform"` scopes a rule to an agent type or a group.
 
@@ -94,7 +94,7 @@ The principal-side entities (`Organisation`, `Group`, `User`, `Device`, `AgentIn
 
 The engine derives a `data.flow` request whenever the analysers place a concrete action in a default sink class (D-28): `egress-outside-profile`, `push-outside-org`, `pkg.publish`, `message.send`, `mcp-unpinned-write`, `llm-non-tenant`. It is evaluated in the same decision as the concrete action, both must pass, and the receipt names both. A caller can neither raise nor suppress it.
 
-All Cedar context records and fields are required in `v1alpha1.cedarschema`. A field the control point or analyser cannot supply takes its typed neutral value (`[]` for `Set<String>`, `false` for `Bool`, `0` for `Long`, `""` for `String`, `{}` for `ScheduleContext`) in Cedar `Context` and is recorded by its `ContextField` in engine-side `CedarRequest::absent`, or in `CedarRequest::pending` if the core expects it within a bound; `absent` and `pending` are engine-side `BTreeSet<ContextField>` sets on `CedarRequest`, never Cedar context attributes, so policy rules cannot branch on them directly and section 4 uses both (RFC 0013). `verified: false` marks a cloud account or model tenant that could not be established, for example without plaintext (D-16), and when `attribution` is absent, `grade` takes neutral `0` and `actor_kind` takes `""`.
+All Cedar context records and fields are required in `v1alpha2.cedarschema`. A field the control point or analyser cannot supply takes its typed neutral value (`[]` for `Set<String>`, `false` for `Bool`, `0` for `Long`, `""` for `String`) in Cedar `Context` and is recorded by its `ContextField` in engine-side `CedarRequest::absent`, or in `CedarRequest::pending` if the core expects it within a bound; `absent` and `pending` are engine-side `BTreeSet<ContextField>` sets on `CedarRequest`, never Cedar context attributes, so policy rules cannot branch on them directly and section 4 uses both (RFC 0013). `verified: false` marks a cloud account or model tenant that could not be established, for example without plaintext (D-16), and when `attribution` is absent, `grade` takes neutral `0` and `actor_kind` takes `""`.
 
 **Common context** on every action:
 
@@ -107,9 +107,20 @@ All Cedar context records and fields are required in `v1alpha1.cedarschema`. A f
 | `assurance: { visibility, control, tamper: Long, fail_closed: Bool }` | The assurance record for this device, instance and action class, as ranks: control is none 0, request 1, scoped-boundary 2, mandatory-boundary 3; visibility 0 to 3; tamper 0 to 2; `fail_closed` is `on_failure: closed`. Policy never reads the AL label |
 | `facts: Set<String>` | Deterministic analyser facts not tied to the resource, such as `exec.opaque`, `flag.bypass-permissions`. Heuristic and model results never enter the request (P2) |
 | `control_point: String` | Which control point asked |
-| `schedule: ScheduleContext` | Reserved empty required record (`ScheduleContext = {}`) populated as `{}` in `v1alpha1` |
+| `schedule: ScheduleContext` | `{ window_tags: Set<String>, utc_hour: Long, utc_weekday: Long, in_maintenance: Bool }`, derived from the decision timestamp and the schedule windows only (below) |
 
-There is no clock in context. Time lives in grant expiry and label decay, which keeps evaluation cacheable and replay exact. The required `schedule: ScheduleContext` field (`ScheduleContext = {}`, always `{}` in `v1alpha1`) is the reserved seam for time-of-day rules; adding schedule attributes later requires a schema version bump (`v1alpha2`).
+There is no clock in context. The engine never reads a wall clock: `schedule` is a pure function of the timestamp the engine is given (the decision time `now`, which the receipt records as `decided_at`) and the schedule window catalogue, so replaying a receipt rebuilds the same record and the same verdict at any later date.
+
+**Schedule windows (P14).** `utc_hour` is 0 to 23, `utc_weekday` is the ISO weekday (Monday 1 to Sunday 7), `window_tags` holds the name of every window active at that instant and `in_maintenance` is true when an active window is a maintenance window. A rule gates on a name, for example `!context.schedule.window_tags.contains("business-hours")`; no hours, zone or window name is in Rust. Windows are data in `grdr.schedule-windows.v1` lists (`packs/lists/schedule-windows.yaml` ships `business-hours`, Monday to Friday 09:00 to 17:00 UTC, and an empty `change-freeze`):
+
+| Kind | Fields | Active when |
+|---|---|---|
+| `recurring` (default) | `timezone` (`UTC`, a fixed offset `+HH:MM`, or an IANA name; default `UTC`), `days` (`mon` to `sun`), `start` and `end` (`HH:MM`, `end` up to `24:00`; an `end` before `start` crosses midnight into the next day) | the local time lies in `[start, end)` on a listed day (or the carried-over part of the previous listed day) |
+| `maintenance` | `ranges`: RFC 3339 `from` and `to` | the instant lies in `[from, to)`; also sets `in_maintenance` |
+
+An IANA zone is resolved to its rules once, when the catalogue is parsed; evaluation never touches a time zone database, and a catalogue that names a zone the host cannot resolve is refused (`GRDR-POL-0013`). The shipped list is the baseline; each layer of a policy bundle may carry more windows, signed with the bundle (they are part of the bundle hash and the effective hash). Only the organisation layer may replace a shipped window, and no layer may redefine a window an earlier layer already owns, so a narrower layer cannot move the hours a wider rule relies on (`GRDR-POL-0006`).
+
+**Caching.** A rule that reads `context.schedule` can change its verdict when the active windows change or the UTC hour rolls over. An engine verdict cache entry for such a bundle therefore expires at the first instant after it was made at which the schedule context differs, or at the usual cache lifetime, whichever is earlier. A bundle with no rule reading `context.schedule` keeps the usual lifetime. The replay functions rebuild the context from each recorded attempt's timestamp; `replay_pack_4bucket_with_windows` takes the organisation's windows, `replay_pack_4bucket` uses the shipped ones.
 
 **Analysers.** `grdr-analyze` has five engines: path classifier, host classifier, command classifier over canonical argv, MCP argument extractor keyed by tool-manifest hash, and cloud-request classifier (AWS account from the request signature, Entra tenant from a verified token, GCP project header; brief 02). Their vocabularies are pack lists. A list has a type, a class name such as `cred-store` or `org.mcp-approved`, and a polarity, `protect` or `allow`. A reference is protective when it is positive in `when` or negated in `unless`, and permissive when it is positive in `unless` or negated in `when`. Lint rejects a reference that contradicts the list's polarity, which is what makes growing a `protect` list and shrinking an `allow` list always narrowing. Lint allows `like` only on identifier fields of at most 64 characters. Intelligence adds the list types `package-key`, `artefact-key` and `host`, `protect` polarity only, marked `managed_by: feed`; their entries come from the signed intel pack and their semantics are 14's (sections 1 and 5).
 
@@ -229,10 +240,10 @@ when { context.command.classes.contains("infra-teardown") };
 forbid (principal is Grdr::Session, action == Grdr::Action::"exec", resource)
 when { context.facts.contains("exec.opaque") && context.assurance.control < 2 };
 
-// 7. MCP default-deny with an allow-list.
+// 7. MCP default-deny with an allow-list (local digest pin is checked separately by mcp.unpinned-server).
 @id("mcp.server-allow-list") @class("out-of-boundary")
-forbid (principal, action == Grdr::Action::"mcp.connect", resource is Grdr::McpServer)
-unless { resource.identity_pinned && resource.classes.contains("org.mcp-approved") };
+forbid (principal, action in [Grdr::Action::"mcp.connect", Grdr::Action::"mcp.call"], resource)
+unless { resource.classes.contains("org.mcp-approved") };
 
 // 8. MCP tool pinning.
 @id("mcp.tool-pin") @class("out-of-boundary")
@@ -575,7 +586,7 @@ Section 16 lists the properties and their oracles. In addition:
 ## Work breakdown
 
 **E1 Schema and core evaluation**
-- E1.1 `v1alpha1.cedarschema` and request builders for all fifteen actions. Accept: every policy in section 5 validates strictly; builders fuzz without panic.
+- E1.1 `v1alpha2.cedarschema` (was `v1alpha1`) and request builders for all fifteen actions. Accept: every policy in section 5 validates strictly; builders fuzz without panic.
 - E1.2 Verdict derivation and degradation with `grdr-policy-ref`. Accept: zero mismatches over 10 million generated cases; each table row has a named test.
 - E1.3 S-15 benchmark harness. Accept: published numbers for both reference machines; pass, or a slicing proposal.
 - E1.4 Analysers with vocabulary tables. Accept: a new path class takes effect from a pack with no rebuild.

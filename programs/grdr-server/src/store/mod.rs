@@ -10,6 +10,8 @@ pub(crate) mod browser_demo;
 mod connect;
 #[cfg(any(test, feature = "demo-seed"))]
 pub(crate) mod connect_demo;
+mod connect_installers;
+pub(crate) use connect_installers::InstallerCatalog;
 mod connect_mdm;
 pub(crate) mod connect_mdm_scripts;
 mod connector_ingest;
@@ -21,6 +23,7 @@ mod deployment_credentials;
 pub(crate) mod detection_packs;
 pub(crate) mod device_admission;
 pub(crate) mod device_audit;
+mod integration_suppression;
 pub(crate) use device_audit::AUDIT_ACCESS;
 mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
@@ -31,6 +34,7 @@ mod integrity;
 #[cfg(test)]
 mod integrity_tests;
 pub(crate) mod kv;
+mod lake_blobs;
 pub(crate) mod operations;
 pub(crate) mod operator_ceiling;
 mod operator_realm;
@@ -67,6 +71,7 @@ mod surfaces_holds;
 mod surfaces_operator;
 mod surfaces_operator_helpers;
 mod surfaces_operator_ops;
+mod surfaces_operator_releases;
 mod surfaces_provider;
 #[cfg_attr(
     not(test),
@@ -260,11 +265,13 @@ pub struct AppState {
     pub(crate) device_endpoint: DeviceEndpoint,
 }
 
-/// The origin joining machines use and the private roots that authenticate it, from boot.
+/// The origin joining machines use, the private roots that authenticate it and the installers
+/// the release publishes, from boot.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeviceEndpoint {
     pub(crate) origin: Option<String>,
     pub(crate) tls_anchors: Option<String>,
+    pub(crate) installers: InstallerCatalog,
 }
 
 impl AppState {

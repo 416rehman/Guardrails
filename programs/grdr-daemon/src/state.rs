@@ -643,6 +643,7 @@ mod tests {
             version: "1".to_owned(),
             channel: "local".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -677,6 +678,7 @@ mod tests {
             version: "2".to_owned(),
             channel: "local".to_owned(),
             rules: Vec::new(),
+            declared_reads: Default::default(),
             key_id: None,
             signature: None,
         };
@@ -836,6 +838,7 @@ mod tests {
                 consumed_grant_ids: Vec::new(),
                 authored_records: Vec::new(),
                 approval: None,
+                approval_denied: false,
             };
             let ask_err = crate::decision::commit_outcome_and_queue(
                 &mut guard,

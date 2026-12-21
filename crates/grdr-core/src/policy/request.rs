@@ -3,6 +3,7 @@
 //! Builds schema-validated Cedar 4.x Requests, uncertainty sets, and derived `data.flow` checks.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use cedar_policy::{Entities, Request};
 use grdr_model::{
@@ -15,8 +16,10 @@ use jiff::Timestamp;
 use super::PolicyError;
 use super::compiler::{CompiledRuleMeta, runtime_schema};
 use super::entities::{build_entities, entity_uid, req_err};
-use super::request_ctx::{build_context, populate_uncertainty};
+use super::request_ctx::{ContextSource, build_context, populate_uncertainty};
 use super::request_effects::{EffectRequest, attempt_effects, build_effect_requests};
+pub use super::request_mcp::McpRequestHints;
+use super::schedule::{ScheduleContext, ScheduleWindowCatalog, default_schedule_window_catalog};
 use super::signals::extract_cedar_signals;
 use crate::analyze::pack_lists::default_signal_pattern_catalog;
 use crate::analyze::{classify_target, normalize_attempt_target};
@@ -33,12 +36,15 @@ pub enum ContextField {
     CloudMeta,
     LlmTenant,
     McpServerPin,
+    McpServerApproval,
     McpToolPin,
+    McpWriteCapable,
     McpArgs,
     ChildAgentMeta,
     ConfigClasses,
     UserIdentity,
     TargetClasses,
+    Schedule,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -56,7 +62,7 @@ pub struct AssuranceHints {
     pub fail_closed: bool,
 }
 
-// grdr:allow-s4 orthogonal Cedar Skill entity attributes matching v1alpha1.cedarschema
+// grdr:allow-s4 orthogonal Cedar Skill entity attributes matching v1alpha2.cedarschema
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillRequestMeta {
     pub id: String,
@@ -69,20 +75,12 @@ pub struct SkillRequestMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct McpRequestHints {
-    pub server_pinned: Option<bool>,
-    pub tool_pinned: Option<bool>,
-    pub args_extracted: bool,
-    pub read_only_hint: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VerificationHints {
     pub llm_tenant_verified: bool,
     pub cloud_verified: bool,
 }
 
-// grdr:allow-s4 orthogonal Cedar request build inputs matching v1alpha1.cedarschema
+// grdr:allow-s4 orthogonal Cedar request build inputs matching v1alpha2.cedarschema
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestBuildOptions {
     pub identity_mode: IdentityMode,
@@ -135,6 +133,10 @@ pub struct RequestBuildOptions {
     pub content_sha256: Option<String>,
     /// Additional deterministic enforcing labels resolved outside `session_state` (for example shared written files).
     pub extra_session_labels: BTreeSet<String>,
+    /// Schedule windows the decision time is resolved against; the shipped catalogue when unset.
+    pub schedule_windows: Option<Arc<ScheduleWindowCatalog>>,
+    /// When true, evaluate without mutating session state, grants, lineage, or verdict cache.
+    pub dry_run: bool,
 }
 
 #[derive(Debug)]
@@ -228,6 +230,8 @@ impl Default for RequestBuildOptions {
             egress_payload: None,
             content_sha256: None,
             extra_session_labels: BTreeSet::new(),
+            schedule_windows: None,
+            dry_run: false,
         }
     }
 }
@@ -246,6 +250,16 @@ impl RequestBuildOptions {
     pub fn effective_llm_tenant_verified(&self, attempt: &ActionAttempt) -> bool {
         proxy_bool_attribute(attempt, "tenant.verified")
             .unwrap_or(self.verification.llm_tenant_verified)
+    }
+
+    pub(crate) fn schedule_context_at(
+        &self,
+        at: Timestamp,
+    ) -> Result<ScheduleContext, PolicyError> {
+        match &self.schedule_windows {
+            Some(catalog) => Ok(catalog.context_at(at)),
+            None => Ok(default_schedule_window_catalog()?.context_at(at)),
+        }
     }
 
     #[must_use]
@@ -331,15 +345,16 @@ pub fn build_cedar_request_with_options(
         graph.session_uid.clone()
     };
 
-    let ctx_grants = build_context(
+    let schedule = opts.schedule_context_at(now)?;
+    let source = ContextSource {
         attempt,
-        analysis.command_status,
-        &signals,
+        command_status: analysis.command_status,
+        signals: &signals,
         session_state,
-        &granted_rule_ids,
         opts,
-        attempt.action_class,
-    )?;
+        schedule: &schedule,
+    };
+    let ctx_grants = build_context(&source, &granted_rule_ids, attempt.action_class)?;
     let request = Request::new(
         principal_uid.clone(),
         action_uid.clone(),
@@ -353,15 +368,7 @@ pub fn build_cedar_request_with_options(
         None
     } else {
         let empty = BTreeSet::new();
-        let ctx_none = build_context(
-            attempt,
-            analysis.command_status,
-            &signals,
-            session_state,
-            &empty,
-            opts,
-            attempt.action_class,
-        )?;
+        let ctx_none = build_context(&source, &empty, attempt.action_class)?;
         Some(
             Request::new(
                 principal_uid,
@@ -375,15 +382,8 @@ pub fn build_cedar_request_with_options(
     };
 
     let effects = attempt_effects(attempt, &analysis);
-    let effect_requests = build_effect_requests(
-        attempt,
-        &effects,
-        packs,
-        session_state,
-        &granted_rule_ids,
-        opts,
-        schema,
-    )?;
+    let effect_requests =
+        build_effect_requests(&effects, packs, &source, &granted_rule_ids, schema)?;
 
     let signal_cat =
         default_signal_pattern_catalog().map_err(|detail| PolicyError::RequestBuildFailed {
@@ -396,15 +396,7 @@ pub fn build_cedar_request_with_options(
             .any(|c| signal_cat.sink_classes.iter().any(|s| s == c));
     let (data_flow_request, data_flow_request_without_grants) = if has_data_flow {
         let df_action = entity_uid("Grdr::Action", ActionClass::DataFlow.as_str())?;
-        let df_ctx = build_context(
-            attempt,
-            analysis.command_status,
-            &signals,
-            session_state,
-            &granted_rule_ids,
-            opts,
-            ActionClass::DataFlow,
-        )?;
+        let df_ctx = build_context(&source, &granted_rule_ids, ActionClass::DataFlow)?;
         let df_req = Request::new(
             graph.session_uid.clone(),
             df_action.clone(),
@@ -417,15 +409,7 @@ pub fn build_cedar_request_with_options(
             None
         } else {
             let empty = BTreeSet::new();
-            let df_ctx_none = build_context(
-                attempt,
-                analysis.command_status,
-                &signals,
-                session_state,
-                &empty,
-                opts,
-                ActionClass::DataFlow,
-            )?;
+            let df_ctx_none = build_context(&source, &empty, ActionClass::DataFlow)?;
             Some(
                 Request::new(
                     graph.session_uid,
