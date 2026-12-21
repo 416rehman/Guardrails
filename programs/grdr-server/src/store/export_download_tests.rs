@@ -245,11 +245,11 @@ async fn stream_records(state: &AppState, org: &str) -> Vec<Value> {
         .collect()
 }
 
-fn with_uid<'a>(events: &'a [Value], uid: &str) -> &'a Value {
+fn event_by_id<'a>(events: &'a [Value], event_id: &str) -> &'a Value {
     events
         .iter()
-        .find(|event| event["metadata"]["uid"] == uid)
-        .unwrap_or_else(|| panic!("no event `{uid}`"))
+        .find(|event| event["metadata"]["uid"] == event_id)
+        .unwrap_or_else(|| panic!("expected event missing from output"))
 }
 
 #[tokio::test]
@@ -323,14 +323,16 @@ async fn a_download_and_a_stream_write_the_same_bytes_across_action_classes() {
     let streamed = stream_records(&state, ORG_A).await;
 
     for tag in ["exec", "file", "conn", "http"] {
-        for uid in [
+        for event_id in [
             format!("rcpt-{tag}"),
             format!("fnd-{tag}"),
             format!("aud-{tag}"),
         ] {
-            let from_download = serde_json::to_string(with_uid(&downloaded, &uid)).expect("json");
-            let from_stream = serde_json::to_string(with_uid(&streamed, &uid)).expect("json");
-            assert_eq!(from_download, from_stream, "{uid}");
+            let from_download =
+                serde_json::to_string(event_by_id(&downloaded, &event_id)).expect("json");
+            let from_stream =
+                serde_json::to_string(event_by_id(&streamed, &event_id)).expect("json");
+            assert_eq!(from_download, from_stream, "download and stream differ");
         }
     }
 }
@@ -374,13 +376,16 @@ async fn a_pseudonymous_organisation_masks_users_audit_actors_and_approvers() {
         download(&state, ORG_A).await,
         stream_records(&state, ORG_A).await,
     ] {
-        let rcpt = with_uid(&events, "rcpt-a");
+        let rcpt = event_by_id(&events, "rcpt-a");
         assert_eq!(rcpt["actor"]["user"]["uid"], "prn_a");
-        let aud = with_uid(&events, "aud-a");
+        let aud = event_by_id(&events, "aud-a");
         assert_eq!(aud["actor"]["user"]["uid"], "prn_admin_a");
         assert_eq!(aud["unmapped"]["policy_change"]["approver"], "prn_admin_a");
         let text = aud.to_string();
-        assert!(!text.contains("admin-a@example.test"), "{text}");
+        assert!(
+            !text.contains("admin-a@example.test"),
+            "audit actor email leaked"
+        );
     }
     let jsonl = state
         .org_audit_jsonl(&tenant(ORG_A), ORG_A)
@@ -397,7 +402,7 @@ async fn a_named_organisation_shows_the_person_in_a_download_and_a_stream() {
         download(&state, ORG_A).await,
         stream_records(&state, ORG_A).await,
     ] {
-        let user = &with_uid(&events, "rcpt-a")["actor"]["user"];
+        let user = &event_by_id(&events, "rcpt-a")["actor"]["user"];
         assert_eq!(user["uid"], "usr-a");
         assert_eq!(user["name"], "Person usr-a");
     }
@@ -439,9 +444,15 @@ async fn duplicate_attempt_keys_keep_every_receipt_in_downloads_and_streams() {
 
     let downloaded = download(&state, ORG_A).await;
     let streamed = stream_records(&state, ORG_A).await;
-    for uid in ["rcpt-a", "rcpt-a-second"] {
-        assert_eq!(with_uid(&downloaded, uid)["metadata"]["uid"], uid);
-        assert_eq!(with_uid(&streamed, uid)["metadata"]["uid"], uid);
+    for event_id in ["rcpt-a", "rcpt-a-second"] {
+        assert_eq!(
+            event_by_id(&downloaded, event_id)["metadata"]["uid"],
+            event_id
+        );
+        assert_eq!(
+            event_by_id(&streamed, event_id)["metadata"]["uid"],
+            event_id
+        );
     }
 }
 
@@ -464,12 +475,15 @@ async fn foreign_directory_user_matching_pseudonymous_audit_emits_prn_masked() {
         download(&state, ORG_A).await,
         stream_records(&state, ORG_A).await,
     ] {
-        let aud = with_uid(&events, "aud-a");
+        let aud = event_by_id(&events, "aud-a");
         assert_eq!(aud["actor"]["user"]["uid"], "prn_masked");
         assert_eq!(aud["unmapped"]["policy_change"]["approver"], "prn_masked");
         let text = aud.to_string();
-        assert!(!text.contains("prn_admin_b"), "{text}");
-        assert!(!text.contains("admin-b@example.test"), "{text}");
+        assert!(!text.contains("prn_admin_b"), "foreign pseudonym leaked");
+        assert!(
+            !text.contains("admin-b@example.test"),
+            "foreign email leaked"
+        );
     }
     let jsonl = state
         .org_audit_jsonl(&tenant(ORG_A), ORG_A)
