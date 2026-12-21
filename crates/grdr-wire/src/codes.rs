@@ -41,6 +41,8 @@ pub const CODE_WIRE_IPC_END_OF_STREAM: &str = "GRDR-WIRE-0036";
 pub const CODE_WIRE_IPC_TIMED_OUT: &str = "GRDR-WIRE-0037";
 pub const CODE_WIRE_IPC_IO: &str = "GRDR-WIRE-0038";
 pub const CODE_WIRE_EGRESS_BLOCKED: &str = "GRDR-WIRE-0039";
+pub const CODE_WIRE_NATIVE_FRAME_LIMIT: &str = "GRDR-WIRE-0043";
+pub const CODE_WIRE_NATIVE_FRAME_CODEC: &str = "GRDR-WIRE-0044";
 
 #[cfg(test)]
 mod tests {
@@ -88,6 +90,8 @@ mod tests {
             CODE_WIRE_IPC_TIMED_OUT,
             CODE_WIRE_IPC_IO,
             CODE_WIRE_EGRESS_BLOCKED,
+            CODE_WIRE_NATIVE_FRAME_LIMIT,
+            CODE_WIRE_NATIVE_FRAME_CODEC,
         ] {
             assert!(
                 reg.contains(&format!("{code} =")),
