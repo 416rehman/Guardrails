@@ -764,6 +764,44 @@ fn outbox_key_file_reads_boot_and_env_and_rejects_embedded_or_missing_ha() {
 }
 
 #[test]
+fn the_release_manifest_path_is_a_boot_key_with_file_flag_and_environment_forms() {
+    let no_env = |_: &str| None;
+    let from_file = BootSettings::load_from_str(
+        "[server]\nrelease_manifest = \"release-manifest.json\"\n",
+        std::path::Path::new("/etc/grdr-server/server.toml"),
+        &no_env,
+    )
+    .unwrap()
+    .resolve()
+    .unwrap();
+    assert!(
+        from_file
+            .release_manifest
+            .as_deref()
+            .is_some_and(|path| path.ends_with("release-manifest.json"))
+    );
+
+    let from_env = BootSettings::load_unchecked(None, &|key| {
+        (key == "GRDR_RELEASE_MANIFEST").then(|| "/srv/release-manifest.json".to_owned())
+    })
+    .unwrap()
+    .resolve()
+    .unwrap();
+    assert_eq!(
+        from_env.release_manifest.as_deref(),
+        Some(std::path::Path::new("/srv/release-manifest.json"))
+    );
+    assert!(
+        BootSettings::load_unchecked(None, &no_env)
+            .unwrap()
+            .resolve()
+            .unwrap()
+            .release_manifest
+            .is_none()
+    );
+}
+
+#[test]
 fn cluster_storage_needs_the_operator_database_beside_the_runtime_one() {
     let path = write_file(
         "ha-operator-dsn",

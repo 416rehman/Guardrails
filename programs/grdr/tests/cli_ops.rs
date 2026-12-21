@@ -1608,7 +1608,11 @@ fn spawn_mock_local_approvals_server(
         retry_token: format!("rty_{:032x}", 2u128),
         binding_code: "123abc".to_owned(),
         click_approval: LocalClickApproval::RequiresUserPresence,
+        requested_by: grdr_model::RequesterContainment::Standard,
     };
+    let mut contained = pending.clone();
+    contained.request.id = "apr-0196a3bc400070008000000000000003".to_owned();
+    contained.requested_by = grdr_model::RequesterContainment::Contained;
     let mut denied = pending.clone();
     denied.request.state = ApprovalState::Denied {
         decided_at: jiff::Timestamp::UNIX_EPOCH,
@@ -1620,7 +1624,8 @@ fn spawn_mock_local_approvals_server(
     let handle_req = move |req: grdr_wire::messages::LocalRequestFrame| -> Result<Vec<u8>, String> {
         match LocalCommandKind::try_from(req.kind).map_err(|e| e.to_string())? {
             LocalCommandKind::ListApprovals => {
-                serde_json::to_vec(&vec![pending.clone()]).map_err(|e| e.to_string())
+                serde_json::to_vec(&vec![pending.clone(), contained.clone()])
+                    .map_err(|e| e.to_string())
             }
             LocalCommandKind::GetApproval => {
                 if req.payload != expected_get_payload {
@@ -1860,7 +1865,7 @@ fn verify_approvals_cli_flow() -> Result<(), Box<dyn Error>> {
     let dir = std::env::temp_dir().join(format!("grdr-cli-aprv-{}", uuid::Uuid::now_v7().simple()));
     fs::create_dir_all(&dir)?;
     let id = "apr-0196a3bc400070008000000000000002";
-    let (endpoint, srv) = spawn_mock_local_approvals_server(5)?;
+    let (endpoint, srv) = spawn_mock_local_approvals_server(6)?;
     let run = |args: &[&str]| -> Result<Output, Box<dyn Error>> {
         Ok(Command::new(grdr_bin())
             .args(args)
@@ -1880,8 +1885,33 @@ fn verify_approvals_cli_flow() -> Result<(), Box<dyn Error>> {
     )?;
     let list_doc: serde_json::Value = serde_json::from_slice(&list_json.stdout)?;
     check(
-        list_doc.get("type").and_then(|v| v.as_str()) == Some("approvals.list"),
-        "expected approvals.list envelope",
+        list_doc.get("type").and_then(|v| v.as_str()) == Some("approvals.list")
+            && list_doc
+                .pointer("/data/0/requested_by")
+                .and_then(|v| v.as_str())
+                == Some("standard")
+            && list_doc
+                .pointer("/data/1/requested_by")
+                .and_then(|v| v.as_str())
+                == Some("contained"),
+        "expected approvals.list envelope with requested_by origins",
+    )?;
+
+    let list_plain = run(&["approvals", "list", "--plain"])?;
+    check(
+        list_plain.status.success(),
+        &String::from_utf8_lossy(&list_plain.stderr),
+    )?;
+    let list_text = String::from_utf8_lossy(&list_plain.stdout);
+    let list_lines: Vec<&str> = list_text.lines().collect();
+    check(
+        matches!(
+            list_lines.as_slice(),
+            [first, second]
+                if !first.contains("Sandboxed process")
+                    && second.contains("[Sandboxed process]")
+        ),
+        &format!("unexpected approvals list --plain output: {list_text}"),
     )?;
 
     let show_plain = run(&["approvals", "show", id, "--plain"])?;

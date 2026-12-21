@@ -22,6 +22,8 @@ mod linux_seccheck_stream;
 mod linux_sync;
 #[cfg(target_os = "linux")]
 mod linux_workloads;
+#[cfg(target_os = "windows")]
+mod windows_wsl;
 
 use grdr_model::ActionAttempt;
 #[cfg(not(target_os = "linux"))]
@@ -32,7 +34,7 @@ pub use config::{
     KERNEL_OBJECT_KEY_ID, LinuxKernelConfig, LinuxNodeConfig, LinuxPodConfig, LinuxSensorConfig,
     NoopFindingsSink, OpenDecider, OpenDecisionRequest, SeccheckFrontConfig, SensorHostConfig,
     SensorHostLimits, SensorMode, WindowsEtwConfig, WindowsEtwOverride, WindowsSensorConfig,
-    select_kernel_object_key,
+    WindowsWslConfig, select_kernel_object_key,
 };
 pub use coverage::{
     SensorCoverage, SensorReason, SensorReasonCode, SensorReport, degraded_reason, unrecorded_gaps,
@@ -62,6 +64,8 @@ pub struct SensorHost {
     poll_fault: Option<SensorReason>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     findings_sink: Box<dyn FindingsSink>,
+    #[cfg(target_os = "windows")]
+    wsl: windows_wsl::WslGuests,
 }
 
 impl SensorHost {
@@ -76,6 +80,8 @@ impl SensorHost {
         let setup = linux::linux_setup(&config);
         #[cfg(not(target_os = "linux"))]
         let setup = os_sensor_setup(&config);
+        #[cfg(target_os = "windows")]
+        let wsl = windows_wsl::WslGuests::start(&config);
         Self {
             sensor: setup.sensor,
             baseline: setup.reports,
@@ -83,10 +89,24 @@ impl SensorHost {
             poll_fault: None,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             findings_sink,
+            #[cfg(target_os = "windows")]
+            wsl,
         }
     }
 
+    /// Events of the host sensor, and on Windows up to `max_events` more from WSL2 guests.
     pub fn poll(&mut self, max_events: usize) -> Vec<ActionAttempt> {
+        #[cfg(target_os = "windows")]
+        {
+            let mut attempts = self.poll_os_sensor(max_events);
+            attempts.extend(self.wsl.drain(max_events));
+            attempts
+        }
+        #[cfg(not(target_os = "windows"))]
+        self.poll_os_sensor(max_events)
+    }
+
+    fn poll_os_sensor(&mut self, max_events: usize) -> Vec<ActionAttempt> {
         let Some(sensor) = self.sensor.as_mut() else {
             return Vec::new();
         };
@@ -142,6 +162,12 @@ impl SensorHost {
                     .iter()
                     .flat_map(linux::LinuxOsSensor::runtime_reports),
             );
+            reports
+        };
+        #[cfg(target_os = "windows")]
+        let reports = {
+            let mut reports = reports;
+            reports.extend(self.wsl.reports());
             reports
         };
         reports
