@@ -182,7 +182,10 @@
               "provenance",
               "checksums",
               "kernel-object",
-              "kernel-object-manifest"
+              "kernel-object-manifest",
+              "windows-msixbundle",
+              "app-installer",
+              "windows-test-certificate"
             ]
           },
           "os": { "type": "string", "enum": ["linux", "macos", "windows", "any"] },
@@ -192,6 +195,7 @@
           "size_bytes": { "type": "integer", "minimum": 1 },
           "sigstore_bundle": { "type": "string" },
           "platform_signature_present": { "type": "boolean" },
+          "install_label": { "type": "string", "enum": ["not-installable-without-developer-mode"] },
           "binaries_target": { "type": "boolean" },
           "component": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }
         }

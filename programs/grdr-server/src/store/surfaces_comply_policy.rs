@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use grdr_comply::{
     CaptureLevel, CoApproverQuorumPolicy, NoticeChangeState, PrivacyCeilingProfile,
-    RetentionPreset, format_utc_quarter, schedule_capture_change, validate_works_council_quorum,
+    RetentionPreset, format_utc_quarter, required_quorum_count, schedule_capture_change,
+    validate_works_council_quorum,
 };
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::{AuditEntry, CodedError};
@@ -38,17 +39,20 @@ pub(crate) fn stage_or_complete_downgrade(
 ) -> Result<Option<RetentionStateSummary>, CodedError> {
     let mut staged_summary: Option<RetentionStateSummary> = None;
     let retention_defaults = guard.defaults.config.retention.clone();
+    let mut staged_count = 0usize;
+    let required = required_quorum_count(PrivacyCeilingProfile::WorksCouncil);
     if let Some(comp) = guard.compliance_mut(input.tenant_id) {
         match comp.pending_profile_downgrade.clone() {
             None => {
                 comp.pending_profile_downgrade = Some(PendingProfileDowngrade {
                     target_profile: PrivacyCeilingProfile::Standard,
-                    first_approver: input.actor.to_owned(),
+                    approvers: vec![input.actor.to_owned()],
                     presets: input.presets.to_vec(),
                     override_legal_basis: input.caller_basis.clone(),
                     requested_capture_level: input.requested_capture_str.clone(),
                     requested_at: input.now.to_string(),
                 });
+                staged_count = 1;
                 comp.disclosures.insert(
                     0,
                     DisclosureRecord {
@@ -60,8 +64,9 @@ pub(crate) fn stage_or_complete_downgrade(
                         legal_basis: input.caller_basis.clone().unwrap_or_default(),
                         timestamp: input.now.to_string(),
                         quarter: format_utc_quarter(input.now),
-                        summary: "Staged works-council downgrade pending second co-approver"
-                            .to_owned(),
+                        summary: format!(
+                            "Staged works-council downgrade pending quorum (1/{required})"
+                        ),
                     },
                 );
                 staged_summary = Some(build_retention_summary(
@@ -70,7 +75,7 @@ pub(crate) fn stage_or_complete_downgrade(
                     &retention_defaults,
                 ));
             }
-            Some(pending) => {
+            Some(mut pending) => {
                 if pending.presets.as_slice() != input.presets
                     || pending.override_legal_basis != *input.caller_basis
                     || pending.requested_capture_level != *input.requested_capture_str
@@ -81,14 +86,35 @@ pub(crate) fn stage_or_complete_downgrade(
                         "Submit the exact presets, override_legal_basis, and capture_level staged by the first approver.",
                     ));
                 }
-                let policy = CoApproverQuorumPolicy {
-                    profile: PrivacyCeilingProfile::WorksCouncil,
-                    co_approver_group: comp.co_approver_group.iter().cloned().collect(),
-                };
-                let approvers = vec![pending.first_approver, input.actor.to_owned()];
-                validate_works_council_quorum("profile-downgrade", &approvers, &policy)
-                    .map_err(comply_to_coded)?;
-                comp.pending_profile_downgrade = None;
+                if pending
+                    .approvers
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(input.actor))
+                {
+                    return Err(CodedError::new(
+                        CODE_INVALID_INPUT,
+                        "Duplicate approver: distinct principals are required for works-council downgrade quorum.",
+                        "Have a separate approver co-sign the staged downgrade.",
+                    ));
+                }
+                pending.approvers.push(input.actor.to_owned());
+                if pending.approvers.len() < required {
+                    staged_count = pending.approvers.len();
+                    comp.pending_profile_downgrade = Some(pending);
+                    staged_summary = Some(build_retention_summary(
+                        comp,
+                        input.tenant_id,
+                        &retention_defaults,
+                    ));
+                } else {
+                    let policy = CoApproverQuorumPolicy {
+                        profile: PrivacyCeilingProfile::WorksCouncil,
+                        co_approver_group: comp.co_approver_group.iter().cloned().collect(),
+                    };
+                    validate_works_council_quorum("profile-downgrade", &pending.approvers, &policy)
+                        .map_err(comply_to_coded)?;
+                    comp.pending_profile_downgrade = None;
+                }
             }
         }
     }
@@ -101,9 +127,9 @@ pub(crate) fn stage_or_complete_downgrade(
                 timestamp: input.now,
                 kind: "compliance.retention.downgrade_proposed".to_owned(),
                 actor: input.actor.to_owned(),
-                summary: input.auth.with_confirm_note(
-                    "Proposed works-council privacy downgrade (1/2 co-approver quorum)",
-                ),
+                summary: input.auth.with_confirm_note(format!(
+                    "Proposed works-council privacy downgrade ({staged_count}/{required} co-approver quorum)"
+                )),
                 target: "compliance-retention".to_owned(),
                 org_id: Some(input.tenant_id.to_owned()),
             },

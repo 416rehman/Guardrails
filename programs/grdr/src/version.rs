@@ -12,9 +12,15 @@ use std::process::ExitCode;
 
 use clap::Args;
 use grdr_model::{InstallProfile, UpdateAuthority};
-use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file, verify_open_file_trust};
+use grdr_peer_os::fs_open::{
+    OpenNofollowAccess, is_admin_protected_dir, open_nofollow_file, verify_open_file_trust,
+};
 use grdr_peer_os::win_registry::read_windows_update_authority;
 use grdr_wire::data_dirs::{current_platform, data_dirs};
+use grdr_wire::install_descriptor::{
+    DescriptorState, InstallMethod, has_verified_brand_package_identity, read_descriptor_beside,
+};
+use grdr_wire::install_layout::UpdateAuthorityKind as WireAuthorityKind;
 use grdr_wire::install_settings::{default_update_authority, resolve_update_environment};
 use grdr_wire::peer_auth::Profile as WireProfile;
 use serde::{Deserialize, Serialize};
@@ -306,6 +312,25 @@ pub fn collect_version_report(
     {
         install_cfg.update_authority = Some(from_wire_authority(update_env.authority));
     }
+    if let Ok(exe) = std::env::current_exe() {
+        let descriptor = read_descriptor_beside(&exe);
+        let verified_msix = has_verified_brand_package_identity(
+            grdr_peer_os::win_package::current_package_full_name().as_deref(),
+        );
+        let admin_protected_exe = exe.parent().is_some_and(is_admin_protected_dir);
+        apply_descriptor_authority(
+            profile,
+            &mut install_cfg,
+            registry_auth,
+            descriptor,
+            verified_msix,
+            admin_protected_exe,
+        );
+    } else if profile == InstallProfile::User
+        && let Some(reg) = registry_auth
+    {
+        install_cfg.update_authority = Some(from_wire_authority(reg));
+    }
     let slot_journal = load_slot_journal_summary(profile, state_dir);
     let manifest = load_release_manifest_summary(profile, state_dir);
     let bin_dir = std::env::current_exe()
@@ -381,6 +406,43 @@ pub fn resolve_update_authority(
         return journal.authority;
     }
     from_wire_authority(default_update_authority(profile, current_platform()))
+}
+
+fn apply_descriptor_authority(
+    profile: InstallProfile,
+    install_cfg: &mut LocalInstallConfig,
+    registry_auth: Option<UpdateAuthority>,
+    descriptor: DescriptorState,
+    verified_msix: bool,
+    admin_protected_exe: bool,
+) {
+    match descriptor {
+        DescriptorState::Invalid => {
+            install_cfg.update_authority = Some(UpdateAuthorityKind::Managed);
+        }
+        DescriptorState::Present(declared)
+            if (declared.install_method == InstallMethod::Msix && verified_msix)
+                || (declared.install_method != InstallMethod::Msix && admin_protected_exe) =>
+        {
+            install_cfg.update_authority =
+                Some(from_wire_install_authority(declared.update_authority));
+        }
+        DescriptorState::Absent | DescriptorState::Present(_) => {
+            if profile == InstallProfile::User
+                && let Some(reg) = registry_auth
+            {
+                install_cfg.update_authority = Some(from_wire_authority(reg));
+            }
+        }
+    }
+}
+
+const fn from_wire_install_authority(auth: WireAuthorityKind) -> UpdateAuthorityKind {
+    match auth {
+        WireAuthorityKind::SelfManaged => UpdateAuthorityKind::SelfManaged,
+        WireAuthorityKind::Managed => UpdateAuthorityKind::Managed,
+        WireAuthorityKind::Image => UpdateAuthorityKind::Image,
+    }
 }
 
 const fn from_wire_authority(auth: UpdateAuthority) -> UpdateAuthorityKind {
@@ -608,5 +670,100 @@ mod tests {
         assert!(present.missing_project_root_reason.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unverified_descriptor_never_outranks_registry_authority() {
+        use grdr_wire::install_descriptor::InstallDescriptor;
+
+        let mut user_cfg = LocalInstallConfig {
+            update_authority: Some(UpdateAuthorityKind::SelfManaged),
+            ..Default::default()
+        };
+        let spoofed_msix = DescriptorState::Present(InstallDescriptor {
+            install_method: InstallMethod::Msix,
+            update_authority: WireAuthorityKind::Managed,
+        });
+        apply_descriptor_authority(
+            InstallProfile::User,
+            &mut user_cfg,
+            Some(UpdateAuthority::SelfManaged),
+            spoofed_msix,
+            false,
+            false,
+        );
+        assert_eq!(
+            user_cfg.update_authority,
+            Some(UpdateAuthorityKind::SelfManaged)
+        );
+
+        let user_archive = DescriptorState::Present(InstallDescriptor {
+            install_method: InstallMethod::Archive,
+            update_authority: WireAuthorityKind::SelfManaged,
+        });
+        apply_descriptor_authority(
+            InstallProfile::User,
+            &mut user_cfg,
+            Some(UpdateAuthority::Managed),
+            user_archive,
+            false,
+            false,
+        );
+        assert_eq!(
+            user_cfg.update_authority,
+            Some(UpdateAuthorityKind::Managed)
+        );
+
+        apply_descriptor_authority(
+            InstallProfile::User,
+            &mut user_cfg,
+            Some(UpdateAuthority::SelfManaged),
+            spoofed_msix,
+            false,
+            true,
+        );
+        assert_eq!(
+            user_cfg.update_authority,
+            Some(UpdateAuthorityKind::SelfManaged)
+        );
+
+        apply_descriptor_authority(
+            InstallProfile::User,
+            &mut user_cfg,
+            Some(UpdateAuthority::SelfManaged),
+            spoofed_msix,
+            true,
+            false,
+        );
+        assert_eq!(
+            user_cfg.update_authority,
+            Some(UpdateAuthorityKind::Managed)
+        );
+
+        apply_descriptor_authority(
+            InstallProfile::User,
+            &mut user_cfg,
+            Some(UpdateAuthority::SelfManaged),
+            user_archive,
+            false,
+            true,
+        );
+        assert_eq!(
+            user_cfg.update_authority,
+            Some(UpdateAuthorityKind::SelfManaged)
+        );
+
+        apply_descriptor_authority(
+            InstallProfile::User,
+            &mut user_cfg,
+            Some(UpdateAuthority::SelfManaged),
+            DescriptorState::Invalid,
+            false,
+            false,
+        );
+        assert_eq!(
+            user_cfg.update_authority,
+            Some(UpdateAuthorityKind::Managed)
+        );
     }
 }
