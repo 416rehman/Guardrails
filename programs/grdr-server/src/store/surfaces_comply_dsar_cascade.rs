@@ -15,7 +15,7 @@ use crate::store::surfaces_types::DisclosureRecord;
 
 const REDACTED_SUBJECT_LABEL: &str = "[erased under GDPR Art. 17]";
 
-pub(super) fn collect_subject_targets(
+pub(crate) fn collect_subject_targets(
     data: &StoreData,
     subject_ref: &str,
 ) -> (Vec<String>, Vec<String>) {
