@@ -939,6 +939,7 @@ dependencies = [
 name = "grdr-agents"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "grdr-core",
  "grdr-crypto",
  "grdr-discover",
@@ -949,6 +950,7 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde_json",
+ "toml",
  "uuid",
 ]
 
