@@ -11,12 +11,18 @@ use serde::{Deserialize, Serialize};
 use grdr_discover::yaml::YamlError;
 use grdr_model::{ActionClass, CodedError, Finding, FindingClass, FindingSeverity, Mode};
 
+use crate::detect::tunables::TunableDecl;
+
 pub const CODE_DETECT_INVALID_RULE: &str = "GRDR-DETECT-0001";
 pub const CODE_DETECT_DUPLICATE_RULE: &str = "GRDR-DETECT-0002";
 pub const CODE_DETECT_STATE_RESTORE: &str = "GRDR-DETECT-0003";
 pub const CODE_DETECT_CONFIG_TAMPER: &str = "GRDR-DETECT-0004";
 pub const CODE_DETECT_RESPONSE_BREAKER: &str = "GRDR-DETECT-0005";
 pub const CODE_DETECT_L0_UNSUPPORTED: &str = "GRDR-DETECT-0006";
+pub const CODE_DETECT_INVALID_SUPPRESSION: &str = "GRDR-DETECT-0008";
+pub const CODE_DETECT_INVALID_TUNABLE: &str = "GRDR-DETECT-0009";
+pub const CODE_DETECT_LOCKED_TUNABLE: &str = "GRDR-DETECT-0010";
+pub const CODE_DETECT_SUPPRESSION_NOT_FOUND: &str = "GRDR-DETECT-0011";
 pub const CODE_DETECT_LAYER_VIOLATION: &str = "GRDR-DETECT-0007";
 
 pub const MAX_CORRELATION_ENTRIES_PER_LINEAGE: usize = 4_096;
@@ -45,6 +51,14 @@ pub enum DetectError {
     L0Unsupported(String),
     #[error("GRDR-DETECT-0007: detection layer setting violation: {0}")]
     LayerViolation(String),
+    #[error("GRDR-DETECT-0008: invalid suppression: {0}")]
+    InvalidSuppression(String),
+    #[error("GRDR-DETECT-0009: invalid rule tunable: {0}")]
+    InvalidTunable(String),
+    #[error("GRDR-DETECT-0010: locked rule tunable cannot be loosened: {0}")]
+    LockedTunableViolation(String),
+    #[error("GRDR-DETECT-0011: suppression not found: {0}")]
+    SuppressionNotFound(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -196,6 +210,8 @@ pub struct SigmaRule {
     pub response: Option<ResponseBinding>,
     pub derived_from: Option<String>,
     pub has_tests: bool,
+    #[serde(default)]
+    pub tunables: Vec<TunableDecl>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,12 +274,25 @@ pub struct TriggeredResponseIntent {
     pub simulated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuppressedMatchRecord {
+    pub suppression_id: String,
+    pub rule_id: String,
+    pub org_id: String,
+    pub device_id: String,
+    pub agent_name: String,
+    pub target: String,
+    pub observed_at: Timestamp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DetectOutput {
     pub findings: Vec<Finding>,
     pub dedup_keys: Vec<String>,
     pub response_intents: Vec<TriggeredResponseIntent>,
     pub coverage_gaps: Vec<String>,
+    #[serde(default)]
+    pub suppressed_matches: Vec<SuppressedMatchRecord>,
     #[serde(default)]
     pub finding_dispositions: Vec<crate::detect::modes::FindingDisposition>,
     #[serde(default)]
@@ -302,6 +331,8 @@ pub struct DetectState {
     pub judge_probe_history: BTreeMap<String, VecDeque<(i64, String, String)>>,
     #[serde(default)]
     pub judge_probe_pending_future_sec: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub suppressed_counts: BTreeMap<String, u64>,
 }
 
 pub trait DetectionEngine {
@@ -337,6 +368,10 @@ impl From<DetectError> for CodedError {
             DetectError::ResponseBreaker(_) => CODE_DETECT_RESPONSE_BREAKER,
             DetectError::L0Unsupported(_) => CODE_DETECT_L0_UNSUPPORTED,
             DetectError::LayerViolation(_) => CODE_DETECT_LAYER_VIOLATION,
+            DetectError::InvalidSuppression(_) => CODE_DETECT_INVALID_SUPPRESSION,
+            DetectError::InvalidTunable(_) => CODE_DETECT_INVALID_TUNABLE,
+            DetectError::LockedTunableViolation(_) => CODE_DETECT_LOCKED_TUNABLE,
+            DetectError::SuppressionNotFound(_) => CODE_DETECT_SUPPRESSION_NOT_FOUND,
         };
         CodedError::new(
             code,

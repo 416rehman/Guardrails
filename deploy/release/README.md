@@ -33,7 +33,7 @@ The release runs these jobs after the release files are signed and attached:
 2. `tuf-sign-release` runs in the `release-signer` environment. It checks each target against the release files and their SLSA provenance, then signs `binaries`, `targets`, `snapshot` and `timestamp`, each with the key `ceremony.toml` names for that role.
 3. `tuf-cosign-rebuilder` runs in the `rebuilder` environment. It adds the second signature to `binaries`, to each target's DSSE envelope and to `targets`, for the digests the rebuilder reproduced only.
 4. `tuf-check` runs `grdr release tuf check`: the chain must verify under the pinned root exactly as the updater verifies it, each target must match the release manifest and the URL its source's `target_template` in `dist.toml` gives, and no version may go down.
-5. `tuf-publish` writes the `tuf` branch in the order targets, delegated metadata, snapshot, timestamp, and waits for `endpoints.tuf_metadata_origin` to serve each stage before the next.
+5. `tuf-publish` writes the `tuf` branch in the order targets, delegated metadata, snapshot, timestamp, and waits for the `metadata` update source in `dist.toml` to serve each stage before the next.
 
 Only `tuf-sign-release` and `tuf-cosign-rebuilder` name a custodian environment, and both run only on `refs/heads/main` of the public repository. Keys reach `grdr release tuf sign` through standard input; no step prints one or writes one to disk.
 
