@@ -459,3 +459,54 @@ fn rebuild_leaves_segments_under_legal_hold_untouched() {
     assert_eq!(released.segments_rewritten, 1);
     assert_eq!(lake.active_segment_rows(&ctx).unwrap(), vec![100, 100, 50]);
 }
+
+#[test]
+fn retention_and_rebuild_keep_hold_pinned_past_review_date() {
+    let lake = lake_with(SegmentBounds::new(1_000, UNBOUNDED_BYTES));
+    let ctx = ctx();
+    flush_batch(&lake, &ctx, 1, records(250));
+    let lake = lake.with_segment_bounds(SegmentBounds::new(100, UNBOUNDED_BYTES));
+    let review_by_ms = OBSERVED_MS.saturating_add(1_000);
+    lake.place_hold(
+        &ctx,
+        &LegalHoldRequest {
+            hold_id: "hold-overdue".into(),
+            scope: LegalHoldScope {
+                tables: vec![RetentionClass::Activity],
+                day_start: None,
+                day_end: None,
+                device_ids: Vec::new(),
+                root_session_ids: Vec::new(),
+            },
+            reason: "pending review".into(),
+            incident_ref: None,
+            created_by: "dpo".into(),
+            created_at_ms: OBSERVED_MS,
+            expires_at_ms: Some(review_by_ms),
+        },
+    )
+    .unwrap();
+    let past_review_ms = review_by_ms.saturating_add(86_400_000_i64.saturating_mul(400));
+    let before = catalogue_state(&lake, &ctx);
+
+    let rebuilt = lake
+        .rebuild_oversized_segments(&ctx, FencingToken::new(1), past_review_ms)
+        .unwrap();
+    assert_eq!(rebuilt.segments_held, 1);
+    assert_eq!(rebuilt.segments_rewritten, 0);
+    assert_catalogue_unchanged(&before, &catalogue_state(&lake, &ctx));
+
+    let compacted = lake
+        .compact_and_retain(&ctx, FencingToken::new(1), past_review_ms)
+        .unwrap();
+    assert!(compacted.segments_held >= 1);
+    assert_eq!(compacted.segments_physically_deleted, 0);
+
+    lake.release_hold(&ctx, "hold-overdue", past_review_ms.saturating_add(1))
+        .unwrap();
+    let after_release = lake
+        .rebuild_oversized_segments(&ctx, FencingToken::new(1), past_review_ms.saturating_add(2))
+        .unwrap();
+    assert_eq!(after_release.segments_held, 0);
+    assert_eq!(after_release.segments_rewritten, 1);
+}

@@ -5,14 +5,25 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::endpoint::PlatformKind;
+use crate::install_descriptor::{DescriptorState, read_descriptor_beside};
+
+#[cfg(windows)]
+pub(crate) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+pub(crate) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+pub(crate) enum BoundedReadError {
+    NotFound,
+    Invalid,
+}
 
 const WINDOWS_PROGRAM_FILES: &str = r"C:\Program Files";
 const WINDOWS_PROGRAM_DATA: &str = r"C:\ProgramData";
-const MAX_INSTALL_META_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_INSTALL_META_BYTES: u64 = 64 * 1024;
 const MAX_SLOT_POINTER_BYTES: u64 = 256;
 
 /// Brand directory segments read from `brand.toml` for install and binary layout resolution.
@@ -219,13 +230,41 @@ pub fn resolve_update_authority(
 }
 
 /// Read `update_authority` across state directory, optional user data directory, canonical install
-/// config paths, and package prefix `etc`/`share` metadata adjacent to `exe_path`.
+/// config paths, and package prefix `etc`/`share` metadata adjacent to `exe_path`. A trusted
+/// package descriptor outranks every setting; an unreadable descriptor fails closed to `managed`.
 pub fn resolve_update_authority_for(
     layout: &InstallLayout,
     user_data_dir: Option<&Path>,
     exe_path: Option<&Path>,
     state_dir: Option<&Path>,
 ) -> UpdateAuthorityKind {
+    let descriptor = exe_path.map_or(DescriptorState::Absent, read_descriptor_beside);
+    resolve_update_authority_with_descriptor(
+        layout,
+        user_data_dir,
+        exe_path,
+        state_dir,
+        descriptor,
+        false,
+    )
+}
+
+/// Like [`resolve_update_authority_for`], reusing a descriptor read once by the caller and only
+/// letting a present descriptor override config paths when `trust_descriptor` is true.
+pub fn resolve_update_authority_with_descriptor(
+    layout: &InstallLayout,
+    user_data_dir: Option<&Path>,
+    exe_path: Option<&Path>,
+    state_dir: Option<&Path>,
+    descriptor: DescriptorState,
+    trust_descriptor: bool,
+) -> UpdateAuthorityKind {
+    if descriptor == DescriptorState::Invalid {
+        return UpdateAuthorityKind::Managed;
+    }
+    if trust_descriptor && let Some(declared) = descriptor.descriptor() {
+        return declared.update_authority;
+    }
     let mut candidates = Vec::new();
     if let Some(dir) = state_dir {
         push_unique_dir(&mut candidates, dir.join("install.toml"));
@@ -386,20 +425,63 @@ fn is_confined_slot_target(target: &Path, slots_dir: &Path) -> bool {
     target.components().count() == 1
 }
 
-fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
-        return None;
+pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
-    let file = fs::File::open(path).ok()?;
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+pub(crate) fn open_nofollow_read(path: &Path) -> io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    opts.open(path)
+}
+
+pub(crate) fn read_bounded_regular_file_checked(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<String, BoundedReadError> {
+    let file = match open_nofollow_read(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(BoundedReadError::NotFound);
+        }
+        Err(_) => return Err(BoundedReadError::Invalid),
+    };
+    let meta = file.metadata().map_err(|_| BoundedReadError::Invalid)?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() || meta.len() > max_bytes {
+        return Err(BoundedReadError::Invalid);
+    }
     let limit = max_bytes.saturating_add(1);
     let mut buf = Vec::new();
-    file.take(limit).read_to_end(&mut buf).ok()?;
-    let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    if buf.len() > cap {
-        return None;
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|_| BoundedReadError::Invalid)?;
+    if u64::try_from(buf.len()).map_or(true, |len| len > max_bytes) {
+        return Err(BoundedReadError::Invalid);
     }
-    String::from_utf8(buf).ok()
+    String::from_utf8(buf).map_err(|_| BoundedReadError::Invalid)
+}
+
+pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Option<String> {
+    read_bounded_regular_file_checked(path, max_bytes).ok()
 }
 
 fn parse_active_slot_from_journal_json(raw: &str) -> Option<String> {
@@ -411,7 +493,7 @@ fn parse_active_slot_from_journal_json(raw: &str) -> Option<String> {
     normalize_slot_pair(slot_raw).map(|(short_name, _)| short_name.to_owned())
 }
 
-fn strip_toml_comment(line: &str) -> &str {
+pub(crate) fn strip_toml_comment(line: &str) -> &str {
     let mut in_quotes = false;
     let mut quote_char = '\0';
     let mut escaped = false;
@@ -438,7 +520,7 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
-fn unquote_toml_scalar(raw: &str) -> String {
+pub(crate) fn unquote_toml_scalar(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         return inner.to_owned();
@@ -671,6 +753,34 @@ mod tests {
         assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug")));
         assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/release")));
         assert!(!linux.is_installed_exe_dir(Path::new("/repo/target/debug/deps")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_descriptor_and_host_refusal_fail_closed_without_blocking() {
+        use crate::host_refusal::{HOST_REFUSAL_FILENAME, read_host_refusal};
+        use crate::install_descriptor::DESCRIPTOR_FILENAME;
+
+        let dir = std::env::temp_dir().join(format!("grdr-layout-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("fifo scratch dir");
+
+        let descriptor_fifo = dir.join(DESCRIPTOR_FILENAME);
+        let refusal_fifo = dir.join(HOST_REFUSAL_FILENAME);
+        let created = std::process::Command::new("mkfifo")
+            .arg(&descriptor_fifo)
+            .arg(&refusal_fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if created {
+            assert_eq!(
+                read_descriptor_beside(&dir.join("grdr-daemon")),
+                DescriptorState::Invalid
+            );
+            assert_eq!(read_host_refusal(&dir), None);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

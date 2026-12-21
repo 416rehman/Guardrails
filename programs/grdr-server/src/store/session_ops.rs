@@ -151,15 +151,7 @@ impl AppState {
         let findings: Vec<_> = guard
             .findings
             .iter()
-            .filter(|f| {
-                super::surfaces_exports::org_owns_record(
-                    &guard,
-                    org_id,
-                    &f.session_id,
-                    &f.device_id,
-                    local,
-                )
-            })
+            .filter(|f| super::surfaces_exports::org_owns_finding(&guard, org_id, f, local))
             .cloned()
             .collect();
         let states = session::replay_session_states(&attempts, &receipts);
