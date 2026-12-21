@@ -2905,6 +2905,7 @@ dependencies = [
  "grdr-os-service",
  "grdr-peer-os",
  "grdr-ports",
+ "grdr-ports-testkit",
  "grdr-proto",
  "grdr-schema",
  "grdr-wire",

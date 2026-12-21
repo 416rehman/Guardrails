@@ -268,5 +268,6 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             plugin_supervise_interval_ms: req_u64(sections, ig, "plugin_supervise_interval_ms")?,
             plugin_supervise_concurrency: req_usize(sections, ig, "plugin_supervise_concurrency")?,
         },
+        judge: crate::limits_judge::parse_judge(sections)?,
     })
 }

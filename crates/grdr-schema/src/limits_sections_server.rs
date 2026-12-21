@@ -235,4 +235,8 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "plugin_supervise_concurrency",
         ],
     ),
+    (
+        crate::limits_judge::JUDGE_SECTION,
+        crate::limits_judge::JUDGE_KEYS,
+    ),
 ];

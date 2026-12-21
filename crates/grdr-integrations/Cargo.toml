@@ -43,6 +43,7 @@ grdr-model = { workspace = true, features = ["testkit"] }
 grdr-os-clock = { workspace = true }
 grdr-os-service = { workspace = true }
 grdr-peer-os = { workspace = true }
+grdr-ports-testkit = { workspace = true }
 grdr-wire = { workspace = true }
 reqwest = { workspace = true }
 wat = "1.264.0"
