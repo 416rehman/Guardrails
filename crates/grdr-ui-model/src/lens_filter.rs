@@ -52,6 +52,7 @@ fn contains_control(expr: &FilterExpr) -> bool {
         FilterExpr::Not(inner) => contains_control(inner),
         FilterExpr::Compare { value, .. } => match value {
             FilterValue::Text(s) | FilterValue::Identifier(s) => s.chars().any(char::is_control),
+            FilterValue::TextSet(items) => items.iter().any(|s| s.chars().any(char::is_control)),
             _ => false,
         },
     }
@@ -275,6 +276,10 @@ fn render_value(field: &str, value: &FilterValue, specs: &[FilterFieldSpec]) -> 
                 .collect();
             format!("[{}]", items.join(", "))
         }
+        FilterValue::TextSet(values) => {
+            let items: Vec<String> = values.iter().map(|s| quote(s)).collect();
+            format!("[{}]", items.join(", "))
+        }
         FilterValue::Present => "*".to_owned(),
     }
 }
@@ -307,4 +312,84 @@ fn quote(raw: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use grdr_schema::limits::FilterLimits;
+
+    use super::*;
+
+    const LIMITS: FilterLimits = FilterLimits {
+        max_chars: 2_048,
+        max_depth: 16,
+        max_terms: 16,
+    };
+
+    const TEXT_SET_SPECS: &[FilterFieldSpec] = &[FilterFieldSpec {
+        name: "risk_signals",
+        ty: FilterFieldType::TextSet,
+    }];
+
+    #[test]
+    fn text_set_renders_quoted_list_and_rejects_control_chars() {
+        assert_eq!(
+            render_value("risk_signals", &FilterValue::TextSet(vec![]), &[]),
+            "[]"
+        );
+        assert_eq!(
+            render_value(
+                "risk_signals",
+                &FilterValue::TextSet(vec!["has-scripts".to_owned()]),
+                &[],
+            ),
+            "[\"has-scripts\"]"
+        );
+        assert_eq!(
+            render_value(
+                "risk_signals",
+                &FilterValue::TextSet(vec![
+                    "bidi\"obfuscation".to_owned(),
+                    "path\\escape\n".to_owned(),
+                ]),
+                &[],
+            ),
+            "[\"bidi\\\"obfuscation\", \"path\\\\escape\"]"
+        );
+        let clean = FilterExpr::Compare {
+            field: "risk_signals".to_owned(),
+            op: CompareOp::Has,
+            value: FilterValue::TextSet(vec!["has-scripts".to_owned()]),
+        };
+        let dirty = FilterExpr::Compare {
+            field: "risk_signals".to_owned(),
+            op: CompareOp::Has,
+            value: FilterValue::TextSet(vec!["ok".to_owned(), "bad\n".to_owned()]),
+        };
+        assert!(!contains_control(&clean));
+        assert!(contains_control(&dirty));
+    }
+
+    #[test]
+    fn text_set_filter_expressions_round_trip_canonically() -> Result<(), String> {
+        for (raw, expected) in [
+            ("risk_signals:has-scripts", "risk_signals:\"has-scripts\""),
+            ("risk_signals:*", "risk_signals:*"),
+        ] {
+            let first = parse_filter(raw, TEXT_SET_SPECS, &LIMITS)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| format!("expected parsed expr for {raw}"))?;
+            let rendered = render(&first, TEXT_SET_SPECS).text;
+            if rendered != expected {
+                return Err(format!("expected {expected}, got {rendered}"));
+            }
+            let second = parse_filter(&rendered, TEXT_SET_SPECS, &LIMITS)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| format!("expected reparsed expr for {rendered}"))?;
+            if second != first {
+                return Err(format!("reparsed expr differed for {rendered}"));
+            }
+        }
+        Ok(())
+    }
 }
