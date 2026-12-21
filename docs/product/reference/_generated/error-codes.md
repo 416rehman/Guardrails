@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (777 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (782 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -227,6 +227,7 @@ Generated automatically from `contracts/codes/registry.toml` (777 registered cod
 | `GRDR-DAEM-0022` | `grdr-daemon` | `programs/grdr-daemon/src/decision.rs` |
 | `GRDR-DAEM-0023` | `grdr-daemon` | `programs/grdr-daemon/src/catalogue_packs.rs` |
 | `GRDR-DAEM-0024` | `grdr-daemon` | `programs/grdr-daemon/src/inventory_scan.rs` |
+| `GRDR-DAEM-0025` | `grdr-daemon` | `programs/grdr-daemon/src/cli_args.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -262,6 +263,7 @@ Generated automatically from `contracts/codes/registry.toml` (777 registered cod
 | `GRDR-DOC-0021` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0022` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0023` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0024` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0030` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0031` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0040` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
@@ -287,6 +289,8 @@ Generated automatically from `contracts/codes/registry.toml` (777 registered cod
 | `GRDR-DOC-0100` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0101` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-DOC-0102` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0110` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
+| `GRDR-DOC-0111` | `grdr` | `programs/grdr/src/doctor/codes.rs` |
 | `GRDR-EGRESS-0001` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0002` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
 | `GRDR-EGRESS-0003` | `grdr-egress` | `crates/grdr-egress/src/error.rs` |
@@ -558,6 +562,7 @@ Generated automatically from `contracts/codes/registry.toml` (777 registered cod
 | `GRDR-PEER-0006` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0007` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
 | `GRDR-PEER-0008` | `grdr-peer-os` | `crates/grdr-peer-os/src/lib.rs` |
+| `GRDR-PEER-0009` | `grdr-peer-os` | `crates/grdr-peer-os/src/win_session_host.rs` |
 | `GRDR-PG-0001` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0002` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
 | `GRDR-PG-0003` | `grdr-rel-postgres` | `crates/grdr-rel-postgres/src/config.rs` |
