@@ -85,7 +85,7 @@ Use absolute paths for files and directories read by a service. Run `grdr server
 
 Terminate external edge TLS at a reverse proxy or load balancer only on private/loopback hops; native TLS 1.3 listeners reject external Keys backends (`kms` / `pkcs11`) in this build, which accepts the `local` Keys backend.
 
-A cluster keeps its lake in `storage.object_store.dir` or in the S3-compatible bucket named by `storage.object_store.endpoint`, `bucket`, `region`, `prefix`, `path_style` and `credentials_file` (see [Keep the lake in a bucket](../../docs/product/operate/server-profiles.md#keep-the-lake-in-a-bucket)); the two are alternatives. The server refuses to start on a bucket that fails the data-plane probe, and preflight runs the same probe with `--check-object-store-data`.
+A cluster keeps its lake in `storage.object_store.dir` or in the S3-compatible bucket named by `storage.object_store.endpoint`, `bucket`, `region`, `prefix`, `path_style` and `credentials_file` (see [Keep the lake in a bucket](../../resources/docs/content/guides/server-profiles.md#keep-the-lake-in-a-bucket)); the two are alternatives. The server refuses to start on a bucket that fails the data-plane probe, and preflight runs the same probe with `--check-object-store-data`.
 
 The server also accepts `--memory`, `--operator-cors-origins` and `--max-body-bytes` (`GRDR_MAX_BODY_BYTES`, the largest request body either API listener reads; `server.rest.max_body_bytes` in [`contracts/limits.toml`](../../contracts/limits.toml) when unset; a value below `server.rest.min_body_bytes` stops the server at startup).
 
