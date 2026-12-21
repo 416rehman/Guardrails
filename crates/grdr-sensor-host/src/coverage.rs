@@ -117,8 +117,10 @@ impl SensorReasonCode {
         match self {
             #[cfg(target_os = "linux")]
             Self::RingBufferNotAttached | Self::ProcfsPollOnly => true,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", test))]
             Self::EndpointSecurityNotAttached => true,
+            #[cfg(any(target_os = "macos", test))]
+            Self::EndpointSecurityAbiMismatch | Self::EndpointSecurityDegraded => false,
             #[cfg(target_os = "windows")]
             Self::EtwSessionDegraded => true,
             #[cfg(target_os = "linux")]
@@ -391,8 +393,9 @@ mod tests {
         assert!(!SensorReasonCode::DispatchFailed.is_baseline_gap());
         #[cfg(target_os = "linux")]
         assert!(SensorReasonCode::RingBufferNotAttached.is_baseline_gap());
-        #[cfg(target_os = "macos")]
         assert!(SensorReasonCode::EndpointSecurityNotAttached.is_baseline_gap());
+        assert!(!SensorReasonCode::EndpointSecurityAbiMismatch.is_baseline_gap());
+        assert!(!SensorReasonCode::EndpointSecurityDegraded.is_baseline_gap());
         #[cfg(target_os = "windows")]
         assert!(SensorReasonCode::EtwSessionDegraded.is_baseline_gap());
     }
