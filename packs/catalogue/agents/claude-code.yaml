@@ -43,7 +43,10 @@ routes:
   artifacts:
     skills: [.claude/skills, $WORKSPACE/.claude/skills]
     plugins: [.claude/plugins]
-    rules: [.claude/CLAUDE.md, $WORKSPACE/CLAUDE.md, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: .claude/CLAUDE.md, mode: file}
+      - {path: $WORKSPACE/CLAUDE.md, mode: file}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: [.claude/commands, $WORKSPACE/.claude/commands]
     subagents: [.claude/agents, $WORKSPACE/.claude/agents]
     transcripts: [.claude/projects]
