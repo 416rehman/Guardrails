@@ -241,6 +241,7 @@ async fn deletion_waits_for_holds_and_the_cancel_window_then_shreds_key_first() 
         .unwrap()
         .insert_initial(&own)
         .unwrap();
+    crate::fleet_key::ensure_online_keys(&dir);
     let app = open_disk(&dir);
     let org = app.org_id().clone();
     assert_eq!(org, own.id);

@@ -24,7 +24,8 @@ use crate::auth::{
     AuthContext, AuthLayerState, AuthPlane, ConfirmAssertion, PrincipalKind, single_header,
 };
 use crate::connect_codec::{extract_request_id, negotiate_encoding};
-use crate::connect_error::{ApiError, WireEncoding, encode_connect_error};
+use crate::connect_error::{ApiError, ConnectCode, WireEncoding, encode_connect_error};
+use crate::fleet_key::{is_missing_fleet_key, public_fleet_key_error};
 use crate::routes::gitops::GitopsStore;
 use crate::routes::rest::rate_limit::{TrafficClass, rate_limited_response};
 use crate::store::AppState;
@@ -44,6 +45,7 @@ enum ProofFailure {
         checkin_binding: Option<String>,
     },
     Request(ApiError),
+    Service(ApiError),
 }
 
 #[cfg(test)]
@@ -310,6 +312,9 @@ pub(crate) async fn require_device_proof(
         Err(ProofFailure::Request(err)) => {
             return encode_connect_error(encoding, &request_id, &err);
         }
+        Err(ProofFailure::Service(err)) => {
+            return encode_connect_error(encoding, &request_id, &err);
+        }
         Err(ProofFailure::Auth {
             error,
             checkin_binding,
@@ -338,6 +343,13 @@ pub(crate) async fn require_device_proof(
             };
             let response = encode_connect_error(encoding, &request_id, &ApiError::from(error));
             if let Some(binding) = sign_binding {
+                if app.fleet_signer().is_err() {
+                    return encode_connect_error(
+                        encoding,
+                        &request_id,
+                        &public_fleet_key_error(ConnectCode::FailedPrecondition),
+                    );
+                }
                 return crate::fleet_reply::sign_checkin_response(
                     &app,
                     &crate::fleet_reply::RequestBinding::Bound(binding),
@@ -427,6 +439,11 @@ async fn verify_request(
             .map(crate::rpc::inventory_checkin::parse_enrol_key)
             .transpose()
             .map_err(ProofFailure::Request)?;
+        if app.fleet_signer().is_err() {
+            return Err(ProofFailure::Service(public_fleet_key_error(
+                ConnectCode::FailedPrecondition,
+            )));
+        }
         app.preauth_enrol_endpoint(
             &proof,
             enrol_token.as_str(),
@@ -434,14 +451,30 @@ async fn verify_request(
             body_key.as_ref(),
         )
         .await
-        .map_err(auth_err)?;
-    } else if let Err(error) = app.authenticate_endpoint_with_history(&proof) {
-        let checkin_binding = (uri.path() == CHECKIN_PATH && error.code == DEVICE_NOT_ENROLLED)
-            .then_some(proof.binding);
-        return Err(ProofFailure::Auth {
-            error,
-            checkin_binding,
-        });
+        .map_err(|error| {
+            if is_missing_fleet_key(&error) {
+                ProofFailure::Service(public_fleet_key_error(ConnectCode::FailedPrecondition))
+            } else {
+                auth_err(error)
+            }
+        })?;
+    } else {
+        if let Err(error) = app.verify_enrolled_endpoint_no_nonce(&proof) {
+            let checkin_binding = (uri.path() == CHECKIN_PATH && error.code == DEVICE_NOT_ENROLLED)
+                .then_some(proof.binding);
+            return Err(ProofFailure::Auth {
+                error,
+                checkin_binding,
+            });
+        }
+        if app.fleet_signer().is_err() {
+            return Err(ProofFailure::Service(public_fleet_key_error(
+                ConnectCode::FailedPrecondition,
+            )));
+        }
+        if let Err(error) = app.claim_endpoint_nonce(&proof) {
+            return Err(auth_err(error));
+        }
     }
     Ok((
         scope,
@@ -559,6 +592,9 @@ pub(crate) async fn audit_denial<T>(
             ) =>
         {
             Err(error.into())
+        }
+        Err(error) if is_missing_fleet_key(&error) => {
+            Err(public_fleet_key_error(ConnectCode::FailedPrecondition))
         }
         Err(error) => {
             let org_id = state

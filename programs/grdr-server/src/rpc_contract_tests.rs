@@ -1779,7 +1779,9 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
 
     use crate::device_auth_tests::{TestEndpoint, post, test_key};
 
-    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let state = AppState::init(StorageBackend::Memory, true)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = app_with(state.clone(), 1024 * 1024);
     let (beta_state, beta) = beta_state_and_app(false);
 

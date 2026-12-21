@@ -148,6 +148,7 @@ impl AppState {
         endpoint: &EndpointRequest,
         mut batch: BatchEventsInput,
     ) -> Result<BatchEventsResponse, CodedError> {
+        self.fleet_signer()?;
         let now = Timestamp::now();
         // `grdr-uplink` counts both new and idempotent records toward watermark advancement.
         let accepted = batch.attempts.len().saturating_add(batch.receipts.len());

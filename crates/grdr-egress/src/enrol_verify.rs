@@ -41,6 +41,8 @@ pub enum EnrolmentVerdict {
     Offered(SignedEnrolmentOffer),
     /// The origin refused the credential with this HTTP status.
     Refused(u16),
+    /// The origin is temporarily unable to process enrolment requests (HTTP 503).
+    Unavailable(u16),
 }
 
 /// A server whose certificate key must hash to one of `pins`. With handed-over roots the chain
@@ -140,6 +142,9 @@ pub(crate) async fn verify_enrolment_with_proxy(
         .await
         .map_err(classify_send_error)?;
     let status = response.status();
+    if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return Ok(EnrolmentVerdict::Unavailable(status.as_u16()));
+    }
     if status != reqwest::StatusCode::OK {
         return Ok(EnrolmentVerdict::Refused(status.as_u16()));
     }

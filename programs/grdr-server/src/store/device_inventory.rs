@@ -68,6 +68,7 @@ impl AppState {
         req: DeviceCheckinRequest,
         now: Timestamp,
     ) -> Result<DeviceCheckinResponse, CodedError> {
+        self.fleet_signer()?;
         if req.hostname.trim().is_empty() {
             return Err(CodedError::new(
                 CODE_INVALID_INPUT,
@@ -415,6 +416,7 @@ impl AppState {
         mut report: grdr_model::UpdateReport,
         now: Timestamp,
     ) -> Result<grdr_proto::canonical::fleet::ReportUpdateResponse, CodedError> {
+        self.fleet_signer()?;
         let device_id = endpoint.proof.device_id.clone();
         if report.device_id != device_id {
             return Err(forbidden(

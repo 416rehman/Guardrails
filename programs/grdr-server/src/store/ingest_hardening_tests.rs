@@ -60,7 +60,9 @@ fn sign_policy_violation_receipt(
 
 #[tokio::test]
 async fn skewed_grant_receipt_stays_protected_for_full_acceptance_window() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, "ha1-skew");
     endpoint.enrol(&app, &state, "ha1-host").await;
@@ -107,7 +109,9 @@ async fn skewed_grant_receipt_stays_protected_for_full_acceptance_window() {
 
 #[tokio::test]
 async fn attempt_dedup_persists_past_500_ring_and_rejects_mismatched_replay() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, "ha2-dedup");
     endpoint.enrol(&app, &state, "ha2-dedup-host").await;
@@ -201,6 +205,7 @@ async fn failed_bus_commit_rolls_back_sqlite_finding_session_and_dedup() {
     let _ = std::fs::remove_dir_all(&dir);
     let now = Timestamp::now();
     let (spooled_attempt, spooled_receipt, dev_key, dev_id) = {
+        crate::fleet_key::ensure_online_keys(&dir);
         let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
         let app = routes::build_router(state.clone(), None);
         let endpoint = TestEndpoint::named(&state, "ha2-rollback");
@@ -301,6 +306,7 @@ async fn failed_bus_commit_does_not_leak_to_event_feed_or_outbox() {
     let now = Timestamp::now();
 
     let (org, spooled_attempt, spooled_receipt, dev_key, dev_id) = {
+        crate::fleet_key::ensure_online_keys(&dir);
         let mut state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
         state.ephemeral_outbox = true;
         state.start_event_feed().await.expect("feed");
@@ -412,6 +418,7 @@ async fn report_update_persists_audits_deduplicates_and_rejects_mismatch() {
         uuid::Uuid::now_v7().simple()
     ));
     let _ = std::fs::remove_dir_all(&dir);
+    crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     let app = routes::build_router(state.clone(), None);
     let endpoint = TestEndpoint::named(&state, "upd-rep-dev");
@@ -503,7 +510,9 @@ async fn report_update_persists_audits_deduplicates_and_rejects_mismatch() {
 
 #[tokio::test]
 async fn a_pod_workload_is_kept_only_on_attempts_of_the_node_that_sent_it() {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let node = TestEndpoint::named(&state, "k8s-node-a");
     node.enrol(&app, &state, "node-a").await;

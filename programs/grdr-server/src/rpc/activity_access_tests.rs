@@ -161,7 +161,16 @@ async fn other_app() -> (AppState, Router) {
 }
 
 async fn app_on(backend: StorageBackend) -> (AppState, Router) {
-    let state = AppState::init(backend, false).unwrap();
+    let state = match backend {
+        StorageBackend::Disk(ref dir) => {
+            crate::fleet_key::ensure_online_keys(dir);
+            AppState::init(backend, false).unwrap()
+        }
+        StorageBackend::Memory => AppState::init(backend, false)
+            .unwrap()
+            .with_placed_fleet_key(),
+        other => AppState::init(other, false).unwrap(),
+    };
     let owner_ctx = AuthContext {
         principal_id: "acc_owner".into(),
         tenant_id: DEFAULT_TENANT.into(),
