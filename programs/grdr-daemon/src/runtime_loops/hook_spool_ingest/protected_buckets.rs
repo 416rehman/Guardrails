@@ -12,7 +12,9 @@ use std::time::Instant;
 use grdr_peer_os::fs_open::check_no_ancestor_symlinks;
 use grdr_peer_os::hook_spool_fs::inspect_protected_bucket_owner;
 use grdr_store_local::fs_hardening::is_symlink_or_reparse;
-use grdr_wire::hook_spool::{HOOK_OFFLINE_SPOOL_FILE, parse_protected_bucket_name};
+use grdr_wire::hook_spool::{
+    HOOK_OFFLINE_SPOOL_FILE, SpoolBucketOwner, parse_protected_bucket_name,
+};
 
 use super::IngestBudget;
 
@@ -27,6 +29,7 @@ pub(super) enum BucketKind {
 pub(super) struct BucketCandidate {
     pub(super) path: PathBuf,
     pub(super) owner_key: String,
+    pub(super) expected_owner: Option<SpoolBucketOwner>,
     pub(super) kind: BucketKind,
 }
 
@@ -105,6 +108,7 @@ fn process_dropbox_entry(
         .push(BucketCandidate {
             path,
             owner_key,
+            expected_owner: Some(parsed.owner),
             kind,
         });
 }
@@ -235,6 +239,7 @@ pub(super) fn plan_protected_candidates(
     .then(|| BucketCandidate {
         path: root.to_path_buf(),
         owner_key: String::new(),
+        expected_owner: None,
         kind: BucketKind::DropboxRoot,
     });
 

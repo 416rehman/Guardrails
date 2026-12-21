@@ -5,7 +5,7 @@
 //! and highest-severity escalation evaluator (`D-54`, `D-28`).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use grdr_model::{ActionAttempt, ActionClass, ApprovalGrade, SessionLabel, Verdict};
 
@@ -25,6 +25,7 @@ const MAX_SESSION_RULE_WINDOW_SECS: u64 = 86_400;
 const MAX_SESSION_RULE_THRESHOLD: u32 = 10_000;
 
 static DEFAULT_RULES_CACHE: OnceLock<Result<SessionRuleSet, DetectError>> = OnceLock::new();
+static SHARED_DEFAULT_RULES: OnceLock<Arc<SessionRuleSet>> = OnceLock::new();
 
 pub use super::inheritance::LabelScope;
 use super::inheritance::{
@@ -81,6 +82,14 @@ impl SessionRuleSet {
                 load_embedded_label_scopes(&mut merged.label_scopes)?;
                 Ok(merged)
             })
+            .clone()
+    }
+
+    /// Returns the process-wide default rules without copying them per evaluation.
+    #[must_use]
+    pub fn shared_default_dynamic() -> Arc<Self> {
+        SHARED_DEFAULT_RULES
+            .get_or_init(|| Arc::new(Self::load_default_dynamic()))
             .clone()
     }
 

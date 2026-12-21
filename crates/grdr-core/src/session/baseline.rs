@@ -15,12 +15,28 @@ pub use crate::session::baseline_guard::{
 };
 
 pub const MASS_CHANGE_THRESHOLD_DEFAULT: usize = 200;
-pub const MASS_CHANGE_WINDOW_MS: i64 = 60_000;
+pub const MASS_CHANGE_WINDOW_SECS_DEFAULT: i64 = 60;
 pub const MAX_RESTORE_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const MAX_MUTATION_HISTORY: usize = 4_096;
 const MAX_WINDOW_WRITES_OVERWRITE: usize = 2_000;
 pub(super) const MAX_BASELINE_FILES: usize = 16_384;
 pub(super) const MAX_CLOCK_JUMP_OUTLIER_MS: i64 = 3_600_000;
+
+/// Mass-change circuit-breaker bounds: distinct files changed within a rolling window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MassChangeLimits {
+    pub threshold: usize,
+    pub window_secs: i64,
+}
+
+impl Default for MassChangeLimits {
+    fn default() -> Self {
+        Self {
+            threshold: MASS_CHANGE_THRESHOLD_DEFAULT,
+            window_secs: MASS_CHANGE_WINDOW_SECS_DEFAULT,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +104,9 @@ pub struct WorkspaceBaselineTracker {
     #[serde(default)]
     pub pending_future_ms: Option<i64>,
     pub breaker_state: MassChangeBreakerState,
+    /// Resolved for the session by the engine; not part of the stored baseline.
+    #[serde(skip)]
+    pub limits: MassChangeLimits,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +244,7 @@ impl WorkspaceBaselineTracker {
                 mutations: VecDeque::new(),
                 latest_seen_ms: 0,
                 pending_future_ms: None,
+                limits: MassChangeLimits::default(),
                 breaker_state,
             };
         }
@@ -259,6 +279,7 @@ impl WorkspaceBaselineTracker {
             mutations: VecDeque::new(),
             latest_seen_ms: 0,
             pending_future_ms: None,
+            limits: MassChangeLimits::default(),
             breaker_state,
         }
     }
@@ -321,6 +342,7 @@ impl WorkspaceBaselineTracker {
         is_symlink: bool,
     ) -> MassChangeBreakerState {
         let raw = raw_path.into();
+        let window_ms = self.limits.window_secs.saturating_mul(1_000);
         let norm_path = match canonicalize_within_workspace(
             &self.workspace_root,
             self.os,
@@ -366,7 +388,7 @@ impl WorkspaceBaselineTracker {
             had_mutations && timestamp_ms.saturating_sub(prev_latest) > MAX_CLOCK_JUMP_OUTLIER_MS;
         if is_future_outlier {
             if let Some(pending) = self.pending_future_ms
-                && timestamp_ms >= pending.saturating_sub(MASS_CHANGE_WINDOW_MS)
+                && timestamp_ms >= pending.saturating_sub(window_ms)
                 && timestamp_ms.saturating_sub(pending) <= MAX_CLOCK_JUMP_OUTLIER_MS
             {
                 self.latest_seen_ms = prev_latest.max(pending.max(timestamp_ms));
@@ -399,7 +421,7 @@ impl WorkspaceBaselineTracker {
         });
 
         if !is_future_outlier {
-            let prune_before = self.latest_seen_ms.saturating_sub(MASS_CHANGE_WINDOW_MS);
+            let prune_before = self.latest_seen_ms.saturating_sub(window_ms);
             self.mutations.retain(|m| m.timestamp_ms >= prune_before);
         }
         while self.mutations.len() > MAX_MUTATION_HISTORY {
@@ -411,7 +433,7 @@ impl WorkspaceBaselineTracker {
         } else {
             self.latest_seen_ms
         };
-        let eval_cutoff = eval_anchor.saturating_sub(MASS_CHANGE_WINDOW_MS);
+        let eval_cutoff = eval_anchor.saturating_sub(window_ms);
         let mut distinct_in_win = BTreeSet::new();
         let mut total_in_win: usize = 0;
         for m in &self.mutations {
@@ -420,8 +442,9 @@ impl WorkspaceBaselineTracker {
                 total_in_win = total_in_win.saturating_add(1);
             }
         }
-        if distinct_in_win.len() >= MASS_CHANGE_THRESHOLD_DEFAULT
-            || total_in_win >= MAX_WINDOW_WRITES_OVERWRITE
+        if distinct_in_win.len() >= self.limits.threshold
+            || total_in_win
+                >= MAX_WINDOW_WRITES_OVERWRITE.max(self.limits.threshold.saturating_mul(2))
         {
             self.breaker_state = MassChangeBreakerState::TrippedPausedForRestore;
         }
