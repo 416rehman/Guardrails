@@ -4,6 +4,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod purge;
+mod repos_judge_cache;
 mod repos_policy_user;
 mod repos_token_use;
 mod schema;
@@ -40,6 +41,7 @@ mod tests {
         grdr_ports_testkit::assert_kv_conditional_write_race(&store).unwrap();
         grdr_ports_testkit::assert_token_use_contract(&store).unwrap();
         grdr_ports_testkit::assert_token_use_race(&store).unwrap();
+        grdr_ports_testkit::assert_judge_cache_contract(&store).unwrap();
     }
 
     #[test]

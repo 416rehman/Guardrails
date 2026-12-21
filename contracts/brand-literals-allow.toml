@@ -311,7 +311,7 @@ path = "platform/browser-ext/mdm/render-mdm.mjs"
 owner = "#282"
 reason = "browser extension names, ids and MDM policy keys"
 values = ["Guardrails", "Guardrails ADR"]
-count = 25
+count = 22
 
 [[allow]]
 path = "platform/browser-ext/scripts/build.mjs"

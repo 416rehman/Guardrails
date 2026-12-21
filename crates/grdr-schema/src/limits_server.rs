@@ -207,5 +207,6 @@ pub(crate) fn parse_server(sections: &SectionMap<'_>) -> Result<ServerLimits, Li
             deny_reason_max_chars: req_usize(sections, ig, "deny_reason_max_chars")?,
             identifier_max_chars: req_usize(sections, ig, "identifier_max_chars")?,
         },
+        judge: crate::limits_judge::parse_judge(sections)?,
     })
 }

@@ -49,6 +49,13 @@ pub enum PostgresStatementId {
     CleanupTokenUseSchedule,
     ListTokenUseOrgs,
     PruneTokenUseByOrg,
+    GetJudgeVerdict,
+    TouchJudgeVerdict,
+    ClaimJudgeVerdict,
+    StoreJudgeVerdict,
+    EvictJudgeVerdicts,
+    ReleasePendingJudgeVerdict,
+    CountJudgeVerdicts,
     DeleteSearchParent,
     InsertSearchRow,
     SearchEntities,
@@ -101,6 +108,13 @@ impl PostgresSqlRegistry {
         PostgresStatementId::CleanupTokenUseSchedule,
         PostgresStatementId::ListTokenUseOrgs,
         PostgresStatementId::PruneTokenUseByOrg,
+        PostgresStatementId::GetJudgeVerdict,
+        PostgresStatementId::TouchJudgeVerdict,
+        PostgresStatementId::ClaimJudgeVerdict,
+        PostgresStatementId::StoreJudgeVerdict,
+        PostgresStatementId::EvictJudgeVerdicts,
+        PostgresStatementId::ReleasePendingJudgeVerdict,
+        PostgresStatementId::CountJudgeVerdicts,
         PostgresStatementId::DeleteSearchParent,
         PostgresStatementId::InsertSearchRow,
         PostgresStatementId::SearchEntities,
@@ -374,6 +388,91 @@ impl PostgresSqlRegistry {
                      RETURNING 1
                  )
                  SELECT count(*)::bigint FROM deleted"
+            }
+            PostgresStatementId::GetJudgeVerdict => {
+                "SELECT status, verdict, could_not_look_cause, reason_code, started_at_ms::text, recorded_at_ms::text, last_used_at_ms::text
+                 FROM judge_verdict_cache
+                 WHERE organisation_id = $1 AND purpose = $2 AND content_digest = $3
+                   AND prompt_pack_version = $4 AND model_id = $5
+                 LIMIT 1"
+            }
+            PostgresStatementId::TouchJudgeVerdict => {
+                "UPDATE judge_verdict_cache
+                 SET last_used_at_ms = GREATEST(last_used_at_ms, $6::bigint)
+                 WHERE organisation_id = $1 AND purpose = $2 AND content_digest = $3
+                   AND prompt_pack_version = $4 AND model_id = $5
+                   AND status = 'resolved'"
+            }
+            PostgresStatementId::ClaimJudgeVerdict => {
+                "INSERT INTO judge_verdict_cache (
+                     organisation_id, purpose, content_digest, prompt_pack_version, model_id,
+                     status, verdict, could_not_look_cause, reason_code,
+                     started_at_ms, recorded_at_ms, last_used_at_ms
+                 )
+                 SELECT $1, $2, $3, $4, $5, 'pending', NULL::text, NULL::text, 'pending', $6::bigint, NULL::bigint, $6::bigint
+                 WHERE (SELECT count(*) FROM judge_verdict_cache WHERE organisation_id = $1) < $8::bigint
+                    OR EXISTS (
+                        SELECT 1 FROM judge_verdict_cache
+                        WHERE organisation_id = $1 AND purpose = $2 AND content_digest = $3
+                          AND prompt_pack_version = $4 AND model_id = $5
+                    )
+                 ON CONFLICT (organisation_id, purpose, content_digest, prompt_pack_version, model_id)
+                 DO UPDATE SET
+                     started_at_ms = EXCLUDED.started_at_ms,
+                     last_used_at_ms = GREATEST(judge_verdict_cache.last_used_at_ms, EXCLUDED.last_used_at_ms)
+                 WHERE judge_verdict_cache.status = 'pending'
+                   AND judge_verdict_cache.started_at_ms <= $7::bigint
+                 RETURNING 1"
+            }
+            PostgresStatementId::StoreJudgeVerdict => {
+                "INSERT INTO judge_verdict_cache (
+                     organisation_id, purpose, content_digest, prompt_pack_version, model_id,
+                     status, verdict, could_not_look_cause, reason_code,
+                     started_at_ms, recorded_at_ms, last_used_at_ms
+                 ) VALUES ($1, $2, $3, $4, $5, 'resolved', $6, $7, $8, $9::bigint, $9::bigint, $9::bigint)
+                 ON CONFLICT (organisation_id, purpose, content_digest, prompt_pack_version, model_id)
+                 DO UPDATE SET
+                     status = 'resolved',
+                     verdict = EXCLUDED.verdict,
+                     could_not_look_cause = EXCLUDED.could_not_look_cause,
+                     reason_code = EXCLUDED.reason_code,
+                     recorded_at_ms = EXCLUDED.recorded_at_ms,
+                     last_used_at_ms = GREATEST(judge_verdict_cache.last_used_at_ms, EXCLUDED.last_used_at_ms)
+                 WHERE judge_verdict_cache.status = 'pending'
+                    OR EXCLUDED.recorded_at_ms >= judge_verdict_cache.recorded_at_ms"
+            }
+            PostgresStatementId::EvictJudgeVerdicts => {
+                "DELETE FROM judge_verdict_cache
+                 WHERE organisation_id = $1
+                   AND NOT (status = 'pending' AND started_at_ms > $2::bigint)
+                   AND ($4::text IS NULL OR NOT EXISTS (
+                       SELECT 1 FROM judge_verdict_cache
+                       WHERE organisation_id = $1 AND purpose = $4 AND content_digest = $5
+                         AND prompt_pack_version = $6 AND model_id = $7
+                   ))
+                   AND (purpose, content_digest, prompt_pack_version, model_id) IN (
+                       SELECT purpose, content_digest, prompt_pack_version, model_id
+                       FROM judge_verdict_cache
+                       WHERE organisation_id = $1
+                       ORDER BY CASE
+                                  WHEN status = 'pending' AND started_at_ms > $2::bigint THEN 0
+                                  WHEN status = 'resolved' THEN 1
+                                  ELSE 2
+                                END ASC,
+                                last_used_at_ms DESC, purpose DESC, content_digest DESC,
+                                prompt_pack_version DESC, model_id DESC
+                       OFFSET $3::bigint
+                   )"
+            }
+            PostgresStatementId::ReleasePendingJudgeVerdict => {
+                "DELETE FROM judge_verdict_cache
+                 WHERE organisation_id = $1 AND purpose = $2 AND content_digest = $3
+                   AND prompt_pack_version = $4 AND model_id = $5 AND status = 'pending'
+                   AND started_at_ms = $6::bigint
+                 RETURNING 1"
+            }
+            PostgresStatementId::CountJudgeVerdicts => {
+                "SELECT count(*)::bigint::text FROM judge_verdict_cache WHERE organisation_id = $1"
             }
             PostgresStatementId::DeleteSearchParent => {
                 "DELETE FROM entity_search_index WHERE organisation_id = $1 AND parent_key = $2"

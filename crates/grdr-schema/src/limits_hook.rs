@@ -26,6 +26,10 @@ pub(crate) const HOOK_KEYS: &[&str] = &[
     "offline_write_max_attempts",
     "offline_lock_timeout_ms",
     "offline_lock_poll_ms",
+    "browser_field_max_bytes",
+    "browser_url_path_max_bytes",
+    "browser_list_max_items",
+    "browser_event_dedup_max",
 ];
 pub(crate) const HOOK_ALLOWED_SECTION: (&str, &[&str]) = (HOOK_SECTION, HOOK_KEYS);
 
@@ -44,6 +48,12 @@ const MIN_BUCKET_POINTER_MAX_BYTES: u64 = 64;
 const MAX_BUCKET_POINTER_MAX_BYTES: u64 = 4096;
 const MAX_WRITE_ATTEMPTS: usize = 16;
 const MAX_OFFLINE_LOCK_TIMEOUT_MS: u64 = 60_000;
+const MIN_BROWSER_FIELD_MAX_BYTES: usize = 64;
+const MAX_BROWSER_FIELD_MAX_BYTES: usize = 16_384;
+const MIN_BROWSER_URL_PATH_MAX_BYTES: usize = 128;
+const MAX_BROWSER_URL_PATH_MAX_BYTES: usize = 65_536;
+const MAX_BROWSER_LIST_ITEMS: usize = 1024;
+const MAX_BROWSER_EVENT_DEDUP: usize = 65_536;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointHookLimits {
@@ -75,6 +85,14 @@ pub struct EndpointHookLimits {
     pub offline_lock_timeout_ms: u64,
     /// Polling interval in milliseconds while waiting for the offline hook spool file lock.
     pub offline_lock_poll_ms: u64,
+    /// Maximum byte length accepted for browser native host string fields and list items.
+    pub browser_field_max_bytes: usize,
+    /// Maximum byte length accepted for `url_path` in browser native host decide requests.
+    pub browser_url_path_max_bytes: usize,
+    /// Maximum entries in browser native host `secret_rule_ids` and `file_extensions` lists.
+    pub browser_list_max_items: usize,
+    /// Maximum recent `(session_id, event_id)` entries kept for browser event deduplication.
+    pub browser_event_dedup_max: usize,
 }
 
 pub(crate) fn parse_hook(sections: &SectionMap<'_>) -> Result<EndpointHookLimits, LimitsError> {
@@ -129,6 +147,14 @@ pub(crate) fn parse_hook(sections: &SectionMap<'_>) -> Result<EndpointHookLimits
         )?,
         offline_lock_timeout_ms: req_u64(sections, HOOK_SECTION, "offline_lock_timeout_ms")?,
         offline_lock_poll_ms: req_u64(sections, HOOK_SECTION, "offline_lock_poll_ms")?,
+        browser_field_max_bytes: req_usize(sections, HOOK_SECTION, "browser_field_max_bytes")?,
+        browser_url_path_max_bytes: req_usize(
+            sections,
+            HOOK_SECTION,
+            "browser_url_path_max_bytes",
+        )?,
+        browser_list_max_items: req_usize(sections, HOOK_SECTION, "browser_list_max_items")?,
+        browser_event_dedup_max: req_usize(sections, HOOK_SECTION, "browser_event_dedup_max")?,
     })
 }
 
@@ -229,6 +255,38 @@ pub(crate) fn validate_hook(limits: &EndpointHookLimits) -> Result<(), LimitsErr
             reason: "must be in 1..=offline_lock_timeout_ms".to_string(),
         });
     }
+    if !(MIN_BROWSER_FIELD_MAX_BYTES..=MAX_BROWSER_FIELD_MAX_BYTES)
+        .contains(&limits.browser_field_max_bytes)
+    {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.browser_field_max_bytes"),
+            reason: format!(
+                "must be in {MIN_BROWSER_FIELD_MAX_BYTES}..={MAX_BROWSER_FIELD_MAX_BYTES}"
+            ),
+        });
+    }
+    if !(MIN_BROWSER_URL_PATH_MAX_BYTES..=MAX_BROWSER_URL_PATH_MAX_BYTES)
+        .contains(&limits.browser_url_path_max_bytes)
+    {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.browser_url_path_max_bytes"),
+            reason: format!(
+                "must be in {MIN_BROWSER_URL_PATH_MAX_BYTES}..={MAX_BROWSER_URL_PATH_MAX_BYTES}"
+            ),
+        });
+    }
+    if !(1..=MAX_BROWSER_LIST_ITEMS).contains(&limits.browser_list_max_items) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.browser_list_max_items"),
+            reason: format!("must be in 1..={MAX_BROWSER_LIST_ITEMS}"),
+        });
+    }
+    if !(1..=MAX_BROWSER_EVENT_DEDUP).contains(&limits.browser_event_dedup_max) {
+        return Err(LimitsError::InvalidBound {
+            key: format!("{HOOK_SECTION}.browser_event_dedup_max"),
+            reason: format!("must be in 1..={MAX_BROWSER_EVENT_DEDUP}"),
+        });
+    }
     Ok(())
 }
 
@@ -253,6 +311,10 @@ mod tests {
             offline_write_max_attempts: 2,
             offline_lock_timeout_ms: 50,
             offline_lock_poll_ms: 5,
+            browser_field_max_bytes: 512,
+            browser_url_path_max_bytes: 4096,
+            browser_list_max_items: 64,
+            browser_event_dedup_max: 4096,
         };
         assert!(validate_hook(&ok).is_ok());
         for bad in [
@@ -322,6 +384,22 @@ mod tests {
             },
             EndpointHookLimits {
                 offline_lock_poll_ms: 51,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                browser_field_max_bytes: MIN_BROWSER_FIELD_MAX_BYTES - 1,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                browser_url_path_max_bytes: MIN_BROWSER_URL_PATH_MAX_BYTES - 1,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                browser_list_max_items: 0,
+                ..ok.clone()
+            },
+            EndpointHookLimits {
+                browser_event_dedup_max: 0,
                 ..ok.clone()
             },
         ] {
