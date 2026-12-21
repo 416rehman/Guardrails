@@ -94,6 +94,7 @@ impl OutboxWorker {
         let stores = secrets::SecretStores {
             keystore: self.keystore.as_deref(),
             openbao: self.openbao.as_deref(),
+            env_grants: &self.env_grants,
         };
         secrets::delete_refs(stores, org_id, &refs.iter().collect::<Vec<_>>()).await?;
         self.evict_organisation(org_id)

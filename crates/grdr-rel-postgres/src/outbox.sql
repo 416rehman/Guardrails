@@ -70,6 +70,13 @@ CREATE TABLE IF NOT EXISTS outbox_delivery_stats (
     last_error TEXT,
     PRIMARY KEY (organisation_id, destination_id)
 );
+CREATE TABLE IF NOT EXISTS outbox_suppressed_address (
+    organisation_id TEXT NOT NULL,
+    address TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    suppressed_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (organisation_id, address)
+);
 CREATE TABLE IF NOT EXISTS outbox_circuit (
     organisation_id TEXT NOT NULL,
     destination_id TEXT NOT NULL,
@@ -138,7 +145,7 @@ DECLARE relation_name text;
 BEGIN
     FOREACH relation_name IN ARRAY ARRAY[
         'grdr_job', 'grdr_job_step', 'outbox_destination', 'outbox_org_egress', 'outbox_dlq',
-        'outbox_delivery_stats', 'outbox_circuit', 'outbox_dedup', 'outbox_stream_cursor', 'outbox_record_revision',
+        'outbox_delivery_stats', 'outbox_suppressed_address', 'outbox_circuit', 'outbox_dedup', 'outbox_stream_cursor', 'outbox_record_revision',
         'outbox_stream_ack', 'outbox_job_record', 'outbox_job_stream'
     ] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', relation_name);

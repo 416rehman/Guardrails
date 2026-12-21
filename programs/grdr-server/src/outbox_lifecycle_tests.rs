@@ -423,6 +423,7 @@ async fn shared_outbox_worker_survives_initial_org_shred_and_secondary_org_lru_e
             store,
             engine,
             openbao: None,
+            env_grants: super::env_grants::EnvSecretGrants::default(),
             declared: bootstrap::DeclaredOutbox::default(),
         })
     };
