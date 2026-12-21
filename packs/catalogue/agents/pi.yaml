@@ -31,7 +31,9 @@ routes:
   artifacts:
     skills: [.pi/agent/skills, $WORKSPACE/.pi/skills]
     plugins: [.pi/agent/extensions]
-    rules: [AGENTS.md, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: AGENTS.md, mode: file}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: []
     subagents: []
     transcripts: [.pi/agent/sessions]
