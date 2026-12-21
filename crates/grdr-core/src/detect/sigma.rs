@@ -18,6 +18,7 @@ use crate::detect::sigma_fields::{
     opt_str_field, parse_ceiling, parse_correlation, parse_finding_class, parse_mode_default,
     parse_modifier, parse_origin, parse_scope_str, parse_status, req_str,
 };
+use crate::detect::tunables_parse::parse_x_grdr_tunables;
 use crate::detect::types::{
     CorrelationSpec, DeploymentScope, DetectError, FieldPredicate, FindingCeiling, LogSourceSpec,
     ResponseBinding, ResponseExecutionMode, RuleOrigin, SelectionBlock, SigmaModifier, SigmaRule,
@@ -258,6 +259,7 @@ pub(crate) fn parse_sigma_rule_for_verified_pack(
             .and_then(YamlValue::as_str)
             .map(str::to_owned),
         has_tests: x_grdr.get("tests").is_some(),
+        tunables: parse_x_grdr_tunables(x_grdr.get("tunables"))?,
     })
 }
 

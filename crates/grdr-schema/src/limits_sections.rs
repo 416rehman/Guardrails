@@ -4,6 +4,7 @@
 use crate::limits_activity::{ACTIVITY_KEYS, ACTIVITY_SECTION};
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
 use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
+use crate::limits_detect::{DETECT_TUNING_KEYS, DETECT_TUNING_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
 use crate::limits_filter::{FILTER_KEYS, FILTER_SECTION};
 use crate::limits_mcp::{MCP_KEYS, MCP_SECTION};
@@ -125,6 +126,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (SESSION_JOIN_SECTION, SESSION_JOIN_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
+    (DETECT_TUNING_SECTION, DETECT_TUNING_KEYS),
     (
         "packs",
         &[
