@@ -3628,6 +3628,22 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
             Some("Review the service diagnostics for the DNS monitor start error.")
         }
         "health.dns_front_failed.meaning" => Some("DNS monitoring failed to start"),
+        "health.endpoint_security_abi_mismatch.cause" => {
+            Some("The macOS Endpoint Security extension reported an incompatible protocol version.")
+        }
+        "health.endpoint_security_abi_mismatch.fix" => Some(
+            "Reinstall or update Guardrails so the service and the Endpoint Security system extension match.",
+        ),
+        "health.endpoint_security_abi_mismatch.meaning" => {
+            Some("Endpoint Security version mismatch")
+        }
+        "health.endpoint_security_degraded.cause" => Some(
+            "The macOS Endpoint Security extension is attached, but one or more event clients reported an error.",
+        ),
+        "health.endpoint_security_degraded.fix" => Some(
+            "Inspect the service diagnostics for the failing Endpoint Security client status and restart the extension if it persists.",
+        ),
+        "health.endpoint_security_degraded.meaning" => Some("Endpoint Security degraded"),
         "health.endpoint_security_not_attached.cause" => {
             Some("The macOS sensor is not connected to Endpoint Security.")
         }
@@ -4735,6 +4751,22 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
             }
             "health.dns_front_failed.fix" => Some("راجع تشخيصات الخدمة لمعرفة خطأ بدء مراقبة DNS."),
             "health.dns_front_failed.meaning" => Some("تعذّر بدء مراقبة DNS"),
+            "health.endpoint_security_abi_mismatch.cause" => {
+                Some("أبلغ امتداد نظام Endpoint Security على macOS عن إصدار بروتوكول غير متوافق.")
+            }
+            "health.endpoint_security_abi_mismatch.fix" => {
+                Some("أعد تثبيت Guardrails أو حدّثه لتطابق الخدمة مع امتداد نظام Endpoint Security.")
+            }
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("عدم تطابق إصدار Endpoint Security")
+            }
+            "health.endpoint_security_degraded.cause" => {
+                Some("امتداد Endpoint Security على macOS متصل، لكن أحد عملاء الأحداث أبلغ عن خطأ.")
+            }
+            "health.endpoint_security_degraded.fix" => Some(
+                "راجع تشخيصات الخدمة لمعرفة حالة عميل Endpoint Security المتعثر وأعد تشغيل الامتداد إذا استمر الخطأ.",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("أداء Endpoint Security منخفض"),
             "health.endpoint_security_not_attached.cause" => {
                 Some("مستشعر macOS غير متصل بخدمة Endpoint Security.")
             }
@@ -5074,6 +5106,22 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
                 Some("Suchen Sie in der Dienstdiagnose nach dem Startfehler der DNS-Überwachung.")
             }
             "health.dns_front_failed.meaning" => Some("DNS-Überwachung konnte nicht starten"),
+            "health.endpoint_security_abi_mismatch.cause" => Some(
+                "Die macOS-Systemerweiterung Endpoint Security meldet eine inkompatible Protokollversion.",
+            ),
+            "health.endpoint_security_abi_mismatch.fix" => Some(
+                "Installieren oder aktualisieren Sie Guardrails, damit Dienst und Endpoint Security-Systemerweiterung übereinstimmen.",
+            ),
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("Endpoint Security-Versionskonflikt")
+            }
+            "health.endpoint_security_degraded.cause" => Some(
+                "Die macOS-Systemerweiterung Endpoint Security ist verbunden, aber mindestens ein Ereignisclient meldet einen Fehler.",
+            ),
+            "health.endpoint_security_degraded.fix" => Some(
+                "Prüfen Sie in der Dienstdiagnose den Status des betroffenen Endpoint Security-Clients und starten Sie die Erweiterung bei Bedarf neu.",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("Endpoint Security eingeschränkt"),
             "health.endpoint_security_not_attached.cause" => {
                 Some("Der macOS-Sensor ist nicht mit Endpoint Security verbunden.")
             }
@@ -5386,6 +5434,22 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
                 "Revise el diagnóstico del servicio para ver el error de inicio de la supervisión de DNS.",
             ),
             "health.dns_front_failed.meaning" => Some("No se pudo iniciar la supervisión de DNS"),
+            "health.endpoint_security_abi_mismatch.cause" => Some(
+                "La extensión del sistema Endpoint Security de macOS informó una versión de protocolo incompatible.",
+            ),
+            "health.endpoint_security_abi_mismatch.fix" => Some(
+                "Reinstale o actualice Guardrails para que el servicio y la extensión del sistema Endpoint Security coincidan.",
+            ),
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("Versión de Endpoint Security incompatible")
+            }
+            "health.endpoint_security_degraded.cause" => Some(
+                "La extensión del sistema Endpoint Security de macOS está conectada, pero uno o más clientes de eventos informaron un error.",
+            ),
+            "health.endpoint_security_degraded.fix" => Some(
+                "Revise el diagnóstico del servicio para ver el estado del cliente de Endpoint Security con error y reinicie la extensión si persiste.",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("Endpoint Security degradado"),
             "health.endpoint_security_not_attached.cause" => {
                 Some("El sensor de macOS no está conectado a Endpoint Security.")
             }
@@ -5682,6 +5746,22 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
                 "Consultez le diagnostic du service pour trouver l’erreur de démarrage de la surveillance DNS.",
             ),
             "health.dns_front_failed.meaning" => Some("Échec du démarrage de la surveillance DNS"),
+            "health.endpoint_security_abi_mismatch.cause" => Some(
+                "L’extension système Endpoint Security de macOS a signalé une version de protocole incompatible.",
+            ),
+            "health.endpoint_security_abi_mismatch.fix" => Some(
+                "Réinstallez ou mettez à jour Guardrails afin que le service et l’extension système Endpoint Security correspondent.",
+            ),
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("Version Endpoint Security incompatible")
+            }
+            "health.endpoint_security_degraded.cause" => Some(
+                "L’extension système Endpoint Security de macOS est connectée, mais un ou plusieurs clients d’événements ont signalé une erreur.",
+            ),
+            "health.endpoint_security_degraded.fix" => Some(
+                "Consultez les diagnostics du service pour vérifier l’état du client Endpoint Security en erreur et redémarrez l’extension si le problème persiste.",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("Endpoint Security dégradé"),
             "health.endpoint_security_not_attached.cause" => {
                 Some("Le capteur macOS n’est pas connecté à Endpoint Security.")
             }
@@ -5984,6 +6064,22 @@ pub fn translated_by_id(locale: Locale, token_id: &str) -> Option<&'static str> 
                 Some("サービスの診断結果で、DNS 監視の開始エラーを確認してください。")
             }
             "health.dns_front_failed.meaning" => Some("DNS の監視を開始できませんでした"),
+            "health.endpoint_security_abi_mismatch.cause" => Some(
+                "macOS の Endpoint Security システム拡張機能から互換性のないプロトコルバージョンが報告されました。",
+            ),
+            "health.endpoint_security_abi_mismatch.fix" => Some(
+                "サービスと Endpoint Security システム拡張機能のバージョンが一致するよう Guardrails を再インストールまたは更新してください。",
+            ),
+            "health.endpoint_security_abi_mismatch.meaning" => {
+                Some("Endpoint Security のバージョン不一致")
+            }
+            "health.endpoint_security_degraded.cause" => Some(
+                "macOS の Endpoint Security システム拡張機能は接続されていますが、1 つ以上のイベントクライアントがエラーを報告しています。",
+            ),
+            "health.endpoint_security_degraded.fix" => Some(
+                "サービス診断でエラーが発生している Endpoint Security クライアントの状態を確認し、続く場合は拡張機能を再起動してください。",
+            ),
+            "health.endpoint_security_degraded.meaning" => Some("Endpoint Security が機能低下"),
             "health.endpoint_security_not_attached.cause" => {
                 Some("macOS センサーが Endpoint Security に接続されていません。")
             }

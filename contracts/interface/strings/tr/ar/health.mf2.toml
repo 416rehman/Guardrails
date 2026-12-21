@@ -63,6 +63,24 @@ msg = "تعذّر على المستشعر بدء مراقبة استعلامات
 ["health.dns_front_failed.fix"]
 msg = "راجع تشخيصات الخدمة لمعرفة خطأ بدء مراقبة DNS."
 
+["health.endpoint_security_abi_mismatch.meaning"]
+msg = "عدم تطابق إصدار Endpoint Security"
+
+["health.endpoint_security_abi_mismatch.cause"]
+msg = "أبلغ امتداد نظام Endpoint Security على macOS عن إصدار بروتوكول غير متوافق."
+
+["health.endpoint_security_abi_mismatch.fix"]
+msg = "أعد تثبيت Guardrails أو حدّثه لتطابق الخدمة مع امتداد نظام Endpoint Security."
+
+["health.endpoint_security_degraded.meaning"]
+msg = "أداء Endpoint Security منخفض"
+
+["health.endpoint_security_degraded.cause"]
+msg = "امتداد Endpoint Security على macOS متصل، لكن أحد عملاء الأحداث أبلغ عن خطأ."
+
+["health.endpoint_security_degraded.fix"]
+msg = "راجع تشخيصات الخدمة لمعرفة حالة عميل Endpoint Security المتعثر وأعد تشغيل الامتداد إذا استمر الخطأ."
+
 ["health.endpoint_security_not_attached.meaning"]
 msg = "خدمة Endpoint Security غير متصلة"
 

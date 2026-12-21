@@ -63,6 +63,24 @@ msg = "Der Sensor konnte die Überwachung von DNS-Abfragen auf diesem Gerät nic
 ["health.dns_front_failed.fix"]
 msg = "Suchen Sie in der Dienstdiagnose nach dem Startfehler der DNS-Überwachung."
 
+["health.endpoint_security_abi_mismatch.meaning"]
+msg = "Endpoint Security-Versionskonflikt"
+
+["health.endpoint_security_abi_mismatch.cause"]
+msg = "Die macOS-Systemerweiterung Endpoint Security meldet eine inkompatible Protokollversion."
+
+["health.endpoint_security_abi_mismatch.fix"]
+msg = "Installieren oder aktualisieren Sie Guardrails, damit Dienst und Endpoint Security-Systemerweiterung übereinstimmen."
+
+["health.endpoint_security_degraded.meaning"]
+msg = "Endpoint Security eingeschränkt"
+
+["health.endpoint_security_degraded.cause"]
+msg = "Die macOS-Systemerweiterung Endpoint Security ist verbunden, aber mindestens ein Ereignisclient meldet einen Fehler."
+
+["health.endpoint_security_degraded.fix"]
+msg = "Prüfen Sie in der Dienstdiagnose den Status des betroffenen Endpoint Security-Clients und starten Sie die Erweiterung bei Bedarf neu."
+
 ["health.endpoint_security_not_attached.meaning"]
 msg = "Endpoint Security nicht verbunden"
 

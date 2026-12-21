@@ -8,6 +8,7 @@ import type {
   GrantScope,
   OverviewResponse,
   PolicyPack,
+  StepUpMutationOptions,
 } from "@grdr/api";
 import { pluralize, presentFindingTitle, presentHealthFinding, type ConsoleRouteId } from "@grdr/i18n";
 import { EntityLink, type EntityTarget, Quoted, VerdictBadge } from "@grdr/kit";
@@ -25,6 +26,11 @@ import {
 } from "@grdr/ui";
 import { ConsoleWorkspaceContext } from "../ConsoleContext";
 import { useWeeklyDecisionVelocity } from "../queries";
+import {
+  ApprovalStepUpDialog,
+  consoleHomeApprovalNote,
+  type PendingApprovalAction,
+} from "./ApprovalStepUpDialog";
 import { EnrolledEndpointsCard, SetupReadinessCard } from "./HomeSections";
 
 export function HomePage({
@@ -45,11 +51,17 @@ export function HomePage({
   findings: Finding[];
   onNavigate: (route: ConsoleRouteId) => void;
   onOpenEntity: (target: EntityTarget) => void;
-  onDecideApproval: (id: string, approve: boolean, scope: GrantScope) => Promise<void>;
+  onDecideApproval: (
+    id: string,
+    approve: boolean,
+    scope: GrantScope,
+    opts?: StepUpMutationOptions,
+  ) => Promise<void>;
   onExplainReceipt?: (reference: string) => void;
 }) {
   const { locale } = useGrdrLocale();
   const [expandedApprovalId, setExpandedApprovalId] = useState<string | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<PendingApprovalAction | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const workspace = useContext(ConsoleWorkspaceContext);
   const velocity = useWeeklyDecisionVelocity(
@@ -87,10 +99,23 @@ export function HomePage({
           ? "Ready to protect your first endpoint"
           : `${boundaryAgents} of ${allAgents.length} agents guarded at boundary`;
 
-  async function decide(id: string, approve: boolean, scope: GrantScope) {
+  async function deny(id: string) {
     setBusyId(id);
     try {
-      await onDecideApproval(id, approve, scope);
+      await onDecideApproval(id, false, "once");
+      setExpandedApprovalId(null);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function submitApproval(
+    action: PendingApprovalAction,
+    opts: StepUpMutationOptions,
+  ) {
+    setBusyId(action.approval.id);
+    try {
+      await onDecideApproval(action.approval.id, true, action.scope, opts);
       setExpandedApprovalId(null);
     } finally {
       setBusyId(null);
@@ -317,21 +342,33 @@ export function HomePage({
                           variant="primary"
                           isDisabled={busyId === item.id}
                           label="Approve once"
-                          onClick={() => void decide(item.id, true, "once")}
+                          onClick={() =>
+                            setPendingApproval({
+                              approval: item,
+                              scope: "once",
+                              note: consoleHomeApprovalNote("once"),
+                            })
+                          }
                         />
                         <Button
                           size="sm"
                           variant="secondary"
                           isDisabled={busyId === item.id}
                           label="Allow for session"
-                          onClick={() => void decide(item.id, true, "session")}
+                          onClick={() =>
+                            setPendingApproval({
+                              approval: item,
+                              scope: "session",
+                              note: consoleHomeApprovalNote("session"),
+                            })
+                          }
                         />
                         <Button
                           size="sm"
                           variant="destructive"
                           isDisabled={busyId === item.id}
                           label="Deny"
-                          onClick={() => void decide(item.id, false, "once")}
+                          onClick={() => void deny(item.id)}
                         />
                         {onExplainReceipt && (
                           <Button
@@ -463,6 +500,12 @@ export function HomePage({
           onOpenEntity={onOpenEntity}
         />
       </section>
+
+      <ApprovalStepUpDialog
+        action={pendingApproval}
+        onClose={() => setPendingApproval(null)}
+        onSubmit={submitApproval}
+      />
     </VStack>
   );
 }

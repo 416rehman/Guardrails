@@ -127,6 +127,42 @@ max = 200
 risk = "normal"
 msg = "Review the service diagnostics for the DNS monitor start error."
 
+["health.endpoint_security_abi_mismatch.meaning"]
+desc = "Short label for health code endpoint_security_abi_mismatch, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Endpoint Security version mismatch"
+
+["health.endpoint_security_abi_mismatch.cause"]
+desc = "Why the device reports health code endpoint_security_abi_mismatch, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The macOS Endpoint Security extension reported an incompatible protocol version."
+
+["health.endpoint_security_abi_mismatch.fix"]
+desc = "What to check or do about health code endpoint_security_abi_mismatch, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Reinstall or update Guardrails so the service and the Endpoint Security system extension match."
+
+["health.endpoint_security_degraded.meaning"]
+desc = "Short label for health code endpoint_security_degraded, shown in the console and in grdr status and grdr doctor"
+max = 80
+risk = "normal"
+msg = "Endpoint Security degraded"
+
+["health.endpoint_security_degraded.cause"]
+desc = "Why the device reports health code endpoint_security_degraded, shown beneath its label"
+max = 200
+risk = "normal"
+msg = "The macOS Endpoint Security extension is attached, but one or more event clients reported an error."
+
+["health.endpoint_security_degraded.fix"]
+desc = "What to check or do about health code endpoint_security_degraded, shown beneath its cause"
+max = 200
+risk = "normal"
+msg = "Inspect the service diagnostics for the failing Endpoint Security client status and restart the extension if it persists."
+
 ["health.endpoint_security_not_attached.meaning"]
 desc = "Short label for health code endpoint_security_not_attached, shown in the console and in grdr status and grdr doctor"
 max = 80

@@ -63,6 +63,24 @@ msg = "Le capteur n’a pas pu démarrer la surveillance des requêtes DNS sur c
 ["health.dns_front_failed.fix"]
 msg = "Consultez le diagnostic du service pour trouver l’erreur de démarrage de la surveillance DNS."
 
+["health.endpoint_security_abi_mismatch.meaning"]
+msg = "Version Endpoint Security incompatible"
+
+["health.endpoint_security_abi_mismatch.cause"]
+msg = "L’extension système Endpoint Security de macOS a signalé une version de protocole incompatible."
+
+["health.endpoint_security_abi_mismatch.fix"]
+msg = "Réinstallez ou mettez à jour Guardrails afin que le service et l’extension système Endpoint Security correspondent."
+
+["health.endpoint_security_degraded.meaning"]
+msg = "Endpoint Security dégradé"
+
+["health.endpoint_security_degraded.cause"]
+msg = "L’extension système Endpoint Security de macOS est connectée, mais un ou plusieurs clients d’événements ont signalé une erreur."
+
+["health.endpoint_security_degraded.fix"]
+msg = "Consultez les diagnostics du service pour vérifier l’état du client Endpoint Security en erreur et redémarrez l’extension si le problème persiste."
+
 ["health.endpoint_security_not_attached.meaning"]
 msg = "Endpoint Security non connecté"
 

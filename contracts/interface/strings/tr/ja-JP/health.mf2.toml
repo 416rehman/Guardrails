@@ -63,6 +63,24 @@ msg = "センサーがこのデバイスで DNS 問い合わせの監視を開�
 ["health.dns_front_failed.fix"]
 msg = "サービスの診断結果で、DNS 監視の開始エラーを確認してください。"
 
+["health.endpoint_security_abi_mismatch.meaning"]
+msg = "Endpoint Security のバージョン不一致"
+
+["health.endpoint_security_abi_mismatch.cause"]
+msg = "macOS の Endpoint Security システム拡張機能から互換性のないプロトコルバージョンが報告されました。"
+
+["health.endpoint_security_abi_mismatch.fix"]
+msg = "サービスと Endpoint Security システム拡張機能のバージョンが一致するよう Guardrails を再インストールまたは更新してください。"
+
+["health.endpoint_security_degraded.meaning"]
+msg = "Endpoint Security が機能低下"
+
+["health.endpoint_security_degraded.cause"]
+msg = "macOS の Endpoint Security システム拡張機能は接続されていますが、1 つ以上のイベントクライアントがエラーを報告しています。"
+
+["health.endpoint_security_degraded.fix"]
+msg = "サービス診断でエラーが発生している Endpoint Security クライアントの状態を確認し、続く場合は拡張機能を再起動してください。"
+
 ["health.endpoint_security_not_attached.meaning"]
 msg = "Endpoint Security に未接続"
 

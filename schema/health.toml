@@ -33,6 +33,12 @@ code = "dispatch_failed"
 code = "dns_front_failed"
 
 [[sensor_reason]]
+code = "endpoint_security_abi_mismatch"
+
+[[sensor_reason]]
+code = "endpoint_security_degraded"
+
+[[sensor_reason]]
 code = "endpoint_security_not_attached"
 
 [[sensor_reason]]

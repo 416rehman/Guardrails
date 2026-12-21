@@ -63,6 +63,24 @@ msg = "El sensor no pudo iniciar la supervisión de las consultas DNS en este di
 ["health.dns_front_failed.fix"]
 msg = "Revise el diagnóstico del servicio para ver el error de inicio de la supervisión de DNS."
 
+["health.endpoint_security_abi_mismatch.meaning"]
+msg = "Versión de Endpoint Security incompatible"
+
+["health.endpoint_security_abi_mismatch.cause"]
+msg = "La extensión del sistema Endpoint Security de macOS informó una versión de protocolo incompatible."
+
+["health.endpoint_security_abi_mismatch.fix"]
+msg = "Reinstale o actualice Guardrails para que el servicio y la extensión del sistema Endpoint Security coincidan."
+
+["health.endpoint_security_degraded.meaning"]
+msg = "Endpoint Security degradado"
+
+["health.endpoint_security_degraded.cause"]
+msg = "La extensión del sistema Endpoint Security de macOS está conectada, pero uno o más clientes de eventos informaron un error."
+
+["health.endpoint_security_degraded.fix"]
+msg = "Revise el diagnóstico del servicio para ver el estado del cliente de Endpoint Security con error y reinicie la extensión si persiste."
+
 ["health.endpoint_security_not_attached.meaning"]
 msg = "Endpoint Security sin conectar"
 
