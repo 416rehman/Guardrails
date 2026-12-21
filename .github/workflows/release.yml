@@ -1399,7 +1399,7 @@ jobs:
           echo "${CLI_SHA256:?}  $cli" | sha256sum --check --strict
           chmod 0755 "$cli"
           gh run download "$RUN_ID" --name tuf-metadata --dir tuf-metadata
-          tuf_meta_origin=$(python3 -I -B deploy/release/release_tools.py dist-value --key endpoints.tuf_metadata_origin)
+          tuf_meta_origin=$(python3 -I -B deploy/release/release_tools.py dist-source-origin --role metadata)
           origin="${tuf_meta_origin%/}"
           origin="${origin%/tuf}"
           root=$(python3 -I -B deploy/release/release_tools.py dist-value --key trust.initial_root_path)

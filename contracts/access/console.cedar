@@ -21,12 +21,13 @@ when {
   (resource has author_sponsor && resource.author_sponsor == principal.subject)
 };
 
-// No person or service account holds policy write and response execution together. One account
-// may be eligible for both roles but works under one of them. Agent sessions never write at all.
-// The deployment's own Console token stands for the whole deployment and is the one exception.
+// No person or service account holds policy write together with response execution or finding
+// suppression. One account may be eligible for both roles but works under one of them. Agent
+// sessions never write at all. The deployment's own Console token stands for the whole deployment
+// and is the one exception.
 @id("forbid-policy-and-response-together")
 @reason("SEPARATION_OF_DUTIES")
-@message("Your roles grant both policy writing and response, which one principal may not use together.")
+@message("Your roles grant both policy writing and response or finding updates, which one principal may not use together.")
 @fix("Ask an owner to leave you only the policy role or only the response role.")
 forbid (
   principal,
@@ -34,7 +35,8 @@ forbid (
     Grdr::Console::Action::"policy.draft.write",
     Grdr::Console::Action::"policy.change.approve",
     Grdr::Console::Action::"response.execute",
-    Grdr::Console::Action::"response.execute.wide"
+    Grdr::Console::Action::"response.execute.wide",
+    Grdr::Console::Action::"finding.update"
   ],
   resource
 )
@@ -42,7 +44,8 @@ unless { principal has deployment_credential && principal.deployment_credential 
 when {
   principal in Grdr::Console::Permission::"policy.draft.write" &&
   (principal in Grdr::Console::Permission::"response.execute" ||
-   principal in Grdr::Console::Permission::"response.execute.wide")
+   principal in Grdr::Console::Permission::"response.execute.wide" ||
+   principal in Grdr::Console::Permission::"finding.update")
 };
 
 // Whoever asked for an Exception or a re-identification never approves it, nor does the person a
