@@ -1351,16 +1351,6 @@ pub struct ArtifactEntry {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
     )]
     pub pinned: bool,
-    /// Automated risk flags detected on inspection.
-    ///
-    /// Field 12: `risk_flags`
-    #[serde(
-        rename = "riskFlags",
-        alias = "risk_flags",
-        with = "::buffa::json_helpers::repeated_enum",
-        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec"
-    )]
-    pub risk_flags: ::buffa::alloc::vec::Vec<::buffa::EnumValue<ArtifactRiskFlag>>,
     /// Owning endpoint device identifier.
     ///
     /// Field 13: `device_id`
@@ -1419,6 +1409,16 @@ pub struct ArtifactEntry {
         deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
     pub source_agents: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    /// Rules of the artifact-inspection pack that matched the artifact.
+    ///
+    /// Field 19: `risk_signals`
+    #[serde(
+        rename = "riskSignals",
+        alias = "risk_signals",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub risk_signals: ::buffa::alloc::vec::Vec<ArtifactRiskSignal>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -1437,13 +1437,13 @@ impl ::core::fmt::Debug for ArtifactEntry {
             .field("total_bytes", &self.total_bytes)
             .field("usage_count", &self.usage_count)
             .field("pinned", &self.pinned)
-            .field("risk_flags", &self.risk_flags)
             .field("device_id", &self.device_id)
             .field("device_name", &self.device_name)
             .field("user_id", &self.user_id)
             .field("detected_at", &self.detected_at)
             .field("kind_other", &self.kind_other)
             .field("source_agents", &self.source_agents)
+            .field("risk_signals", &self.risk_signals)
             .finish()
     }
 }
@@ -1492,7 +1492,7 @@ impl ::buffa::Message for ArtifactEntry {
     /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
     /// points reject, never a silently wrapped size.
     #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
@@ -1537,14 +1537,6 @@ impl ::buffa::Message for ArtifactEntry {
         if self.pinned {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
-        if !self.risk_flags.is_empty() {
-            let payload: u64 = self
-                .risk_flags
-                .iter()
-                .map(|v| ::buffa::types::int32_encoded_len(v.to_i32()) as u64)
-                .sum::<u64>();
-            size += 1u64 + ::buffa::encoding::varint_len(payload) as u64 + payload;
-        }
         if !self.device_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.device_id) as u64;
         }
@@ -1563,12 +1555,20 @@ impl ::buffa::Message for ArtifactEntry {
         for v in &self.source_agents {
             size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        for v in &self.risk_signals {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
     fn write_to(
         &self,
-        _cache: &mut ::buffa::SizeCache,
+        __cache: &mut ::buffa::SizeCache,
         buf: &mut impl ::buffa::EncodeSink,
     ) {
         #[allow(unused_imports)]
@@ -1612,17 +1612,6 @@ impl ::buffa::Message for ArtifactEntry {
         if self.pinned {
             ::buffa::types::put_bool_field(11u32, self.pinned, buf);
         }
-        if !self.risk_flags.is_empty() {
-            let payload: u64 = self
-                .risk_flags
-                .iter()
-                .map(|v| ::buffa::types::int32_encoded_len(v.to_i32()) as u64)
-                .sum::<u64>();
-            ::buffa::types::put_len_delimited_header(12u32, payload, buf);
-            for v in &self.risk_flags {
-                ::buffa::types::encode_int32(v.to_i32(), buf);
-            }
-        }
         if !self.device_id.is_empty() {
             ::buffa::types::put_string_field(13u32, &self.device_id, buf);
         }
@@ -1640,6 +1629,14 @@ impl ::buffa::Message for ArtifactEntry {
         }
         for v in &self.source_agents {
             ::buffa::types::put_string_field(18u32, v, buf);
+        }
+        for v in &self.risk_signals {
+            ::buffa::types::put_len_delimited_header(
+                19u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -1733,44 +1730,6 @@ impl ::buffa::Message for ArtifactEntry {
                 )?;
                 self.pinned = ::buffa::types::decode_bool(buf)?;
             }
-            12u32 => {
-                if tag.wire_type() == ::buffa::encoding::WireType::LengthDelimited {
-                    let len = ::buffa::encoding::decode_varint(buf)?;
-                    let len = usize::try_from(len)
-                        .map_err(|_| ::buffa::DecodeError::MessageTooLarge)?;
-                    if buf.remaining() < len {
-                        return ::core::result::Result::Err(
-                            ::buffa::DecodeError::UnexpectedEof,
-                        );
-                    }
-                    self.risk_flags.reserve(len);
-                    let mut limited = buf.take(len);
-                    while limited.has_remaining() {
-                        self.risk_flags
-                            .push(
-                                ::buffa::EnumValue::from(
-                                    ::buffa::types::decode_int32_packed(&mut limited)?,
-                                ),
-                            );
-                    }
-                    let leftover = limited.remaining();
-                    if leftover > 0 {
-                        limited.advance(leftover);
-                    }
-                } else if tag.wire_type() == ::buffa::encoding::WireType::Varint {
-                    self.risk_flags
-                        .push(
-                            ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?),
-                        );
-                } else {
-                    return ::core::result::Result::Err(
-                        ::buffa::encoding::wire_type_mismatch(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        ),
-                    );
-                }
-            }
             13u32 => {
                 ::buffa::encoding::check_wire_type(
                     tag,
@@ -1825,6 +1784,18 @@ impl ::buffa::Message for ArtifactEntry {
                 )?;
                 self.source_agents.push(__elem);
             }
+            19u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.risk_signals.push(elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -1844,13 +1815,13 @@ impl ::buffa::Message for ArtifactEntry {
         self.total_bytes = 0u64;
         self.usage_count = 0u32;
         self.pinned = false;
-        self.risk_flags.clear();
         self.device_id.clear();
         self.device_name.clear();
         self.user_id = ::core::option::Option::None;
         self.detected_at.clear();
         self.kind_other = ::core::option::Option::None;
         self.source_agents.clear();
+        self.risk_signals.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -1881,6 +1852,192 @@ pub const __ARTIFACT_ENTRY_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::bu
     type_url: "type.googleapis.com/grdr.common.v1alpha1.ArtifactEntry",
     to_json: ::buffa::type_registry::any_to_json::<ArtifactEntry>,
     from_json: ::buffa::type_registry::any_from_json::<ArtifactEntry>,
+    is_wkt: false,
+};
+/// One rule of the artifact-inspection pack that matched an artifact.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ArtifactRiskSignal {
+    /// Pack rule identifier, for example `has-scripts`; policy reads it as a set member.
+    ///
+    /// Field 1: `rule_id`
+    #[serde(
+        rename = "ruleId",
+        alias = "rule_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub rule_id: ::buffa::alloc::string::String,
+    /// Severity the pack declares for the rule.
+    ///
+    /// Field 2: `severity`
+    #[serde(
+        rename = "severity",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub severity: ::buffa::EnumValue<FindingSeverity>,
+    /// Text the pack declares for the rule, shown to the person reviewing the artifact.
+    ///
+    /// Field 3: `message`
+    #[serde(
+        rename = "message",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub message: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ArtifactRiskSignal {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ArtifactRiskSignal")
+            .field("rule_id", &self.rule_id)
+            .field("severity", &self.severity)
+            .field("message", &self.message)
+            .finish()
+    }
+}
+impl ArtifactRiskSignal {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.common.v1alpha1.ArtifactRiskSignal";
+}
+::buffa::impl_default_instance!(ArtifactRiskSignal);
+impl ::buffa::MessageName for ArtifactRiskSignal {
+    const PACKAGE: &'static str = "grdr.common.v1alpha1";
+    const NAME: &'static str = "ArtifactRiskSignal";
+    const FULL_NAME: &'static str = "grdr.common.v1alpha1.ArtifactRiskSignal";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.common.v1alpha1.ArtifactRiskSignal";
+}
+impl ::buffa::Message for ArtifactRiskSignal {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.rule_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.rule_id) as u64;
+        }
+        {
+            let val = self.severity.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if !self.message.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.message) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.rule_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.rule_id, buf);
+        }
+        {
+            let val = self.severity.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(2u32, val, buf);
+            }
+        }
+        if !self.message.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.message, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.rule_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.severity = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.message, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.rule_id.clear();
+        self.severity = ::buffa::EnumValue::from(0);
+        self.message.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ArtifactRiskSignal {
+    const PROTO_FQN: &'static str = "grdr.common.v1alpha1.ArtifactRiskSignal";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ArtifactRiskSignal {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __ARTIFACT_RISK_SIGNAL_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.common.v1alpha1.ArtifactRiskSignal",
+    to_json: ::buffa::type_registry::any_to_json::<ArtifactRiskSignal>,
+    from_json: ::buffa::type_registry::any_from_json::<ArtifactRiskSignal>,
     is_wkt: false,
 };
 /// Enrolled endpoint device managed by Guardrails ADR.

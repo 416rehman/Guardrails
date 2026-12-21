@@ -48,6 +48,7 @@ pub mod __buffa {
         reg.register_json_any(super::__MCP_SERVER_ENTRY_JSON_ANY);
         reg.register_json_any(super::__DISCOVERED_AGENT_JSON_ANY);
         reg.register_json_any(super::__ARTIFACT_ENTRY_JSON_ANY);
+        reg.register_json_any(super::__ARTIFACT_RISK_SIGNAL_JSON_ANY);
         reg.register_json_any(super::__DEVICE_JSON_ANY);
         reg.register_json_any(super::__SECONDARY_ACTION_JSON_ANY);
         reg.register_json_any(super::__ACTION_ATTEMPT_JSON_ANY);
