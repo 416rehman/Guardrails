@@ -8509,21 +8509,6 @@
       "repeated": false
     },
     {
-      "path": "grdr.api.response.v1alpha1.DecideApprovalRequest.actor",
-      "package": "grdr.api.response.v1alpha1",
-      "message": "DecideApprovalRequest",
-      "field": "actor",
-      "number": 5,
-      "data_class": "identifier",
-      "content_kind": null,
-      "commitment_class": "identifier",
-      "policy_readable": false,
-      "sealable": true,
-      "type_name": null,
-      "scalar_type": "string",
-      "repeated": false
-    },
-    {
       "path": "grdr.api.response.v1alpha1.DecideApprovalRequest.approve",
       "package": "grdr.api.response.v1alpha1",
       "message": "DecideApprovalRequest",
@@ -18545,6 +18530,21 @@
       "type_name": null,
       "scalar_type": "string",
       "repeated": false
+    },
+    {
+      "path": "grdr.common.v1alpha1.PolicyPack.declared_reads",
+      "package": "grdr.common.v1alpha1",
+      "message": "PolicyPack",
+      "field": "declared_reads",
+      "number": 9,
+      "data_class": "structural",
+      "content_kind": null,
+      "commitment_class": "structural",
+      "policy_readable": false,
+      "sealable": false,
+      "type_name": null,
+      "scalar_type": "string",
+      "repeated": true
     },
     {
       "path": "grdr.common.v1alpha1.PolicyPack.description",
