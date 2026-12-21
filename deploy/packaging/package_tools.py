@@ -12,16 +12,16 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
-import tomllib
 import xml.etree.ElementTree as ET
 
 _ROOT = Path(__file__).resolve().parents[2]
+_HERE = Path(__file__).resolve().parent
 _RELEASE_DIR = _ROOT / "deploy" / "release"
-if str(_RELEASE_DIR) not in sys.path:
-    sys.path.insert(0, str(_RELEASE_DIR))
+for _p in (str(_HERE), str(_RELEASE_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from component_tools import (  # noqa: E402
     component_filename,
@@ -33,6 +33,11 @@ from installer_tools import (  # noqa: E402
     components_for_installer,
     installer_spec,
     stage_installer_bins,
+)
+from msi_tools import (  # noqa: E402
+    build_msi_package,
+    product_stem as _product_stem,
+    run_checked as _run_checked,
 )
 from sbom_tools import verify_binary_architecture  # noqa: E402
 
@@ -78,13 +83,6 @@ def _default_nfpm_path() -> Path | None:
         return local
     found = shutil.which("nfpm")
     return Path(found) if found else None
-
-
-def _run_checked(cmd: list[str], env: dict[str, str] | None = None, cwd: Path = _ROOT) -> None:
-    proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(f"command {cmd!r} failed ({proc.returncode}): {detail}")
 
 
 def _copy_mode(src: Path, dst: Path, mode: int) -> None:
@@ -152,68 +150,6 @@ def build_nfpm_package(
     if not out_path.is_file():
         raise FileNotFoundError(f"nfpm did not produce expected archive {out_path}")
     return out_path
-
-
-def _product_stem(brand: dict[str, object]) -> str:
-    identity = brand["identity"]
-    if not isinstance(identity, dict):
-        raise ValueError("brand identity must be a table")
-    return "".join(str(identity["product_name"]).split())
-
-
-def build_msi_package(
-    version: str,
-    arch: str,
-    target_triple: str,
-    out_dir: Path,
-    bin_dirs: list[Path],
-    verify_arch: bool = True,
-) -> Path:
-    cfg = load_components_config(_ROOT)
-    brand = load_brand_contract(_ROOT, cfg)
-    product_stem = _product_stem(brand)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    wixproj = _ROOT / "deploy" / "packaging" / "wix" / "Package.wixproj"
-    if not wixproj.is_file():
-        raise FileNotFoundError(f"missing WiX project: {wixproj}")
-
-    with tempfile.TemporaryDirectory(prefix="grdr-msi-stage-") as tmp:
-        tmp_path = Path(tmp)
-        staged_dir = tmp_path / "bin"
-        wix_out = tmp_path / "out"
-        wix_obj = tmp_path / "obj"
-        verify_fn = verify_binary_architecture if verify_arch else None
-        stage_installer_bins(
-            installer="msi",
-            target_triple=target_triple,
-            dest_dir=staged_dir,
-            root=_ROOT,
-            components_cfg=cfg,
-            bin_dirs=bin_dirs,
-            verify_arch_fn=verify_fn,
-        )
-        _run_checked(
-            [
-                "dotnet",
-                "build",
-                str(wixproj),
-                "-c",
-                "Release",
-                "-p:RestoreLockedMode=true",
-                f"-p:InstallerPlatform={arch}",
-                f"-p:ProductVersion={version}",
-                f"-p:BinDir={staged_dir}",
-                f"-p:OutputPath={wix_out}{os.sep}",
-                f"-p:BaseIntermediateOutputPath={wix_obj}{os.sep}",
-            ]
-        )
-        output_name = (ET.parse(wixproj).findtext(".//OutputName") or "").strip() or product_stem
-        built_msi = wix_out / f"{output_name}.msi"
-        if not built_msi.is_file():
-            raise FileNotFoundError(f"WiX build succeeded without producing {built_msi}")
-        dest_msi = out_dir / f"{product_stem}-{version}-{arch}.msi"
-        shutil.copy2(built_msi, dest_msi)
-    return dest_msi
 
 
 def _read_launchd_label(plist_path: Path) -> str:
@@ -431,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     bm.add_argument("--target", required=True)
     bm.add_argument("--out-dir", type=Path, required=True)
     bm.add_argument("--bin-dir", type=Path, action="append", default=[])
+    bm.add_argument("--wsl-guest-stage-dir", type=Path, required=True)
     bm.add_argument("--no-verify-arch", action="store_true")
 
     bp = sub.add_parser("build-pkg")
@@ -472,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
                 target_triple=args.target,
                 out_dir=args.out_dir,
                 bin_dirs=args.bin_dir,
+                wsl_guest_stage_dir=args.wsl_guest_stage_dir,
                 verify_arch=not args.no_verify_arch,
             )
             print(f"build-msi PASS ({out})")

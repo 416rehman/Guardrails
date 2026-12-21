@@ -2056,6 +2056,63 @@ amsi_display_name = "Acme AMSI Provider"
                     nfpm_bin=tmp_path / "missing-nfpm",
                 )
 
+        with tempfile.TemporaryDirectory() as tmp:
+            import msi_tools as mt
+
+            tmp_path = pathlib.Path(tmp)
+            with self.assertRaisesRegex(FileNotFoundError, "WSL2 guest stage directory"):
+                pt.build_msi_package(
+                    version="0.1.0",
+                    arch="x64",
+                    target_triple="x86_64-pc-windows-msvc",
+                    out_dir=tmp_path / "out",
+                    bin_dirs=[tmp_path],
+                    wsl_guest_stage_dir=tmp_path / "missing-guest-stage",
+                    verify_arch=False,
+                    root=ROOT,
+                )
+
+            guest_stage = tmp_path / "guest-stage"
+            guest_stage.mkdir()
+            captured_cmds: list[list[str]] = []
+            orig_stage = mt.stage_installer_bins
+            orig_run = mt.run_checked
+
+            def fake_stage(**kwargs: object) -> list[pathlib.Path]:
+                return []
+
+            def fake_run(cmd: list[str], env: dict[str, str] | None = None, cwd: pathlib.Path = ROOT) -> None:
+                captured_cmds.append(cmd)
+                out_arg = next(a for a in cmd if a.startswith("-p:OutputPath="))
+                out_dir = pathlib.Path(out_arg.split("=", 1)[1])
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / "GuardrailsADR.msi").write_bytes(b"msi")
+
+            mt.stage_installer_bins = fake_stage  # type: ignore[assignment]
+            mt.run_checked = fake_run  # type: ignore[assignment]
+            try:
+                built = pt.build_msi_package(
+                    version="0.1.0",
+                    arch="x64",
+                    target_triple="x86_64-pc-windows-msvc",
+                    out_dir=tmp_path / "msi-out",
+                    bin_dirs=[tmp_path],
+                    wsl_guest_stage_dir=guest_stage,
+                    verify_arch=False,
+                    root=ROOT,
+                )
+            finally:
+                mt.stage_installer_bins = orig_stage
+                mt.run_checked = orig_run
+            self.assertTrue(built.is_file())
+            self.assertEqual(len(captured_cmds), 1)
+            self.assertIn(f"-p:WslGuestStageDir={guest_stage.resolve()}", captured_cmds[0])
+
+        smoke_wf = (ROOT / ".github" / "workflows" / "install-smoke.yml").read_text("utf-8")
+        self.assertIn("ensure-rust-target --target x86_64-unknown-linux-musl", smoke_wf)
+        self.assertIn('build-wsl-guest.mjs --out-dir "$wsl_guest_stage" --platform x64', smoke_wf)
+        self.assertEqual(smoke_wf.count('--wsl-guest-stage-dir "$wsl_guest_stage"'), 2)
+
     def test_daemon_unit_memory_follows_the_endpoint_budget(self) -> None:
         # The unit's cgroup holds the daemon and the engine it starts; the ceiling is the whole
         # endpoint target, so both come from contracts/limits.toml.

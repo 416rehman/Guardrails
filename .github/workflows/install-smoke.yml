@@ -274,9 +274,13 @@ jobs:
         run: |
           target="x86_64-pc-windows-msvc"
           bin_dir="target/${target}/release"
+          wsl_guest_stage="dist-packages/wsl-guest-stage"
+          rm -rf "$wsl_guest_stage"
+          "$PY" -I -B deploy/release/release_tools.py ensure-rust-target --target x86_64-unknown-linux-musl
+          node deploy/packaging/wix/build-wsl-guest.mjs --out-dir "$wsl_guest_stage" --platform x64
           mkdir -p dist-packages/windows-old dist-packages/windows-new
-          "$PY" -I -B deploy/packaging/package_tools.py build-msi --version "$VERSION_OLD" --arch x64 --target "$target" --bin-dir "$bin_dir" --out-dir dist-packages/windows-old
-          "$PY" -I -B deploy/packaging/package_tools.py build-msi --version "$VERSION_NEW" --arch x64 --target "$target" --bin-dir "$bin_dir" --out-dir dist-packages/windows-new
+          "$PY" -I -B deploy/packaging/package_tools.py build-msi --version "$VERSION_OLD" --arch x64 --target "$target" --bin-dir "$bin_dir" --wsl-guest-stage-dir "$wsl_guest_stage" --out-dir dist-packages/windows-old
+          "$PY" -I -B deploy/packaging/package_tools.py build-msi --version "$VERSION_NEW" --arch x64 --target "$target" --bin-dir "$bin_dir" --wsl-guest-stage-dir "$wsl_guest_stage" --out-dir dist-packages/windows-new
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: install-packages-windows
