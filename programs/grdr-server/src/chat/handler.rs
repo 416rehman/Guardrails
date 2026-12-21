@@ -10,21 +10,21 @@ use grdr_integrations::{
     chat_callback_json, verify_chat_callback_action, verify_chat_callback_signature,
 };
 use grdr_model::{
-    ApprovalGrade, ApprovalRequest, ApprovalState, DecideApprovalInput, FindingClass, GrantScope,
-    KillSwitchState, PolicyPack,
+    ApprovalGrade, ApprovalRequest, ApprovalState, FindingClass, KillSwitchState, PolicyPack,
 };
 use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
-use crate::store::{AppState, AuditActor, OutboxMode, org_owns_record};
+use crate::store::{AppState, OutboxMode, org_owns_record};
 
 const TIMESTAMP_HEADER: &str = "x-slack-request-timestamp";
 const SIGNATURE_HEADER: &str = "x-slack-signature";
 const APPROVE_ACTION_PREFIX: &str = "approve:";
 const APPROVAL_NOTE: &str = "Approved from chat";
 const SELF_APPROVER: &str = "self";
+const QUORUM_APPROVER: &str = "quorum";
 const CHAT_SESSION: &str = "chat-callback";
 
 /// The alert id a callback is about: a top-level or nested `alert_id`, or the id in an
@@ -82,9 +82,11 @@ fn chat_may_decide(packs: &[PolicyPack], rule_id: &str, now: Timestamp) -> bool 
         return false;
     };
     compiled.active_rules.iter().any(|meta| {
+        let approver = meta.approver.trim();
         meta.rule_id == rule_id
             && meta.min_grade == ApprovalGrade::G0
-            && !meta.approver.trim().eq_ignore_ascii_case(SELF_APPROVER)
+            && !approver.eq_ignore_ascii_case(SELF_APPROVER)
+            && !approver.eq_ignore_ascii_case(QUORUM_APPROVER)
     })
 }
 
@@ -202,14 +204,13 @@ pub(super) async fn callback(
         tracing::warn!(error = %err, "chat callback refused");
         return refused();
     }
-    let input = DecideApprovalInput {
-        approve: true,
-        scope: Some(GrantScope::Once),
-        note: Some(APPROVAL_NOTE.to_owned()),
-    };
-    let actor = AuditActor::person(principal.clone());
     match state
-        .decide_approval_verified(&spec.organisation_id, &approval.id, input, actor)
+        .decide_approval_from_chat(
+            &spec.organisation_id,
+            &approval.id,
+            principal,
+            APPROVAL_NOTE,
+        )
         .await
     {
         Ok(_) => StatusCode::OK.into_response(),

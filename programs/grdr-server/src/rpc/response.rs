@@ -77,7 +77,7 @@ pub async fn decide_approval(State(state): State<AppState>, request: Request<Bod
         |state, auth, req: DecideApprovalRequest| async move {
             state.require_approval_decider(&auth, &req.id).await?;
             let approval = state
-                .decide_approval(
+                .decide_approval_as(
                     &req.id,
                     DecideApprovalInput {
                         approve: req.approve,

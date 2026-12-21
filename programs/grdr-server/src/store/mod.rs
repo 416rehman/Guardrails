@@ -4,6 +4,10 @@
 pub(crate) mod access_audit;
 pub(crate) mod activity_reads;
 mod adapters;
+mod approval_decision;
+#[cfg(test)]
+mod approval_decision_tests;
+mod approval_policy;
 pub(crate) mod audit_actor;
 mod audit_limiter;
 mod audit_retention;

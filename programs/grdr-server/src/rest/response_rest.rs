@@ -150,7 +150,7 @@ pub async fn decide_approval(
         return api_error_json_response(&err);
     }
     match state
-        .decide_approval(
+        .decide_approval_as(
             id,
             DecideApprovalInput {
                 approve: req.approve,

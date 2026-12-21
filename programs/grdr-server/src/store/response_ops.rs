@@ -4,11 +4,10 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
+use grdr_model::error::CODE_NOT_FOUND;
 use grdr_model::eval::add_seconds;
 use grdr_model::{
-    ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput, Finding, Grant,
-    GrantScope, KillAction, KillScope, KillSwitchInput, KillSwitchState, SigningKeypairExt as _,
+    AuditEntry, CodedError, Finding, KillAction, KillScope, KillSwitchInput, KillSwitchState,
     UpdateFindingInput,
 };
 use grdr_proto::common::CollectionKind;
@@ -17,9 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::auth::AuthContext;
 
 use super::kv::{Expect, tenant_key, tenant_prefix};
-use super::surfaces_exports::{
-    OutboxMode, org_owns_device, org_owns_finding, org_owns_record, owns_unassigned,
-};
+use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_finding, owns_unassigned};
 use super::{AppState, AuditActor};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
@@ -144,184 +141,7 @@ impl AppState {
         Some(ApprovalRequester { session_id, person })
     }
 
-    /// Decides an approval on behalf of an authenticated console or API principal.
-    pub(crate) async fn decide_approval(
-        &self,
-        approval_id: &str,
-        input: DecideApprovalInput,
-        auth: &AuthContext,
-    ) -> Result<ApprovalRequest, CodedError> {
-        let actor = AuditActor::from_auth(auth)?;
-        self.decide_approval_by(&auth.tenant_id, approval_id, input, actor, Some(auth))
-            .await
-    }
-
-    /// Decides an approval for a principal the caller already verified outside the console, such
-    /// as a signed chat callback.
-    pub(crate) async fn decide_approval_verified(
-        &self,
-        org_id: &str,
-        approval_id: &str,
-        input: DecideApprovalInput,
-        actor: AuditActor,
-    ) -> Result<ApprovalRequest, CodedError> {
-        self.decide_approval_by(org_id, approval_id, input, actor, None)
-            .await
-    }
-
-    async fn decide_approval_by(
-        &self,
-        org_id: &str,
-        approval_id: &str,
-        input: DecideApprovalInput,
-        actor: AuditActor,
-        auth: Option<&AuthContext>,
-    ) -> Result<ApprovalRequest, CodedError> {
-        let now = Timestamp::now();
-        let local = self.outbox_mode() != OutboxMode::Shared;
-        let note = input.note.unwrap_or_default();
-        let scope = input.scope.unwrap_or(GrantScope::Session);
-
-        let updated =
-            {
-                let mut guard = self.inner.write().await;
-                let idx = guard
-                    .approvals
-                    .iter()
-                    .position(|a| {
-                        a.id == approval_id
-                            && org_owns_record(&guard, org_id, &a.session_id, &a.device_id, local)
-                    })
-                    .ok_or_else(|| {
-                        CodedError::new(
-                            CODE_NOT_FOUND,
-                            format!("Approval request `{approval_id}` not found."),
-                            "Refresh Respond to see current requests.",
-                        )
-                    })?;
-
-                let req =
-                    guard.approvals.get(idx).cloned().ok_or_else(|| {
-                        CodedError::new(CODE_NOT_FOUND, "Missing approval", "Retry.")
-                    })?;
-
-                match req.state {
-                    ApprovalState::Pending { expires_at } if expires_at <= now => {
-                        if let Some(slot) = guard.approvals.get_mut(idx) {
-                            slot.state = ApprovalState::Expired { expired_at: now };
-                        }
-                        self.persist_store(&guard)?;
-                        return Err(CodedError::new(
-                            CODE_CONFLICT,
-                            "This approval request has expired.",
-                            "Trigger a new action attempt to request fresh approval.",
-                        ));
-                    }
-                    ApprovalState::Pending { .. } => {}
-                    _ => {
-                        return Err(CodedError::new(
-                            CODE_CONFLICT,
-                            "This approval request has already been decided or expired.",
-                            "Refresh the queue.",
-                        ));
-                    }
-                }
-
-                let new_state = if input.approve {
-                    let grant_id = format!("grn_{}", Uuid::now_v7().simple());
-                    let (expires_at, remaining_uses) = match scope {
-                        GrantScope::Once => (Some(add_seconds(now, 300)), Some(1)),
-                        GrantScope::Session => (Some(add_seconds(now, 14_400)), None),
-                        GrantScope::OneHour => (Some(add_seconds(now, 3_600)), None),
-                    };
-                    let mut grant = Grant {
-                        grant_id: grant_id.clone(),
-                        rule_id: req.rule_id.clone(),
-                        session_id: req.session_id.clone(),
-                        device_id: req.device_id.clone(),
-                        action_class: req.action_class,
-                        target_pattern: req.target.clone(),
-                        scope,
-                        grade: req.required_grade,
-                        granted_at: now,
-                        expires_at,
-                        remaining_uses,
-                        note: note.clone(),
-                        key_id: None,
-                        signature: None,
-                    };
-                    let _ = self.signing_key.sign_grant(&mut grant);
-                    guard.grants.insert(0, grant);
-                    ApprovalState::Approved {
-                        grant_id,
-                        scope,
-                        decided_at: now,
-                        note: note.clone(),
-                    }
-                } else {
-                    ApprovalState::Denied {
-                        decided_at: now,
-                        note: note.clone(),
-                    }
-                };
-
-                if let Some(slot) = guard.approvals.get_mut(idx) {
-                    slot.state = new_state;
-                }
-                let decided =
-                    guard.approvals.get(idx).cloned().ok_or_else(|| {
-                        CodedError::new(CODE_NOT_FOUND, "Approval missing", "Retry.")
-                    })?;
-
-                let base_summary = format!(
-                    "{} `{}` for {}",
-                    if input.approve { "Approved" } else { "Denied" },
-                    decided.target,
-                    decided.agent_name
-                );
-                let summary = match auth {
-                    Some(ctx) => ctx.with_confirm_note(base_summary),
-                    None => base_summary,
-                };
-                guard.audit.insert(
-                    0,
-                    AuditEntry {
-                        policy_change: None,
-                        id: format!("aud_{}", Uuid::now_v7().simple()),
-                        timestamp: now,
-                        kind: if input.approve {
-                            "approval.granted".into()
-                        } else {
-                            "approval.denied".into()
-                        },
-                        actor: actor.id,
-                        actor_kind: actor.kind,
-                        acting_as: actor.acting_as,
-                        repeat_count: None,
-                        summary,
-                        target: decided.id.clone(),
-                        org_id: Some(org_id.to_owned()),
-                    },
-                );
-
-                self.persist_store(&guard)?;
-                if let Some(ctx) = auth {
-                    ctx.mark_confirm_audit_recorded();
-                }
-                decided
-            };
-
-        self.emit_live(
-            org_id,
-            crate::access::perm::FINDING_READ,
-            "approval.decided",
-            format!("Approval {} decided for {}", updated.id, updated.agent_name),
-            None,
-        );
-        Ok(updated)
-    }
-
-    pub(crate) async fn update_finding(
+    pub async fn update_finding(
         &self,
         finding_id: &str,
         input: UpdateFindingInput,
