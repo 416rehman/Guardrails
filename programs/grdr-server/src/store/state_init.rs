@@ -125,20 +125,21 @@ impl AppState {
         let (live_tx, _) = broadcast::channel(256);
         let kv = kv::DurableKv::new(storage.clone())?;
         let operator_kv = kv::DurableKv::new_operator(storage.clone())?;
-        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
-            &operator_kv,
-            &signing_key,
-            &limits.server.operator,
-            &defaults,
-        )?);
-        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
-        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         let identity_dir = match &backend {
             StorageBackend::Disk(dir) => Some(dir.as_path()),
             StorageBackend::Ha { state_dir, .. }
             | StorageBackend::Distributed { state_dir, .. } => Some(state_dir.as_path()),
             StorageBackend::Memory => None,
         };
+        let operator_realm = Arc::new(operator_realm::OperatorRealmStore::load_or_init(
+            &operator_kv,
+            &signing_key,
+            &limits.server.operator,
+            &defaults,
+            operator_realm::anchor::AuditAnchor::in_state_dir(identity_dir),
+        )?);
+        let (version, governance) = operator_realm.snapshot_governance(&operator_kv)?;
+        data.held_ceiling = operator_ceiling::HeldCeiling::current(version, &governance.current);
         let (fleet_key, deployment_id) =
             FleetKey::load(identity_dir, &signing_key, &limits.server.keys)?;
         let fleet_replies = Arc::new(FleetReplySigner::new(deployment_id));

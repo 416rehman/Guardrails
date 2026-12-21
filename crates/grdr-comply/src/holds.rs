@@ -8,7 +8,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 pub use crate::works_council::{
-    CoApproverQuorumPolicy, DrillDownAuditRecord, validate_purpose_bound_drill_down,
+    CoApproverQuorumPolicy, DEFAULT_MIN_APPROVERS, DrillDownAuditRecord,
+    WORKS_COUNCIL_MIN_APPROVERS, required_quorum_count, validate_purpose_bound_drill_down,
     validate_works_council_quorum,
 };
 use crate::{ComplyError, deterministic_prefixed_id};

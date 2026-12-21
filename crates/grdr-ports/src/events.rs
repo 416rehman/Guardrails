@@ -357,14 +357,8 @@ impl RetentionClass {
 }
 
 impl LegalHold {
-    pub fn is_active_at(&self, now_ms: i64) -> bool {
-        if !matches!(self.state, LegalHoldState::Active) {
-            return false;
-        }
-        match self.expires_at_ms {
-            Some(exp) => now_ms < exp,
-            None => true,
-        }
+    pub fn is_active_at(&self, _now_ms: i64) -> bool {
+        matches!(self.state, LegalHoldState::Active)
     }
 
     pub fn covers(
@@ -400,5 +394,35 @@ impl LegalHold {
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legal_hold_stays_active_past_review_date_until_released() {
+        let org = OrgId::new("org-hold-test").expect("org");
+        let mut hold = LegalHold {
+            organisation_id: org,
+            hold_id: "hld-overdue".into(),
+            scope: LegalHoldScope::default(),
+            reason: "pending litigation".into(),
+            incident_ref: None,
+            created_by: "dpo@acme.example".into(),
+            created_at_ms: 1_000,
+            expires_at_ms: Some(2_000),
+            state: LegalHoldState::Active,
+        };
+        assert!(hold.is_active_at(1_500));
+        assert!(hold.is_active_at(2_000));
+        assert!(hold.is_active_at(9_999_999));
+
+        hold.state = LegalHoldState::Released {
+            released_at_ms: 3_000,
+        };
+        assert!(!hold.is_active_at(1_500));
+        assert!(!hold.is_active_at(3_000));
     }
 }

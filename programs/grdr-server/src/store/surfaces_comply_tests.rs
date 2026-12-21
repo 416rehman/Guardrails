@@ -401,6 +401,29 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             .unwrap();
         if let Some(comp) = g.compliance_mut("org-default") {
             comp.legal_holds.push(hold.clone());
+            if state.storage.is_some() {
+                state
+                    .place_lake_hold(
+                        &grdr_ports::OrgId::new("org-default").unwrap(),
+                        &grdr_ports::LegalHoldRequest {
+                            hold_id: hold.hold_id.clone(),
+                            scope: grdr_ports::LegalHoldScope {
+                                tables: Vec::new(),
+                                day_start: None,
+                                day_end: None,
+                                device_ids: Vec::new(),
+                                root_session_ids: hold.scope.session_ids.clone(),
+                            },
+                            reason: hold.reason.clone(),
+                            incident_ref: Some(hold.matter_ref.clone()),
+                            created_by: hold.created_by.clone(),
+                            created_at_ms: hold.created_at.as_millisecond(),
+                            expires_at_ms: Some(hold.review_by.as_millisecond()),
+                        },
+                    )
+                    .unwrap();
+                comp.synced_lake_holds.insert(hold.hold_id.clone());
+            }
             comp.reid_requests.push(ReidentificationRecord {
                 request_id: "reid-iso-other".into(),
                 organisation: "org-other".into(),
@@ -471,13 +494,15 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             .hold_id
             .clone()
     };
+    let owner_auth = test_auth("org-default", "owner@acme.example");
+    let (pending_release, pending_processed) = state
+        .release_legal_hold(&hid, "Matter concluded", &auth)
+        .await
+        .unwrap();
+    assert_eq!(pending_release.lifecycle, "pending_release");
+    assert_eq!(pending_processed, 0);
     let (released_entry, processed) = state
-        .release_legal_hold(
-            &hid,
-            &["dpo@acme.example".into(), "owner@acme.example".into()],
-            "Matter concluded",
-            &auth,
-        )
+        .release_legal_hold(&hid, "Matter concluded", &owner_auth)
         .await
         .unwrap();
     assert_eq!(released_entry.lifecycle, "released");
@@ -701,6 +726,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         )
         .await
         .unwrap();
+    let outsider2 = test_auth("org-default", "outsider2@acme.example");
     let dpo_signed = state
         .approve_legal_hold(
             ApproveLegalHoldRequest {
@@ -712,6 +738,17 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         .await
         .unwrap();
     assert_eq!(dpo_signed.lifecycle, "pending_quorum");
+    let second_signed = state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: pending_hold.hold_id.clone(),
+                note: None,
+            },
+            &non_group,
+        )
+        .await
+        .unwrap();
+    assert_eq!(second_signed.lifecycle, "pending_quorum");
     assert!(
         state
             .approve_legal_hold(
@@ -719,7 +756,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                     hold_id: pending_hold.hold_id.clone(),
                     note: None,
                 },
-                &non_group,
+                &outsider2,
             )
             .await
             .is_err()
@@ -747,6 +784,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         )
         .await
         .unwrap();
+    assert_eq!(reid_req.required_approvals, 3);
     assert!(
         state
             .approve_reidentification(
@@ -759,8 +797,18 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
             .await
             .is_ok()
     );
-    // Completing quorum requires at least one co_approver_group member.
-    let outsider2 = test_auth("org-default", "outsider2@acme.example");
+    let reid_two = state
+        .approve_reidentification(
+            ApproveReidentificationRequest {
+                request_id: reid_req.request_id.clone(),
+                note: None,
+            },
+            &dpo_c,
+        )
+        .await
+        .unwrap();
+    assert!(reid_two.resolved_identity.is_none());
+    // Completing 3-approver quorum requires at least one co_approver_group member.
     assert!(
         state
             .approve_reidentification(
@@ -785,7 +833,7 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
         .unwrap();
     assert!(approved_reid.resolved_identity.is_some());
 
-    // WorksCouncil -> Standard downgrade stages on 1st call, binds parameters strictly, and completes on matching co-approver 2nd call.
+    // WorksCouncil -> Standard downgrade stages 1/3 and 2/3, binds parameters, and completes on 3rd co-approver call.
     state
         .update_compliance_policy(
             UpdateCompliancePolicyRequest {
@@ -795,6 +843,18 @@ async fn policy_schedule_basis_works_council_quorum_and_lake_error_fail_closed()
                 capture_level: None,
             },
             &dpo_a,
+        )
+        .await
+        .unwrap();
+    state
+        .update_compliance_policy(
+            UpdateCompliancePolicyRequest {
+                privacy_profile: "standard".into(),
+                presets: vec!["default".into()],
+                override_legal_basis: Some("DPO approved".into()),
+                capture_level: None,
+            },
+            &dpo_c,
         )
         .await
         .unwrap();
@@ -986,16 +1046,14 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         held_dsar2.record.lifecycle,
         ComplySubjectLifecycle::PendingHeld { .. }
     ));
+    let (pending_rel, pending_reproc) = state
+        .release_legal_hold(&active.hold_id, "Hold cleared", &dpo_a)
+        .await
+        .unwrap();
+    assert_eq!(pending_rel.lifecycle, "pending_release");
+    assert_eq!(pending_reproc, 0);
     let (_, reprocessed) = state
-        .release_legal_hold(
-            &active.hold_id,
-            &[
-                "dpo-a@acme.example".into(),
-                "council-rep@acme.example".into(),
-            ],
-            "Hold cleared",
-            &dpo_a,
-        )
+        .release_legal_hold(&active.hold_id, "Hold cleared", &rep_b)
         .await
         .unwrap();
     assert_eq!(reprocessed, 2);
@@ -1133,6 +1191,18 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
                 capture_level: None,
             },
             &dpo_a,
+        )
+        .await
+        .unwrap();
+    state
+        .update_compliance_policy(
+            UpdateCompliancePolicyRequest {
+                privacy_profile: "standard".into(),
+                presets: vec!["default".into()],
+                override_legal_basis: Some("Quorum basis".into()),
+                capture_level: None,
+            },
+            &counsel_c,
         )
         .await
         .unwrap();
@@ -2111,4 +2181,585 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
         alpha_comp.subject_requests[0].subject_ref,
         "shared@acme.example"
     );
+}
+
+#[tokio::test]
+async fn overdue_hold_blocks_trim_raises_finding_renews_releases_and_enforces_floor_and_dsar_isolation()
+ {
+    let dir = test_scratch_dir("grdr-comply-687");
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let org_a = "org-default";
+    let org_b = "org-beta-687";
+    let a1 = test_auth(org_a, "dpo-a1@acme.example");
+    let a2 = test_auth(org_a, "dpo-a2@acme.example");
+    let a3 = test_auth(org_a, "dpo-a3@acme.example");
+    let b1 = test_auth(org_b, "dpo-b1@beta.example");
+    let now = Timestamp::now();
+    let past_review = Timestamp::from_second(now.as_second().saturating_sub(3600)).unwrap();
+    let future_review =
+        Timestamp::from_second(now.as_second().saturating_add(86_400 * 30)).unwrap();
+
+    let proposed = state
+        .create_legal_hold(
+            CreateLegalHoldRequest {
+                matter_ref: "M-HOLD-687".into(),
+                reason: "Litigation preservation".into(),
+                pseudonym_or_session: "sess-held-687".into(),
+            },
+            &a1,
+        )
+        .await
+        .unwrap();
+    state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: proposed.hold_id.clone(),
+                note: None,
+            },
+            &a2,
+        )
+        .await
+        .unwrap();
+    let active = state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: proposed.hold_id,
+                note: None,
+            },
+            &a3,
+        )
+        .await
+        .unwrap();
+    assert_eq!(active.lifecycle, "active");
+
+    {
+        let mut g = state.inner.write().await;
+        if let Some(comp) = g.compliance_mut(org_a)
+            && let Some(hold) = comp
+                .legal_holds
+                .iter_mut()
+                .find(|h| h.hold_id == active.hold_id)
+        {
+            hold.review_by = past_review;
+        }
+        g.respond
+            .session_orgs
+            .insert("sess-held-687".into(), org_a.into());
+        g.attempts.push(ActionAttempt {
+            id: "att-held-687".into(),
+            session_id: "sess-held-687".into(),
+            device_id: "dev-held".into(),
+            device_name: "held-host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "echo keep".into(),
+            summary: "Held attempt".into(),
+            timestamp: past_review,
+            ..Default::default()
+        });
+        for i in 0..crate::store::MAX_RETAINED_EVENTS {
+            g.attempts.push(ActionAttempt {
+                id: format!("att-flood-{i}"),
+                session_id: format!("sess-flood-{i}"),
+                device_id: "dev-flood".into(),
+                device_name: "flood-host".into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::Exec,
+                control_point: ControlPoint::Hook,
+                target: "echo flood".into(),
+                summary: "Flood".into(),
+                timestamp: now,
+                ..Default::default()
+            });
+        }
+        crate::store::decision_state::trim_retained(&mut g);
+        assert!(g.attempts.iter().any(|a| a.id == "att-held-687"));
+    }
+
+    let overdue_count = state.flag_overdue_legal_holds(org_a, now).await.unwrap();
+    assert_eq!(overdue_count, 1);
+    {
+        let g = state.inner.read().await;
+        assert!(g.findings.iter().any(|f| f.rule_id.as_deref()
+            == Some("compliance.hold.review_overdue")
+            && f.target == active.hold_id));
+        let hold = g
+            .compliance_for(org_a)
+            .unwrap()
+            .legal_holds
+            .iter()
+            .find(|h| h.hold_id == active.hold_id)
+            .unwrap();
+        assert_eq!(hold.lifecycle, grdr_comply::HoldLifecycle::ReviewOverdue);
+    }
+
+    // Org B cannot renew or release org A's hold, and org B DSAR is not blocked by org A's hold.
+    assert!(
+        state
+            .renew_legal_hold(&active.hold_id, future_review, None, &b1)
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .release_legal_hold(&active.hold_id, "cross-org attempt", &b1)
+            .await
+            .is_err()
+    );
+    let org_b_dsar = state
+        .execute_server_subject_request(SubjectRequestKind::Erasure, "sess-held-687", &b1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        org_b_dsar.record.lifecycle,
+        ComplySubjectLifecycle::Fulfilled { .. }
+    ));
+
+    // Single principal cannot unilaterally renew or release; duplicate approval is refused.
+    let pending_renew = state
+        .renew_legal_hold(&active.hold_id, future_review, None, &a2)
+        .await
+        .unwrap();
+    assert_eq!(pending_renew.lifecycle, "pending_renewal");
+    {
+        let g = state.inner.read().await;
+        let hold = g
+            .compliance_for(org_a)
+            .unwrap()
+            .legal_holds
+            .iter()
+            .find(|h| h.hold_id == active.hold_id)
+            .unwrap();
+        assert_eq!(hold.lifecycle, grdr_comply::HoldLifecycle::ReviewOverdue);
+    }
+    assert!(
+        state
+            .renew_legal_hold(&active.hold_id, future_review, None, &a2)
+            .await
+            .is_err()
+    );
+    let renewed = state
+        .renew_legal_hold(&active.hold_id, future_review, None, &a3)
+        .await
+        .unwrap();
+    assert_eq!(renewed.lifecycle, "active");
+
+    let (pending_rel, pending_count) = state
+        .release_legal_hold(&active.hold_id, "matter closed", &a2)
+        .await
+        .unwrap();
+    assert_eq!(pending_rel.lifecycle, "pending_release");
+    assert_eq!(pending_count, 0);
+    {
+        let g = state.inner.read().await;
+        let hold = g
+            .compliance_for(org_a)
+            .unwrap()
+            .legal_holds
+            .iter()
+            .find(|h| h.hold_id == active.hold_id)
+            .unwrap();
+        assert_eq!(hold.lifecycle, grdr_comply::HoldLifecycle::Active);
+    }
+    assert!(
+        state
+            .release_legal_hold(&active.hold_id, "matter closed", &a2)
+            .await
+            .is_err()
+    );
+    let (released, _) = state
+        .release_legal_hold(&active.hold_id, "matter closed", &a3)
+        .await
+        .unwrap();
+    assert_eq!(released.lifecycle, "released");
+    {
+        let mut g = state.inner.write().await;
+        g.attempts.push(ActionAttempt {
+            id: "att-post-release".into(),
+            session_id: "sess-post-release".into(),
+            device_id: "dev-flood".into(),
+            device_name: "flood-host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "echo after".into(),
+            summary: "Post release".into(),
+            timestamp: now,
+            ..Default::default()
+        });
+        crate::store::decision_state::trim_retained(&mut g);
+        assert!(!g.attempts.iter().any(|a| a.id == "att-held-687"));
+    }
+
+    // 5-principal disclosure floor: 4 principals suppress counts, 5 publish them.
+    let sample_entries = vec![grdr_proto::api::surfaces::DisclosureLedgerEntry {
+        id: "d1".into(),
+        kind: "legal_hold".into(),
+        actor: "a".into(),
+        target_ref: "t".into(),
+        legal_basis: "b".into(),
+        timestamp: now.to_string(),
+        quarter: format_utc_quarter(now),
+        summary: "s".into(),
+    }];
+    let suppressed =
+        crate::store::surfaces_comply_helpers::compute_disclosure_metrics(&sample_entries, 4, now);
+    assert_eq!(suppressed.total_holds, 0);
+    let published =
+        crate::store::surfaces_comply_helpers::compute_disclosure_metrics(&sample_entries, 5, now);
+    assert_eq!(published.total_holds, 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
+    let dir = test_scratch_dir("grdr-comply-687-r2");
+    let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let org_a = "org-default";
+    let org_b = "org-beta-687";
+    let org_a_id = grdr_ports::OrgId::new(org_a).unwrap();
+    let org_b_id = grdr_ports::OrgId::new(org_b).unwrap();
+    let a1 = test_auth(org_a, "dpo-a1@acme.example");
+    let a2 = test_auth(org_a, "dpo-a2@acme.example");
+    let a3 = test_auth(org_a, "dpo-a3@acme.example");
+    let now = Timestamp::now();
+    let now_ms = now.as_millisecond();
+    let past_review = Timestamp::from_second(now.as_second().saturating_sub(3600)).unwrap();
+
+    // B2a: Unmapped pseudonym-only hold never emits a wildcard lake hold.
+    let proposed = state
+        .create_legal_hold(
+            CreateLegalHoldRequest {
+                matter_ref: "M-PSEUDO-EMPTY".into(),
+                reason: "Subject not yet active".into(),
+                pseudonym_or_session: "prn_unmapped_687".into(),
+            },
+            &a1,
+        )
+        .await
+        .unwrap();
+    state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: proposed.hold_id.clone(),
+                note: None,
+            },
+            &a2,
+        )
+        .await
+        .unwrap();
+    let active = state
+        .approve_legal_hold(
+            ApproveLegalHoldRequest {
+                hold_id: proposed.hold_id,
+                note: None,
+            },
+            &a3,
+        )
+        .await
+        .unwrap();
+    assert_eq!(active.lifecycle, "active");
+    {
+        let g = state.inner.read().await;
+        assert!(
+            !g.compliance_for(org_a)
+                .unwrap()
+                .synced_lake_holds
+                .contains(&active.hold_id)
+        );
+    }
+    let unheld_payload = br#"{"receipt_id":"rcp_unheld_687","session_id":"sess-unheld-687","target":"ok","content":"clear"}"#;
+    state
+        .storage
+        .as_ref()
+        .unwrap()
+        .append_event("dev-unheld", unheld_payload, now_ms)
+        .unwrap();
+    let col_a_payload = br#"{"receipt_id":"rcp_col_a_687","session_id":"sess-col-a","target":"hold","content":"keep"}"#;
+    state
+        .storage
+        .as_ref()
+        .unwrap()
+        .append_event("dev-col-a", col_a_payload, now_ms)
+        .unwrap();
+    state.flush_lake(now_ms.saturating_add(500)).unwrap();
+    state
+        .erase_lake_session(
+            "sess-unheld-687",
+            "verify-no-wildcard",
+            now_ms.saturating_add(1_000),
+        )
+        .unwrap();
+
+    // B2b: Identical hold_id values in distinct organisations stay isolated in the lake.
+    let collision_req = |sid: &str| grdr_ports::LegalHoldRequest {
+        hold_id: "hold-collision-687".into(),
+        scope: grdr_ports::LegalHoldScope {
+            tables: Vec::new(),
+            day_start: None,
+            day_end: None,
+            device_ids: Vec::new(),
+            root_session_ids: vec![sid.into()],
+        },
+        reason: "Org-scoped preservation".into(),
+        incident_ref: Some("M-COL-687".into()),
+        created_by: "dpo@acme.example".into(),
+        created_at_ms: now_ms,
+        expires_at_ms: Some(now_ms.saturating_add(86_400_000)),
+    };
+    state
+        .place_lake_hold(&org_a_id, &collision_req("sess-col-a"))
+        .unwrap();
+    state
+        .place_lake_hold(&org_b_id, &collision_req("sess-col-b"))
+        .unwrap();
+    let released_b = state
+        .release_lake_hold(
+            &org_b_id,
+            "hold-collision-687",
+            now_ms.saturating_add(1_500),
+        )
+        .unwrap();
+    assert_eq!(released_b.organisation_id, org_b_id);
+    assert_eq!(released_b.scope.root_session_ids, vec!["sess-col-b"]);
+    let err_a = state
+        .erase_lake_session(
+            "sess-col-a",
+            "still-held-in-org-a",
+            now_ms.saturating_add(2_000),
+        )
+        .unwrap_err();
+    assert_eq!(err_a.code, grdr_ports::CODE_LAKE_HOLD_ACTIVE);
+    state
+        .release_lake_hold(
+            &org_a_id,
+            "hold-collision-687",
+            now_ms.saturating_add(2_500),
+        )
+        .unwrap();
+    state
+        .erase_lake_session(
+            "sess-col-a",
+            "released-in-org-a",
+            now_ms.saturating_add(3_000),
+        )
+        .unwrap();
+
+    // B3: Overdue-hold findings stay scoped to owning org in both local and Shared modes.
+    {
+        let mut g = state.inner.write().await;
+        ensure_compliance_seeded_for(&mut g, org_b, now);
+        let beta_hold = HoldsLedger::default()
+            .place_hold(PlaceHoldInput {
+                organisation: org_b.into(),
+                scope: HoldScope {
+                    pseudonyms: vec!["prn_beta_687".into()],
+                    session_ids: vec![],
+                    incident_id: None,
+                    classes: vec!["decision".into(), "audit".into()],
+                    from: None,
+                    to: None,
+                },
+                matter_ref: "M-BETA\u{1b}[31m-687".into(),
+                reason: "Beta legal hold".into(),
+                created_by: "dpo-b@beta.example".into(),
+                approvers: vec!["dpo-b1@beta.example".into(), "dpo-b2@beta.example".into()],
+                created_at: Timestamp::from_second(now.as_second().saturating_sub(7200)).unwrap(),
+                review_by: past_review,
+                notice: HoldNotice::Immediate,
+            })
+            .unwrap();
+        g.compliance_mut(org_b).unwrap().legal_holds.push(beta_hold);
+    }
+    assert_eq!(state.flag_overdue_legal_holds(org_b, now).await.unwrap(), 1);
+    let beta_finding_id = {
+        let g = state.inner.read().await;
+        let beta_finding = g
+            .findings
+            .iter()
+            .find(|f| f.rule_id.as_deref() == Some("compliance.hold.review_overdue"))
+            .unwrap();
+        assert!(!beta_finding.summary.contains('\u{1b}'));
+        for local in [true, false] {
+            let scoped_b =
+                crate::store::surfaces_exports::tenant_evidence_for_org(&g, org_b, local);
+            let scoped_a =
+                crate::store::surfaces_exports::tenant_evidence_for_org(&g, org_a, local);
+            assert!(scoped_b.findings.iter().any(|f| f.id == beta_finding.id));
+            assert!(!scoped_a.findings.iter().any(|f| f.id == beta_finding.id));
+        }
+        beta_finding.id.clone()
+    };
+    assert!(
+        state
+            .findings_for(org_b)
+            .await
+            .iter()
+            .any(|f| f.id == beta_finding_id)
+    );
+    assert!(
+        !state
+            .findings_for(org_a)
+            .await
+            .iter()
+            .any(|f| f.id == beta_finding_id)
+    );
+    assert!(
+        state
+            .incidents_for(org_b)
+            .await
+            .iter()
+            .any(|inc| inc.finding_ids.contains(&beta_finding_id))
+    );
+    assert!(
+        !state
+            .incidents_for(org_a)
+            .await
+            .iter()
+            .any(|inc| inc.finding_ids.contains(&beta_finding_id))
+    );
+
+    // H2: Pseudonym-only hold protects matching attempts and receipts in trim_retained.
+    {
+        let mut g = state.inner.write().await;
+        g.user_directory.push(DirectoryUserRecord {
+            id: "usr-pseudo".into(),
+            display_name: "Pseudo".into(),
+            email: "pseudo@acme.example".into(),
+            department: "Legal".into(),
+            idp_source: "scim".into(),
+            pseudonym_id: "prn_pseudo_only".into(),
+        });
+        g.devices.push(Device {
+            id: "dev-pseudo".into(),
+            hostname: "pseudo-host".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            install_profile: InstallProfile::Protected,
+            daemon_version: "0.1.0".into(),
+            online: true,
+            hook_effective: true,
+            agents: vec![],
+            mcp_servers: vec![],
+            artifacts: vec![],
+            user_id: Some("usr-pseudo".into()),
+            user_display: Some("Pseudo".into()),
+            last_seen: now,
+            public_key: None,
+            last_refusal: None,
+        });
+        g.respond
+            .device_orgs
+            .insert("dev-pseudo".into(), org_a.into());
+        let pseudo_hold = HoldsLedger::default()
+            .place_hold(PlaceHoldInput {
+                organisation: org_a.into(),
+                scope: HoldScope {
+                    pseudonyms: vec!["prn_pseudo_only".into()],
+                    session_ids: vec![],
+                    incident_id: None,
+                    classes: vec!["decision".into(), "audit".into()],
+                    from: None,
+                    to: None,
+                },
+                matter_ref: "M-PSEUDO-TRIM".into(),
+                reason: "Protect pseudonym-only records".into(),
+                created_by: "dpo@acme.example".into(),
+                approvers: vec!["dpo-a2@acme.example".into(), "dpo-a3@acme.example".into()],
+                created_at: now,
+                review_by: Timestamp::from_second(now.as_second().saturating_add(86_400)).unwrap(),
+                notice: HoldNotice::Immediate,
+            })
+            .unwrap();
+        g.compliance_mut(org_a)
+            .unwrap()
+            .legal_holds
+            .push(pseudo_hold);
+        g.attempts.push(ActionAttempt {
+            id: "att-pseudo-687".into(),
+            session_id: "sess-pseudo-687".into(),
+            device_id: "dev-pseudo".into(),
+            device_name: "pseudo-host".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "echo keep-pseudo".into(),
+            summary: "Held by pseudonym".into(),
+            timestamp: past_review,
+            user_id: None,
+            ..Default::default()
+        });
+        g.receipts.push(DecisionReceipt {
+            receipt_id: "rcp-pseudo-687".into(),
+            attempt_id: "att-pseudo-687".into(),
+            session_id: "sess-pseudo-687".into(),
+            device_id: "dev-pseudo".into(),
+            agent_name: "claude-code".into(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "echo keep-pseudo".into(),
+            verdict: Verdict::Allow,
+            would_be: None,
+            rule_id: None,
+            pack_id: None,
+            mode_applied: None,
+            grant_id: None,
+            reason: "keep".into(),
+            next_step: String::new(),
+            receipt_digest: "dig-pseudo".into(),
+            decided_at: past_review,
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+            claimed_session_id: None,
+            root_session_id: None,
+        });
+        for i in 0..crate::store::MAX_RETAINED_EVENTS {
+            g.attempts.push(ActionAttempt {
+                id: format!("att-pflood-{i}"),
+                session_id: format!("sess-pflood-{i}"),
+                device_id: "dev-pflood".into(),
+                device_name: "flood-host".into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::Exec,
+                control_point: ControlPoint::Hook,
+                target: "echo flood".into(),
+                summary: "Flood".into(),
+                timestamp: now,
+                ..Default::default()
+            });
+            g.receipts.push(DecisionReceipt {
+                receipt_id: format!("rcp-pflood-{i}"),
+                attempt_id: format!("att-pflood-{i}"),
+                session_id: format!("sess-pflood-{i}"),
+                device_id: "dev-pflood".into(),
+                agent_name: "claude-code".into(),
+                action_class: ActionClass::Exec,
+                control_point: ControlPoint::Hook,
+                target: "echo flood".into(),
+                verdict: Verdict::Allow,
+                would_be: None,
+                rule_id: None,
+                pack_id: None,
+                mode_applied: None,
+                grant_id: None,
+                reason: "flood".into(),
+                next_step: String::new(),
+                receipt_digest: format!("dig-pflood-{i}"),
+                decided_at: now,
+                key_id: None,
+                signature: None,
+                signature_verified: None,
+                claimed_session_id: None,
+                root_session_id: None,
+            });
+        }
+        crate::store::decision_state::trim_retained(&mut g);
+        assert!(g.attempts.iter().any(|a| a.id == "att-pseudo-687"));
+        assert!(g.receipts.iter().any(|r| r.receipt_id == "rcp-pseudo-687"));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
