@@ -1,5 +1,7 @@
 # Default values for grdr-node-sensor (docs/design/10, docs/design/24 section 6).
-# Deploy in its own dedicated namespace (e.g. grdr-sensor) with a non-zero immutable image.digest.
+# Deploy in its own dedicated namespace (e.g. grdr-sensor).
+# The release stamps image.digest from release-manifest.json into the packaged chart. A chart
+# taken from the source tree has none: set image.digest to the digest of the release you install.
 
 global:
   imageRegistry: "ghcr.io/416rehman"

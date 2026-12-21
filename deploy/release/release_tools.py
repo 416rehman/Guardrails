@@ -26,6 +26,7 @@ from asset_kind_tools import (
     binaries_target_component as binaries_target_component,
     validate_binaries_targets as validate_binaries_targets,
 )
+from chart_tools import stamp_chart_digests as stamp_chart_digests
 from component_tools import (
     REPO_SLUG_RE as REPO_SLUG_RE,
     ROOT as ROOT,
@@ -148,6 +149,10 @@ def _build_parser() -> argparse.ArgumentParser:
     rm.add_argument("--artefacts-json", type=Path, required=True)
     rm.add_argument("--out-manifest", type=Path, required=True)
     rm.add_argument("--out-upgrade-path", type=Path, required=True)
+    rm.add_argument("--component-digest", action="append", default=[], metavar="COMPONENT=SHA256")
+
+    sc = sub.add_parser("stamp-chart-digests")
+    sc.add_argument("--manifest", type=Path, required=True)
 
     ca = sub.add_parser("collect-artefacts")
     ca.add_argument("--dist-dir", type=Path, required=True)
@@ -282,7 +287,23 @@ def _cmd_support_matrix(args: argparse.Namespace) -> int:
 
 def _cmd_build_manifest(args: argparse.Namespace) -> int:
     artefacts = json.loads(args.artefacts_json.read_text("utf-8"))
-    manifest = build_release_manifest(args.version, args.commit, args.channel, artefacts)
+    component_digests: dict[str, str] = {}
+    for raw in args.component_digest:
+        if "=" not in raw:
+            raise ValueError(f"--component-digest must be COMPONENT=SHA256, got {raw!r}")
+        comp, digest = raw.split("=", 1)
+        if not comp or comp != comp.strip():
+            raise ValueError(f"--component-digest component name must not be empty or whitespace-padded: {comp!r}")
+        if comp in component_digests:
+            raise ValueError(f"duplicate --component-digest for component {comp!r}")
+        component_digests[comp] = digest
+    manifest = build_release_manifest(
+        args.version,
+        args.commit,
+        args.channel,
+        artefacts,
+        component_digests=component_digests or None,
+    )
     args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
     args.out_manifest.write_text(json.dumps(manifest, indent=2) + "\n", "utf-8")
     upgrade_path = build_upgrade_path_doc(args.version, manifest)
@@ -348,6 +369,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "build-manifest":
         return _cmd_build_manifest(args)
+    if args.cmd == "stamp-chart-digests":
+        stamped = stamp_chart_digests(args.manifest)
+        print(f"stamp-chart-digests PASS ({len(stamped)} charts)")
+        return 0
     if args.cmd == "collect-artefacts":
         items = collect_release_artefacts(args.dist_dir, args.version, args.repo, args.out)
         print(f"collect-artefacts PASS ({len(items)} artefacts -> {args.out})")
