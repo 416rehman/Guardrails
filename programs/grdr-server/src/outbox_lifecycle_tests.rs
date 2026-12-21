@@ -99,7 +99,7 @@ async fn shredding_the_organisation_that_built_a_worker_stops_its_loop() {
         .expect("start");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
     assert!(worker.loop_started.load(Ordering::SeqCst));
-    OutboxWorker::shred_organisation_workers(&org)
+    OutboxWorker::shred_organisation_workers(&state.organisation_directory, &org)
         .await
         .expect("shred");
     assert!(worker.retired.load(Ordering::SeqCst));
@@ -270,6 +270,9 @@ async fn evicting_shared_worker_forgets_cached_secrets_without_deleting_store_ke
         SigningKeypair::generate().unwrap(),
     )
     .unwrap();
+    let directory =
+        Arc::new(crate::store::organisation::OrganisationDirectory::open_embedded(None).unwrap());
+    worker.directory = Some(Arc::clone(&directory));
     worker.openbao = Some(Arc::new(openbao));
     let worker = Arc::new(worker);
     let org = OrgId::new("org_shared_cache_evict").unwrap();
@@ -311,7 +314,7 @@ async fn evicting_shared_worker_forgets_cached_secrets_without_deleting_store_ke
         .lock()
         .unwrap()
         .insert("shared-evict-test".into(), Arc::clone(&worker));
-    OutboxWorker::evict_organisation_from_workers(&org)
+    OutboxWorker::evict_organisation_from_workers(&directory, &org)
         .await
         .unwrap();
     if let Some(reg) = super::OUTBOX_WORKERS.get()
@@ -443,10 +446,10 @@ async fn shared_outbox_worker_survives_initial_org_shred_and_secondary_org_lru_e
     assert!(Arc::ptr_eq(&worker, &reused));
 
     // Initial-org shred and secondary-org LRU eviction must leave the shared worker active.
-    OutboxWorker::shred_organisation_workers(&initial_org)
+    OutboxWorker::shred_organisation_workers(&primary.organisation_directory, &initial_org)
         .await
         .unwrap();
-    OutboxWorker::evict_organisation_from_workers(&secondary_org)
+    OutboxWorker::evict_organisation_from_workers(&primary.organisation_directory, &secondary_org)
         .await
         .unwrap();
     assert!(!worker.retired.load(Ordering::SeqCst));

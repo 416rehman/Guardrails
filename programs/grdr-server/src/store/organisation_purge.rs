@@ -339,7 +339,7 @@ impl TenantMaintenance {
     /// Deletes the organisation's delivery credentials, stops serving it on this replica and
     /// destroys its key. Credentials go first: once the key and rows are gone nothing names them.
     async fn release(&self, org: &OrgId) -> Result<(), CodedError> {
-        OutboxWorker::shred_organisation_workers(org).await?;
+        OutboxWorker::shred_organisation_workers(&self.directory, org).await?;
         self.close(org).await;
         match &self.backend {
             StorageBackend::Memory => {}
@@ -478,7 +478,7 @@ impl TenantMaintenance {
     /// done, so each replica does this once.
     async fn forget_here(&self, org: &OrgId) -> Result<(), CodedError> {
         self.close(org).await;
-        OutboxWorker::evict_organisation_from_workers(org).await?;
+        OutboxWorker::evict_organisation_from_workers(&self.directory, org).await?;
         if !self.holds_local_state(org)? {
             return Ok(());
         }

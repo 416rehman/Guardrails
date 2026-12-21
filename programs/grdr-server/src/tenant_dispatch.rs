@@ -93,10 +93,16 @@ pub(super) enum Target {
 impl Drop for TenantListener {
     fn drop(&mut self) {
         self.federation.stop_prune_worker();
-        crate::store::outbox::OutboxWorker::retire_owned_workers(self.primary.org_id());
+        crate::store::outbox::OutboxWorker::retire_owned_workers(
+            &self.primary.organisation_directory,
+            self.primary.org_id(),
+        );
         if let Ok(active) = self.active_primary.try_read() {
             active.federation.stop_prune_worker();
-            crate::store::outbox::OutboxWorker::retire_owned_workers(active.app.org_id());
+            crate::store::outbox::OutboxWorker::retire_owned_workers(
+                &active.app.organisation_directory,
+                active.app.org_id(),
+            );
         }
     }
 }

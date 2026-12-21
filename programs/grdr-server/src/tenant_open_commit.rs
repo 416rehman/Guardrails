@@ -102,7 +102,10 @@ impl TenantListener {
             self.declared_webhook_orgs.contains_key(instance) || owner.as_ref() != Some(id)
         });
         self.primary.retire_active_storage(id);
-        if let Err(err) = OutboxWorker::evict_organisation_from_workers(id).await {
+        if let Err(err) =
+            OutboxWorker::evict_organisation_from_workers(&self.primary.organisation_directory, id)
+                .await
+        {
             tracing::warn!(
                 organisation = %id,
                 code = %err.code,

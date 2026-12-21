@@ -135,6 +135,7 @@ async fn rotating_or_deleting_an_account_stops_its_old_token_at_once() {
 #[tokio::test]
 async fn only_a_caller_with_role_assign_in_the_organisation_manages_its_accounts() {
     let (_state, app) = app();
+    let (_beta_state, beta_app) = beta_state_and_app(false);
     let account = create(&app, &[AUDIT_ROLE]).await;
     let create_path = format!("{ACCOUNTS}/CreateServiceAccount");
     let body = json!({"name": "x", "roles": [AUDIT_ROLE]});
@@ -146,7 +147,7 @@ async fn only_a_caller_with_role_assign_in_the_organisation_manages_its_accounts
         responder.body
     );
 
-    let other_organisation = call(&app, ALPHA_TOK, &create_path, body, &[]).await;
+    let other_organisation = call(&app, BETA_TOK, &create_path, body, &[]).await;
     assert_eq!(
         other_organisation.status,
         StatusCode::FORBIDDEN,
@@ -154,8 +155,8 @@ async fn only_a_caller_with_role_assign_in_the_organisation_manages_its_accounts
         other_organisation.body
     );
     let listed = call(
-        &app,
-        ALPHA_TOK,
+        &beta_app,
+        BETA_TOK,
         &format!("{ACCOUNTS}/ListServiceAccounts"),
         json!({}),
         &[],
@@ -164,7 +165,7 @@ async fn only_a_caller_with_role_assign_in_the_organisation_manages_its_accounts
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
     assert!(listed.body["accounts"].as_array().is_none_or(Vec::is_empty));
     let delete = format!("{ACCOUNTS}/DeleteServiceAccount");
-    let foreign = call(&app, ALPHA_TOK, &delete, json!({"id": account.id}), &[]).await;
+    let foreign = call(&app, BETA_TOK, &delete, json!({"id": account.id}), &[]).await;
     assert_eq!(foreign.status, StatusCode::FORBIDDEN, "{}", foreign.body);
     let still = call(&app, &account.token, USERS_LIST, json!({}), &[]).await;
     assert_eq!(still.status, StatusCode::OK, "{}", still.body);
