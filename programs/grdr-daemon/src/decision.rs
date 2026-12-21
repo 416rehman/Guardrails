@@ -12,7 +12,8 @@ use grdr_wire::messages::{
 use crate::decision_outcome::validate_control_point_for_origin;
 use crate::decision_outcome::{
     EngineMiss, TrustedMcpBroker, claimed_session_for_payload, effective_control_point_with_trust,
-    extract_trusted_attributes_with_trust, verified_provenance_with_trust,
+    extract_trusted_attributes_with_trust, extract_trusted_sensor_attributes,
+    verified_provenance_with_trust,
 };
 #[cfg(test)]
 pub(crate) use crate::decision_outcome::{
@@ -70,6 +71,14 @@ impl ApprovalRequirement {
     }
 }
 
+/// In-process metadata supplied by built-in sensors (never accepted from IPC clients).
+#[derive(Default)]
+pub(crate) struct SensorDecisionMeta<'a> {
+    pub(crate) workload: Option<&'a grdr_model::Workload>,
+    pub(crate) attributes: Option<&'a std::collections::BTreeMap<String, String>>,
+    pub(crate) device_name: Option<&'a str>,
+}
+
 impl DaemonState {
     pub fn decide_request(
         &self,
@@ -79,12 +88,27 @@ impl DaemonState {
         self.decide_request_with_origin(req, caller, DecisionOrigin::Interactive, None)
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn decide_sensor_request(
         &self,
         req: &DecideRequestFrame,
         workload: Option<&grdr_model::Workload>,
     ) -> Result<DecideVerdictFrame, String> {
-        self.decide_request_with_origin(req, None, DecisionOrigin::BuiltInSensor, workload)
+        self.decide_sensor_request_with_meta(
+            req,
+            SensorDecisionMeta {
+                workload,
+                ..SensorDecisionMeta::default()
+            },
+        )
+    }
+
+    pub(crate) fn decide_sensor_request_with_meta(
+        &self,
+        req: &DecideRequestFrame,
+        meta: SensorDecisionMeta<'_>,
+    ) -> Result<DecideVerdictFrame, String> {
+        self.decide_request_with_meta(req, None, DecisionOrigin::BuiltInSensor, meta)
     }
 
     pub(crate) fn decide_request_with_origin(
@@ -94,6 +118,25 @@ impl DaemonState {
         origin: DecisionOrigin,
         workload: Option<&grdr_model::Workload>,
     ) -> Result<DecideVerdictFrame, String> {
+        self.decide_request_with_meta(
+            req,
+            caller,
+            origin,
+            SensorDecisionMeta {
+                workload,
+                ..SensorDecisionMeta::default()
+            },
+        )
+    }
+
+    pub(crate) fn decide_request_with_meta(
+        &self,
+        req: &DecideRequestFrame,
+        caller: Option<&CallerPrincipal>,
+        origin: DecisionOrigin,
+        meta: SensorDecisionMeta<'_>,
+    ) -> Result<DecideVerdictFrame, String> {
+        let workload = meta.workload;
         validate_control_point_for_origin(origin, req)?;
         let _interactive_guard =
             (origin != DecisionOrigin::BuiltInSensor).then(|| self.enter_interactive_decide());
@@ -226,6 +269,8 @@ impl DaemonState {
                 device_id,
                 eligible_grant_ids,
                 dry_run,
+                meta.attributes,
+                meta.device_name,
             );
             forward_to_engine_slot(&self.engine, fwd)
         };
@@ -328,6 +373,7 @@ impl DaemonState {
                         mcp_trust,
                         workload,
                     )?;
+                    drop(guard);
                     if committed.1
                         && let Err(err) = self.push_bundle_to_engine_slot()
                     {
@@ -358,6 +404,8 @@ impl DaemonState {
                     guard.device_id.clone(),
                     Vec::new(),
                     false,
+                    meta.attributes,
+                    meta.device_name,
                 );
                 (out, Some(attempt), Some(fwd))
             };
@@ -677,6 +725,8 @@ pub(crate) fn build_engine_forward_frame_with_lineage(
     device_id: String,
     eligible_grant_ids: Vec<String>,
     dry_run: bool,
+    host_sensor_attributes: Option<&std::collections::BTreeMap<String, String>>,
+    host_device_name: Option<&str>,
 ) -> EngineForwardFrame {
     build_engine_forward_frame_with_trust(
         request_id,
@@ -691,6 +741,8 @@ pub(crate) fn build_engine_forward_frame_with_lineage(
         device_id,
         eligible_grant_ids,
         dry_run,
+        host_sensor_attributes,
+        host_device_name,
     )
 }
 
@@ -708,11 +760,22 @@ pub(crate) fn build_engine_forward_frame_with_trust(
     device_id: String,
     eligible_grant_ids: Vec<String>,
     dry_run: bool,
+    host_sensor_attributes: Option<&std::collections::BTreeMap<String, String>>,
+    host_device_name: Option<&str>,
 ) -> EngineForwardFrame {
     let claimed = claimed_session_for_payload(origin, resolved);
     let effective_cp = effective_control_point_with_trust(origin, mcp_trust, req, claimed);
     let verified_provenance = verified_provenance_with_trust(origin, mcp_trust, req, claimed);
-    let attributes = extract_trusted_attributes_with_trust(req, origin, mcp_trust, claimed);
+    let attributes = if origin == DecisionOrigin::BuiltInSensor {
+        extract_trusted_sensor_attributes(req, origin, host_sensor_attributes)
+    } else {
+        extract_trusted_attributes_with_trust(req, origin, mcp_trust, claimed)
+    };
+    let device_name = if origin == DecisionOrigin::BuiltInSensor {
+        host_device_name.unwrap_or_default().to_owned()
+    } else {
+        String::new()
+    };
     EngineForwardFrame {
         request_id,
         attempt_id,
@@ -727,6 +790,7 @@ pub(crate) fn build_engine_forward_frame_with_trust(
         epoch,
         tool_name: req.tool_name.clone(),
         device_id,
+        device_name,
         eligible_grant_ids,
         attributes,
         cwd: req.cwd.clone(),
@@ -858,6 +922,8 @@ mod tests {
             device_id,
             eligible_grant_ids,
             false,
+            None,
+            None,
         )
     }
 
@@ -2595,5 +2661,75 @@ mod tests {
         );
         drop(guard);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn builtin_sensor_forwards_only_allowlisted_wsl_attributes_and_device_name() {
+        let req = DecideRequestFrame {
+            request_id: "req-wsl".into(),
+            session_id: "sess-wsl".into(),
+            agent: "claude".into(),
+            control_point: WireControlPoint::Sensor as i32,
+            action_class: WireActionClass::Exec as i32,
+            target: "ls".into(),
+            ..Default::default()
+        };
+        let mut attrs = std::collections::BTreeMap::new();
+        attrs.insert("wsl.session_id".into(), "7".into());
+        attrs.insert("wsl.vm_id".into(), "vm-a".into());
+        attrs.insert("wsl.distro".into(), "Ubuntu".into());
+        attrs.insert("evil.key".into(), "drop-me".into());
+        let fallback = default_principal();
+
+        let sensor_fwd = build_engine_forward_frame_with_lineage(
+            "fwd-wsl".into(),
+            "att-wsl".into(),
+            &req,
+            None,
+            &fallback,
+            &fallback,
+            DecisionOrigin::BuiltInSensor,
+            1,
+            "dev-host".into(),
+            Vec::new(),
+            false,
+            Some(&attrs),
+            Some("win-host-1"),
+        );
+        assert_eq!(sensor_fwd.device_name, "win-host-1");
+        assert_eq!(
+            sensor_fwd
+                .attributes
+                .get("wsl.session_id")
+                .map(String::as_str),
+            Some("7")
+        );
+        assert_eq!(
+            sensor_fwd.attributes.get("wsl.vm_id").map(String::as_str),
+            Some("vm-a")
+        );
+        assert_eq!(
+            sensor_fwd.attributes.get("wsl.distro").map(String::as_str),
+            Some("Ubuntu")
+        );
+        assert!(!sensor_fwd.attributes.contains_key("evil.key"));
+
+        let interactive_fwd = build_engine_forward_frame_with_lineage(
+            "fwd-int".into(),
+            "att-int".into(),
+            &req,
+            None,
+            &fallback,
+            &fallback,
+            DecisionOrigin::Interactive,
+            1,
+            "dev-host".into(),
+            Vec::new(),
+            false,
+            Some(&attrs),
+            Some("win-host-1"),
+        );
+        assert!(interactive_fwd.device_name.is_empty());
+        assert!(!interactive_fwd.attributes.contains_key("wsl.distro"));
     }
 }

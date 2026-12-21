@@ -84,9 +84,19 @@ pub enum WindowsEtwConfig {
     SignedOverride(WindowsEtwOverride),
 }
 
+/// Whether this host serves the WSL2 guests of its machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowsWslConfig {
+    /// Binds the enrolment pipe and the Hyper-V socket and reports every guest's coverage.
+    Serve,
+    #[default]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WindowsSensorConfig {
     pub etw: WindowsEtwConfig,
+    pub wsl: WindowsWslConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
