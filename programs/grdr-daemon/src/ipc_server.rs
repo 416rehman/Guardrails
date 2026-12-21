@@ -207,7 +207,7 @@ fn resolve_service_endpoint(
         .map_err(|err| IpcServerError::Failed(format!("resolve endpoint: {err}")))
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn is_absent_launchd_socket_error(detail: &str) -> bool {
     detail
         .rsplit_once("errno ")
