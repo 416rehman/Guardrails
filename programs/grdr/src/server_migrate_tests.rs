@@ -28,6 +28,8 @@ use jiff::Timestamp;
 
 use super::*;
 
+#[path = "server_migrate_lake_tests.rs"]
+mod lake_tests;
 #[path = "server_migrate_outbox_tests.rs"]
 mod outbox_tests;
 
@@ -36,6 +38,10 @@ const STATE_FILES: &[(&str, &[u8])] = &[
     ("deployment.id", b"dep-0001"),
     ("federation.json", b"{\"sealed\":\"federation\"}"),
 ];
+const ANCHOR_FILE: (&str, &[u8]) = (
+    "operator-audit.anchor",
+    b"{\"entry_count\":4,\"head_digest\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"key_id\":\"kid\",\"signature_b64\":\"c2ln\"}",
+);
 /// The embedded server's keys, which a cluster holds in its Keys back end instead of on disk.
 const KEY_FILES: [&str; 2] = ["signing.key", "lake.kek"];
 const DELEGATION: &str = "dlg-7";
@@ -73,6 +79,7 @@ impl Fixture {
             from_data_dir: &self.src,
             target_data_dir: None,
             target_object_store_dir: Some(&self.bucket),
+            target_s3_lake: None,
             postgres_dsn: Some("postgres://grdr@127.0.0.1:1/grdr?sslmode=verify-full"),
             operator_postgres_dsn: Some(
                 "postgres://grdr_operator@127.0.0.1:1/grdr?sslmode=verify-full",
@@ -166,6 +173,13 @@ fn seed_source(src: &Path) {
     for (name, bytes) in STATE_FILES {
         std::fs::write(src.join(name), bytes).unwrap();
     }
+    grdr_crypto::write_private_key_bytes(
+        &src.join(ANCHOR_FILE.0),
+        ANCHOR_FILE.1,
+        grdr_crypto::KeyFileScope::User,
+        true,
+    )
+    .unwrap();
     for name in KEY_FILES {
         grdr_crypto::load_or_create_keypair(&src.join(name)).unwrap();
     }
@@ -470,6 +484,14 @@ fn migrate_to_ha_moves_all_state_with_parity_and_refuses_a_second_run() {
     for (name, bytes) in STATE_FILES {
         assert_eq!(std::fs::read(state.join(name)).unwrap(), *bytes, "{name}");
     }
+    let copied_anchor = grdr_crypto::read_verified_key_bytes(
+        &state.join(ANCHOR_FILE.0),
+        grdr_crypto::MAX_KEY_FILE_BYTES,
+        grdr_crypto::KeyFileScope::User,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(copied_anchor.as_slice(), ANCHOR_FILE.1);
     for name in KEY_FILES {
         assert_eq!(count(name), Some(1), "{name} has a parity record");
     }
@@ -895,7 +917,8 @@ fn failure_on_second_source_key_writes_no_server_secret_or_root_key() {
     let fx = Fixture::new("second-key-missing");
     let targets = offline();
     let plan = plan(&fx.opts("ha")).unwrap();
-    let staged = StagedPair::create(&fx.bucket, &fx.state(), &plan.inventory.fingerprint).unwrap();
+    let staged =
+        StagedPair::create(Some(&fx.bucket), &fx.state(), &plan.inventory.fingerprint).unwrap();
     std::fs::remove_file(fx.src.join("lake.kek")).unwrap();
 
     let err = keys::import_into(&plan, &targets, &staged).unwrap_err();
@@ -934,7 +957,8 @@ fn conflicting_second_target_secret_writes_no_first_secret() {
     let mut resume = fx.opts("ha");
     resume.resume = true;
     let plan = plan(&resume).unwrap();
-    let staged = StagedPair::create(&fx.bucket, &state_dir, &plan.inventory.fingerprint).unwrap();
+    let staged =
+        StagedPair::create(Some(&fx.bucket), &state_dir, &plan.inventory.fingerprint).unwrap();
     let err = keys::import_into(&plan, &targets, &staged).unwrap_err();
     staged.discard();
     assert_eq!(err.code, CODE_MIGRATE_TARGET_NOT_EMPTY, "{err:?}");
@@ -957,7 +981,7 @@ fn resume_after_staged_commit_reuses_target_root_key_without_foreign_key_error()
         &fingerprint,
     )
     .unwrap();
-    let staged = StagedPair::create(&fx.bucket, &fx.state(), &fingerprint).unwrap();
+    let staged = StagedPair::create(Some(&fx.bucket), &fx.state(), &fingerprint).unwrap();
     let orgs = vec![ctx()];
     copy_everything(&first_plan, &orgs, Some(&targets), Some(&staged)).unwrap();
     keys::import_into(&first_plan, &targets, &staged).unwrap();
@@ -1011,8 +1035,8 @@ fn staged_pair_rolls_back_the_object_store_when_the_state_dir_cannot_move() {
     let earlier = fx.bucket.join("earlier.json");
     std::fs::create_dir_all(&fx.bucket).unwrap();
     std::fs::write(&earlier, b"kept").unwrap();
-    let pair = StagedPair::create(&fx.bucket, &fx.state(), "fp").unwrap();
-    std::fs::write(pair.objects.staging.join("new.json"), b"new").unwrap();
+    let pair = StagedPair::create(Some(&fx.bucket), &fx.state(), "fp").unwrap();
+    std::fs::write(pair.lake_staging().unwrap().join("new.json"), b"new").unwrap();
     std::fs::remove_dir_all(&pair.state.staging).unwrap();
     assert!(pair.commit().is_err());
     assert_eq!(std::fs::read(&earlier).unwrap(), b"kept");
@@ -1024,7 +1048,7 @@ fn staged_pair_rolls_back_the_object_store_when_the_state_dir_cannot_move() {
 #[test]
 fn staged_target_dirs_are_reused_only_by_the_same_resumed_migration() {
     let fx = Fixture::new("stamps");
-    let pair = StagedPair::create(&fx.bucket, &fx.state(), "fp-a").unwrap();
+    let pair = StagedPair::create(Some(&fx.bucket), &fx.state(), "fp-a").unwrap();
     pair.commit().unwrap();
     for (resume, fp, ok) in [
         (false, "fp-a", false),
@@ -1130,6 +1154,7 @@ fn migrate_into_live_postgres_fences_the_cluster_until_it_completes() {
         relational: pg,
         bus: None,
         outbox: None,
+        lake_bucket: None,
     };
     let fx = Fixture::new("live");
     let catalogue = fx.src.join("lake-catalogue.sqlite3");

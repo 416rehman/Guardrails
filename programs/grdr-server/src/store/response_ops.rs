@@ -18,7 +18,9 @@ use crate::auth::AuthContext;
 
 use super::AppState;
 use super::kv::{Expect, tenant_key, tenant_prefix};
-use super::surfaces_exports::{OutboxMode, org_owns_device, org_owns_record, owns_unassigned};
+use super::surfaces_exports::{
+    OutboxMode, org_owns_device, org_owns_finding, org_owns_record, owns_unassigned,
+};
 
 const NS_SESSION_SPONSORS: &str = "access.session_sponsors";
 
@@ -41,7 +43,7 @@ impl AppState {
         guard
             .findings
             .iter()
-            .filter(|f| org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local))
+            .filter(|f| org_owns_finding(&guard, org_id, f, local))
             .cloned()
             .collect()
     }
@@ -328,10 +330,7 @@ impl AppState {
             let idx = guard
                 .findings
                 .iter()
-                .position(|f| {
-                    f.id == finding_id
-                        && org_owns_record(&guard, org_id, &f.session_id, &f.device_id, local)
-                })
+                .position(|f| f.id == finding_id && org_owns_finding(&guard, org_id, f, local))
                 .ok_or_else(|| {
                     CodedError::new(
                         CODE_NOT_FOUND,

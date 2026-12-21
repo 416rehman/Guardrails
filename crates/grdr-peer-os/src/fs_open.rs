@@ -121,7 +121,12 @@ pub fn open_nofollow_file(
             }
         }
     }
-    apply_platform_open_flags(&mut opts, false, unix_mode);
+    apply_platform_open_flags(
+        &mut opts,
+        false,
+        matches!(access, OpenNofollowAccess::ReadOnly),
+        unix_mode,
+    );
     let file = opts
         .open(path)
         .map_err(|e| io_open_error("open", path, e))?;
@@ -165,7 +170,7 @@ fn open_dir_handle(dir: &Path, access: DirOpenAccess) -> Result<File, PeerError>
     }
     let mut opts = OpenOptions::new();
     opts.read(true);
-    apply_platform_open_flags(&mut opts, true, 0o700);
+    apply_platform_open_flags(&mut opts, true, false, 0o700);
     #[cfg(target_os = "linux")]
     if matches!(access, DirOpenAccess::Inspect) {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -441,11 +446,13 @@ fn create_dir_all_with_mode(dir: &Path) -> Result<(), PeerError> {
 }
 
 #[cfg(unix)]
-fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, unix_mode: u32) {
+fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, nonblock: bool, unix_mode: u32) {
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut flags = libc::O_NOFOLLOW | libc::O_CLOEXEC;
     if is_dir {
         flags |= libc::O_DIRECTORY;
+    } else if nonblock {
+        flags |= libc::O_NONBLOCK;
     }
     opts.custom_flags(flags);
     if !is_dir {
@@ -454,7 +461,12 @@ fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, unix_mode: u3
 }
 
 #[cfg(windows)]
-fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, _unix_mode: u32) {
+fn apply_platform_open_flags(
+    opts: &mut OpenOptions,
+    is_dir: bool,
+    _nonblock: bool,
+    _unix_mode: u32,
+) {
     use std::os::windows::fs::OpenOptionsExt as _;
     const FILE_FLAG_OPEN_NOFOLLOW: u32 = FILE_FLAG_OPEN_REPARSE_POINT;
     let flags = if is_dir {
@@ -466,7 +478,13 @@ fn apply_platform_open_flags(opts: &mut OpenOptions, is_dir: bool, _unix_mode: u
 }
 
 #[cfg(not(any(unix, windows)))]
-fn apply_platform_open_flags(_opts: &mut OpenOptions, _is_dir: bool, _unix_mode: u32) {}
+fn apply_platform_open_flags(
+    _opts: &mut OpenOptions,
+    _is_dir: bool,
+    _nonblock: bool,
+    _unix_mode: u32,
+) {
+}
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn is_expected_macos_root_alias_target(path: &Path, target: &Path) -> bool {
