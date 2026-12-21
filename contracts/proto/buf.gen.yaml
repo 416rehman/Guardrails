@@ -22,7 +22,6 @@ plugins:
       - exclude_package=grdr.event
       - exclude_package=grdr.export
       - exclude_package=grdr.feed
-      - exclude_package=grdr.finding
       - exclude_package=grdr.fleet
       - exclude_package=grdr.identity
       - exclude_package=grdr.ingest
@@ -43,7 +42,6 @@ plugins:
       - exclude_package=grdr.event
       - exclude_package=grdr.export
       - exclude_package=grdr.feed
-      - exclude_package=grdr.finding
       - exclude_package=grdr.fleet
       - exclude_package=grdr.identity
       - exclude_package=grdr.ingest

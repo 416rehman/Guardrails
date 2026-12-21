@@ -48,6 +48,8 @@ collections! {
     ProviderWorkspace => "provider_workspace",
     OperatorState => "operator_state",
     SavedViews => "saved_views",
+    Suppressions => "suppressions",
+    RuleTunables => "rule_tunables",
 }
 
 const DIGEST_CHARS: usize = 16;

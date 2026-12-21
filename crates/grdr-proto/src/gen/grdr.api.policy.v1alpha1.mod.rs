@@ -44,6 +44,12 @@ pub mod __buffa {
         reg.register_json_any(super::__DELETE_ORG_INTEL_PACK_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__REGISTER_ORG_INTEL_KEY_REQUEST_JSON_ANY);
         reg.register_json_any(super::__REGISTER_ORG_INTEL_KEY_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__RULE_TUNABLE_VALUE_JSON_ANY);
+        reg.register_json_any(super::__RULE_TUNABLE_VIEW_JSON_ANY);
+        reg.register_json_any(super::__LIST_RULE_TUNABLES_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__LIST_RULE_TUNABLES_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__SET_RULE_TUNABLE_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__SET_RULE_TUNABLE_RESPONSE_JSON_ANY);
     }
 }
 #[doc(inline)]

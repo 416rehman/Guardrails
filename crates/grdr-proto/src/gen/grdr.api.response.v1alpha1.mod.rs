@@ -33,6 +33,14 @@ pub mod __buffa {
         reg.register_json_any(super::__SET_KILL_SWITCH_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__LIST_AUDIT_EVENTS_REQUEST_JSON_ANY);
         reg.register_json_any(super::__LIST_AUDIT_EVENTS_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__LIST_SUPPRESSIONS_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__LIST_SUPPRESSIONS_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__CREATE_SUPPRESSION_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__CREATE_SUPPRESSION_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__RENEW_SUPPRESSION_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__RENEW_SUPPRESSION_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__DELETE_SUPPRESSION_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__DELETE_SUPPRESSION_RESPONSE_JSON_ANY);
     }
 }
 #[doc(inline)]

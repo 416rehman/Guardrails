@@ -5170,3 +5170,1617 @@ pub const __REGISTER_ORG_INTEL_KEY_RESPONSE_JSON_ANY: ::buffa::type_registry::Js
     from_json: ::buffa::type_registry::any_from_json::<RegisterOrgIntelKeyResponse>,
     is_wkt: false,
 };
+/// Typed tunable value carried in rule tunable views and override requests.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct RuleTunableValue {
+    /// Value kind: integer, duration_secs, or list.
+    ///
+    /// Field 1: `value_kind`
+    #[serde(
+        rename = "valueKind",
+        alias = "value_kind",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub value_kind: ::buffa::alloc::string::String,
+    /// Bounded integer value when value_kind is integer.
+    ///
+    /// Field 2: `integer_value`
+    #[serde(
+        rename = "integerValue",
+        alias = "integer_value",
+        with = "::buffa::json_helpers::opt_int64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub integer_value: ::core::option::Option<i64>,
+    /// Bounded duration in seconds when value_kind is duration_secs.
+    ///
+    /// Field 3: `duration_secs`
+    #[serde(
+        rename = "durationSecs",
+        alias = "duration_secs",
+        with = "::buffa::json_helpers::opt_uint64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub duration_secs: ::core::option::Option<u64>,
+    /// Bounded list entries when value_kind is list.
+    ///
+    /// Field 4: `list_values`
+    #[serde(
+        rename = "listValues",
+        alias = "list_values",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub list_values: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for RuleTunableValue {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("RuleTunableValue")
+            .field("value_kind", &self.value_kind)
+            .field("integer_value", &self.integer_value)
+            .field("duration_secs", &self.duration_secs)
+            .field("list_values", &self.list_values)
+            .finish()
+    }
+}
+impl RuleTunableValue {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.RuleTunableValue";
+}
+impl RuleTunableValue {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::integer_value`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_integer_value(mut self, value: i64) -> Self {
+        self.integer_value = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::duration_secs`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_duration_secs(mut self, value: u64) -> Self {
+        self.duration_secs = Some(value);
+        self
+    }
+}
+::buffa::impl_default_instance!(RuleTunableValue);
+impl ::buffa::MessageName for RuleTunableValue {
+    const PACKAGE: &'static str = "grdr.api.policy.v1alpha1";
+    const NAME: &'static str = "RuleTunableValue";
+    const FULL_NAME: &'static str = "grdr.api.policy.v1alpha1.RuleTunableValue";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.RuleTunableValue";
+}
+impl ::buffa::Message for RuleTunableValue {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.value_kind.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.value_kind) as u64;
+        }
+        if let Some(v) = self.integer_value {
+            size += 1u64 + ::buffa::types::int64_encoded_len(v) as u64;
+        }
+        if let Some(v) = self.duration_secs {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        for v in &self.list_values {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.value_kind.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.value_kind, buf);
+        }
+        if let Some(v) = self.integer_value {
+            ::buffa::types::put_int64_field(2u32, v, buf);
+        }
+        if let Some(v) = self.duration_secs {
+            ::buffa::types::put_uint64_field(3u32, v, buf);
+        }
+        for v in &self.list_values {
+            ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.value_kind, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.integer_value = ::core::option::Option::Some(
+                    ::buffa::types::decode_int64(buf)?,
+                );
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.duration_secs = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.list_values.push(__elem);
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.value_kind.clear();
+        self.integer_value = ::core::option::Option::None;
+        self.duration_secs = ::core::option::Option::None;
+        self.list_values.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for RuleTunableValue {
+    const PROTO_FQN: &'static str = "grdr.api.policy.v1alpha1.RuleTunableValue";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for RuleTunableValue {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __RULE_TUNABLE_VALUE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.policy.v1alpha1.RuleTunableValue",
+    to_json: ::buffa::type_registry::any_to_json::<RuleTunableValue>,
+    from_json: ::buffa::type_registry::any_from_json::<RuleTunableValue>,
+    is_wkt: false,
+};
+/// Effective rule tunable together with its pack default, bounds, layer source, and lock state.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct RuleTunableView {
+    /// Detection or session rule identifier.
+    ///
+    /// Field 1: `rule_id`
+    #[serde(
+        rename = "ruleId",
+        alias = "rule_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub rule_id: ::buffa::alloc::string::String,
+    /// Rule display title.
+    ///
+    /// Field 2: `rule_title`
+    #[serde(
+        rename = "ruleTitle",
+        alias = "rule_title",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub rule_title: ::buffa::alloc::string::String,
+    /// Tunable parameter name.
+    ///
+    /// Field 3: `name`
+    #[serde(
+        rename = "name",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub name: ::buffa::alloc::string::String,
+    /// Concise description of what the tunable controls.
+    ///
+    /// Field 4: `description`
+    #[serde(
+        rename = "description",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub description: ::buffa::alloc::string::String,
+    /// Pack default value.
+    ///
+    /// Field 5: `default_value`
+    #[serde(
+        rename = "defaultValue",
+        alias = "default_value",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub default_value: ::buffa::MessageField<
+        RuleTunableValue,
+        ::buffa::Inline<RuleTunableValue>,
+    >,
+    /// Effective resolved value for the requested scope.
+    ///
+    /// Field 6: `effective_value`
+    #[serde(
+        rename = "effectiveValue",
+        alias = "effective_value",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub effective_value: ::buffa::MessageField<
+        RuleTunableValue,
+        ::buffa::Inline<RuleTunableValue>,
+    >,
+    /// True when effective_value differs from default_value.
+    ///
+    /// Field 7: `overridden`
+    #[serde(
+        rename = "overridden",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub overridden: bool,
+    /// Layer that supplied effective_value (pack_default, provider, org, group, device, user).
+    ///
+    /// Field 8: `source_layer`
+    #[serde(
+        rename = "sourceLayer",
+        alias = "source_layer",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub source_layer: ::buffa::alloc::string::String,
+    /// Optional scope identifier (group_id or device_id) for the active override.
+    ///
+    /// Field 9: `scope_id`
+    #[serde(
+        rename = "scopeId",
+        alias = "scope_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub scope_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// True when an upper layer locked this tunable against loosening below.
+    ///
+    /// Field 10: `locked`
+    #[serde(
+        rename = "locked",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub locked: bool,
+    /// Lower bound for integer or duration tunables.
+    ///
+    /// Field 11: `min_bound`
+    #[serde(
+        rename = "minBound",
+        alias = "min_bound",
+        with = "::buffa::json_helpers::opt_int64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub min_bound: ::core::option::Option<i64>,
+    /// Upper bound for integer, duration, or list item count tunables.
+    ///
+    /// Field 12: `max_bound`
+    #[serde(
+        rename = "maxBound",
+        alias = "max_bound",
+        with = "::buffa::json_helpers::opt_int64",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub max_bound: ::core::option::Option<i64>,
+    /// Polarity of effective_value relative to default (unchanged, tighter, looser).
+    ///
+    /// Field 13: `polarity`
+    #[serde(
+        rename = "polarity",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub polarity: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for RuleTunableView {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("RuleTunableView")
+            .field("rule_id", &self.rule_id)
+            .field("rule_title", &self.rule_title)
+            .field("name", &self.name)
+            .field("description", &self.description)
+            .field("default_value", &self.default_value)
+            .field("effective_value", &self.effective_value)
+            .field("overridden", &self.overridden)
+            .field("source_layer", &self.source_layer)
+            .field("scope_id", &self.scope_id)
+            .field("locked", &self.locked)
+            .field("min_bound", &self.min_bound)
+            .field("max_bound", &self.max_bound)
+            .field("polarity", &self.polarity)
+            .finish()
+    }
+}
+impl RuleTunableView {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.RuleTunableView";
+}
+impl RuleTunableView {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::scope_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_scope_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.scope_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::min_bound`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_min_bound(mut self, value: i64) -> Self {
+        self.min_bound = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::max_bound`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_max_bound(mut self, value: i64) -> Self {
+        self.max_bound = Some(value);
+        self
+    }
+}
+::buffa::impl_default_instance!(RuleTunableView);
+impl ::buffa::MessageName for RuleTunableView {
+    const PACKAGE: &'static str = "grdr.api.policy.v1alpha1";
+    const NAME: &'static str = "RuleTunableView";
+    const FULL_NAME: &'static str = "grdr.api.policy.v1alpha1.RuleTunableView";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.RuleTunableView";
+}
+impl ::buffa::Message for RuleTunableView {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.rule_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.rule_id) as u64;
+        }
+        if !self.rule_title.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.rule_title) as u64;
+        }
+        if !self.name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.name) as u64;
+        }
+        if !self.description.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.description) as u64;
+        }
+        if self.default_value.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.default_value.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if self.effective_value.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.effective_value.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if self.overridden {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if !self.source_layer.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.source_layer) as u64;
+        }
+        if let Some(ref v) = self.scope_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.locked {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if let Some(v) = self.min_bound {
+            size += 1u64 + ::buffa::types::int64_encoded_len(v) as u64;
+        }
+        if let Some(v) = self.max_bound {
+            size += 1u64 + ::buffa::types::int64_encoded_len(v) as u64;
+        }
+        if !self.polarity.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.polarity) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.rule_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.rule_id, buf);
+        }
+        if !self.rule_title.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.rule_title, buf);
+        }
+        if !self.name.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.name, buf);
+        }
+        if !self.description.is_empty() {
+            ::buffa::types::put_string_field(4u32, &self.description, buf);
+        }
+        if self.default_value.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                5u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.default_value.write_to(__cache, buf);
+        }
+        if self.effective_value.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                6u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.effective_value.write_to(__cache, buf);
+        }
+        if self.overridden {
+            ::buffa::types::put_bool_field(7u32, self.overridden, buf);
+        }
+        if !self.source_layer.is_empty() {
+            ::buffa::types::put_string_field(8u32, &self.source_layer, buf);
+        }
+        if let Some(ref v) = self.scope_id {
+            ::buffa::types::put_string_field(9u32, v, buf);
+        }
+        if self.locked {
+            ::buffa::types::put_bool_field(10u32, self.locked, buf);
+        }
+        if let Some(v) = self.min_bound {
+            ::buffa::types::put_int64_field(11u32, v, buf);
+        }
+        if let Some(v) = self.max_bound {
+            ::buffa::types::put_int64_field(12u32, v, buf);
+        }
+        if !self.polarity.is_empty() {
+            ::buffa::types::put_string_field(13u32, &self.polarity, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.rule_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.rule_title, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.name, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.description, buf)?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.default_value.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.effective_value.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.overridden = ::buffa::types::decode_bool(buf)?;
+            }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.source_layer, buf)?;
+            }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .scope_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.locked = ::buffa::types::decode_bool(buf)?;
+            }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.min_bound = ::core::option::Option::Some(
+                    ::buffa::types::decode_int64(buf)?,
+                );
+            }
+            12u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.max_bound = ::core::option::Option::Some(
+                    ::buffa::types::decode_int64(buf)?,
+                );
+            }
+            13u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.polarity, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.rule_id.clear();
+        self.rule_title.clear();
+        self.name.clear();
+        self.description.clear();
+        self.default_value = ::buffa::MessageField::none();
+        self.effective_value = ::buffa::MessageField::none();
+        self.overridden = false;
+        self.source_layer.clear();
+        self.scope_id = ::core::option::Option::None;
+        self.locked = false;
+        self.min_bound = ::core::option::Option::None;
+        self.max_bound = ::core::option::Option::None;
+        self.polarity.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for RuleTunableView {
+    const PROTO_FQN: &'static str = "grdr.api.policy.v1alpha1.RuleTunableView";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for RuleTunableView {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __RULE_TUNABLE_VIEW_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.policy.v1alpha1.RuleTunableView",
+    to_json: ::buffa::type_registry::any_to_json::<RuleTunableView>,
+    from_json: ::buffa::type_registry::any_from_json::<RuleTunableView>,
+    is_wkt: false,
+};
+/// Request for ListRuleTunables.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ListRuleTunablesRequest {
+    /// Optional rule identifier filter.
+    ///
+    /// Field 1: `rule_id`
+    #[serde(
+        rename = "ruleId",
+        alias = "rule_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub rule_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Optional device group identifier to preview resolved values for that group.
+    ///
+    /// Field 2: `group_id`
+    #[serde(
+        rename = "groupId",
+        alias = "group_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub group_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Optional device identifier to preview resolved values for that device.
+    ///
+    /// Field 3: `device_id`
+    #[serde(
+        rename = "deviceId",
+        alias = "device_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub device_id: ::core::option::Option<::buffa::alloc::string::String>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ListRuleTunablesRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ListRuleTunablesRequest")
+            .field("rule_id", &self.rule_id)
+            .field("group_id", &self.group_id)
+            .field("device_id", &self.device_id)
+            .finish()
+    }
+}
+impl ListRuleTunablesRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.ListRuleTunablesRequest";
+}
+impl ListRuleTunablesRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::rule_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_rule_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.rule_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::group_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_group_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.group_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::device_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_device_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.device_id = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(ListRuleTunablesRequest);
+impl ::buffa::MessageName for ListRuleTunablesRequest {
+    const PACKAGE: &'static str = "grdr.api.policy.v1alpha1";
+    const NAME: &'static str = "ListRuleTunablesRequest";
+    const FULL_NAME: &'static str = "grdr.api.policy.v1alpha1.ListRuleTunablesRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.ListRuleTunablesRequest";
+}
+impl ::buffa::Message for ListRuleTunablesRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if let Some(ref v) = self.rule_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.group_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.device_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if let Some(ref v) = self.rule_id {
+            ::buffa::types::put_string_field(1u32, v, buf);
+        }
+        if let Some(ref v) = self.group_id {
+            ::buffa::types::put_string_field(2u32, v, buf);
+        }
+        if let Some(ref v) = self.device_id {
+            ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.rule_id.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .group_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .device_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.rule_id = ::core::option::Option::None;
+        self.group_id = ::core::option::Option::None;
+        self.device_id = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ListRuleTunablesRequest {
+    const PROTO_FQN: &'static str = "grdr.api.policy.v1alpha1.ListRuleTunablesRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ListRuleTunablesRequest {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __LIST_RULE_TUNABLES_REQUEST_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.policy.v1alpha1.ListRuleTunablesRequest",
+    to_json: ::buffa::type_registry::any_to_json::<ListRuleTunablesRequest>,
+    from_json: ::buffa::type_registry::any_from_json::<ListRuleTunablesRequest>,
+    is_wkt: false,
+};
+/// Response for ListRuleTunables.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct ListRuleTunablesResponse {
+    /// Effective rule tunables and diffs against pack defaults.
+    ///
+    /// Field 1: `tunables`
+    #[serde(
+        rename = "tunables",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
+        deserialize_with = "::buffa::json_helpers::null_as_default"
+    )]
+    pub tunables: ::buffa::alloc::vec::Vec<RuleTunableView>,
+    /// Revision and ETag metadata.
+    ///
+    /// Field 2: `revision`
+    #[serde(
+        rename = "revision",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub revision: ::buffa::MessageField<
+        super::super::super::common::v1alpha1::RevisionMeta,
+        ::buffa::Inline<super::super::super::common::v1alpha1::RevisionMeta>,
+    >,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for ListRuleTunablesResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ListRuleTunablesResponse")
+            .field("tunables", &self.tunables)
+            .field("revision", &self.revision)
+            .finish()
+    }
+}
+impl ListRuleTunablesResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.ListRuleTunablesResponse";
+}
+::buffa::impl_default_instance!(ListRuleTunablesResponse);
+impl ::buffa::MessageName for ListRuleTunablesResponse {
+    const PACKAGE: &'static str = "grdr.api.policy.v1alpha1";
+    const NAME: &'static str = "ListRuleTunablesResponse";
+    const FULL_NAME: &'static str = "grdr.api.policy.v1alpha1.ListRuleTunablesResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.ListRuleTunablesResponse";
+}
+impl ::buffa::Message for ListRuleTunablesResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        for v in &self.tunables {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if self.revision.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.revision.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        for v in &self.tunables {
+            ::buffa::types::put_len_delimited_header(
+                1u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
+        }
+        if self.revision.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                2u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.revision.write_to(__cache, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.tunables.push(elem);
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.revision.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.tunables.clear();
+        self.revision = ::buffa::MessageField::none();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for ListRuleTunablesResponse {
+    const PROTO_FQN: &'static str = "grdr.api.policy.v1alpha1.ListRuleTunablesResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for ListRuleTunablesResponse {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __LIST_RULE_TUNABLES_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.policy.v1alpha1.ListRuleTunablesResponse",
+    to_json: ::buffa::type_registry::any_to_json::<ListRuleTunablesResponse>,
+    from_json: ::buffa::type_registry::any_from_json::<ListRuleTunablesResponse>,
+    is_wkt: false,
+};
+/// Request for SetRuleTunable.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct SetRuleTunableRequest {
+    /// Detection or session rule identifier.
+    ///
+    /// Field 1: `rule_id`
+    #[serde(
+        rename = "ruleId",
+        alias = "rule_id",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub rule_id: ::buffa::alloc::string::String,
+    /// Tunable parameter name.
+    ///
+    /// Field 2: `name`
+    #[serde(
+        rename = "name",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub name: ::buffa::alloc::string::String,
+    /// Policy layer to set (provider, org, group, device, user).
+    ///
+    /// Field 3: `layer`
+    #[serde(
+        rename = "layer",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub layer: ::buffa::alloc::string::String,
+    /// Scope identifier when layer is group or device.
+    ///
+    /// Field 4: `scope_id`
+    #[serde(
+        rename = "scopeId",
+        alias = "scope_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub scope_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Desired typed tunable value.
+    ///
+    /// Field 5: `value`
+    #[serde(
+        rename = "value",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub value: ::buffa::MessageField<
+        RuleTunableValue,
+        ::buffa::Inline<RuleTunableValue>,
+    >,
+    /// When true, prevents lower layers from loosening this tunable.
+    ///
+    /// Field 6: `locked`
+    #[serde(
+        rename = "locked",
+        with = "::buffa::json_helpers::proto_bool",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_false"
+    )]
+    pub locked: bool,
+    /// When true, removes the layer override and restores inherited or pack default.
+    ///
+    /// Field 7: `reset`
+    #[serde(rename = "reset", skip_serializing_if = "::core::option::Option::is_none")]
+    pub reset: ::core::option::Option<bool>,
+    /// Operator rationale recorded in audit logs.
+    ///
+    /// Field 8: `reason`
+    #[serde(rename = "reason", skip_serializing_if = "::core::option::Option::is_none")]
+    pub reason: ::core::option::Option<::buffa::alloc::string::String>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for SetRuleTunableRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("SetRuleTunableRequest")
+            .field("rule_id", &self.rule_id)
+            .field("name", &self.name)
+            .field("layer", &self.layer)
+            .field("scope_id", &self.scope_id)
+            .field("value", &self.value)
+            .field("locked", &self.locked)
+            .field("reset", &self.reset)
+            .field("reason", &self.reason)
+            .finish()
+    }
+}
+impl SetRuleTunableRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.SetRuleTunableRequest";
+}
+impl SetRuleTunableRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::scope_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_scope_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.scope_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::reset`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_reset(mut self, value: bool) -> Self {
+        self.reset = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::reason`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_reason(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.reason = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(SetRuleTunableRequest);
+impl ::buffa::MessageName for SetRuleTunableRequest {
+    const PACKAGE: &'static str = "grdr.api.policy.v1alpha1";
+    const NAME: &'static str = "SetRuleTunableRequest";
+    const FULL_NAME: &'static str = "grdr.api.policy.v1alpha1.SetRuleTunableRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.SetRuleTunableRequest";
+}
+impl ::buffa::Message for SetRuleTunableRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.rule_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.rule_id) as u64;
+        }
+        if !self.name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.name) as u64;
+        }
+        if !self.layer.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.layer) as u64;
+        }
+        if let Some(ref v) = self.scope_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.value.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.value.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        if self.locked {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if self.reset.is_some() {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
+        if let Some(ref v) = self.reason {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.rule_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.rule_id, buf);
+        }
+        if !self.name.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.name, buf);
+        }
+        if !self.layer.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.layer, buf);
+        }
+        if let Some(ref v) = self.scope_id {
+            ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if self.value.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                5u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.value.write_to(__cache, buf);
+        }
+        if self.locked {
+            ::buffa::types::put_bool_field(6u32, self.locked, buf);
+        }
+        if let Some(v) = self.reset {
+            ::buffa::types::put_bool_field(7u32, v, buf);
+        }
+        if let Some(ref v) = self.reason {
+            ::buffa::types::put_string_field(8u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.rule_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.name, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.layer, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .scope_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.value.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.locked = ::buffa::types::decode_bool(buf)?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.reset = ::core::option::Option::Some(
+                    ::buffa::types::decode_bool(buf)?,
+                );
+            }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.reason.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.rule_id.clear();
+        self.name.clear();
+        self.layer.clear();
+        self.scope_id = ::core::option::Option::None;
+        self.value = ::buffa::MessageField::none();
+        self.locked = false;
+        self.reset = ::core::option::Option::None;
+        self.reason = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for SetRuleTunableRequest {
+    const PROTO_FQN: &'static str = "grdr.api.policy.v1alpha1.SetRuleTunableRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for SetRuleTunableRequest {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __SET_RULE_TUNABLE_REQUEST_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.policy.v1alpha1.SetRuleTunableRequest",
+    to_json: ::buffa::type_registry::any_to_json::<SetRuleTunableRequest>,
+    from_json: ::buffa::type_registry::any_from_json::<SetRuleTunableRequest>,
+    is_wkt: false,
+};
+/// Response for SetRuleTunable.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct SetRuleTunableResponse {
+    /// Resolved tunable view after applying the layer override.
+    ///
+    /// Field 1: `tunable`
+    #[serde(
+        rename = "tunable",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
+    )]
+    pub tunable: ::buffa::MessageField<
+        RuleTunableView,
+        ::buffa::Inline<RuleTunableView>,
+    >,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for SetRuleTunableResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("SetRuleTunableResponse").field("tunable", &self.tunable).finish()
+    }
+}
+impl SetRuleTunableResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.SetRuleTunableResponse";
+}
+::buffa::impl_default_instance!(SetRuleTunableResponse);
+impl ::buffa::MessageName for SetRuleTunableResponse {
+    const PACKAGE: &'static str = "grdr.api.policy.v1alpha1";
+    const NAME: &'static str = "SetRuleTunableResponse";
+    const FULL_NAME: &'static str = "grdr.api.policy.v1alpha1.SetRuleTunableResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.policy.v1alpha1.SetRuleTunableResponse";
+}
+impl ::buffa::Message for SetRuleTunableResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if self.tunable.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.tunable.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        __cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if self.tunable.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                1u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.tunable.write_to(__cache, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.tunable.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.tunable = ::buffa::MessageField::none();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for SetRuleTunableResponse {
+    const PROTO_FQN: &'static str = "grdr.api.policy.v1alpha1.SetRuleTunableResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for SetRuleTunableResponse {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __SET_RULE_TUNABLE_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.policy.v1alpha1.SetRuleTunableResponse",
+    to_json: ::buffa::type_registry::any_to_json::<SetRuleTunableResponse>,
+    from_json: ::buffa::type_registry::any_from_json::<SetRuleTunableResponse>,
+    is_wkt: false,
+};

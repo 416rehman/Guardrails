@@ -27,5 +27,7 @@ pub enum CollectionKind {
     ComplianceWorkspace,
     ProviderWorkspace,
     OperatorState,
+    Suppressions,
+    RuleTunables,
     SavedViews,
 }
