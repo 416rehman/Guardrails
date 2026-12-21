@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use serde_json::Value;
 
-use grdr_blob::FilesystemBlobStore;
 use grdr_lake::LakeStore;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, ProvenanceSource};
@@ -15,7 +14,7 @@ use grdr_ports::{
     LakeRecord, RetentionClass, SingleCtx,
 };
 
-use super::{EVENTS_STREAM, EmbeddedStorage, STORE_CONSUMER_GROUP};
+use super::{EVENTS_STREAM, EmbeddedStorage, LakeBlobs, STORE_CONSUMER_GROUP};
 
 impl EmbeddedStorage {
     pub(crate) fn append_and_commit_event(
@@ -91,7 +90,7 @@ impl EmbeddedStorage {
 }
 
 fn append_events_to_lake(
-    lake: &LakeStore<FilesystemBlobStore>,
+    lake: &LakeStore<LakeBlobs>,
     org_ctx: &SingleCtx,
     fence: FencingToken,
     offsets: BusOffsetRange,
@@ -205,6 +204,9 @@ fn build_record_from_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grdr_blob::{S3BlobConfig, S3BlobStore, S3Credentials};
+    use grdr_crypto::AeadKey;
+    use grdr_ports::{OrgId, TenantCtx};
 
     #[test]
     fn trace_record_uses_unverified_when_origin_is_missing() {
@@ -222,5 +224,57 @@ mod tests {
             record.fields.get("provenance").map(String::as_str),
             Some("unverified")
         );
+    }
+
+    /// Needs a disposable versioned bucket such as SeaweedFS, set through `GRDR_TEST_S3_ENDPOINT`,
+    /// `GRDR_TEST_S3_BUCKET`, `GRDR_TEST_S3_REGION`, `GRDR_TEST_S3_ACCESS_KEY` and
+    /// `GRDR_TEST_S3_SECRET_KEY`.
+    #[test]
+    #[ignore = "requires GRDR_TEST_S3_* pointing to a disposable versioned bucket"]
+    fn a_lake_on_a_live_bucket_appends_flushes_and_records_its_segments() {
+        let var = |name: &str| std::env::var(name).unwrap();
+        let config = S3BlobConfig::new(
+            var("GRDR_TEST_S3_ENDPOINT"),
+            var("GRDR_TEST_S3_BUCKET"),
+            var("GRDR_TEST_S3_REGION"),
+            S3Credentials::new(
+                var("GRDR_TEST_S3_ACCESS_KEY"),
+                var("GRDR_TEST_S3_SECRET_KEY"),
+            ),
+        )
+        .with_allow_insecure_loopback_http()
+        .with_key_prefix(format!("grdr-live-{}", uuid::Uuid::now_v7().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("grdr-live-lake-{}", uuid::Uuid::now_v7().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lake = LakeStore::open(
+            &dir.join("catalogue.sqlite3"),
+            LakeBlobs::S3(Box::new(S3BlobStore::connect(config).unwrap())),
+            AeadKey::generate().unwrap(),
+        )
+        .unwrap();
+        let org = SingleCtx::new(OrgId::new("org-embedded").unwrap());
+        let fence = FencingToken::new(1);
+        let now_ms = Timestamp::now().as_millisecond();
+        let message = BusAppendMessage {
+            key: "dev-1".into(),
+            headers: BTreeMap::new(),
+            payload: br#"{"receipt_id":"r1","session_id":"s1","verdict":"allow"}"#.to_vec(),
+        };
+        let offsets = BusOffsetRange {
+            first_offset: 0,
+            last_offset: 0,
+        };
+
+        append_events_to_lake(&lake, &org, fence, offsets, &[message], b"{}", now_ms).unwrap();
+        let flushed = lake.flush(&org, fence, now_ms, now_ms).unwrap();
+
+        assert!(
+            flushed.segments_written > 0 && flushed.rows_flushed == 1,
+            "{flushed:?}"
+        );
+        let manifest = lake.manifest(&TenantCtx::Single(org)).unwrap().unwrap();
+        assert!(!manifest.entries.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

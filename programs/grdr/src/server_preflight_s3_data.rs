@@ -161,8 +161,9 @@ fn connect(
     opts: &PreflightOptions<'_>,
     thresholds: &PreflightThresholds,
 ) -> Result<S3BlobStore, String> {
-    let creds = S3Credentials::from_env_with_region(opts.object_store_region)?
-        .ok_or("The data-plane probe needs object-store credentials.")?;
+    let creds =
+        S3Credentials::for_options(opts.object_store_credentials, opts.object_store_region)?
+            .ok_or("The data-plane probe needs object-store credentials.")?;
     let mut blob_creds = BlobCreds::new(creds.access_key.as_str(), creds.secret_key.as_str());
     if let Some(token) = &creds.session_token {
         blob_creds = blob_creds.with_session_token(token.as_str());
@@ -177,6 +178,9 @@ fn connect(
             thresholds.probe_http_timeout_s.saturating_mul(MS_PER_S),
             thresholds.s3_data_probe_timeout_s.saturating_mul(MS_PER_S),
         );
+    if let Some(prefix) = opts.object_store_prefix {
+        cfg = cfg.with_key_prefix(prefix);
+    }
     if let Some(pem) = trust_anchor_pem(opts, thresholds)? {
         cfg = cfg.with_ca_cert_pem(pem);
     }
@@ -187,7 +191,10 @@ fn trust_anchor_pem(
     opts: &PreflightOptions<'_>,
     thresholds: &PreflightThresholds,
 ) -> Result<Option<String>, String> {
-    let mut pem = opts.boot_ca_pem.unwrap_or_default().to_string();
+    if let Some(pem) = opts.boot_ca_pem.filter(|p| !p.trim().is_empty()) {
+        return Ok(Some(pem.to_owned()));
+    }
+    let mut pem = String::new();
     let files = opts
         .cert_files
         .iter()
@@ -211,6 +218,9 @@ mod tests {
     use grdr_blob::{S3Probe, S3ProbeResult};
 
     use super::*;
+    use grdr_server_config::ObjectStoreCredentials;
+
+    use crate::server_preflight::probe_types::load_preflight_thresholds;
 
     fn report(server: Option<&str>, passed: bool) -> S3DataPlaneReport {
         let outcome = if passed {
@@ -228,6 +238,33 @@ mod tests {
                 outcome,
             }],
         }
+    }
+
+    #[test]
+    fn the_probe_uses_the_credentials_region_and_prefix_the_boot_configuration_names() {
+        let credentials = ObjectStoreCredentials {
+            access_key_id: "AKIDLAKE".into(),
+            secret_access_key: "s3cr3t".to_owned().into(),
+            session_token: None,
+        };
+        let mut opts = PreflightOptions::for_profile("ha");
+        opts.object_store_region = Some("eu-west-1");
+        opts.object_store_prefix = Some("lake");
+        opts.object_store_credentials = Some(&credentials);
+        let thresholds = load_preflight_thresholds().unwrap();
+
+        let store = connect(
+            "https://s3.example.invalid",
+            "grdr-lake",
+            &opts,
+            &thresholds,
+        )
+        .unwrap();
+
+        let config = store.config();
+        assert_eq!(config.region, "eu-west-1");
+        assert_eq!(config.key_prefix.as_deref(), Some("lake"));
+        assert_eq!(config.credentials.access_key_id, "AKIDLAKE");
     }
 
     #[test]

@@ -40,19 +40,39 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
 
 fn validate_packs(p: &PackLimits, max_frame_bytes: usize) -> Result<(), LimitsError> {
     for (k, v) in [
-        ("packs.essentials_max_kb", p.essentials_max_kb),
-        ("packs.detections_max_mb", p.detections_max_mb),
-        ("packs.intel_base_max_mb", p.intel_base_max_mb),
+        ("packs.essentials_max_kb", u64::from(p.essentials_max_kb)),
+        ("packs.detections_max_mb", u64::from(p.detections_max_mb)),
+        ("packs.intel_base_max_mb", u64::from(p.intel_base_max_mb)),
         (
             "packs.intel_daily_segment_max_kb",
-            p.intel_daily_segment_max_kb,
+            u64::from(p.intel_daily_segment_max_kb),
         ),
-        ("packs.max_pack_bundle_mb", p.max_pack_bundle_mb),
-        ("packs.org_intel_max_kb", p.org_intel_max_kb),
-        ("packs.org_intel_max_files", p.org_intel_max_files),
+        ("packs.max_pack_bundle_mb", u64::from(p.max_pack_bundle_mb)),
+        (
+            "packs.schedule_windows_per_layer_max",
+            u64::try_from(p.schedule_windows_per_layer_max).unwrap_or(u64::MAX),
+        ),
+        (
+            "packs.schedule_ranges_per_window_max",
+            u64::try_from(p.schedule_ranges_per_window_max).unwrap_or(u64::MAX),
+        ),
+        (
+            "packs.schedule_windows_per_bundle_max",
+            u64::try_from(p.schedule_windows_per_bundle_max).unwrap_or(u64::MAX),
+        ),
+        ("packs.org_intel_max_kb", u64::from(p.org_intel_max_kb)),
+        (
+            "packs.org_intel_max_files",
+            u64::from(p.org_intel_max_files),
+        ),
     ] {
-        ensure_positive_u64(k, u64::from(v))?;
+        ensure_positive_u64(k, v)?;
     }
+    ensure_le(
+        "packs.schedule_windows_per_layer_max",
+        u64::try_from(p.schedule_windows_per_layer_max).unwrap_or(u64::MAX),
+        u64::try_from(p.schedule_windows_per_bundle_max).unwrap_or(u64::MAX),
+    )?;
     let org_intel_bytes = u64::from(p.org_intel_max_kb).saturating_mul(1024);
     let frame_cap = u64::try_from(max_frame_bytes).unwrap_or(u64::MAX);
     ensure_le("packs.org_intel_max_kb * 1024", org_intel_bytes, frame_cap)?;
