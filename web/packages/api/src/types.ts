@@ -17,11 +17,6 @@ export type IdentityMode = "named" | "pseudonymous";
 export type RiskTier = "low" | "elevated" | "high" | "critical";
 export type ArtifactKind = "skill" | "rule" | "plugin" | "command" | "subagent";
 export type ArtifactScope = "user" | "workspace" | "managed";
-export type ArtifactRiskFlag =
-  | "has-scripts"
-  | "requests-broad-tools"
-  | "bidi-obfuscation"
-  | "unpinned-digest";
 export type SpanKind =
   | "invoke_agent"
   | "chat"
@@ -83,6 +78,13 @@ export interface McpServerEntry {
   pinned: boolean;
 }
 
+/** A rule of the artifact-inspection pack that matched an artifact. */
+export interface ArtifactRiskSignal {
+  rule_id: string;
+  severity: string;
+  message: string;
+}
+
 export interface ArtifactEntry {
   id: string;
   name: string;
@@ -95,7 +97,7 @@ export interface ArtifactEntry {
   total_bytes: number;
   usage_count: number;
   pinned: boolean;
-  risk_flags: ArtifactRiskFlag[];
+  risk_signals: ArtifactRiskSignal[];
   device_id: string;
   device_name: string;
   user_id?: string | null;

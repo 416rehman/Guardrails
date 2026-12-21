@@ -860,7 +860,7 @@ fn rest_inventory_device(
             total_bytes: 128,
             usage_count: 1,
             pinned: false,
-            risk_flags: Vec::new(),
+            risk_signals: Vec::new(),
             device_id: id.into(),
             device_name: hostname,
             user_id: Some(user_id.into()),

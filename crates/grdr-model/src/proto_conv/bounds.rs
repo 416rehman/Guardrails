@@ -11,15 +11,19 @@ use crate::error::CODE_INVALID_INPUT;
 
 static EMBEDDED_LIMITS: OnceLock<Result<LimitsConfig, String>> = OnceLock::new();
 
-pub(super) fn model_repeated_item_limits() -> Result<&'static ModelRepeatedItemLimits, String> {
+pub(super) fn embedded_limits() -> Result<&'static LimitsConfig, String> {
     let loaded = EMBEDDED_LIMITS.get_or_init(|| {
         load_embedded_limits()
             .map_err(|e| format!("{CODE_INVALID_INPUT}: invalid embedded limits: {e}"))
     });
     match loaded {
-        Ok(cfg) => Ok(&cfg.model.max_repeated_items),
+        Ok(cfg) => Ok(cfg),
         Err(err) => Err(err.clone()),
     }
+}
+
+pub(super) fn model_repeated_item_limits() -> Result<&'static ModelRepeatedItemLimits, String> {
+    Ok(&embedded_limits()?.model.max_repeated_items)
 }
 
 pub(super) fn check_list_len(len: usize, max_items: u64, field: &str) -> Result<usize, String> {

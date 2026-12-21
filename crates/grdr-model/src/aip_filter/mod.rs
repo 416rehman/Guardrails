@@ -21,6 +21,9 @@ pub enum FilterFieldType {
     /// A repeated enum field: `field:value` matches when the value is in the set, and
     /// `field:*` matches when the set is not empty.
     EnumSet(&'static EnumValueTable),
+    /// A repeated text field (for example rule ids): `field:value` matches when the value is in
+    /// the set (ASCII case-insensitive), and `field:*` matches when the set is not empty.
+    TextSet,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +41,7 @@ pub enum FilterValue {
     Timestamp(Timestamp),
     Enum(i32),
     EnumSet(Vec<i32>),
+    TextSet(Vec<String>),
     /// The `*` operand of `field:*`, which tests that the field holds a value.
     Present,
 }
@@ -272,57 +276,92 @@ mod tests {
         ));
     }
 
-    const SET_SPECS: &[FilterFieldSpec] = &[FilterFieldSpec {
-        name: "risk_flags",
-        ty: FilterFieldType::EnumSet(&grdr_proto::common::ARTIFACT_RISK_FLAG_VALUES),
-    }];
+    const SET_SPECS: &[FilterFieldSpec] = &[
+        FilterFieldSpec {
+            name: "kinds",
+            ty: FilterFieldType::EnumSet(&grdr_proto::common::ARTIFACT_KIND_VALUES),
+        },
+        FilterFieldSpec {
+            name: "risk_signals",
+            ty: FilterFieldType::TextSet,
+        },
+    ];
 
-    fn set_record(flags: &[&str]) -> MapFilterRecord {
-        let numbers = flags
+    fn set_record(kinds: &[&str]) -> MapFilterRecord {
+        let numbers = kinds
             .iter()
-            .filter_map(|flag| {
-                grdr_proto::common::ARTIFACT_RISK_FLAG_VALUES.from_proto_or_wire(flag)
-            })
+            .filter_map(|kind| grdr_proto::common::ARTIFACT_KIND_VALUES.from_proto_or_wire(kind))
             .collect();
-        MapFilterRecord(BTreeMap::from([(
-            "risk_flags",
-            FilterValue::EnumSet(numbers),
-        )]))
+        MapFilterRecord(BTreeMap::from([("kinds", FilterValue::EnumSet(numbers))]))
     }
 
-    fn matches_set(filter: &str, flags: &[&str]) -> bool {
+    fn matches_set(filter: &str, kinds: &[&str]) -> bool {
         let expr = parse_filter(filter, SET_SPECS, &LIMITS).unwrap().unwrap();
-        eval_filter(&expr, &set_record(flags))
+        eval_filter(&expr, &set_record(kinds))
+    }
+
+    fn matches_text_set(filter: &str, values: &[&str]) -> bool {
+        let expr = parse_filter(filter, SET_SPECS, &LIMITS).unwrap().unwrap();
+        let record = MapFilterRecord(BTreeMap::from([(
+            "risk_signals",
+            FilterValue::TextSet(values.iter().map(|v| (*v).to_owned()).collect()),
+        )]));
+        eval_filter(&expr, &record)
     }
 
     #[test]
     fn enum_set_matches_membership_and_presence() {
-        assert!(matches_set(
-            "risk_flags:has_scripts",
-            &["has_scripts", "bidi_obfuscation"]
-        ));
-        assert!(matches_set("risk_flags = has_scripts", &["has_scripts"]));
-        assert!(!matches_set(
-            "risk_flags:has_scripts",
-            &["bidi_obfuscation"]
-        ));
-        assert!(matches_set(
-            "risk_flags != has_scripts",
-            &["bidi_obfuscation"]
-        ));
-        assert!(!matches_set("risk_flags != has_scripts", &["has_scripts"]));
-        assert!(matches_set("risk_flags:*", &["unpinned_digest"]));
-        assert!(!matches_set("risk_flags:*", &[]));
-        assert!(matches_set("NOT risk_flags:*", &[]));
+        assert!(matches_set("kinds:skill", &["skill", "rule"]));
+        assert!(matches_set("kinds = skill", &["skill"]));
+        assert!(!matches_set("kinds:skill", &["rule"]));
+        assert!(matches_set("kinds != skill", &["rule"]));
+        assert!(!matches_set("kinds != skill", &["skill"]));
+        assert!(matches_set("kinds:*", &["plugin"]));
+        assert!(!matches_set("kinds:*", &[]));
+        assert!(matches_set("NOT kinds:*", &[]));
     }
 
     #[test]
     fn enum_set_refuses_unknown_values_and_ordering() {
-        for filter in [
-            "risk_flags:nonsense",
-            "risk_flags > has_scripts",
-            "risk_flags = *",
-        ] {
+        for filter in ["kinds:nonsense", "kinds > skill", "kinds = *"] {
+            assert!(
+                parse_filter(filter, SET_SPECS, &LIMITS).is_err(),
+                "{filter} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn text_set_matches_membership_presence_and_refuses_ordering() {
+        assert!(matches_text_set(
+            "risk_signals:has-scripts",
+            &["has-scripts", "bidi-obfuscation"]
+        ));
+        assert!(matches_text_set(
+            "risk_signals = has-scripts",
+            &["HAS-SCRIPTS"]
+        ));
+        assert!(!matches_text_set(
+            "risk_signals:has-scripts",
+            &["bidi-obfuscation"]
+        ));
+        assert!(matches_text_set(
+            "risk_signals != has-scripts",
+            &["bidi-obfuscation"]
+        ));
+        assert!(!matches_text_set(
+            "risk_signals != has-scripts",
+            &["has-scripts"]
+        ));
+        assert!(matches_text_set("risk_signals:*", &["has-scripts"]));
+        assert!(!matches_text_set("risk_signals:*", &[]));
+        assert!(matches_text_set("NOT risk_signals:*", &[]));
+        assert!(!matches_text_set(r#"risk_signals:"*""#, &["has-scripts"]));
+        assert!(matches_text_set(r#"risk_signals:"*""#, &["*"]));
+        assert!(matches_text_set(r#"risk_signals = "*""#, &["*"]));
+        assert!(!matches_text_set(r#"risk_signals = "*""#, &["has-scripts"]));
+        assert!(parse_filter(r#"kinds:"*""#, SET_SPECS, &LIMITS).is_err());
+        for filter in ["risk_signals > has-scripts", "risk_signals = *"] {
             assert!(
                 parse_filter(filter, SET_SPECS, &LIMITS).is_err(),
                 "{filter} must be refused"
