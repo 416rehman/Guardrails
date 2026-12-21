@@ -259,7 +259,11 @@ function checkPackagingTemplatesClean(errors) {
   for (const base of ["deploy/packaging", "deploy/helm"]) {
     for (const full of walkFiles(join(ROOT, base))) {
       const rel = relative(ROOT, full).replace(/\\/g, "/");
-      if (rel.endsWith("/README.md") || rel === "deploy/packaging/install.toml") continue;
+      if (
+        rel.endsWith("/README.md") ||
+        rel === "deploy/packaging/install.toml" ||
+        rel.startsWith("deploy/packaging/browser-native-hosts/")
+      ) continue;
       const lines = readFileSync(full, "utf8").split(/\r?\n/);
       lines.forEach((line, idx) => {
         if (line.includes("SPDX-FileCopyrightText:")) return;

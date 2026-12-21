@@ -311,7 +311,7 @@ fn filename_token_rejects_path_traversal() -> Result<(), Box<dyn Error>> {
         "<plist/>",
     )
     .expect_err("traversal filename must fail");
-    assert!(err.to_string().contains("GRDR-WIRE-0044"), "{err}");
+    assert!(err.to_string().contains("GRDR-WIRE-0046"), "{err}");
     Ok(())
 }
 
@@ -406,7 +406,7 @@ fn hostile_brand_is_neutralized_across_template_formats() -> Result<(), Box<dyn 
     )
     .expect_err("nfpm must reject closing brace");
     assert!(
-        nfpm_err.to_string().contains("GRDR-WIRE-0044"),
+        nfpm_err.to_string().contains("GRDR-WIRE-0046"),
         "{nfpm_err}"
     );
 
@@ -433,7 +433,7 @@ fn hostile_brand_is_neutralized_across_template_formats() -> Result<(), Box<dyn 
     )
     .expect_err("sh_comment must reject shell metacharacters");
     assert!(
-        post_err.to_string().contains("GRDR-WIRE-0044"),
+        post_err.to_string().contains("GRDR-WIRE-0046"),
         "{post_err}"
     );
     Ok(())
@@ -465,7 +465,7 @@ fn single_pass_prevents_token_rescan_and_rejects_bad_semver() -> Result<(), Box<
         "@version@",
     )
     .expect_err("invalid semver must fail");
-    assert!(err.to_string().contains("GRDR-WIRE-0044"), "{err}");
+    assert!(err.to_string().contains("GRDR-WIRE-0046"), "{err}");
     Ok(())
 }
 
@@ -482,7 +482,7 @@ fn render_tree_rejects_duplicate_paths_and_symlinks() -> Result<(), Box<dyn Erro
     let out = tmp.join("out");
     let dup_err = grdr_wire::packaging_render::render_packaging_tree(&src, brand, "1.0.0", &out)
         .expect_err("case-insensitive duplicate rendered path must fail");
-    assert!(dup_err.to_string().contains("GRDR-WIRE-0044"), "{dup_err}");
+    assert!(dup_err.to_string().contains("GRDR-WIRE-0046"), "{dup_err}");
     let _ = std::fs::remove_dir_all(&tmp);
 
     #[cfg(unix)]
@@ -499,7 +499,7 @@ fn render_tree_rejects_duplicate_paths_and_symlinks() -> Result<(), Box<dyn Erro
         let err =
             grdr_wire::packaging_render::render_packaging_tree(&sym_src, brand, "1.0.0", &sym_out)
                 .expect_err("symlink source must fail");
-        assert!(err.to_string().contains("GRDR-WIRE-0043"), "{err}");
+        assert!(err.to_string().contains("GRDR-WIRE-0045"), "{err}");
         let _ = std::fs::remove_dir_all(&sym_tmp);
     }
     Ok(())

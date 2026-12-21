@@ -49,8 +49,8 @@ pub enum PackagingRenderError {
 impl fmt::Display for PackagingRenderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io { path, detail } => write!(f, "GRDR-WIRE-0043: {path}: {detail}"),
-            Self::Template { path, detail } => write!(f, "GRDR-WIRE-0044: {path}: {detail}"),
+            Self::Io { path, detail } => write!(f, "GRDR-WIRE-0045: {path}: {detail}"),
+            Self::Template { path, detail } => write!(f, "GRDR-WIRE-0046: {path}: {detail}"),
         }
     }
 }

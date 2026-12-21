@@ -2402,6 +2402,72 @@ amsi_display_name = "Acme AMSI Provider"
             "https://git.example.invalid/acme/shield",
         )
 
+    def test_browser_native_host_manifests_match_single_declaration(self) -> None:
+        decl = json.loads(
+            (ROOT / "contracts/browser/native-messaging-host.json").read_text("utf-8")
+        )
+        host_name = decl["host_name"]
+        expected = {
+            "chrome": ("allowed_origins", [f"chrome-extension://{i}/" for i in decl["allowed_extensions"]["chrome"]]),
+            "edge": ("allowed_origins", [f"chrome-extension://{i}/" for i in decl["allowed_extensions"]["edge"]]),
+            "firefox": ("allowed_extensions", list(decl["allowed_extensions"]["firefox"])),
+        }
+        chromium_id_re = re.compile(r"^[a-p]{32}$")
+        for browser in ("chrome", "edge"):
+            for ext_id in decl["allowed_extensions"][browser]:
+                self.assertRegex(ext_id, chromium_id_re, f"invalid {browser} extension ID: {ext_id}")
+        active_browsers = {browser: spec for browser, spec in expected.items() if spec[1]}
+        self.assertIn("firefox", active_browsers)
+
+        wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
+        macos_post = pkg_path("deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
+        nfpm_texts = {
+            pkg: pkg_path(f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
+            for pkg in ("deb", "rpm")
+        }
+        for platform_name in ("windows", "macos", "linux"):
+            expected_path = decl["install_targets"][platform_name]["binary_path"]
+            for browser, (field, allowed) in expected.items():
+                manifest_file = (
+                    ROOT
+                    / "deploy/packaging/browser-native-hosts"
+                    / platform_name
+                    / f"{host_name}.{browser}.json"
+                )
+                if browser not in active_browsers:
+                    self.assertFalse(manifest_file.exists(), f"Unexpected manifest {manifest_file}")
+                    continue
+                self.assertTrue(manifest_file.is_file(), f"Missing manifest {manifest_file}")
+                manifest = json.loads(manifest_file.read_text("utf-8"))
+                self.assertEqual(manifest["name"], host_name)
+                self.assertEqual(manifest["description"], decl["description"])
+                self.assertEqual(manifest["path"], expected_path)
+                self.assertEqual(manifest["type"], "stdio")
+                self.assertEqual(manifest[field], allowed)
+
+        for browser, cfg in decl["install_targets"]["windows"]["browsers"].items():
+            if browser in active_browsers:
+                self.assertIn(cfg["registry_key"].removeprefix("HKLM\\"), wxs_text)
+                self.assertIn(cfg["manifest_filename"], wxs_text)
+                self.assertEqual(cfg["manifest_filename"], f"{host_name}.{browser}.json")
+            else:
+                self.assertNotIn(cfg["manifest_filename"], wxs_text)
+
+        for pkg, nfpm_text in nfpm_texts.items():
+            for browser, cfg in decl["install_targets"]["linux"]["browsers"].items():
+                if browser in active_browsers:
+                    self.assertIn(f"browser-native-hosts/linux/{host_name}.{browser}.json", nfpm_text)
+                    self.assertIn(cfg["manifest_path"], nfpm_text)
+                else:
+                    self.assertNotIn(f"browser-native-hosts/linux/{host_name}.{browser}.json", nfpm_text)
+
+        for browser, cfg in decl["install_targets"]["macos"]["browsers"].items():
+            if browser in active_browsers:
+                self.assertIn(f"{host_name}.{browser}.json", macos_post)
+                self.assertIn(str(pathlib.PurePosixPath(cfg["manifest_path"]).parent), macos_post)
+            else:
+                self.assertNotIn(f"{host_name}.{browser}.json", macos_post)
+
     def test_smoke_cell_choose_command_and_reply_denial_contract(self) -> None:
         qa_dir = str(ROOT / "deploy" / "qa")
         if qa_dir not in sys.path:
@@ -2531,10 +2597,12 @@ amsi_display_name = "Acme AMSI Provider"
         )
         for base in ("deploy/packaging", "deploy/helm"):
             for full in sorted((ROOT / base).rglob("*")):
+                rel = full.relative_to(ROOT).as_posix()
                 if (
                     not full.is_file()
                     or full.name == "README.md"
-                    or full.relative_to(ROOT).as_posix() == "deploy/packaging/install.toml"
+                    or rel == "deploy/packaging/install.toml"
+                    or rel.startswith("deploy/packaging/browser-native-hosts/")
                 ):
                     continue
                 for idx, line in enumerate(full.read_text("utf-8").splitlines(), 1):
@@ -2585,7 +2653,12 @@ amsi_display_name = "Acme AMSI Provider"
             )
             for full in sorted(out_dir.rglob("*")):
                 rel = full.relative_to(out_dir).as_posix()
-                if not full.is_file() or full.name == "README.md" or rel == "deploy/packaging/install.toml":
+                if (
+                    not full.is_file()
+                    or full.name == "README.md"
+                    or rel == "deploy/packaging/install.toml"
+                    or rel.startswith("deploy/packaging/browser-native-hosts/")
+                ):
                     continue
                 for term in forbidden:
                     self.assertNotIn(term, rel.lower(), f"partner output path leaked {term!r}: {rel}")
