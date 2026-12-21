@@ -563,7 +563,7 @@ function installFetchMock(opts?: {
         format: "intune_win32",
         filename: "guardrails-intune-install.ps1",
         content_type: "text/plain",
-        payload: "origin = \"https://guardrails.internal:8443\"\ninstall_profile = \"protected\"",
+        payload: "origin = \"https://guardrails.example.test:8443\"\ninstall_profile = \"protected\"",
         deployment_notes: ["Package as .intunewin with MSI product-code detection rule."],
       });
     }
@@ -680,13 +680,13 @@ const browserPoliciesFixture: BrowserAppPolicy[] = [
 ];
 
 const connectFixture: ConnectConfigResponse = {
-  server_origin: "https://guardrails.internal:8443",
+  server_origin: "https://guardrails.example.test:8443",
   installers: [
     {
       platform: "macos",
       label: "macOS pkg installer",
-      version: "0.4.2",
-      command: "curl -fsSL https://guardrails.internal:8443/dl/guardrails-0.4.2.pkg -o /tmp/grdr.pkg",
+      version: "1.2.3",
+      command: "curl -fsSL https://guardrails.example.test:8443/dl/guardrails-1.2.3.pkg -o /tmp/grdr.pkg",
       sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       doctor_command: "grdr doctor net",
       notes: "Signed universal installer.",

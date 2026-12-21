@@ -17,9 +17,7 @@ use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIde
 use crate::auth::AuthContext;
 
 use super::AppState;
-use super::connect_mdm::{
-    CODE_CONNECT_INVALID, JoinMaterial, default_installers, render_mdm_artifact,
-};
+use super::connect_mdm::{CODE_CONNECT_INVALID, JoinMaterial, render_mdm_artifact};
 
 pub(crate) const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -84,11 +82,13 @@ impl AppState {
             })
             .collect();
 
-        let origin = self.device_endpoint.origin.clone().unwrap_or_default();
-        let default_profile = &self.defaults.config.deployment_key.default_profile;
+        let installers = match self.device_endpoint.origin.as_deref() {
+            Some(origin) => self.device_endpoint.installers.installers(origin)?,
+            None => Vec::new(),
+        };
         Ok(ConnectConfigResponse {
-            installers: default_installers(&origin, default_profile),
-            server_origin: origin,
+            installers,
+            server_origin: self.device_endpoint.origin.clone().unwrap_or_default(),
             deployment_keys,
             otlp: {
                 let mut otlp = guard.otlp_config.clone();
@@ -97,7 +97,7 @@ impl AppState {
             },
             integrations,
             deployment_key_profile_options: self.defaults.config.options.install_profiles.clone(),
-            default_key_profile: default_profile.clone(),
+            default_key_profile: self.defaults.config.deployment_key.default_profile.clone(),
             default_key_wave: self.defaults.config.deployment_key.default_wave.clone(),
             default_key_max_uses: self.defaults.config.deployment_key.default_max_uses,
             default_key_ttl_days: self.defaults.config.deployment_key.default_ttl_days,
