@@ -15,9 +15,9 @@ use crate::codes::{
 mod tenant;
 pub use tenant::{TenantAction, TenantCaller, tenant_allows};
 
-pub const SCHEMA_VERSION: &str = "v1alpha1";
+pub const SCHEMA_VERSION: &str = "v1alpha2";
 
-pub const V1ALPHA1: &str = include_str!("../../../contracts/cedar/v1alpha1.cedarschema");
+pub const V1ALPHA2: &str = include_str!("../../../contracts/cedar/v1alpha2.cedarschema");
 pub const CONSOLE_V1ALPHA1: &str =
     include_str!("../../../contracts/cedar/console_v1alpha1.cedarschema");
 pub const OPERATOR_V1ALPHA1: &str =
@@ -100,7 +100,7 @@ impl std::error::Error for CedarSchemaError {}
 
 pub fn schema_source(plane: CedarPlane) -> &'static str {
     match plane {
-        CedarPlane::Runtime => V1ALPHA1,
+        CedarPlane::Runtime => V1ALPHA2,
         CedarPlane::Console => CONSOLE_V1ALPHA1,
         CedarPlane::Operator => OPERATOR_V1ALPHA1,
     }
@@ -113,7 +113,7 @@ pub fn parse_schema(plane: CedarPlane) -> Result<Schema, CedarSchemaError> {
         return crate::access_cedar::realm_schema(plane);
     }
     let (schema, _warnings) =
-        Schema::from_cedarschema_str(V1ALPHA1).map_err(|err| CedarSchemaError::SchemaParse {
+        Schema::from_cedarschema_str(V1ALPHA2).map_err(|err| CedarSchemaError::SchemaParse {
             plane,
             detail: err.to_string(),
         })?;

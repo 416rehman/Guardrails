@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use grdr_crypto::SigningKeypair;
 use grdr_identity::jwt_keys::TokenKeyRing;
 use grdr_model::{
@@ -18,7 +18,7 @@ use grdr_wire::device_request::device_id_for_key;
 use tower::ServiceExt as _;
 
 use super::attestation::attestation_binding;
-use super::attestation::fixtures::{AkKey, Ca, quote, sign_quote};
+use super::attestation::fixtures::{AkKey, Ca, sign_device_pop, tpm_evidence_json};
 use crate::auth::{AuthPlane, ConfirmAssertion, PrincipalIdentity, ServerSecurityConfig};
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
@@ -127,18 +127,9 @@ async fn enrol_acme_hardware(
     let nonce = B64_URL.decode(challenge).expect("b64")[..16].to_vec();
     let kind = AkKey::Ecdsa;
     let ak = ca.tpm_ak(kind, Some("TP-SCIM"));
-    let quote_bytes = quote(&attestation_binding(
-        &nonce,
-        "org-acme",
-        "tpm2",
-        &key.public_key_b64(),
-    ));
-    let evidence = serde_json::json!({
-        "ak_chain_b64": ak.chain_der.iter().map(|d| B64.encode(d)).collect::<Vec<_>>(),
-        "quote_b64": B64.encode(&quote_bytes),
-        "signature_b64": B64.encode(sign_quote(&kind, &ak.key, &quote_bytes)),
-    })
-    .to_string();
+    let binding = attestation_binding(&nonce, "org-acme", "tpm2", &key.public_key_b64());
+    let evidence = tpm_evidence_json(&kind, &ak, &binding);
+    let pop_sig = sign_device_pop(key, &binding);
     let (st, _, body) = send_scim_json(
         app,
         "POST",
@@ -151,6 +142,7 @@ async fn enrol_acme_hardware(
             "boot_id": "b-acme",
             "hardware_vendor": "tpm2",
             "public_key_b64": key.public_key_b64(),
+            "device_pop_signature_b64": pop_sig,
             "challenge": challenge,
             "attestation_evidence": evidence
         })),
