@@ -32,7 +32,9 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.rules, $WORKSPACE/.rules]
+    rules:
+      - {path: .rules, mode: file}
+      - {path: $WORKSPACE/.rules, mode: file}
     commands: []
     subagents: []
     transcripts: []
