@@ -188,6 +188,9 @@ fn parse_packs(sections: &SectionMap<'_>) -> Result<PackLimits, LimitsError> {
         intel_base_max_mb: req_u32(sections, s, "intel_base_max_mb")?,
         intel_daily_segment_max_kb: req_u32(sections, s, "intel_daily_segment_max_kb")?,
         max_pack_bundle_mb: req_u32(sections, s, "max_pack_bundle_mb")?,
+        schedule_windows_per_layer_max: req_usize(sections, s, "schedule_windows_per_layer_max")?,
+        schedule_ranges_per_window_max: req_usize(sections, s, "schedule_ranges_per_window_max")?,
+        schedule_windows_per_bundle_max: req_usize(sections, s, "schedule_windows_per_bundle_max")?,
         org_intel_max_kb: req_u32(sections, s, "org_intel_max_kb")?,
         org_intel_max_files: req_u32(sections, s, "org_intel_max_files")?,
     })
@@ -295,6 +298,50 @@ mod tests {
         assert_eq!(cfg.endpoint.sandbox.default_cgroup_pids_max, 256);
         assert_eq!(cfg.endpoint.hook.offline_lock_timeout_ms, 50);
         assert_eq!(cfg.endpoint.hook.offline_lock_poll_ms, 5);
+    }
+
+    #[test]
+    fn wsl_stream_bounds_load_and_reject_values_the_protocol_cannot_hold() {
+        let loaded = load_embedded_limits().expect("contracts/limits.toml must parse cleanly");
+        let ws = &loaded.endpoint.windows_sensor;
+        assert_eq!(ws.wsl_stream_max_payload_bytes, 16_384);
+        assert!(ws.wsl_stream_heartbeat_ms < ws.wsl_stream_heartbeat_timeout_ms);
+
+        let over_the_length_field = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_max_payload_bytes = 16384",
+            "wsl_stream_max_payload_bytes = 65536",
+        );
+        let tiny_payload = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_max_payload_bytes = 16384",
+            "wsl_stream_max_payload_bytes = 128",
+        );
+        let late_heartbeat = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_heartbeat_ms = 5000",
+            "wsl_stream_heartbeat_ms = 10000",
+        );
+        let slow_poll =
+            EMBEDDED_LIMITS_TOML.replace("wsl_guest_poll_ms = 1000", "wsl_guest_poll_ms = 15000");
+        let huge_rate = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_max_frames_per_s = 256",
+            "wsl_stream_max_frames_per_s = 5000",
+        );
+        let huge_queue = EMBEDDED_LIMITS_TOML.replace(
+            "wsl_stream_queue_events = 1024",
+            "wsl_stream_queue_events = 70000",
+        );
+        for (text, key) in [
+            (over_the_length_field, "wsl_stream_max_payload_bytes"),
+            (tiny_payload, "wsl_stream_max_payload_bytes"),
+            (late_heartbeat, "wsl_stream_heartbeat_ms"),
+            (slow_poll, "wsl_guest_poll_ms"),
+            (huge_rate, "wsl_stream_max_frames_per_s"),
+            (huge_queue, "wsl_stream_queue_events"),
+        ] {
+            assert!(matches!(
+                parse_limits_toml(&text),
+                Err(LimitsError::InvalidBound { key: found, .. }) if found.contains(key)
+            ));
+        }
     }
 
     #[test]

@@ -97,6 +97,7 @@ impl AppVm {
                         Locale::EnUs,
                         grdr_model::ApprovalGrade::G1,
                     ),
+                    requested_by: grdr_model::RequesterContainment::Standard,
                 }],
                 agents: vec![
                     AgentStatusVm {

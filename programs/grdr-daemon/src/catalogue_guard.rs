@@ -5,8 +5,6 @@
 //! P14 data-driven agent harness catalogue and live host discovery (`packs/catalogue/agents/*.yaml`).
 //! Uses a lightweight field scanner so `grdr-daemon` remains parser-free under `ARCH-004`.
 
-#[cfg(target_os = "linux")]
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -15,7 +13,7 @@ use grdr_model::{
     InstallProfile, OnFailure, TamperGrade, Visibility,
 };
 #[cfg(target_os = "linux")]
-use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchKind, HarnessMatchRule};
+use grdr_sensor_linux::catalogue::{HarnessCatalogue, HarnessMatchRule};
 use jiff::Timestamp;
 
 use crate::p8_scrub::scrub_p8_text;
@@ -164,31 +162,22 @@ pub(crate) fn matches_agent_cmdline_lower(cmdline_lower: &str) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn build_linux_harness_catalogue() -> HarnessCatalogue {
-    let mut rules = Vec::new();
-    for spec in catalogue_specs() {
-        let mut patterns = BTreeSet::new();
-        for item in spec
-            .binaries
+    HarnessCatalogue::from_rules(
+        catalogue_specs()
             .iter()
-            .chain(spec.wsl_harnesses.iter())
-            .chain(spec.aliases.iter())
-        {
-            let trimmed = item.trim();
-            if !trimmed.is_empty() {
-                patterns.insert(trimmed.to_owned());
-            }
-        }
-        patterns.insert(spec.id.clone());
-        if !patterns.is_empty() {
-            rules.push(HarnessMatchRule {
-                id: spec.id.clone(),
-                display_name: spec.display_name.clone(),
-                kind: HarnessMatchKind::CommExact,
-                patterns: patterns.into_iter().collect(),
-            });
-        }
-    }
-    HarnessCatalogue::from_rules(rules)
+            .map(|spec| {
+                HarnessMatchRule::comm_exact(
+                    &spec.id,
+                    &spec.display_name,
+                    spec.binaries
+                        .iter()
+                        .chain(spec.wsl_harnesses.iter())
+                        .chain(spec.aliases.iter())
+                        .map(String::as_str),
+                )
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn discover_installed_agents(

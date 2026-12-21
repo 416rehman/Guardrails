@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::server_migrate::ParityRecord;
+use crate::server_migrate::{LakeReport, ParityRecord};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MigrationReport {
@@ -14,7 +14,7 @@ pub struct MigrationReport {
     pub dry_run: bool,
     pub organisations_migrated: usize,
     pub state_dir: String,
-    pub object_store_dir: String,
+    pub lake: LakeReport,
     pub verification: Vec<ParityRecord>,
     /// Present when signed-webhook destinations move: the cluster signs them with its own
     /// delivery key, so receivers that pin the embedded server's key must add this one.
@@ -83,11 +83,8 @@ pub(super) fn format_human(report: &MigrationReport) -> String {
     };
     let _ = writeln!(
         out,
-        "{verb} the embedded server into `{}` ({} organisations). State: {}. Object store: {}.",
-        report.target_profile,
-        report.organisations_migrated,
-        report.state_dir,
-        report.object_store_dir
+        "{verb} the embedded server into `{}` ({} organisations). State: {}. Lake: {}.",
+        report.target_profile, report.organisations_migrated, report.state_dir, report.lake
     );
     for record in &report.verification {
         if report.dry_run {

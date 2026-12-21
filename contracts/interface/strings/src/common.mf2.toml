@@ -382,6 +382,13 @@ max = 36
 risk = "safety"
 msg = "Two approvers"
 
+["common.approval.sandboxed_label"]
+rust_variant = "CommonApprovalSandboxedLabel"
+desc = "Label marking a local approval request queued by a sandboxed process"
+max = 32
+risk = "safety"
+msg = "Sandboxed process"
+
 ["common.count.sandboxed_devices"]
 desc = "Pluralized count of sandboxed devices"
 max = 48

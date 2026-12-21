@@ -38,6 +38,7 @@ pub mod install;
 mod install_entries;
 mod install_journal;
 mod install_layout;
+mod install_preview;
 mod json_edit;
 pub mod lineage;
 pub mod mdm_render;
