@@ -11,19 +11,24 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, FreeSid, LUA_TOKEN, PSID,
-    SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DUPLICATE, TOKEN_ELEVATION_TYPE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevationType,
-    TokenElevationTypeFull, TokenIntegrityLevel, WinLowLabelSid,
+    CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, EqualSid, FreeSid,
+    GetTokenInformation, LUA_TOKEN, PSID, SID_AND_ATTRIBUTES, SetTokenInformation,
+    TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION_TYPE,
+    TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull,
+    TokenGroups, TokenIntegrityLevel, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid,
+    WinLowLabelSid, WinMediumLabelSid,
 };
-use windows_sys::Win32::System::SystemServices::{SE_GROUP_INTEGRITY, SE_GROUP_INTEGRITY_ENABLED};
+use windows_sys::Win32::System::SystemServices::{
+    SE_GROUP_INTEGRITY, SE_GROUP_INTEGRITY_ENABLED, SE_GROUP_USE_FOR_DENY_ONLY,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::WindowsSensorError;
-use crate::win_containment::AppContainerProvisioned;
+use crate::win_containment::{AppContainerProvisioned, TokenIntegrityLevel};
 use crate::win_containment_sys::encode_utf16_nul;
 
 const MAX_WELL_KNOWN_SID_BYTES: usize = 68;
+const MAX_TOKEN_GROUPS_BYTES: usize = 65_536;
 const HRESULT_ALREADY_EXISTS: i32 = 0x8007_00b7_u32 as i32;
 
 struct AppContainerSidGuard {
@@ -61,21 +66,26 @@ impl Drop for LocalAllocPtr {
 pub(crate) fn apply_win_low_integrity_label(
     token_handle: HANDLE,
 ) -> Result<(), WindowsSensorError> {
+    apply_win_integrity_label(token_handle, WinLowLabelSid, "WinLowLabelSid")
+}
+
+fn apply_win_integrity_label(
+    token_handle: HANDLE,
+    well_known_sid: WELL_KNOWN_SID_TYPE,
+    label_name: &str,
+) -> Result<(), WindowsSensorError> {
     if token_handle.is_null() {
-        return Err(WindowsSensorError::Containment(
-            "cannot apply Low integrity label to null token handle".to_string(),
-        ));
+        return Err(WindowsSensorError::Containment(format!(
+            "cannot apply {label_name} integrity label to null token handle"
+        )));
     }
     let mut sid_buf = [0u8; MAX_WELL_KNOWN_SID_BYTES];
     let mut sid_len = u32::try_from(sid_buf.len()).unwrap_or(68);
-    #[allow(
-        unsafe_code,
-        reason = "Construct WinLowLabelSid well-known mandatory integrity SID."
-    )]
+    #[allow(unsafe_code, reason = "Construct well-known mandatory integrity SID.")]
     // SAFETY: sid_buf provides MAX_WELL_KNOWN_SID_BYTES writable bytes and sid_len matches capacity.
     let sid_ok = unsafe {
         CreateWellKnownSid(
-            WinLowLabelSid,
+            well_known_sid,
             null_mut(),
             sid_buf.as_mut_ptr() as PSID,
             &mut sid_len,
@@ -83,7 +93,7 @@ pub(crate) fn apply_win_low_integrity_label(
     };
     if sid_ok == 0 {
         return Err(WindowsSensorError::Containment(format!(
-            "CreateWellKnownSid(WinLowLabelSid) failed ({})",
+            "CreateWellKnownSid({label_name}) failed ({})",
             std::io::Error::last_os_error()
         )));
     }
@@ -97,7 +107,7 @@ pub(crate) fn apply_win_low_integrity_label(
     let info_len = u32::try_from(std::mem::size_of::<TOKEN_MANDATORY_LABEL>()).unwrap_or(16);
     #[allow(
         unsafe_code,
-        reason = "Lower token mandatory integrity level to Low IL via SetTokenInformation."
+        reason = "Set token mandatory integrity level via SetTokenInformation."
     )]
     // SAFETY: token_handle is valid with TOKEN_ADJUST_DEFAULT and tml references live sid_buf.
     let ok = unsafe {
@@ -110,16 +120,121 @@ pub(crate) fn apply_win_low_integrity_label(
     };
     if ok == 0 {
         return Err(WindowsSensorError::Containment(format!(
-            "SetTokenInformation(TokenIntegrityLevel) failed ({})",
+            "SetTokenInformation({label_name}) failed ({})",
             std::io::Error::last_os_error()
         )));
     }
     Ok(())
 }
 
+fn token_has_enabled_administrators(
+    token: HANDLE,
+    admin_sid: &mut [u8; MAX_WELL_KNOWN_SID_BYTES],
+) -> Result<bool, WindowsSensorError> {
+    let mut sid_len = u32::try_from(admin_sid.len()).unwrap_or(68);
+    #[allow(
+        unsafe_code,
+        reason = "Construct Builtin Administrators well-known SID for token group filtering."
+    )]
+    // SAFETY: admin_sid has MAX_WELL_KNOWN_SID_BYTES writable bytes matching sid_len.
+    let sid_ok = unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            null_mut(),
+            admin_sid.as_mut_ptr() as PSID,
+            &mut sid_len,
+        )
+    };
+    if sid_ok == 0 {
+        return Err(WindowsSensorError::Containment(format!(
+            "CreateWellKnownSid(WinBuiltinAdministratorsSid) failed ({})",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let mut needed: u32 = 0;
+    #[allow(unsafe_code, reason = "Query required buffer size for TokenGroups.")]
+    // SAFETY: null buffer queries required byte length into needed.
+    unsafe {
+        GetTokenInformation(token, TokenGroups, null_mut(), 0, &mut needed);
+    }
+    let needed_usize = usize::try_from(needed).unwrap_or(MAX_TOKEN_GROUPS_BYTES.saturating_add(1));
+    if needed == 0 || needed_usize > MAX_TOKEN_GROUPS_BYTES {
+        return Err(WindowsSensorError::Containment(format!(
+            "GetTokenInformation(TokenGroups) returned invalid size {needed}"
+        )));
+    }
+    let mut buf = vec![0u64; needed_usize.div_ceil(std::mem::size_of::<u64>()).max(1)];
+    let cap =
+        u32::try_from(buf.len().saturating_mul(std::mem::size_of::<u64>())).unwrap_or(u32::MAX);
+    #[allow(
+        unsafe_code,
+        reason = "Read TokenGroups to check Builtin Administrators membership."
+    )]
+    // SAFETY: buf is 8-byte aligned and provides cap writable bytes for GetTokenInformation.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenGroups,
+            buf.as_mut_ptr().cast(),
+            cap,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return Err(WindowsSensorError::Containment(format!(
+            "GetTokenInformation(TokenGroups) failed ({})",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let buf_bytes = buf.len().saturating_mul(std::mem::size_of::<u64>());
+    #[allow(
+        unsafe_code,
+        reason = "Inspect initialized TOKEN_GROUPS array returned by kernel."
+    )]
+    // SAFETY: GetTokenInformation initialized GroupCount SID_AND_ATTRIBUTES entries within buf,
+    // verified against buf_bytes before forming the slice.
+    let found = unsafe {
+        let header_offset = std::mem::offset_of!(TOKEN_GROUPS, Groups);
+        if buf_bytes < header_offset {
+            return Err(WindowsSensorError::Containment(
+                "TOKEN_GROUPS buffer smaller than header".to_string(),
+            ));
+        }
+        let groups = &*buf.as_ptr().cast::<TOKEN_GROUPS>();
+        let count = usize::try_from(groups.GroupCount).unwrap_or(0);
+        let entries_bytes = count.saturating_mul(std::mem::size_of::<SID_AND_ATTRIBUTES>());
+        if header_offset.saturating_add(entries_bytes) > buf_bytes {
+            return Err(WindowsSensorError::Containment(
+                "TOKEN_GROUPS entry count exceeds returned buffer".to_string(),
+            ));
+        }
+        let slice = std::slice::from_raw_parts(groups.Groups.as_ptr(), count);
+        let deny_only = u32::try_from(SE_GROUP_USE_FOR_DENY_ONLY).unwrap_or(0x10);
+        slice.iter().any(|entry| {
+            !entry.Sid.is_null()
+                && (entry.Attributes & deny_only) == 0
+                && EqualSid(entry.Sid, admin_sid.as_mut_ptr() as PSID) != 0
+        })
+    };
+    Ok(found)
+}
+
 pub(crate) fn create_current_lua_restricted_token(
     deny_elevate: bool,
     low_integrity: bool,
+) -> Result<OwnedHandle, WindowsSensorError> {
+    let integrity = if low_integrity {
+        TokenIntegrityLevel::Low
+    } else {
+        TokenIntegrityLevel::Inherit
+    };
+    create_restricted_child_token(deny_elevate, integrity, false)
+}
+
+pub(crate) fn create_restricted_child_token(
+    deny_elevate: bool,
+    integrity: TokenIntegrityLevel,
+    disable_admins: bool,
 ) -> Result<OwnedHandle, WindowsSensorError> {
     let mut raw_current: HANDLE = null_mut();
     #[allow(
@@ -156,7 +271,7 @@ pub(crate) fn create_current_lua_restricted_token(
     )]
     // SAFETY: current holds valid TOKEN_QUERY token handle.
     let elev_ok = unsafe {
-        windows_sys::Win32::Security::GetTokenInformation(
+        GetTokenInformation(
             current.as_raw_handle() as HANDLE,
             TokenElevationType,
             (&mut elev_type as *mut TOKEN_ELEVATION_TYPE).cast(),
@@ -179,18 +294,36 @@ pub(crate) fn create_current_lua_restricted_token(
         flags |= LUA_TOKEN;
     }
 
+    let mut admin_sid_buf = [0u8; MAX_WELL_KNOWN_SID_BYTES];
+    let sids_to_disable = if disable_admins
+        && token_has_enabled_administrators(current.as_raw_handle() as HANDLE, &mut admin_sid_buf)?
+    {
+        vec![SID_AND_ATTRIBUTES {
+            Sid: admin_sid_buf.as_mut_ptr() as PSID,
+            Attributes: 0,
+        }]
+    } else {
+        Vec::new()
+    };
+    let disable_count = u32::try_from(sids_to_disable.len()).unwrap_or(0);
+    let disable_ptr = if sids_to_disable.is_empty() {
+        null()
+    } else {
+        sids_to_disable.as_ptr()
+    };
+
     let mut raw_out: HANDLE = null_mut();
     #[allow(
         unsafe_code,
         reason = "Derive least-privilege primary token via CreateRestrictedToken."
     )]
-    // SAFETY: current token is live and raw_out receives new restricted primary token.
+    // SAFETY: current token and admin_sid_buf remain alive across CreateRestrictedToken.
     let res_ok = unsafe {
         CreateRestrictedToken(
             current.as_raw_handle() as HANDLE,
             flags,
-            0,
-            null(),
+            disable_count,
+            disable_ptr,
             0,
             null(),
             0,
@@ -210,8 +343,22 @@ pub(crate) fn create_current_lua_restricted_token(
     )]
     // SAFETY: raw_out was verified non-null immediately above.
     let out = unsafe { OwnedHandle::from_raw_handle(raw_out as RawHandle) };
-    if low_integrity {
-        apply_win_low_integrity_label(out.as_raw_handle() as HANDLE)?;
+    match integrity {
+        TokenIntegrityLevel::Low => {
+            apply_win_integrity_label(
+                out.as_raw_handle() as HANDLE,
+                WinLowLabelSid,
+                "WinLowLabelSid",
+            )?;
+        }
+        TokenIntegrityLevel::Medium => {
+            apply_win_integrity_label(
+                out.as_raw_handle() as HANDLE,
+                WinMediumLabelSid,
+                "WinMediumLabelSid",
+            )?;
+        }
+        TokenIntegrityLevel::Inherit => {}
     }
     Ok(out)
 }
