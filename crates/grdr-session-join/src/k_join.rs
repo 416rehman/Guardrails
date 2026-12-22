@@ -71,13 +71,7 @@ pub enum EffectOriginRole {
     HostDescendant,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostExclusivity {
-    #[default]
-    SessionExclusive,
-    SharedHost,
-}
+pub use grdr_discover::attribution::HostExclusivity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -107,7 +101,7 @@ pub struct ToolExpectation {
     pub state: ExpectationConsumption,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ObservedEffect {
     pub effect_id: String,
     pub process_key: Option<ProcessKey>,

@@ -73,10 +73,11 @@ pub use canary::{
     verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentFlagMode, AgentIcon, AgentManifest,
-    AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode, BuildingBlockCatalogue,
-    BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat, HookInstallLayout,
-    HookSpec, MacosSandbox, MdmIds, NativeSandbox, ObserveResponse, SandboxDelegation, TimeoutUnit,
+    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentFlagMode,
+    AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
+    BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
+    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, MdmIds, NativeSandbox,
+    ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec, TimeoutUnit,
     load_agent_catalogue_from_dir,
 };
 pub use discover::{

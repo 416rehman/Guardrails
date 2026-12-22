@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use grdr_model::CodedError;
 use serde::{Deserialize, Serialize};
 
+use crate::attribution::HostExclusivity;
+pub use crate::catalogue_attribution::{AgentAttributionSpec, HostPlatform, SharedHostSurfaceSpec};
 use crate::catalogue_parse::{cat_err, parse_agent_map};
 use crate::discover::{IdentityHints, ProgramIdentity};
 use crate::yaml::parse_yaml;
@@ -258,6 +260,7 @@ pub struct AgentManifest {
     pub adapter: String,
     pub routes: AgentRoutes,
     pub hook: HookSpec,
+    pub attribution: AgentAttributionSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -447,6 +450,21 @@ impl AgentCatalogue {
     #[must_use]
     pub fn hook_targets(&self) -> Vec<&AgentManifest> {
         self.agents.iter().filter(|a| a.hook.supported).collect()
+    }
+
+    #[must_use]
+    pub fn shared_host_entries(&self) -> Vec<(&AgentManifest, &SharedHostSurfaceSpec)> {
+        self.agents
+            .iter()
+            .flat_map(|agent| {
+                agent
+                    .attribution
+                    .hosts
+                    .iter()
+                    .filter(|host| host.exclusivity == HostExclusivity::SharedHost)
+                    .map(move |host| (agent, host))
+            })
+            .collect()
     }
 }
 

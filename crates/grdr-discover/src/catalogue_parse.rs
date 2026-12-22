@@ -12,6 +12,7 @@ use crate::catalogue::{
     AgentSupportTier, HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox,
     SandboxDelegation, TimeoutUnit,
 };
+use crate::catalogue_attribution::parse_attribution_spec;
 use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
 use crate::catalogue_keys::check_entry_keys;
 use crate::catalogue_parse_hook::parse_hook_format;
@@ -271,6 +272,9 @@ pub(crate) fn parse_agent_map(
         ));
     }
 
+    let surfaces = str_list(m, "surfaces");
+    let attribution = parse_attribution_spec(m, &id, &surfaces)?;
+
     Ok(AgentManifest {
         support_tier: parse_support_tier(m, &id)?,
         icon: parse_icon(m)?,
@@ -281,7 +285,7 @@ pub(crate) fn parse_agent_map(
         vendor: opt_str(m, "vendor"),
         kind: opt_str(m, "kind"),
         catalogue_tier: opt_str(m, "catalogue_tier"),
-        surfaces: str_list(m, "surfaces"),
+        surfaces,
         declared_action_classes: str_list(m, "declared_action_classes"),
         containment_default: opt_str(m, "containment_default"),
         adapter: opt_str(m, "adapter"),
@@ -314,6 +318,7 @@ pub(crate) fn parse_agent_map(
                 registry_subkey,
             },
         },
+        attribution,
     })
 }
 
