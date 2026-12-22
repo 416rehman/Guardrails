@@ -44,11 +44,14 @@ fn receipts() -> Vec<DecisionReceipt> {
 }
 
 fn recorder(receipts: &[DecisionReceipt]) -> (FlightRecorderDb, std::path::PathBuf) {
+    static NEXT_DB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT_DB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "grdr-activity-parity-{}-{}",
+        "grdr-activity-parity-{}-{}-{id}",
         std::process::id(),
         jiff::Timestamp::now().as_nanosecond()
     ));
+    let _ = std::fs::remove_dir_all(&dir);
     let mut db = FlightRecorderDb::open(dir.join("recorder.db")).expect("open recorder");
     for r in receipts {
         record_receipt(
