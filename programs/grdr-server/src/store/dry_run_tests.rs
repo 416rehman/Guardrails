@@ -299,12 +299,21 @@ async fn a_dry_run_skips_unassigned_records_for_non_default_org_and_shared_outbo
         guard.respond.device_orgs.remove(DEVICE);
     }
 
-    let other_org = state
+    let other_org_err = state
         .evaluate_dry_run("org-other", read_secret(Some(SESSION), Some(DEVICE)), None)
         .await
-        .expect("dry run");
-    assert_eq!(other_org.verdict, Verdict::StepUp);
-    assert!(other_org.grant_id.is_none());
+        .expect_err("foreign organisation dry run refused");
+    assert_eq!(other_org_err.code, grdr_ports::CODE_TENANT_SCOPE_MISMATCH);
+
+    let other_local = super::org_owns_record(
+        &*state.inner.read().await,
+        "org-other",
+        state.org_id().as_str(),
+        SESSION,
+        DEVICE,
+        true,
+    );
+    assert!(!other_local);
 
     let shared_local = super::org_owns_record(
         &*state.inner.read().await,

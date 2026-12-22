@@ -38,6 +38,7 @@ mod segment_filter;
 mod segment_read;
 mod segment_split;
 mod store;
+mod store_events;
 
 pub use export_scan::{ExportScanCursor, ExportScanPage, ExportScanRange};
 pub use local_kek::LocalLakeKek;

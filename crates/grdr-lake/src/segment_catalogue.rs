@@ -128,9 +128,9 @@ mod test_support {
             ctx: &SingleCtx,
             now_ms: i64,
         ) -> Result<CompactionPassStats, CodedError> {
-            let mut conn = self.lock_cat()?;
             let kek_slot = self.kek_slot()?;
             let org_kek = live_kek(&kek_slot)?;
+            let mut conn = self.lock_cat()?;
             let holds = load_active_holds(&conn, ctx.organisation_id(), now_ms)?;
             coalesce_day_segments(
                 &mut conn,

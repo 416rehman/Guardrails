@@ -51,6 +51,13 @@ impl AppState {
             .is_some_and(|id| !id.trim().is_empty());
         let local = self.outbox_mode() != OutboxMode::Shared;
         let server_org = self.org_id().as_str();
+        if org_id != server_org {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "Dry-run request organisation does not match this server instance.",
+                "Send the dry-run request to the owning organisation endpoint.",
+            ));
+        }
         let now = Timestamp::now();
         let attempt = input.into_dry_run_attempt("Dry-run action attempt", now);
 
