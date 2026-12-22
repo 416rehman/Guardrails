@@ -48,13 +48,10 @@ impl AppState {
     ) -> Option<Result<IntegrationEntry, CodedError>> {
         let worker = crate::store::outbox::OutboxWorker::existing_for_state(self)?;
         let parsed_org = OrgId::new(org_id).ok()?;
-        let _ = worker.sync_shared_destinations();
-        let plugin_id = worker
-            .plugin_hosts
-            .integration_snapshots_for_org(&parsed_org)
-            .into_iter()
-            .find(|(dest_id, _, _)| dest_id == id)
-            .map(|(_, pid, _)| pid)?;
+        if let Err(err) = worker.sync_shared_destinations() {
+            return Some(Err(err));
+        }
+        let plugin_id = snapshot_plugin_id(&worker, &parsed_org, id)?;
         let Some(health) = worker.probe_plugin_health(&parsed_org, id).await else {
             return Some(Err(CodedError::new(
                 CODE_CONNECT_NOT_FOUND,
@@ -62,23 +59,54 @@ impl AppState {
                 "Retry",
             )));
         };
+        if let Err(err) = worker.sync_shared_destinations() {
+            return Some(Err(err));
+        }
+        let current_plugin_id = snapshot_plugin_id(&worker, &parsed_org, id);
+        if let Err(err) = ensure_same_plugin_id(&plugin_id, current_plugin_id.as_deref()) {
+            return Some(Err(err));
+        }
         let entry = plugin_integration_entry(id, &plugin_id, health);
+        let audit_entry = AuditEntry {
+            policy_change: None,
+            id: format!("aud-{}", Uuid::now_v7().simple()),
+            kind: "integration.readiness.checked".into(),
+            actor: actor.to_owned(),
+            summary: format!("Checked readiness for `{}`", entry.name),
+            target: entry.id.clone(),
+            timestamp: now,
+            org_id: Some(org_id.to_owned()),
+        };
         let mut guard = self.inner.write().await;
-        guard.audit.insert(
-            0,
-            AuditEntry {
-                policy_change: None,
-                id: format!("aud-{}", Uuid::now_v7().simple()),
-                kind: "integration.readiness.checked".into(),
-                actor: actor.to_owned(),
-                summary: format!("Checked readiness for `{}`", entry.name),
-                target: entry.id.clone(),
-                timestamp: now,
-                org_id: Some(org_id.to_owned()),
-            },
-        );
-        Some(self.persist_store(&guard).map(|()| entry))
+        Some(
+            self.append_endpoint_audit(&mut guard, &[audit_entry])
+                .map(|()| entry),
+        )
     }
+}
+
+fn snapshot_plugin_id(
+    worker: &crate::store::outbox::OutboxWorker,
+    org_id: &OrgId,
+    id: &str,
+) -> Option<String> {
+    worker
+        .plugin_hosts
+        .integration_snapshots_for_org(org_id)
+        .into_iter()
+        .find(|(dest_id, _, _)| dest_id == id)
+        .map(|(_, pid, _)| pid)
+}
+
+fn ensure_same_plugin_id(expected: &str, current: Option<&str>) -> Result<(), CodedError> {
+    if current == Some(expected) {
+        return Ok(());
+    }
+    Err(CodedError::new(
+        CODE_CONNECT_NOT_FOUND,
+        "Plugin destination changed or was removed.",
+        "Retry.",
+    ))
 }
 
 fn plugin_integration_entry(
@@ -116,5 +144,19 @@ fn plugin_integration_entry(
             passed: ok,
             detail,
         }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_same_plugin_id_rejects_changed_or_removed_destination() {
+        assert!(ensure_same_plugin_id("plug-a", Some("plug-a")).is_ok());
+        for current in [Some("plug-b"), None] {
+            let err = ensure_same_plugin_id("plug-a", current).expect_err("must refuse");
+            assert_eq!(err.code, CODE_CONNECT_NOT_FOUND);
+        }
     }
 }
