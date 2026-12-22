@@ -231,6 +231,9 @@ fn attach_persist_error(err: BaselineError, persist_err: &BaselineError) -> Base
         BaselineError::NotRegular(detail) => {
             BaselineError::NotRegular(format!("{detail}; {suffix}"))
         }
+        BaselineError::UnsafePath(detail) => {
+            BaselineError::UnsafePath(format!("{detail}; {suffix}"))
+        }
         other => BaselineError::Io(format!("{other}; {suffix}")),
     }
 }

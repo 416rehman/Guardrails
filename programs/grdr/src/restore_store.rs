@@ -32,17 +32,6 @@ const MAX_SESSION_ID_BYTES: usize = 128;
 const MAX_SNAPSHOT_DIRS_SCAN: usize = 1_024;
 const MAX_STORE_ENTRIES_SCAN: usize = MAX_SNAPSHOT_DIRS_SCAN.saturating_mul(4);
 const MAX_HEADER_WARNINGS: usize = 5;
-const UNSAFE_PATH_MARKERS: &[&str] = &[
-    "refusing symlink",
-    "symlink",
-    "reparse",
-    "not a regular directory",
-    "not a regular file",
-    "refusing non-regular",
-    "opened non-regular",
-    "non-directory ancestor",
-    "swapped during open",
-];
 
 #[derive(Debug, Deserialize)]
 struct DiskHeader {
@@ -355,29 +344,31 @@ pub(super) fn has_excluded_component(rel_path: &str) -> bool {
 
 pub(super) fn baseline_err_to_restore(err: BaselineError) -> RestoreError {
     let code = err.code();
-    if is_unsafe_baseline_error(&err) {
-        return RestoreError {
+    match err {
+        BaselineError::UnsafePath(_) | BaselineError::NotRegular(_) => RestoreError {
             code,
             reason: "UNSAFE_STORE_PATH",
             class: "PERMISSION_DENIED",
             message: "Snapshot store or workspace path was refused because it contains a symlink, reparse point, or non-regular entry.".to_owned(),
             fix: "Verify the state directory and workspace paths contain only regular directories and files.",
             status: ExitStatusCode::Refused,
-        };
-    }
-    let message = match err {
-        BaselineError::Record(_) => {
-            "Snapshot record is missing, corrupt, or could not be parsed.".to_owned()
-        }
-        other => sanitize_untrusted_text(&other.to_string()),
-    };
-    RestoreError {
-        code,
-        reason: "BASELINE_RESTORE_FAILED",
-        class: "FAILED_PRECONDITION",
-        message,
-        fix: "Check the snapshot store and workspace paths, then try again.",
-        status: ExitStatusCode::NegativeAnswer,
+        },
+        BaselineError::Record(_) => RestoreError {
+            code,
+            reason: "BASELINE_RESTORE_FAILED",
+            class: "FAILED_PRECONDITION",
+            message: "Snapshot record could not be read or validated.".to_owned(),
+            fix: "Check the snapshot store and workspace paths, then try again.",
+            status: ExitStatusCode::NegativeAnswer,
+        },
+        other => RestoreError {
+            code,
+            reason: "BASELINE_RESTORE_FAILED",
+            class: "FAILED_PRECONDITION",
+            message: sanitize_untrusted_text(&other.to_string()),
+            fix: "Check the snapshot store and workspace paths, then try again.",
+            status: ExitStatusCode::NegativeAnswer,
+        },
     }
 }
 
@@ -408,23 +399,6 @@ fn unsafe_store_path(message: &str) -> RestoreError {
         "Verify `workspace-baseline` inside the state directory contains only regular folders and files.",
         ExitStatusCode::Refused,
     )
-}
-
-fn is_unsafe_path_detail(detail: &str) -> bool {
-    let lower = detail.to_ascii_lowercase();
-    UNSAFE_PATH_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
-}
-
-fn is_unsafe_baseline_error(err: &BaselineError) -> bool {
-    match err {
-        BaselineError::NotRegular(_) => true,
-        BaselineError::Io(detail) | BaselineError::Record(detail) | BaselineError::Root(detail) => {
-            is_unsafe_path_detail(detail)
-        }
-        _ => false,
-    }
 }
 
 fn is_preferred_snapshot(
@@ -536,14 +510,21 @@ mod tests {
         assert!(!parsed.message.contains("SECRET_TOKEN"));
         assert_eq!(
             parsed.message,
-            "Snapshot record is missing, corrupt, or could not be parsed."
+            "Snapshot record could not be read or validated."
         );
 
+        for io_err in [
+            BaselineError::Io("open symlink-notes/file: permission denied".to_owned()),
+            BaselineError::Io("inspect reparse-backup/file: not found".to_owned()),
+        ] {
+            let mapped = baseline_err_to_restore(io_err);
+            assert_eq!(mapped.status, ExitStatusCode::NegativeAnswer);
+            assert_eq!(mapped.reason, "BASELINE_RESTORE_FAILED");
+        }
+
         for unsafe_err in [
-            BaselineError::Io("refusing symlink ancestor near /x".to_owned()),
-            BaselineError::Record("snapshot wb_1 is not a regular directory".to_owned()),
+            BaselineError::UnsafePath("refusing symlink ancestor near /x".to_owned()),
             BaselineError::NotRegular("a.txt".to_owned()),
-            BaselineError::Root("refusing symlink directory at /ws".to_owned()),
         ] {
             let mapped = baseline_err_to_restore(unsafe_err);
             assert_eq!(mapped.status, ExitStatusCode::Refused);

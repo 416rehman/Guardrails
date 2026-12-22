@@ -106,6 +106,7 @@ fn error_codes_are_unique_and_match_display_prefix() {
         BaselineError::Record("rec".into()),
         BaselineError::NotRegular("nr".into()),
         BaselineError::SessionHasSnapshot("wb_y".into()),
+        BaselineError::UnsafePath("u".into()),
     ];
     let mut seen = BTreeSet::new();
     for err in &errors {
@@ -113,9 +114,9 @@ fn error_codes_are_unique_and_match_display_prefix() {
         assert!(seen.insert(code), "duplicate code {code}");
         assert!(err.to_string().starts_with(code), "{err}");
     }
-    assert_eq!(seen.len(), 12);
+    assert_eq!(seen.len(), 13);
     assert!(seen.contains("GRDR-LSTORE-0021"));
-    assert!(seen.contains("GRDR-LSTORE-0032"));
+    assert!(seen.contains("GRDR-LSTORE-0033"));
     assert!(!seen.contains("GRDR-LSTORE-0020"));
 }
 
