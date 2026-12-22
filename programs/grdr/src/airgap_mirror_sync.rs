@@ -80,10 +80,10 @@ pub(crate) fn run_mirror_sync_with_policy(
     let limits = airgap_limits()?;
     for dir in ["", "tuf", "targets"] {
         let path = args.mirror_dir.join(dir);
-        ensure_safe_dir_all(&path, false).map_err(|e| io_err(&path, &e.to_string()))?;
+        ensure_safe_dir_all(&path, false).map_err(|e| io_err(&path, &e))?;
     }
-    let _lock = acquire_state_dir_lock(&args.mirror_dir)
-        .map_err(|e| io_err(&args.mirror_dir, &e.to_string()))?;
+    let _lock =
+        acquire_state_dir_lock(&args.mirror_dir).map_err(|e| io_err(&args.mirror_dir, &e))?;
     let state_path = args.mirror_dir.join("mirror-sync-state.json");
     let mut state = crate::airgap::airgap_mirror::load_sync_state(&state_path)?;
     let now = Timestamp::now();
@@ -224,10 +224,10 @@ pub(crate) fn run_mirror_sync_with_policy(
             .split('/')
             .fold(args.mirror_dir.join("targets"), |acc, seg| acc.join(seg));
         if state.immutable_targets.get(rel_path) == Some(&desc.sha256)
-            && path_exists_nofollow(&dest_path).map_err(|e| io_err(&dest_path, &e.to_string()))?
+            && path_exists_nofollow(&dest_path).map_err(|e| io_err(&dest_path, &e))?
         {
             let cached = read_bounded_regular(&dest_path, limits.max_mirror_target_bytes)
-                .map_err(|e| io_err(&dest_path, &e.to_string()))?;
+                .map_err(|e| io_err(&dest_path, &e))?;
             let cached_len = u64::try_from(cached.len()).unwrap_or(u64::MAX);
             let cached_sha = canonical_sha256(&cached);
             if cached_len != desc.length
@@ -265,8 +265,7 @@ pub(crate) fn run_mirror_sync_with_policy(
             }
             .into());
         }
-        atomic_write_bytes(&dest_path, &raw, false)
-            .map_err(|e| io_err(&dest_path, &e.to_string()))?;
+        atomic_write_bytes(&dest_path, &raw, false).map_err(|e| io_err(&dest_path, &e))?;
         state
             .etags
             .insert(rel_path.clone(), format!("\"{actual_sha}\""));
@@ -303,7 +302,7 @@ pub(crate) fn run_mirror_sync_with_policy(
         metadata.push(("tuf/timestamp.json", &ts_raw));
         for (rel, bytes) in metadata {
             let path = args.mirror_dir.join(rel);
-            atomic_write_bytes(&path, bytes, false).map_err(|e| io_err(&path, &e.to_string()))?;
+            atomic_write_bytes(&path, bytes, false).map_err(|e| io_err(&path, &e))?;
         }
         for rel in dropped {
             remove_stale_metadata(&args.mirror_dir.join(rel))?;
@@ -349,7 +348,7 @@ fn remove_stale_metadata(path: &std::path::Path) -> Result<(), AirgapCliError> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(io_err(path, &e.to_string())),
+        Err(e) => Err(io_err(path, &e)),
     }
 }
 
