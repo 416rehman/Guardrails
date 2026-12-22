@@ -20,6 +20,7 @@ pub(crate) struct ExtractedHookFields {
     pub(crate) file_paths: Vec<String>,
     pub(crate) urls: Vec<String>,
     pub(crate) prompts: Vec<String>,
+    pub(crate) cwd: Option<String>,
 }
 
 struct SlotValues {
@@ -258,5 +259,6 @@ pub(crate) fn extract_fields(
         file_paths: file_path.values,
         urls: url.values,
         prompts: prompt.values,
+        cwd: cwd.values.into_iter().next(),
     })
 }

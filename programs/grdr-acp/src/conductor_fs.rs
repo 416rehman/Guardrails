@@ -62,6 +62,7 @@ pub(crate) fn make_control_call(
     action_class: ActionClass,
     target: &str,
     summary: String,
+    cwd: Option<&Path>,
 ) -> NormalizedControlCall {
     let request_id = match req_id {
         Value::String(s) if !s.is_empty() => s.clone(),
@@ -76,6 +77,7 @@ pub(crate) fn make_control_call(
         action_class,
         target: target.to_string(),
         summary,
+        cwd: cwd.and_then(|p| p.to_str().map(str::to_owned)),
     }
 }
 
@@ -281,6 +283,7 @@ pub(crate) async fn handle_fs_read<C: DecisionClient>(
         ActionClass::FileRead,
         &confined,
         format!("ACP fs/read_text_file {confined}"),
+        Some(&cfg.workspace_root),
     );
     evaluate_or_jsonrpc(
         client,
@@ -317,6 +320,7 @@ pub(crate) async fn handle_fs_write<C: DecisionClient>(
         ActionClass::FileWrite,
         &confined,
         format!("ACP fs/write_text_file {confined} sha256:{digest}"),
+        Some(&cfg.workspace_root),
     );
     evaluate_or_jsonrpc(
         client,
@@ -345,6 +349,7 @@ pub(crate) async fn handle_terminal_create<C: DecisionClient>(
         ActionClass::Exec,
         &spec.target,
         spec.summary,
+        Some(Path::new(&spec.cwd)),
     );
     evaluate_or_jsonrpc(client, cfg, &call, req_id, json!({ "allowed": true })).await
 }
