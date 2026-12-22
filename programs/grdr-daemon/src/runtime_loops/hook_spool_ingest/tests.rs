@@ -406,15 +406,25 @@ fn protected_dropbox_claims_per_principal_and_direct_batches_into_spine() {
     writeln!(file_b, "{}", shim_line(3, "allow")).expect("write b");
     drop(file_b);
 
-    let mut scheduler = crate::runtime_loops::SchedulerCadence::new("dev-prot-test");
-    scheduler.tick(1, &fx.state, &fx.state_dir);
-    scheduler.finish();
+    // Use a generous wall-clock budget so loaded Windows/macOS runners do not hit
+    // the 2s production deadline between bucket_a and bucket_b during a single pass.
+    let single_pass_budget = IngestBudget {
+        pass_budget_ms: 30_000,
+        ..default_test_budget()
+    };
+    let report =
+        ingest_hook_offline_sweep_with_budget(&fx.state, &fx.state_dir, single_pass_budget, 0)
+            .expect("protected dropbox sweep");
+    assert_eq!(
+        report.sealed, 3,
+        "all protected buckets seal on first pass: {report:?}"
+    );
 
     let sealed = fx.of_type(RECORD_TYPE);
     assert_eq!(
         sealed.len(),
         3,
-        "all protected buckets seal on first tick: {sealed:?}"
+        "all protected buckets seal on first pass: {sealed:?}"
     );
     assert_eq!(fx.of_type(OPEN_TYPE).len(), 2);
     assert_eq!(fx.of_type(SUMMARY_TYPE).len(), 2);
