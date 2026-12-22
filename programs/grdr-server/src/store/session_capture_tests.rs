@@ -198,6 +198,7 @@ async fn allowed_content_is_sealed_in_the_store_and_readable_through_the_lake() 
     let timeline = state
         .query_lake(&LakeQueryIr::Timeline {
             root_session_id: "sess-capture".into(),
+            time_window: None,
             include_content: true,
             limit: 10,
         })

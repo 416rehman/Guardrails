@@ -15,6 +15,7 @@ renders = "none"
 prost = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 grdr-schema = { workspace = true }

@@ -154,7 +154,6 @@ pub struct OptionsCatalog {
     pub retention_presets: Vec<SelectOptionSpec>,
     pub release_channels: Vec<SelectOptionSpec>,
     pub residency_zones: Vec<SelectOptionSpec>,
-    pub deployment_key_profiles: Vec<SelectOptionSpec>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

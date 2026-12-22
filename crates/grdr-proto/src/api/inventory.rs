@@ -41,9 +41,6 @@ pub struct DeploymentKey {
     #[prost(string, tag = "3")]
     #[serde(alias = "token_preview")]
     pub token_preview: String,
-    #[prost(string, tag = "4")]
-    #[serde(alias = "install_profile")]
-    pub install_profile: String,
     #[prost(string, tag = "5")]
     pub wave: String,
     #[prost(uint32, tag = "6")]
@@ -69,6 +66,9 @@ pub struct DeploymentKey {
     pub requires_approval: bool,
     #[prost(string, repeated, tag = "13")]
     pub readers: Vec<String>,
+    #[prost(enumeration = "crate::common::InstallProfile", tag = "14")]
+    #[serde(with = "install_profile_serde", alias = "install_profile")]
+    pub install_profile: i32,
 }
 
 #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]

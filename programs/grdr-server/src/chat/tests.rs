@@ -370,7 +370,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
             CreateDeploymentKeyRequest {
                 label: "laptops".into(),
                 wave: "w1".into(),
-                install_profile: "protected".into(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
                 max_uses: 5,
                 ttl_days: 7,
                 requires_approval: false,
