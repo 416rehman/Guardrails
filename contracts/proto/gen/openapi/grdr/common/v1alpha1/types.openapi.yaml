@@ -65,12 +65,6 @@ components:
             $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
           title: residency_zones
           description: Data residency zone options.
-        deploymentKeyProfiles:
-          type: array
-          items:
-            $ref: '#/components/schemas/grdr.common.v1alpha1.ConfigOption'
-          title: deployment_key_profiles
-          description: Deployment key profile options.
       title: ConfigSchemaOptions
       additionalProperties: false
       description: Allowed configuration option catalogues served from defaults.toml.
