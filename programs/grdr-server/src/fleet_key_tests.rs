@@ -148,8 +148,8 @@ async fn a_server_with_no_placed_set_refuses_enrolment_and_check_in_replies() {
     let dir = StateDir::new();
     let state = dir.open().unwrap();
     let token = state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Wave".into(),
                 wave: String::new(),
@@ -236,8 +236,8 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
     dir.place(DEPLOYMENT, &online_roles());
     let placed_state = dir.open().unwrap();
     let created = placed_state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Wave".into(),
                 wave: String::new(),

@@ -1031,8 +1031,8 @@ async fn unplaced_server_checks_auth_first_and_preserves_tokens_challenges_and_k
 
     let dep_key = h
         .state
-        .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+        .create_deployment_key_as(
+            &crate::auth::AuthContext::test_console(crate::auth::DEFAULT_TENANT, "acc_test"),
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Wave".into(),
                 wave: String::new(),
