@@ -131,7 +131,8 @@ impl AppState {
             )?;
             (key, profile, Some(rollback))
         } else {
-            let (enrolled_key, _) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
+            let (enrolled_key, profile) =
+                self.verify_enrolled_endpoint_with_profile(&endpoint.proof)?;
             if req.device_public_key.as_ref().is_some_and(|reported| {
                 reported.key_id != enrolled_key.key_id
                     || reported.public_key_b64 != enrolled_key.public_key_b64
@@ -140,10 +141,11 @@ impl AppState {
                     "Reported key does not match the enrolled device key.",
                 ));
             }
-            let profile = self
-                .enrolled_device_profile(&device_id)?
+            let profile = profile
                 .or_else(|| previous.as_ref().map(|d| d.install_profile))
-                .unwrap_or(req.install_profile);
+                .ok_or_else(|| {
+                    forbidden("Authoritative install profile is unavailable for this endpoint.")
+                })?;
             (enrolled_key, profile, None)
         };
         let reported_profile = req.install_profile;

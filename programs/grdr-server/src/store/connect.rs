@@ -397,7 +397,7 @@ impl AppState {
         id: &str,
         actor: &str,
     ) -> Result<IntegrationEntry, CodedError> {
-        super::device_credentials::ensure_tenant_realm(org_id)?;
+        self.require_store_org(org_id, "Integration readiness check")?;
         let actor = require_non_empty_actor(actor, "Integration readiness check")?;
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
@@ -413,6 +413,7 @@ impl AppState {
                 )
             })?;
 
+        let previous_integrations = guard.integrations_by_org.get(org_id).cloned();
         let updated = {
             let entries = guard.org_integrations_mut(org_id);
             let entry = entries
@@ -434,12 +435,13 @@ impl AppState {
             entry.clone()
         };
 
+        let audit_id = format!("aud-{}", Uuid::now_v7().simple());
         guard.audit.insert(
             0,
             AuditEntry {
                 organisation: Some(org_id.to_owned()),
                 policy_change: None,
-                id: format!("aud-{}", Uuid::now_v7().simple()),
+                id: audit_id.clone(),
                 kind: "integration.readiness.checked".into(),
                 actor,
                 summary: format!("Checked readiness for `{}`", updated.name),
@@ -447,7 +449,18 @@ impl AppState {
                 timestamp: now,
             },
         );
-        self.persist_store(&mut guard)?;
+        if let Err(err) = self.persist_store(&mut guard) {
+            match previous_integrations {
+                Some(prev) => {
+                    guard.integrations_by_org.insert(org_id.to_owned(), prev);
+                }
+                None => {
+                    guard.integrations_by_org.remove(org_id);
+                }
+            }
+            guard.audit.retain(|entry| entry.id != audit_id);
+            return Err(err);
+        }
         Ok(updated)
     }
 }

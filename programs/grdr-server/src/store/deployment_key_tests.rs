@@ -616,3 +616,266 @@ fn proto_create_deployment_key_response_redacts_debug() {
     let formatted = format!("{resp:?}");
     assert!(!formatted.contains(secret));
 }
+
+#[tokio::test]
+async fn org_guard_and_persist_failure_roll_back_mutations_and_audit() {
+    use std::sync::atomic::Ordering;
+
+    let state = new_state();
+    let mut other_org = administrator("acc_other");
+    other_org.tenant_id = "org-other".into();
+    let kill = grdr_model::KillSwitchInput {
+        action: grdr_model::KillAction::Freeze,
+        scope: grdr_model::KillScope::Organisation,
+        target_id: "   ".into(),
+        duration_minutes: Some(5),
+        reason: "test".into(),
+    };
+    assert_eq!(
+        state
+            .set_kill_switch_as(&other_org, kill.clone())
+            .await
+            .expect_err("foreign kill switch rejected")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+    assert_eq!(
+        state
+            .update_finding(
+                "org-other",
+                "fnd-1",
+                "acc_other",
+                grdr_model::UpdateFindingInput {
+                    lifecycle: grdr_model::FindingLifecycle::Resolved,
+                    note: None,
+                },
+            )
+            .await
+            .expect_err("foreign finding rejected")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+    assert_eq!(
+        state
+            .check_integration_readiness("org-other", "idp-entra", "acc_other")
+            .await
+            .expect_err("foreign integration rejected")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+    assert_eq!(
+        state
+            .set_kill_switch_as(&administrator("   "), kill.clone())
+            .await
+            .expect_err("blank kill switch actor rejected")
+            .code,
+        grdr_model::error::CODE_INVALID_INPUT
+    );
+
+    let (finding_id, finding_before, integration_id, integration_before, audit_before) = {
+        let mut guard = state.inner.write().await;
+        let finding = grdr_model::Finding {
+            id: "fnd-rb".into(),
+            organisation: Some(DEFAULT_TENANT.into()),
+            session_id: "ses-rb".into(),
+            device_id: "dev-rb".into(),
+            device_name: "dev-rb".into(),
+            agent_name: "claude".into(),
+            class: grdr_model::FindingClass::PolicyViolation,
+            finding_class_other: None,
+            severity: grdr_model::FindingSeverity::Low,
+            lifecycle: grdr_model::FindingLifecycle::Open,
+            rule_id: Some("rule-rb".into()),
+            title: "rb".into(),
+            summary: "rb".into(),
+            target: "target-rb".into(),
+            detected_at: Timestamp::now(),
+        };
+        let fid = finding.id.clone();
+        guard.findings.push(finding);
+        let integ = grdr_model::IntegrationEntry {
+            id: "int-rb".into(),
+            name: "rb".into(),
+            provider: "entra".into(),
+            category: grdr_model::IntegrationCategory::DirectorySync,
+            state: grdr_model::IntegrationHealthState::Connected,
+            synced_users: 0,
+            last_sync_at: None,
+            credential_expires_in_days: Some(3),
+            detail: "rb".into(),
+            readiness_checks: vec![grdr_model::ReadinessCheck {
+                name: "expiry".into(),
+                passed: false,
+                detail: "before".into(),
+            }],
+        };
+        let iid = integ.id.clone();
+        guard.integrations.push(integ.clone());
+        let audits = guard.audit.len();
+        (fid, grdr_model::FindingLifecycle::Open, iid, integ, audits)
+    };
+
+    state.fail_persist.store(true, Ordering::SeqCst);
+    assert!(
+        state
+            .set_kill_switch_as(&administrator("acc_admin"), kill)
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .update_finding(
+                DEFAULT_TENANT,
+                &finding_id,
+                "acc_admin",
+                grdr_model::UpdateFindingInput {
+                    lifecycle: grdr_model::FindingLifecycle::Resolved,
+                    note: None,
+                },
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .check_integration_readiness(DEFAULT_TENANT, &integration_id, "acc_admin")
+            .await
+            .is_err()
+    );
+    state.fail_persist.store(false, Ordering::SeqCst);
+
+    let guard = state.inner.read().await;
+    assert_eq!(guard.audit.len(), audit_before);
+    assert!(!guard.kill_switch_by_org.contains_key(DEFAULT_TENANT));
+    assert_eq!(
+        guard
+            .findings
+            .iter()
+            .find(|f| f.id == finding_id)
+            .expect("finding")
+            .lifecycle,
+        finding_before
+    );
+    assert!(
+        !guard.integrations_by_org.contains_key(DEFAULT_TENANT),
+        "absent integrations_by_org entry should stay absent after rollback"
+    );
+    let _ = integration_before;
+}
+
+#[tokio::test]
+async fn operator_sync_failure_rolls_back_status_and_cleans_up_routes() {
+    use grdr_ports::operator_namespaces::OPERATOR_ORG_DEPLOYMENTS;
+
+    let state = new_state();
+    let created = state
+        .create_deployment_key(DEFAULT_TENANT, request("rollback", None))
+        .await
+        .expect("key");
+    let (revoked, prev) = state
+        .revoke_deployment_credential(DEFAULT_TENANT, &created.key.id)
+        .expect("revoke");
+    assert_eq!(revoked.status, DeploymentKeyStatus::Revoked);
+    assert_eq!(prev, DeploymentKeyStatus::Active);
+
+    state
+        .operator_plane
+        .kv
+        .fail_writes_in(Some(OPERATOR_ORG_DEPLOYMENTS));
+    assert!(
+        state
+            .restore_deployment_status(DEFAULT_TENANT, &created.key.id, DeploymentKeyStatus::Active)
+            .is_err()
+    );
+    let listed = state.deployment_keys(DEFAULT_TENANT).expect("keys");
+    assert_eq!(
+        listed
+            .iter()
+            .find(|k| k.id == created.key.id)
+            .expect("key")
+            .status,
+        DeploymentKeyStatus::Revoked,
+        "local status must revert when operator reactivation fails"
+    );
+
+    let clean_state = new_state();
+    let org = clean_state.org_id().clone();
+    let bad_index_key = format!("org_toks/{}", org.as_str());
+    clean_state
+        .operator_plane
+        .kv
+        .put(
+            OPERATOR_ORG_DEPLOYMENTS,
+            &bad_index_key,
+            crate::store::kv::Expect::Any,
+            &"not-a-vec",
+        )
+        .expect("seed corrupt index");
+    let token = "grdr_wk_step3_cleanup_token";
+    let token_hash = grdr_crypto::sha256_hex(token.as_bytes());
+    assert!(
+        clean_state
+            .operator_plane
+            .register_enrolment_token(&org, "key-cleanup", token)
+            .is_err()
+    );
+    assert!(
+        clean_state
+            .operator_plane
+            .kv
+            .get::<String>(OPERATOR_ORG_DEPLOYMENTS, &format!("tok/{token_hash}"))
+            .expect("get tok")
+            .is_none()
+    );
+    assert!(
+        clean_state
+            .operator_plane
+            .kv
+            .get::<String>(
+                OPERATOR_ORG_DEPLOYMENTS,
+                &format!("key_tok/{}/key-cleanup", org.as_str()),
+            )
+            .expect("get key_tok")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn enrolled_device_profile_filters_out_cross_org_keys() {
+    let state = new_state().with_placed_fleet_key();
+    let created = state
+        .create_deployment_key(DEFAULT_TENANT, request("owned", Some(InstallProfile::User)))
+        .await
+        .expect("key");
+    let ep = crate::device_auth_tests::TestEndpoint::named(&state, "dev-prof-iso");
+    let req = ep.endpoint_request_with_token(&state, &created.plaintext_token);
+    state
+        .enrol_endpoint(
+            &req.proof,
+            &grdr_model::TrustedKeyInfo::device_key(
+                ep.key.key_id().to_owned(),
+                ep.key.public_key_b64(),
+            ),
+            &created.plaintext_token,
+            false,
+        )
+        .expect("enrol");
+    assert_eq!(
+        state
+            .enrolled_device_profile(&ep.id)
+            .expect("profile lookup"),
+        Some(InstallProfile::User)
+    );
+    state
+        .update_credentials(|credentials| {
+            credentials.devices.get_mut(&ep.id).expect("device").org_id = "org-other".into();
+            Ok(())
+        })
+        .expect("reassign device org");
+    assert_eq!(
+        state
+            .enrolled_device_profile(&ep.id)
+            .expect("profile lookup"),
+        None
+    );
+}

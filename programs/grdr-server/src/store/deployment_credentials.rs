@@ -100,7 +100,50 @@ fn is_deployment_key_usable(key: &DeploymentKey, now: Timestamp) -> bool {
         && key.used_count < key.max_uses
 }
 
+fn device_install_profile(
+    credentials: &super::device_credentials::DeviceCredentials,
+    device: &DeviceCredential,
+) -> Option<grdr_model::InstallProfile> {
+    match &device.issuer {
+        CredentialIssuer::DeploymentKey(id) => credentials
+            .deployment_keys
+            .get(id)
+            .filter(|entry| entry.org_id == device.org_id)
+            .map(|entry| entry.key.install_profile),
+        CredentialIssuer::EnrolmentRule(_) => Some(grdr_model::InstallProfile::Protected),
+    }
+}
+
+fn rollback_failure(op_err: &CodedError, undo_err: &CodedError, action: &str) -> CodedError {
+    tracing::error!(
+        error = %op_err.code,
+        rollback = %undo_err.code,
+        action,
+        "local deployment credential rollback failed after operator sync error"
+    );
+    CodedError::new(
+        op_err.code.clone(),
+        format!(
+            "{} Rolling back {action} also failed ({}).",
+            op_err.message, undo_err.message
+        ),
+        "Check server storage and review deployment keys before retrying.",
+    )
+}
+
 impl AppState {
+    pub(super) fn require_store_org(&self, org_id: &str, action: &str) -> Result<(), CodedError> {
+        ensure_tenant_realm(org_id)?;
+        if org_id != self.org_id().as_str() {
+            return Err(CodedError::new(
+                grdr_model::error::CODE_INVALID_INPUT,
+                format!("{action} is allowed only in the organisation that owns this store."),
+                "Run the action from that organisation's console.",
+            ));
+        }
+        Ok(())
+    }
+
     /// The stored form of an enrolment key: a digest keyed by the server's own digest secret, so
     /// a copy of the credential store does not let anyone test guesses offline.
     pub(super) fn enrolment_key_digest(&self, token: &str) -> String {
@@ -127,14 +170,7 @@ impl AppState {
         token: &str,
         allow_existing_digest: bool,
     ) -> Result<(), CodedError> {
-        ensure_tenant_realm(org_id)?;
-        if org_id != self.org_id().as_str() {
-            return Err(CodedError::new(
-                grdr_model::error::CODE_INVALID_INPUT,
-                "Deployment keys are issued only in the organisation that owns this store.",
-                "Issue the key from that organisation's console.",
-            ));
-        }
+        self.require_store_org(org_id, "Deployment key issuance")?;
         let token_digest = self.enrolment_key_digest(token);
         let inserted = self.update_credentials(|credentials| {
             let digest_exists = credentials
@@ -175,14 +211,23 @@ impl AppState {
                     .register_enrolment_token(self.org_id(), &key.id, token)
         {
             if let Err(revert_err) = self.update_credentials(|credentials| {
-                credentials.deployment_keys.remove(&key.id);
+                let matches = credentials
+                    .deployment_keys
+                    .get(&key.id)
+                    .is_some_and(|entry| {
+                        entry.org_id == org_id
+                            && crate::auth::constant_time_eq(&entry.token_digest, &token_digest)
+                    });
+                if matches {
+                    credentials.deployment_keys.remove(&key.id);
+                }
                 Ok(())
             }) {
-                tracing::warn!(
-                    code = %revert_err.code,
-                    key_id = %key.id,
-                    "Could not roll back local deployment credential after operator registration failed"
-                );
+                return Err(rollback_failure(
+                    &err,
+                    &revert_err,
+                    "deployment key registration",
+                ));
             }
             return Err(err);
         }
@@ -206,7 +251,7 @@ impl AppState {
                 Ok(None)
             }
         })?;
-        if removed.is_some() {
+        if removed.is_some() && org_id == self.org_id().as_str() {
             self.operator_plane
                 .remove_enrolment_token(self.org_id(), id)?;
         }
@@ -286,23 +331,18 @@ impl AppState {
             entry.key.status = DeploymentKeyStatus::Revoked;
             Ok((entry.key.clone(), previous))
         })?;
-        if let Err(err) = self
-            .operator_plane
-            .unregister_enrolment_token(self.org_id(), id)
+        if org_id == self.org_id().as_str()
+            && let Err(err) = self
+                .operator_plane
+                .unregister_enrolment_token(self.org_id(), id)
         {
-            if let Err(revert_err) = self.update_credentials(|credentials| {
-                if let Some(entry) = credentials.deployment_keys.get_mut(id) {
-                    entry.key.status = previous;
-                }
-                Ok(())
-            }) {
-                tracing::warn!(
-                    code = %revert_err.code,
-                    key_id = %id,
-                    "Could not restore deployment key status after operator removal failed"
-                );
-            }
-            return Err(err);
+            return Err(self.revert_key_status_or_report(
+                org_id,
+                id,
+                previous,
+                err,
+                "deployment key revocation",
+            ));
         }
         Ok((updated, previous))
     }
@@ -314,44 +354,91 @@ impl AppState {
         status: DeploymentKeyStatus,
     ) -> Result<(), CodedError> {
         ensure_tenant_realm(org_id)?;
-        let found = self.update_credentials(|credentials| {
+        let previous_status = self.update_credentials(|credentials| {
             let Some(entry) = credentials
                 .deployment_keys
                 .get_mut(id)
                 .filter(|entry| entry.org_id == org_id)
             else {
-                return Ok(false);
+                return Ok(None);
             };
+            let prev = entry.key.status;
             entry.key.status = status;
-            Ok(true)
+            Ok(Some(prev))
         })?;
-        if found {
-            if status == DeploymentKeyStatus::Active {
+        if let Some(prev) = previous_status
+            && org_id == self.org_id().as_str()
+        {
+            let sync = if status == DeploymentKeyStatus::Active {
                 self.operator_plane
-                    .reactivate_enrolment_token(self.org_id(), id)?;
+                    .reactivate_enrolment_token(self.org_id(), id)
             } else {
                 self.operator_plane
-                    .unregister_enrolment_token(self.org_id(), id)?;
+                    .unregister_enrolment_token(self.org_id(), id)
+            };
+            if let Err(err) = sync {
+                return Err(self.revert_key_status_or_report(
+                    org_id,
+                    id,
+                    prev,
+                    err,
+                    "deployment key status restore",
+                ));
             }
         }
         Ok(())
     }
 
+    fn revert_key_status_or_report(
+        &self,
+        org_id: &str,
+        id: &str,
+        previous: DeploymentKeyStatus,
+        err: CodedError,
+        action: &str,
+    ) -> CodedError {
+        match self.update_credentials(|credentials| {
+            if let Some(entry) = credentials
+                .deployment_keys
+                .get_mut(id)
+                .filter(|entry| entry.org_id == org_id)
+            {
+                entry.key.status = previous;
+            }
+            Ok(())
+        }) {
+            Ok(()) => err,
+            Err(revert_err) => rollback_failure(&err, &revert_err, action),
+        }
+    }
+
+    pub(super) fn verify_enrolled_endpoint_with_profile(
+        &self,
+        proof: &DeviceRequestProof,
+    ) -> Result<(TrustedKeyInfo, Option<grdr_model::InstallProfile>), CodedError> {
+        let credentials = self.credentials()?;
+        let device = credentials
+            .devices
+            .get(&proof.device_id)
+            .ok_or_else(super::device_credentials::not_enrolled)?;
+        require_issuing_key(&credentials.deployment_keys, device)?;
+        device.authenticate(proof)?;
+        Ok((
+            device.key.clone(),
+            device_install_profile(&credentials, device),
+        ))
+    }
+
+    #[cfg(test)]
     pub(super) fn enrolled_device_profile(
         &self,
         device_id: &str,
     ) -> Result<Option<grdr_model::InstallProfile>, CodedError> {
         let credentials = self.credentials()?;
-        let Some(device) = credentials.devices.get(device_id) else {
-            return Ok(None);
-        };
-        Ok(match &device.issuer {
-            CredentialIssuer::DeploymentKey(id) => credentials
-                .deployment_keys
-                .get(id)
-                .map(|entry| entry.key.install_profile),
-            CredentialIssuer::EnrolmentRule(_) => Some(grdr_model::InstallProfile::Protected),
-        })
+        Ok(credentials
+            .devices
+            .get(device_id)
+            .and_then(|device| device_install_profile(&credentials, device)))
     }
 
     pub(crate) fn verify_active_deployment_token(

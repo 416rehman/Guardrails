@@ -148,7 +148,7 @@ impl AppState {
         actor: &str,
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
-        super::device_credentials::ensure_tenant_realm(org_id)?;
+        self.require_store_org(org_id, "Finding update")?;
         let actor = super::connect::require_non_empty_actor(actor, "Finding update")?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
@@ -175,14 +175,16 @@ impl AppState {
                     "Refresh Respond to reload findings.",
                 ));
             };
+            let previous_lifecycle = item.lifecycle;
             item.lifecycle = input.lifecycle;
             let updated = item.clone();
+            let audit_id = format!("aud_{}", Uuid::now_v7().simple());
             guard.audit.insert(
                 0,
                 AuditEntry {
                     organisation: Some(org_id.to_owned()),
                     policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    id: audit_id.clone(),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
                     actor: actor.to_owned(),
@@ -200,7 +202,13 @@ impl AppState {
                     target: updated.id.clone(),
                 },
             );
-            self.persist_store(&mut guard)?;
+            if let Err(err) = self.persist_store(&mut guard) {
+                if let Some(item) = guard.findings.get_mut(idx) {
+                    item.lifecycle = previous_lifecycle;
+                }
+                guard.audit.retain(|entry| entry.id != audit_id);
+                return Err(err);
+            }
             updated
         };
 
@@ -220,14 +228,16 @@ impl AppState {
         mut input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
         let org_id = auth.tenant_id.as_str();
-        if input.scope == KillScope::Organisation && input.target_id.is_empty() {
+        self.require_store_org(org_id, "Kill switch update")?;
+        let actor =
+            super::connect::require_non_empty_actor(&auth.principal_id, "Kill switch update")?;
+        if input.scope == KillScope::Organisation && input.target_id.trim().is_empty() {
             input.target_id = org_id.to_owned();
         }
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let target_id = input.target_id.clone();
         let scope = input.scope;
-        let actor = auth.principal_id.clone();
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
             KillAction::Freeze => {
@@ -282,6 +292,8 @@ impl AppState {
                     ));
                 }
             }
+            let previous_kill = guard.kill_switch_by_org.get(org_id).cloned();
+            let audit_id = format!("aud_{}", Uuid::now_v7().simple());
             guard
                 .kill_switch_by_org
                 .insert(org_id.to_owned(), next.clone());
@@ -290,7 +302,7 @@ impl AppState {
                 AuditEntry {
                     organisation: Some(org_id.to_owned()),
                     policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    id: audit_id.clone(),
                     timestamp: now,
                     kind: "kill_switch.updated".into(),
                     actor,
@@ -298,7 +310,18 @@ impl AppState {
                     target: "kill-switch".into(),
                 },
             );
-            self.persist_store(&mut guard)?;
+            if let Err(err) = self.persist_store(&mut guard) {
+                match previous_kill {
+                    Some(prev) => {
+                        guard.kill_switch_by_org.insert(org_id.to_owned(), prev);
+                    }
+                    None => {
+                        guard.kill_switch_by_org.remove(org_id);
+                    }
+                }
+                guard.audit.retain(|entry| entry.id != audit_id);
+                return Err(err);
+            }
             auth.mark_confirm_audit_recorded();
         }
 

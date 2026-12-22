@@ -65,14 +65,18 @@ impl OperatorPlaneState {
         })
     }
 
-    fn store_enrolment_token_route(&self, org: &OrgId, token_hash: &str) -> Result<(), CodedError> {
+    fn store_enrolment_token_route(
+        &self,
+        org: &OrgId,
+        token_hash: &str,
+    ) -> Result<bool, CodedError> {
         let org_str = org.as_str().to_owned();
         let tok_key = token_org_key(token_hash);
         match self
             .kv
             .put(OPERATOR_ORG_DEPLOYMENTS, &tok_key, Expect::Absent, &org_str)
         {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(KvError::Mismatch { .. }) => {
                 let current = self
                     .kv
@@ -85,10 +89,39 @@ impl OperatorPlaneState {
                         "Generate a fresh deployment key.",
                     ));
                 }
-                Ok(())
+                Ok(false)
             }
             Err(err) => Err(kv_error(err)),
         }
+    }
+
+    fn cleanup_enrolment_token_route(
+        &self,
+        org: &OrgId,
+        token_hash: &str,
+        created_tok: bool,
+        key_id: &str,
+    ) -> Option<String> {
+        let mut failures = Vec::new();
+        if let Err(err) = self
+            .kv
+            .delete(OPERATOR_ORG_DEPLOYMENTS, &key_token_key(org, key_id))
+        {
+            failures.push(format!("key_tok cleanup failed: {}", kv_error(err).message));
+        }
+        if created_tok {
+            let tok_key = token_org_key(token_hash);
+            match self.kv.get::<String>(OPERATOR_ORG_DEPLOYMENTS, &tok_key) {
+                Ok(Some(existing)) if existing.value == org.as_str() => {
+                    if let Err(err) = self.kv.delete(OPERATOR_ORG_DEPLOYMENTS, &tok_key) {
+                        failures.push(format!("tok cleanup failed: {}", kv_error(err).message));
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => failures.push(format!("tok lookup failed: {}", kv_error(err).message)),
+            }
+        }
+        (!failures.is_empty()).then(|| failures.join("; "))
     }
 
     pub(crate) fn register_enrolment_token(
@@ -98,23 +131,31 @@ impl OperatorPlaneState {
         token: &str,
     ) -> Result<(), CodedError> {
         let token_hash = sha256_hex(token.as_bytes());
-        self.store_enrolment_token_route(org, &token_hash)?;
-        self.kv
+        let created_tok = self.store_enrolment_token_route(org, &token_hash)?;
+        let entry = KeyTokenRef {
+            key_id: key_id.to_owned(),
+            token_hash: token_hash.clone(),
+        };
+        let step = self
+            .kv
             .put(
                 OPERATOR_ORG_DEPLOYMENTS,
                 &key_token_key(org, key_id),
                 Expect::Any,
                 &token_hash,
             )
-            .map_err(kv_error)?;
-        let entry = KeyTokenRef {
-            key_id: key_id.to_owned(),
-            token_hash,
-        };
-        self.update_org_index(&org_tokens_key(org), |items: &mut Vec<KeyTokenRef>| {
-            items.retain(|existing| existing.key_id != entry.key_id);
-            items.push(entry.clone());
-        })
+            .map_err(kv_error)
+            .and_then(|_| {
+                self.update_org_index(&org_tokens_key(org), |items: &mut Vec<KeyTokenRef>| {
+                    items.retain(|existing| existing.key_id != entry.key_id);
+                    items.push(entry.clone());
+                })
+            });
+        if let Err(err) = step {
+            let cleanup = self.cleanup_enrolment_token_route(org, &token_hash, created_tok, key_id);
+            return Err(with_cleanup_note(err, cleanup));
+        }
+        Ok(())
     }
 
     pub(crate) fn unregister_enrolment_token(
@@ -156,6 +197,7 @@ impl OperatorPlaneState {
             return Ok(());
         };
         self.store_enrolment_token_route(org, &stored.value)
+            .map(drop)
     }
 
     pub(crate) fn remove_enrolment_token(
@@ -411,6 +453,20 @@ impl OperatorPlaneState {
         self.kv
             .delete(OPERATOR_ORG_DEPLOYMENTS, index_key)
             .map_err(kv_error)
+    }
+}
+
+fn with_cleanup_note(err: CodedError, cleanup: Option<String>) -> CodedError {
+    match cleanup {
+        Some(detail) => {
+            tracing::error!(code = %err.code, detail, "enrolment token route cleanup failed");
+            CodedError::new(
+                err.code,
+                format!("{} Cleanup also failed ({detail}).", err.message),
+                err.next_step,
+            )
+        }
+        None => err,
     }
 }
 
