@@ -215,6 +215,7 @@ GRDR-DAEM-0021 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/peer_
 GRDR-DAEM-0022 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/decision.rs" }
 GRDR-DAEM-0023 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/browser_host.rs" }
 GRDR-DAEM-0025 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/cli_args.rs" }
+GRDR-DAEM-0028 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/fleet_root.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
@@ -493,6 +494,18 @@ GRDR-LSTORE-0017 = { owner = "grdr-store-local", file = "crates/grdr-store-local
 GRDR-LSTORE-0018 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
 GRDR-LSTORE-0019 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
 GRDR-LSTORE-0020 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/session_spill.rs" }
+GRDR-LSTORE-0021 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0022 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0023 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0024 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0025 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0026 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0027 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0028 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0029 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0030 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0031 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0032 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
 GRDR-MACSENS-0001 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0002 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0003 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
@@ -745,6 +758,7 @@ GRDR-UPLINK-0014 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/err
 GRDR-UPLINK-0015 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0016 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0017 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
+GRDR-UPLINK-0018 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs", shared_with = ["grdr-daemon"] }
 GRDR-WIN-0001 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_discovery.rs" }
 GRDR-WIN-0002 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_process_parse.rs" }
 GRDR-WINSENS-0001 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs" }

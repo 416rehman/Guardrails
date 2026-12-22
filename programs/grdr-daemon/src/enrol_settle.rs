@@ -228,26 +228,35 @@ fn next_record(record: DeviceLifecycleState, terms: &DeviceEnrolment, history: u
                 history_preserved_entries,
                 project_root_fingerprint,
                 deployment_root_fingerprint,
+                previous,
                 fleet_trust,
                 ..
             },
             admission,
-        ) => Next::Write(Box::new(DeviceLifecycleState::Enrolled {
-            server_url,
-            profile,
-            capture_level,
-            local_org_alias,
-            server_org_id: terms.org_id.clone(),
-            readers: terms.readers.clone(),
-            locked_rules: terms.locked_rules.clone(),
-            admission,
-            backfill_audit,
-            history_preserved_entries,
-            joined_at: now_wall(),
-            project_root_fingerprint,
-            deployment_root_fingerprint,
-            fleet_trust,
-        })),
+        ) => {
+            let deployment_root_fingerprint = deployment_root_fingerprint.or_else(|| {
+                previous
+                    .as_deref()
+                    .and_then(crate::fleet_root::record_deployment_root_fp)
+                    .map(str::to_owned)
+            });
+            Next::Write(Box::new(DeviceLifecycleState::Enrolled {
+                server_url,
+                profile,
+                capture_level,
+                local_org_alias,
+                server_org_id: terms.org_id.clone(),
+                readers: terms.readers.clone(),
+                locked_rules: terms.locked_rules.clone(),
+                admission,
+                backfill_audit,
+                history_preserved_entries,
+                joined_at: now_wall(),
+                project_root_fingerprint,
+                deployment_root_fingerprint,
+                fleet_trust,
+            }))
+        }
         (
             DeviceLifecycleState::Enrolled {
                 server_url,

@@ -263,6 +263,18 @@ wal_bytes_per_event_max = 1536
 archive_lag_p99_s = 120
 row_group_max_rows = 131072
 segment_max_bytes = 67108864
+segment_max_rows = 4194304
+zstd_level = 3
+bloom_filter_fpp = 0.01
+bloom_filter_min_rows = 10000
+query_memory_bytes = 268435456
+query_prefetch_batches = 2
+query_batch_rows = 8192
+read_merge_gap_bytes = 65536
+query_default_rows = 1000
+query_max_rows = 100000
+query_max_group_by_keys = 8
+compaction_merge_buffer_rows = 262144
 
 [server.relational]
 transaction_life_ms = 5000
@@ -754,6 +766,16 @@ min_attribution_grade_session_exclusive = 1
 min_attribution_grade_shared_host = 2
 min_attribution_grade_multiplexer = 3
 
+[endpoint.attribution]
+min_precision_bp = 9900
+max_undetermined_bp = 500
+min_agent_recall_bp = 9500
+min_tool_binding_bp = 9800
+min_influenced_recall_bp = 9000
+max_bind_latency_p99_ms = 2500
+min_runs_per_family = 20
+max_candidate_sessions = 3
+
 [endpoint.sandbox]
 floor_pubkey_max_bytes = 512
 seccomp_denied_rules_max = 64
@@ -941,6 +963,13 @@ attempt_workload_field_bytes = 512
 # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
 [docs]
 max_site_versions = 6
+
+# Local workspace snapshot store: copy-on-first-write prior content, freeze and restore (docs/design/16 section 9).
+[workspace_baseline]
+file_max_bytes = 33554432
+files_max = 262144
+snapshot_max_bytes = 1073741824
+manifest_max_bytes = 134217728
 
 # The project TUF metadata a release signs and publishes (docs/design/22-transport-fleet-and-updates.md
 # sections 6.1 and 6.4).

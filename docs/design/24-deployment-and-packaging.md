@@ -707,7 +707,7 @@ Above the `ha` ceiling a self-hoster runs `distributed` once its load test (S-24
   - (c) In a namespace with failing DNS and the clock 3 years ahead, these pass for every artefact: `grdr verify-artefact` (verifies the Sigstore bundle against a `trusted_root.json` pinned by `--trusted-root-sha256` or a verified TUF target, the release identity from `dist.toml [signing]`, and, with `--tuf-root`, a root pinned by `--expected-root-fingerprint`), `cosign verify-blob` with the bundle and trusted root, `cosign verify` against the internal registry, and `gh attestation verify --bundle --custom-trusted-root`. 35's forgery cases are rejected, and a bundle without an inclusion proof is rejected, not looked up.
 
 **E9 FIPS**
-- 24-19 `fips` variant for Linux packages, the server image (`<v>-fips`) and the Windows MSI. Requires: SP-24-2. Accept: the SBOM names the bound module and the docs claim validation only when that version holds an active certificate for the environment (03 §8); macOS ships no FIPS claim.
+- 24-19 `fips` variant for Linux packages, the server image (`<v>-fips`) and the Windows MSI. Requires: SP-24-2. Accept: the SBOM names the bound module and the docs claim validation only when that version holds an active certificate for the environment (03 §8); macOS ships no FIPS claim, and lake Parquet modular encryption (`parquet` 60.2.0 `encryption` feature, hardcoded to `ring::aead`) is explicitly excluded from FIPS claims until upstream exposes a cipher provider hook or `grdr-lake` adds an AWS-LC-backed encryption layer.
 
 **E10 Lifecycle and portability**
 - 24-20 LTS branch tooling, patch backports, channel publication. Accept: a security fix lands on all patched lines within seven days in a drill.
@@ -738,6 +738,7 @@ Above the `ha` ceiling a self-hoster runs `distributed` once its load test (S-24
 | Windows ARM64 runner coverage and ASR prevalence rule blocking fresh release binaries (l04) | Risk | Tier A Defender runs on ARM64 runners; publisher-based exclusions in the coexistence pack; measure in S-04 |
 | Helm 3 security support ends 2026-11-11 while AWS validates on Helm 3.19+ | Risk | Dual-render rule; drop Helm 3 from tests when AWS's validator moves |
 | SeaweedFS versioning | Unverified (20) | S-02 probe; without it SeaweedFS is untested for `ha` |
+| Lake Parquet modular encryption in FIPS builds | Open | `parquet` 60.2.0 `encryption` feature hardcodes `ring::aead` with `pub(crate)` cipher traits and no provider hook; FIPS validation claims exclude lake Parquet page/footer encryption until upstream adds a pluggable provider or `grdr-lake` wraps objects with `grdr-crypto` |
 | Lab MDM server choice | Open | Pick a free, self-hostable MDM (for example Fleet or NanoMDM) run on a tier B machine; it needs Apple user-approved MDM for system-extension payloads, which requires an Apple push certificate for the MDM server: verify it can be obtained without a paid account |
 | Whether to list on marketplaces before a hosted offer | External precondition | Each listing needs a marketplace account in Loonaro's name; recommendation: free listings only once 24-23's preconditions hold |
 

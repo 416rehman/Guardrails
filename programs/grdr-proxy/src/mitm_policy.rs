@@ -17,7 +17,6 @@ use grdr_llm_proto::providers::{
 };
 use grdr_llm_proto::schema::ProviderSchemaRegistry;
 use grdr_llm_proto::strict_json::{MAX_JSON_DEPTH, parse_strict_json_bytes};
-use grdr_model::eval::ObligationKind;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
@@ -225,11 +224,9 @@ pub(crate) async fn evaluate_and_prepare_mitm_request<C: ProxyDecisionClient + '
     if final_verdict == Verdict::Allow
         && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
             || receipt.reason.contains("obligation:snapshot"))
-        && let Err((rule_code, detail)) = state
-            .controls
-            .lock()
-            .await
-            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
+        && let Err((rule_code, detail)) =
+            crate::egress_controls::enforce_snapshot_for_state(state, &live_reg.session_id, &[])
+                .await
     {
         return Err(ProxyError::PolicyDenied(format!("{rule_code}: {detail}")));
     }

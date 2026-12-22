@@ -85,6 +85,7 @@ pub use slots::{
 };
 pub use tuf::UpdateTrust;
 pub use tuf_artifact::{TargetArtifact, TargetSubject};
+pub use tuf_helpers::{verify_deployment_fleet_key, verify_deployment_root};
 pub use tuf_rotation::roles_to_reset;
 pub use tuf_types::{
     FreshnessEvaluation, FreshnessStatement, PackKind, RootKeyRole, RootMetadata,

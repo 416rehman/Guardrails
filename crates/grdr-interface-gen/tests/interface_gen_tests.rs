@@ -430,3 +430,75 @@ fn rejects_duplicate_icon_notification_and_locale_entries() -> TestResult {
     fs::remove_dir_all(&temp_root)?;
     Ok(())
 }
+
+fn without_entry(text: &str, id: &str) -> String {
+    let heading = format!("[\"{id}\"]");
+    text.split("\n\n")
+        .filter(|block| !block.trim_start().starts_with(&heading))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+#[test]
+fn health_codes_need_language_tokens_in_every_shipped_language() -> TestResult {
+    let root = workspace_root()?;
+    let temp_root =
+        std::env::temp_dir().join(format!("grdr-interface-gen-health-{}", std::process::id()));
+    if temp_root.exists() {
+        fs::remove_dir_all(&temp_root)?;
+    }
+    copy_interface_inputs(&root, &temp_root)?;
+    let strings = temp_root.join("contracts/interface/strings");
+    let source_path = strings.join("src/health.mf2.toml");
+    let source = fs::read_to_string(&source_path)?;
+
+    let untranslated = strings.join("tr/ja-JP/health.mf2.toml");
+    let translated = fs::read_to_string(&untranslated)?;
+    fs::write(
+        &untranslated,
+        without_entry(&translated, "health.poll_failed.fix"),
+    )?;
+    let Err(err) = load_interface_bundle(&temp_root) else {
+        return Err("must reject a health token with no translation".into());
+    };
+    ensure(
+        err.to_string()
+            .contains("'health.poll_failed.fix' has no translation"),
+        format!("unexpected error: {err}"),
+    )?;
+    fs::write(&untranslated, translated)?;
+
+    fs::write(
+        &source_path,
+        format!(
+            "{source}\n[\"health.unregistered_code.meaning\"]\ndesc = \"Unregistered\"\nmax = 40\nrisk = \"normal\"\nmsg = \"Unregistered\"\n"
+        ),
+    )?;
+    let Err(err) = load_interface_bundle(&temp_root) else {
+        return Err("must reject a token for an unregistered health code".into());
+    };
+    ensure(
+        err.to_string()
+            .contains("schema/health.toml does not register"),
+        format!("unexpected error: {err}"),
+    )?;
+    fs::write(&source_path, &source)?;
+
+    let id = "health.poll_failed.cause";
+    fs::write(&source_path, without_entry(&source, id))?;
+    for locale in ["ar", "de-DE", "es-ES", "fr-FR", "ja-JP"] {
+        let path = strings.join(format!("tr/{locale}/health.mf2.toml"));
+        fs::write(&path, without_entry(&fs::read_to_string(&path)?, id))?;
+    }
+    let Err(err) = load_interface_bundle(&temp_root) else {
+        return Err("must reject a health code with no token".into());
+    };
+    ensure(
+        err.to_string()
+            .contains("health code 'poll_failed' has no language token"),
+        format!("unexpected error: {err}"),
+    )?;
+
+    fs::remove_dir_all(&temp_root)?;
+    Ok(())
+}

@@ -64,6 +64,7 @@ The commands above exist and have tests. `scan`, `doctor`, `check`, `hook` and `
 ## Limits
 
 - `check`, `status`, `run` and `mcp-proxy` talk to the local service over its peer-verified local socket or named pipe, never HTTP. `--endpoint` (or `GRDR_LOCAL_ENDPOINT` for `status`, `GRDR_DECIDE_ENDPOINT` for the rest) names another local socket or pipe; an `http://` or `https://` address is refused with exit code 2, and the Protected profile refuses any override. When nothing answers, `check` uses the built-in Essentials rules and prints `offline-essentials` as the source; `status` exits 5.
+- `status` lists each sensor below full coverage with what is wrong, why and what to check, in your language (`GRDR_LOCALE`, then the usual `LC_*` and `LANG` variables, then the system language). `doctor` names the same sensors in its daemon section. `status --json` and `doctor --json` carry the stable condition and reason codes (`sensor-reduced` or `sensor-unavailable`, and a reason such as `ring_buffer_not_attached`), never translated text. See [Restore sensor coverage](../../docs/runbooks/sensor-coverage.md).
 - Exit codes follow `contracts/interface/cli.toml`: `check` exits 0 for Allow, 1 for any other verdict, 2 for invalid usage, 4 when refused, and 5 when the Protected service is unreachable.
 - `hook install` previews by default and only changes files with `--apply`.
 

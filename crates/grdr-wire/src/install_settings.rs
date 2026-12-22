@@ -25,6 +25,12 @@ use crate::peer_auth::Profile;
 pub(crate) const MAX_INSTALL_CONFIG_BYTES: usize = 65_536;
 pub(crate) const PROJECT_ROOT_FILENAME: &str = "project-root.json";
 const DEPLOYMENT_ROOT_FILENAME: &str = "deployment-root.json";
+
+/// Canonical path to the pinned deployment TUF root metadata under `data_dir`.
+#[must_use]
+pub fn deployment_root_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(DEPLOYMENT_ROOT_FILENAME)
+}
 const INSTALL_TOML_FILENAME: &str = "install.toml";
 const CONFIG_DROPIN_DIR: &str = "config.d";
 const CONFIG_DROPIN_EXTENSION: &str = "toml";
@@ -449,7 +455,7 @@ pub fn resolve_update_environment_with_dist_keyring(
     } else {
         None
     };
-    let dep_candidate = data_dir.join(DEPLOYMENT_ROOT_FILENAME);
+    let dep_candidate = deployment_root_path(data_dir);
     let deployment_root_path = is_existing_regular_file(&dep_candidate).then_some(dep_candidate);
     let max_keyring_bytes = grdr_schema::limits::load_embedded_limits()
         .ok()
