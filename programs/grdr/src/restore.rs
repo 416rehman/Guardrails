@@ -27,9 +27,9 @@ use crate::cli_ops::emit_cli_err;
 use crate::cli_term::{ExitStatusCode, TermKit};
 use glob::PathGlob;
 use store::{
-    DEFAULT_EXCLUDED, DiskManifest, RESTORES_DIR, RestoreError, baseline_err_to_restore, cli_err,
-    find_session_snapshot, has_excluded_component, read_lifecycle, read_manifest,
-    resolve_store_dir, validate_session_id,
+    DEFAULT_EXCLUDED, DiskLifecycle, DiskManifest, RESTORES_DIR, RestoreError,
+    baseline_err_to_restore, cli_err, find_session_snapshot, has_excluded_component,
+    read_lifecycle, read_manifest, resolve_store_dir, validate_session_id,
 };
 
 const COMMAND_TYPE: &str = "restore";
@@ -135,52 +135,62 @@ fn execute_restore(args: &RestoreArgs) -> Result<RestoreOutput, RestoreError> {
         .map_err(baseline_err_to_restore)?;
 
     let mut froze_snapshot = false;
+    let mut needs_lifecycle_reload = false;
     if snapshot.lifecycle.is_recording() {
         match store.freeze(&snapshot.snapshot_id) {
-            Ok(_) => froze_snapshot = true,
-            Err(BaselineError::WrongState { actual, .. }) if actual != "recording" => {}
+            Ok(_) => {
+                froze_snapshot = true;
+                needs_lifecycle_reload = !globs.is_empty();
+            }
+            Err(BaselineError::WrongState { actual, .. }) if actual != "recording" => {
+                needs_lifecycle_reload = !globs.is_empty();
+            }
             Err(err) => return Err(baseline_err_to_restore(err)),
         }
     }
 
-    let lifecycle = read_lifecycle(&snapshot.dir, limits.manifest_max_bytes)?;
-    let manifest = read_manifest(&snapshot.dir, limits.manifest_max_bytes)?;
-    let changed_keys: Vec<String> = lifecycle
-        .changes()
-        .map(|changes| changes.keys().cloned().collect())
-        .unwrap_or_default();
-
-    let (targets, skipped_paths) = match select_targets(
-        &globs,
-        &changed_keys,
-        &manifest,
-        &snapshot.snapshot_id,
-        froze_snapshot,
-    )? {
-        TargetSelection::All => (Vec::new(), Vec::new()),
-        TargetSelection::Selected {
-            targets,
-            skipped_paths,
-        } => (targets, skipped_paths),
-        TargetSelection::MatchedUnchanged {
-            matched_count,
-            skipped_paths,
-        } => {
-            return Ok(RestoreOutput {
-                session_id: args.session.clone(),
-                snapshot_id: snapshot.snapshot_id,
-                receipt_id: None,
-                receipt_path: None,
-                froze_snapshot,
-                snapshot_state: lifecycle.name().to_owned(),
-                complete: true,
-                restored: Vec::new(),
-                unchanged: matched_count,
-                changed_after_freeze: Vec::new(),
-                not_restorable: Vec::new(),
+    let (targets, skipped_paths) = if globs.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let lifecycle = resolve_lifecycle(snapshot.lifecycle, needs_lifecycle_reload, || {
+            read_lifecycle(&snapshot.dir, limits.manifest_max_bytes)
+        })?;
+        let changed_keys: Vec<String> = lifecycle
+            .changes()
+            .map(|changes| changes.keys().cloned().collect())
+            .unwrap_or_default();
+        match select_targets(
+            &globs,
+            &changed_keys,
+            &snapshot.snapshot_id,
+            froze_snapshot,
+            || read_manifest(&snapshot.dir, limits.manifest_max_bytes),
+        )? {
+            TargetSelection::All => (Vec::new(), Vec::new()),
+            TargetSelection::Selected {
+                targets,
                 skipped_paths,
-                verified_digest_sha256: String::new(),
-            });
+            } => (targets, skipped_paths),
+            TargetSelection::MatchedUnchanged {
+                matched_count,
+                skipped_paths,
+            } => {
+                return Ok(RestoreOutput {
+                    session_id: args.session.clone(),
+                    snapshot_id: snapshot.snapshot_id,
+                    receipt_id: None,
+                    receipt_path: None,
+                    froze_snapshot,
+                    snapshot_state: lifecycle.name().to_owned(),
+                    complete: true,
+                    restored: Vec::new(),
+                    unchanged: matched_count,
+                    changed_after_freeze: Vec::new(),
+                    not_restorable: Vec::new(),
+                    skipped_paths,
+                    verified_digest_sha256: String::new(),
+                });
+            }
         }
     };
 
@@ -233,12 +243,24 @@ fn parse_globs(raw_paths: &[String]) -> Result<Vec<PathGlob>, RestoreError> {
     Ok(globs)
 }
 
+fn resolve_lifecycle(
+    existing: DiskLifecycle,
+    needs_reload: bool,
+    load_lifecycle: impl FnOnce() -> Result<DiskLifecycle, RestoreError>,
+) -> Result<DiskLifecycle, RestoreError> {
+    if needs_reload {
+        load_lifecycle()
+    } else {
+        Ok(existing)
+    }
+}
+
 fn select_targets(
     globs: &[PathGlob],
     changed_keys: &[String],
-    manifest: &DiskManifest,
     snapshot_id: &str,
     froze_snapshot: bool,
+    load_manifest: impl FnOnce() -> Result<DiskManifest, RestoreError>,
 ) -> Result<TargetSelection, RestoreError> {
     if globs.is_empty() {
         return Ok(TargetSelection::All);
@@ -260,6 +282,7 @@ fn select_targets(
             skipped_paths,
         });
     }
+    let manifest = load_manifest()?;
     let matched_unchanged = manifest
         .files
         .keys()
@@ -352,5 +375,71 @@ fn print_human_report(output: &RestoreOutput, plain: bool) {
         println!("Receipt: {}", sanitize_untrusted_text(receipt_path));
     } else {
         println!("Receipt: (none written; matched files already match the snapshot)");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn lazy_reads_skip_manifest_and_lifecycle_when_unneeded() {
+        let loaded_lifecycle = Cell::new(0usize);
+        let frozen = DiskLifecycle::Frozen {
+            changes: BTreeMap::new(),
+        };
+        let kept = resolve_lifecycle(frozen, false, || {
+            loaded_lifecycle.set(loaded_lifecycle.get() + 1);
+            Ok(DiskLifecycle::Recording)
+        });
+        assert!(kept.is_ok());
+        assert_eq!(loaded_lifecycle.get(), 0);
+
+        let reloaded = resolve_lifecycle(DiskLifecycle::Recording, true, || {
+            loaded_lifecycle.set(loaded_lifecycle.get() + 1);
+            Ok(DiskLifecycle::Frozen {
+                changes: BTreeMap::new(),
+            })
+        });
+        assert!(reloaded.is_ok());
+        assert_eq!(loaded_lifecycle.get(), 1);
+
+        let loaded_manifest = Cell::new(0usize);
+        let all = select_targets(&[], &["a.txt".to_owned()], "wb_1", false, || {
+            loaded_manifest.set(loaded_manifest.get() + 1);
+            Ok(DiskManifest {
+                files: BTreeMap::new(),
+            })
+        });
+        assert!(matches!(all, Ok(TargetSelection::All)));
+        assert_eq!(loaded_manifest.get(), 0);
+
+        let globs = [PathGlob::parse("a.txt").unwrap()];
+        let selected = select_targets(&globs, &["a.txt".to_owned()], "wb_1", false, || {
+            loaded_manifest.set(loaded_manifest.get() + 1);
+            Ok(DiskManifest {
+                files: BTreeMap::new(),
+            })
+        });
+        assert!(matches!(selected, Ok(TargetSelection::Selected { .. })));
+        assert_eq!(loaded_manifest.get(), 0);
+
+        let unchanged = select_targets(&globs, &["b.txt".to_owned()], "wb_1", false, || {
+            loaded_manifest.set(loaded_manifest.get() + 1);
+            let mut files = BTreeMap::new();
+            files.insert("a.txt".to_owned(), serde::de::IgnoredAny);
+            Ok(DiskManifest { files })
+        });
+        assert!(matches!(
+            unchanged,
+            Ok(TargetSelection::MatchedUnchanged {
+                matched_count: 1,
+                ..
+            })
+        ));
+        assert_eq!(loaded_manifest.get(), 1);
     }
 }

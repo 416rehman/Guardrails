@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use grdr_store_local::fs_hardening::redact_path_label;
 use grdr_store_local::workspace_baseline::BaselineError;
-use grdr_strings::sanitize_untrusted_text;
+use grdr_strings::{is_hidden_or_control, sanitize_untrusted_text};
 use serde::Deserialize;
 
 use crate::check::active_default_profile;
@@ -30,6 +30,19 @@ const SNAPSHOT_ID_HEX_LEN: usize = 32;
 const MAX_SESSION_ID_BYTES: usize = 128;
 // TODO(#1299): move into `contracts/limits.toml` `[workspace_baseline]` after #1299 lands.
 const MAX_SNAPSHOT_DIRS_SCAN: usize = 1_024;
+const MAX_STORE_ENTRIES_SCAN: usize = MAX_SNAPSHOT_DIRS_SCAN.saturating_mul(4);
+const MAX_HEADER_WARNINGS: usize = 5;
+const UNSAFE_PATH_MARKERS: &[&str] = &[
+    "refusing symlink",
+    "symlink",
+    "reparse",
+    "not a regular directory",
+    "not a regular file",
+    "refusing non-regular",
+    "opened non-regular",
+    "non-directory ancestor",
+    "swapped during open",
+];
 
 #[derive(Debug, Deserialize)]
 struct DiskHeader {
@@ -99,18 +112,20 @@ impl DiskLifecycle {
 }
 
 pub(super) fn validate_session_id(session_id: &str) -> Result<(), RestoreError> {
-    if session_id.trim().is_empty()
+    if session_id.is_empty()
+        || session_id.trim() != session_id
         || session_id.len() > MAX_SESSION_ID_BYTES
         || session_id
             .chars()
-            .any(|c| c == '\0' || c.is_control() || is_invisible_format(c) || c == '/' || c == '\\')
+            .any(|c| is_hidden_or_control(c) || c == '\u{00AD}' || c == '/' || c == '\\')
     {
         return Err(cli_err(
             "GRDR-CLI-0001",
             "INVALID_SESSION_ID",
             "INVALID_ARGUMENT",
-            "Session ID must be 1 to 128 visible characters with no slashes or control characters."
-                .to_owned(),
+            format!(
+                "Session ID must be 1 to {MAX_SESSION_ID_BYTES} UTF-8 bytes with no leading or trailing spaces, slashes, or hidden or control characters."
+            ),
             "Pass the session ID shown by `grdr sessions list`.",
             ExitStatusCode::Usage,
         ));
@@ -138,14 +153,19 @@ pub(super) fn resolve_store_dir(
                 .state_dir,
         };
     let store_dir = state_dir.join(WORKSPACE_BASELINE_DIR);
-    reject_symlinks_on_existing_prefixes(&store_dir).map_err(|_| {
+    reject_symlinks_on_existing_prefixes(&store_dir).map_err(|err| {
+        let message = match err {
+            FsSafeError::ParentDirForbidden(_) => {
+                "Snapshot store path was refused because it contains a '..' parent directory component."
+            }
+            _ => "Snapshot store path was refused because it contains a symlink or reparse point.",
+        };
         cli_err(
             "GRDR-CLI-0001",
             "UNSAFE_STORE_PATH",
             "PERMISSION_DENIED",
-            "Snapshot store path was refused because it contains a symlink or reparse point."
-                .to_owned(),
-            "Check that the state directory contains no symlinks or reparse points.",
+            message.to_owned(),
+            "Check that the state directory contains no symlinks, reparse points, or '..' segments.",
             ExitStatusCode::Refused,
         )
     })?;
@@ -209,8 +229,23 @@ pub(super) fn find_session_snapshot(
     })?;
 
     let mut best: Option<SnapshotCandidate> = None;
+    let mut entries_seen = 0usize;
     let mut scanned = 0usize;
+    let mut skipped_headers = 0usize;
     for entry in entries {
+        entries_seen = entries_seen.saturating_add(1);
+        if entries_seen > MAX_STORE_ENTRIES_SCAN {
+            return Err(cli_err(
+                "GRDR-CLI-0001",
+                "STORE_TOO_LARGE",
+                "LIMIT_EXCEEDED",
+                format!(
+                    "Snapshot store holds more than {MAX_STORE_ENTRIES_SCAN} directory entries."
+                ),
+                "Remove extra files or old snapshots from the store directory before running restore again.",
+                ExitStatusCode::NegativeAnswer,
+            ));
+        }
         let entry = entry.map_err(|err| {
             cli_err(
                 "GRDR-CLI-0001",
@@ -265,7 +300,17 @@ pub(super) fn find_session_snapshot(
                 "Snapshot directory entry is a symlink, reparse point, or non-directory.",
             ));
         }
-        let header = read_json::<DiskHeader>(&dir.join(HEADER_FILE), header_max_bytes)?;
+        let header = match read_json::<DiskHeader>(&dir.join(HEADER_FILE), header_max_bytes) {
+            Ok(header) => header,
+            Err(err) if err.status == ExitStatusCode::Refused => return Err(err),
+            Err(err) => {
+                skipped_headers = skipped_headers.saturating_add(1);
+                if skipped_headers <= MAX_HEADER_WARNINGS {
+                    eprintln!("warning: {}", err.message);
+                }
+                continue;
+            }
+        };
         if header.snapshot_id != name || header.session_id != session_id {
             continue;
         }
@@ -279,6 +324,10 @@ pub(super) fn find_session_snapshot(
         if is_preferred_snapshot(&candidate, best.as_ref()) {
             best = Some(candidate);
         }
+    }
+    if skipped_headers > MAX_HEADER_WARNINGS {
+        let extra = skipped_headers.saturating_sub(MAX_HEADER_WARNINGS);
+        eprintln!("warning: skipped {extra} more unreadable snapshot headers.");
     }
 
     best.ok_or_else(not_found)
@@ -305,11 +354,28 @@ pub(super) fn has_excluded_component(rel_path: &str) -> bool {
 }
 
 pub(super) fn baseline_err_to_restore(err: BaselineError) -> RestoreError {
+    let code = err.code();
+    if is_unsafe_baseline_error(&err) {
+        return RestoreError {
+            code,
+            reason: "UNSAFE_STORE_PATH",
+            class: "PERMISSION_DENIED",
+            message: "Snapshot store or workspace path was refused because it contains a symlink, reparse point, or non-regular entry.".to_owned(),
+            fix: "Verify the state directory and workspace paths contain only regular directories and files.",
+            status: ExitStatusCode::Refused,
+        };
+    }
+    let message = match err {
+        BaselineError::Record(_) => {
+            "Snapshot record is missing, corrupt, or could not be parsed.".to_owned()
+        }
+        other => sanitize_untrusted_text(&other.to_string()),
+    };
     RestoreError {
-        code: err.code(),
+        code,
         reason: "BASELINE_RESTORE_FAILED",
         class: "FAILED_PRECONDITION",
-        message: sanitize_untrusted_text(&err.to_string()),
+        message,
         fix: "Check the snapshot store and workspace paths, then try again.",
         status: ExitStatusCode::NegativeAnswer,
     }
@@ -344,16 +410,21 @@ fn unsafe_store_path(message: &str) -> RestoreError {
     )
 }
 
-fn is_invisible_format(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{00AD}'
-            | '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FEFF}'
-    )
+fn is_unsafe_path_detail(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    UNSAFE_PATH_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+fn is_unsafe_baseline_error(err: &BaselineError) -> bool {
+    match err {
+        BaselineError::NotRegular(_) => true,
+        BaselineError::Io(detail) | BaselineError::Record(detail) | BaselineError::Root(detail) => {
+            is_unsafe_path_detail(detail)
+        }
+        _ => false,
+    }
 }
 
 fn is_preferred_snapshot(
@@ -388,7 +459,7 @@ fn is_valid_snapshot_id(name: &str) -> bool {
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path, max_bytes: u64) -> Result<T, RestoreError> {
     let label = sanitize_untrusted_text(&redact_path_label(path));
     let raw = read_bounded_utf8(path, max_bytes).map_err(|err| match err {
-        FsSafeError::SymlinkForbidden(_) => unsafe_store_path(
+        FsSafeError::SymlinkForbidden(_) | FsSafeError::ParentDirForbidden(_) => unsafe_store_path(
             "Snapshot record path was refused because it is a symlink or unsafe entry.",
         ),
         FsSafeError::PolicyViolation { .. } => cli_err(
@@ -430,21 +501,54 @@ mod tests {
         for bad in [
             "",
             "   ",
+            " sess",
+            "sess ",
             "a/b",
             "a\\b",
             "a\0b",
             "a\nb",
+            "a\u{00AD}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
             "a\u{202E}b",
             "\u{200B}",
+            &"é".repeat(65),
         ] {
             assert!(validate_session_id(bad).is_err(), "should reject `{bad:?}`");
         }
+        let err = validate_session_id(&"é".repeat(65)).err().unwrap();
+        assert_eq!(err.status, ExitStatusCode::Usage);
+        assert!(err.message.contains("128 UTF-8 bytes"), "{}", err.message);
         assert!(is_valid_snapshot_id("wb_0123456789abcdef0123456789abcdef"));
         assert!(!is_valid_snapshot_id("wb_0123456789ABCDEF0123456789abcdef"));
         assert!(!is_valid_snapshot_id("wb_short"));
         assert!(!is_valid_snapshot_id(
             ".staging-wb_0123456789abcdef0123456789abcdef"
         ));
+    }
+
+    #[test]
+    fn maps_baseline_errors_without_leaking_record_payloads_and_refuses_links() {
+        let parsed = baseline_err_to_restore(BaselineError::Record(
+            "header.json: invalid digit found in string 'SECRET_TOKEN'".to_owned(),
+        ));
+        assert_eq!(parsed.status, ExitStatusCode::NegativeAnswer);
+        assert!(!parsed.message.contains("SECRET_TOKEN"));
+        assert_eq!(
+            parsed.message,
+            "Snapshot record is missing, corrupt, or could not be parsed."
+        );
+
+        for unsafe_err in [
+            BaselineError::Io("refusing symlink ancestor near /x".to_owned()),
+            BaselineError::Record("snapshot wb_1 is not a regular directory".to_owned()),
+            BaselineError::NotRegular("a.txt".to_owned()),
+            BaselineError::Root("refusing symlink directory at /ws".to_owned()),
+        ] {
+            let mapped = baseline_err_to_restore(unsafe_err);
+            assert_eq!(mapped.status, ExitStatusCode::Refused);
+            assert_eq!(mapped.reason, "UNSAFE_STORE_PATH");
+        }
     }
 
     #[test]

@@ -576,3 +576,90 @@ fn restore_scoped_glob_ignores_unchanged_manifest_entries_and_reports_freeze_and
     assert_eq!(env["data"]["restored"].as_array().map(Vec::len), Some(1));
     Ok(())
 }
+
+#[test]
+fn restore_skips_corrupt_unrelated_header_and_rejects_hidden_or_padded_session_ids() -> TestResult {
+    let sandbox = Sandbox::seeded()?;
+    let store = sandbox.store()?;
+    store.create("sess-good", &sandbox.workspace(), 100)?;
+    store.capture("sess-good", &["a.txt".to_owned()])?;
+    sandbox.write("a.txt", "agent edit")?;
+
+    let corrupt_dir = sandbox
+        .store_dir()
+        .join("wb_0000000000000000000000000000cafe");
+    fs::create_dir_all(&corrupt_dir)?;
+    fs::write(corrupt_dir.join("header.json"), "{corrupt-unrelated")?;
+
+    let missing_hdr_dir = sandbox
+        .store_dir()
+        .join("wb_0000000000000000000000000000dead");
+    fs::create_dir_all(&missing_hdr_dir)?;
+
+    let state = sandbox.state_dir();
+    let state_arg = state.to_str().ok_or("non-utf8 state dir")?;
+    let multibyte = "é".repeat(65);
+    for bad_session in [
+        " sess-good",
+        "sess-good ",
+        "a\u{2028}b",
+        "a\u{2029}b",
+        &multibyte,
+    ] {
+        let out = sandbox.run_grdr(
+            &[
+                "restore",
+                "--session",
+                bad_session,
+                "--state-dir",
+                state_arg,
+            ],
+            "person",
+        )?;
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "bad session `{bad_session:?}`: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let ok = sandbox.run_grdr(
+        &[
+            "restore",
+            "--session",
+            "sess-good",
+            "--state-dir",
+            state_arg,
+            "--plain",
+        ],
+        "person",
+    )?;
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    let stderr = String::from_utf8_lossy(&ok.stderr);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stdout={stdout}\nstderr={stderr}"
+    );
+    assert_eq!(sandbox.read("a.txt")?, "alpha");
+    assert!(stderr.contains("warning:"), "{stderr}");
+    assert!(!stderr.contains("corrupt-unrelated"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn restore_refuses_parent_dir_state_path_with_clear_message() -> TestResult {
+    let sandbox = Sandbox::seeded()?;
+    let traversal = sandbox.state_dir().join("..").join("state");
+    let trav_arg = traversal.to_str().ok_or("non-utf8 state dir")?;
+    let out = sandbox.run_grdr(
+        &["restore", "--session", "sess-any", "--state-dir", trav_arg],
+        "person",
+    )?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains(".."), "{stderr}");
+    assert!(!stderr.contains("symlink"), "{stderr}");
+    Ok(())
+}

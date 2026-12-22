@@ -37,10 +37,17 @@ enum PathSegment {
     Match(Vec<SegToken>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchEnd {
+    Exact,
+    DirContents,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PathGlob {
     segments: Vec<PathSegment>,
     literal_prefix: Option<String>,
+    match_end: MatchEnd,
 }
 
 impl PathGlob {
@@ -108,27 +115,36 @@ impl PathGlob {
         if segments.is_empty() {
             return Err(GlobError::new("path pattern must name at least one path"));
         }
+        let match_end = if normalized.ends_with('/') {
+            MatchEnd::DirContents
+        } else {
+            MatchEnd::Exact
+        };
         let literal_prefix = (!has_wildcard).then(|| literal_parts.join("/"));
         Ok(Self {
             segments,
             literal_prefix,
+            match_end,
         })
     }
 
     pub(super) fn matches(&self, rel_path: &str) -> bool {
         if let Some(prefix) = &self.literal_prefix {
             let folded = fold_case_str(rel_path);
-            return folded == *prefix
-                || folded
-                    .strip_prefix(prefix.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'));
+            let is_descendant = folded
+                .strip_prefix(prefix.as_str())
+                .is_some_and(|rest| rest.starts_with('/'));
+            return match self.match_end {
+                MatchEnd::Exact => folded == *prefix || is_descendant,
+                MatchEnd::DirContents => is_descendant,
+            };
         }
         let path_segs: Vec<Vec<char>> = rel_path
             .split('/')
             .filter(|s| !s.is_empty())
             .map(|s| fold_case_str(s).chars().collect())
             .collect();
-        match_segments(&self.segments, &path_segs)
+        match_segments(&self.segments, &path_segs, self.match_end)
     }
 }
 
@@ -249,23 +265,28 @@ fn parse_char_class(chars: &[char], start: usize) -> Result<(SegToken, usize), G
     Err(GlobError::new("unclosed '[' in path pattern"))
 }
 
-fn match_segments(pattern: &[PathSegment], path: &[Vec<char>]) -> bool {
+fn match_segments(pattern: &[PathSegment], path: &[Vec<char>], match_end: MatchEnd) -> bool {
     let cols = path.len().saturating_add(1);
     let mut dp = vec![false; cols];
     if let Some(first) = dp.get_mut(0) {
         *first = true;
     }
 
-    for seg in pattern {
+    for (idx, seg) in pattern.iter().enumerate() {
         let mut next = vec![false; cols];
+        let is_last = idx.saturating_add(1) == pattern.len();
         match seg {
             PathSegment::AnyDepth => {
+                let require_child = is_last && match_end == MatchEnd::Exact;
                 let mut seen = false;
                 for (j, slot) in next.iter_mut().enumerate() {
-                    if dp.get(j).copied().unwrap_or(false) {
+                    if !require_child && dp.get(j).copied().unwrap_or(false) {
                         seen = true;
                     }
                     *slot = seen;
+                    if require_child && dp.get(j).copied().unwrap_or(false) {
+                        seen = true;
+                    }
                 }
             }
             PathSegment::Match(tokens) => {
@@ -282,7 +303,12 @@ fn match_segments(pattern: &[PathSegment], path: &[Vec<char>]) -> bool {
         }
         dp = next;
     }
-    dp.get(path.len()).copied().unwrap_or(false)
+    match match_end {
+        MatchEnd::Exact => dp.get(path.len()).copied().unwrap_or(false),
+        MatchEnd::DirContents => dp
+            .get(1..path.len())
+            .is_some_and(|prefixes| prefixes.iter().any(|&ok| ok)),
+    }
 }
 
 fn match_segment(tokens: &[SegToken], text: &[char]) -> bool {
@@ -341,10 +367,31 @@ mod tests {
     #[test]
     fn matches_globs_and_directory_prefixes() {
         let deep = PathGlob::parse("sub/**").unwrap();
+        assert!(!deep.matches("sub"));
         assert!(deep.matches("sub/b.txt"));
         assert!(deep.matches("sub/a/b.txt"));
         assert!(!deep.matches("sub2/b.txt"));
         assert!(!deep.matches("a.txt"));
+
+        let trailing_slash = PathGlob::parse("sub/").unwrap();
+        assert!(!trailing_slash.matches("sub"));
+        assert!(trailing_slash.matches("sub/b.txt"));
+        assert!(trailing_slash.matches("sub/a/b.txt"));
+        assert!(!trailing_slash.matches("sub2/b.txt"));
+
+        let deep_slash = PathGlob::parse("src/**/").unwrap();
+        assert!(!deep_slash.matches("src"));
+        assert!(deep_slash.matches("src/lib.rs"));
+        assert!(deep_slash.matches("src/a/lib.rs"));
+
+        let wildcard_dir = PathGlob::parse("src/a*/").unwrap();
+        assert!(!wildcard_dir.matches("src/alpha"));
+        assert!(wildcard_dir.matches("src/alpha/file.rs"));
+
+        let any_file = PathGlob::parse("**").unwrap();
+        assert!(any_file.matches("a.txt"));
+        assert!(any_file.matches("sub/b.txt"));
+        assert!(!any_file.matches(""));
 
         let ext = PathGlob::parse("**/*.rs").unwrap();
         assert!(ext.matches("main.rs"));
