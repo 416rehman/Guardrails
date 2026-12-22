@@ -378,6 +378,7 @@ pub(super) fn push_ps_clause_checked(
         assignments: Vec::new(),
         redirects: Vec::new(),
         separator,
+        subshell_depth: 0,
     });
     Ok(())
 }

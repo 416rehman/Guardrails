@@ -14,6 +14,7 @@ classification:
     - SessionStart
     - sessionStart
     - TaskStart
+    - SubagentStart
   session_end_events:
     - SessionEnd
     - sessionEnd
@@ -52,6 +53,13 @@ classification:
   write_events:
     - afterFileEdit
     - pre_write_code
+  read_exact:
+    - grep
+    - glob
+    - ls
+    - find_by_name
+    - grep_search
+    - list_dir
   read_substrings:
     - read
     - view
@@ -60,6 +68,15 @@ classification:
   read_events:
     - beforeReadFile
     - pre_read_code
+  spawn_exact:
+    - task
+    - subagent
+    - agent
+  skill_exact:
+    - skill
+  # Passive lifecycle events observed without entering tool-call enforcement.
+  non_tool_events:
+    - ConfigChange
   net_substrings:
     - fetch
     - web
@@ -96,3 +113,9 @@ fields:
   prompt:
     root: [prompt]
     tool_input: [prompt]
+  search_glob:
+    tool_input: [glob, globs, include, includes, filter]
+  search_exclude:
+    tool_input: [exclude, excludes]
+  search_hidden:
+    tool_input: [hidden, include_hidden]
