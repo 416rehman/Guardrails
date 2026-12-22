@@ -68,3 +68,20 @@ hook:
   mdm_ids:
     plist_domain: com.todesktop.230313mzl4w4u92
     registry_subkey: 'Software\Policies\Cursor'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child
+    - surface: ide
+      shared_host: cursor
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child
