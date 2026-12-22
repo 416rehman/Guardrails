@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (795 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (809 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -233,6 +233,7 @@ Generated automatically from `contracts/codes/registry.toml` (795 registered cod
 | `GRDR-DAEM-0022` | `grdr-daemon` | `programs/grdr-daemon/src/decision.rs` |
 | `GRDR-DAEM-0023` | `grdr-daemon` | `programs/grdr-daemon/src/browser_host.rs` |
 | `GRDR-DAEM-0025` | `grdr-daemon` | `programs/grdr-daemon/src/cli_args.rs` |
+| `GRDR-DAEM-0028` | `grdr-daemon` | `programs/grdr-daemon/src/fleet_root.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
 | `GRDR-DEC-0001` | `grdr-broker` | `crates/grdr-broker/src/mcp_llm.rs` |
@@ -513,6 +514,18 @@ Generated automatically from `contracts/codes/registry.toml` (795 registered cod
 | `GRDR-LSTORE-0018` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0019` | `grdr-store-local` | `crates/grdr-store-local/src/snapshot_seal.rs` |
 | `GRDR-LSTORE-0020` | `grdr-store-local` | `crates/grdr-store-local/src/session_spill.rs` |
+| `GRDR-LSTORE-0021` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0022` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0023` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0024` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0025` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0026` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0027` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0028` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0029` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0030` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0031` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
+| `GRDR-LSTORE-0032` | `grdr-store-local` | `crates/grdr-store-local/src/workspace_baseline/error.rs` |
 | `GRDR-MACSENS-0001` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0002` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
 | `GRDR-MACSENS-0003` | `grdr-sensor-macos` | `crates/grdr-sensor-macos/src/lib.rs` |
@@ -765,6 +778,7 @@ Generated automatically from `contracts/codes/registry.toml` (795 registered cod
 | `GRDR-UPLINK-0015` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0016` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0017` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
+| `GRDR-UPLINK-0018` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-WIN-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_discovery.rs` |
 | `GRDR-WIN-0002` | `grdr-agents` | `crates/grdr-agents/src/windows_process_parse.rs` |
 | `GRDR-WINSENS-0001` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |

@@ -456,6 +456,19 @@ fn validate_hook_canary_prereqs(
             ),
         });
     }
+    if status.state == HookInstallState::Outdated {
+        return Err(HookCanaryReport {
+            agent_id: manifest.id.clone(),
+            health: HookHealthState::ConfiguredNotEffective,
+            canary: CanaryStatus::Missed,
+            detail: format!(
+                "hook entry in {} is outdated (stale_matcher={}, outdated_events={})",
+                status.config_path.display(),
+                status.stale_matcher,
+                status.outdated_events.join(",")
+            ),
+        });
+    }
     if status.state == HookInstallState::NotConfigured || !status.installed {
         return Err(HookCanaryReport {
             agent_id: manifest.id.clone(),

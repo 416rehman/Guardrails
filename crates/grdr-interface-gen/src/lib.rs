@@ -23,6 +23,7 @@ pub mod route_validate;
 pub mod toml_doc;
 pub mod validate;
 pub mod validate_extra;
+pub mod validate_health;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -12,6 +12,7 @@ pub mod auth_certs;
 mod auth_signer;
 pub mod backoff;
 pub mod control;
+pub mod deployment_root;
 pub mod dialer;
 mod dialer_ladder;
 mod dialer_policy;
