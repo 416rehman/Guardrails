@@ -2490,6 +2490,7 @@ fn reconcile_trusted_keys_distinguishes_engine_pending_from_local_store_failure(
             )],
             ..Default::default()
         },
+        deployment_root_fingerprint: None,
         joined_at: None,
     };
 
@@ -3625,6 +3626,7 @@ fn org_intel_live_key_reload_and_whole_set_health_summary_work_on_daemon_state()
     let enrolled = crate::enrolment_record::EnrolledLink {
         server_url: "https://fleet.example.test".to_owned(),
         server_org_id: None,
+        deployment_root_fingerprint: None,
         joined_at: None,
         trust: grdr_model::enrolment::FleetTrust {
             deployment_id: Some("dep-live".to_owned()),
@@ -3710,6 +3712,7 @@ fn whole_set_refusal_unloads_active_engine_intel_and_resyncs_when_cleared() {
     let enrolled = crate::enrolment_record::EnrolledLink {
         server_url: "https://fleet.example.test".to_owned(),
         server_org_id: None,
+        deployment_root_fingerprint: None,
         joined_at: None,
         trust: grdr_model::enrolment::FleetTrust {
             deployment_id: Some("dep-refusal-unload".to_owned()),
@@ -3867,6 +3870,7 @@ fn leaving_unloads_the_former_organisations_intel_from_the_running_engine() {
     let enrolled = crate::enrolment_record::EnrolledLink {
         server_url: "https://fleet.example.test".to_owned(),
         server_org_id: None,
+        deployment_root_fingerprint: None,
         joined_at: None,
         trust: grdr_model::enrolment::FleetTrust {
             deployment_id: Some("dep-leave-unload".to_owned()),

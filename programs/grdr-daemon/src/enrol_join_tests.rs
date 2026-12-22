@@ -1373,3 +1373,128 @@ fn rejoin_released_after_enrolled_transitions_to_standalone_and_sheds_org_policy
     assert!(!fixture.key_file().exists());
     assert_org_policy_and_floor_shed(&fixture);
 }
+
+#[test]
+fn join_refuses_malformed_deployment_root_fingerprint() {
+    let fixture = Fixture::new("bad-root-fp");
+    let valid_fp = format!("fp_{}", "0a".repeat(32));
+    for bad in [
+        "",
+        "   ",
+        &format!(" {valid_fp}"),
+        &format!("{valid_fp} "),
+        "not-a-fp",
+    ] {
+        let payload = serde_json::to_vec(&JoinRequest {
+            server_url: SERVER.into(),
+            enrol_token: KEY.into(),
+            backfill_audit: false,
+            project_root_fingerprint: None,
+            deployment_root_fingerprint: Some(bad.to_owned()),
+            fleet_trust: fleet_trust(),
+        })
+        .expect("payload");
+        let resp = fixture.send(LocalCommandKind::Join, payload, LocalAccess::Privileged);
+        assert_eq!(resp.error_code, CODE_ENROLMENT, "{bad:?}: {}", resp.message);
+    }
+}
+
+#[test]
+fn rejoin_refuses_dropping_pinned_deployment_root_fingerprint_without_leave() {
+    let fixture = Fixture::new("drop-root-fp");
+    let fp = format!("fp_{}", "0a".repeat(32));
+    let mut enrolled = enrolled_record(SERVER);
+    if let DeviceLifecycleState::Enrolled {
+        deployment_root_fingerprint,
+        ..
+    } = &mut enrolled
+    {
+        *deployment_root_fingerprint = Some(fp.clone());
+    }
+    fixture.seed(&enrolled);
+    let resp = fixture.join(SERVER);
+    assert_eq!(
+        resp.error_code,
+        crate::enrol_join::CODE_JOIN_CONFLICT,
+        "{}",
+        resp.message
+    );
+    assert_eq!(
+        fixture
+            .record()
+            .as_ref()
+            .and_then(crate::fleet_root::record_deployment_root_fp),
+        Some(fp.as_str())
+    );
+
+    let other_fp = format!("fp_{}", "0b".repeat(32));
+    let swap_payload = serde_json::to_vec(&JoinRequest {
+        server_url: SERVER.into(),
+        enrol_token: KEY.into(),
+        backfill_audit: false,
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: Some(other_fp),
+        fleet_trust: fleet_trust(),
+    })
+    .expect("swap payload");
+    let swap_resp = fixture.send(
+        LocalCommandKind::Join,
+        swap_payload,
+        LocalAccess::Privileged,
+    );
+    assert_eq!(
+        swap_resp.error_code,
+        crate::enrol_join::CODE_JOIN_CONFLICT,
+        "{}",
+        swap_resp.message
+    );
+    assert_eq!(
+        fixture
+            .record()
+            .as_ref()
+            .and_then(crate::fleet_root::record_deployment_root_fp),
+        Some(fp.as_str())
+    );
+}
+
+#[test]
+fn settling_enrolling_without_root_fp_preserves_previous_enrolled_root_fp() {
+    let fixture = Fixture::new("preserve-root-fp");
+    let fp = format!("fp_{}", "0a".repeat(32));
+    let mut previous = enrolled_record(SERVER);
+    if let DeviceLifecycleState::Enrolled {
+        deployment_root_fingerprint,
+        ..
+    } = &mut previous
+    {
+        *deployment_root_fingerprint = Some(fp.clone());
+    }
+    let now = crate::state::now_wall();
+    let enrolling = DeviceLifecycleState::Enrolling {
+        server_url: SERVER.into(),
+        capture_level: CaptureLevel::Metadata,
+        local_org_alias: LOCAL_ORG_ID.into(),
+        backfill_audit: false,
+        history_preserved_entries: 0,
+        started_at: now,
+        deadline: now
+            .checked_add(jiff::SignedDuration::from_hours(1))
+            .expect("deadline"),
+        project_root_fingerprint: None,
+        deployment_root_fingerprint: None,
+        previous: Some(Box::new(previous)),
+        fleet_trust: Box::new(fleet_trust()),
+    };
+    fixture.seed(&enrolling);
+    fixture.restart();
+    fixture.server_says(DeviceAdmission::Admitted);
+    drive(&fixture.state);
+    assert_eq!(
+        fixture
+            .record()
+            .as_ref()
+            .and_then(crate::fleet_root::record_deployment_root_fp),
+        Some(fp.as_str()),
+        "settling an Enrolling record must retain the previous pinned deployment root"
+    );
+}

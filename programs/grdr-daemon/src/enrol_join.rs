@@ -156,6 +156,13 @@ fn start_join(state: &DaemonState, join: &JoinRequest) -> Result<u64, Refusal> {
     {
         return Err(invalid("the server did not hand over a fleet key to pin"));
     }
+    if join
+        .deployment_root_fingerprint
+        .as_deref()
+        .is_some_and(|fp| !grdr_wire::enrolment_file::is_root_fingerprint(fp))
+    {
+        return Err(invalid("the deployment root fingerprint is malformed"));
+    }
     let now = now_wall();
     let timeout = SignedDuration::from_millis(as_i64(limits.enrolment_join_timeout_ms));
     let deadline = now
@@ -257,6 +264,18 @@ fn write_joining_record(
         return Err((
             CODE_JOIN_CONFLICT,
             format!("this machine is joined to {server_url}; run `grdr leave` first"),
+        ));
+    }
+    if let Some(existing_fp) = previous
+        .as_ref()
+        .and_then(crate::fleet_root::record_deployment_root_fp)
+        && join.deployment_root_fingerprint.as_deref() != Some(existing_fp)
+    {
+        return Err((
+            CODE_JOIN_CONFLICT,
+            format!(
+                "this machine pins deployment root {existing_fp}; run `grdr leave` before removing or changing it"
+            ),
         ));
     }
     let record = DeviceLifecycleState::Enrolling {

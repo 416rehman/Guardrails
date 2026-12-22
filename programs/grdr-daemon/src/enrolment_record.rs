@@ -28,6 +28,7 @@ pub(crate) struct EnrolledLink {
     pub(crate) server_url: String,
     pub(crate) server_org_id: Option<String>,
     pub(crate) trust: FleetTrust,
+    pub(crate) deployment_root_fingerprint: Option<String>,
     /// When the machine joined; `None` while it is joining or for a command-line link.
     pub(crate) joined_at: Option<Timestamp>,
 }
@@ -100,12 +101,15 @@ fn link_of(record: &DeviceLifecycleState) -> Option<EnrolledLink> {
             (None, None)
         }
     };
+    let deployment_root_fingerprint =
+        crate::fleet_root::record_deployment_root_fp(record).map(str::to_owned);
     record
         .server_link()
         .map(|(server_url, trust)| EnrolledLink {
             server_url: server_url.to_owned(),
             server_org_id,
             trust: trust.clone(),
+            deployment_root_fingerprint,
             joined_at,
         })
 }
@@ -204,9 +208,16 @@ fn merge_overrides(
     });
     let matched = record
         .filter(|link| link.server_url == server_url && link.trust.deployment_id == deployment_id);
-    let (server_org_id, mut trust, joined_at) = matched.map_or_else(
-        || (None, FleetTrust::default(), None),
-        |link| (link.server_org_id, link.trust, link.joined_at),
+    let (server_org_id, mut trust, deployment_root_fingerprint, joined_at) = matched.map_or_else(
+        || (None, FleetTrust::default(), None, None),
+        |link| {
+            (
+                link.server_org_id,
+                link.trust,
+                link.deployment_root_fingerprint,
+                link.joined_at,
+            )
+        },
     );
     trust.deployment_id = deployment_id;
     for pin in overrides
@@ -222,6 +233,7 @@ fn merge_overrides(
         server_url,
         server_org_id,
         trust,
+        deployment_root_fingerprint,
         joined_at,
     }))
 }
@@ -379,6 +391,7 @@ mod tests {
                 server_url: SERVER.to_owned(),
                 server_org_id: Some("org_test".to_owned()),
                 trust,
+                deployment_root_fingerprint: None,
                 joined_at: Some(Timestamp::UNIX_EPOCH),
             })
         );

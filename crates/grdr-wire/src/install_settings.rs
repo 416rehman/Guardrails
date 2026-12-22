@@ -14,9 +14,10 @@ use crate::data_dirs::DirEnv;
 use crate::endpoint::PlatformKind;
 use crate::install_settings_env::is_custom_data_dir;
 pub use crate::install_settings_env::{
-    default_update_authority, install_config_candidates, install_config_layers, os_config_dir,
-    pgp_keyring_candidates, project_root_candidates, resolve_effective_authority,
-    resolve_update_environment, resolve_update_environment_with_dist_keyring,
+    default_update_authority, deployment_root_path, install_config_candidates,
+    install_config_layers, os_config_dir, pgp_keyring_candidates, project_root_candidates,
+    resolve_effective_authority, resolve_update_environment,
+    resolve_update_environment_with_dist_keyring,
 };
 pub use crate::install_settings_toml::{
     OperatorEndpoints, parse_install_toml, parse_install_toml_strict,
