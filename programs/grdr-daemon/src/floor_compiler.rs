@@ -315,6 +315,16 @@ fn engine_unavailable_rule_id(class: FastActionClass) -> String {
     format!("{ENGINE_UNAVAILABLE_RULE_PREFIX}{label}")
 }
 
+/// Writes `name` in the state directory through a synced temporary file and a rename, so a reader
+/// sees the old file or the new one and never a partial write.
+pub(crate) fn write_state_file(
+    state_dir: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), FloorCompileError> {
+    atomic_write_sync(state_dir, &state_dir.join(name), bytes)
+}
+
 fn atomic_write_sync(state_dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), FloorCompileError> {
     check_no_ancestor_symlinks(path).map_err(|err| FloorCompileError::Failed(err.to_string()))?;
     let suffix = grdr_wire::generate_nonce()

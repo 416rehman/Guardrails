@@ -32,11 +32,8 @@ variables:
   - name: GRDR_CONSOLE_ORIGIN
     description: HTTPS Console origin served by the site's reverse proxy
     prompt: true
-  - name: GRDR_CONSOLE_SECRET
-    description: Existing Secret with the Console API and enrolment tokens
-    prompt: true
-  - name: GRDR_OPERATOR_SECRET
-    description: Existing Secret with the Operator token
+  - name: GRDR_SERVER_SECRET
+    description: Existing Secret with the api-token, enroll-token and operator-token keys
     prompt: true
   - name: GRDR_DATABASE_SECRET
     description: Existing Secret with the PostgreSQL connection URI using sslmode=verify-full
@@ -101,10 +98,8 @@ components:
             path: image.digest
           - name: GRDR_CONSOLE_ORIGIN
             path: publicUrl
-          - name: GRDR_CONSOLE_SECRET
-            path: secrets.bootstrapExistingSecret
-          - name: GRDR_OPERATOR_SECRET
-            path: operator.existingSecret
+          - name: GRDR_SERVER_SECRET
+            path: existingSecret
           - name: GRDR_DATABASE_SECRET
             path: storage.database.existingSecret
     images:
