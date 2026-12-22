@@ -198,12 +198,32 @@ mod tests {
     #[test]
     fn user_created_dir_is_not_a_trusted_protected_dir() {
         let dir = std::env::temp_dir().join(format!("grdr-trusted-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create user dir");
-        let trusted = trusted_protected_dir_exists(&dir);
+        let is_elevated =
+            crate::win_peer::windows_pid_is_elevated_admin(std::process::id()).unwrap_or(false);
+        let trusted_initial = trusted_protected_dir_exists(&dir);
+        let icacls = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)M"])
+            .output()
+            .expect("grant BUILTIN\\Users modify access");
+        let trusted_user_writable = trusted_protected_dir_exists(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
-            !trusted,
-            "a folder a standard user created must not mark a Protected install"
+            icacls.status.success(),
+            "icacls /grant failed: {}",
+            String::from_utf8_lossy(&icacls.stderr)
+        );
+        if !is_elevated {
+            assert!(
+                !trusted_initial,
+                "a folder a standard user created must not mark a Protected install"
+            );
+        }
+        assert!(
+            !trusted_user_writable,
+            "a folder writable by BUILTIN\\Users must not mark a Protected install"
         );
         assert!(!trusted_protected_dir_exists(&dir));
     }
