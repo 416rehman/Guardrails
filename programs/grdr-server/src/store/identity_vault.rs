@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 
 use grdr_crypto::{AeadKey, SECRET_KEY_LEN, Zeroizing, fill_random, hmac_sha256};
 use grdr_identity::pseudonym::{derive_device_pseudonym, re_pseudonymize_for_org};
@@ -76,27 +75,6 @@ pub(crate) fn load_identity_vault_key(
     }
 }
 
-pub(crate) fn ephemeral_root_key() -> Result<Arc<Zeroizing<[u8; SECRET_KEY_LEN]>>, CodedError> {
-    static FALLBACK: Mutex<Option<Arc<Zeroizing<[u8; SECRET_KEY_LEN]>>>> = Mutex::new(None);
-    let mut guard = FALLBACK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(existing) = guard.as_ref() {
-        return Ok(Arc::clone(existing));
-    }
-    let mut key = Zeroizing::new([0_u8; SECRET_KEY_LEN]);
-    fill_random(key.as_mut()).map_err(|e| {
-        CodedError::new(
-            CODE_STORE_IO,
-            format!("Failed to generate ephemeral identity vault key: {e}"),
-            "Check system CSPRNG availability and server state directory.",
-        )
-    })?;
-    let arc = Arc::new(key);
-    *guard = Some(Arc::clone(&arc));
-    Ok(arc)
-}
-
 pub(crate) fn user_owning_orgs(data: &StoreData, user_id: &str, fallback_org: &str) -> Vec<String> {
     let mut orgs = BTreeSet::new();
     for dev in &data.devices {
@@ -132,14 +110,13 @@ pub(crate) fn derive_domain_key(
 }
 
 pub(crate) fn org_vault_keys(data: &StoreData, org_id: &str) -> Result<OrgVaultKeys, CodedError> {
-    let ephemeral;
-    let root = match data.identity_vault_root.as_ref() {
-        Some(r) => r.as_ref(),
-        None => {
-            ephemeral = ephemeral_root_key()?;
-            ephemeral.as_ref()
-        }
-    };
+    let root = data.identity_vault_root.as_deref().ok_or_else(|| {
+        CodedError::new(
+            CODE_STORE_IO,
+            "Identity vault root key is unavailable.",
+            "Ensure the server initialized its identity vault root key.",
+        )
+    })?;
     let device_key = derive_domain_key(root, DEVICE_KEY_DOMAIN, org_id);
     let org_key = data
         .org_vault_keys

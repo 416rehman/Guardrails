@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::StoreData;
 use super::device_admission::capture_level;
 use super::device_audit::audit_belongs_to_org;
-use super::identity_vault::{OrgVaultKeys, org_vault_keys};
+use super::identity_vault::{MASKED_EMAIL, OrgVaultKeys, org_vault_keys};
 use super::surfaces_exports::{org_owns_device, org_owns_record, owns_unassigned};
 use super::users::{DirectoryUserRecord, mask_attempts};
 
@@ -137,7 +137,7 @@ pub(crate) fn scope_user_directory(
         foreign_ids: &mut BTreeSet<&'a str>,
         foreign_lower: &mut BTreeSet<String>,
     ) {
-        if raw.is_empty() {
+        if raw.is_empty() || raw.eq_ignore_ascii_case(MASKED_EMAIL) {
             return;
         }
         if owned {
@@ -201,9 +201,11 @@ pub(crate) fn scope_user_directory(
         .iter()
         .filter(|u| {
             let email_lower = u.email.to_ascii_lowercase();
-            let is_foreign =
-                foreign_ids.contains(u.id.as_str()) || foreign_lower.contains(&email_lower);
-            let is_owned = owned_ids.contains(u.id.as_str()) || owned_lower.contains(&email_lower);
+            let match_email = !u.email.eq_ignore_ascii_case(MASKED_EMAIL);
+            let is_foreign = foreign_ids.contains(u.id.as_str())
+                || (match_email && foreign_lower.contains(&email_lower));
+            let is_owned = owned_ids.contains(u.id.as_str())
+                || (match_email && owned_lower.contains(&email_lower));
             !is_foreign && (is_owned || allow_unassigned)
         })
         .cloned()
@@ -345,7 +347,11 @@ fn resolve_identity(data: &StoreData, keys: Option<&OrgVaultKeys>, raw: &str) ->
     let matched_id = data
         .user_directory
         .iter()
-        .find(|u| u.id == raw || u.email.eq_ignore_ascii_case(raw))
+        .find(|u| {
+            u.id == raw
+                || (!u.email.eq_ignore_ascii_case(MASKED_EMAIL)
+                    && u.email.eq_ignore_ascii_case(raw))
+        })
         .map(|u| u.id.as_str());
     ExportPerson::Pseudonym {
         pseudonym: vault.pseudonym_for(matched_id.unwrap_or(raw)),
