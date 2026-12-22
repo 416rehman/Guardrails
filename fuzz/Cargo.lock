@@ -1323,6 +1323,7 @@ dependencies = [
  "prost",
  "serde",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
