@@ -12,7 +12,6 @@ surface = "public"
 renders = "none"
 
 [dependencies]
-grdr-model = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

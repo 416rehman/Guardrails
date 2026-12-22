@@ -8,10 +8,53 @@
 
 use std::process::Command;
 
+use grdr_schema::{WindowsChildIntegrity, WindowsChildMitigations};
+
 use crate::SandboxError;
 use crate::policy::{EnforcedMechanism, OsContainmentSpec};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::{ContainmentMode, policy::PrivilegePolicy};
+
+/// Per-launch Windows confinement knobs for [`crate::spawn::spawn_contained_piped`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowsChildLaunchOptions {
+    pub integrity: WindowsChildIntegrity,
+    pub mitigations: WindowsChildMitigations,
+    pub disable_child_processes: bool,
+    pub disable_admins: bool,
+    /// Set true only when the caller confirmed a live OS WFP block covers this child's identity.
+    pub network_fenced_externally: bool,
+}
+
+impl Default for WindowsChildLaunchOptions {
+    fn default() -> Self {
+        Self {
+            integrity: WindowsChildIntegrity::Low,
+            mitigations: WindowsChildMitigations::Strict,
+            disable_child_processes: true,
+            disable_admins: true,
+            network_fenced_externally: false,
+        }
+    }
+}
+
+impl WindowsChildLaunchOptions {
+    #[must_use]
+    pub const fn from_daemon_child(
+        child: &grdr_schema::WindowsDaemonChild,
+        has_helpers: bool,
+        network_fenced_externally: bool,
+    ) -> Self {
+        Self {
+            integrity: child.integrity,
+            mitigations: child.mitigations,
+            disable_child_processes: !has_helpers
+                && matches!(child.mitigations, WindowsChildMitigations::Strict),
+            disable_admins: !matches!(child.integrity, WindowsChildIntegrity::Inherit),
+            network_fenced_externally,
+        }
+    }
+}
 
 /// What the platform step enforced, what it could not, and the OS objects the launch keeps.
 pub(crate) struct PlatformOutcome {
@@ -243,6 +286,103 @@ pub(crate) fn contain_for_platform(
         mechanisms: vec![EnforcedMechanism::WindowsJobObject],
         missing,
         keep: PlatformKeep { job: Some(job) },
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_mitigation_flags(level: WindowsChildMitigations) -> u64 {
+    use windows_sys::Win32::System::WindowsProgramming::{
+        PROCESS_CREATION_MITIGATION_POLICY_DEP_ATL_THUNK_ENABLE,
+        PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE,
+        PROCESS_CREATION_MITIGATION_POLICY_SEHOP_ENABLE,
+    };
+
+    use crate::windows_sys_rt::{
+        MITIGATION_EXTENSION_POINT_DISABLE, MITIGATION_IMAGE_LOAD_NO_LOW_LABEL,
+        MITIGATION_IMAGE_LOAD_NO_REMOTE, MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32,
+        MITIGATION_PROHIBIT_DYNAMIC_CODE, MITIGATION_WIN32K_SYSCALL_DISABLE,
+    };
+
+    let mut flags = u64::from(
+        PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE
+            | PROCESS_CREATION_MITIGATION_POLICY_DEP_ATL_THUNK_ENABLE
+            | PROCESS_CREATION_MITIGATION_POLICY_SEHOP_ENABLE,
+    );
+    if level == WindowsChildMitigations::Strict {
+        flags |= MITIGATION_WIN32K_SYSCALL_DISABLE
+            | MITIGATION_EXTENSION_POINT_DISABLE
+            | MITIGATION_PROHIBIT_DYNAMIC_CODE
+            | MITIGATION_IMAGE_LOAD_NO_REMOTE
+            | MITIGATION_IMAGE_LOAD_NO_LOW_LABEL
+            | MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32;
+    }
+    flags
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_piped_missing(
+    spec: &OsContainmentSpec,
+    win_opts: WindowsChildLaunchOptions,
+    restricted_token_applied: bool,
+) -> Vec<String> {
+    let mut missing = Vec::new();
+    if !restricted_token_applied {
+        missing.push("worker runs without restricted token or AppContainer".into());
+    } else if win_opts.integrity == WindowsChildIntegrity::Medium {
+        missing
+            .push("worker runs at Medium integrity without Low integrity or AppContainer".into());
+    } else if win_opts.integrity == WindowsChildIntegrity::Inherit {
+        missing.push("worker inherits parent integrity level without Low integrity".into());
+    }
+    if spec.unshare_network && !win_opts.network_fenced_externally {
+        missing.push("network not fenced for a spawned Windows worker".into());
+    }
+    if !spec.deny_paths.is_empty() || spec.mode == ContainmentMode::WorkspaceContained {
+        missing.push("no AppContainer filesystem ruleset for a spawned Windows worker".into());
+    }
+    if spec.privilege == PrivilegePolicy::DropAll && !restricted_token_applied {
+        missing.push("privileges of the starting account are kept".into());
+    }
+    missing
+}
+
+#[cfg(windows)]
+pub(crate) struct WindowsPipedLaunch {
+    pub(crate) process: crate::windows_spawn::WinContainedProcess,
+    pub(crate) stdin: Option<std::fs::File>,
+    pub(crate) stdout: Option<std::fs::File>,
+    pub(crate) mechanisms: Vec<EnforcedMechanism>,
+    pub(crate) missing: Vec<String>,
+    pub(crate) keep: PlatformKeep,
+}
+
+#[cfg(windows)]
+pub(crate) fn spawn_windows_piped_for_platform(
+    program: &str,
+    args: &[String],
+    spec: &OsContainmentSpec,
+    env_pairs: &[(String, String)],
+    win_opts: WindowsChildLaunchOptions,
+) -> Result<WindowsPipedLaunch, SandboxError> {
+    let mitigation_flags = windows_mitigation_flags(win_opts.mitigations);
+    let spawned = crate::windows_spawn::spawn_windows_contained_piped(
+        program,
+        args,
+        spec,
+        env_pairs,
+        win_opts,
+        mitigation_flags,
+    )?;
+    let missing = windows_piped_missing(spec, win_opts, spawned.restricted_token_applied);
+    Ok(WindowsPipedLaunch {
+        process: spawned.process,
+        stdin: spawned.stdin,
+        stdout: spawned.stdout,
+        mechanisms: spawned.mechanisms,
+        missing,
+        keep: PlatformKeep {
+            job: Some(spawned.job),
+        },
     })
 }
 
