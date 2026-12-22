@@ -42,7 +42,16 @@ impl Fleet {
     }
 
     fn with_backend(backend: StorageBackend) -> Self {
-        let state = AppState::init(backend, false).expect("state");
+        let state = match backend {
+            StorageBackend::Disk(ref dir) => {
+                crate::fleet_key::ensure_online_keys(dir);
+                AppState::init(backend, false).expect("state")
+            }
+            StorageBackend::Memory => AppState::init(backend, false)
+                .expect("state")
+                .with_placed_fleet_key(),
+            other => AppState::init(other, false).expect("state"),
+        };
         let app = crate::routes::build_router_with_security(
             state.clone(),
             None,
@@ -665,11 +674,18 @@ async fn replacing_the_fleet_key_keeps_every_outstanding_deployment_key() {
         kept.enrolment_offer(&token).await.is_ok(),
         "a restart keeps the key"
     );
+    let deployment_id = kept.fleet_replies.deployment_id().to_owned();
+    let old_fleet_id = kept.fleet_signer().expect("fleet key").key_id().to_owned();
     drop(kept);
 
-    std::fs::remove_file(dir.join(grdr_server_config::state_layout::SIGNING_KEY_FILE))
-        .expect("drop the fleet key");
+    std::fs::remove_file(dir.join(grdr_server_config::state_layout::DEPLOYMENT_KEYS_FILE))
+        .expect("drop the online key set");
+    crate::fleet_key::place_online_keys(&dir, &deployment_id);
     let replaced = AppState::init(StorageBackend::Disk(dir.clone()), false).expect("new fleet key");
+    assert_ne!(
+        replaced.fleet_signer().expect("fleet key").key_id(),
+        old_fleet_id
+    );
     assert!(
         replaced.enrolment_offer(&token).await.is_ok(),
         "the enrolment key digest does not depend on the fleet key"
@@ -921,7 +937,9 @@ async fn released_device_reenrols_with_key_quota_and_routine_checkin_skips_crede
 
 #[tokio::test]
 async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_credentials() {
-    let mut state = AppState::init(StorageBackend::Memory, false).expect("state");
+    let mut state = AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key();
     state.device_endpoint.origin = Some("https://fleet.example.test".into());
     let app = crate::routes::build_router_with_security(
         state.clone(),

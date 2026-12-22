@@ -12,8 +12,9 @@ surface = "public"
 renders = "none"
 
 [features]
-default = ["json-envelope"]
+default = ["json-envelope", "browser-native"]
 json-envelope = ["dep:serde_json"]
+browser-native = ["dep:serde_json"]
 
 [dependencies]
 base64 = { workspace = true }
