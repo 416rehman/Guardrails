@@ -148,6 +148,9 @@ pub fn render_i18n_generated_ts(bundle: &InterfaceBundle) -> String {
     }
     out.push_str("} as const;\n\n");
     out.push_str("export type MessageKey = keyof typeof MESSAGES;\n\n");
+    out.push_str(
+        "export function isMessageKey(key: string): key is MessageKey {\n  return Object.hasOwn(MESSAGES, key);\n}\n\n",
+    );
 
     out.push_str(
         "export const TRANSLATIONS: Record<string, Partial<Record<MessageKey, string>>> = {\n",

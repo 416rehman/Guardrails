@@ -1,0 +1,307 @@
+# Spanish (es-ES) health messages (D-69).
+
+["health.sensor-reduced.meaning"]
+msg = "Cobertura del sensor reducida"
+
+["health.sensor-reduced.cause"]
+msg = "El sensor solo puede recopilar parte de los eventos."
+
+["health.sensor-reduced.fix"]
+msg = "Ejecute grdr doctor en el dispositivo afectado para identificar qué cobertura falta."
+
+["health.sensor-unavailable.meaning"]
+msg = "Sensor no disponible"
+
+["health.sensor-unavailable.cause"]
+msg = "El sensor no puede recopilar eventos."
+
+["health.sensor-unavailable.fix"]
+msg = "Ejecute grdr doctor en el dispositivo afectado y revise el diagnóstico de los sensores."
+
+["health.adopted_listener_path_mismatch.meaning"]
+msg = "Socket heredado en una ruta inesperada"
+
+["health.adopted_listener_path_mismatch.cause"]
+msg = "El servicio local ha asumido un socket que no está en su ruta configurada."
+
+["health.adopted_listener_path_mismatch.fix"]
+msg = "Reinicie el servicio para que cree su propio socket y revise la configuración de sockets del gestor de servicios."
+
+["health.bpf_lsm_inactive.meaning"]
+msg = "Comprobaciones de archivos del kernel inactivas"
+
+["health.bpf_lsm_inactive.cause"]
+msg = "El kernel de Linux no tiene activado el módulo de seguridad BPF, por lo que el sensor no puede comprobar el acceso a archivos en el kernel."
+
+["health.bpf_lsm_inactive.fix"]
+msg = "Añada bpf a los módulos de seguridad activados del kernel y reinicie el dispositivo."
+
+["health.cri_listing_failed.meaning"]
+msg = "Error al listar contenedores"
+
+["health.cri_listing_failed.cause"]
+msg = "El sensor no pudo listar los contenedores del entorno de ejecución, por lo que la actividad de contenedores quizá no se asocie a su agente."
+
+["health.cri_listing_failed.fix"]
+msg = "Compruebe que el servicio puede acceder al socket del entorno de ejecución de contenedores."
+
+["health.dispatch_failed.meaning"]
+msg = "Falló el procesamiento de eventos del sensor"
+
+["health.dispatch_failed.cause"]
+msg = "El servicio no pudo enviar las observaciones del sensor para su procesamiento."
+
+["health.dispatch_failed.fix"]
+msg = "Revise el diagnóstico del servicio para identificar errores de envío de observaciones del sensor."
+
+["health.dns_front_failed.meaning"]
+msg = "No se pudo iniciar la supervisión de DNS"
+
+["health.dns_front_failed.cause"]
+msg = "El sensor no pudo iniciar la supervisión de las consultas DNS en este dispositivo."
+
+["health.dns_front_failed.fix"]
+msg = "Revise el diagnóstico del servicio para ver el error de inicio de la supervisión de DNS."
+
+["health.endpoint_security_abi_mismatch.meaning"]
+msg = "Versión de Endpoint Security incompatible"
+
+["health.endpoint_security_abi_mismatch.cause"]
+msg = "La extensión del sistema Endpoint Security de macOS informó una versión de protocolo incompatible."
+
+["health.endpoint_security_abi_mismatch.fix"]
+msg = "Reinstale o actualice Guardrails para que el servicio y la extensión del sistema Endpoint Security coincidan."
+
+["health.endpoint_security_degraded.meaning"]
+msg = "Endpoint Security degradado"
+
+["health.endpoint_security_degraded.cause"]
+msg = "La extensión del sistema Endpoint Security de macOS está conectada, pero uno o más clientes de eventos informaron un error."
+
+["health.endpoint_security_degraded.fix"]
+msg = "Revise el diagnóstico del servicio para ver el estado del cliente de Endpoint Security con error y reinicie la extensión si persiste."
+
+["health.endpoint_security_not_attached.meaning"]
+msg = "Endpoint Security sin conectar"
+
+["health.endpoint_security_not_attached.cause"]
+msg = "El sensor de macOS no está conectado a Endpoint Security."
+
+["health.endpoint_security_not_attached.fix"]
+msg = "Compruebe que la extensión del sistema de Endpoint Security esté habilitada y tenga acceso total al disco."
+
+["health.etw_providers_failed.meaning"]
+msg = "Fallaron algunos proveedores de eventos de Windows"
+
+["health.etw_providers_failed.cause"]
+msg = "No se pudieron activar una o más fuentes de eventos de Windows."
+
+["health.etw_providers_failed.fix"]
+msg = "Revise los diagnósticos del servicio de Windows para ver qué proveedores ETW (Event Tracing for Windows) no se iniciaron."
+
+["health.etw_session_degraded.meaning"]
+msg = "Permisos limitados para el seguimiento de Windows"
+
+["health.etw_session_degraded.cause"]
+msg = "El seguimiento de eventos de Windows registra menos actividad porque el servicio no tiene los privilegios necesarios."
+
+["health.etw_session_degraded.fix"]
+msg = "Compruebe que la cuenta del servicio de Windows tiene los privilegios necesarios para la cobertura completa de ETW (Event Tracing for Windows)."
+
+["health.etw_session_not_running.meaning"]
+msg = "Seguimiento de Windows inactivo"
+
+["health.etw_session_not_running.cause"]
+msg = "La sesión de seguimiento de eventos de Windows no se está ejecutando."
+
+["health.etw_session_not_running.fix"]
+msg = "Revise el estado del servicio de Windows y sus diagnósticos de ETW (Event Tracing for Windows)."
+
+["health.etw_start_failed.meaning"]
+msg = "No se inició el seguimiento de Windows"
+
+["health.etw_start_failed.cause"]
+msg = "No se pudo iniciar la sesión de seguimiento de eventos de Windows."
+
+["health.etw_start_failed.fix"]
+msg = "Revise los diagnósticos del servicio de Windows para ver el error de inicio de ETW (Event Tracing for Windows)."
+
+["health.fanotify_failed.meaning"]
+msg = "No se pudo iniciar la supervisión de archivos"
+
+["health.fanotify_failed.cause"]
+msg = "El sensor no pudo iniciar la supervisión del acceso a archivos con fanotify."
+
+["health.fanotify_failed.fix"]
+msg = "Compruebe que el servicio tiene los privilegios que necesita fanotify y revise el diagnóstico del servicio."
+
+["health.fanotify_pids_unmapped.meaning"]
+msg = "Los eventos de archivos no se asocian a procesos del host"
+
+["health.fanotify_pids_unmapped.cause"]
+msg = "El servicio se ejecuta fuera del espacio de nombres de procesos del host, por lo que los eventos de archivos no se pueden asociar a procesos del host."
+
+["health.fanotify_pids_unmapped.fix"]
+msg = "Ejecute el servicio en el espacio de nombres de procesos del host."
+
+["health.kernel_object_failed.meaning"]
+msg = "No se pudo cargar el sensor del kernel"
+
+["health.kernel_object_failed.cause"]
+msg = "No se pudo cargar el sensor del kernel de Linux, por lo que no se recopila actividad en directo."
+
+["health.kernel_object_failed.fix"]
+msg = "Compruebe la versión del kernel, la clave de firma del sensor y los privilegios del servicio, y revise después el diagnóstico del servicio."
+
+["health.kernel_programs_skipped.meaning"]
+msg = "Se omitieron algunos enlaces del kernel"
+
+["health.kernel_programs_skipped.cause"]
+msg = "Al kernel le faltan uno o más enlaces que usa el sensor de Linux, por lo que parte de la actividad no se ve."
+
+["health.kernel_programs_skipped.fix"]
+msg = "Actualice el kernel o revise qué enlaces figuran como omitidos en el diagnóstico del servicio."
+
+["health.limits_unavailable.meaning"]
+msg = "Límites del sensor no disponibles"
+
+["health.limits_unavailable.cause"]
+msg = "El servicio no pudo cargar los límites necesarios para sondear procesos de Linux."
+
+["health.limits_unavailable.fix"]
+msg = "Compruebe que la configuración de límites de esta instalación se pueda leer y sea válida."
+
+["health.not_started_observe_mode.meaning"]
+msg = "Supervisión no iniciada en modo de observación"
+
+["health.not_started_observe_mode.cause"]
+msg = "Esta supervisión solo se inicia cuando el servicio media en las acciones de los agentes, y el servicio solo está observando."
+
+["health.not_started_observe_mode.fix"]
+msg = "Ejecute el servicio en modo de mediación si necesita esta supervisión."
+
+["health.poll_failed.meaning"]
+msg = "Falló el sondeo del sensor"
+
+["health.poll_failed.cause"]
+msg = "El servicio no pudo leer eventos nuevos del sensor."
+
+["health.poll_failed.fix"]
+msg = "Revise el diagnóstico del sensor para identificar errores de lectura de eventos."
+
+["health.procfs_poll_only.meaning"]
+msg = "Solo comprobaciones periódicas de procesos"
+
+["health.procfs_poll_only.cause"]
+msg = "El sensor de Linux solo comprueba los procesos a intervalos y podría omitir actividad de corta duración."
+
+["health.procfs_poll_only.fix"]
+msg = "Restaure el recopilador eBPF de Linux. Mientras tanto, el sensor sondea procfs y la cobertura sigue reducida."
+
+["health.ring_buffer_drops.meaning"]
+msg = "Se perdieron eventos del sensor"
+
+["health.ring_buffer_drops.cause"]
+msg = "El sensor del kernel perdió eventos porque su búfer se llenó más rápido de lo que el servicio lo leía."
+
+["health.ring_buffer_drops.fix"]
+msg = "Revise la carga del dispositivo y el diagnóstico del sensor para ver los recuentos de eventos perdidos."
+
+["health.ring_buffer_not_attached.meaning"]
+msg = "Flujo de actividad en directo no conectado"
+
+["health.ring_buffer_not_attached.cause"]
+msg = "El sensor de Linux no recibe la actividad en directo del sistema operativo."
+
+["health.ring_buffer_not_attached.fix"]
+msg = "Compruebe que el recopilador eBPF de Linux está instalado y puede conectarse al búfer circular del kernel."
+
+["health.seccheck_drops.meaning"]
+msg = "Se perdieron eventos de gVisor"
+
+["health.seccheck_drops.cause"]
+msg = "Un entorno aislado de gVisor perdió puntos de traza antes de que el servicio los leyera."
+
+["health.seccheck_drops.fix"]
+msg = "Revise la carga de los pods de gVisor y el diagnóstico del servicio."
+
+["health.seccheck_front_failed.meaning"]
+msg = "No se pudo iniciar la supervisión de gVisor"
+
+["health.seccheck_front_failed.cause"]
+msg = "El sensor no pudo iniciar la supervisión de los entornos aislados de gVisor."
+
+["health.seccheck_front_failed.fix"]
+msg = "Compruebe que la sesión de traza de gVisor está configurada y que el servicio puede acceder a ella."
+
+["health.seccheck_unattributed.meaning"]
+msg = "Eventos de gVisor sin contenedor asociado"
+
+["health.seccheck_unattributed.cause"]
+msg = "Algunos eventos de gVisor no indicaban ningún contenedor de su pod, por lo que no se pueden asociar a un agente."
+
+["health.seccheck_unattributed.fix"]
+msg = "Revise los nombres del pod y de los contenedores y el diagnóstico del servicio."
+
+["health.seccheck_unconnected.meaning"]
+msg = "Pods de gVisor sin transmitir"
+
+["health.seccheck_unconnected.cause"]
+msg = "Algunos pods de gVisor no envían puntos de traza al sensor."
+
+["health.seccheck_unconnected.fix"]
+msg = "Compruebe que cada pod de gVisor tiene configurada la sesión de traza."
+
+["health.self_protection_unavailable.meaning"]
+msg = "Autoprotección no disponible"
+
+["health.self_protection_unavailable.cause"]
+msg = "El servicio se ejecuta fuera del espacio de nombres de procesos del host, por lo que no puede protegerse frente a que lo detengan o lo modifiquen."
+
+["health.self_protection_unavailable.fix"]
+msg = "Ejecute el servicio en el host, en el espacio de nombres de procesos inicial."
+
+["health.session_cgroup_mark_failed.meaning"]
+msg = "Error al marcar la sesión"
+
+["health.session_cgroup_mark_failed.cause"]
+msg = "El sensor no pudo marcar el grupo de control de una sesión de agente, por lo que algunos eventos del kernel quizá no se asocien a ella."
+
+["health.session_cgroup_mark_failed.fix"]
+msg = "Revise la configuración de grupos de control del kernel y el diagnóstico del servicio."
+
+["health.wsl_guest_events_dropped.meaning"]
+msg = "El invitado WSL2 descartó eventos"
+
+["health.wsl_guest_events_dropped.cause"]
+msg = "Un sensor de invitado WSL2 o el receptor del host descartó eventos, por lo que podría faltar actividad de esa distribución Linux."
+
+["health.wsl_guest_events_dropped.fix"]
+msg = "Revise los contadores de eventos descartados en el diagnóstico del servicio y reduzca la carga o reinicie la distribución WSL2."
+
+["health.wsl_guest_missing.meaning"]
+msg = "Falta el sensor de invitado WSL2"
+
+["health.wsl_guest_missing.cause"]
+msg = "Una distribución WSL2 en ejecución no envía señales correctas desde su sensor de invitado, por lo que su actividad no está cubierta."
+
+["health.wsl_guest_missing.fix"]
+msg = "Compruebe que el asistente de invitado WSL2 esté instalado y en ejecución en esa distribución y revise el diagnóstico del servicio."
+
+["health.wsl_guest_refused.meaning"]
+msg = "Conexión de invitado WSL2 rechazada"
+
+["health.wsl_guest_refused.cause"]
+msg = "El host rechazó una o más conexiones de un sensor de invitado WSL2 porque no superaron la verificación."
+
+["health.wsl_guest_refused.fix"]
+msg = "Revise el motivo del rechazo en el diagnóstico del servicio y compruebe que el asistente coincida con la versión del host."
+
+["health.wsl_host_start_failed.meaning"]
+msg = "Falló el escucha de invitados WSL2"
+
+["health.wsl_host_start_failed.cause"]
+msg = "El servicio de Windows no pudo iniciar su escucha para invitados WSL2, por lo que no se supervisa la actividad en WSL2."
+
+["health.wsl_host_start_failed.fix"]
+msg = "Revise el error de inicio en el diagnóstico del servicio y confirme que WSL2 esté bien configurado en este dispositivo."

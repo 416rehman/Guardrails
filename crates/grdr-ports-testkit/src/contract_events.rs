@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use grdr_ports::{
     CODE_LAKE_HOLD_ACTIVE, CODE_LAKE_INVALID_QUERY, CODE_LAKE_STALE_FENCE, EventsPort,
     FencingToken, LakeAggOp, LakeAggSpec, LakeBatch, LakeObservable, LakePredicate, LakeQueryIr,
-    LakeRecord, LegalHoldRequest, LegalHoldScope, OrgId, RetentionClass, SingleCtx, TenantCtx,
+    LakeRecord, LakeTimeWindow, LegalHoldRequest, LegalHoldScope, OrgId, RetentionClass, SingleCtx,
+    TenantCtx,
 };
 
 const MS_PER_DAY: i64 = 86_400_000;
@@ -118,6 +119,7 @@ pub fn assert_events_port_contract(lake: &impl EventsPort) -> Result<(), String>
             &read_a,
             &LakeQueryIr::Timeline {
                 root_session_id: "sess-root-1".into(),
+                time_window: None,
                 include_content: true,
                 limit: 10,
             },
@@ -163,6 +165,7 @@ pub fn assert_events_port_contract(lake: &impl EventsPort) -> Result<(), String>
             &read_b,
             &LakeQueryIr::Timeline {
                 root_session_id: "sess-root-1".into(),
+                time_window: None,
                 include_content: false,
                 limit: 10,
             },
@@ -197,6 +200,7 @@ pub fn assert_events_port_contract(lake: &impl EventsPort) -> Result<(), String>
             &LakeQueryIr::Scan {
                 retention_class: RetentionClass::Activity,
                 category: Some("tool".into()),
+                time_window: None,
                 predicates: vec![LakePredicate {
                     field: "device_id".into(),
                     equals: Some("dev-1".into()),
@@ -212,11 +216,57 @@ pub fn assert_events_port_contract(lake: &impl EventsPort) -> Result<(), String>
         return Err("expected 1 row in Activity Scan".into());
     }
 
+    for (window, expected) in [
+        (
+            LakeTimeWindow {
+                start_ms: Some(now_ms),
+                end_ms: Some(now_ms),
+            },
+            1,
+        ),
+        (
+            LakeTimeWindow {
+                start_ms: None,
+                end_ms: Some(now_ms - 1),
+            },
+            0,
+        ),
+        (
+            LakeTimeWindow {
+                start_ms: Some(now_ms + 1),
+                end_ms: None,
+            },
+            0,
+        ),
+    ] {
+        let windowed = lake
+            .execute_query_ir(
+                &read_a,
+                &LakeQueryIr::Scan {
+                    retention_class: RetentionClass::Activity,
+                    category: None,
+                    time_window: Some(window),
+                    predicates: vec![],
+                    projection: vec!["event_id".into()],
+                    include_content: false,
+                    limit: 10,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        if windowed.rows.len() != expected {
+            return Err(format!(
+                "Scan in window {window:?} returned {} rows, expected {expected}",
+                windowed.rows.len()
+            ));
+        }
+    }
+
     let agg = lake
         .execute_query_ir(
             &read_a,
             &LakeQueryIr::Aggregate {
                 retention_class: RetentionClass::Activity,
+                time_window: None,
                 group_by: vec!["action_class".into()],
                 aggregations: vec![LakeAggSpec {
                     alias: "cnt".into(),
@@ -258,6 +308,7 @@ pub fn assert_events_port_contract(lake: &impl EventsPort) -> Result<(), String>
             &LakeQueryIr::Hunt {
                 sql_select: "SELECT event_id FROM activity WHERE target = 'cargo test' LIMIT 5"
                     .into(),
+                time_window: None,
                 include_content: false,
                 limit: 5,
             },
@@ -271,6 +322,7 @@ pub fn assert_events_port_contract(lake: &impl EventsPort) -> Result<(), String>
         &read_a,
         &LakeQueryIr::Hunt {
             sql_select: "DROP TABLE activity".into(),
+            time_window: None,
             include_content: false,
             limit: 5,
         },
@@ -332,6 +384,7 @@ pub fn assert_events_port_contract(lake: &impl EventsPort) -> Result<(), String>
             &read_a,
             &LakeQueryIr::Timeline {
                 root_session_id: "sess-root-1".into(),
+                time_window: None,
                 include_content: true,
                 limit: 10,
             },
@@ -355,6 +408,7 @@ pub fn assert_events_port_contract(lake: &impl EventsPort) -> Result<(), String>
             &read_a,
             &LakeQueryIr::Timeline {
                 root_session_id: "sess-root-1".into(),
+                time_window: None,
                 include_content: true,
                 limit: 10,
             },
