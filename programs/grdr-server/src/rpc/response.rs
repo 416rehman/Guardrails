@@ -157,6 +157,7 @@ pub async fn update_finding(State(state): State<AppState>, request: Request<Body
                 .update_finding(
                     &auth.tenant_id,
                     &req.id,
+                    &auth.principal_id,
                     UpdateFindingInput {
                         lifecycle,
                         note: req.note,

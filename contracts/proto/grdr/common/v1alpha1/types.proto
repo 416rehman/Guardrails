@@ -120,7 +120,6 @@ message ConfigSchemaOptions {
   repeated ConfigOption release_channels = 6 [(data_class) = DATA_CLASS_STRUCTURAL];
   // Data residency zone options.
   repeated ConfigOption residency_zones = 7 [(data_class) = DATA_CLASS_STRUCTURAL];
-  // Deployment key profile options.
-  repeated ConfigOption deployment_key_profiles = 8 [(data_class) = DATA_CLASS_STRUCTURAL];
-  reserved 900 to 999;
+  reserved 8, 900 to 999;
+  reserved "deployment_key_profiles";
 }
