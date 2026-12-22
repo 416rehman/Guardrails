@@ -191,6 +191,7 @@ fn run_daemon(args: &Args, brand: &BrandIdentity) -> Result<(), DaemonError> {
     uplink
         .start(&state, &cli_pinned_keys)
         .map_err(DaemonError::InitFailed)?;
+    state.reload_provider_broker();
     let device_id = state.device_id();
     let hostname = state
         .inner
