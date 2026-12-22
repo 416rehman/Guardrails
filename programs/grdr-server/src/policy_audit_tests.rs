@@ -349,6 +349,46 @@ async fn console_writes_record_principals_content_and_signed_revisions() {
     .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     let export: ExportAuditJsonlResponse = serde_json::from_value(reply).unwrap();
+    let meta_line = export
+        .payload
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["entry"]["id"] == updated.id)
+        .unwrap();
+    assert_eq!(meta_line["entry"]["actor"], BOB);
+    assert!(
+        meta_line["entry"]["policy_change"]["before"]["cedar"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("[redacted len=")),
+        "{}",
+        meta_line["entry"]["policy_change"]
+    );
+
+    {
+        let mut data = state.inner.write().await;
+        crate::store::surfaces_comply_seed::ensure_compliance_seeded_for(
+            &mut data,
+            crate::auth::DEFAULT_TENANT,
+            jiff::Timestamp::UNIX_EPOCH,
+        );
+        if let Some(c) = data
+            .surfaces
+            .compliance_by_org
+            .get_mut(crate::auth::DEFAULT_TENANT)
+        {
+            c.capture_level = "metadata-and-signals".to_owned();
+        }
+    }
+
+    let (status, reply) = post(
+        &app,
+        "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
+        Some(ALICE),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let export: ExportAuditJsonlResponse = serde_json::from_value(reply).unwrap();
     let line = export
         .payload
         .lines()
