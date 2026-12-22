@@ -3313,6 +3313,14 @@
     },
     {
       "service": "grdr.api.verdict.v1alpha1.VerdictService",
+      "method": "EvaluateDryRun",
+      "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
+      "permission": "policy.read",
+      "idempotency": "NoSideEffects",
+      "mcpExposed": false
+    },
+    {
+      "service": "grdr.api.verdict.v1alpha1.VerdictService",
       "method": "EvaluateBrowser",
       "connectPath": "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
       "permission": "verdict.evaluate",

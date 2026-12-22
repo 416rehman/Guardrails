@@ -107,7 +107,7 @@ pub struct ToolExpectation {
     pub state: ExpectationConsumption,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ObservedEffect {
     pub effect_id: String,
     pub process_key: Option<ProcessKey>,

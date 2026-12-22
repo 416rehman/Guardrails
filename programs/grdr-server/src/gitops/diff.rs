@@ -58,6 +58,22 @@ pub fn compute_policy_diff(
     current_packs: &[PolicyPack],
     ops: &[PolicyChangeOp],
 ) -> Result<(PolicyDiffSummary, Vec<PolicyPack>, Vec<String>), ApiError> {
+    compute_policy_diff_inner(current_packs, ops, true)
+}
+
+pub(crate) fn apply_policy_ops(
+    current_packs: &[PolicyPack],
+    ops: &[PolicyChangeOp],
+) -> Result<(Vec<PolicyPack>, Vec<String>), ApiError> {
+    let (_, next_packs, check_errors) = compute_policy_diff_inner(current_packs, ops, false)?;
+    Ok((next_packs, check_errors))
+}
+
+fn compute_policy_diff_inner(
+    current_packs: &[PolicyPack],
+    ops: &[PolicyChangeOp],
+    compute_hashes: bool,
+) -> Result<(PolicyDiffSummary, Vec<PolicyPack>, Vec<String>), ApiError> {
     if ops.is_empty() {
         return Err(ApiError::new(ApiErrorInner {
             code: ConnectCode::InvalidArgument,
@@ -70,7 +86,11 @@ pub fn compute_policy_diff(
         }));
     }
 
-    let before_hash = compute_effective_hash(current_packs)?;
+    let before_hash = if compute_hashes {
+        compute_effective_hash(current_packs)?
+    } else {
+        String::new()
+    };
     let mut next_packs = current_packs.to_vec();
     let mut acc = PackDelta::default();
 
@@ -291,7 +311,11 @@ pub fn compute_policy_diff(
         }
     }
 
-    let after_hash = compute_effective_hash(&next_packs)?;
+    let after_hash = if compute_hashes {
+        compute_effective_hash(&next_packs)?
+    } else {
+        String::new()
+    };
     let summary_effect = if acc.is_widening {
         DiffEffect::Widening
     } else if acc
