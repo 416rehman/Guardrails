@@ -67,6 +67,7 @@ fn link(pins: &[&str], joined_at: Timestamp) -> FleetLink {
         server_url: SERVER.to_owned(),
         server_org_id: None,
         trust: trust(pins),
+        deployment_root_fingerprint: None,
         joined_at: Some(joined_at),
     })
 }
