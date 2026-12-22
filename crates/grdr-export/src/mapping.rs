@@ -2,16 +2,17 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::str::FromStr;
 use std::sync::OnceLock;
 
 use grdr_model::{DecisionReceipt, Verdict};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::ExportError;
-use crate::redaction::{
-    BrandExportIdentity, RedactionPolicy, embedded_brand_identity, redact_untrusted_text,
-};
+use crate::mapping_ocsf::OcsfTables;
+use crate::mapping_yaml::{self, Map as YamlMap, Node};
+use crate::redaction::{RedactionPolicy, redact_untrusted_text};
 
 const EMBEDDED_OCSF_19_YAML: &str = include_str!("../mappings/ocsf-1.9.0.yaml");
 const EMBEDDED_OCSF_13_YAML: &str = include_str!("../mappings/ocsf-1.3.0.yaml");
@@ -20,8 +21,26 @@ const EMBEDDED_ASIM_YAML: &str = include_str!("../mappings/asim-agent-event.yaml
 const EMBEDDED_UDM_YAML: &str = include_str!("../mappings/udm-chronicle.yaml");
 const EMBEDDED_OTEL_YAML: &str = include_str!("../mappings/otel-genai-1.11.1.yaml");
 const EMBEDDED_SPLUNK_CIM_YAML: &str = include_str!("../mappings/splunk-cim.yaml");
+const EMBEDDED_NATIVE_YAML: &str = include_str!("../mappings/native-1.yaml");
 
-static EMBEDDED_MANIFESTS: OnceLock<Vec<ExportMappingManifest>> = OnceLock::new();
+const EMBEDDED_SOURCES: [&str; 8] = [
+    EMBEDDED_OCSF_19_YAML,
+    EMBEDDED_OCSF_13_YAML,
+    EMBEDDED_ECS_95_YAML,
+    EMBEDDED_ASIM_YAML,
+    EMBEDDED_UDM_YAML,
+    EMBEDDED_OTEL_YAML,
+    EMBEDDED_SPLUNK_CIM_YAML,
+    EMBEDDED_NATIVE_YAML,
+];
+
+const OCSF_DIALECT: &str = "ocsf";
+const NATIVE_DIALECT: &str = "native";
+const TEXT_FIELD_SEPARATOR: char = ',';
+const LIST_MARKER: &str = "[]";
+
+static EMBEDDED_MANIFESTS: OnceLock<Result<Vec<ExportMappingManifest>, ExportError>> =
+    OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MappingSchemaRef {
@@ -36,133 +55,55 @@ pub struct ExportMappingManifest {
     pub dialect: String,
     pub version: String,
     pub mapping_rev: String,
-    pub class_uid: i64,
-    pub category_uid: i64,
     pub default_sourcetype: String,
-    pub activity_ids: BTreeMap<String, i64>,
     pub severity_ids: BTreeMap<String, i64>,
     pub cef_severities: BTreeMap<String, u8>,
     pub field_bindings: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MappingSection {
-    Root,
-    ActivityIds,
-    SeverityIds,
-    CefSeverities,
-    FieldBindings,
+    /// Record fields that carry agent-written text and so are redacted before they leave.
+    pub redacted_text_fields: Vec<String>,
+    /// Free-text metadata fields withheld under `MetadataOnly` and secret-scrubbed otherwise.
+    pub free_text_fields: Vec<String>,
+    /// Exact JSON paths holding multi-line source text whose newlines and bounded length are kept.
+    pub multiline_fields: Vec<String>,
+    pub ocsf: OcsfTables,
 }
 
 impl ExportMappingManifest {
     pub fn from_yaml(raw: &str) -> Result<Self, ExportError> {
-        let mut schema = String::new();
-        let mut dialect = String::new();
-        let mut version = String::new();
-        let mut mapping_rev = String::new();
-        let mut class_uid = 2004_i64;
-        let mut category_uid = 2_i64;
-        let mut default_sourcetype = String::new();
-        let mut activity_ids = BTreeMap::new();
-        let mut severity_ids = BTreeMap::new();
-        let mut cef_severities = BTreeMap::new();
-        let mut field_bindings = BTreeMap::new();
-        let mut section = MappingSection::Root;
-
-        for raw_line in raw.lines() {
-            let trimmed = strip_comment(raw_line).trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let indent = raw_line.len().saturating_sub(raw_line.trim_start().len());
-            let Some((raw_k, raw_v)) = trimmed.split_once(':') else {
-                continue;
-            };
-            let key = unquote_scalar(raw_k.trim());
-            let val_raw = raw_v.trim();
-            if indent == 0 {
-                section = match key.as_str() {
-                    "activity_ids" if val_raw.is_empty() => MappingSection::ActivityIds,
-                    "severity_ids" if val_raw.is_empty() => MappingSection::SeverityIds,
-                    "cef_severities" if val_raw.is_empty() => MappingSection::CefSeverities,
-                    "field_bindings" if val_raw.is_empty() => MappingSection::FieldBindings,
-                    "schema" => {
-                        schema = unquote_scalar(val_raw);
-                        MappingSection::Root
-                    }
-                    "dialect" => {
-                        dialect = unquote_scalar(val_raw);
-                        MappingSection::Root
-                    }
-                    "version" => {
-                        version = unquote_scalar(val_raw);
-                        MappingSection::Root
-                    }
-                    "mapping_rev" => {
-                        mapping_rev = unquote_scalar(val_raw);
-                        MappingSection::Root
-                    }
-                    "class_uid" => {
-                        if let Ok(v) = val_raw.parse::<i64>() {
-                            class_uid = v;
-                        }
-                        MappingSection::Root
-                    }
-                    "category_uid" => {
-                        if let Ok(v) = val_raw.parse::<i64>() {
-                            category_uid = v;
-                        }
-                        MappingSection::Root
-                    }
-                    "default_sourcetype" => {
-                        default_sourcetype = unquote_scalar(val_raw);
-                        MappingSection::Root
-                    }
-                    _ => MappingSection::Root,
-                };
-            } else {
-                match section {
-                    MappingSection::ActivityIds => {
-                        if let Ok(v) = val_raw.parse::<i64>() {
-                            activity_ids.insert(key, v);
-                        }
-                    }
-                    MappingSection::SeverityIds => {
-                        if let Ok(v) = val_raw.parse::<i64>() {
-                            severity_ids.insert(key, v);
-                        }
-                    }
-                    MappingSection::CefSeverities => {
-                        if let Ok(v) = val_raw.parse::<u8>() {
-                            cef_severities.insert(key, v);
-                        }
-                    }
-                    MappingSection::FieldBindings => {
-                        field_bindings.insert(key, unquote_scalar(val_raw));
-                    }
-                    MappingSection::Root => {}
-                }
-            }
-        }
-
+        let root = mapping_yaml::parse(raw)?;
+        let scalar = |key: &str| {
+            root.get(key)
+                .and_then(Node::as_scalar)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let (dialect, version, mapping_rev) =
+            (scalar("dialect"), scalar("version"), scalar("mapping_rev"));
         if dialect.is_empty() || version.is_empty() || mapping_rev.is_empty() {
-            return Err(ExportError::Serialization(
+            return Err(ExportError::Mapping(
                 "mapping manifest missing dialect, version, or mapping_rev".to_owned(),
             ));
         }
-
+        let text_list = |key: &str| {
+            scalar(key)
+                .split(TEXT_FIELD_SEPARATOR)
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .collect()
+        };
         Ok(Self {
-            schema,
+            schema: scalar("schema"),
             dialect,
             version,
             mapping_rev,
-            class_uid,
-            category_uid,
-            default_sourcetype,
-            activity_ids,
-            severity_ids,
-            cef_severities,
-            field_bindings,
+            default_sourcetype: scalar("default_sourcetype"),
+            severity_ids: scalar_map(&root, "severity_ids")?,
+            cef_severities: scalar_map(&root, "cef_severities")?,
+            field_bindings: scalar_map(&root, "field_bindings")?,
+            redacted_text_fields: text_list("redacted_text_fields"),
+            free_text_fields: text_list("free_text_fields"),
+            multiline_fields: text_list("multiline_fields"),
+            ocsf: OcsfTables::from_tree(&root)?,
         })
     }
 
@@ -173,18 +114,6 @@ impl ExportMappingManifest {
             version: self.version.clone(),
             mapping_rev: self.mapping_rev.clone(),
         }
-    }
-
-    #[must_use]
-    pub fn activity_id_for(&self, verdict: Verdict) -> i64 {
-        self.activity_ids
-            .get(verdict_key(verdict))
-            .copied()
-            .unwrap_or(match verdict {
-                Verdict::Allow | Verdict::Modify => 1,
-                Verdict::StepUp | Verdict::Defer => 3,
-                Verdict::Deny => 2,
-            })
     }
 
     #[must_use]
@@ -214,28 +143,44 @@ impl ExportMappingManifest {
     }
 }
 
-#[must_use]
-pub fn embedded_mapping_manifests() -> &'static [ExportMappingManifest] {
+fn scalar_map<T: FromStr>(
+    root: &YamlMap,
+    section: &str,
+) -> Result<BTreeMap<String, T>, ExportError> {
+    let Some(node) = root.get(section) else {
+        return Ok(BTreeMap::new());
+    };
+    let entries = node
+        .as_map()
+        .ok_or_else(|| ExportError::Mapping(format!("`{section}` must be a map")))?;
+    entries
+        .iter()
+        .map(|(key, entry)| {
+            entry
+                .as_scalar()
+                .and_then(|value| value.parse().ok())
+                .map(|value| (key.clone(), value))
+                .ok_or_else(|| ExportError::Mapping(format!("`{section}.{key}` has a bad value")))
+        })
+        .collect()
+}
+
+/// Parses and caches all embedded mapping manifests, failing with `GRDR-EXP-0007` if any fails.
+pub fn try_embedded_mapping_manifests() -> Result<&'static [ExportMappingManifest], ExportError> {
     EMBEDDED_MANIFESTS
         .get_or_init(|| {
-            let sources = [
-                EMBEDDED_OCSF_19_YAML,
-                EMBEDDED_OCSF_13_YAML,
-                EMBEDDED_ECS_95_YAML,
-                EMBEDDED_ASIM_YAML,
-                EMBEDDED_UDM_YAML,
-                EMBEDDED_OTEL_YAML,
-                EMBEDDED_SPLUNK_CIM_YAML,
-            ];
-            let mut manifests = Vec::with_capacity(sources.len());
-            for src in sources {
-                if let Ok(m) = ExportMappingManifest::from_yaml(src) {
-                    manifests.push(m);
-                }
-            }
-            manifests
+            EMBEDDED_SOURCES
+                .iter()
+                .map(|source| ExportMappingManifest::from_yaml(source))
+                .collect()
         })
-        .as_slice()
+        .as_deref()
+        .map_err(Clone::clone)
+}
+
+#[must_use]
+pub fn embedded_mapping_manifests() -> &'static [ExportMappingManifest] {
+    try_embedded_mapping_manifests().unwrap_or(&[])
 }
 
 #[must_use]
@@ -243,69 +188,36 @@ pub fn find_mapping_manifest(
     dialect: &str,
     version_prefix: Option<&str>,
 ) -> Option<&'static ExportMappingManifest> {
-    embedded_mapping_manifests().iter().find(|m| {
+    find_in(embedded_mapping_manifests(), dialect, version_prefix)
+}
+
+fn find_in<'a>(
+    manifests: &'a [ExportMappingManifest],
+    dialect: &str,
+    version_prefix: Option<&str>,
+) -> Option<&'a ExportMappingManifest> {
+    manifests.iter().find(|m| {
         m.dialect.eq_ignore_ascii_case(dialect)
             && version_prefix.is_none_or(|vp| m.version.starts_with(vp))
     })
 }
 
-#[must_use]
-pub fn receipt_to_ocsf19_with_identity(
-    receipt: &DecisionReceipt,
-    policy: RedactionPolicy,
-    identity: &BrandExportIdentity,
-) -> Value {
-    let manifest = find_mapping_manifest("ocsf", Some("1.9"));
-    let activity_id = manifest
-        .map(|m| m.activity_id_for(receipt.verdict))
-        .unwrap_or(1);
-    let severity_id = manifest
-        .map(|m| m.severity_id_for(receipt.verdict))
-        .unwrap_or(1);
-    let class_uid = manifest.map(|m| m.class_uid).unwrap_or(2004);
-    let category_uid = manifest.map(|m| m.category_uid).unwrap_or(2);
-    let schema_ver = manifest.map(|m| m.version.as_str()).unwrap_or("1.9.0");
-    let type_uid = class_uid.saturating_mul(100).saturating_add(activity_id);
+/// The OCSF 1.9 manifest every OCSF record is written from.
+pub fn ocsf_manifest() -> Result<&'static ExportMappingManifest, ExportError> {
+    find_in(try_embedded_mapping_manifests()?, OCSF_DIALECT, Some("1.9"))
+        .ok_or_else(|| ExportError::Mapping("the OCSF 1.9 mapping manifest is missing".to_owned()))
+}
 
-    let safe_target = redact_untrusted_text(&receipt.target, policy);
-    let safe_reason = redact_untrusted_text(&receipt.reason, policy);
-
-    json!({
-        "class_uid": class_uid,
-        "category_uid": category_uid,
-        "activity_id": activity_id,
-        "type_uid": type_uid,
-        "time": receipt.decided_at.as_millisecond(),
-        "severity_id": severity_id,
-        "metadata": {
-            "version": schema_ver,
-            "product": {
-                "name": identity.product_name,
-                "vendor_name": identity.publisher,
-                "uid": identity.product_uid,
-            },
-            "correlation_uid": receipt.receipt_id,
-            "original_time": receipt.decided_at.to_string(),
-        },
-        "device": {
-            "uid": receipt.device_id,
-            "name": receipt.agent_name,
-        },
-        "resources": [
-            {
-                "name": safe_target,
-                "type": format!("{:?}", receipt.action_class),
-                "rule_id": receipt.rule_id,
-                "reason": safe_reason,
-            }
-        ]
-    })
+/// The manifest of the native record form, which names the fields that hold agent-written text.
+pub fn native_manifest() -> Result<&'static ExportMappingManifest, ExportError> {
+    find_in(try_embedded_mapping_manifests()?, NATIVE_DIALECT, None)
+        .ok_or_else(|| ExportError::Mapping("the native mapping manifest is missing".to_owned()))
 }
 
 #[must_use]
 pub fn downconvert_ocsf19_to_13(ocsf19: &Value) -> Value {
     let mut cloned = ocsf19.clone();
-    let manifest = find_mapping_manifest("ocsf", Some("1.3"));
+    let manifest = find_mapping_manifest(OCSF_DIALECT, Some("1.3"));
     let ver13 = manifest.map(|m| m.version.as_str()).unwrap_or("1.3.0");
     if let Some(obj) = cloned.as_object_mut() {
         if let Some(meta) = obj.get_mut("metadata").and_then(Value::as_object_mut) {
@@ -317,21 +229,18 @@ pub fn downconvert_ocsf19_to_13(ocsf19: &Value) -> Value {
     cloned
 }
 
-#[must_use]
+/// Maps a receipt through a field-binding dialect (ECS, ASIM, UDM and the like). OCSF records
+/// come from [`crate::ocsf::map_ocsf`].
 pub fn map_receipt_with_manifest(
     receipt: &DecisionReceipt,
     manifest: &ExportMappingManifest,
     policy: RedactionPolicy,
-) -> Value {
-    if manifest.dialect.eq_ignore_ascii_case("ocsf") {
-        let base = receipt_to_ocsf19_with_identity(receipt, policy, embedded_brand_identity());
-        return if manifest.version.starts_with("1.3") {
-            downconvert_ocsf19_to_13(&base)
-        } else {
-            base
-        };
+) -> Result<Value, ExportError> {
+    if manifest.dialect.eq_ignore_ascii_case(OCSF_DIALECT) {
+        return Err(ExportError::Mapping(
+            "OCSF records are written by `ocsf::map_ocsf`, not by field bindings".to_owned(),
+        ));
     }
-
     let safe_target = redact_untrusted_text(&receipt.target, policy);
     let safe_reason = redact_untrusted_text(&receipt.reason, policy);
     let mut root = Map::new();
@@ -343,10 +252,10 @@ pub fn map_receipt_with_manifest(
         "severity_id".to_owned(),
         Value::Number(manifest.severity_id_for(receipt.verdict).into()),
     );
-    Value::Object(root)
+    Ok(Value::Object(root))
 }
 
-fn verdict_key(verdict: Verdict) -> &'static str {
+pub(crate) fn verdict_key(verdict: Verdict) -> &'static str {
     match verdict {
         Verdict::Allow => "allow",
         Verdict::Modify => "modify",
@@ -382,49 +291,33 @@ fn resolve_source_value(
     }
 }
 
-fn insert_dotted_value(target: &mut Map<String, Value>, path: &str, value: Value) {
-    let parts: Vec<&str> = path.split('.').collect();
-    let mut cursor = target;
-    let last_idx = parts.len().saturating_sub(1);
-    for (idx, part) in parts.iter().enumerate() {
-        if idx == last_idx {
-            cursor.insert((*part).to_owned(), value);
-            break;
+/// Sets `path` in `target`, creating the maps on the way. A segment ending in `[]` is a list
+/// holding one map.
+pub(crate) fn insert_dotted_value(target: &mut Map<String, Value>, path: &str, value: Value) {
+    let Some((head, rest)) = path.split_once('.') else {
+        target.insert(path.to_owned(), value);
+        return;
+    };
+    let (name, listed) = match head.strip_suffix(LIST_MARKER) {
+        Some(name) => (name, true),
+        None => (head, false),
+    };
+    let slot = target
+        .entry(name.to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if listed {
+        if !slot.is_array() {
+            *slot = Value::Array(vec![Value::Object(Map::new())]);
         }
-        let entry = cursor
-            .entry((*part).to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !entry.is_object() {
-            *entry = Value::Object(Map::new());
+        if let Some(Value::Object(inner)) = slot.as_array_mut().and_then(|list| list.first_mut()) {
+            insert_dotted_value(inner, rest, value);
         }
-        if let Some(obj) = entry.as_object_mut() {
-            cursor = obj;
-        } else {
-            break;
-        }
+        return;
     }
-}
-
-fn strip_comment(line: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    for (idx, ch) in line.char_indices() {
-        match ch {
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '#' if !in_single && !in_double => return line.get(..idx).unwrap_or(""),
-            _ => {}
-        }
+    if !slot.is_object() {
+        *slot = Value::Object(Map::new());
     }
-    line
-}
-
-fn unquote_scalar(raw: &str) -> String {
-    if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return inner.to_owned();
+    if let Some(inner) = slot.as_object_mut() {
+        insert_dotted_value(inner, rest, value);
     }
-    if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        return inner.to_owned();
-    }
-    raw.to_owned()
 }
