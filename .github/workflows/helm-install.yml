@@ -1,0 +1,82 @@
+name: helm-install
+
+# Installs the server chart into a kind cluster with one Secret and a hostname and waits for the
+# pod to become Ready, on every change to the chart, the image it runs or the boot settings it
+# renders. A chart that renders but whose pod exits at startup fails here, not at a customer's
+# cluster. The node image and the registry come from security/supply-chain/build-tools.toml.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "deploy/helm/**"
+      - "deploy/docker/**"
+      - "deploy/qa/helm-install.sh"
+      - "contracts/server-boot.toml"
+      - "crates/grdr-server-config/**"
+      - "programs/grdr-server/**"
+      - "security/supply-chain/**"
+      - ".github/actions/pins/**"
+      - ".github/workflows/helm-install.yml"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/helm/**"
+      - "deploy/docker/**"
+      - "deploy/qa/helm-install.sh"
+      - "contracts/server-boot.toml"
+      - "crates/grdr-server-config/**"
+      - "programs/grdr-server/**"
+      - "security/supply-chain/**"
+      - ".github/actions/pins/**"
+      - ".github/workflows/helm-install.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: helm-install-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  embedded:
+    name: Server chart installs and starts (embedded)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: toolchain
+        uses: $/.github/actions/tree-paths
+        with:
+          install: "false"
+      - name: Write RUSTUP_TOOLCHAIN to GITHUB_ENV
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.toolchain.outputs.channel }}
+        run: echo "RUSTUP_TOOLCHAIN=${CHANNEL:?}" >> "$GITHUB_ENV"
+      - id: node
+        uses: $/.github/actions/pins
+        with:
+          tool: kind-node
+          keys: image
+      - id: registry
+        uses: $/.github/actions/pins
+        with:
+          tool: registry
+          keys: image
+      - name: Install the chart and wait for the pod to become Ready
+        env:
+          KIND_NODE_IMAGE: ${{ steps.node.outputs.image }}
+          REGISTRY_IMAGE: ${{ steps.registry.outputs.image }}
+        run: bash deploy/qa/helm-install.sh

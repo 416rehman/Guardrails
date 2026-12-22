@@ -1,5 +1,5 @@
 {{- if and .Values.operator.enabled .Values.operator.ingress.enabled }}
-# D-70: Operator plane requires a separate hostname, L3/L4 NetworkPolicy CIDRs, controller source-range annotations, and optional mTLS.
+# D-70: Operator plane requires a separate hostname and either source CIDRs (enforced by NetworkPolicy and controller annotations) or allowNamespaces with NetworkPolicy and mTLS (operator.clientCA.existingSecret). Source-range annotations cannot be overridden via operator.ingress.annotations.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -11,8 +11,10 @@ metadata:
   annotations:
     {{- $cidrs := join "," .Values.operator.ingress.allowCidrs -}}
     {{- $annotations := include "grdr-server.backendTlsAnnotations" (dict "host" .Values.operator.ingress.host "secret" .Values.operator.ingress.proxyTlsExistingSecret "namespace" .Release.Namespace) | fromYaml -}}
-    {{- $_ := set $annotations "nginx.ingress.kubernetes.io/whitelist-source-range" $cidrs -}}
-    {{- $_ := set $annotations "haproxy.org/allow-list" $cidrs -}}
+    {{- if $cidrs -}}
+      {{- $_ := set $annotations "nginx.ingress.kubernetes.io/whitelist-source-range" $cidrs -}}
+      {{- $_ := set $annotations "haproxy.org/allow-list" $cidrs -}}
+    {{- end -}}
     {{- with (trim .Values.operator.clientCA.existingSecret) -}}
       {{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-tls-secret" (printf "%s/%s" $.Release.Namespace .) -}}
       {{- $_ := set $annotations "nginx.ingress.kubernetes.io/auth-tls-verify-client" "on" -}}
