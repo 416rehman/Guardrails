@@ -150,6 +150,7 @@ Generated automatically from `contracts/codes/registry.toml` (820 registered cod
 | `GRDR-BRK-0005` | `grdr-broker` | `crates/grdr-broker/src/providers.rs` |
 | `GRDR-BRK-0006` | `grdr-broker` | `crates/grdr-broker/src/providers.rs` |
 | `GRDR-BRK-0007` | `grdr-broker` | `crates/grdr-broker/src/fanout.rs` |
+| `GRDR-BRK-0008` | `grdr-broker` | `crates/grdr-broker/src/providers_sig.rs` |
 | `GRDR-BROWSER-0001` | `grdr-model` | `crates/grdr-model/src/browser.rs` |
 | `GRDR-BUS-0001` | `grdr-ports` | `crates/grdr-ports/src/bus.rs` |
 | `GRDR-BUS-0002` | `grdr-ports` | `crates/grdr-ports/src/bus.rs` |
