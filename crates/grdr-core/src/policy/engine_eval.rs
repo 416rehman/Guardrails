@@ -16,7 +16,7 @@ use super::matrix::MAX_MODIFY_RETRIES;
 use super::request::{RequestBuildOptions, SessionFreezeState, build_cedar_request_with_options};
 use super::session_eval::merge_cedar_with_session;
 use super::verdict::{VerdictEvalConfig, resolve_verdict};
-use crate::analyze::{classify_target, normalize_attempt_target};
+use crate::analyze::classify_attempt_with_cwd;
 
 impl Engine {
     pub(crate) fn step_evaluate(
@@ -112,6 +112,7 @@ impl Engine {
                     lineage.immediate_parent_scoped.as_deref(),
                     lineage.root_scoped.as_deref(),
                     &attempt,
+                    options.cwd.as_deref(),
                     options.content_sha256.as_deref(),
                     cached.verdict,
                     label_epoch,
@@ -305,10 +306,8 @@ impl Engine {
             break out;
         };
 
-        let (_, working_cmd_status) =
-            normalize_attempt_target(working_attempt.action_class, &working_attempt.target);
-        let working_analysis =
-            classify_target(working_attempt.action_class, &working_attempt.target);
+        let working_analysis = classify_attempt_with_cwd(&working_attempt, options.cwd.as_deref());
+        let working_cmd_status = working_analysis.command_status;
         let merged = merge_cedar_with_session(
             &working_attempt,
             working_cmd_status,
@@ -379,6 +378,7 @@ impl Engine {
                 lineage.immediate_parent_scoped.as_deref(),
                 lineage.root_scoped.as_deref(),
                 &attempt,
+                options.cwd.as_deref(),
                 options.content_sha256.as_deref(),
                 resolved.verdict,
                 label_epoch,

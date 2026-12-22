@@ -386,6 +386,7 @@ fn append_options_key(buf: &mut String, o: &RequestBuildOptions) {
     push_len(buf, cred);
     push_len(buf, freeze);
     push_len(buf, obs);
+    push_opt(buf, o.cwd.as_deref());
     buf.push_str(&format!(
         "{}:{:?}:{:?}:{}:{}:{}:{}:{}:{:?}:{}:{:?}:{:?}:{:?}:{}:{}:{}:{}:{:?};",
         o.agent_capable_host,

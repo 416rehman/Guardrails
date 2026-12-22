@@ -188,6 +188,7 @@ pub(crate) async fn handle_session_new<C: DecisionClient>(
         ActionClass::AgentSpawn,
         &cfg.agent_name,
         "ACP session/new".to_string(),
+        Some(&cfg.workspace_root),
     );
     let servers = enriched
         .get("mcpServers")
@@ -217,6 +218,7 @@ pub(crate) async fn handle_session_prompt<C: DecisionClient>(
         ActionClass::LlmRequest,
         "acp:session/prompt",
         "ACP session/prompt".to_string(),
+        Some(&cfg.workspace_root),
     );
     evaluate_or_jsonrpc(client, cfg, &call, req_id, json!({ "allowed": true })).await
 }
@@ -273,6 +275,7 @@ pub(crate) async fn observe_session_update_claim<C: DecisionClient>(
         action_class,
         &target,
         format!("ACP claim {update_kind} {tool_id} {title}"),
+        Some(&cfg.workspace_root),
     );
     let attempt = build_attempt(&call, now);
     if let Err(err) = client.decide(&attempt).await {

@@ -33,6 +33,7 @@ pub mod seal;
 pub mod server_boot;
 pub mod tenant;
 pub mod transport;
+pub mod workspace_capture;
 
 use serde::{Deserialize, Serialize};
 
@@ -154,6 +155,7 @@ pub use token_use::{
     is_token_revoked_by_reads, validate_token_revocation_query, validate_token_revocations,
     validate_token_use_consume, validate_token_use_jti,
 };
+pub use workspace_capture::WorkspaceCapturePort;
 
 use grdr_model::{
     ActionAttempt, CodedError, ContainmentRecord, DecisionReceipt, Grant, LiveEvent, PolicyPack,

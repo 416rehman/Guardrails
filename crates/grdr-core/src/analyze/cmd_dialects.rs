@@ -31,6 +31,7 @@ pub struct ParsedClause {
     pub assignments: Vec<(String, String)>,
     pub redirects: Vec<String>,
     pub separator: SegmentSep,
+    pub subshell_depth: u32,
 }
 
 impl fmt::Debug for ParsedClause {

@@ -15,6 +15,7 @@ use grdr_ports::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 use crate::canary::HookHealthState;
 use crate::catalogue::{AgentCatalogue, AgentManifest, HookInstallLayout};
 use crate::hook_dialects::HookFormatState;
+use crate::install_audit::audit_installed_entries;
 use crate::install_entries::{
     HookTimeoutRounding, MAX_CONFIG_BYTES, MergeOutcome, compute_hook_preview,
     read_existing_regular_config, remove_grdr_entries, resolve_hook_manifest, safe_join_home,
@@ -46,6 +47,7 @@ pub enum InstallOutcome {
 #[serde(rename_all = "kebab-case")]
 pub enum HookInstallState {
     Effective,
+    Outdated,
     NotConfigured,
     NoHookFormat,
 }
@@ -57,6 +59,10 @@ pub struct HookStatusReport {
     pub health: HookHealthState,
     pub installed: bool,
     pub config_path: PathBuf,
+    #[serde(default)]
+    pub stale_matcher: bool,
+    #[serde(default)]
+    pub outdated_events: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,24 +194,30 @@ pub fn hook_status_with_catalogue(
     validate_hook_command(hook_command)?;
     let manifest = resolve_hook_manifest(target.as_str(), catalogue)?;
     let config_path = safe_join_home(home_dir, &manifest.hook.config_rel)?;
-    let installed = match manifest.hook.install_layout {
+    let (installed, stale_matcher, outdated_events) = match manifest.hook.install_layout {
         HookInstallLayout::JsonFile => {
             json_config_installed(manifest, home_dir, &config_path, hook_command, fs)?
         }
-        HookInstallLayout::PerEventExecutable | HookInstallLayout::PluginModule => {
-            install_layout::status_installed(manifest, home_dir, hook_command, fs)?
-        }
+        HookInstallLayout::PerEventExecutable | HookInstallLayout::PluginModule => (
+            install_layout::status_installed(manifest, home_dir, hook_command, fs)?,
+            false,
+            Vec::new(),
+        ),
     };
 
-    let (state, health) = match (HookFormatState::of(manifest), installed) {
-        (HookFormatState::Declared { .. }, true) => {
+    let outdated = stale_matcher || !outdated_events.is_empty();
+    let (state, health) = match (HookFormatState::of(manifest), installed, outdated) {
+        (HookFormatState::Declared { .. }, true, true) => {
+            (HookInstallState::Outdated, HookHealthState::Configured)
+        }
+        (HookFormatState::Declared { .. }, true, false) => {
             (HookInstallState::Effective, HookHealthState::Configured)
         }
-        (HookFormatState::Declared { .. }, false) => (
+        (HookFormatState::Declared { .. }, false, _) => (
             HookInstallState::NotConfigured,
             HookHealthState::NotConfigured,
         ),
-        (HookFormatState::NoHookFormat | HookFormatState::NoNativeHook, _) => (
+        (HookFormatState::NoHookFormat | HookFormatState::NoNativeHook, _, _) => (
             HookInstallState::NoHookFormat,
             HookHealthState::NoHookFormat,
         ),
@@ -217,6 +229,8 @@ pub fn hook_status_with_catalogue(
         health,
         installed,
         config_path,
+        stale_matcher,
+        outdated_events,
     })
 }
 
@@ -226,7 +240,7 @@ fn json_config_installed(
     config_path: &Path,
     hook_command: &str,
     fs: &dyn LocalFsPort,
-) -> Result<bool, String> {
+) -> Result<(bool, bool, Vec<String>), String> {
     let mut candidates = vec![config_path.to_path_buf()];
     for rel in &manifest.routes.config_paths {
         if !rel.starts_with('$') && rel != &manifest.hook.config_rel && rel.ends_with(".json") {
@@ -239,7 +253,13 @@ fn json_config_installed(
             RegularEntryKind::File => {
                 let val = read_json(path, fs).map_err(|e| format!("GRDR-AGENTS-0002: {e}"))?;
                 if json_contains_hook_command(&val, &manifest.hook.root_key, hook_command) {
-                    return Ok(true);
+                    let audit = audit_installed_entries(
+                        &val,
+                        manifest,
+                        &manifest.hook.root_key,
+                        hook_command,
+                    );
+                    return Ok((true, audit.stale_matcher, audit.outdated_events));
                 }
             }
             RegularEntryKind::Dir | RegularEntryKind::UnsafeOrOther => {
@@ -250,7 +270,7 @@ fn json_config_installed(
             }
         }
     }
-    Ok(false)
+    Ok((false, false, Vec::new()))
 }
 
 pub fn hook_status_with_canary(
