@@ -28,6 +28,12 @@
       "name": "release-please--branches--main",
       "authors": [{"login": "github-actions", "type": "Bot"}],
       "why": "release-please opens its release pull request on this branch."
+    },
+    {
+      "name": "release-please--branches--main--release-notes",
+      "authors": [{"login": "github-actions", "type": "Bot"}],
+      "allow_no_pull_request": true,
+      "why": "release-please stores generated release notes on this branch without a pull request."
     }
   ],
   "graphql_page_size": 100,
