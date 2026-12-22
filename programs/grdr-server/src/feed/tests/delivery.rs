@@ -96,7 +96,7 @@ async fn a_restarted_feed_neither_resends_nor_loses_records() {
 
     let restarted = EventFeed::new();
     let guard = state.inner.read().await;
-    restarted.baseline(&guard).expect("baseline");
+    restarted.baseline(&guard, true).expect("baseline");
     restarted.observe(&state, &guard);
     assert_eq!(
         worker.snapshot_destination(&org, "siem").queued_count,
