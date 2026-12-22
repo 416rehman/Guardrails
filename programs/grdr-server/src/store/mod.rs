@@ -275,6 +275,8 @@ pub struct AppState {
     /// Where machines reach this server and the roots its certificate chains to, written into
     /// the enrolment files and MDM scripts the console renders.
     pub(crate) device_endpoint: DeviceEndpoint,
+    /// Keys whose signature makes an offline organisation policy bundle importable; set at boot.
+    pub(crate) org_policy_signers: Arc<[grdr_model::TrustedKeyInfo]>,
 }
 
 /// The origin joining machines use, the private roots that authenticate it and the installers
