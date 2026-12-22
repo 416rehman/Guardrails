@@ -551,7 +551,11 @@ async fn grpc_plugin_destination_refuses_missing_secret_ref_and_propagates_healt
     let mut recovered = false;
     while Instant::now() < deadline {
         let checked = state
-            .check_integration_readiness(org_id.as_str(), "ciso-assistant")
+            .check_integration_readiness(
+                org_id.as_str(),
+                "ciso-assistant",
+                "acc_test_administrator",
+            )
             .await
             .expect("readiness probe");
         if checked.state == IntegrationHealthState::Connected {
@@ -1387,7 +1391,7 @@ async fn disjoint_egress_and_secret_removal_evicts_cached_host_and_reports_degra
     assert!(after[0].2.detail.contains("rot_secret"));
 
     let entry = state
-        .check_integration_readiness(org.as_str(), "rot-plug")
+        .check_integration_readiness(org.as_str(), "rot-plug", "acc_test_administrator")
         .await
         .expect("readiness check");
     assert_eq!(entry.state, IntegrationHealthState::Degraded);

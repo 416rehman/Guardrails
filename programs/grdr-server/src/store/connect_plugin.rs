@@ -43,6 +43,7 @@ impl AppState {
         &self,
         org_id: &str,
         id: &str,
+        actor: &str,
         now: Timestamp,
     ) -> Option<Result<IntegrationEntry, CodedError>> {
         let worker = crate::store::outbox::OutboxWorker::existing_for_state(self)?;
@@ -69,7 +70,7 @@ impl AppState {
                 policy_change: None,
                 id: format!("aud-{}", Uuid::now_v7().simple()),
                 kind: "integration.readiness.checked".into(),
-                actor: "console-operator".into(),
+                actor: actor.to_owned(),
                 summary: format!("Checked readiness for `{}`", entry.name),
                 target: entry.id.clone(),
                 timestamp: now,

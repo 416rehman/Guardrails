@@ -33,6 +33,21 @@ pub struct MethodDescriptor {
 
 macro_rules! rpc {
     ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr) => {
+        rpc!(
+            $svc,
+            $name,
+            $path,
+            $idem,
+            $permission,
+            $audit,
+            $rate,
+            $confirm,
+            $mcp,
+            $col,
+            false
+        )
+    };
+    ($svc:expr, $name:literal, $path:literal, $idem:expr, $permission:literal, $audit:expr, $rate:expr, $confirm:expr, $mcp:expr, $col:expr, $no_store:expr) => {
         MethodDescriptor {
             service: $svc,
             method: $name,
@@ -43,7 +58,7 @@ macro_rules! rpc {
             rate_class: $rate,
             confirm: $confirm,
             mcp_exposed: $mcp,
-            no_store: false,
+            no_store: $no_store,
             collection: $col,
         }
     };
@@ -348,7 +363,8 @@ pub const ALL_METHODS: &[MethodDescriptor] = &[
         RateClass::Interactive,
         ConfirmClass::Consequence,
         false,
-        Some(CollectionKind::Keys)
+        Some(CollectionKind::Keys),
+        true
     ),
     rpc!(
         INVENTORY_SVC,

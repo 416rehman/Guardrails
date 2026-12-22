@@ -33,6 +33,8 @@ pub(crate) mod device_admission;
 pub(crate) mod device_audit;
 mod integration_suppression;
 pub(crate) use device_audit::AUDIT_ACCESS;
+#[cfg(test)]
+mod deployment_key_tests;
 mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
