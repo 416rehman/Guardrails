@@ -154,6 +154,11 @@ impl MemoryRungs {
     }
 }
 
+fn scrub_handshake_detail(detail: &str) -> String {
+    let scrubbed = crate::p8_scrub::scrub_p8_text_capped(detail, HANDSHAKE_ERROR_MAX_BYTES);
+    grdr_model::sanitize_log_fragment(&scrubbed, HANDSHAKE_ERROR_MAX_BYTES)
+}
+
 pub(crate) fn open_child_channel<S: FrameStream>(
     role: ChildRole,
     stream: S,
@@ -189,10 +194,36 @@ pub(crate) fn open_child_channel<S: FrameStream>(
     .map_err(|err| {
         let summary = match &err {
             Refusal::ProtocolRejected(Evidence::FrameError { detail }) => {
-                crate::p8_scrub::scrub_p8_text_capped(detail, HANDSHAKE_ERROR_MAX_BYTES)
+                scrub_handshake_detail(detail)
             }
             _ => err.to_string(),
         };
         SupervisorError::ChildError(format!("handshake with {} failed: {summary}", role.name()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_handshake_detail_caps_single_word_strips_bidi_and_keeps_hresult() {
+        let msg = "GRDR-UPDATER-0021: [GRDR-UPDATER-0021] the hardware key store holding the journal key did not answer; the updater tries again on its next start: open the journal key store: GRDR-ID-0021: backend WindowsCngTpm unavailable: NCryptOpenStorageProvider unavailable (HRESULT 0x80090030)";
+        assert_eq!(scrub_handshake_detail(msg), msg);
+
+        let dirty = "refused \x1b[31mboom\u{202E}\nbad";
+        let cleaned = scrub_handshake_detail(dirty);
+        assert!(!cleaned.contains('\x1b'), "{cleaned:?}");
+        assert!(!cleaned.contains('\u{202E}'), "{cleaned:?}");
+        assert!(!cleaned.contains('\n'), "{cleaned:?}");
+
+        let giant_word = "x".repeat(2_000);
+        let capped = scrub_handshake_detail(&giant_word);
+        assert!(
+            capped.len() <= HANDSHAKE_ERROR_MAX_BYTES.saturating_add(3),
+            "len={}",
+            capped.len()
+        );
+        assert!(capped.ends_with("..."), "{capped}");
+    }
 }
