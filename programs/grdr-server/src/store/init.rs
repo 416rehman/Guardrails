@@ -274,6 +274,7 @@ impl AppState {
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
             device_endpoint: DeviceEndpoint::default(),
+            org_policy_signers: Arc::from([]),
         };
         #[cfg(any(test, feature = "demo-seed"))]
         if matches!(seed, SeedMode::Demo) {
