@@ -235,7 +235,9 @@ fn pin(cert: &Leaf) -> String {
 }
 
 fn memory() -> AppState {
-    AppState::init(StorageBackend::Memory, false).expect("state")
+    AppState::init(StorageBackend::Memory, false)
+        .expect("state")
+        .with_placed_fleet_key()
 }
 
 /// A store directory that successive server processes open, one at a time.
@@ -243,6 +245,7 @@ fn shared_store() -> (PathBuf, impl Fn() -> AppState) {
     let dir = std::env::temp_dir().join(format!("grdr-rotation-{}", uuid::Uuid::now_v7()));
     let open_dir = dir.clone();
     (dir, move || {
+        crate::fleet_key::ensure_online_keys(&open_dir);
         AppState::init(StorageBackend::Disk(open_dir.clone()), false).expect("state")
     })
 }

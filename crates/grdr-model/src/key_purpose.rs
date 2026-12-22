@@ -116,6 +116,14 @@ impl KeyPurpose {
             .collect()
     }
 
+    /// What a fleet key delegates to a server key that does not sign check-in replies.
+    pub fn fleet_delegated_content() -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|purpose| purpose.is_fleet_delegable() && *purpose != Self::CheckinReply)
+            .collect()
+    }
+
     /// Every purpose but the kernel object's; for test fixtures.
     #[cfg(any(test, feature = "testkit"))]
     pub fn general() -> Vec<Self> {
@@ -310,6 +318,9 @@ mod tests {
     #[test]
     fn a_reply_can_delegate_neither_local_purposes_nor_the_kernel_object() {
         let delegable = KeyPurpose::fleet_delegable();
+        let content = KeyPurpose::fleet_delegated_content();
+        assert!(!content.contains(&KeyPurpose::CheckinReply));
+        assert_eq!(content.len(), delegable.len() - 1);
         for refused in [
             KeyPurpose::Envelope,
             KeyPurpose::Evidence,
