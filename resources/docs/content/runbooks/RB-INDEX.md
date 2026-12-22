@@ -33,5 +33,6 @@ Every operational runbook below declares an accountable actor, diagnosis steps, 
 | [RB-08](RB-08-kill-switch-and-emergency-contain.md) | Emergency fleet kill-switch isolation and recovery | 15m | `incident-commander` |
 | [RB-10](RB-10-slo-burn-rate-incident.md) | Fast 14.4x / 6x SLO error-budget burn triage | 15m | `sre-oncall` |
 | [RB-12](RB-12-sigstore-and-supply-chain-alert.md) | Rekor transparency & crate namespace alert response | 1h | `security-oncall` |
+| [Sensor coverage](sensor-coverage.md) | Endpoint sensor below full coverage (`sensor-reduced`, `sensor-unavailable`) | 1h | `endpoint-operator` |
 
 After executing any recovery runbook, log verification results in [FLEET-VERIFY.md](FLEET-VERIFY.md).
