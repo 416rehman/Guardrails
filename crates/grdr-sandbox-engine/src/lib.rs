@@ -23,10 +23,6 @@ pub mod spawn;
 mod spawn_os;
 pub mod windows;
 #[cfg(windows)]
-mod windows_pipes;
-#[cfg(windows)]
-mod windows_proc_attr;
-#[cfg(windows)]
 mod windows_spawn;
 #[cfg(windows)]
 mod windows_sys_rt;

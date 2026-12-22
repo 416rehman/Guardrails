@@ -38,21 +38,7 @@ use grdr_sensor_windows::{
 };
 
 #[cfg(windows)]
-pub(crate) static AC_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[cfg(windows)]
-const APPCONTAINER_SYS_ENV_KEYS: &[&str] = &[
-    "SystemDrive",
-    "SystemRoot",
-    "WINDIR",
-    "USERPROFILE",
-    "LOCALAPPDATA",
-    "APPDATA",
-    "TEMP",
-    "TMP",
-    "ComSpec",
-    "PATHEXT",
-];
+static AC_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsJobPlan {
@@ -62,16 +48,13 @@ pub struct WindowsJobPlan {
 }
 
 #[cfg(windows)]
-#[derive(Debug)]
-pub(crate) struct EphemeralAppContainerGuard(pub(crate) Option<String>);
+struct EphemeralAppContainerGuard(Option<String>);
 
 #[cfg(windows)]
-#[derive(Debug)]
-pub(crate) struct AclJournalGuard(pub(crate) Vec<AclJournalEntry>);
+struct AclJournalGuard(Vec<AclJournalEntry>);
 
 #[cfg(windows)]
-#[derive(Debug)]
-pub(crate) struct WfpFilterGuard(pub(crate) Option<AppliedWfpRules>);
+struct WfpFilterGuard(Option<AppliedWfpRules>);
 
 #[cfg(windows)]
 impl Drop for EphemeralAppContainerGuard {
@@ -191,15 +174,6 @@ pub fn build_unicode_env_block_utf16(env: &[(String, String)]) -> Result<Vec<u16
 
 #[cfg(windows)]
 pub(crate) fn resolve_windows_app_utf16(program: &str) -> Result<Vec<u16>, SandboxError> {
-    resolve_windows_app_path(program).map(|resolved| {
-        let mut utf16: Vec<u16> = resolved.as_os_str().encode_wide().collect();
-        utf16.push(0);
-        utf16
-    })
-}
-
-#[cfg(windows)]
-pub(crate) fn resolve_windows_app_path(program: &str) -> Result<PathBuf, SandboxError> {
     let trimmed = program.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err(SandboxError::EmptyProgram);
@@ -237,25 +211,14 @@ pub(crate) fn resolve_windows_app_path(program: &str) -> Result<PathBuf, Sandbox
         }
         found
     };
-    candidate.ok_or_else(|| {
-        SandboxError::ProcessLaunch(format!(
+    let Some(resolved) = candidate else {
+        return Err(SandboxError::ProcessLaunch(format!(
             "Windows executable `{trimmed}` not found as regular file"
-        ))
-    })
-}
-
-#[cfg(windows)]
-pub(crate) fn append_appcontainer_sys_env(env_pairs: &mut Vec<(String, String)>) {
-    for sys_key in APPCONTAINER_SYS_ENV_KEYS {
-        if !env_pairs
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case(sys_key))
-            && let Ok(val) = std::env::var(sys_key)
-            && !val.trim().is_empty()
-        {
-            env_pairs.push(((*sys_key).to_string(), val));
-        }
-    }
+        )));
+    };
+    let mut utf16: Vec<u16> = resolved.as_os_str().encode_wide().collect();
+    utf16.push(0);
+    Ok(utf16)
 }
 
 #[cfg(windows)]
@@ -318,7 +281,27 @@ pub fn execute_windows(
         .as_deref()
         .is_some_and(is_kernel_appcontainer_package_sid);
     if is_appcontainer_sid {
-        append_appcontainer_sys_env(&mut env_pairs);
+        for sys_key in [
+            "SystemDrive",
+            "SystemRoot",
+            "WINDIR",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "TEMP",
+            "TMP",
+            "ComSpec",
+            "PATHEXT",
+        ] {
+            if !env_pairs
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(sys_key))
+                && let Ok(val) = std::env::var(sys_key)
+                && !val.trim().is_empty()
+            {
+                env_pairs.push((sys_key.to_string(), val));
+            }
+        }
     }
     let env_utf16 = build_unicode_env_block_utf16(&env_pairs)?;
 
@@ -433,9 +416,6 @@ pub fn execute_windows(
     } else if spec.windows_token == WindowsTokenMode::StandardJobOnly && !is_appcontainer_sid {
         partial_parts.push("standard-job launch without restricted token or AppContainer".into());
     }
-    if is_engine_child && is_appcontainer_sid && spec.active_process_limit == 0 {
-        partial_parts.push(crate::spawn_os::CHILD_PROCESS_UNLIMITED.into());
-    }
     if !spec.unshare_network && !is_appcontainer_sid {
         partial_parts.push("direct outbound network permitted (unshare_network=false)".into());
     }
@@ -501,7 +481,7 @@ fn is_kernel_appcontainer_package_sid(sid: &str) -> bool {
 }
 
 #[cfg(windows)]
-pub(crate) fn is_strict_engine_child(program: &str, spec: &OsContainmentSpec) -> bool {
+fn is_strict_engine_child(program: &str, spec: &OsContainmentSpec) -> bool {
     let base = Path::new(program)
         .file_name()
         .and_then(|s| s.to_str())

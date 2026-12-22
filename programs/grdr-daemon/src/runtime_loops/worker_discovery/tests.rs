@@ -339,21 +339,27 @@ fn user_profile_discovers_and_starts_engine_from_user_layout() {
         protected_profile: false,
         helper_bins: Vec::new(),
         uplink_origin: None,
+        #[cfg(windows)]
+        windows_egress: None,
     };
     let prepared = build_child_command(&spec).expect("build contained engine command");
-    let crate::child_loop::ChildLaunchSpec::Contained(cmd) = prepared.launch else {
-        panic!("engine launch should be contained");
-    };
-    let (mut child, _launch) = prepared
+    let launch = prepared.containment.expect("engine containment plan");
+    let mut command = prepared.command;
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = prepared
         .binary
-        .spawn_contained(*cmd, grdr_sandbox_engine::spawn::ContainedStdio::none())
+        .spawn(&mut command)
         .expect("start discovered engine");
+    let attached = launch.attach(&child);
     std::thread::sleep(std::time::Duration::from_millis(250));
     let running = child.try_wait().map(|status| status.is_none());
     let _ = child.kill();
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&root);
 
+    attached.expect("attach containment to discovered engine");
     assert!(
         running.is_ok_and(|alive| alive),
         "discovered user-profile engine failed to stay running"

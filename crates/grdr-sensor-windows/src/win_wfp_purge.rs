@@ -16,7 +16,8 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 use windows_sys::core::GUID;
 
 use crate::WindowsSensorError;
-use crate::win_wfp_sys::{WfpCallError, WfpEngineGuard, WfpTxGuard, hresult_to_u32, tier_guids};
+use crate::win_wfp_sys::{WfpCallError, WfpEngineGuard, WfpTxGuard, hresult_to_u32};
+use crate::win_wfp_tier::{GRDR_WFP_PROVIDER_PERSISTENT_GUID, GRDR_WFP_SUBLAYER_PERSISTENT_GUID};
 
 const FILTER_ENUM_PAGE: u32 = 256;
 
@@ -42,7 +43,8 @@ pub(crate) fn remove_win_persistent_wfp() -> Result<usize, WindowsSensorError> {
 }
 
 fn remove_persistent_wfp_inner() -> Result<usize, WfpCallError> {
-    let (provider, sublayer) = tier_guids(true);
+    let provider = GRDR_WFP_PROVIDER_PERSISTENT_GUID;
+    let sublayer = GRDR_WFP_SUBLAYER_PERSISTENT_GUID;
     let engine =
         WfpEngineGuard::open().map_err(|rc| WfpCallError::from_status("FwpmEngineOpen0", rc))?;
     let tx = WfpTxGuard::begin(&engine)
@@ -82,38 +84,8 @@ fn remove_persistent_wfp_inner() -> Result<usize, WfpCallError> {
     Ok(ids.len())
 }
 
-pub(crate) fn same_guid(a: &GUID, b: &GUID) -> bool {
+fn same_guid(a: &GUID, b: &GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
-}
-
-/// Ids of the filters in `held` whose key is not in `wanted`.
-pub(crate) fn stale_filter_ids(held: &[(u64, GUID)], wanted: &[GUID]) -> Vec<u64> {
-    held.iter()
-        .filter(|(_, key)| !wanted.iter().any(|w| same_guid(w, key)))
-        .map(|(id, _)| *id)
-        .collect()
-}
-
-/// Deletes every filter under `provider` whose key is not in `wanted`, in the caller's
-/// transaction, and returns how many it removed.
-pub(crate) fn delete_filters_not_in(
-    engine: &WfpEngineGuard,
-    provider: &GUID,
-    wanted: &[GUID],
-) -> Result<usize, WfpCallError> {
-    let stale = stale_filter_ids(&provider_filters(engine, provider)?, wanted);
-    for id in &stale {
-        #[allow(
-            unsafe_code,
-            reason = "Delete a persistent WFP filter that left the plan."
-        )]
-        // SAFETY: engine is open and the id was enumerated under the persistent provider.
-        let rc = unsafe { FwpmFilterDeleteById0(engine.handle, *id) };
-        if rc != 0 {
-            return Err(WfpCallError::from_status("FwpmFilterDeleteById0", rc));
-        }
-    }
-    Ok(stale.len())
 }
 
 /// Id and key of every filter BFE holds under `provider`, read page by page.
@@ -176,30 +148,5 @@ fn provider_filters(
         if count < FILTER_ENUM_PAGE {
             return Ok(ids);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn guid(n: u32) -> GUID {
-        GUID {
-            data1: n,
-            data2: 0,
-            data3: 0,
-            data4: [0; 8],
-        }
-    }
-
-    #[test]
-    fn filters_missing_from_the_plan_are_stale() {
-        let held = [(1, guid(10)), (2, guid(20)), (3, guid(30))];
-        assert_eq!(stale_filter_ids(&held, &[guid(20)]), vec![1, 3]);
-        assert_eq!(
-            stale_filter_ids(&held, &[guid(10), guid(20), guid(30)]),
-            Vec::<u64>::new()
-        );
-        assert_eq!(stale_filter_ids(&held, &[]), vec![1, 2, 3]);
     }
 }

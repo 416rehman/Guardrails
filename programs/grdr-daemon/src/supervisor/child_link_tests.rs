@@ -375,6 +375,8 @@ fn child_spec(role: ChildRole, base: &std::path::Path) -> RestartSpec {
         protected_profile: false,
         helper_bins: Vec::new(),
         uplink_origin: None,
+        #[cfg(windows)]
+        windows_egress: None,
     }
 }
 
@@ -744,9 +746,8 @@ fn an_exited_child_is_reported_with_its_exit_status() {
     )
     .expect("supervised child");
     let link = child.link().clone();
-    let proc_child = child.spawned_child_mut().expect("spawned child");
-    proc_child.kill().expect("kill");
-    let status = proc_child.wait().expect("wait");
+    child.child.kill().expect("kill");
+    let status = child.child.wait().expect("wait");
 
     assert!(!child.heartbeat_tick(1, 0, 1, jiff::Timestamp::now()));
     let expected = format!("engine-exited:{status}");
@@ -1192,7 +1193,7 @@ fn install_engine_at_epoch(
     )
     .expect("supervised child");
     let link = child.link().clone();
-    let pid = child.pid();
+    let pid = child.child.id();
     state.engine.lock().expect("slot").child = Some(child);
     (engine, link, pid)
 }
@@ -1202,7 +1203,7 @@ fn engine_pid(state: &DaemonState) -> Option<u32> {
     slot.child
         .as_ref()
         .filter(|child| child.is_healthy())
-        .map(SupervisedChild::pid)
+        .map(|child| child.child.id())
 }
 
 /// Whether the engine link has not yet queued a bundle for the daemon's current epoch.
@@ -1684,9 +1685,8 @@ fn a_helper_that_ends_during_a_request_reports_the_closed_pipe_and_its_exit() {
 
     let _ = engine.release.try_send(());
     engine.thread.join().expect("engine thread");
-    let proc_child = child.spawned_child_mut().expect("spawned child");
-    proc_child.kill().expect("kill");
-    let status = proc_child.wait().expect("wait");
+    child.child.kill().expect("kill");
+    let status = child.child.wait().expect("wait");
     let err = caller.join().expect("caller").expect_err("the pipe closed");
     assert!(
         err.to_string().contains("engine-reply-timeout-or-eof"),

@@ -55,5 +55,39 @@
         "remove": "uninstall"
       }
     }
+  ],
+  "daemon_children": [
+    {
+      "role": "engine",
+      "binary": "grdr-engine.exe",
+      "network": "none",
+      "outbound_network": false,
+      "integrity": "low",
+      "mitigations": "strict"
+    },
+    {
+      "role": "uplink",
+      "binary": "grdr-uplink.exe",
+      "network": "outbound_server_and_updates",
+      "outbound_network": true,
+      "integrity": "medium",
+      "mitigations": "strict"
+    },
+    {
+      "role": "proxy",
+      "binary": "grdr-proxy.exe",
+      "network": "loopback_and_policy_upstreams",
+      "outbound_network": true,
+      "integrity": "medium",
+      "mitigations": "strict"
+    },
+    {
+      "role": "updater",
+      "binary": "grdr-updater.exe",
+      "network": "none",
+      "outbound_network": false,
+      "integrity": "inherit",
+      "mitigations": "baseline"
+    }
   ]
 }

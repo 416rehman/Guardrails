@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! The daemon starts the engine under the OS containment of `grdr-sandbox-engine`: `Al3Contained`
-//! across Linux, macOS, and Windows.
+//! The daemon starts the engine under the OS containment of `grdr-sandbox-engine`: contained
+//! (`Al3Contained`, nothing missing) on Linux and macOS, and honestly partial on Windows.
 
 use std::path::PathBuf;
+use std::process::Stdio;
 
 use grdr_model::AssuranceLevel;
 use grdr_sandbox_engine::policy::EnforcedMechanism;
-use grdr_sandbox_engine::spawn::ContainedStdio;
 
-use super::{ChildLaunchSpec, build_child_command};
+use super::build_child_command;
 use crate::supervisor::{ChildRole, RestartSpec};
 
 /// The contained launch sets this session id, so the idle entry only idles when the daemon's
@@ -43,6 +43,8 @@ fn engine_spec(dir: &std::path::Path) -> RestartSpec {
         protected_profile: false,
         helper_bins: Vec::new(),
         uplink_origin: None,
+        #[cfg(windows)]
+        windows_egress: None,
     }
 }
 
@@ -59,15 +61,18 @@ fn the_engine_starts_under_os_containment() {
     let dir = private_dir("engine");
     let spec = engine_spec(&dir);
     let prepared = build_child_command(&spec).expect("engine command");
-    let ChildLaunchSpec::Contained(cmd) = prepared.launch else {
-        panic!("the engine launch is contained");
-    };
-    let report = &cmd.launch.sandbox_report;
-    let mechanisms = &cmd.launch.enforced_mechanisms;
+    let launch = prepared
+        .containment
+        .expect("the engine launch is contained");
+    let report = &launch.sandbox_report;
+    let mechanisms = &launch.enforced_mechanisms;
     assert!(mechanisms.contains(&EnforcedMechanism::EnvSanitized));
     assert!(mechanisms.contains(&EnforcedMechanism::WorkdirScoped));
-    assert_eq!(report.partial_reason, None, "{report:?}");
-    assert_eq!(report.effective_assurance, AssuranceLevel::Al3Contained);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        assert_eq!(report.partial_reason, None, "{report:?}");
+        assert_eq!(report.effective_assurance, AssuranceLevel::Al3Contained);
+    }
     #[cfg(target_os = "linux")]
     for mechanism in [
         EnforcedMechanism::NoNewPrivs,
@@ -79,27 +84,32 @@ fn the_engine_starts_under_os_containment() {
     }
     #[cfg(target_os = "macos")]
     assert!(mechanisms.contains(&EnforcedMechanism::MacOsSeatbelt));
+    // A Windows engine runs in its job object without an AppContainer yet, and says so.
     #[cfg(windows)]
-    for mechanism in [
-        EnforcedMechanism::WindowsJobObject,
-        EnforcedMechanism::WindowsRestrictedToken,
-        EnforcedMechanism::WindowsMitigationPolicy,
-    ] {
-        assert!(mechanisms.contains(&mechanism), "{mechanism:?}");
+    {
+        assert!(mechanisms.contains(&EnforcedMechanism::WindowsJobObject));
+        assert_eq!(report.effective_assurance, AssuranceLevel::Al2Guided);
+        assert!(
+            report
+                .partial_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("AppContainer")),
+            "{report:?}"
+        );
     }
 
-    let (mut child, _launch) = prepared
-        .binary
-        .spawn_contained(*cmd, ContainedStdio::none())
-        .expect("start engine");
+    let mut command = prepared.command;
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = prepared.binary.spawn(&mut command).expect("start engine");
+    let attached = launch.attach(&child);
     std::thread::sleep(std::time::Duration::from_millis(300));
     let running = child.try_wait().map(|status| status.is_none());
     #[cfg(target_os = "linux")]
     let status = std::fs::read_to_string(format!("/proc/{}/status", child.id()));
     let _ = child.kill();
     let _ = child.wait();
-    drop(child);
     let _ = std::fs::remove_dir_all(&dir);
+    attached.expect("containment attaches to the started engine");
     assert!(
         running.is_ok_and(|alive| alive),
         "the contained engine stand-in keeps running"

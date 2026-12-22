@@ -7,6 +7,14 @@ use serde::{Deserialize, Serialize};
 use crate::WindowsSensorError;
 use crate::containment::{DenyAcePlan, JobObjectPlan, WriteRestrictedTokenPlan};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenIntegrityLevel {
+    Low,
+    Medium,
+    Inherit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppContainerProvisioned {
     pub profile_name: String,
@@ -168,6 +176,32 @@ impl WinRestrictedTokenHandle {
         }
     }
 
+    pub fn for_child_process(
+        deny_elevate: bool,
+        integrity: TokenIntegrityLevel,
+        disable_admins: bool,
+    ) -> Result<Self, WindowsSensorError> {
+        #[cfg(windows)]
+        {
+            let inner = crate::win_containment_sys::WinRestrictedToken::for_child_process(
+                deny_elevate,
+                integrity,
+                disable_admins,
+            )?;
+            Ok(Self {
+                inner,
+                sandbox_sid: String::new(),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (deny_elevate, integrity, disable_admins);
+            Err(WindowsSensorError::Containment(
+                "Win32 restricted token unavailable on non-Windows host".to_string(),
+            ))
+        }
+    }
+
     pub fn apply_low_integrity_label(&self) -> Result<(), WindowsSensorError> {
         #[cfg(windows)]
         {
@@ -283,33 +317,6 @@ pub fn remove_app_container(profile_name: &str) -> Result<(), WindowsSensorError
     }
 }
 
-pub fn lower_current_process_integrity_to_low() -> Result<(), WindowsSensorError> {
-    #[cfg(windows)]
-    {
-        crate::win_containment_lowil::lower_current_win_process_integrity_to_low()
-    }
-    #[cfg(not(windows))]
-    {
-        Err(WindowsSensorError::Containment(
-            "Win32 integrity lowering unavailable on non-Windows host".to_string(),
-        ))
-    }
-}
-
-pub fn apply_engine_process_mitigations(
-    allow_child_processes: bool,
-) -> Result<(), WindowsSensorError> {
-    #[cfg(windows)]
-    {
-        crate::win_containment_lowil::apply_win_engine_process_mitigations(allow_child_processes)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = allow_child_processes;
-        Ok(())
-    }
-}
-
 pub fn apply_deny_aces(plans: &[DenyAcePlan]) -> Result<Vec<AclJournalEntry>, WindowsSensorError> {
     #[cfg(windows)]
     {
@@ -328,35 +335,6 @@ pub fn restore_deny_aces(entries: &[AclJournalEntry]) -> Result<usize, WindowsSe
     #[cfg(windows)]
     {
         crate::win_acl_sys::restore_win_deny_aces(entries)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = entries;
-        Ok(0)
-    }
-}
-
-pub fn apply_worker_dir_acls(
-    workdir: Option<&std::path::Path>,
-    writable: &[std::path::PathBuf],
-    read_only: &[std::path::PathBuf],
-    package_sid: &str,
-) -> Result<Vec<AclJournalEntry>, WindowsSensorError> {
-    #[cfg(windows)]
-    {
-        crate::win_acl_worker::apply_win_worker_dir_acls(workdir, writable, read_only, package_sid)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (workdir, writable, read_only, package_sid);
-        Ok(Vec::new())
-    }
-}
-
-pub fn restore_worker_dir_acls(entries: &[AclJournalEntry]) -> Result<usize, WindowsSensorError> {
-    #[cfg(windows)]
-    {
-        crate::win_acl_worker::restore_win_allow_aces(entries)
     }
     #[cfg(not(windows))]
     {
@@ -418,6 +396,14 @@ mod tests {
         let lua_token = WinRestrictedTokenHandle::from_current_lua(true, true)
             .expect("derive LUA Low-IL restricted token");
         assert!(lua_token.is_valid());
+        let child_low =
+            WinRestrictedTokenHandle::for_child_process(true, TokenIntegrityLevel::Low, true)
+                .expect("derive Low-IL child restricted token");
+        assert!(child_low.is_valid());
+        let child_med =
+            WinRestrictedTokenHandle::for_child_process(true, TokenIntegrityLevel::Medium, true)
+                .expect("derive Medium-IL child restricted token");
+        assert!(child_med.is_valid());
     }
 
     #[cfg(windows)]

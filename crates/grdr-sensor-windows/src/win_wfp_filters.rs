@@ -4,18 +4,19 @@
 
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{FWP_E_ALREADY_EXISTS, HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_BYTE_BLOB,
-    FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL,
-    FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_TYPE, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_SID, FWP_UINT8,
-    FWP_UINT16, FWP_UINT32, FWP_UINT64, FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0,
+    FWP_BYTE_BLOB_TYPE, FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_CONDITION_VALUE0,
+    FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_TYPE,
+    FWP_SECURITY_DESCRIPTOR_TYPE, FWP_SID, FWP_UINT8, FWP_UINT16, FWP_UINT32, FWP_UINT64,
+    FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0, FWPM_CONDITION_ALE_APP_ID,
     FWPM_CONDITION_ALE_PACKAGE_ID, FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_FLAGS,
     FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
     FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FwpmFilterAdd0,
-    FwpmFilterDeleteById0, FwpmFilterGetByKey0, FwpmFreeMemory0,
+    FwpmFreeMemory0, FwpmGetAppIdFromFileName0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -23,7 +24,7 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, PSID, SID};
 use windows_sys::core::GUID;
 
-use crate::wfp::{WfpFilterAction, WfpFilterRule, WfpLayer, WfpPrincipalKey, WfpPrincipalMatch};
+use crate::wfp::{WfpFilterAction, WfpFilterRule, WfpLayer, WfpPrincipalMatch};
 use crate::wfp_conditions::{WfpConditionSpec, rule_conditions};
 use crate::win_wfp_sys::WfpCallError;
 
@@ -39,18 +40,51 @@ struct LocalAllocSd {
     size: u32,
 }
 
-/// Native buffers the conditions of one filter point into; they live until the filter is
-/// added.
-#[derive(Default)]
-#[allow(
-    clippy::vec_box,
-    reason = "Conditions point into each box, so the values must not move when the Vec grows."
-)]
-struct ConditionBuffers {
-    sids: Vec<LocalAllocSid>,
-    sds: Vec<LocalAllocSd>,
-    blobs: Vec<Box<FWP_BYTE_BLOB>>,
-    v6_addresses: Vec<Box<FWP_BYTE_ARRAY16>>,
+struct FwpAppIdBlob {
+    ptr: *mut FWP_BYTE_BLOB,
+}
+
+impl Drop for FwpAppIdBlob {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            #[allow(
+                unsafe_code,
+                reason = "Release FWP_BYTE_BLOB allocated by FwpmGetAppIdFromFileName0."
+            )]
+            // SAFETY: self.ptr came from FwpmGetAppIdFromFileName0 and is freed once via FwpmFreeMemory0.
+            unsafe {
+                let mut target = self.ptr.cast::<core::ffi::c_void>();
+                FwpmFreeMemory0(&mut target);
+            }
+            self.ptr = null_mut();
+        }
+    }
+}
+
+impl FwpAppIdBlob {
+    fn from_path(app_path: &str) -> Result<Self, WfpCallError> {
+        crate::wfp::validate_wfp_app_path(std::path::Path::new(app_path))
+            .map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
+        let wide = encode_utf16_nul(app_path)?;
+        let mut raw_blob: *mut FWP_BYTE_BLOB = null_mut();
+        #[allow(
+            unsafe_code,
+            reason = "Resolve executable image path to WFP ALE_APP_ID blob."
+        )]
+        // SAFETY: wide is NUL-terminated UTF-16 and raw_blob receives BFE-allocated FWP_BYTE_BLOB.
+        let rc = unsafe { FwpmGetAppIdFromFileName0(wide.as_ptr(), &mut raw_blob) };
+        let guard = Self { ptr: raw_blob };
+        if rc != 0 {
+            return Err(WfpCallError::from_status("FwpmGetAppIdFromFileName0", rc));
+        }
+        if guard.ptr.is_null() {
+            return Err(WfpCallError::ConversionFailed {
+                op: "FwpmGetAppIdFromFileName0",
+                detail: format!("returned null blob for `{app_path}`"),
+            });
+        }
+        Ok(guard)
+    }
 }
 
 impl Drop for LocalAllocSid {
@@ -187,6 +221,21 @@ pub(crate) fn encode_utf16_nul(value: &str) -> Result<Vec<u16>, WfpCallError> {
     Ok(out)
 }
 
+/// Native buffers the conditions of one filter point into; they live until the filter is
+/// added.
+#[derive(Default)]
+#[allow(
+    clippy::vec_box,
+    reason = "Conditions point into each box, so the values must not move when the Vec grows."
+)]
+struct ConditionBuffers {
+    sids: Vec<LocalAllocSid>,
+    sds: Vec<LocalAllocSd>,
+    app_ids: Vec<FwpAppIdBlob>,
+    blobs: Vec<Box<FWP_BYTE_BLOB>>,
+    v6_addresses: Vec<Box<FWP_BYTE_ARRAY16>>,
+}
+
 fn condition(
     field: GUID,
     match_type: FWP_MATCH_TYPE,
@@ -234,6 +283,21 @@ fn encode_conditions(
                     FWP_CONDITION_VALUE0 {
                         r#type: FWP_SECURITY_DESCRIPTOR_TYPE,
                         Anonymous: FWP_CONDITION_VALUE0_0 { sd },
+                    },
+                )
+            }
+            WfpConditionSpec::AppId { app_path } => {
+                let guard = FwpAppIdBlob::from_path(app_path)?;
+                let byte_blob = guard.ptr;
+                bufs.app_ids.push(guard);
+                condition(
+                    FWPM_CONDITION_ALE_APP_ID,
+                    FWP_MATCH_EQUAL,
+                    FWP_CONDITION_VALUE0 {
+                        r#type: FWP_BYTE_BLOB_TYPE,
+                        Anonymous: FWP_CONDITION_VALUE0_0 {
+                            byteBlob: byte_blob,
+                        },
                     },
                 )
             }
@@ -295,152 +359,12 @@ fn encode_conditions(
     Ok(out)
 }
 
-pub(crate) fn deterministic_persistent_filter_key(rule: &WfpFilterRule) -> GUID {
-    let mut hasher = grdr_crypto::Sha256Hasher::new();
-    hasher.update(b"grdr.wfp.filter.v1\0");
-    hasher.update(rule.rule_name.as_bytes());
-    hasher.update(&[0]);
-    let layer_tag: u8 = match rule.layer {
-        WfpLayer::AleAuthConnectV4 => 1,
-        WfpLayer::AleAuthConnectV6 => 2,
-        WfpLayer::AleAuthRecvAcceptV4 => 3,
-        WfpLayer::AleAuthRecvAcceptV6 => 4,
-    };
-    hasher.update(&[layer_tag]);
-    let (principal_kind, principal_sid) = match &rule.principal {
-        WfpPrincipalKey::SandboxSid { sid } => (1u8, sid.as_str()),
-        WfpPrincipalKey::AppContainerPackageSid { package_sid } => (2u8, package_sid.as_str()),
-        WfpPrincipalKey::ServiceSid { service_sid } => (3u8, service_sid.as_str()),
-    };
-    hasher.update(&[principal_kind]);
-    hasher.update(principal_sid.as_bytes());
-    hasher.update(&[0]);
-    let action_tag: u8 = match rule.action {
-        WfpFilterAction::HardBlock => 1,
-        WfpFilterAction::AllowLoopbackProxyOnly => 2,
-    };
-    hasher.update(&[action_tag]);
-    let digest = hasher.finalize_digest();
-    let [
-        b0,
-        b1,
-        b2,
-        b3,
-        b4,
-        b5,
-        b6,
-        b7,
-        b8,
-        b9,
-        b10,
-        b11,
-        b12,
-        b13,
-        b14,
-        b15,
-        ..,
-    ] = digest;
-    GUID {
-        data1: u32::from_be_bytes([b0, b1, b2, b3]),
-        data2: u16::from_be_bytes([b4, b5]),
-        data3: (u16::from_be_bytes([b6, b7]) & 0x0fff) | 0x5000,
-        data4: [(b8 & 0x3f) | 0x80, b9, b10, b11, b12, b13, b14, b15],
-    }
-}
-
-/// A persistent filter BFE already holds under a key: its id and the content digest the
-/// installer stored in its provider data.
-struct ExistingFilter {
-    id: u64,
-    content_digest: Vec<u8>,
-}
-
-fn find_existing_filter(engine: HANDLE, filter_key: &GUID) -> Option<ExistingFilter> {
-    let mut existing = std::mem::MaybeUninit::<*mut FWPM_FILTER0>::uninit();
-    #[allow(
-        unsafe_code,
-        reason = "Query BFE for existing persistent WFP filter by deterministic key."
-    )]
-    // SAFETY: engine is open and existing receives an optional BFE-allocated FWPM_FILTER0.
-    let rc = unsafe { FwpmFilterGetByKey0(engine, filter_key, existing.as_mut_ptr()) };
-    if rc != 0 {
-        return None;
-    }
-    #[allow(
-        unsafe_code,
-        reason = "Read filter pointer written by successful FwpmFilterGetByKey0 call."
-    )]
-    // SAFETY: rc == 0 guarantees FwpmFilterGetByKey0 initialized the out-pointer.
-    let existing_ptr = std::ptr::NonNull::new(unsafe { existing.assume_init() })?;
-    #[allow(
-        unsafe_code,
-        reason = "Read filterId and provider data from validated non-null FWPM_FILTER0 and free BFE allocation."
-    )]
-    // SAFETY: existing_ptr is non-null from FwpmFilterGetByKey0 success and freed once below;
-    // providerData describes `size` readable bytes inside that allocation.
-    unsafe {
-        let filter = existing_ptr.as_ref();
-        let blob = &filter.providerData;
-        let content_digest = if blob.data.is_null() {
-            Vec::new()
-        } else {
-            std::slice::from_raw_parts(blob.data, usize::try_from(blob.size).unwrap_or(0)).to_vec()
-        };
-        let id = filter.filterId;
-        let mut free_target = existing_ptr.as_ptr().cast::<core::ffi::c_void>();
-        FwpmFreeMemory0(&mut free_target);
-        Some(ExistingFilter { id, content_digest })
-    }
-}
-
-/// Digest of everything a rule installs: its fields, its provider and its sublayer. A stored
-/// filter with another digest is out of date and is replaced, not reused.
-pub(crate) fn rule_content_digest(
-    rule: &WfpFilterRule,
-    provider_guid: &GUID,
-    sublayer_guid: &GUID,
-) -> Result<[u8; 32], WfpCallError> {
-    let encoded = serde_json::to_vec(rule)
-        .map_err(|err| WfpCallError::InvalidInput(format!("encode WFP rule: {err}")))?;
-    let mut hasher = grdr_crypto::Sha256Hasher::new();
-    hasher.update(b"grdr.wfp.content.v1\0");
-    hasher.update(&encoded);
-    for guid in [provider_guid, sublayer_guid] {
-        hasher.update(&guid.data1.to_be_bytes());
-        hasher.update(&guid.data2.to_be_bytes());
-        hasher.update(&guid.data3.to_be_bytes());
-        hasher.update(&guid.data4);
-    }
-    Ok(hasher.finalize_digest())
-}
-
 pub(crate) fn install_single_filter(
     engine: HANDLE,
     rule: &WfpFilterRule,
     provider_guid: GUID,
     sublayer_guid: GUID,
 ) -> Result<u64, WfpCallError> {
-    let deterministic_key = rule
-        .persistent
-        .then(|| deterministic_persistent_filter_key(rule));
-    let mut content_digest = rule_content_digest(rule, &provider_guid, &sublayer_guid)?;
-    if let Some(ref key) = deterministic_key
-        && let Some(existing) = find_existing_filter(engine, key)
-    {
-        if existing.content_digest == content_digest {
-            return Ok(existing.id);
-        }
-        #[allow(unsafe_code, reason = "Delete an out-of-date persistent filter.")]
-        // SAFETY: engine is open and existing.id came from FwpmFilterGetByKey0 just now.
-        let delete_rc = unsafe { FwpmFilterDeleteById0(engine, existing.id) };
-        if delete_rc != 0 {
-            return Err(WfpCallError::from_status(
-                "FwpmFilterDeleteById0",
-                delete_rc,
-            ));
-        }
-    }
-
     let brand = crate::brand_config::load_windows_brand_config()
         .map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
     let mut name = encode_utf16_nul(&rule.rule_name)?;
@@ -450,7 +374,9 @@ pub(crate) fn install_single_filter(
 
     let action_type = match rule.action {
         WfpFilterAction::HardBlock => FWP_ACTION_BLOCK,
-        WfpFilterAction::AllowLoopbackProxyOnly => FWP_ACTION_PERMIT,
+        WfpFilterAction::AllowLoopbackProxyOnly | WfpFilterAction::AllowServiceChildEgress => {
+            FWP_ACTION_PERMIT
+        }
     };
     let specs = rule_conditions(rule).map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
     let mut bufs = ConditionBuffers::default();
@@ -472,9 +398,6 @@ pub(crate) fn install_single_filter(
     // weight_val, conditions or bufs, all alive and unaliased across FwpmFilterAdd0.
     let rc = unsafe {
         let mut filter: FWPM_FILTER0 = std::mem::zeroed();
-        if let Some(key) = deterministic_key {
-            filter.filterKey = key;
-        }
         filter.displayData = FWPM_DISPLAY_DATA0 {
             name: name.as_mut_ptr(),
             description: desc.as_mut_ptr(),
@@ -485,12 +408,6 @@ pub(crate) fn install_single_filter(
             0
         };
         filter.providerKey = &mut prov_key;
-        if rule.persistent {
-            filter.providerData = FWP_BYTE_BLOB {
-                size: u32::try_from(content_digest.len()).unwrap_or(0),
-                data: content_digest.as_mut_ptr(),
-            };
-        }
         filter.layerKey = map_layer_guid(rule.layer);
         filter.subLayerKey = sublayer_guid;
         filter.weight = FWP_VALUE0 {
@@ -508,13 +425,6 @@ pub(crate) fn install_single_filter(
         FwpmFilterAdd0(engine, &filter, null_mut(), &mut filter_id)
     };
     drop(bufs);
-    if rc == u32::from_ne_bytes(FWP_E_ALREADY_EXISTS.to_ne_bytes())
-        && let Some(ref key) = deterministic_key
-        && let Some(existing) = find_existing_filter(engine, key)
-        && existing.content_digest == content_digest
-    {
-        return Ok(existing.id);
-    }
     if rc != 0 {
         return Err(WfpCallError::from_status("FwpmFilterAdd0", rc));
     }
@@ -632,6 +542,47 @@ mod tests {
     }
 
     #[test]
+    fn encodes_service_sid_and_app_id_conditions_for_live_executable() {
+        use crate::wfp::{WfpPrincipalKey, WfpTraffic};
+        let exe = std::env::current_exe().expect("test executable path");
+        let rule = WfpFilterRule {
+            rule_name: "grdr-child-egress-permit-uplink-test".into(),
+            layer: WfpLayer::AleAuthConnectV4,
+            principal: WfpPrincipalKey::ServiceSidAndAppId {
+                service_sid: "S-1-5-80-1234567890-1-2-3-4".into(),
+                app_path: exe.to_string_lossy().into_owned(),
+            },
+            action: WfpFilterAction::AllowServiceChildEgress,
+            weight: 200,
+            persistent: false,
+            remote_port: None,
+            traffic: WfpTraffic::Any,
+            protocol: None,
+            remote_address: None,
+        };
+        let specs = rule_conditions(&rule).expect("rule conditions");
+        let mut bufs = ConditionBuffers::default();
+        let encoded = encode_conditions(&specs, &mut bufs).expect("encode app id condition");
+        let [user, app_id] = encoded.as_slice() else {
+            panic!("expected ALE_USER_ID and ALE_APP_ID conditions");
+        };
+        assert_eq!(
+            guid_parts(user.fieldKey),
+            guid_parts(FWPM_CONDITION_ALE_USER_ID)
+        );
+        assert_eq!(
+            guid_parts(app_id.fieldKey),
+            guid_parts(FWPM_CONDITION_ALE_APP_ID)
+        );
+        assert_eq!(app_id.conditionValue.r#type, FWP_BYTE_BLOB_TYPE);
+        #[allow(unsafe_code, reason = "Verify returned ALE_APP_ID blob is non-empty.")]
+        // SAFETY: byteBlob is owned by bufs.app_ids, alive for this scope.
+        let blob = unsafe { &*app_id.conditionValue.Anonymous.byteBlob };
+        assert!(blob.size > 0 && !blob.data.is_null());
+        assert!(FwpAppIdBlob::from_path(r"relative\missing.exe").is_err());
+    }
+
+    #[test]
     fn rejects_malformed_or_non_canonical_sids_fail_closed() {
         for bad in [
             "",
@@ -673,47 +624,5 @@ mod tests {
                 "expected SDDL match builder to reject `{bad}`"
             );
         }
-    }
-
-    #[test]
-    fn persistent_service_filter_keys_are_deterministic_and_layer_distinct() {
-        let service_sid = "S-1-5-80-123-456".to_string();
-        let plan = crate::wfp::plan_service_wfp_filters(&[service_sid]).expect("service wfp plan");
-        assert_eq!(plan.rules.len(), 2);
-        let k0 = guid_parts(deterministic_persistent_filter_key(&plan.rules[0]));
-        let k0_repeat = guid_parts(deterministic_persistent_filter_key(&plan.rules[0]));
-        let k1 = guid_parts(deterministic_persistent_filter_key(&plan.rules[1]));
-        assert_eq!(k0, k0_repeat);
-        assert_ne!(k0, k1);
-    }
-
-    #[test]
-    fn any_changed_rule_field_changes_the_content_digest_but_not_the_key() {
-        let plan = crate::wfp::plan_service_wfp_filters(&["S-1-5-80-123-456".to_string()])
-            .expect("service wfp plan");
-        let rule = plan.rules[0].clone();
-        let provider = GUID::from_u128(1);
-        let sublayer = GUID::from_u128(2);
-        let base = rule_content_digest(&rule, &provider, &sublayer).expect("digest");
-        let mut heavier = rule.clone();
-        heavier.weight = heavier.weight.saturating_add(1);
-        let mut other_port = rule.clone();
-        other_port.remote_port = Some(443);
-        assert_ne!(
-            base,
-            rule_content_digest(&heavier, &provider, &sublayer).unwrap()
-        );
-        assert_ne!(
-            base,
-            rule_content_digest(&other_port, &provider, &sublayer).unwrap()
-        );
-        assert_ne!(
-            base,
-            rule_content_digest(&rule, &provider, &provider).unwrap()
-        );
-        assert_eq!(
-            guid_parts(deterministic_persistent_filter_key(&rule)),
-            guid_parts(deterministic_persistent_filter_key(&heavier))
-        );
     }
 }
