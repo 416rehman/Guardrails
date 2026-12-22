@@ -96,8 +96,8 @@ pub use events::{
     CODE_LAKE_NOT_FOUND, CODE_LAKE_STALE_FENCE, ContentKeyState, ErasureReceipt, EventsPort,
     LakeAggOp, LakeAggSpec, LakeBatch, LakeCompactionResult, LakeCoverage, LakeFlushResult,
     LakeManifest, LakeManifestEntry, LakeObservable, LakePredicate, LakeQueryIr, LakeQueryResult,
-    LakeQueryRow, LakeRecord, LegalHold, LegalHoldRequest, LegalHoldScope, LegalHoldState,
-    RetentionClass, SessionContentKey,
+    LakeQueryRow, LakeRecord, LakeTimeWindow, LegalHold, LegalHoldRequest, LegalHoldScope,
+    LegalHoldState, RetentionClass, SessionContentKey,
 };
 pub use fs::{LocalFsPort, RegularEntryKind, StreamReadOutcome, validate_safe_rel_path};
 pub use hunt_sql::{HuntTable, ParsedHunt, parse_hunt_sql};
