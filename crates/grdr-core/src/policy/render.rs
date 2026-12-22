@@ -27,6 +27,18 @@ pub(crate) struct ParsedRuleAnns {
 }
 
 pub fn validate_cedar_rule(source: &str) -> Result<Policy, PolicyError> {
+    let max_chars = grdr_model::redaction::cedar_rule_max_chars().map_err(|detail| {
+        PolicyError::CompileFailed {
+            rule_id: "custom".into(),
+            detail,
+        }
+    })?;
+    if source.chars().count() > max_chars {
+        return Err(PolicyError::CompileFailed {
+            rule_id: "custom".into(),
+            detail: format!("Cedar rule exceeds {max_chars} characters"),
+        });
+    }
     let schema = runtime_schema()?;
     let policy = Policy::parse_with_depth_limit(None, source, PARSER_DEPTH_LIMIT).map_err(|e| {
         PolicyError::CompileFailed {
@@ -463,4 +475,20 @@ pub(crate) fn compile_parsed_policy(
         rule_id: rule.id.clone(),
         detail: e.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_cedar_rule_rejects_source_over_limit() {
+        let max = grdr_model::redaction::cedar_rule_max_chars().expect("limit");
+        let oversized = format!(
+            "@id(\"custom.big\") forbid (principal, action, resource); // {}",
+            "a".repeat(max)
+        );
+        let err = validate_cedar_rule(&oversized).expect_err("must reject oversized rule");
+        assert!(err.to_string().contains(&max.to_string()), "{err}");
+    }
 }

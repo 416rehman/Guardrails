@@ -2,15 +2,7 @@ schema: grdr.export-mapping.v1
 dialect: udm
 version: 1.0.0
 mapping_rev: udm-chronicle@r1
-class_uid: 2004
-category_uid: 2
 default_sourcetype: "GUARDRAILS_ADR"
-activity_ids:
-  allow: 1
-  modify: 1
-  step_up: 3
-  defer: 3
-  deny: 2
 severity_ids:
   allow: 1
   modify: 2
