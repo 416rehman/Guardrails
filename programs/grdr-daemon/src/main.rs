@@ -63,10 +63,12 @@ mod p8_scrub;
 mod peer_lineage;
 mod peer_transport;
 mod pinned_keys;
+mod provider_ipc;
 mod queued_proofs;
 mod receipt_audit;
 #[cfg(test)]
 mod receipt_ownership_tests;
+mod reconcile;
 mod rule_ops;
 mod rule_state_backup;
 mod runtime_loops;
