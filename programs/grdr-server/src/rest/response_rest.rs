@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use grdr_model::proto_conv::{
     approval_to_proto, deployment_key_to_proto, finding_to_proto, integration_to_proto,
     kill_switch_to_proto, proto_to_finding_lifecycle, proto_to_kill_action, proto_to_kill_scope,
+    proto_to_requested_install_profile,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, DecideApprovalInput, GrantScope, KillAction,
@@ -116,6 +117,7 @@ pub async fn update_finding(
         .update_finding(
             &auth.tenant_id,
             &id,
+            &auth.principal_id,
             UpdateFindingInput {
                 lifecycle,
                 note: req.note,
@@ -236,13 +238,17 @@ pub async fn create_deployment_key(
     if let Err(err) = authorize_org_rest(&auth, RestPolicy::human_write(AssuranceRule::Confirmed)) {
         return api_error_json_response(&err);
     }
+    let install_profile = match proto_to_requested_install_profile(req.install_profile) {
+        Ok(profile) => profile,
+        Err(err) => return api_error_json_response(&err.into()),
+    };
     match state
         .create_deployment_key_as(
             &auth,
             ModelCreateKeyReq {
                 label: req.label,
                 wave: req.wave,
-                install_profile: req.install_profile,
+                install_profile,
                 max_uses: req.max_uses,
                 ttl_days: req.ttl_days,
                 requires_approval: req.requires_approval,

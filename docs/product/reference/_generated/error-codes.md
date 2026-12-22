@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (807 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (819 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -474,6 +474,12 @@ Generated automatically from `contracts/codes/registry.toml` (807 registered cod
 | `GRDR-LAKE-0006` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0007` | `grdr` | `programs/grdr/src/server_lake.rs` |
 | `GRDR-LAKE-0008` | `grdr` | `programs/grdr/src/server_lake.rs` |
+| `GRDR-LENS-0001` | `grdr-ui-model` | `crates/grdr-ui-model/src/lens_error.rs` |
+| `GRDR-LENS-0002` | `grdr-ui-model` | `crates/grdr-ui-model/src/lens_error.rs` |
+| `GRDR-LENS-0003` | `grdr-ui-model` | `crates/grdr-ui-model/src/lens_error.rs` |
+| `GRDR-LENS-0004` | `grdr-ui-model` | `web/packages/api/src/lens/engine.ts` |
+| `GRDR-LENS-0005` | `grdr-ui-model` | `web/packages/api/src/lens/engine.ts` |
+| `GRDR-LENS-0006` | `grdr-ui-model` | `web/packages/api/src/lens/engine.ts` |
 | `GRDR-LIMITS-0001` | `grdr-schema` | `crates/grdr-schema/src/limits_types.rs` |
 | `GRDR-LIMITS-0002` | `grdr-schema` | `crates/grdr-schema/src/limits_types.rs` |
 | `GRDR-LIMITS-0003` | `grdr-schema` | `crates/grdr-schema/src/limits_types.rs` |
@@ -604,6 +610,12 @@ Generated automatically from `contracts/codes/registry.toml` (807 registered cod
 | `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0012` | `grdr-server` | `programs/grdr-server/src/store/policy_ops.rs` |
 | `GRDR-POL-0013` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
+| `GRDR-POLBUNDLE-0001` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0002` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0003` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0004` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0005` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0006` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
 | `GRDR-POLICY-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLICY-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLREF-0001` | `grdr-policy-ref` | `crates/grdr-policy-ref/src/lib.rs` |

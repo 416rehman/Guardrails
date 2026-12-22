@@ -9,7 +9,7 @@ use axum::response::Response;
 use grdr_model::proto_conv::{
     agent_to_proto, artifact_to_proto, connect_config_to_proto, deployment_key_to_proto,
     device_to_proto, integration_to_proto, inventory_summary_to_proto, mcp_to_proto,
-    mdm_render_to_proto, proto_to_mdm_format,
+    mdm_render_to_proto, proto_to_mdm_format, proto_to_requested_install_profile,
 };
 use grdr_model::{
     CreateDeploymentKeyRequest as ModelCreateKeyReq, MdmRenderRequest as ModelMdmReq,
@@ -275,7 +275,7 @@ pub async fn create_deployment_key(
                     ModelCreateKeyReq {
                         label: req.label,
                         wave: req.wave,
-                        install_profile: req.install_profile,
+                        install_profile: proto_to_requested_install_profile(req.install_profile)?,
                         max_uses: req.max_uses,
                         ttl_days: req.ttl_days,
                         requires_approval: req.requires_approval,
@@ -389,7 +389,7 @@ pub async fn check_integration_readiness(
         request,
         |state, auth, req: CheckIntegrationReadinessRequest| async move {
             let entry = state
-                .check_integration_readiness(&auth.tenant_id, &req.id)
+                .check_integration_readiness(&auth.tenant_id, &req.id, &auth.principal_id)
                 .await?;
             state.bump_revision(CollectionKind::Integrations);
             state.bump_revision(CollectionKind::ConnectConfig);

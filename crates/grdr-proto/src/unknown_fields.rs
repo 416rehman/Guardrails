@@ -85,7 +85,7 @@ impl_known_field_tags!(
     RevisionMeta => [1, 2],
     ConfigOption => [1, 2],
     SettingValueSource => [1, 2, 3],
-    ConfigSchemaOptions => [1, 2, 3, 4, 5, 6, 7, 8],
+    ConfigSchemaOptions => [1, 2, 3, 4, 5, 6, 7],
     ErrorInfo => [1, 2, 3],
     ErrorDetail => [1, 2, 3, 4, 5, 6, 7, 8, 9],
     PageInfo => [1, 2, 3, 4],

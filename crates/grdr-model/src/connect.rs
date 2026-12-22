@@ -5,6 +5,8 @@ use grdr_schema::defaults_types::SelectOptionSpec;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
+use crate::InstallProfile;
+
 pub const CREDENTIAL_EXPIRY_WARNING_DAYS: u32 = 14;
 pub const OTLP_DEFAULT_GRPC_PORT: u16 = 4317;
 pub const OTLP_DEFAULT_HTTP_PORT: u16 = 4318;
@@ -24,7 +26,7 @@ pub struct DeploymentKey {
     pub id: String,
     pub label: String,
     pub token_preview: String,
-    pub install_profile: String,
+    pub install_profile: InstallProfile,
     pub wave: String,
     pub max_uses: u32,
     pub used_count: u32,
@@ -44,7 +46,9 @@ pub struct DeploymentKey {
 pub struct CreateDeploymentKeyRequest {
     pub label: String,
     pub wave: String,
-    pub install_profile: String,
+    /// `None` takes the server default.
+    #[serde(default)]
+    pub install_profile: Option<InstallProfile>,
     pub max_uses: u32,
     pub ttl_days: u32,
     #[serde(default)]
@@ -277,7 +281,7 @@ mod tests {
             id: "key-wave-1".into(),
             label: "Pilot Wave 1".into(),
             token_preview: "grdr_wk_pilot_9f1a".into(),
-            install_profile: "standard".into(),
+            install_profile: InstallProfile::Protected,
             wave: "wave-1".into(),
             max_uses: 50,
             used_count,
