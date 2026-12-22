@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-import type { Mode, Verdict } from "./types";
+import type { InstallProfile, Mode, Verdict } from "./types";
 import type { ConfigOption } from "./types-surfaces";
 
 export type ConfirmationClass = "none" | "consequence" | "typed" | "propose" | "quorum";
@@ -12,7 +12,7 @@ export interface DeploymentKey {
   id: string;
   label: string;
   token_preview: string;
-  install_profile: string;
+  install_profile: InstallProfile;
   wave: string;
   max_uses: number;
   used_count: number;
