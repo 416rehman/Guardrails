@@ -236,10 +236,6 @@ package = "bootstrap.v1"
 class = "experimental"
 
 [[proto_package]]
-package = "embed.v1alpha1"
-class = "experimental"
-
-[[proto_package]]
 package = "operator.v1alpha1"
 class = "experimental"
 

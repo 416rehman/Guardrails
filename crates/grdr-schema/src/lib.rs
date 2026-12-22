@@ -84,8 +84,10 @@ pub use tokens::{
     max_deployment_id_bytes,
 };
 pub use windows_services::{
-    ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind, WindowsNetworkRule,
-    WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType, WindowsServiceStartType,
+    ResolvedWindowsService, WINDOWS_SERVICES_MANIFEST_RAW, WindowsAccountKind,
+    WindowsChildIntegrity, WindowsChildMitigations, WindowsChildRole, WindowsDaemonChild,
+    WindowsNetworkRule, WindowsServiceModel, WindowsServiceRole, WindowsServiceSidType,
+    WindowsServiceStartType,
 };
 
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
