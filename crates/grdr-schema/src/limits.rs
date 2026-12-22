@@ -35,6 +35,7 @@ use crate::limits_session_join::parse_session_join;
 pub use crate::limits_types::*;
 use crate::limits_updater::parse_updater;
 pub use crate::limits_validate::validate_limits;
+pub use crate::limits_workspace_baseline::{WorkspaceBaselineLimits, validate_workspace_baseline};
 
 pub const EMBEDDED_LIMITS_TOML: &str = include_str!("../../../contracts/limits.toml");
 static CACHED_LIMITS: OnceLock<Result<LimitsConfig, LimitsError>> = OnceLock::new();
@@ -71,6 +72,7 @@ pub fn parse_limits_toml(src: &str) -> Result<LimitsConfig, LimitsError> {
         filter: crate::limits_filter::parse_filter_limits(&sections)?,
         model: parse_model(&sections)?,
         docs: crate::limits_docs::parse_docs(&sections)?,
+        workspace_baseline: crate::limits_workspace_baseline::parse_workspace_baseline(&sections)?,
         release_tuf: parse_release_tuf(&sections)?,
     };
     validate_limits(&cfg)?;
