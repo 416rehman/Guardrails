@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::process::Stdio;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
@@ -14,7 +15,7 @@ use grdr_mcp::decision::{DEFAULT_DECIDE_TIMEOUT_MS, IpcDaemonDecisionSource};
 use grdr_mcp::http_upstream::HttpUpstreamConfig;
 use grdr_mcp::transport::{McpBrokerService, build_http_router, mediate_stdio_lines};
 use grdr_mcp_relay::SsrfPolicy;
-use grdr_sandbox_engine::spawn::{ContainedStdio, prepare_contained_spawn};
+use grdr_sandbox_engine::spawn::prepare_contained_spawn;
 use grdr_sandbox_engine::worker::mcp_server_spec;
 use grdr_wire::peer_auth::Profile;
 
@@ -121,12 +122,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let args: Vec<String> = command.iter().skip(1).cloned().collect();
             let env_pairs: Vec<(String, String)> = std::env::vars().collect();
             let spec = mcp_server_spec(&service.session_id, &service.agent_name, program, &args)?;
-            let contained = prepare_contained_spawn(program, &args, &spec, &env_pairs)?;
-            let (mut child, launch) =
-                contained.spawn_contained(ContainedStdio::piped_inherit_stderr())?;
+            let mut contained = prepare_contained_spawn(program, &args, &spec, &env_pairs)?;
+            contained
+                .command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit());
+            // A std child, so the launch can attach to its process handle before it runs.
+            let mut child = contained.command.spawn()?;
+            if let Err(err) = contained.launch.attach(&child) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err.into());
+            }
             let pipes = child
-                .take_stdin()
-                .zip(child.take_stdout())
+                .stdin
+                .take()
+                .zip(child.stdout.take())
                 .ok_or("GRDR-MCP-0007: child stdio pipes unavailable")
                 .and_then(|(stdin, stdout)| {
                     tokio::process::ChildStdin::from_std(stdin)
@@ -156,7 +168,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
             let waited = tokio::task::spawn_blocking(move || {
                 let status = child.wait();
-                drop(launch);
+                drop(contained.launch);
                 status
             })
             .await;
