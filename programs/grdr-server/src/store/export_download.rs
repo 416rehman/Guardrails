@@ -264,10 +264,16 @@ pub(crate) fn ocsf_events(
         .collect()
 }
 
+enum ExportCandidate<'a> {
+    Receipt(&'a DecisionReceipt),
+    Incident(&'a Incident),
+    Audit(&'a AuditEntry),
+}
+
 struct JsonlCandidate<'a> {
     at: Timestamp,
     id: &'a str,
-    record: AuditJsonlRecord<'a>,
+    item: ExportCandidate<'a>,
 }
 
 /// The decisions, incidents and audit entries of `owned` within `window` as one redacted JSON
@@ -280,26 +286,13 @@ pub(crate) fn audit_jsonl(
     redaction: RedactionPolicy,
     window: &ExportWindow,
 ) -> Result<ExportPage, CodedError> {
-    let summaries: BTreeMap<AttemptKey<'_>, &str> = owned
-        .attempts
-        .iter()
-        .map(|attempt| (attempt_key(attempt), attempt.summary.as_str()))
-        .collect();
-    let masked_audits: Vec<AuditEntry> = audit
-        .iter()
-        .filter(|entry| window.contains(entry.timestamp, &entry.id))
-        .map(|entry| exported_audit(owned, org_id, entry).masked_entry())
-        .collect();
     let mut candidates = Vec::new();
     for receipt in &owned.receipts {
         if window.contains(receipt.decided_at, &receipt.receipt_id) {
             candidates.push(JsonlCandidate {
                 at: receipt.decided_at,
                 id: &receipt.receipt_id,
-                record: AuditJsonlRecord::DecisionReceipt {
-                    receipt,
-                    attempt_summary: summaries.get(&receipt_key(receipt)).copied(),
-                },
+                item: ExportCandidate::Receipt(receipt),
             });
         }
     }
@@ -308,16 +301,18 @@ pub(crate) fn audit_jsonl(
             candidates.push(JsonlCandidate {
                 at: incident.first_seen,
                 id: &incident.id,
-                record: AuditJsonlRecord::Incident { incident },
+                item: ExportCandidate::Incident(incident),
             });
         }
     }
-    for entry in &masked_audits {
-        candidates.push(JsonlCandidate {
-            at: entry.timestamp,
-            id: &entry.id,
-            record: AuditJsonlRecord::AuditEntry { entry },
-        });
+    for entry in audit {
+        if window.contains(entry.timestamp, &entry.id) {
+            candidates.push(JsonlCandidate {
+                at: entry.timestamp,
+                id: &entry.id,
+                item: ExportCandidate::Audit(entry),
+            });
+        }
     }
     candidates.sort_by(|a, b| (a.at, a.id).cmp(&(b.at, b.id)));
     let more = candidates.len() > window.limit;
@@ -326,14 +321,33 @@ pub(crate) fn audit_jsonl(
         .then(|| {
             candidates
                 .last()
-                .map(|item| ExportCursor::new(item.at, item.id.to_owned()))
+                .map(|candidate| ExportCursor::new(candidate.at, candidate.id.to_owned()))
         })
         .flatten();
 
+    let summaries: BTreeMap<AttemptKey<'_>, &str> = owned
+        .attempts
+        .iter()
+        .map(|attempt| (attempt_key(attempt), attempt.summary.as_str()))
+        .collect();
     let mut payload = String::new();
-    for item in candidates {
-        let mut value = serde_json::to_value(&item.record)
-            .map_err(|e| export_failure(ExportError::Serialization(e.to_string())))?;
+    for candidate in candidates {
+        let mut value = match candidate.item {
+            ExportCandidate::Receipt(receipt) => {
+                serde_json::to_value(AuditJsonlRecord::DecisionReceipt {
+                    receipt,
+                    attempt_summary: summaries.get(&receipt_key(receipt)).copied(),
+                })
+            }
+            ExportCandidate::Incident(incident) => {
+                serde_json::to_value(AuditJsonlRecord::Incident { incident })
+            }
+            ExportCandidate::Audit(entry) => {
+                let entry = exported_audit(owned, org_id, entry).masked_entry();
+                serde_json::to_value(AuditJsonlRecord::AuditEntry { entry: &entry })
+            }
+        }
+        .map_err(|e| export_failure(ExportError::Serialization(e.to_string())))?;
         sanitize_native_record(&mut value, redaction).map_err(export_failure)?;
         payload.push_str(&value.to_string());
         payload.push('\n');
