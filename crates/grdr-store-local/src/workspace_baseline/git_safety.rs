@@ -4,6 +4,7 @@
 //! Safe git discovery, strict config allow-listing, and sanitized env/path handling
 //! (docs/design/16 section 9).
 
+#[cfg(any(windows, test))]
 use std::borrow::Cow;
 use std::fs;
 use std::io;
