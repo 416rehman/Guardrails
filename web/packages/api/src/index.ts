@@ -25,3 +25,7 @@ export {
 export type * from "./client-support";
 export type { AgentKindCount, InventorySummary } from "./client-inventory";
 export type { DraftPolicyChange, DryRunRequest, DryRunVerdict } from "./client-tester";
+export * from "./lens/client";
+export * from "./lens/engine";
+export * from "./lens/navigation";
+export type * from "./lens/types";
