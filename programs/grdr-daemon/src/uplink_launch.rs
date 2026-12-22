@@ -43,6 +43,8 @@ pub(crate) struct UplinkLauncher {
     applied_root_digest: Option<String>,
     last_pins: Option<ServerPinState>,
     last_degraded_reason: Option<String>,
+    #[cfg(windows)]
+    windows_egress: Option<std::sync::Arc<crate::win_egress::DaemonWfpEgress>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,7 +70,18 @@ impl UplinkLauncher {
             applied_root_digest: None,
             last_pins: None,
             last_degraded_reason: None,
+            #[cfg(windows)]
+            windows_egress: None,
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn with_windows_egress(
+        mut self,
+        egress: Option<std::sync::Arc<crate::win_egress::DaemonWfpEgress>>,
+    ) -> Self {
+        self.windows_egress = egress;
+        self
     }
 
     pub(crate) fn effective_deployment_id(&self) -> Result<Option<&str>, String> {
@@ -315,7 +328,8 @@ impl UplinkLauncher {
                 (a, b) => a.or(b),
             }
         };
-        let spec = uplink_spec(
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut spec = uplink_spec(
             bin,
             paths,
             link,
@@ -327,6 +341,10 @@ impl UplinkLauncher {
                 server_time_floor_s,
             },
         );
+        #[cfg(windows)]
+        {
+            spec.windows_egress = self.windows_egress.clone();
+        }
         publish(
             state,
             FleetEnrollment::Enrolled,
@@ -453,6 +471,8 @@ fn uplink_spec(
         ladder_path: paths.data_dir.join("uplink-ladder.bin"),
         protected_profile: protected,
         helper_bins: Vec::new(),
+        #[cfg(windows)]
+        windows_egress: None,
     }
 }
 
