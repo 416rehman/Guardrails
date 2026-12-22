@@ -98,10 +98,18 @@ pub(crate) fn apply_connect_ingest_ack(
     expected_count: usize,
     body: &[u8],
 ) -> Result<(WatermarkAdvance, String), UplinkError> {
-    let ack: IngestBatchResponse =
-        serde_json::from_slice(body).map_err(|e| UplinkError::AckUnverified {
-            reason: format!("Connect IngestBatchResponse JSON invalid: {e}"),
-        })?;
+    if body.is_empty() {
+        return Err(UplinkError::AckUnverified {
+            reason: "Connect IngestBatchResponse JSON body was empty".into(),
+        });
+    }
+    let ack: IngestBatchResponse = grdr_proto::proto3_json::decode_proto3_json_slice(
+        body,
+        grdr_proto::proto3_json::ProtoJsonOptions::client_tolerant(),
+    )
+    .map_err(|e| UplinkError::AckUnverified {
+        reason: format!("Connect IngestBatchResponse JSON invalid: {e}"),
+    })?;
     let accepted = usize::try_from(ack.accepted).unwrap_or(0);
     if accepted < expected_count {
         let _ = watermarks.reject_unverified_ack();
@@ -604,6 +612,7 @@ mod tests {
         let ingest_ok = serde_json::to_vec(&IngestBatchResponse {
             accepted: 1,
             findings_created: 0,
+            ..Default::default()
         })
         .expect("ingest ok");
         let fleet_kp = SigningKeypair::generate().expect("fleet kp");

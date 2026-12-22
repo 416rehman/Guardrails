@@ -109,7 +109,8 @@ impl AppState {
             &evidence,
             tenant_id,
             self.approval_method_reading(tenant_id),
-        ));
+        ))
+        .into();
         drop(guard);
         if self.outbox_mode() != OutboxMode::Disabled
             && let Some(org) = org_id

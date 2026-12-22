@@ -235,7 +235,7 @@ pub struct DeviceCheckinRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_tls: Option<ServerTlsReport>,
     /// The machine is leaving: the server records it and its reply releases the machine.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub leaving: bool,
 }
 
@@ -493,4 +493,8 @@ pub fn slugify_id(raw: &str, max_len: usize, fallback: &str) -> String {
     } else {
         trimmed.chars().take(max_len).collect()
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }

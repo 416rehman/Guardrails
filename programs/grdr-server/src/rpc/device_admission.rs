@@ -27,6 +27,7 @@ fn to_proto(device: WaitingDevice) -> DeviceAdmission {
         deployment_key_id: device.deployment_key_id,
         deployment_key_label: device.deployment_key_label,
         os: device.os,
+        ..Default::default()
     }
 }
 
@@ -46,7 +47,13 @@ pub async fn list_device_admissions(
                 .into_iter()
                 .map(to_proto)
                 .collect();
-            Ok((ListDeviceAdmissionsResponse { admissions }, None))
+            Ok((
+                ListDeviceAdmissionsResponse {
+                    admissions,
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -69,7 +76,8 @@ pub async fn approve_device_admission(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 ApproveDeviceAdmissionResponse {
-                    admission: Some(to_proto(admitted)),
+                    admission: Some(to_proto(admitted)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -88,7 +96,7 @@ pub async fn release_device(State(state): State<AppState>, request: Request<Body
             state.release_device_as(&auth, &req.device_id).await?;
             state.bump_revision(CollectionKind::Devices);
             state.bump_revision(CollectionKind::AuditEvents);
-            Ok((ReleaseDeviceResponse {}, None))
+            Ok((ReleaseDeviceResponse::default(), None))
         },
     )
     .await

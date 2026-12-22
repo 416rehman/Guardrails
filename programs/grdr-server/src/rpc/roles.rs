@@ -55,6 +55,7 @@ fn custom_to_proto(
         built_in: false,
         permissions: role.value.permissions,
         version: role.version,
+        ..Default::default()
     }
 }
 
@@ -83,6 +84,7 @@ pub async fn list_roles(State(state): State<AppState>, request: Request<Body>) -
                         &accounts,
                         &role.id,
                     ),
+                    ..Default::default()
                 });
             let custom = custom_roles::list(&state.kv, &auth.tenant_id)?
                 .into_iter()
@@ -95,13 +97,15 @@ pub async fn list_roles(State(state): State<AppState>, request: Request<Body>) -
                     kind: p.kind.as_str().to_owned(),
                     widens: p.widens,
                     summary: p.summary.clone(),
+                    ..Default::default()
                 })
                 .collect();
             Ok((
                 ListRolesResponse {
                     roles: built_in.chain(custom).collect(),
                     permissions,
-                    revision: None,
+                    revision: None.into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -127,7 +131,8 @@ pub async fn create_role(State(state): State<AppState>, request: Request<Body>) 
             let accounts = service_accounts::list(&state.kv, &auth.tenant_id)?;
             Ok((
                 CreateRoleResponse {
-                    role: Some(custom_to_proto(&state, &auth.tenant_id, &accounts, role)),
+                    role: Some(custom_to_proto(&state, &auth.tenant_id, &accounts, role)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -152,7 +157,8 @@ pub async fn update_role(State(state): State<AppState>, request: Request<Body>) 
             let accounts = service_accounts::list(&state.kv, &auth.tenant_id)?;
             Ok((
                 UpdateRoleResponse {
-                    role: Some(custom_to_proto(&state, &auth.tenant_id, &accounts, role)),
+                    role: Some(custom_to_proto(&state, &auth.tenant_id, &accounts, role)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -168,7 +174,7 @@ pub async fn delete_role(State(state): State<AppState>, request: Request<Body>) 
         request,
         |state, auth, req: DeleteRoleRequest| async move {
             custom_roles::delete(&state, &auth, &req.id).await?;
-            Ok((DeleteRoleResponse {}, None))
+            Ok((DeleteRoleResponse::default(), None))
         },
     )
     .await

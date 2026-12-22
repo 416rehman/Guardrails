@@ -133,7 +133,9 @@ impl FilterRecord for SessionSummary {
             "agent_name" => Some(FilterValue::Text(self.agent_name.clone())),
             "user_id" => self.user_id.clone().map(FilterValue::Text),
             "blocked_count" => Some(FilterValue::U64(self.blocked_count)),
-            "assurance_level" => Some(FilterValue::Enum(assurance_to_proto(self.assurance_level))),
+            "assurance_level" => Some(FilterValue::Enum(
+                assurance_to_proto(self.assurance_level).to_i32(),
+            )),
             "started_at" => Some(FilterValue::Timestamp(self.started_at)),
             "last_activity" => Some(FilterValue::Timestamp(self.last_activity)),
             _ => None,
@@ -159,7 +161,7 @@ impl KeysetItem for SessionSummary {
             "watch_hits" => SortKeyValue::U64(self.watch_hits),
             "assurance_level" => SortKeyValue::Text(
                 ASSURANCE_LEVEL_VALUES
-                    .to_wire_name(assurance_to_proto(self.assurance_level))
+                    .to_wire_name(assurance_to_proto(self.assurance_level).to_i32())
                     .unwrap_or_default()
                     .to_owned(),
             ),
@@ -178,7 +180,9 @@ impl FilterRecord for UserProfile {
             "idp_source" => Some(FilterValue::Text(self.idp_source.clone())),
             "pseudonym_id" => Some(FilterValue::Text(self.pseudonym_id.clone())),
             "risk_score" => Some(FilterValue::U64(u64::from(self.risk_score))),
-            "risk_tier" => Some(FilterValue::Enum(risk_tier_to_proto(self.risk_tier))),
+            "risk_tier" => Some(FilterValue::Enum(
+                risk_tier_to_proto(self.risk_tier).to_i32(),
+            )),
             "last_active" => Some(FilterValue::Timestamp(self.last_active)),
             _ => None,
         }
@@ -210,7 +214,7 @@ impl KeysetItem for UserProfile {
             "risk_score" => SortKeyValue::U64(u64::from(self.risk_score)),
             "risk_tier" => SortKeyValue::Text(
                 RISK_TIER_VALUES
-                    .to_wire_name(risk_tier_to_proto(self.risk_tier))
+                    .to_wire_name(risk_tier_to_proto(self.risk_tier).to_i32())
                     .unwrap_or_default()
                     .to_owned(),
             ),

@@ -39,8 +39,15 @@ test("parseBufGenConfig extracts local plugins and output directories and reject
   const parsed = parseBufGenConfig(
     readFileSync(resolve("contracts/proto/buf.gen.yaml"), "utf8"),
   );
-  assert.deepEqual(parsed.toolNames, ["protoc-gen-connect-openapi"]);
-  assert.deepEqual(parsed.outDirs, ["contracts/proto/gen/openapi"]);
+  assert.deepEqual(parsed.toolNames, [
+    "protoc-gen-connect-openapi",
+    "protoc-gen-buffa",
+    "protoc-gen-buffa-packaging",
+  ]);
+  assert.deepEqual(parsed.outDirs, [
+    "contracts/proto/gen/openapi",
+    "crates/grdr-proto/src/gen",
+  ]);
 
   const multi = parseBufGenConfig(`
 version: v2
@@ -53,6 +60,17 @@ plugins:
 `);
   assert.deepEqual(multi.toolNames, ["protoc-gen-connect-openapi", "protoc-gen-prost"]);
   assert.deepEqual(multi.outDirs, ["contracts/proto/gen/openapi", "contracts/proto/gen/rust"]);
+
+  assert.throws(
+    () =>
+      parseBufGenConfig(`
+version: v2
+plugins:
+  - local: protoc-gen-buffa
+    out: ../../../escape
+`),
+    /escapes repository root/,
+  );
 
   assert.throws(
     () =>

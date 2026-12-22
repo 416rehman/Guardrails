@@ -23,6 +23,7 @@ fn to_proto(entry: SuppressedAddress) -> ProtoSuppressedAddress {
         address: entry.address,
         reason: entry.reason.as_str().to_owned(),
         suppressed_at: entry.suppressed_at.to_string(),
+        ..Default::default()
     }
 }
 
@@ -40,7 +41,13 @@ pub async fn list_suppressed_addresses(
                 .into_iter()
                 .map(to_proto)
                 .collect();
-            Ok((ListSuppressedAddressesResponse { addresses }, None))
+            Ok((
+                ListSuppressedAddressesResponse {
+                    addresses,
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -58,7 +65,7 @@ pub async fn delete_suppressed_address(
             state
                 .clear_suppressed_address_as(&auth, &req.address)
                 .await?;
-            Ok((DeleteSuppressedAddressResponse {}, None))
+            Ok((DeleteSuppressedAddressResponse::default(), None))
         },
     )
     .await

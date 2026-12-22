@@ -4,7 +4,7 @@
 //! Read-path support access queries and atomic first-read audit accounting (`design/21` sections 8 and 17).
 
 use grdr_model::AuditEntry;
-use grdr_proto::api::operator_support::ListSupportGrantsResponse;
+use grdr_proto::operator::ListSupportGrantsResponse;
 use jiff::Timestamp;
 
 use crate::auth::AuthContext;
@@ -63,6 +63,7 @@ impl AppState {
             max_hours: self.limits.server.operator.support_grant_max_hours,
             break_glass_hours: self.limits.server.operator.break_glass_hours,
             caller_id: auth.principal_id.clone(),
+            ..Default::default()
         })
     }
 

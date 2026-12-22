@@ -12,6 +12,7 @@ renders = "none"
 
 [dependencies]
 base64 = { workspace = true }
+buffa = { workspace = true }
 clap = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-ipc-os = { workspace = true }

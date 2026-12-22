@@ -170,7 +170,8 @@ pub(crate) fn build_bundle_frame(guard: &DaemonData) -> Result<BundleLoadFrame, 
         kill_switch_reason,
         device_max_grade: grdr_model::proto_conv::approval_grade_to_proto(
             crate::approval_ops::device_max_grade(guard),
-        ),
+        )
+        .to_i32(),
     })
 }
 

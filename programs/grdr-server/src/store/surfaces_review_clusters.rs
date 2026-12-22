@@ -8,9 +8,12 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 
 use grdr_crypto::sha256_hex;
-use grdr_model::{Mode, Verdict};
+use grdr_model::error::CODE_STORE_CORRUPT;
+use grdr_model::proto_conv::mode_to_proto;
+use grdr_model::{CodedError, Mode, Verdict};
 use grdr_proto::api::surfaces::ReviewCluster;
 use grdr_proto::common::ReviewClusterStatus;
+use grdr_proto::wire_lookup::wire_name_of;
 use grdr_review::{ChangeRisk, diff_policy_packs};
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
@@ -53,7 +56,7 @@ pub(super) fn build_review_clusters(
     data: &StoreData,
     tenant_id: &str,
     local: bool,
-) -> Vec<ReviewCluster> {
+) -> Result<Vec<ReviewCluster>, CodedError> {
     let org_packs = data.packs_for(tenant_id);
     let mut rules_by_id = BTreeMap::new();
     for pack in org_packs {
@@ -180,7 +183,7 @@ pub(super) fn build_review_clusters(
                 Some(ReviewDecisionState::Escalated) => ReviewClusterStatus::Escalated,
             };
 
-            ReviewCluster {
+            Ok(ReviewCluster {
                 id: acc.id,
                 bucket: acc.bucket.to_owned(),
                 score: acc.score,
@@ -195,22 +198,23 @@ pub(super) fn build_review_clusters(
                 occurrence_count: acc.occurrence_count,
                 latest_timestamp: acc.latest_timestamp.to_string(),
                 target_preview: acc.target_preview,
-                current_mode: mode_str(acc.current_mode).to_owned(),
-                suggested_mode: mode_str(acc.suggested_mode).to_owned(),
+                current_mode: mode_str(acc.current_mode)?.to_owned(),
+                suggested_mode: mode_str(acc.suggested_mode)?.to_owned(),
                 risk_label,
-                status: status_enum as i32,
+                status: status_enum.into(),
                 reason: acc.reason,
                 note: override_entry.map(|o| o.note.clone()).unwrap_or_default(),
-            }
+                ..Default::default()
+            })
         })
-        .collect();
+        .collect::<Result<_, CodedError>>()?;
 
     out.sort_by(|a, b| {
         b.score
             .cmp(&a.score)
             .then_with(|| b.occurrence_count.cmp(&a.occurrence_count))
     });
-    out
+    Ok(out)
 }
 
 fn assess_suggestion_risk(
@@ -238,11 +242,15 @@ fn assess_suggestion_risk(
     }
 }
 
-fn mode_str(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Off => "off",
-        Mode::Watch => "watch",
-        Mode::Ask => "ask",
-        Mode::Block => "block",
-    }
+fn mode_str(mode: Mode) -> Result<&'static str, CodedError> {
+    mode_to_proto(mode)
+        .as_known()
+        .and_then(wire_name_of)
+        .ok_or_else(|| {
+            CodedError::new(
+                CODE_STORE_CORRUPT,
+                format!("Mode {mode:?} has no wire name in the contract."),
+                "Rebuild from a consistent contract.",
+            )
+        })
 }

@@ -310,6 +310,7 @@ impl AppState {
             primary_action_route: action_route,
             approval_id: approval.map(|a| a.id),
             approver_label,
+            ..Default::default()
         })
     }
 }

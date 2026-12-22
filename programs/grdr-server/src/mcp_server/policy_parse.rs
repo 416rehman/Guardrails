@@ -5,7 +5,12 @@ use std::collections::BTreeSet;
 
 use grdr_core::policy::validate_declared_read_path;
 use grdr_model::error::CODE_INVALID_INPUT;
+use grdr_model::proto_conv::{proto_to_action_class, proto_to_approval_grade, proto_to_mode};
 use grdr_model::{ActionClass, ApprovalGrade, Mode, PolicyPack, PolicyRule, RuleMatch};
+use grdr_proto::common::{
+    ActionClass as ProtoActionClass, ApprovalGrade as ProtoApprovalGrade, Mode as ProtoMode,
+};
+use grdr_proto::wire_lookup::parse_enum;
 use grdr_schema::limits::ServerRestLimits;
 use serde_json::{Map, Value};
 
@@ -214,28 +219,24 @@ fn parse_proposer_kind(raw: &str) -> Result<ProposerKind, ApiError> {
 }
 
 fn parse_mode(raw: &str) -> Result<Mode, ApiError> {
-    match raw {
-        "off" => Ok(Mode::Off),
-        "watch" => Ok(Mode::Watch),
-        "ask" => Ok(Mode::Ask),
-        "block" => Ok(Mode::Block),
-        _ => Err(invalid_proposal(format!("invalid mode `{raw}`"))),
-    }
+    parse_enum::<ProtoMode>(raw)
+        .filter(|&v| v != ProtoMode::Unspecified)
+        .and_then(|v| proto_to_mode(v.into()))
+        .ok_or_else(|| invalid_proposal(format!("invalid mode `{raw}`")))
 }
 
 fn parse_grade(raw: &str) -> Result<ApprovalGrade, ApiError> {
-    match raw {
-        "G0" => Ok(ApprovalGrade::G0),
-        "G1" => Ok(ApprovalGrade::G1),
-        "G2" => Ok(ApprovalGrade::G2),
-        "G3" => Ok(ApprovalGrade::G3),
-        _ => Err(invalid_proposal(format!("invalid min_grade `{raw}`"))),
-    }
+    parse_enum::<ProtoApprovalGrade>(raw)
+        .filter(|&v| v != ProtoApprovalGrade::Unspecified)
+        .and_then(|v| proto_to_approval_grade(v.into()))
+        .ok_or_else(|| invalid_proposal(format!("invalid min_grade `{raw}`")))
 }
 
 fn parse_action_class(raw: &str) -> Result<ActionClass, ApiError> {
-    serde_json::from_value::<ActionClass>(Value::String(raw.to_owned()))
-        .map_err(|_| invalid_proposal(format!("invalid action_class `{raw}`")))
+    parse_enum::<ProtoActionClass>(raw)
+        .filter(|&v| v != ProtoActionClass::Unspecified)
+        .and_then(|v| proto_to_action_class(v.into()))
+        .ok_or_else(|| invalid_proposal(format!("invalid action_class `{raw}`")))
 }
 
 fn expect_obj<'a>(val: &'a Value, ctx: &str) -> Result<&'a Map<String, Value>, ApiError> {

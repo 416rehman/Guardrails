@@ -33,6 +33,7 @@ pub fn grant_to_proto(g: &Grant) -> pb::Grant {
         note: g.note.clone(),
         key_id: g.key_id.clone(),
         signature: g.signature.clone(),
+        ..Default::default()
     }
 }
 
@@ -58,7 +59,7 @@ pub fn proto_to_grant(g: pb::Grant) -> Result<Grant, String> {
 pub fn approval_to_proto(a: &ApprovalRequest) -> pb::ApprovalRequest {
     let (status, expires_at, grant_id, scope, decided_at, note) = match &a.state {
         ApprovalState::Pending { expires_at } => (
-            pb::ApprovalStatus::Pending as i32,
+            pb::ApprovalStatus::Pending.into(),
             Some(expires_at.to_string()),
             None,
             None,
@@ -71,7 +72,7 @@ pub fn approval_to_proto(a: &ApprovalRequest) -> pb::ApprovalRequest {
             decided_at,
             note,
         } => (
-            pb::ApprovalStatus::Approved as i32,
+            pb::ApprovalStatus::Approved.into(),
             None,
             Some(grant_id.clone()),
             Some(grant_scope_to_proto(*scope)),
@@ -79,7 +80,7 @@ pub fn approval_to_proto(a: &ApprovalRequest) -> pb::ApprovalRequest {
             Some(note.clone()),
         ),
         ApprovalState::Denied { decided_at, note } => (
-            pb::ApprovalStatus::Denied as i32,
+            pb::ApprovalStatus::Denied.into(),
             None,
             None,
             None,
@@ -87,7 +88,7 @@ pub fn approval_to_proto(a: &ApprovalRequest) -> pb::ApprovalRequest {
             Some(note.clone()),
         ),
         ApprovalState::Expired { expired_at } => (
-            pb::ApprovalStatus::Expired as i32,
+            pb::ApprovalStatus::Expired.into(),
             Some(expired_at.to_string()),
             None,
             None,
@@ -115,6 +116,7 @@ pub fn approval_to_proto(a: &ApprovalRequest) -> pb::ApprovalRequest {
         scope,
         decided_at,
         note,
+        ..Default::default()
     }
 }
 
@@ -136,6 +138,7 @@ pub fn finding_to_proto(f: &Finding) -> pb::Finding {
         summary: f.summary.clone(),
         target: f.target.clone(),
         detected_at: f.detected_at.to_string(),
+        ..Default::default()
     }
 }
 
@@ -185,6 +188,7 @@ pub fn incident_to_proto(i: &Incident) -> pb::Incident {
             .collect(),
         first_seen: i.first_seen.to_string(),
         last_seen: i.last_seen.to_string(),
+        ..Default::default()
     }
 }
 
@@ -196,30 +200,35 @@ pub fn audit_to_proto(a: &AuditEntry) -> pb::AuditEntry {
         actor: a.actor.clone(),
         summary: a.summary.clone(),
         target: a.target.clone(),
-        policy_change: a.policy_change.as_ref().map(|change| {
-            Box::new(pb::PolicyAuditChange {
+        policy_change: a
+            .policy_change
+            .as_ref()
+            .map(|change| pb::PolicyAuditChange {
                 change_id: change.change_id.clone(),
                 source: change.source.as_str().into(),
                 source_ref: change.source_ref.clone(),
                 approver: change.approver.clone(),
                 pack_id: change.pack_id.clone(),
                 revision_digest: change.revision_digest.clone(),
-                before: change.before.as_ref().map(rule_to_proto),
-                after: change.after.as_ref().map(rule_to_proto),
+                before: change.before.as_ref().map(rule_to_proto).into(),
+                after: change.after.as_ref().map(rule_to_proto).into(),
+                ..Default::default()
             })
-        }),
+            .into(),
+        ..Default::default()
     }
 }
 
 pub fn kill_switch_to_proto(k: &KillSwitchState) -> pb::KillSwitchState {
     match k {
         KillSwitchState::Inactive => pb::KillSwitchState {
-            state: pb::KillState::Inactive as i32,
+            state: pb::KillState::Inactive.into(),
             scope: None,
             target_id: None,
             reason: None,
             issued_at: None,
             expires_at: None,
+            ..Default::default()
         },
         KillSwitchState::Frozen {
             scope,
@@ -228,12 +237,13 @@ pub fn kill_switch_to_proto(k: &KillSwitchState) -> pb::KillSwitchState {
             issued_at,
             expires_at,
         } => pb::KillSwitchState {
-            state: pb::KillState::Frozen as i32,
+            state: pb::KillState::Frozen.into(),
             scope: Some(kill_scope_to_proto(*scope)),
             target_id: Some(target_id.clone()),
             reason: Some(reason.clone()),
             issued_at: Some(issued_at.to_string()),
             expires_at: Some(expires_at.to_string()),
+            ..Default::default()
         },
         KillSwitchState::Killed {
             scope,
@@ -241,20 +251,20 @@ pub fn kill_switch_to_proto(k: &KillSwitchState) -> pb::KillSwitchState {
             reason,
             issued_at,
         } => pb::KillSwitchState {
-            state: pb::KillState::Killed as i32,
+            state: pb::KillState::Killed.into(),
             scope: Some(kill_scope_to_proto(*scope)),
             target_id: Some(target_id.clone()),
             reason: Some(reason.clone()),
             issued_at: Some(issued_at.to_string()),
             expires_at: None,
+            ..Default::default()
         },
     }
 }
 
 pub fn proto_to_kill_switch(k: pb::KillSwitchState) -> Result<KillSwitchState, String> {
-    let state = pb::KillState::try_from(k.state).unwrap_or(pb::KillState::Inactive);
-    match state {
-        pb::KillState::Frozen => Ok(KillSwitchState::Frozen {
+    match k.state.as_known() {
+        Some(pb::KillState::KILL_STATE_FROZEN) => Ok(KillSwitchState::Frozen {
             scope: k
                 .scope
                 .and_then(super::enums::proto_to_kill_scope)
@@ -264,7 +274,7 @@ pub fn proto_to_kill_switch(k: pb::KillSwitchState) -> Result<KillSwitchState, S
             issued_at: parse_ts(k.issued_at.as_deref().unwrap_or_default())?,
             expires_at: parse_ts(k.expires_at.as_deref().unwrap_or_default())?,
         }),
-        pb::KillState::Killed => Ok(KillSwitchState::Killed {
+        Some(pb::KillState::KILL_STATE_KILLED) => Ok(KillSwitchState::Killed {
             scope: k
                 .scope
                 .and_then(super::enums::proto_to_kill_scope)
@@ -273,7 +283,8 @@ pub fn proto_to_kill_switch(k: pb::KillSwitchState) -> Result<KillSwitchState, S
             reason: k.reason.unwrap_or_default(),
             issued_at: parse_ts(k.issued_at.as_deref().unwrap_or_default())?,
         }),
-        _ => Ok(KillSwitchState::Inactive),
+        Some(pb::KillState::KILL_STATE_INACTIVE) => Ok(KillSwitchState::Inactive),
+        _ => Err("kill switch state is unspecified or unknown".to_owned()),
     }
 }
 
@@ -303,9 +314,11 @@ pub fn user_to_proto(u: &UserProfile) -> pb::UserProfile {
                 label: f.label.clone(),
                 points: f.points,
                 count: f.count,
+                ..Default::default()
             })
             .collect(),
         last_active: u.last_active.to_string(),
+        ..Default::default()
     }
 }
 
@@ -313,5 +326,6 @@ pub fn privacy_to_proto(c: &OrgPrivacyConfig) -> pb::OrgPrivacyConfig {
     pb::OrgPrivacyConfig {
         identity_mode: identity_mode_to_proto(c.identity_mode),
         user_risk_scoring: c.user_risk_scoring,
+        ..Default::default()
     }
 }

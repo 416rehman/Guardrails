@@ -4,17 +4,55 @@
 
 use serde::{Deserialize, Serialize};
 
-pub mod api;
+pub use buffa;
+pub use buffa_types;
+
 pub mod canonical;
 pub mod common;
 pub mod descriptor;
+mod descriptor_schema;
 mod descriptor_wire;
 pub mod enum_codegen;
 pub mod enum_table;
-pub mod serde_proto;
+#[allow(
+    dead_code,
+    non_camel_case_types,
+    unused_imports,
+    unused_qualifications,
+    clippy::all,
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::string_slice,
+    clippy::unwrap_used
+)]
+#[rustfmt::skip]
+#[path = "gen/mod.rs"]
+pub mod generated;
+
+pub mod api {
+    pub use crate::generated::grdr::api::activity::v1alpha1 as activity;
+    pub use crate::generated::grdr::api::inventory::v1alpha1 as inventory;
+    pub use crate::generated::grdr::api::operations::v1alpha1 as operations;
+    pub use crate::generated::grdr::api::overview::v1alpha1 as overview;
+    pub use crate::generated::grdr::api::policy::v1alpha1 as policy;
+    pub use crate::generated::grdr::api::response::v1alpha1 as response;
+    pub use crate::generated::grdr::api::surfaces::v1alpha1 as surfaces;
+    pub use crate::generated::grdr::api::tenancy::v1alpha1 as tenancy;
+    pub use crate::generated::grdr::api::verdict::v1alpha1 as verdict;
+}
+
+pub mod operator {
+    pub use crate::generated::grdr::operator::v1alpha1::*;
+}
+pub mod proto3_json;
+mod proto3_json_scan;
+mod serde_proto;
 pub mod unknown_fields;
 mod unknown_fields_nested;
 mod unknown_fields_nested_walk;
+pub mod wire_lookup;
 
 pub const PROTO_VERSION: u16 = 1;
 pub const DEFAULT_MAX_IPC_BYTES: usize = 1_048_576;

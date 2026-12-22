@@ -22,6 +22,7 @@ mod confirm_targets;
 mod confirm_tests;
 mod connect_codec;
 mod connect_error;
+mod connect_query;
 #[cfg(test)]
 mod connect_tests;
 mod console_launch;

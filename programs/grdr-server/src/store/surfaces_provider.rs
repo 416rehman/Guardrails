@@ -66,12 +66,13 @@ impl AppState {
                         floor_version: o.floor_version.clone(),
                         delegated_overrides: o.delegated_overrides,
                         status: match o.status {
-                            ProviderOrgHealthState::Healthy => ProviderOrgStatus::Healthy as i32,
+                            ProviderOrgHealthState::Healthy => ProviderOrgStatus::Healthy.into(),
                             ProviderOrgHealthState::Attention => {
-                                ProviderOrgStatus::Attention as i32
+                                ProviderOrgStatus::Attention.into()
                             }
-                            ProviderOrgHealthState::Offline => ProviderOrgStatus::Offline as i32,
+                            ProviderOrgHealthState::Offline => ProviderOrgStatus::Offline.into(),
                         },
+                        ..Default::default()
                     })
                     .collect()
             })
@@ -87,6 +88,7 @@ impl AppState {
                         target_version: r.target_version.clone(),
                         health_state: r.health_state.clone(),
                         soak_hours: r.soak_hours,
+                        ..Default::default()
                     })
                     .collect()
             })
@@ -98,7 +100,8 @@ impl AppState {
             acting_as_reason: acting_reason,
             orgs,
             rings,
-            revision: None,
+            revision: None.into(),
+            ..Default::default()
         }
     }
 
@@ -172,6 +175,7 @@ impl AppState {
                 acting_as_org_id: Some(target_id.to_owned()),
                 acting_as_org_name: Some(org_name),
                 acting_as_reason: Some(clean_reason),
+                ..Default::default()
             });
         }
 
@@ -195,6 +199,7 @@ impl AppState {
             acting_as_org_id: None,
             acting_as_org_name: None,
             acting_as_reason: None,
+            ..Default::default()
         })
     }
 
@@ -326,6 +331,7 @@ impl AppState {
             target_version: updated_ring.target_version,
             health_state: updated_ring.health_state,
             soak_hours: updated_ring.soak_hours,
+            ..Default::default()
         })
     }
 }

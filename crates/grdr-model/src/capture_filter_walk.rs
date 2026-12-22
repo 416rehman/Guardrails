@@ -240,13 +240,18 @@ fn walk_stage1_map_value(
         ));
     };
     let in_withheld = disp == CaptureDisposition::Withheld;
-    for (k, entry_val) in map.iter_mut() {
-        if !is_valid_map_key(map_spec.key_type, k) {
+    let mut keys: Vec<String> = map.keys().cloned().collect();
+    keys.sort();
+    for k in keys {
+        if !is_valid_map_key(map_spec.key_type, &k) {
             return Err(unclassified(
                 spec.path,
                 "map key does not match declared key type",
             ));
         }
+        let Some(entry_val) = map.get_mut(&k) else {
+            continue;
+        };
         if map_spec.value_type == "message" {
             let Some(sub_msg) = map_spec.value_type_name else {
                 return Err(unclassified(

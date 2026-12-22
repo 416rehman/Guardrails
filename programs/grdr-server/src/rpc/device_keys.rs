@@ -52,7 +52,7 @@ pub async fn rotate_device_key(
                 Err(forbidden(
                     "Rotation device ID does not match the credential.",
                 ))
-            } else if let Some(new_key) = req.new_key {
+            } else if let Some(new_key) = req.new_key.into_option() {
                 let parsed = parse_device_key(new_key)?;
                 state
                     .rotate_endpoint_key(
@@ -79,7 +79,7 @@ pub async fn rotate_device_key(
                 )
                 .await?;
             state.bump_revision(CollectionKind::Keys);
-            Ok((RotateDeviceKeyResponse {}, None))
+            Ok((RotateDeviceKeyResponse::default(), None))
         },
     )
     .await;
@@ -106,7 +106,7 @@ pub async fn revoke_device(State(state): State<AppState>, request: Request<Body>
                 )
                 .await?;
             auth.mark_confirm_audit_recorded();
-            Ok((RevokeDeviceResponse {}, None))
+            Ok((RevokeDeviceResponse::default(), None))
         },
     )
     .await
@@ -122,7 +122,10 @@ pub async fn allow_device_reenrolment(
         request,
         |state, auth, req: AllowDeviceReenrolmentRequest| async move {
             require_device_admin_for(&state, &auth, &req.device_id).await?;
-            let raw_key = req.replacement_key.ok_or_else(invalid_proof)?;
+            let raw_key = req
+                .replacement_key
+                .into_option()
+                .ok_or_else(invalid_proof)?;
             let replacement = parse_device_key(raw_key)?;
             state
                 .allow_endpoint_reenrolment(&auth.tenant_id, &req.device_id, &replacement)
@@ -137,7 +140,7 @@ pub async fn allow_device_reenrolment(
                 )
                 .await?;
             auth.mark_confirm_audit_recorded();
-            Ok((AllowDeviceReenrolmentResponse {}, None))
+            Ok((AllowDeviceReenrolmentResponse::default(), None))
         },
     )
     .await

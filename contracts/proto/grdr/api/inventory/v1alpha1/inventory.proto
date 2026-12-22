@@ -516,7 +516,7 @@ message CreateDeploymentKeyResponse {
   // Created deployment key metadata.
   DeploymentKey key = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // One-time plaintext enrolment secret shown once to the creator.
-  string plaintext_token = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true];
+  string plaintext_token = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_CONTENT, (grdr.common.v1alpha1.content_kind) = CONTENT_KIND_BODY, (grdr.common.v1alpha1.sealable) = true, debug_redact = true];
   reserved 900 to 999;
 }
 

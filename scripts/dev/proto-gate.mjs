@@ -4,8 +4,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { applyBuffaRedactions } from "./buffa-redact.mjs";
 
 // Switch `kind` to "tag" once the first release tag exists (docs/design/23 line 52).
 export const BREAKING_BASE = {
@@ -102,6 +104,19 @@ export function runProtoGate(root = process.cwd(), deps = {}) {
   );
   if (genCode !== 0) return genCode;
 
+  if (genCfg.toolNames.includes("protoc-gen-buffa")) {
+    try {
+      applyBuffaRedactions(root, { ...deps, check: false });
+    } catch (err) {
+      return failGate(
+        io,
+        CODES.generate,
+        `buffa-redact failed after buf generate: ${err.message}`,
+        "run `node scripts/dev/buffa-redact.mjs`",
+      );
+    }
+  }
+
   return checkGeneratedDrift(root, [...genCfg.outDirs, DESCRIPTOR_DIR_REL], deps, io);
 }
 
@@ -150,7 +165,10 @@ export function parseBufGenConfig(text) {
     }
     if (!toolNames.includes(entry.local)) toolNames.push(entry.local);
     if (entry.out) {
-      const normalized = `${PROTO_DIR_REL}/${entry.out.replace(/^\/+|\/+$/g, "")}`;
+      const normalized = posix.normalize(`${PROTO_DIR_REL}/${entry.out.replace(/^\/+|\/+$/g, "")}`);
+      if (normalized === ".." || normalized.startsWith("../") || normalized.startsWith("/")) {
+        throw new Error(`buf.gen.yaml output directory escapes repository root (${entry.out})`);
+      }
       if (!outDirs.includes(normalized)) outDirs.push(normalized);
     }
   }
@@ -274,7 +292,7 @@ export function checkGeneratedDrift(root, watchedPaths, deps = {}, io = { stdout
     io,
     CODES.drift,
     `generated protobuf artifacts drifted from sources (${summary})`,
-    "run `node scripts/dev/proto-gate.mjs` and commit the updated files under contracts/proto/gen/ and crates/grdr-proto/descriptors/",
+    "run `node scripts/dev/proto-gate.mjs` and commit the updated files under contracts/proto/gen/, crates/grdr-proto/src/gen/, and crates/grdr-proto/descriptors/",
   );
 }
 

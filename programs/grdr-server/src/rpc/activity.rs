@@ -8,7 +8,7 @@ use axum::response::Response;
 
 use std::collections::BTreeMap;
 
-use prost::Message;
+use buffa::Message;
 
 use grdr_model::QueryRequest;
 use grdr_model::activity::session_match_counts;
@@ -57,7 +57,7 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
                 SESSION_FILTERS,
                 &state.limits.filter,
             )?;
-            let (sessions, lens) = match &req.lens {
+            let (sessions, lens) = match req.lens.as_option() {
                 Some(lens) => {
                     let (mut sessions, counts, coverage) =
                         session_matches(&state, &auth, lens).await?;
@@ -70,7 +70,7 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
             // session, so the ETag follows the answer, and page tokens stay with their Lens.
             let lens_digest = req
                 .lens
-                .as_ref()
+                .as_option()
                 .map(|l| grdr_crypto::sha256_hex(&l.encode_to_vec()))
                 .unwrap_or_default();
             let answer_digest = lens
@@ -118,13 +118,15 @@ pub async fn list_sessions(State(state): State<AppState>, request: Request<Body>
                                 .map(|s| SessionMatchCount {
                                     session_id: s.id.clone(),
                                     match_count: counts.get(&s.id).copied().unwrap_or(0),
+                                    ..Default::default()
                                 })
                                 .collect()
                         })
                         .unwrap_or_default(),
-                    coverage: lens.map(|(_, coverage)| coverage),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    coverage: lens.map(|(_, coverage)| coverage).into(),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 revision: Some(rev),
                 accessed_organisation: None,
@@ -174,12 +176,13 @@ pub async fn get_session(State(state): State<AppState>, request: Request<Body>) 
             let audit_state = state.clone();
             Ok(AuditedResponse {
                 response: GetSessionResponse {
-                    session: Some(session_to_proto(&detail.session)),
+                    session: Some(session_to_proto(&detail.session)).into(),
                     attempts: detail.attempts.iter().map(attempt_to_proto).collect(),
                     receipts: detail.receipts.iter().map(receipt_to_proto).collect(),
                     turns: detail.turns.iter().map(turn_to_proto).collect(),
-                    user: detail.user.as_ref().map(user_to_proto),
-                    revision: Some(rev.clone()),
+                    user: detail.user.as_ref().map(user_to_proto).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 revision: Some(rev),
                 accessed_organisation: None,
@@ -203,6 +206,7 @@ pub async fn get_query_schema(State(state): State<AppState>, request: Request<Bo
             Ok((
                 GetQuerySchemaResponse {
                     entities: schema_list_to_proto(&schemas),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -226,9 +230,16 @@ pub async fn get_query_entities(State(state): State<AppState>, request: Request<
                     name: e.name,
                     description: e.description,
                     visible_columns: e.visible_columns,
+                    ..Default::default()
                 })
                 .collect();
-            Ok((GetQueryEntitiesResponse { entities }, None))
+            Ok((
+                GetQueryEntitiesResponse {
+                    entities,
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -247,7 +258,8 @@ pub async fn get_query_user_intent(
             let desc = state.query_user_intent(&auth.tenant_id, false).await;
             Ok((
                 GetQueryUserIntentResponse {
-                    descriptor: Some(user_intent_to_proto(&desc)),
+                    descriptor: Some(user_intent_to_proto(&desc)).into(),
+                    ..Default::default()
                 },
                 None,
             ))

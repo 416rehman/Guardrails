@@ -130,6 +130,7 @@ impl AppState {
             review_by: rec.review_by,
             notice_mode: "immediate".to_owned(),
             scope_summary: target_ref,
+            ..Default::default()
         })
     }
 
@@ -249,6 +250,7 @@ impl AppState {
                 review_by: pending.review_by,
                 notice_mode: "immediate".to_owned(),
                 scope_summary: pending.target_ref,
+                ..Default::default()
             });
         }
         let quorum_policy = CoApproverQuorumPolicy {
@@ -388,6 +390,7 @@ impl AppState {
             review_by: hold.review_by.to_string(),
             notice_mode: "immediate".to_owned(),
             scope_summary: pending.target_ref,
+            ..Default::default()
         })
     }
 }

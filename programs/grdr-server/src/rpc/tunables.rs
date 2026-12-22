@@ -44,7 +44,8 @@ pub async fn list_rule_tunables(State(state): State<AppState>, request: Request<
             Ok((
                 ListRuleTunablesResponse {
                     tunables: resolved.iter().map(tunable_to_proto).collect(),
-                    revision: Some(rev.clone()),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -69,7 +70,7 @@ pub async fn set_rule_tunable(State(state): State<AppState>, request: Request<Bo
             let value = if req.reset.unwrap_or(false) {
                 None
             } else {
-                let raw = req.value.as_ref().ok_or_else(|| {
+                let raw = req.value.as_option().ok_or_else(|| {
                     bad_request(
                         "MISSING_TUNABLE_VALUE",
                         "A tunable change needs a value or a reset.",
@@ -95,7 +96,8 @@ pub async fn set_rule_tunable(State(state): State<AppState>, request: Request<Bo
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 SetRuleTunableResponse {
-                    tunable: Some(tunable_to_proto(&resolved)),
+                    tunable: Some(tunable_to_proto(&resolved)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -149,8 +151,8 @@ fn tunable_to_proto(item: &ResolvedTunable) -> RuleTunableView {
         rule_title: item.rule_title.clone(),
         name: item.name.clone(),
         description: item.description.clone(),
-        default_value: Some(value_to_proto(&item.default_value)),
-        effective_value: Some(value_to_proto(&item.effective_value)),
+        default_value: Some(value_to_proto(&item.default_value)).into(),
+        effective_value: Some(value_to_proto(&item.effective_value)).into(),
         overridden: item.overridden,
         source_layer: item.source_layer.as_str().into(),
         scope_id: item.scope_id.clone(),
@@ -158,5 +160,6 @@ fn tunable_to_proto(item: &ResolvedTunable) -> RuleTunableView {
         min_bound: item.min_bound,
         max_bound: item.max_bound,
         polarity: polarity_label(item.polarity_vs_default).into(),
+        ..Default::default()
     }
 }

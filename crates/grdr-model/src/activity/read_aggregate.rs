@@ -3,13 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use buffa::Message;
 use grdr_proto::api::activity::{
-    AggregateBucketing, AggregateEventsRequest, AggregateEventsResponse, AggregateRow, FacetCounts,
-    FacetValue, GetFacetCountsRequest, GetFacetCountsResponse, Measure, MeasureValue,
+    AggregateEventsRequest, AggregateEventsResponse, AggregateRow, FacetCounts, FacetValue,
+    GetFacetCountsRequest, GetFacetCountsResponse, Measure, MeasureValue,
+    aggregate_events_request::Bucketing,
 };
 use grdr_proto::common::{CoverageSource, Grouping, RollupGrain};
 use jiff::Timestamp;
-use prost::Message;
 
 use super::error::{ActivityError, CODE_ACTIVITY_INVALID_FIELD};
 use super::lens::{ResolvedLens, TimeWindow};
@@ -99,7 +100,7 @@ fn round_up(secs: u64, step: u64) -> u64 {
 fn interval_secs(
     ctx: &ActivityContext<'_>,
     window: &TimeWindow,
-    bucketing: Option<AggregateBucketing>,
+    bucketing: Option<&Bucketing>,
 ) -> Result<u64, ActivityError> {
     let window_secs = u64::try_from(window.length_ms())
         .unwrap_or(0)
@@ -107,16 +108,16 @@ fn interval_secs(
     let max = u64::from(ctx.limits.auto_buckets_max);
     let secs = match bucketing {
         None => return Ok(0),
-        Some(AggregateBucketing::IntervalSeconds(0)) => {
+        Some(Bucketing::IntervalSeconds(0)) => {
             return Err(ActivityError::invalid(
                 CODE_ACTIVITY_INVALID_FIELD,
                 "The bucket interval is zero.",
                 "Send an interval of at least one second, or ask for a number of buckets.",
             ));
         }
-        Some(AggregateBucketing::IntervalSeconds(n)) => n,
-        Some(AggregateBucketing::AutoBuckets(k)) => {
-            let k = u64::from(k).clamp(1, max);
+        Some(Bucketing::IntervalSeconds(n)) => *n,
+        Some(Bucketing::AutoBuckets(k)) => {
+            let k = u64::from(*k).clamp(1, max);
             let raw = window_secs.div_ceil(k).max(1);
             if raw >= SECS_PER_DAY {
                 round_up(raw, SECS_PER_DAY)
@@ -160,13 +161,13 @@ fn measures_of(req: &AggregateEventsRequest) -> Result<Vec<Measure>, ActivityErr
     }
     req.measures
         .iter()
-        .map(|m| match Measure::try_from(*m) {
-            Ok(Measure::Unspecified) | Err(_) => Err(ActivityError::invalid(
+        .map(|m| match m.as_known() {
+            Some(Measure::MEASURE_UNSPECIFIED) | None => Err(ActivityError::invalid(
                 CODE_ACTIVITY_INVALID_FIELD,
                 "A measure is unspecified.",
                 "Ask for events, sessions or devices.",
             )),
-            Ok(m) => Ok(m),
+            Some(m) => Ok(m),
         })
         .collect()
 }
@@ -269,11 +270,13 @@ fn to_row(
         values: measures
             .iter()
             .map(|m| MeasureValue {
-                measure: *m as i32,
+                measure: (*m).into(),
                 value: if hidden { 0 } else { acc.value(*m) },
+                ..Default::default()
             })
             .collect(),
         suppressed: hidden,
+        ..Default::default()
     }
 }
 
@@ -360,8 +363,8 @@ pub fn aggregate_events(
 ) -> Result<AggregateEventsResponse, ActivityError> {
     let fields = group_fields(ctx, &req.group_by)?;
     let measures = measures_of(req)?;
-    let lens = super::lens::resolve_lens(req.lens.as_ref(), ctx)?;
-    let interval = interval_secs(ctx, &lens.window, req.bucketing)?;
+    let lens = super::lens::resolve_lens(req.lens.as_option(), ctx)?;
+    let interval = interval_secs(ctx, &lens.window, req.bucketing.as_ref())?;
     let events_only = measures.iter().all(|m| *m == Measure::Events);
     let grain = rollup_grain(ctx, &lens, &fields, interval, events_only);
     let rate = match grain {
@@ -416,8 +419,9 @@ pub fn aggregate_events(
         rows,
         totals,
         interval_seconds: interval,
-        coverage: Some(coverage(ctx, &lens, rate, grain_source(grain))?),
-        revision: Some(revision(ctx, "AggregateEvents", &req.encode_to_vec())),
+        coverage: coverage(ctx, &lens, rate, grain_source(grain))?.into(),
+        revision: revision(ctx, "AggregateEvents", &req.encode_to_vec()).into(),
+        ..Default::default()
     })
 }
 
@@ -431,7 +435,7 @@ pub fn get_facet_counts(
         .iter()
         .map(|f| check_field_use(f, FieldUse::Facet))
         .collect::<Result<Vec<_>, _>>()?;
-    let lens = super::lens::resolve_lens(req.lens.as_ref(), ctx)?;
+    let lens = super::lens::resolve_lens(req.lens.as_option(), ctx)?;
     let rate = sample_rate(ctx, ctx.source.estimate(&lens.scan(1))?)?;
     let rows = ctx.source.scan(&lens.scan(rate))?;
     let top_k = bounded(req.top_k, ctx.limits.top_k_default, ctx.limits.top_k_max);
@@ -486,14 +490,17 @@ pub fn get_facet_counts(
                     value,
                     count: if cell.suppressed { 0 } else { count },
                     suppressed: cell.suppressed,
+                    ..Default::default()
                 })
                 .collect(),
             other_count: total.saturating_sub(shown),
+            ..Default::default()
         });
     }
     Ok(GetFacetCountsResponse {
         facets,
-        coverage: Some(coverage(ctx, &lens, rate, CoverageSource::Raw)?),
-        revision: Some(revision(ctx, "GetFacetCounts", &req.encode_to_vec())),
+        coverage: coverage(ctx, &lens, rate, CoverageSource::Raw)?.into(),
+        revision: revision(ctx, "GetFacetCounts", &req.encode_to_vec()).into(),
+        ..Default::default()
     })
 }

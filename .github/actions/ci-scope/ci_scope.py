@@ -89,6 +89,8 @@ EXACT_TRIGGERS: dict[str, frozenset[str]] = {
     "deploy/compose/ha.yml": frozenset({"postgres"}),
     "scripts/postgres-live.mjs": frozenset({"postgres"}),
     "scripts/postgres-live.test.mjs": frozenset({"postgres"}),
+    "scripts/dev/buffa-redact.mjs": frozenset({"proto"}),
+    "scripts/dev/buffa-redact.test.mjs": frozenset({"proto"}),
     "scripts/dev/proto-gate.mjs": frozenset({"proto"}),
     "scripts/dev/proto-gate.test.mjs": frozenset({"proto"}),
     "web/packages/api/src/enum_tables.ts": frozenset({"rust", "qa_e2e"}),

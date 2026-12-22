@@ -44,7 +44,7 @@ use axum::RequestExt as _;
 use axum::body::Body;
 use axum::http::{Request, request::Parts};
 use axum::response::Response;
-use prost::Message;
+use buffa::{Message, MessageName};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -61,7 +61,7 @@ use crate::store::AppState;
 use authorize::authorize_descriptor;
 pub(crate) use authorize::permission_denied_err;
 pub use contract::RpcContract;
-use execute::Call;
+use execute::{BuffaMsg, Call, ProstMsg, WireRequest, WireResponse};
 pub use paging::{
     CollectionPageSpec, PageBinding, PageParams, page_collection_at, page_collection_bound,
     page_collection_ctx, revision_for_ctx,
@@ -93,7 +93,14 @@ pub async fn run_rpc<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
+    Req: Message
+        + MessageName
+        + DeserializeOwned
+        + Serialize
+        + ConfirmRequestTarget
+        + Default
+        + Send
+        + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
@@ -114,7 +121,14 @@ pub async fn run_rpc_ctx<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
+    Req: Message
+        + MessageName
+        + DeserializeOwned
+        + Serialize
+        + ConfirmRequestTarget
+        + Default
+        + Send
+        + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
@@ -140,7 +154,14 @@ pub(crate) async fn run_rpc_scoped<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
+    Req: Message
+        + MessageName
+        + DeserializeOwned
+        + Serialize
+        + ConfirmRequestTarget
+        + Default
+        + Send
+        + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
@@ -165,18 +186,43 @@ where
             }),
         );
     };
-    serve_descriptor_parts(desc, state, parts, body, request_id, encoding, handler).await
+    serve_descriptor_parts(
+        desc,
+        state,
+        parts,
+        body,
+        request_id,
+        encoding,
+        |state, auth, req: BuffaMsg<Req>| async move {
+            let audited = handler(state, auth, req.0).await?;
+            Ok(AuditedResponse {
+                response: BuffaMsg(audited.response),
+                revision: audited.revision,
+                accessed_organisation: audited.accessed_organisation,
+                on_audited: audited.on_audited,
+            })
+        },
+    )
+    .await
 }
 
-pub async fn run_rpc_descriptor<Req, Resp, F, Fut>(
+/// Transitional `#938` entrypoint for canonical `prost::Message` fleet RPCs (`ReportUpdate`,
+/// `PendingCommands`) while sharing the Connect replay, quota, and audit pipeline.
+pub(crate) async fn run_rpc_descriptor_prost<Req, Resp, F, Fut>(
     desc: &'static MethodDescriptor,
     state: AppState,
     request: Request<Body>,
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
-    Resp: Message + Serialize + Default + Send + 'static,
+    Req: prost::Message
+        + DeserializeOwned
+        + Serialize
+        + ConfirmRequestTarget
+        + Default
+        + Send
+        + 'static,
+    Resp: prost::Message + Serialize + Default + Send + 'static,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
 {
@@ -191,10 +237,10 @@ where
         body,
         request_id,
         encoding,
-        |state, auth, req| async move {
-            let (response, revision) = handler(state, auth, req).await?;
+        |state, auth, req: ProstMsg<Req>| async move {
+            let (response, revision) = handler(state, auth, req.0).await?;
             Ok(AuditedResponse {
-                response,
+                response: ProstMsg(response),
                 revision,
                 accessed_organisation: None,
                 on_audited: None,
@@ -227,8 +273,8 @@ async fn serve_descriptor_parts<Req, Resp, F, Fut>(
     handler: F,
 ) -> Response
 where
-    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
-    Resp: Message + Serialize + Default + Send + 'static,
+    Req: WireRequest,
+    Resp: WireResponse,
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
 {

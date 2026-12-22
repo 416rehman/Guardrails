@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
+use super::collections::CollectionKind;
+use crate::generated::grdr::common::v1alpha1::{AuditClass, ConfirmClass, RateClass};
 
 const OVERVIEW_SVC: &str = "grdr.api.overview.v1alpha1.OverviewService";
 const VERDICT_SVC: &str = "grdr.api.verdict.v1alpha1.VerdictService";

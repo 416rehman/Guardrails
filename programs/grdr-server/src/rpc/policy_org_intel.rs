@@ -99,7 +99,8 @@ pub async fn list_org_intel_packs(
             Ok((
                 ListOrgIntelPacksResponse {
                     packs,
-                    revision: Some(rev.clone()),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -126,7 +127,8 @@ pub async fn upsert_org_intel_pack(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpsertOrgIntelPackResponse {
-                    pack: Some(signed_org_intel_pack_to_proto(&saved)),
+                    pack: Some(signed_org_intel_pack_to_proto(&saved)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -149,7 +151,13 @@ pub async fn delete_org_intel_pack(
                 .await?;
             state.bump_revision(CollectionKind::Packs);
             state.bump_revision(CollectionKind::AuditEvents);
-            Ok((DeleteOrgIntelPackResponse { id: req.id }, None))
+            Ok((
+                DeleteOrgIntelPackResponse {
+                    id: req.id,
+                    ..Default::default()
+                },
+                None,
+            ))
         },
     )
     .await
@@ -164,7 +172,7 @@ pub async fn register_org_intel_key(
         state,
         request,
         |state, auth, req: RegisterOrgIntelKeyRequest| async move {
-            let pb_key = req.key.ok_or_else(|| {
+            let pb_key = req.key.into_option().ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
                     "MISSING_KEY",
@@ -187,7 +195,8 @@ pub async fn register_org_intel_key(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 RegisterOrgIntelKeyResponse {
-                    key: Some(key_to_proto(&saved)),
+                    key: Some(key_to_proto(&saved)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -197,7 +206,7 @@ pub async fn register_org_intel_key(
 }
 
 fn parse_upsert_input(req: UpsertOrgIntelPackRequest) -> Result<UpsertOrgIntelPackInput, ApiError> {
-    if let Some(pb_signed) = req.signed_pack {
+    if let Some(pb_signed) = req.signed_pack.into_option() {
         if !req.id.is_empty() || !req.pack.is_empty() || !req.expires_at.is_empty() {
             return Err(ApiError::invalid_argument(
                 CODE_API_BAD_REQUEST,

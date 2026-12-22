@@ -50,8 +50,9 @@ pub async fn list_users(State(state): State<AppState>, request: Request<Body>) -
             Ok((
                 ListUsersResponse {
                     users: paged.items.iter().map(user_to_proto).collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -89,8 +90,9 @@ pub async fn get_privacy_config(State(state): State<AppState>, request: Request<
             let cfg = state.privacy_config_for(&auth.tenant_id).await;
             Ok((
                 GetPrivacyConfigResponse {
-                    config: Some(privacy_to_proto(&cfg)),
-                    revision: Some(rev.clone()),
+                    config: Some(privacy_to_proto(&cfg)).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -126,7 +128,8 @@ pub async fn update_privacy_config(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpdatePrivacyConfigResponse {
-                    config: Some(privacy_to_proto(&updated)),
+                    config: Some(privacy_to_proto(&updated)).into(),
+                    ..Default::default()
                 },
                 None,
             ))

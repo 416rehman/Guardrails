@@ -197,11 +197,13 @@ impl FilterRecord for ApprovalRequest {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "agent_name" => Some(FilterValue::Text(self.agent_name.clone())),
-            "action_class" => Some(FilterValue::Enum(action_class_to_proto(self.action_class))),
+            "action_class" => Some(FilterValue::Enum(
+                action_class_to_proto(self.action_class).to_i32(),
+            )),
             "rule_id" => Some(FilterValue::Text(self.rule_id.clone())),
-            "required_grade" => Some(FilterValue::Enum(approval_grade_to_proto(
-                self.required_grade,
-            ))),
+            "required_grade" => Some(FilterValue::Enum(
+                approval_grade_to_proto(self.required_grade).to_i32(),
+            )),
             "status" => Some(FilterValue::Enum(approval_status_num(&self.state))),
             "requested_at" => Some(FilterValue::Timestamp(self.requested_at)),
             _ => None,
@@ -236,11 +238,15 @@ impl FilterRecord for Finding {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "agent_name" => Some(FilterValue::Text(self.agent_name.clone())),
-            "finding_class" => Some(FilterValue::Enum(finding_class_to_proto(self.class))),
-            "severity" => Some(FilterValue::Enum(finding_severity_to_proto(self.severity))),
-            "lifecycle" => Some(FilterValue::Enum(finding_lifecycle_to_proto(
-                self.lifecycle,
-            ))),
+            "finding_class" => Some(FilterValue::Enum(
+                finding_class_to_proto(self.class).to_i32(),
+            )),
+            "severity" => Some(FilterValue::Enum(
+                finding_severity_to_proto(self.severity).to_i32(),
+            )),
+            "lifecycle" => Some(FilterValue::Enum(
+                finding_lifecycle_to_proto(self.lifecycle).to_i32(),
+            )),
             "rule_id" => self.rule_id.clone().map(FilterValue::Text),
             "detected_at" => Some(FilterValue::Timestamp(self.detected_at)),
             _ => None,
@@ -258,7 +264,7 @@ impl KeysetItem for Finding {
             "severity" => SortKeyValue::U64(severity_rank(self.severity)),
             "lifecycle" => SortKeyValue::Text(
                 FINDING_LIFECYCLE_VALUES
-                    .to_wire_name(finding_lifecycle_to_proto(self.lifecycle))
+                    .to_wire_name(finding_lifecycle_to_proto(self.lifecycle).to_i32())
                     .unwrap_or_default()
                     .to_owned(),
             ),
@@ -276,10 +282,12 @@ impl FilterRecord for Incident {
             "device_id" => Some(FilterValue::Text(self.device_id.clone())),
             "device_name" => Some(FilterValue::Text(self.device_name.clone())),
             "agent_name" => Some(FilterValue::Text(self.agent_name.clone())),
-            "severity" => Some(FilterValue::Enum(finding_severity_to_proto(self.severity))),
-            "lifecycle" => Some(FilterValue::Enum(finding_lifecycle_to_proto(
-                self.lifecycle,
-            ))),
+            "severity" => Some(FilterValue::Enum(
+                finding_severity_to_proto(self.severity).to_i32(),
+            )),
+            "lifecycle" => Some(FilterValue::Enum(
+                finding_lifecycle_to_proto(self.lifecycle).to_i32(),
+            )),
             "first_seen" => Some(FilterValue::Timestamp(self.first_seen)),
             "last_seen" => Some(FilterValue::Timestamp(self.last_seen)),
             _ => None,
@@ -297,7 +305,7 @@ impl KeysetItem for Incident {
             "severity" => SortKeyValue::U64(severity_rank(self.severity)),
             "lifecycle" => SortKeyValue::Text(
                 FINDING_LIFECYCLE_VALUES
-                    .to_wire_name(finding_lifecycle_to_proto(self.lifecycle))
+                    .to_wire_name(finding_lifecycle_to_proto(self.lifecycle).to_i32())
                     .unwrap_or_default()
                     .to_owned(),
             ),

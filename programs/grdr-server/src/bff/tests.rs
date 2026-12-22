@@ -167,9 +167,9 @@ async fn invalid_realm_origin_and_csrf_are_denied_before_the_console_handler() {
     let read = request(Method::GET, OPERATOR, OPERATOR_STATE, operator_cookie);
     let state = send(&operator_routes, read, Body::empty()).await;
     assert_eq!(state.status(), StatusCode::OK);
-    let state: grdr_proto::api::operator::GetOperatorStateResponse =
+    let state: grdr_proto::operator::GetOperatorStateResponse =
         serde_json::from_slice(&to_bytes(state.into_body(), 8192).await.unwrap()).unwrap();
-    assert!(state.runtime_config.is_some());
+    assert!(state.runtime_config.is_set());
     assert!(
         state.preflight_matrix.is_empty() && state.targets.is_empty() && state.drills.is_empty()
     );
@@ -197,9 +197,9 @@ async fn invalid_realm_origin_and_csrf_are_denied_before_the_console_handler() {
         operator_cookie,
     );
     let health = send(&operator_routes, health, Body::empty()).await;
-    let health: grdr_proto::api::operator::GetDeploymentHealthResponse =
+    let health: grdr_proto::operator::GetDeploymentHealthResponse =
         serde_json::from_slice(&to_bytes(health.into_body(), 4096).await.unwrap()).unwrap();
-    assert!(health.health.unwrap().storage_mode.is_none());
+    assert!(health.health.into_option().unwrap().storage_mode.is_unset());
     for path in [
         "/grdr.api.overview.v1alpha1.OverviewService/GetHealth",
         "/grdr.api.overview.v1alpha1.OverviewService/ListKeys",
@@ -790,7 +790,7 @@ pub(super) mod security_audit_e2e {
     use grdr_crypto::approver_test_keys::generate_rsa_test_x509_pem;
     use grdr_crypto::{SigningKeypair, sha256_digest, sha256_hex};
     use grdr_identity::jwt_keys::TokenKeyRing;
-    use grdr_proto::api::operator::{ApplyConfigRevisionRequest, StageConfigRevisionRequest};
+    use grdr_proto::operator::{ApplyConfigRevisionRequest, StageConfigRevisionRequest};
     use jiff::Timestamp;
     use saml_rs::binding::{base64_decode, base64_encode};
     use saml_rs::constants::signature_algorithm::{RSA_SHA1, RSA_SHA256};
@@ -1478,6 +1478,7 @@ pub(super) mod security_audit_e2e {
                 .unwrap_or("stable")
                 .into(),
             summary: "CLI step-up widening".into(),
+            ..Default::default()
         };
         let stage_body = serde_json::to_string(&stage_req).unwrap();
         let cli_src = crate::confirm::test_support::pair_headers(&[
@@ -1516,6 +1517,7 @@ pub(super) mod security_audit_e2e {
 
         let apply_body = serde_json::to_string(&ApplyConfigRevisionRequest {
             revision_id: rev_id,
+            ..Default::default()
         })
         .unwrap();
         let body_sha = sha256_hex(apply_body.as_bytes());

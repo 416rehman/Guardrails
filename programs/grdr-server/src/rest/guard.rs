@@ -13,8 +13,11 @@ use grdr_model::proto_conv::{
 };
 use grdr_model::{ActionClass, BatchEventsInput, ControlPoint, DecideInput};
 use grdr_proto::api::verdict::IngestBatchRequest;
-use grdr_proto::common::{ActionClass as ProtoActionClass, CollectionKind};
-use grdr_proto::serde_proto::ProtoEnumCodec;
+use grdr_proto::buffa::Enumeration as _;
+use grdr_proto::common::{
+    ActionClass as ProtoActionClass, CollectionKind, ControlPoint as ProtoControlPoint,
+};
+use grdr_proto::wire_lookup::parse_enum_json;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -46,7 +49,7 @@ pub async fn post_guard(
     let proto_action = action_val
         .as_i64()
         .and_then(|n| i32::try_from(n).ok())
-        .and_then(proto_to_action_class);
+        .and_then(|n| proto_to_action_class(n.into()));
     let Some(action_class) = proto_action.or_else(|| parse_action_class(action_val)) else {
         return bad_action_class();
     };
@@ -109,10 +112,16 @@ pub async fn post_guard(
 pub async fn post_ingest(
     State(state): State<AppState>,
     Extension(endpoint): Extension<Arc<EndpointRequest>>,
-    Json(req): Json<IngestBatchRequest>,
+    body: axum::body::Bytes,
 ) -> Response {
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
-    let reply = ingest(&state, &endpoint, req).await;
+    let reply = match super::decode_rest_proto_json::<IngestBatchRequest>(
+        &body,
+        state.limits.server.rest.json_max_depth,
+    ) {
+        Ok(req) => ingest(&state, &endpoint, req).await,
+        Err(resp) => resp,
+    };
     sign_checkin_response(&state, &binding, reply, Timestamp::now()).await
 }
 
@@ -193,6 +202,10 @@ async fn run_guard(state: &AppState, input: DecideInput) -> Response {
     match state.evaluate_and_record(input).await {
         Ok(receipt) => {
             let verdict_proto = verdict_to_proto(receipt.verdict);
+            let verdict_proto_name = verdict_proto.as_known().map_or_else(
+                || verdict_proto.to_i32().to_string(),
+                |v| v.proto_name().to_owned(),
+            );
             let verdict_str = match receipt.verdict {
                 grdr_model::Verdict::Allow => "allow",
                 grdr_model::Verdict::Modify => "modify",
@@ -209,7 +222,7 @@ async fn run_guard(state: &AppState, input: DecideInput) -> Response {
                         "sessionId": receipt.session_id,
                         "agentName": receipt.agent_name,
                         "verdict": verdict_str,
-                        "verdictProto": format!("{verdict_proto:?}"),
+                        "verdictProto": verdict_proto_name,
                         "ruleId": receipt.rule_id,
                         "reason": receipt.reason,
                         "timestamp": receipt.decided_at.to_string(),
@@ -254,37 +267,14 @@ fn bad_action_class() -> Response {
         .into_response()
 }
 
-fn normalize_enum_token(raw: &str) -> String {
-    raw.trim()
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| !matches!(c, '_' | '.' | '-'))
-        .collect()
-}
-
 fn parse_action_class(val: &Value) -> Option<ActionClass> {
-    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_action_class(n);
-    }
-    ProtoActionClass::from_proto_str(val.as_str()?).and_then(proto_to_action_class)
+    parse_enum_json::<ProtoActionClass>(val)
+        .filter(|&v| v != ProtoActionClass::Unspecified)
+        .and_then(|v| proto_to_action_class(v.into()))
 }
 
 fn parse_control_point(val: &Value) -> Option<ControlPoint> {
-    if let Some(n) = val.as_i64().and_then(|v| i32::try_from(v).ok()) {
-        return proto_to_control_point(n);
-    }
-    let normalized = normalize_enum_token(val.as_str()?);
-    let key = normalized
-        .strip_prefix("controlpoint")
-        .unwrap_or(&normalized);
-    match key {
-        "hook" => Some(ControlPoint::Hook),
-        "mcpbroker" => Some(ControlPoint::McpBroker),
-        "proxy" => Some(ControlPoint::Proxy),
-        "sandbox" => Some(ControlPoint::Sandbox),
-        "sensor" => Some(ControlPoint::Sensor),
-        "browser" => Some(ControlPoint::Browser),
-        "gateway" => Some(ControlPoint::Gateway),
-        _ => None,
-    }
+    parse_enum_json::<ProtoControlPoint>(val)
+        .filter(|&v| v != ProtoControlPoint::Unspecified)
+        .and_then(|v| proto_to_control_point(v.into()))
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use buffa::Message as _;
 use grdr_model::KeyPurpose;
 use grdr_model::error::CODE_INVALID_INPUT;
 use grdr_model::proto_conv::{
@@ -9,7 +10,6 @@ use grdr_model::proto_conv::{
 };
 use grdr_proto::common as pb;
 use grdr_schema::limits::{ModelRepeatedItemLimits, load_embedded_limits};
-use prost::Message as _;
 
 fn caps() -> Result<ModelRepeatedItemLimits, String> {
     load_embedded_limits()
@@ -121,10 +121,11 @@ fn run_device_caps() -> Result<(), String> {
     )?;
 
     let nested_key_over = pb::Device {
-        public_key: Some(pb::TrustedKeyInfo {
+        public_key: pb::TrustedKeyInfo {
             purposes: vec!["policy-bundle".into(); to_len(limits.key_purposes)?.saturating_add(1)],
             ..Default::default()
-        }),
+        }
+        .into(),
         ..Default::default()
     };
     check_over_limit(proto_to_device(nested_key_over), "key.purposes")
@@ -153,8 +154,8 @@ fn run_pack_caps() -> Result<(), String> {
         ..Default::default()
     };
     let encoded = ok_reads.encode_to_vec();
-    let decoded = pb::PolicyPack::decode(encoded.as_slice())
-        .map_err(|e| format!("PolicyPack prost decode failed: {e}"))?;
+    let decoded = pb::PolicyPack::decode_from_slice(&encoded)
+        .map_err(|e| format!("PolicyPack buffa decode failed: {e}"))?;
     check_len(
         proto_to_pack(decoded)?.declared_reads.len(),
         reads_cap,
@@ -174,7 +175,7 @@ fn run_rule_match_caps() -> Result<(), String> {
     let over = cap.saturating_add(1);
 
     let ok_classes = pb::RuleMatch {
-        action_classes: vec![pb::ActionClass::Exec as i32; cap],
+        action_classes: vec![pb::ActionClass::Exec.into(); cap],
         ..Default::default()
     };
     check_len(
@@ -184,7 +185,7 @@ fn run_rule_match_caps() -> Result<(), String> {
     )?;
     check_over_limit(
         proto_to_rule_match(pb::RuleMatch {
-            action_classes: vec![pb::ActionClass::Exec as i32; over],
+            action_classes: vec![pb::ActionClass::Exec.into(); over],
             ..Default::default()
         }),
         "rule_match.action_classes",
@@ -281,8 +282,9 @@ fn run_artifact_and_key_caps() -> Result<(), String> {
         (0..count)
             .map(|i| pb::ArtifactRiskSignal {
                 rule_id: format!("rule-{i}"),
-                severity: pb::FindingSeverity::Low as i32,
+                severity: pb::FindingSeverity::FINDING_SEVERITY_LOW.into(),
                 message: "Risk signal.".into(),
+                ..Default::default()
             })
             .collect()
     };

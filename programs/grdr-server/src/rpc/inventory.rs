@@ -72,8 +72,9 @@ pub async fn list_devices(State(state): State<AppState>, request: Request<Body>)
             Ok((
                 ListDevicesResponse {
                     devices: paged.items.iter().map(device_to_proto).collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -116,11 +117,13 @@ pub async fn list_agents(State(state): State<AppState>, request: Request<Body>) 
                         .map(|r| AgentInventoryItem {
                             device_id: r.device_id,
                             device_name: r.device_name,
-                            agent: Some(agent_to_proto(&r.agent)),
+                            agent: Some(agent_to_proto(&r.agent)).into(),
+                            ..Default::default()
                         })
                         .collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -163,11 +166,13 @@ pub async fn list_mcp_servers(State(state): State<AppState>, request: Request<Bo
                         .map(|r| McpInventoryItem {
                             device_id: r.device_id,
                             device_name: r.device_name,
-                            server: Some(mcp_to_proto(&r.server)),
+                            server: Some(mcp_to_proto(&r.server)).into(),
+                            ..Default::default()
                         })
                         .collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -208,8 +213,9 @@ pub async fn list_artifacts(State(state): State<AppState>, request: Request<Body
             Ok((
                 ListArtifactsResponse {
                     artifacts: paged.items.iter().map(artifact_to_proto).collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -287,8 +293,9 @@ pub async fn create_deployment_key(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 CreateDeploymentKeyResponse {
-                    key: Some(deployment_key_to_proto(&out.key)),
+                    key: Some(deployment_key_to_proto(&out.key)).into(),
                     plaintext_token: std::mem::take(&mut out.plaintext_token),
+                    __buffa_unknown_fields: grdr_proto::buffa::UnknownFields::default(),
                 },
                 None,
             ))
@@ -312,7 +319,8 @@ pub async fn revoke_deployment_key(
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 RevokeDeploymentKeyResponse {
-                    key: Some(deployment_key_to_proto(&key)),
+                    key: Some(deployment_key_to_proto(&key)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -370,7 +378,8 @@ pub async fn list_integrations(State(state): State<AppState>, request: Request<B
             Ok((
                 ListIntegrationsResponse {
                     integrations,
-                    revision: Some(rev.clone()),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -395,7 +404,8 @@ pub async fn check_integration_readiness(
             state.bump_revision(CollectionKind::ConnectConfig);
             Ok((
                 CheckIntegrationReadinessResponse {
-                    integration: Some(integration_to_proto(&entry)),
+                    integration: Some(integration_to_proto(&entry)).into(),
+                    ..Default::default()
                 },
                 None,
             ))

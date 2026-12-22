@@ -6,21 +6,21 @@
 //! only ever reads the calling account's receipts.
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
+use buffa::Message;
 use grdr_model::activity::{
     self, ActivityContext, ActivityErrorKind, ActivitySource, ReadAudience, ReadPrivacy,
     SnapshotRecords, SnapshotSource,
 };
 use grdr_model::{ActionAttempt, DecisionReceipt, IdentityMode};
 use grdr_proto::api::activity::{
-    AggregateBucketing, AggregateEventsRequest, CompareEventsRequest, GetEventRequest,
-    GetEventResponse, GetFacetCountsRequest, GetSessionSummaryRequest, Lens, LensWindow,
-    ListEventPatternsRequest, ListSessionEventsRequest, SearchEventsRequest, SearchEventsResponse,
-    SuggestValuesRequest, TimeRange,
+    CompareEventsRequest, GetEventRequest, GetEventResponse, GetFacetCountsRequest,
+    GetSessionSummaryRequest, Lens, ListEventPatternsRequest, ListSessionEventsRequest,
+    SearchEventsRequest, SearchEventsResponse, SuggestValuesRequest, TimeRange,
+    aggregate_events_request::Bucketing, lens,
 };
 use grdr_schema::limits::LimitsConfig;
 use grdr_store_local::activity_local::{LocalActivitySource, read_for_account, record_receipt};
 use grdr_store_local::recorder::FlightRecorderDb;
-use prost::Message;
 use serde_json::{Value, json};
 
 const FIXTURE: &str = include_str!("fixtures/activity_parity_receipts.json");
@@ -77,9 +77,10 @@ fn comparable<T: serde::Serialize>(resp: T) -> Value {
 
 fn lens(filter: &str) -> Lens {
     Lens {
-        window: Some(LensWindow::TimeRange(TimeRange {
+        window: Some(lens::Window::from(TimeRange {
             start_time: "2026-12-01T08:00:00Z".into(),
             end_time: "2026-12-01T11:00:00Z".into(),
+            ..Default::default()
         })),
         filter: filter.into(),
         ..Lens::default()
@@ -169,7 +170,7 @@ fn server_and_local_sources_give_the_same_rows_and_coverage() {
     let l = ctx(&local, &limits);
 
     let search = SearchEventsRequest {
-        lens: Some(lens("verdict != allow OR watch_hit = true")),
+        lens: lens("verdict != allow OR watch_hit = true").into(),
         page_size: 7,
         ..Default::default()
     };
@@ -180,9 +181,9 @@ fn server_and_local_sources_give_the_same_rows_and_coverage() {
         comparable(activity::search_events(&l, &search).expect("local"))
     );
 
-    let aggregate = AggregateEventsRequest {
-        lens: Some(lens("")),
-        bucketing: Some(AggregateBucketing::IntervalSeconds(900)),
+    let aggregate = grdr_proto::api::activity::AggregateEventsRequest {
+        lens: lens("").into(),
+        bucketing: Some(Bucketing::IntervalSeconds(900)),
         group_by: vec!["verdict".into(), "action_class".into()],
         ..Default::default()
     };
@@ -192,7 +193,7 @@ fn server_and_local_sources_give_the_same_rows_and_coverage() {
     );
 
     let facets = GetFacetCountsRequest {
-        lens: Some(lens("agent_name = codex")),
+        lens: lens("agent_name = codex").into(),
         facets: vec![
             "verdict".into(),
             "agent_name".into(),
@@ -207,7 +208,7 @@ fn server_and_local_sources_give_the_same_rows_and_coverage() {
     );
 
     let suggest = SuggestValuesRequest {
-        lens: Some(lens("")),
+        lens: lens("").into(),
         field: "rule_id".into(),
         ..Default::default()
     };
@@ -216,7 +217,10 @@ fn server_and_local_sources_give_the_same_rows_and_coverage() {
         comparable(activity::suggest_values(&l, &suggest).expect("local"))
     );
 
-    let summary = GetSessionSummaryRequest { id: "ses_2".into() };
+    let summary = GetSessionSummaryRequest {
+        id: "ses_2".into(),
+        ..Default::default()
+    };
     assert_eq!(
         comparable(activity::get_session_summary(&s, &summary).expect("server")),
         comparable(activity::get_session_summary(&l, &summary).expect("local"))
@@ -232,15 +236,15 @@ fn server_and_local_sources_give_the_same_rows_and_coverage() {
     );
 
     let compare = CompareEventsRequest {
-        selection: Some(lens("verdict = deny")),
-        baseline: Some(lens("")),
+        selection: lens("verdict = deny").into(),
+        baseline: lens("").into(),
         ..Default::default()
     };
     assert!(activity::compare_events(&s, &compare).is_ok());
     let err = activity::compare_events(&l, &compare).expect_err("local cannot compare");
     assert_eq!(err.kind, ActivityErrorKind::Unavailable);
     let patterns = ListEventPatternsRequest {
-        lens: Some(lens("")),
+        lens: lens("").into(),
         ..Default::default()
     };
     assert!(activity::list_event_patterns(&s, &patterns).is_ok());
@@ -270,7 +274,7 @@ fn server_rows_differ_from_local_rows_only_in_the_fields_the_recorder_cannot_hol
     let local = LocalActivitySource::for_account(&db, ACCOUNT_A).expect("account");
     let limits = limits();
     let search = SearchEventsRequest {
-        lens: Some(lens("")),
+        lens: lens("").into(),
         page_size: 50,
         ..Default::default()
     };
@@ -312,7 +316,7 @@ fn one_account_never_reads_another_accounts_receipts() {
     let limits = limits();
     let other = LocalActivitySource::for_account(&db, ACCOUNT_B).expect("account");
     let search = SearchEventsRequest {
-        lens: Some(lens("")),
+        lens: lens("").into(),
         ..Default::default()
     };
     let seen = activity::search_events(&ctx(&other, &limits), &search).expect("search");
@@ -336,10 +340,10 @@ fn one_account_never_reads_another_accounts_receipts() {
     let own = read_for_account(&db, ACCOUNT_A, "GetEvent", &get.encode_to_vec(), now_ms())
         .expect("owner reads its event");
     assert!(
-        GetEventResponse::decode(own.as_slice())
+        GetEventResponse::decode_from_slice(own.as_slice())
             .expect("decode")
             .event
-            .is_some()
+            .is_set()
     );
     let err = read_for_account(&db, ACCOUNT_B, "GetEvent", &get.encode_to_vec(), now_ms())
         .expect_err("another account cannot read it");

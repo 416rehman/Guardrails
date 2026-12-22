@@ -23,6 +23,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+buffa = { workspace = true }
 grdr-core = { workspace = true }
 grdr-session-join = { workspace = true }
 prost = { workspace = true }

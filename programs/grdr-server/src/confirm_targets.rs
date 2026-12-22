@@ -24,17 +24,6 @@ use grdr_proto::api::inventory::{
 use grdr_proto::api::operations::{
     CancelOperationRequest, GetOperationRequest, ListOperationsRequest, WaitOperationRequest,
 };
-use grdr_proto::api::operator::{
-    ApplyConfigRevisionRequest, ApproveServerCertificateSwitchRequest, GetDeploymentHealthRequest,
-    GetOperatorStateRequest, GetServerCertificateRotationRequest, ListDeploymentKeysRequest,
-    ResetTargetBreakerRequest, RollbackConfigRevisionRequest, RunBackupDrillRequest,
-    RunUpgradePreflightRequest, StageConfigRevisionRequest,
-};
-use grdr_proto::api::operator_support::{
-    ApproveBreakGlassRequest, EndSupportAccessRequest, GetOrganisationOverviewRequest,
-    ListOrganisationAuditEventsRequest, ListSupportGrantsRequest, RequestSupportAccessRequest,
-    RevokeBreakGlassRequest,
-};
 use grdr_proto::api::overview::{
     ExportAuditJsonlRequest, ExportOcsfRequest, GetHealthRequest, GetOverviewRequest,
     IssueLiveTicketRequest, ListKeysRequest,
@@ -50,10 +39,6 @@ use grdr_proto::api::response::{
     ListFindingsRequest, ListIncidentsRequest, ListSuppressionsRequest, SetKillSwitchRequest,
     UpdateFindingRequest,
 };
-use grdr_proto::api::support_access::{
-    ApproveSupportAccessRequest, DenySupportAccessRequest, ListActiveSupportAccessRequest,
-    ListSupportAccessRequest, RevokeSupportAccessRequest, UpdateSupportAccessSettingsRequest,
-};
 use grdr_proto::api::surfaces::{
     AdvanceProviderRingRequest, ApproveLegalHoldRequest, ApproveReidentificationRequest,
     CompleteFirstRunRequest, CreateLegalHoldRequest, DecideReviewClusterRequest,
@@ -62,17 +47,27 @@ use grdr_proto::api::surfaces::{
     SwitchProviderOrgRequest, UpdateCompliancePolicyRequest,
 };
 use grdr_proto::api::tenancy::{
-    CreateRoleRequest, CreateServiceAccountRequest, DeleteRoleRequest, DeleteServiceAccountRequest,
-    GetPrivacyConfigRequest, GetUserRequest, ListRolesRequest, ListServiceAccountsRequest,
-    ListUsersRequest, RotateServiceAccountTokenRequest, UpdatePrivacyConfigRequest,
-    UpdateRoleRequest, UpdateServiceAccountRequest,
+    ApproveSupportAccessRequest, CreateRoleRequest, CreateServiceAccountRequest, DeleteRoleRequest,
+    DeleteServiceAccountRequest, DenySupportAccessRequest, GetPrivacyConfigRequest, GetUserRequest,
+    ListActiveSupportAccessRequest, ListRolesRequest, ListServiceAccountsRequest,
+    ListSupportAccessRequest, ListUsersRequest, RevokeSupportAccessRequest,
+    RotateServiceAccountTokenRequest, UpdatePrivacyConfigRequest, UpdateRoleRequest,
+    UpdateServiceAccountRequest, UpdateSupportAccessSettingsRequest,
 };
 use grdr_proto::api::verdict::{
     EvaluateBrowserRequest, EvaluateDryRunRequest, EvaluateRequest, IngestBatchRequest,
 };
 use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
-use grdr_proto::canonical::operator::ListOperatorAuditRequest;
 use grdr_proto::common::{KillAction, MethodDescriptor};
+use grdr_proto::operator::{
+    ApplyConfigRevisionRequest, ApproveBreakGlassRequest, ApproveServerCertificateSwitchRequest,
+    EndSupportAccessRequest, GetDeploymentHealthRequest, GetOperatorStateRequest,
+    GetOrganisationOverviewRequest, GetServerCertificateRotationRequest, ListDeploymentKeysRequest,
+    ListOperatorAuditRequest, ListOrganisationAuditEventsRequest, ListSupportGrantsRequest,
+    RequestSupportAccessRequest, ResetTargetBreakerRequest, RevokeBreakGlassRequest,
+    RollbackConfigRevisionRequest, RunBackupDrillRequest, RunUpgradePreflightRequest,
+    StageConfigRevisionRequest,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthPlane;
@@ -297,7 +292,7 @@ impl ConfirmRequestTarget for DeleteOrgIntelPackRequest {
 
 impl ConfirmRequestTarget for RegisterOrgIntelKeyRequest {
     fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
-        match &self.key {
+        match self.key.as_option() {
             Some(key) if !key.key_id.trim().is_empty() => {
                 format!(
                     "Register organisation intel signing key {}",
@@ -310,7 +305,7 @@ impl ConfirmRequestTarget for RegisterOrgIntelKeyRequest {
 
     fn expected_typed_name(&self) -> Option<String> {
         self.key
-            .as_ref()
+            .as_option()
             .map(|k| k.key_id.trim().to_owned())
             .filter(|s| !s.is_empty())
     }
@@ -360,18 +355,16 @@ impl ConfirmRequestTarget for RevokeDeploymentKeyRequest {
 
 impl ConfirmRequestTarget for SetKillSwitchRequest {
     fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
-        let action = if self.action == KillAction::Release as i32 {
-            "Release"
-        } else if self.action == KillAction::Kill as i32 {
-            "Kill"
-        } else {
-            "Freeze"
+        let action = match self.action.as_known() {
+            Some(KillAction::Release) => "Release",
+            Some(KillAction::Kill) => "Kill",
+            _ => "Freeze",
         };
         format!("{action} kill switch target {}", self.target_id)
     }
 
     fn expected_typed_name(&self) -> Option<String> {
-        let phrase = if self.action == KillAction::Release as i32 {
+        let phrase = if matches!(self.action.as_known(), Some(KillAction::Release)) {
             "release"
         } else {
             "fleet-kill"

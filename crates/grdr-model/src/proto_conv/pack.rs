@@ -24,6 +24,7 @@ pub fn rule_match_to_proto(m: &RuleMatch) -> pb::RuleMatch {
         target_prefixes: m.target_prefixes.clone(),
         target_contains: m.target_contains.clone(),
         agents: m.agents.clone(),
+        ..Default::default()
     }
 }
 
@@ -41,7 +42,8 @@ pub fn proto_to_rule_match(m: pb::RuleMatch) -> Result<RuleMatch, String> {
         limits.rule_match_items,
         "rule_match.action_classes",
         |raw| {
-            proto_to_action_class(raw).ok_or_else(|| format!("unsupported action_class tag {raw}"))
+            let tag = raw.to_i32();
+            proto_to_action_class(raw).ok_or_else(|| format!("unsupported action_class tag {tag}"))
         },
     )?;
     Ok(RuleMatch {
@@ -61,12 +63,13 @@ pub fn rule_to_proto(r: &PolicyRule) -> pb::PolicyRule {
         min_grade: approval_grade_to_proto(r.min_grade),
         enabled: r.enabled,
         locked: r.locked,
-        matcher: Some(rule_match_to_proto(&r.matcher)),
+        matcher: rule_match_to_proto(&r.matcher).into(),
         hits: r.hits,
         would_ask_hits: r.would_ask_hits,
         would_block_hits: r.would_block_hits,
         reason_template: r.reason_template.clone(),
         cedar: r.cedar.clone(),
+        ..Default::default()
     }
 }
 
@@ -81,6 +84,7 @@ pub fn proto_to_rule(r: pb::PolicyRule) -> Result<PolicyRule, String> {
         locked: r.locked,
         matcher: r
             .matcher
+            .into_option()
             .map(proto_to_rule_match)
             .transpose()?
             .unwrap_or(RuleMatch {
@@ -108,6 +112,7 @@ pub fn pack_to_proto(p: &PolicyPack) -> pb::PolicyPack {
         key_id: p.key_id.clone(),
         signature: p.signature.clone(),
         declared_reads: p.declared_reads.iter().cloned().collect(),
+        ..Default::default()
     }
 }
 
@@ -146,6 +151,7 @@ pub fn signed_org_intel_pack_to_proto(p: &SignedOrgIntelPack) -> pb::SignedOrgIn
         key_id: p.key_id.clone(),
         signature: p.signature.clone(),
         pack: p.pack.clone(),
+        ..Default::default()
     }
 }
 

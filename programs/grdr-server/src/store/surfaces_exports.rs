@@ -343,6 +343,7 @@ impl AppState {
             payload,
             oscal_version,
             digest,
+            ..Default::default()
         })
     }
 
@@ -505,6 +506,7 @@ impl AppState {
             circuit_state,
             summary,
             payload_preview: preview,
+            ..Default::default()
         })
     }
 }

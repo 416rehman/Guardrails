@@ -12,8 +12,8 @@ use axum::response::Response;
 use grdr_crypto::AeadKey;
 use jiff::Timestamp;
 
-use grdr_proto::canonical::common_types::ProtoTimestamp;
-use grdr_proto::canonical::operator::{
+use buffa_types::google::protobuf::Timestamp as ProtoTimestamp;
+use grdr_proto::operator::{
     ListOperatorAuditRequest, ListOperatorAuditResponse, OperatorAuditEntry,
 };
 
@@ -72,7 +72,10 @@ fn entry_to_proto(record: &OperatorAuditRecord) -> OperatorAuditEntry {
         recorded_at: Some(ProtoTimestamp {
             seconds: record.recorded_at.as_second(),
             nanos: record.recorded_at.subsec_nanosecond(),
-        }),
+            ..Default::default()
+        })
+        .into(),
+        ..Default::default()
     }
 }
 
@@ -113,7 +116,8 @@ pub async fn list_operator_audit(
             Ok((
                 ListOperatorAuditResponse {
                     entries: page.items.iter().map(entry_to_proto).collect(),
-                    page_info: Some(page.page_info),
+                    page_info: Some(page.page_info).into(),
+                    ..Default::default()
                 },
                 None,
             ))

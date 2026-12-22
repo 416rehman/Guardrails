@@ -350,6 +350,7 @@ pub(crate) fn operator_state_revision(tenant: &str, version: u64) -> RevisionMet
     RevisionMeta {
         etag: format!("\"{short}-v{version}\""),
         high_water_mark: version,
+        ..Default::default()
     }
 }
 

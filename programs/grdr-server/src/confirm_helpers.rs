@@ -18,7 +18,7 @@ use crate::confirm_targets::{ConfirmGate, ConfirmRequirement};
 impl ConfirmRequestTarget for CreateSuppressionRequest {
     fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
         let mut scope_parts = Vec::new();
-        if let Some(scope) = &self.scope {
+        if let Some(scope) = self.scope.as_option() {
             if scope
                 .observable
                 .as_deref()
@@ -58,7 +58,7 @@ impl ConfirmRequestTarget for CreateSuppressionRequest {
         }
         let expiry = self
             .expires_at
-            .as_ref()
+            .as_option()
             .and_then(|t| jiff::Timestamp::new(t.seconds, t.nanos).ok())
             .map_or_else(|| "unspecified expiry".to_owned(), |t| t.to_string());
         format!(
@@ -79,7 +79,7 @@ impl ConfirmRequestTarget for RenewSuppressionRequest {
     fn preview_summary(&self, _desc: &MethodDescriptor) -> String {
         let expiry = self
             .expires_at
-            .as_ref()
+            .as_option()
             .and_then(|t| jiff::Timestamp::new(t.seconds, t.nanos).ok())
             .map_or_else(|| "unspecified expiry".to_owned(), |t| t.to_string());
         format!(
@@ -115,7 +115,7 @@ impl ConfirmRequestTarget for SetRuleTunableRequest {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("all");
-        let value_desc = match self.value.as_ref() {
+        let value_desc = match self.value.as_option() {
             _ if self.reset.unwrap_or(false) => "inherited".to_owned(),
             None => "unchanged".to_owned(),
             Some(v) => match v.value_kind.as_str() {

@@ -8,11 +8,11 @@ use std::path::Path;
 use axum::Router;
 use axum::http::StatusCode;
 use grdr_model::{Device, InstallProfile};
-use grdr_proto::api::operator::{
+use grdr_proto::common::{CompatOutcomeKind, TargetHealthStatus};
+use grdr_proto::operator::{
     GetOperatorStateRequest, GetOperatorStateResponse, ResetTargetBreakerRequest,
     ResetTargetBreakerResponse, RunUpgradePreflightRequest, RunUpgradePreflightResponse,
 };
-use grdr_proto::common::{CompatOutcomeKind, TargetHealthStatus};
 
 use crate::routes;
 use crate::store::{AppState, StorageBackend};
@@ -51,12 +51,13 @@ impl Fixture {
             true,
             &RunUpgradePreflightRequest {
                 target_version: target.into(),
+                ..Default::default()
             },
         )
         .await
     }
 
-    async fn probe(&self, target_id: &str) -> grdr_proto::api::operator::TargetHealthEntry {
+    async fn probe(&self, target_id: &str) -> grdr_proto::operator::TargetHealthEntry {
         let (status, reset): (_, ResetTargetBreakerResponse) = post_json(
             &self.app,
             &format!("{OPERATOR_SERVICE}/ResetTargetBreaker"),
@@ -64,6 +65,7 @@ impl Fixture {
             true,
             &ResetTargetBreakerRequest {
                 target_id: target_id.into(),
+                ..Default::default()
             },
         )
         .await;
@@ -118,7 +120,7 @@ async fn a_fresh_server_reports_nothing_it_did_not_measure() {
         &format!("{OPERATOR_SERVICE}/GetOperatorState"),
         OP_TOK,
         false,
-        &GetOperatorStateRequest {},
+        &GetOperatorStateRequest::default(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -129,7 +131,7 @@ async fn a_fresh_server_reports_nothing_it_did_not_measure() {
     for target in &state.targets {
         assert_eq!(
             target.status,
-            TargetHealthStatus::Unspecified as i32,
+            TargetHealthStatus::Unspecified,
             "{}",
             target.id
         );
@@ -158,7 +160,7 @@ async fn two_minors_ahead_passes_three_fails_and_an_unknown_release_is_refused()
         .iter()
         .find(|row| row.component == "upgrade-path")
         .expect("upgrade-path row");
-    assert_eq!(hop.status, CompatOutcomeKind::Incompatible as i32);
+    assert_eq!(hop.status, CompatOutcomeKind::Incompatible);
     assert!(hop.remediation.contains("0.3.0"), "{}", hop.remediation);
 
     for unknown in ["1.9.0", "0.1.1"] {
@@ -192,13 +194,13 @@ async fn preflight_reports_each_fleet_version_and_flags_the_one_outside_the_wind
         .iter()
         .find(|row| row.component == "daemon-fleet 0.1.0")
         .expect("near row");
-    assert_eq!(near.status, CompatOutcomeKind::Compatible as i32);
+    assert_eq!(near.status, CompatOutcomeKind::Compatible);
     let far = result
         .preflight_matrix
         .iter()
         .find(|row| row.component == "daemon-fleet 0.0.5")
         .expect("far row");
-    assert_eq!(far.status, CompatOutcomeKind::Incompatible as i32);
+    assert_eq!(far.status, CompatOutcomeKind::Incompatible);
     assert!(far.remediation.contains("0.1.0"), "{}", far.remediation);
     assert!(!result.overall_compatible);
 }
@@ -209,7 +211,7 @@ async fn object_store_health_fails_when_its_folder_is_removed() {
     let healthy = fx.probe("target-object-store").await;
     assert_eq!(
         healthy.status,
-        TargetHealthStatus::Healthy as i32,
+        TargetHealthStatus::Healthy,
         "{}",
         healthy.detail
     );
@@ -226,7 +228,7 @@ async fn object_store_health_fails_when_its_folder_is_removed() {
     std::fs::remove_dir_all(&blobs).expect("remove object store folder");
 
     let failed = fx.probe("target-object-store").await;
-    assert_eq!(failed.status, TargetHealthStatus::Degraded as i32);
+    assert_eq!(failed.status, TargetHealthStatus::Degraded);
     assert_eq!(failed.circuit_state, "half_open");
     assert_eq!(failed.failure_count, 1);
     assert!(failed.detail.contains("not writable"), "{}", failed.detail);
@@ -240,7 +242,7 @@ async fn a_database_whose_schema_check_failed_blocks_the_upgrade() {
     let healthy = parse(&body);
     assert!(healthy.overall_compatible, "{body}");
     assert!(healthy.preflight_matrix.iter().any(|row| {
-        row.component == "database-schema" && row.status == CompatOutcomeKind::Compatible as i32
+        row.component == "database-schema" && row.status == CompatOutcomeKind::Compatible
     }));
 
     *fx.state.schema_health.write().await = Err(grdr_model::CodedError::new(
@@ -257,6 +259,6 @@ async fn a_database_whose_schema_check_failed_blocks_the_upgrade() {
         .iter()
         .find(|row| row.component == "database-schema")
         .expect("database-schema row");
-    assert_eq!(row.status, CompatOutcomeKind::Incompatible as i32);
+    assert_eq!(row.status, CompatOutcomeKind::Incompatible);
     assert_eq!(row.remediation, "Upgrade the server before the database.");
 }

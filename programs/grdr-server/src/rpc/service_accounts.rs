@@ -31,6 +31,7 @@ fn to_proto(account: Versioned<service_accounts::ServiceAccount>) -> ServiceAcco
         token_expires_at: value.expires_at.to_string(),
         created_by: value.created_by,
         created_at: value.created_at.to_string(),
+        ..Default::default()
     }
 }
 
@@ -50,7 +51,8 @@ pub async fn list_service_accounts(
             Ok((
                 ListServiceAccountsResponse {
                     accounts,
-                    revision: None,
+                    revision: None.into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -77,8 +79,9 @@ pub async fn create_service_account(
             let plaintext_token = std::mem::take(&mut *issued.token);
             Ok((
                 CreateServiceAccountResponse {
-                    account: Some(to_proto(issued.account)),
+                    account: Some(to_proto(issued.account)).into(),
                     plaintext_token,
+                    ..Default::default()
                 },
                 None,
             ))
@@ -107,7 +110,8 @@ pub async fn update_service_account(
             .await?;
             Ok((
                 UpdateServiceAccountResponse {
-                    account: Some(to_proto(account)),
+                    account: Some(to_proto(account)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -136,8 +140,9 @@ pub async fn rotate_service_account_token(
             let plaintext_token = std::mem::take(&mut *issued.token);
             Ok((
                 RotateServiceAccountTokenResponse {
-                    account: Some(to_proto(issued.account)),
+                    account: Some(to_proto(issued.account)).into(),
                     plaintext_token,
+                    ..Default::default()
                 },
                 None,
             ))
@@ -156,7 +161,7 @@ pub async fn delete_service_account(
         request,
         |state, auth, req: DeleteServiceAccountRequest| async move {
             service_accounts::delete(&state, &auth, &req.id).await?;
-            Ok((DeleteServiceAccountResponse {}, None))
+            Ok((DeleteServiceAccountResponse::default(), None))
         },
     )
     .await

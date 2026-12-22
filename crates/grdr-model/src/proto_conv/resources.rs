@@ -44,6 +44,7 @@ pub fn key_to_proto(k: &TrustedKeyInfo) -> pb::TrustedKeyInfo {
             .iter()
             .map(|purpose| purpose.name().to_owned())
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -65,6 +66,7 @@ pub fn mcp_to_proto(m: &McpServerEntry) -> pb::McpServerEntry {
         source_agents: m.source_agents.clone(),
         config_path: m.config_path.clone(),
         pinned: m.pinned,
+        ..Default::default()
     }
 }
 
@@ -93,20 +95,23 @@ pub fn agent_to_proto(a: &DiscoveredAgent) -> pb::DiscoveredAgent {
         config_path: a.config_path.clone(),
         hook_installed: a.hook_installed,
         mcp_count: u64::try_from(a.mcp_count).unwrap_or(u64::MAX),
-        assurance: Some(pb::AssuranceRecord {
+        assurance: pb::AssuranceRecord {
             visibility: visibility_to_proto(a.assurance.visibility),
             control: control_strength_to_proto(a.assurance.control),
             on_failure: on_failure_to_proto(a.assurance.on_failure),
             tamper: tamper_grade_to_proto(a.assurance.tamper),
-        }),
+            ..Default::default()
+        }
+        .into(),
         assurance_level: assurance_to_proto(a.assurance_level),
         sponsor: a.sponsor.clone(),
         detected_at: a.detected_at.to_string(),
+        ..Default::default()
     }
 }
 
 pub fn proto_to_agent(a: pb::DiscoveredAgent) -> Result<DiscoveredAgent, String> {
-    let rec = a.assurance.unwrap_or_default();
+    let rec = a.assurance.into_option().unwrap_or_default();
     Ok(DiscoveredAgent {
         id: a.id,
         name: a.name,
@@ -154,8 +159,10 @@ pub fn artifact_to_proto(a: &ArtifactEntry) -> pb::ArtifactEntry {
                 rule_id: signal.rule_id.clone(),
                 severity: finding_severity_to_proto(signal.severity),
                 message: signal.message.clone(),
+                ..Default::default()
             })
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -206,8 +213,9 @@ pub fn device_to_proto(d: &Device) -> pb::Device {
         user_id: d.user_id.clone(),
         user_display: d.user_display.clone(),
         last_seen: d.last_seen.to_string(),
-        public_key: d.public_key.as_ref().map(key_to_proto),
-        last_refusal: d.last_refusal.as_ref().map(refusal_to_proto),
+        public_key: d.public_key.as_ref().map(key_to_proto).into(),
+        last_refusal: d.last_refusal.as_ref().map(refusal_to_proto).into(),
+        ..Default::default()
     }
 }
 
@@ -215,6 +223,7 @@ pub fn refusal_to_proto(r: &CheckinRefusal) -> pb::CheckinRefusal {
     pb::CheckinRefusal {
         code: r.code.clone(),
         refused_at: r.refused_at.to_string(),
+        ..Default::default()
     }
 }
 
@@ -292,11 +301,13 @@ pub fn attempt_to_proto(a: &ActionAttempt) -> pb::ActionAttempt {
                 command: s.command.clone(),
                 action_class: action_class_to_proto(s.action_class),
                 target: s.target.clone(),
+                ..Default::default()
             })
             .collect(),
         skill_used: a.skill_used.clone(),
         compaction: a.compaction,
-        workload: a.workload.as_deref().map(workload_to_proto),
+        workload: a.workload.as_deref().map(workload_to_proto).into(),
+        ..Default::default()
     }
 }
 
@@ -366,6 +377,7 @@ pub fn receipt_to_proto(r: &DecisionReceipt) -> pb::DecisionReceipt {
         decided_at: r.decided_at.to_string(),
         claimed_session_id: r.claimed_session_id.clone(),
         root_session_id: r.root_session_id.clone(),
+        ..Default::default()
     }
 }
 
@@ -409,6 +421,7 @@ pub fn turn_to_proto(t: &TurnSummary) -> pb::TurnSummary {
         has_compaction: t.has_compaction,
         has_subagent_handoff: t.has_subagent_handoff,
         started_at: t.started_at.to_string(),
+        ..Default::default()
     }
 }
 
@@ -435,6 +448,7 @@ pub fn session_to_proto(s: &SessionSummary) -> pb::SessionSummary {
             .copied()
             .map(super::enums::session_label_to_proto)
             .collect(),
+        ..Default::default()
     }
 }
 

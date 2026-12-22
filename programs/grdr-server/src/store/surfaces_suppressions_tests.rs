@@ -705,7 +705,7 @@ async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusa
         guard.respond.device_orgs.insert("dev-q".into(), ORG.into());
         guard.receipts.push(rcpt);
     }
-    let queue_before = state.list_review_queue(ORG, "all", "").await;
+    let queue_before = state.list_review_queue(ORG, "all", "").await.unwrap();
     let cluster = queue_before
         .clusters
         .iter()
@@ -719,6 +719,7 @@ async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusa
                 target_mode: None,
                 note: Some("try legacy path".into()),
                 actor: None,
+                ..Default::default()
             },
             &resp,
         )
@@ -750,7 +751,7 @@ async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusa
         via_ref.scope.as_ref().and_then(|s| s.observable.as_deref()),
         Some(CREDENTIALS)
     );
-    let queue_after = state.list_review_queue(ORG, "all", "").await;
+    let queue_after = state.list_review_queue(ORG, "all", "").await.unwrap();
     let cluster_after = queue_after
         .clusters
         .iter()
@@ -758,7 +759,7 @@ async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusa
         .expect("cluster after suppression");
     assert_eq!(
         cluster_after.status,
-        grdr_proto::common::ReviewClusterStatus::Suppressed as i32
+        grdr_proto::common::ReviewClusterStatus::Suppressed
     );
 
     // Cross-tenant attempt_id collision must not leak another organisation's attempt target.
@@ -815,7 +816,7 @@ async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusa
         .await
         .expect_err("colliding foreign attempt_id must fail closed");
     assert_eq!(collide_err.code, grdr_model::error::CODE_NOT_FOUND);
-    let org_a_queue = state.list_review_queue(ORG, "all", "").await;
+    let org_a_queue = state.list_review_queue(ORG, "all", "").await.unwrap();
     assert!(
         !org_a_queue
             .clusters
@@ -832,17 +833,22 @@ async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusa
     .expect("CreateSuppression descriptor");
     let preview = grdr_proto::api::response::CreateSuppressionRequest {
         rule_id: "essentials.credential-stores".into(),
-        scope: Some(grdr_proto::canonical::finding::SuppressionScope {
-            observable: None,
-            agent_type: Some("claude-code".into()),
-            device_id: Some("dev-q".into()),
-            group_id: None,
-        }),
+        scope: Some(
+            grdr_proto::generated::grdr::finding::v1alpha1::SuppressionScope {
+                observable: None,
+                agent_type: Some("claude-code".into()),
+                device_id: Some("dev-q".into()),
+                group_id: None,
+                ..Default::default()
+            },
+        )
+        .into(),
         justification: "reviewed safe".into(),
-        expires_at: None,
+        expires_at: None.into(),
         owner: None,
         approver_id: None,
         receipt_ref: Some("rcpt-preview-1".into()),
+        ..Default::default()
     }
     .preview_summary(desc);
     assert!(

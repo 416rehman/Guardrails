@@ -14,9 +14,12 @@ macro_rules! collections {
         const ALL_COLLECTIONS: &[CollectionKind] = &[$(CollectionKind::$kind),*];
 
         pub(crate) fn collection_key(kind: CollectionKind) -> &'static str {
-            match kind {
-                $(CollectionKind::$kind => $key,)*
-            }
+            $(
+                if kind == CollectionKind::$kind {
+                    return $key;
+                }
+            )*
+            "unspecified"
         }
     };
 }
@@ -115,6 +118,7 @@ impl RevisionTable {
         RevisionMeta {
             etag: format!("\"{variant}-{scope}\""),
             high_water_mark: hwm,
+            ..Default::default()
         }
     }
 }

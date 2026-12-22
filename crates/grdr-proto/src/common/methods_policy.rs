@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use super::collections::CollectionKind;
 use super::methods::{IdempotencyLevel, MethodDescriptor};
-use super::types::{AuditClass, CollectionKind, ConfirmClass, RateClass};
+use crate::generated::grdr::common::v1alpha1::{AuditClass, ConfirmClass, RateClass};
 
 const POLICY_SVC: &str = "grdr.api.policy.v1alpha1.PolicyService";
 

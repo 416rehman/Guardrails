@@ -6,8 +6,8 @@
 #[cfg(feature = "runtime")]
 use grdr_proto::common::{
     CouldNotLookReason, Coverage, CoverageComplete, CoverageCouldNotLook, CoverageGap,
-    CoverageLaggingAfter, CoveragePartial, CoverageSampled, CoverageSource, CoverageState,
-    RevisionMeta, RollupGrain,
+    CoverageLaggingAfter, CoveragePartial, CoverageSampled, CoverageSource, RevisionMeta,
+    RollupGrain, coverage,
 };
 use grdr_proto::common::{FacetVisibility, Grouping};
 #[cfg(feature = "runtime")]
@@ -271,8 +271,9 @@ pub(super) fn coverage(
         gaps.push(CoverageGap {
             start_time: rfc3339(lens.window.start_ms),
             end_time: rfc3339(floor.min(lens.window.end_ms)),
-            reason: CouldNotLookReason::Retention as i32,
+            reason: CouldNotLookReason::Retention.into(),
             missing_events: 0,
+            ..Default::default()
         });
     }
     let read = lens.scan(1).window;
@@ -286,30 +287,40 @@ pub(super) fn coverage(
         .lagging_after_ms()
         .filter(|t| lens.window.contains(*t));
     let state = if lens.window.end_ms <= floor {
-        CoverageState::CouldNotLook(CoverageCouldNotLook {
-            reason: CouldNotLookReason::Retention as i32,
+        coverage::State::from(CoverageCouldNotLook {
+            reason: CouldNotLookReason::Retention.into(),
+            ..Default::default()
         })
     } else if gaps_cover(&source_gaps, &read) {
-        CoverageState::CouldNotLook(CoverageCouldNotLook {
-            reason: source_gaps.first().map_or(0, |g| g.reason),
+        coverage::State::from(CoverageCouldNotLook {
+            reason: source_gaps.first().map_or(0.into(), |g| g.reason),
+            ..Default::default()
         })
     } else if !gaps.is_empty() || !source_gaps.is_empty() {
-        CoverageState::Partial(CoveragePartial {
+        coverage::State::from(CoveragePartial {
             answered: PARTIAL_ANSWERED,
             total: PARTIAL_TOTAL,
+            ..Default::default()
         })
     } else if sample_rate > 1 {
-        CoverageState::Sampled(CoverageSampled { rate: sample_rate })
+        coverage::State::from(CoverageSampled {
+            rate: sample_rate,
+            ..Default::default()
+        })
     } else if let Some(t) = lag {
-        CoverageState::LaggingAfter(CoverageLaggingAfter { time: rfc3339(t) })
+        coverage::State::from(CoverageLaggingAfter {
+            time: rfc3339(t),
+            ..Default::default()
+        })
     } else {
-        CoverageState::Complete(CoverageComplete {})
+        coverage::State::from(CoverageComplete::default())
     };
     gaps.extend(source_gaps);
     Ok(Coverage {
         state: Some(state),
-        source: source as i32,
+        source: source.into(),
         gaps,
+        ..Default::default()
     })
 }
 
@@ -332,6 +343,7 @@ pub(super) fn revision(ctx: &ActivityContext<'_>, method: &str, seed: &[u8]) -> 
     RevisionMeta {
         etag: format!("W/\"{}\"", grdr_crypto::sha256_hex(&material)),
         high_water_mark: hwm,
+        ..Default::default()
     }
 }
 

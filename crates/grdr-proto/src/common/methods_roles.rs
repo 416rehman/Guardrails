@@ -8,7 +8,7 @@ use super::methods_operator::OPERATOR_METHODS;
 use super::methods_policy::POLICY_METHODS;
 use super::methods_support::SUPPORT_ACCESS_METHODS;
 use super::methods_surfaces::SURFACES_METHODS;
-use super::types::{AuditClass, ConfirmClass, RateClass};
+use crate::generated::grdr::common::v1alpha1::{AuditClass, ConfirmClass, RateClass};
 
 const ROLE_SVC: &str = "grdr.api.tenancy.v1alpha1.RoleService";
 const SERVICE_ACCOUNT_SVC: &str = "grdr.api.tenancy.v1alpha1.ServiceAccountService";

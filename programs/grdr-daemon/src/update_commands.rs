@@ -10,6 +10,7 @@ use std::path::Path;
 use grdr_crypto::{sha256_hex, verify_bytes};
 use grdr_model::{KeyPurpose, SignatureStatus, TrustedKeyInfo, UpdateAttemptOutcome, UpdateReport};
 use grdr_peer_os::fs_open::check_no_ancestor_symlinks;
+use grdr_proto::buffa::Enumeration as _;
 use grdr_proto::canonical::fleet::CommandEnvelope;
 use grdr_proto::common::{KillAction, KillScope};
 use grdr_store_local::fs_hardening::{
@@ -168,7 +169,7 @@ fn validate_directive_targets(
             scrub_p8_text(&dir.action)
         ));
     }
-    if env.action != KillAction::Unspecified as i32 {
+    if env.action != KillAction::Unspecified.to_i32() {
         return Err(format!(
             "command `{cmd_id}` rejected non-update envelope action {}",
             env.action
@@ -187,16 +188,16 @@ fn validate_directive_targets(
     if clean_opt(dir.target_deployment_id.as_deref()).as_deref() != Some(local_dep.as_str()) {
         return Err(format!("command `{cmd_id}` target_deployment_id mismatch"));
     }
-    let scope = KillScope::try_from(env.scope).map_err(|_| {
+    let scope = KillScope::from_i32(env.scope).ok_or_else(|| {
         format!(
             "command `{cmd_id}` has unknown envelope scope {}",
             env.scope
         )
     })?;
     match scope {
-        KillScope::Device => validate_device_targets(data, dir, cmd_id),
-        KillScope::Organisation => validate_org_targets(data, dir, cmd_id),
-        KillScope::Unspecified | KillScope::Session => Err(format!(
+        KillScope::KILL_SCOPE_DEVICE => validate_device_targets(data, dir, cmd_id),
+        KillScope::KILL_SCOPE_ORGANISATION => validate_org_targets(data, dir, cmd_id),
+        KillScope::KILL_SCOPE_UNSPECIFIED | KillScope::KILL_SCOPE_SESSION => Err(format!(
             "command `{cmd_id}` rejected unsupported envelope scope {}",
             env.scope
         )),

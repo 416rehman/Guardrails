@@ -25,7 +25,7 @@ pub mod local_defs {
         #[prost(string, tag = "1")]
         pub receipt_id: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums::verdict_serde")]
+        #[serde(with = "crate::canonical::prost_enums::verdict_serde")]
         pub verdict: i32,
         #[prost(message, optional, tag = "3")]
         pub explanation: Option<MessageRef>,
@@ -52,7 +52,7 @@ pub mod local_defs {
         #[prost(string, tag = "1")]
         pub proposal_id: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums::approval_grade_serde")]
+        #[serde(with = "crate::canonical::prost_enums::approval_grade_serde")]
         pub required_grade: i32,
         #[prost(bool, tag = "3")]
         pub requires_step_up: bool,
@@ -169,16 +169,16 @@ pub mod decide_defs {
     #[serde(rename_all = "camelCase", default)]
     pub struct ControlPointCapability {
         #[prost(int32, tag = "1")]
-        #[serde(with = "crate::common::enums::control_point_serde")]
+        #[serde(with = "crate::canonical::prost_enums::control_point_serde")]
         pub control_point: i32,
         #[prost(int32, repeated, tag = "2")]
-        #[serde(with = "crate::common::enums::action_class_serde::vec")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde::vec")]
         pub enforceable_classes: Vec<i32>,
         #[prost(int32, repeated, tag = "3")]
-        #[serde(with = "crate::common::enums::action_class_serde::vec")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde::vec")]
         pub observable_classes: Vec<i32>,
         #[prost(int32, tag = "4")]
-        #[serde(with = "crate::common::enums::on_failure_serde")]
+        #[serde(with = "crate::canonical::prost_enums::on_failure_serde")]
         pub on_failure: i32,
     }
 
@@ -201,7 +201,7 @@ pub mod decide_defs {
         #[prost(string, tag = "2")]
         pub interest_digest: String,
         #[prost(int32, repeated, tag = "3")]
-        #[serde(with = "crate::common::enums::action_class_serde::vec")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde::vec")]
         pub active_classes: Vec<i32>,
     }
 
@@ -209,7 +209,7 @@ pub mod decide_defs {
     #[serde(rename_all = "camelCase", default)]
     pub struct ReportRequest {
         #[prost(int32, tag = "1")]
-        #[serde(with = "crate::common::enums::control_point_serde")]
+        #[serde(with = "crate::canonical::prost_enums::control_point_serde")]
         pub control_point: i32,
         #[prost(string, tag = "2")]
         pub session_id: String,
@@ -242,13 +242,13 @@ pub mod provider_defs {
         #[prost(string, tag = "1")]
         pub provider_id: String,
         #[prost(int32, repeated, tag = "2")]
-        #[serde(with = "crate::common::enums::action_class_serde::vec")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde::vec")]
         pub action_classes: Vec<i32>,
         #[prost(int32, tag = "3")]
         #[serde(with = "crate::canonical::common_types::capture_level_serde")]
         pub max_capture_level: i32,
         #[prost(int32, tag = "4")]
-        #[serde(with = "crate::common::enums::on_failure_serde")]
+        #[serde(with = "crate::canonical::prost_enums::on_failure_serde")]
         pub on_failure: i32,
     }
 }

@@ -73,7 +73,7 @@ pub mod decide {
         #[prost(string, optional, tag = "3")]
         pub tool_call_id: Option<String>,
         #[prost(int32, tag = "4")]
-        #[serde(with = "crate::common::enums::control_point_serde")]
+        #[serde(with = "crate::canonical::prost_enums::control_point_serde")]
         pub control_point: i32,
         #[prost(message, optional, tag = "5")]
         pub action: Option<Action>,
@@ -102,7 +102,7 @@ pub mod decide {
         #[prost(message, optional, tag = "3")]
         pub verdict: Option<Verdict>,
         #[prost(int32, tag = "4")]
-        #[serde(with = "crate::common::enums::verdict_serde")]
+        #[serde(with = "crate::canonical::prost_enums::verdict_serde")]
         pub degraded_verdict: i32,
         #[prost(message, optional, tag = "5")]
         pub block_notice: Option<BlockNotice>,
@@ -129,7 +129,7 @@ pub mod provider {
         #[prost(string, tag = "1")]
         pub request_id: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums::action_class_serde")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde")]
         pub action_class: i32,
         #[prost(message, optional, tag = "3")]
         pub action: Option<Action>,
@@ -143,7 +143,7 @@ pub mod provider {
         #[prost(string, tag = "1")]
         pub request_id: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums::verdict_serde")]
+        #[serde(with = "crate::canonical::prost_enums::verdict_serde")]
         pub verdict: i32,
         #[prost(string, tag = "3")]
         pub reason_code: String,

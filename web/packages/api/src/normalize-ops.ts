@@ -33,6 +33,7 @@ import {
   normUser,
   normVerdict,
   num,
+  optNum,
   optStr,
   rec,
   recArr,
@@ -404,10 +405,9 @@ export function normIntegration(raw: RawRecord): IntegrationEntry {
     ) as IntegrationHealthState,
     synced_users: num(raw.syncedUsers ?? raw.synced_users),
     last_sync_at: optStr(raw.lastSyncAt ?? raw.last_sync_at),
-    credential_expires_in_days:
-      typeof (raw.credentialExpiresInDays ?? raw.credential_expires_in_days) === "number"
-        ? (raw.credentialExpiresInDays ?? raw.credential_expires_in_days) as number
-        : null,
+    credential_expires_in_days: optNum(
+      raw.credentialExpiresInDays ?? raw.credential_expires_in_days,
+    ),
     detail: str(raw.detail),
     readiness_checks: recArr(raw.readinessChecks ?? raw.readiness_checks).map(
       (c): ReadinessCheck => ({

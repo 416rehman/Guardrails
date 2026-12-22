@@ -14,19 +14,19 @@ pub mod decision {
     #[serde(rename_all = "camelCase", default)]
     pub struct Verdict {
         #[prost(int32, tag = "1")]
-        #[serde(with = "crate::common::enums::verdict_serde")]
+        #[serde(with = "crate::canonical::prost_enums::verdict_serde")]
         pub code: i32,
         #[prost(string, optional, tag = "2")]
         pub rule_id: Option<String>,
         #[prost(string, optional, tag = "3")]
         pub pack_id: Option<String>,
         #[prost(int32, optional, tag = "4")]
-        #[serde(with = "crate::common::enums::mode_serde::opt")]
+        #[serde(with = "crate::canonical::prost_enums::mode_serde::opt")]
         pub mode_applied: Option<i32>,
         #[prost(string, tag = "5")]
         pub reason_code: String,
         #[prost(int32, optional, tag = "6")]
-        #[serde(with = "crate::common::enums::approval_grade_serde::opt")]
+        #[serde(with = "crate::canonical::prost_enums::approval_grade_serde::opt")]
         pub min_grade: Option<i32>,
     }
 
@@ -76,7 +76,7 @@ pub mod decision {
         #[prost(string, tag = "4")]
         pub agent_process_key: String,
         #[prost(int32, tag = "5")]
-        #[serde(with = "crate::common::enums::action_class_serde")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde")]
         pub action_class: i32,
         #[prost(string, tag = "6")]
         pub effect_digest: String,
@@ -100,7 +100,7 @@ pub mod decision {
         #[prost(string, repeated, tag = "4")]
         pub matched_rules: Vec<String>,
         #[prost(int32, repeated, tag = "5")]
-        #[serde(with = "crate::common::enums_ext::session_label_serde::vec")]
+        #[serde(with = "crate::canonical::prost_enums::session_label_serde::vec")]
         pub added_labels: Vec<i32>,
         #[prost(message, optional, tag = "6")]
         pub expectation: Option<Expectation>,
@@ -118,7 +118,7 @@ pub mod finding {
         #[prost(string, tag = "1")]
         pub span_id: String,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums_open::evidence_kind_serde")]
+        #[serde(with = "crate::canonical::prost_enums::evidence_kind_serde")]
         pub kind: i32,
         #[prost(string, optional, tag = "3")]
         pub kind_other: Option<String>,
@@ -159,15 +159,15 @@ pub mod finding {
         #[prost(string, tag = "4")]
         pub device_id: String,
         #[prost(int32, tag = "5")]
-        #[serde(with = "crate::common::enums_ext::finding_class_serde")]
+        #[serde(with = "crate::canonical::prost_enums::finding_class_serde")]
         pub finding_class: i32,
         #[prost(string, optional, tag = "6")]
         pub finding_class_other: Option<String>,
         #[prost(int32, tag = "7")]
-        #[serde(with = "crate::common::enums_ext::finding_severity_serde")]
+        #[serde(with = "crate::canonical::prost_enums::finding_severity_serde")]
         pub severity: i32,
         #[prost(int32, tag = "8")]
-        #[serde(with = "crate::common::enums_ext::finding_lifecycle_serde")]
+        #[serde(with = "crate::canonical::prost_enums::finding_lifecycle_serde")]
         pub lifecycle: i32,
         #[prost(string, optional, tag = "9")]
         pub rule_id: Option<String>,
@@ -203,10 +203,10 @@ pub mod finding {
         #[prost(string, tag = "6")]
         pub summary: String,
         #[prost(int32, tag = "7")]
-        #[serde(with = "crate::common::enums_ext::finding_severity_serde")]
+        #[serde(with = "crate::canonical::prost_enums::finding_severity_serde")]
         pub severity: i32,
         #[prost(int32, tag = "8")]
-        #[serde(with = "crate::common::enums_ext::finding_lifecycle_serde")]
+        #[serde(with = "crate::canonical::prost_enums::finding_lifecycle_serde")]
         pub lifecycle: i32,
         #[prost(string, repeated, tag = "9")]
         pub finding_ids: Vec<String>,
@@ -286,23 +286,23 @@ pub mod assurance {
     #[serde(rename_all = "camelCase", default)]
     pub struct ControlPointCapability {
         #[prost(int32, tag = "1")]
-        #[serde(with = "crate::common::enums::control_point_serde")]
+        #[serde(with = "crate::canonical::prost_enums::control_point_serde")]
         pub control_point: i32,
         #[prost(int32, tag = "2")]
-        #[serde(with = "crate::common::enums::action_class_serde")]
+        #[serde(with = "crate::canonical::prost_enums::action_class_serde")]
         pub action_class: i32,
         #[prost(bool, tag = "3")]
         pub attached: bool,
         #[prost(bool, tag = "4")]
         pub enforcing: bool,
         #[prost(int32, tag = "5")]
-        #[serde(with = "crate::common::enums::visibility_serde")]
+        #[serde(with = "crate::canonical::prost_enums::visibility_serde")]
         pub visibility: i32,
         #[prost(int32, tag = "6")]
-        #[serde(with = "crate::common::enums::control_strength_serde")]
+        #[serde(with = "crate::canonical::prost_enums::control_strength_serde")]
         pub control: i32,
         #[prost(int32, tag = "7")]
-        #[serde(with = "crate::common::enums::on_failure_serde")]
+        #[serde(with = "crate::canonical::prost_enums::on_failure_serde")]
         pub on_failure: i32,
     }
 
@@ -329,19 +329,19 @@ pub mod assurance {
         #[prost(string, tag = "3")]
         pub agent_instance_id: String,
         #[prost(int32, tag = "4")]
-        #[serde(with = "crate::common::enums::visibility_serde")]
+        #[serde(with = "crate::canonical::prost_enums::visibility_serde")]
         pub visibility: i32,
         #[prost(int32, tag = "5")]
-        #[serde(with = "crate::common::enums::control_strength_serde")]
+        #[serde(with = "crate::canonical::prost_enums::control_strength_serde")]
         pub control: i32,
         #[prost(int32, tag = "6")]
-        #[serde(with = "crate::common::enums::on_failure_serde")]
+        #[serde(with = "crate::canonical::prost_enums::on_failure_serde")]
         pub on_failure: i32,
         #[prost(int32, tag = "7")]
-        #[serde(with = "crate::common::enums::tamper_grade_serde")]
+        #[serde(with = "crate::canonical::prost_enums::tamper_grade_serde")]
         pub tamper: i32,
         #[prost(int32, tag = "8")]
-        #[serde(with = "crate::common::enums::assurance_level_serde")]
+        #[serde(with = "crate::canonical::prost_enums::assurance_level_serde")]
         pub level: i32,
         #[prost(message, repeated, tag = "9")]
         pub capabilities: Vec<ControlPointCapability>,
@@ -405,7 +405,7 @@ pub mod inventory {
         #[prost(string, tag = "2")]
         pub program_identity: String,
         #[prost(int32, tag = "3")]
-        #[serde(with = "crate::common::enums_open::disposition_serde")]
+        #[serde(with = "crate::canonical::prost_enums::disposition_serde")]
         pub disposition: i32,
         #[prost(string, repeated, tag = "4")]
         pub package_markers: Vec<String>,
@@ -455,7 +455,7 @@ pub mod inventory {
         #[serde(with = "crate::canonical::common_types::provenance_kind_serde")]
         pub provenance: i32,
         #[prost(int32, tag = "9")]
-        #[serde(with = "crate::common::enums::assurance_level_serde")]
+        #[serde(with = "crate::canonical::prost_enums::assurance_level_serde")]
         pub assurance_level: i32,
     }
 

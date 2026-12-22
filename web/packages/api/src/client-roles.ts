@@ -8,7 +8,7 @@ import {
   connectPost,
   type StepUpMutationOptions,
 } from "./connect";
-import { rec, recArr, str, strArr, type RawRecord } from "./normalize";
+import { num, rec, recArr, str, strArr, type RawRecord } from "./normalize";
 
 export type PermissionKind = "read" | "propose" | "write";
 
@@ -93,7 +93,7 @@ function normRole(raw: RawRecord): RoleEntry {
     summary: str(raw.summary),
     built_in: raw.builtIn === true || raw.built_in === true,
     permissions: strArr(raw.permissions),
-    version: Number(raw.version ?? 0),
+    version: num(raw.version),
     bound_principals: strArr(raw.boundPrincipals ?? raw.bound_principals),
   };
 }

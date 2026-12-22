@@ -7,12 +7,12 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use grdr_proto::api::activity::{
-    AggregateBucketing, AggregateEventsRequest, CompareEventsRequest, EventCursor,
-    GetFacetCountsRequest, Lens, LensWindow, ListEventPatternsRequest, ListSessionEventsRequest,
-    PageDirection, RelativeWindow, SearchEventsRequest, SessionEventsAnchor, SuggestValuesRequest,
-    TimeRange,
+    AggregateEventsRequest, CompareEventsRequest, EventCursor, GetFacetCountsRequest, Lens,
+    ListEventPatternsRequest, ListSessionEventsRequest, PageDirection, RelativeWindow,
+    SearchEventsRequest, SuggestValuesRequest, TimeRange, aggregate_events_request::Bucketing,
+    lens, list_session_events_request::Anchor,
 };
-use grdr_proto::common::{CoverageGap, CoverageSource, CoverageState, RollupGrain, SessionSummary};
+use grdr_proto::common::{CoverageGap, CoverageSource, RollupGrain, SessionSummary, coverage};
 use grdr_schema::limits::{ActivityLimits, FilterLimits, load_embedded_limits};
 use jiff::Timestamp;
 
@@ -227,8 +227,9 @@ pub(super) fn limits() -> ActivityLimits {
 
 pub(super) fn hour_lens() -> Lens {
     Lens {
-        window: Some(LensWindow::RelativeWindow(RelativeWindow {
+        window: Some(lens::Window::from(RelativeWindow {
             seconds: 3_600,
+            ..Default::default()
         })),
         ..Lens::default()
     }
@@ -255,7 +256,7 @@ fn group_by_person_or_content_is_refused_before_any_read() {
         let err = aggregate_events(
             &ctx,
             &AggregateEventsRequest {
-                lens: Some(hour_lens()),
+                lens: hour_lens().into(),
                 group_by: vec![field.into()],
                 ..Default::default()
             },
@@ -294,10 +295,11 @@ fn group_by_person_or_content_is_refused_before_any_read() {
     let err = search_events(
         &ctx,
         &SearchEventsRequest {
-            lens: Some(Lens {
+            lens: Lens {
                 filter: format!("target = \"{CANARY}\""),
                 ..hour_lens()
-            }),
+            }
+            .into(),
             ..Default::default()
         },
     )
@@ -319,16 +321,16 @@ fn sampled_histogram_counts_block_ask_and_watch_hits_exactly() {
     let resp = aggregate_events(
         &ctx,
         &AggregateEventsRequest {
-            lens: Some(hour_lens()),
-            bucketing: Some(AggregateBucketing::AutoBuckets(12)),
+            lens: hour_lens().into(),
+            bucketing: Some(Bucketing::AutoBuckets(12)),
             group_by: vec!["verdict".into(), "watch_hit".into()],
             ..Default::default()
         },
     )
     .unwrap();
-    let cov = resp.coverage.clone().unwrap();
-    assert!(matches!(cov.state, Some(CoverageState::Sampled(s)) if s.rate == 11));
-    assert_eq!(cov.source, CoverageSource::Raw as i32);
+    let cov = resp.coverage.clone().into_option().unwrap();
+    assert!(matches!(cov.state, Some(coverage::State::Sampled(s)) if s.rate == 11));
+    assert_eq!(cov.source, CoverageSource::Raw);
     let totals = verdict_totals(&resp);
     assert_eq!(totals.get("deny|false"), Some(&37));
     assert_eq!(totals.get("step_up|false"), Some(&23));
@@ -357,7 +359,7 @@ fn reads_above_the_background_threshold_are_refused_with_their_size() {
     let err = get_facet_counts(
         &ctx,
         &GetFacetCountsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             facets: vec!["verdict".into()],
             ..Default::default()
         },
@@ -382,8 +384,8 @@ fn canary_content_never_reaches_aggregates_facets_comparisons_or_patterns() {
         let r = aggregate_events(
             &ctx,
             &AggregateEventsRequest {
-                lens: Some(hour_lens()),
-                bucketing: Some(AggregateBucketing::IntervalSeconds(600)),
+                lens: hour_lens().into(),
+                bucketing: Some(Bucketing::IntervalSeconds(600)),
                 group_by: vec![f.name.clone()],
                 ..Default::default()
             },
@@ -402,7 +404,7 @@ fn canary_content_never_reaches_aggregates_facets_comparisons_or_patterns() {
             &get_facet_counts(
                 &ctx,
                 &GetFacetCountsRequest {
-                    lens: Some(hour_lens()),
+                    lens: hour_lens().into(),
                     facets,
                     ..Default::default()
                 },
@@ -416,11 +418,12 @@ fn canary_content_never_reaches_aggregates_facets_comparisons_or_patterns() {
             &compare_events(
                 &ctx,
                 &CompareEventsRequest {
-                    selection: Some(Lens {
+                    selection: Lens {
                         filter: "verdict = deny".into(),
                         ..hour_lens()
-                    }),
-                    baseline: Some(hour_lens()),
+                    }
+                    .into(),
+                    baseline: hour_lens().into(),
                     ..Default::default()
                 },
             )
@@ -433,7 +436,7 @@ fn canary_content_never_reaches_aggregates_facets_comparisons_or_patterns() {
             &list_event_patterns(
                 &ctx,
                 &ListEventPatternsRequest {
-                    lens: Some(hour_lens()),
+                    lens: hour_lens().into(),
                     ..Default::default()
                 },
             )
@@ -446,7 +449,7 @@ fn canary_content_never_reaches_aggregates_facets_comparisons_or_patterns() {
             &search_events(
                 &ctx,
                 &SearchEventsRequest {
-                    lens: Some(hour_lens()),
+                    lens: hour_lens().into(),
                     ..Default::default()
                 },
             )
@@ -472,7 +475,7 @@ fn small_person_linked_groups_are_suppressed_with_their_complement() {
     let resp = aggregate_events(
         &ctx,
         &AggregateEventsRequest {
-            lens: Some(hour_lens()),
+            lens: hour_lens().into(),
             group_by: vec!["device_id".into()],
             ..Default::default()
         },
@@ -502,9 +505,10 @@ fn aligned_rollup_keys_route_to_hourly_rollups() {
     let end = NOW_MS - NOW_MS.rem_euclid(3_600_000) + 3_600_000;
     let ts = |ms: i64| Timestamp::from_millisecond(ms).unwrap().to_string();
     let lens = Lens {
-        window: Some(LensWindow::TimeRange(TimeRange {
+        window: Some(lens::Window::from(TimeRange {
             start_time: ts(end - 2 * 3_600_000),
             end_time: ts(end),
+            ..Default::default()
         })),
         filter: "action_class = exec".into(),
         ..Lens::default()
@@ -513,28 +517,31 @@ fn aligned_rollup_keys_route_to_hourly_rollups() {
     let rolled = aggregate_events(
         &ctx,
         &AggregateEventsRequest {
-            lens: Some(lens.clone()),
-            bucketing: Some(AggregateBucketing::IntervalSeconds(3_600)),
+            lens: lens.clone().into(),
+            bucketing: Some(Bucketing::IntervalSeconds(3_600)),
             group_by: vec!["verdict".into()],
             ..Default::default()
         },
     )
     .unwrap();
     assert_eq!(
-        rolled.coverage.as_ref().unwrap().source,
-        CoverageSource::RollupHour as i32
+        rolled.coverage.as_option().unwrap().source,
+        CoverageSource::RollupHour
     );
     let raw = aggregate_events(
         &ctx,
         &AggregateEventsRequest {
-            lens: Some(lens),
-            bucketing: Some(AggregateBucketing::IntervalSeconds(3_600)),
+            lens: lens.into(),
+            bucketing: Some(Bucketing::IntervalSeconds(3_600)),
             group_by: vec!["device_id".into()],
             ..Default::default()
         },
     )
     .unwrap();
-    assert_eq!(raw.coverage.unwrap().source, CoverageSource::Raw as i32);
+    assert_eq!(
+        raw.coverage.into_option().unwrap().source,
+        CoverageSource::Raw
+    );
     assert_eq!(
         verdict_totals(&rolled).values().sum::<u64>(),
         raw.totals.iter().map(|r| r.values[0].value).sum::<u64>()
@@ -552,9 +559,9 @@ fn keyset_paging_visits_every_event_once() {
         let page = search_events(
             &ctx,
             &SearchEventsRequest {
-                lens: Some(hour_lens()),
+                lens: hour_lens().into(),
                 page_size: 4,
-                after: after.clone(),
+                after: after.clone().into(),
                 ..Default::default()
             },
         )
@@ -566,7 +573,7 @@ fn keyset_paging_visits_every_event_once() {
                 .iter()
                 .all(|e| e.target.is_empty() && e.reason.is_empty())
         );
-        match page.next {
+        match page.next.into_option() {
             Some(next) => after = Some(next),
             None => break,
         }
@@ -585,10 +592,11 @@ fn facets_can_exclude_their_own_terms() {
     let lim = limits();
     let ctx = org_ctx(&src, &lim);
     let req = |exclude_own| GetFacetCountsRequest {
-        lens: Some(Lens {
+        lens: Lens {
             filter: "verdict = deny AND agent_name = codex".into(),
             ..hour_lens()
-        }),
+        }
+        .into(),
         facets: vec!["verdict".into()],
         exclude_own,
         ..Default::default()
@@ -620,12 +628,14 @@ fn lens_rejects_ranges_beyond_retention_and_reports_old_data_as_could_not_look()
     let lim = limits();
     let ctx = org_ctx(&src, &lim);
     let too_long = SearchEventsRequest {
-        lens: Some(Lens {
-            window: Some(LensWindow::RelativeWindow(RelativeWindow {
+        lens: Lens {
+            window: Some(lens::Window::from(RelativeWindow {
                 seconds: lim.retention_secs + 1,
+                ..Default::default()
             })),
             ..Lens::default()
-        }),
+        }
+        .into(),
         ..Default::default()
     };
     assert_eq!(
@@ -635,27 +645,33 @@ fn lens_rejects_ranges_beyond_retention_and_reports_old_data_as_could_not_look()
     let ts = |ms: i64| Timestamp::from_millisecond(ms).unwrap().to_string();
     let floor = NOW_MS - lim.retention_secs as i64 * 1_000;
     let old = SearchEventsRequest {
-        lens: Some(Lens {
-            window: Some(LensWindow::TimeRange(TimeRange {
+        lens: Lens {
+            window: Some(lens::Window::from(TimeRange {
                 start_time: ts(floor - 7_200_000),
                 end_time: ts(floor - 3_600_000),
+                ..Default::default()
             })),
             ..Lens::default()
-        }),
+        }
+        .into(),
         ..Default::default()
     };
-    let cov = search_events(&ctx, &old).unwrap().coverage.unwrap();
-    assert!(matches!(cov.state, Some(CoverageState::CouldNotLook(_))));
+    let cov = search_events(&ctx, &old)
+        .unwrap()
+        .coverage
+        .into_option()
+        .unwrap();
+    assert!(matches!(cov.state, Some(coverage::State::CouldNotLook(_))));
 }
 
 #[test]
 fn activity_enum_filters_use_enum_tables_and_reject_unknown_literals() {
     let mut rows = seeded(1, 1, 1, 1);
     for row in &mut rows {
-        if row.event.verdict == grdr_proto::common::Verdict::Allow as i32 && !row.event.watch_hit {
-            row.event.mode_applied = grdr_proto::common::Mode::Watch as i32;
-            row.event.action_class = grdr_proto::common::ActionClass::Exec as i32;
-            row.event.control_point = grdr_proto::common::ControlPoint::McpBroker as i32;
+        if row.event.verdict == grdr_proto::common::Verdict::Allow && !row.event.watch_hit {
+            row.event.mode_applied = grdr_proto::common::Mode::Watch.into();
+            row.event.action_class = grdr_proto::common::ActionClass::Exec.into();
+            row.event.control_point = grdr_proto::common::ControlPoint::McpBroker.into();
         }
     }
     let src = MemSource::new(rows);
@@ -665,10 +681,11 @@ fn activity_enum_filters_use_enum_tables_and_reject_unknown_literals() {
     let proto_deny = search_events(
         &ctx,
         &SearchEventsRequest {
-            lens: Some(Lens {
+            lens: Lens {
                 filter: "verdict = VERDICT_DENY".into(),
                 ..hour_lens()
-            }),
+            }
+            .into(),
             ..Default::default()
         },
     )
@@ -678,10 +695,11 @@ fn activity_enum_filters_use_enum_tables_and_reject_unknown_literals() {
     let wire_deny = search_events(
         &ctx,
         &SearchEventsRequest {
-            lens: Some(Lens {
+            lens: Lens {
                 filter: "verdict = deny".into(),
                 ..hour_lens()
-            }),
+            }
+            .into(),
             ..Default::default()
         },
     )
@@ -691,10 +709,11 @@ fn activity_enum_filters_use_enum_tables_and_reject_unknown_literals() {
     let matched = search_events(
         &ctx,
         &SearchEventsRequest {
-            lens: Some(Lens {
+            lens: Lens {
                 filter: "action_class = ACTION_CLASS_EXEC AND control_point = CONTROL_POINT_MCP_BROKER AND mode_applied = MODE_WATCH".into(),
                 ..hour_lens()
-            }),
+            }
+            .into(),
             ..Default::default()
         },
     )
@@ -704,10 +723,11 @@ fn activity_enum_filters_use_enum_tables_and_reject_unknown_literals() {
     let invalid = search_events(
         &ctx,
         &SearchEventsRequest {
-            lens: Some(Lens {
+            lens: Lens {
                 filter: "verdict = bogus".into(),
                 ..hour_lens()
-            }),
+            }
+            .into(),
             ..Default::default()
         },
     )
@@ -734,15 +754,15 @@ fn list_session_events_pages_symmetrically_forward_and_backward() {
             &ctx,
             &ListSessionEventsRequest {
                 id: "ses_page".into(),
-                anchor: after.take().map(SessionEventsAnchor::EventId),
-                direction: PageDirection::Forward as i32,
+                anchor: after.take().map(Anchor::EventId),
+                direction: PageDirection::Forward.into(),
                 page_size: 2,
                 ..Default::default()
             },
         )
         .unwrap();
         forward_ids.extend(resp.events.into_iter().map(|e| e.event_id));
-        after = resp.after.map(|c| c.event_id);
+        after = resp.after.into_option().map(|c| c.event_id);
         if after.is_none() {
             break;
         }
@@ -754,8 +774,8 @@ fn list_session_events_pages_symmetrically_forward_and_backward() {
         &ctx,
         &ListSessionEventsRequest {
             id: "ses_page".into(),
-            anchor: Some(SessionEventsAnchor::EventId(expected_ids[2].clone())),
-            direction: PageDirection::Forward as i32,
+            anchor: Some(Anchor::EventId(expected_ids[2].clone())),
+            direction: PageDirection::Forward.into(),
             page_size: 1,
             ..Default::default()
         },
@@ -763,15 +783,21 @@ fn list_session_events_pages_symmetrically_forward_and_backward() {
     .unwrap();
     assert_eq!(single.events.len(), 1);
     assert_eq!(single.events[0].event_id, expected_ids[3]);
-    assert_eq!(single.before.unwrap().event_id, expected_ids[3]);
-    assert_eq!(single.after.unwrap().event_id, expected_ids[3]);
+    assert_eq!(
+        single.before.into_option().unwrap().event_id,
+        expected_ids[3]
+    );
+    assert_eq!(
+        single.after.into_option().unwrap().event_id,
+        expected_ids[3]
+    );
 
     let back_from_three = list_session_events(
         &ctx,
         &ListSessionEventsRequest {
             id: "ses_page".into(),
-            anchor: Some(SessionEventsAnchor::EventId(expected_ids[3].clone())),
-            direction: PageDirection::Backward as i32,
+            anchor: Some(Anchor::EventId(expected_ids[3].clone())),
+            direction: PageDirection::Backward.into(),
             page_size: 1,
             ..Default::default()
         },
@@ -787,8 +813,8 @@ fn list_session_events_pages_symmetrically_forward_and_backward() {
             &ctx,
             &ListSessionEventsRequest {
                 id: "ses_page".into(),
-                anchor: before.take().map(SessionEventsAnchor::EventId),
-                direction: PageDirection::Backward as i32,
+                anchor: before.take().map(Anchor::EventId),
+                direction: PageDirection::Backward.into(),
                 page_size: 2,
                 ..Default::default()
             },
@@ -796,7 +822,7 @@ fn list_session_events_pages_symmetrically_forward_and_backward() {
         .unwrap();
         let page_ids: Vec<String> = resp.events.into_iter().map(|e| e.event_id).collect();
         reverse_pages.push(page_ids);
-        before = resp.before.map(|c| c.event_id);
+        before = resp.before.into_option().map(|c| c.event_id);
         if before.is_none() {
             break;
         }
@@ -810,8 +836,8 @@ fn list_session_events_pages_symmetrically_forward_and_backward() {
         &ctx,
         &ListSessionEventsRequest {
             id: "ses_page".into(),
-            anchor: Some(SessionEventsAnchor::TurnIndex(3)),
-            direction: PageDirection::Backward as i32,
+            anchor: Some(Anchor::TurnIndex(3)),
+            direction: PageDirection::Backward.into(),
             page_size: 10,
             ..Default::default()
         },
@@ -829,8 +855,8 @@ fn list_session_events_pages_symmetrically_forward_and_backward() {
         &ctx,
         &ListSessionEventsRequest {
             id: "ses_page".into(),
-            anchor: Some(SessionEventsAnchor::TurnIndex(3)),
-            direction: PageDirection::Forward as i32,
+            anchor: Some(Anchor::TurnIndex(3)),
+            direction: PageDirection::Forward.into(),
             page_size: 10,
             ..Default::default()
         },
@@ -852,8 +878,8 @@ fn list_session_events_pages_symmetrically_forward_and_backward() {
         &ctx,
         &ListSessionEventsRequest {
             id: "ses_page".into(),
-            anchor: Some(SessionEventsAnchor::Time(boundary_ts.clone())),
-            direction: PageDirection::Backward as i32,
+            anchor: Some(Anchor::Time(boundary_ts.clone())),
+            direction: PageDirection::Backward.into(),
             page_size: 10,
             ..Default::default()
         },
@@ -863,8 +889,8 @@ fn list_session_events_pages_symmetrically_forward_and_backward() {
         &ctx,
         &ListSessionEventsRequest {
             id: "ses_page".into(),
-            anchor: Some(SessionEventsAnchor::Time(boundary_ts)),
-            direction: PageDirection::Forward as i32,
+            anchor: Some(Anchor::Time(boundary_ts)),
+            direction: PageDirection::Forward.into(),
             page_size: 10,
             ..Default::default()
         },

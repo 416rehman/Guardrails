@@ -281,6 +281,7 @@ mod tests {
             profile: "protected".into(),
             confirm_protection: true,
             step_up_enabled: false,
+            ..Default::default()
         };
         let out = state
             .complete_first_run(request, &auth())

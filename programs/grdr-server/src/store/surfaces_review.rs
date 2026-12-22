@@ -4,10 +4,13 @@
 use jiff::Timestamp;
 
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
+use grdr_model::proto_conv::proto_to_mode;
 use grdr_model::{AuditEntry, CodedError, Mode, UpdateRuleModeInput};
 use grdr_proto::api::surfaces::{
     DecideReviewClusterRequest, ListReviewQueueResponse, ReviewCluster,
 };
+use grdr_proto::common::Mode as ProtoMode;
+use grdr_proto::wire_lookup::parse_enum;
 use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 
 use crate::auth::AuthContext;
@@ -27,10 +30,10 @@ impl AppState {
         tenant_id: &str,
         bucket_filter: &str,
         search: &str,
-    ) -> ListReviewQueueResponse {
+    ) -> Result<ListReviewQueueResponse, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let clusters = build_review_clusters(&guard, tenant_id, local);
+        let clusters = build_review_clusters(&guard, tenant_id, local)?;
 
         let mut worth_a_look_count: u32 = 0;
         let mut routine_count: u32 = 0;
@@ -61,13 +64,14 @@ impl AppState {
             })
             .collect();
 
-        ListReviewQueueResponse {
+        Ok(ListReviewQueueResponse {
             clusters: filtered,
             worth_a_look_count,
             routine_count,
             noise_count,
-            revision: None,
-        }
+            revision: None.into(),
+            ..Default::default()
+        })
     }
 
     pub async fn decide_review_cluster(
@@ -108,7 +112,7 @@ impl AppState {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let (existing, rule_record, rule_author, author_sponsor) = {
             let guard = self.inner.read().await;
-            let cluster = build_review_clusters(&guard, &auth.tenant_id, local)
+            let cluster = build_review_clusters(&guard, &auth.tenant_id, local)?
                 .into_iter()
                 .find(|c| c.id == cluster_id)
                 .ok_or_else(|| {
@@ -274,7 +278,7 @@ impl AppState {
         }
         auth.mark_confirm_audit_recorded();
 
-        let updated = build_review_clusters(&guard, &auth.tenant_id, local)
+        let updated = build_review_clusters(&guard, &auth.tenant_id, local)?
             .into_iter()
             .find(|c| c.id == cluster_id)
             .unwrap_or(existing);
@@ -301,15 +305,14 @@ fn mode_rank(mode: Mode) -> u8 {
 }
 
 fn parse_mode(raw: &str) -> Result<Mode, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "off" => Ok(Mode::Off),
-        "watch" => Ok(Mode::Watch),
-        "ask" => Ok(Mode::Ask),
-        "block" => Ok(Mode::Block),
-        _ => Err(CodedError::new(
-            CODE_INVALID_INPUT,
-            format!("Invalid target mode `{raw}`."),
-            "Use off, watch, ask, or block.",
-        )),
-    }
+    parse_enum::<ProtoMode>(raw)
+        .filter(|&v| v != ProtoMode::Unspecified)
+        .and_then(|v| proto_to_mode(v.into()))
+        .ok_or_else(|| {
+            CodedError::new(
+                CODE_INVALID_INPUT,
+                format!("Invalid target mode `{raw}`."),
+                "Use off, watch, ask, or block.",
+            )
+        })
 }

@@ -67,8 +67,9 @@ pub(super) fn deployment_health(_state: &AppState) -> GetHealthResponse {
     GetHealthResponse {
         status: server_health_to_proto(ServerHealth::Healthy),
         version: env!("CARGO_PKG_VERSION").into(),
-        storage_mode: None,
+        storage_mode: None.into(),
         timestamp: Timestamp::now().to_string(),
+        ..Default::default()
     }
 }
 
@@ -107,7 +108,8 @@ pub async fn list_keys(State(state): State<AppState>, request: Request<Body>) ->
             Ok((
                 ListKeysResponse {
                     keys,
-                    revision: Some(rev.clone()),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -137,6 +139,7 @@ pub async fn export_ocsf(State(state): State<AppState>, request: Request<Body>) 
                     filename: "guardrails-ocsf-1.9.json".into(),
                     content_type: "application/json".into(),
                     payload,
+                    ..Default::default()
                 },
                 None,
             ))
@@ -160,6 +163,7 @@ pub async fn export_audit_jsonl(State(state): State<AppState>, request: Request<
                     filename: "guardrails-audit.jsonl".into(),
                     content_type: "application/x-ndjson".into(),
                     payload,
+                    ..Default::default()
                 },
                 None,
             ))
@@ -179,6 +183,7 @@ pub async fn issue_live_ticket(State(state): State<AppState>, request: Request<B
                 IssueLiveTicketResponse {
                     ticket,
                     expires_in_seconds: 30,
+                    ..Default::default()
                 },
                 None,
             ))

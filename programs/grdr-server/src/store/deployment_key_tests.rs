@@ -242,17 +242,37 @@ async fn key_actions_name_the_administrator_who_took_them() {
 fn a_request_names_one_of_the_install_profiles_or_is_refused() {
     use grdr_proto::api::inventory::CreateDeploymentKeyRequest as Wire;
     use grdr_proto::common::InstallProfile as WireProfile;
+    use grdr_proto::proto3_json::{ProtoJsonOptions, decode_proto3_json_slice};
 
     for (name, expected) in [
         ("user", WireProfile::User),
         ("protected", WireProfile::Protected),
         ("INSTALL_PROFILE_USER", WireProfile::User),
     ] {
+        let body = serde_json::to_vec(&serde_json::json!({ "installProfile": name })).unwrap();
         let parsed: Wire =
-            serde_json::from_value(serde_json::json!({ "installProfile": name })).expect(name);
-        assert_eq!(parsed.install_profile, expected as i32, "{name}");
+            decode_proto3_json_slice(&body, ProtoJsonOptions::server_pre_941_compat()).expect(name);
+        assert_eq!(parsed.install_profile, expected, "{name}");
+    }
+    for legacy in ["user", "protected"] {
+        let body = serde_json::to_vec(&serde_json::json!({ "installProfile": legacy })).unwrap();
+        assert!(
+            decode_proto3_json_slice::<Wire>(&body, ProtoJsonOptions::strict()).is_err(),
+            "strict proto3 JSON must reject legacy lowercase `{legacy}`"
+        );
+        assert!(
+            serde_json::from_value::<Wire>(serde_json::json!({ "installProfile": legacy }))
+                .is_err(),
+            "serde_json must reject legacy lowercase `{legacy}`"
+        );
     }
     for alias in ["standard", "enforced", "watch"] {
+        let body = serde_json::to_vec(&serde_json::json!({ "installProfile": alias })).unwrap();
+        assert!(
+            decode_proto3_json_slice::<Wire>(&body, ProtoJsonOptions::server_pre_941_compat())
+                .is_err(),
+            "`{alias}` is not an install profile"
+        );
         let parsed = serde_json::from_value::<Wire>(serde_json::json!({ "installProfile": alias }));
         assert!(parsed.is_err(), "`{alias}` is not an install profile");
     }
@@ -599,7 +619,7 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
     let bad = crate::rpc::inventory_checkin::decode_checkin_request(
         &state.limits,
         grdr_proto::api::inventory::DeviceCheckinRequest {
-            install_profile: 99,
+            install_profile: grdr_proto::buffa::EnumValue::Unknown(99),
             ..Default::default()
         },
     );
@@ -610,8 +630,9 @@ async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
 fn proto_create_deployment_key_response_redacts_debug() {
     let secret = "grdr_wk_super-secret-value-never-logged";
     let resp = grdr_proto::api::inventory::CreateDeploymentKeyResponse {
-        key: None,
+        key: None.into(),
         plaintext_token: secret.to_owned(),
+        __buffa_unknown_fields: grdr_proto::buffa::UnknownFields::default(),
     };
     let formatted = format!("{resp:?}");
     assert!(!formatted.contains(secret));

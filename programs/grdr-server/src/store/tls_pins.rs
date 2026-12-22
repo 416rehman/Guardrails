@@ -371,6 +371,7 @@ fn rotation_revision(
     Ok(RevisionMeta {
         etag: format!("\"{short}-v{version}\""),
         high_water_mark: version,
+        ..Default::default()
     })
 }
 

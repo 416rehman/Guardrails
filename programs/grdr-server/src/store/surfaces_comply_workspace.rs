@@ -67,6 +67,7 @@ pub(crate) fn assemble_workspace_response(
                             total_controls: total,
                             addressed_controls: addressed,
                             coverage_percent: pct,
+                            ..Default::default()
                         });
                     }
                     Err(err) => {
@@ -112,6 +113,7 @@ pub(crate) fn assemble_workspace_response(
                     } else {
                         "unsigned".to_owned()
                     },
+                    ..Default::default()
                 }
             })
             .collect(),
@@ -130,6 +132,7 @@ pub(crate) fn assemble_workspace_response(
                 sample_ids: Vec::new(),
                 period_end: now.to_string(),
                 signature_status: "unverified".to_owned(),
+                ..Default::default()
             }]
         }
         (Ok(_), Err(err)) => {
@@ -146,6 +149,7 @@ pub(crate) fn assemble_workspace_response(
                 sample_ids: Vec::new(),
                 period_end: now.to_string(),
                 signature_status: "unverified".to_owned(),
+                ..Default::default()
             }]
         }
     };
@@ -188,6 +192,7 @@ pub(crate) fn assemble_workspace_response(
                     assurance_label: cn.assurance_label.clone(),
                     last_delivery_at: None,
                     summary: String::new(),
+                    ..Default::default()
                 })
                 .collect()
         })
@@ -222,6 +227,7 @@ pub(crate) fn assemble_workspace_response(
                     timestamp: d.timestamp.clone(),
                     quarter: d.quarter.clone(),
                     summary: d.summary.clone(),
+                    ..Default::default()
                 })
                 .collect()
         })
@@ -251,17 +257,18 @@ pub(crate) fn assemble_workspace_response(
     GetComplianceWorkspaceResponse {
         frameworks,
         evidence_items,
-        retention,
+        retention: retention.into(),
         legal_holds,
         subject_requests,
         connectors,
         reid_requests,
         disclosures,
-        disclosure_metrics,
-        first_run: None,
-        revision: None,
-        config_options: Some(config_options_to_proto(&guard.defaults.config.options)),
+        disclosure_metrics: disclosure_metrics.into(),
+        first_run: None.into(),
+        revision: None.into(),
+        config_options: Some(config_options_to_proto(&guard.defaults.config.options)).into(),
         setting_sources,
+        ..Default::default()
     }
 }
 
@@ -281,6 +288,7 @@ fn collect_legal_holds(c: &ComplianceGovernanceState, tenant_id: &str) -> Vec<Le
             review_by: h.review_by.clone(),
             notice_mode: "immediate".to_owned(),
             scope_summary: h.target_ref.clone(),
+            ..Default::default()
         })
         .collect();
     legal_holds.extend(
@@ -302,6 +310,7 @@ fn collect_legal_holds(c: &ComplianceGovernanceState, tenant_id: &str) -> Vec<Le
                 } else {
                     h.scope.pseudonyms.join(", ")
                 },
+                ..Default::default()
             }),
     );
     legal_holds
@@ -323,12 +332,13 @@ fn collect_subject_requests(
                 r.subject_ref.clone()
             },
             status: match r.status {
-                SubjectRequestLifecycle::Executed => SubjectRequestStatus::Executed as i32,
-                SubjectRequestLifecycle::PendingHeld => SubjectRequestStatus::PendingHeld as i32,
+                SubjectRequestLifecycle::Executed => SubjectRequestStatus::Executed.into(),
+                SubjectRequestLifecycle::PendingHeld => SubjectRequestStatus::PendingHeld.into(),
             },
             hold_ids: r.hold_ids.clone(),
             requested_at: r.requested_at.clone(),
             detail: r.detail.clone(),
+            ..Default::default()
         })
         .collect()
 }

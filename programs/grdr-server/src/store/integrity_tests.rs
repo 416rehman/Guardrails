@@ -327,7 +327,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
     );
     let (status, body) = post(&app, request(&receipt)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["accepted"], 1);
+    assert_eq!(body["accepted"], "1");
     drop(app);
     drop(state);
 

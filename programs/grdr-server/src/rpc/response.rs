@@ -59,8 +59,9 @@ pub async fn list_approvals(State(state): State<AppState>, request: Request<Body
             Ok((
                 ListApprovalsResponse {
                     approvals: paged.items.iter().map(approval_to_proto).collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -92,7 +93,8 @@ pub async fn decide_approval(State(state): State<AppState>, request: Request<Bod
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 DecideApprovalResponse {
-                    approval: Some(approval_to_proto(&approval)),
+                    approval: Some(approval_to_proto(&approval)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -129,8 +131,9 @@ pub async fn list_findings(State(state): State<AppState>, request: Request<Body>
             Ok((
                 ListFindingsResponse {
                     findings: paged.items.iter().map(finding_to_proto).collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -169,7 +172,8 @@ pub async fn update_finding(State(state): State<AppState>, request: Request<Body
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 UpdateFindingResponse {
-                    finding: Some(finding_to_proto(&finding)),
+                    finding: Some(finding_to_proto(&finding)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -206,8 +210,9 @@ pub async fn list_incidents(State(state): State<AppState>, request: Request<Body
             Ok((
                 ListIncidentsResponse {
                     incidents: paged.items.iter().map(incident_to_proto).collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -231,8 +236,9 @@ pub async fn get_kill_switch(State(state): State<AppState>, request: Request<Bod
                 .clone();
             Ok((
                 GetKillSwitchResponse {
-                    kill_switch: Some(kill_switch_to_proto(&ks)),
-                    revision: Some(rev.clone()),
+                    kill_switch: Some(kill_switch_to_proto(&ks)).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
@@ -280,7 +286,8 @@ pub async fn set_kill_switch(State(state): State<AppState>, request: Request<Bod
             state.bump_revision(CollectionKind::AuditEvents);
             Ok((
                 SetKillSwitchResponse {
-                    kill_switch: Some(kill_switch_to_proto(&ks)),
+                    kill_switch: Some(kill_switch_to_proto(&ks)).into(),
+                    ..Default::default()
                 },
                 None,
             ))
@@ -322,8 +329,9 @@ pub async fn list_audit_events(State(state): State<AppState>, request: Request<B
             Ok((
                 ListAuditEventsResponse {
                     entries: paged.items.iter().map(audit_to_proto).collect(),
-                    page_info: Some(paged.page_info),
-                    revision: Some(rev.clone()),
+                    page_info: Some(paged.page_info).into(),
+                    revision: Some(rev.clone()).into(),
+                    ..Default::default()
                 },
                 Some(rev),
             ))
