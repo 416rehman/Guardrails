@@ -271,6 +271,7 @@ impl AppState {
         body_key: Option<&TrustedKeyInfo>,
     ) -> Result<(), CodedError> {
         self.verify_active_deployment_token(proof, token)?;
+        self.fleet_signer()?;
         if body_device_id.is_some_and(|id| id != proof.device_id) {
             return Err(forbidden(
                 "Check-in device ID does not match the credential.",
