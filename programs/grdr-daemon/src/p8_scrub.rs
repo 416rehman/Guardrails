@@ -112,7 +112,7 @@ fn scrub_json_value(value: &mut serde_json::Value) {
     }
 }
 
-fn scrub_p8_text_capped(raw: &str, max_len: usize) -> String {
+pub(crate) fn scrub_p8_text_capped(raw: &str, max_len: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_len));
     for word in raw.split_whitespace() {
         if !out.is_empty() {
@@ -256,5 +256,18 @@ mod tests {
                 "secret case {case} was not redacted"
             );
         }
+    }
+
+    #[test]
+    fn capped_scrub_keeps_trailing_hresult_while_redacting_paths() {
+        let msg = "GRDR-UPDATER-0021: [GRDR-UPDATER-0021] the hardware key store holding the journal key did not answer; the updater tries again on its next start: open the journal key store: GRDR-ID-0021: backend WindowsCngTpm unavailable: NCryptOpenStorageProvider unavailable (HRESULT 0x80090030)";
+        let scrubbed = scrub_p8_text_capped(msg, 512);
+        assert!(scrubbed.contains("0x80090030"), "{scrubbed}");
+
+        let with_path = format!("{msg} C:\\Users\\alice\\secret.key");
+        let redacted = scrub_p8_text_capped(&with_path, 512);
+        assert!(redacted.contains("0x80090030"), "{redacted}");
+        assert!(!redacted.contains("alice"), "{redacted}");
+        assert!(redacted.contains("<redacted-path>"), "{redacted}");
     }
 }

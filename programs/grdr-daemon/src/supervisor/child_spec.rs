@@ -17,6 +17,7 @@ use grdr_wire::peer_auth::{
 use thiserror::Error;
 
 const MIB_BYTES: u64 = 1024 * 1024;
+const HANDSHAKE_ERROR_MAX_BYTES: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SupervisorError {
@@ -188,7 +189,7 @@ pub(crate) fn open_child_channel<S: FrameStream>(
     .map_err(|err| {
         let summary = match &err {
             Refusal::ProtocolRejected(Evidence::FrameError { detail }) => {
-                crate::p8_scrub::scrub_p8_text(detail)
+                crate::p8_scrub::scrub_p8_text_capped(detail, HANDSHAKE_ERROR_MAX_BYTES)
             }
             _ => err.to_string(),
         };
