@@ -80,6 +80,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     due_batches: &[PendingTailBatch],
 ) -> Result<LakeFlushResult, CodedError> {
     let org_id = ctx.organisation_id();
+    let validated_checkpoints = validate_checkpoints(flush_ctx.checkpoints)?;
     let committed_through = flush_ctx.checkpoints.values().copied().max();
     let mut grouped: BTreeMap<(RetentionClass, String), Vec<LakeRecord>> = BTreeMap::new();
     let mut archive_groups: BTreeMap<(String, String), ArchiveGroup> = BTreeMap::new();
@@ -289,6 +290,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         org_id,
         &flush_ctx,
         &meta,
+        &validated_checkpoints,
         archive_rows,
         segment_uploads,
     )?;
@@ -304,11 +306,29 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     })
 }
 
+fn validate_checkpoints(
+    checkpoints: &BTreeMap<u32, u64>,
+) -> Result<BTreeMap<u32, i64>, CodedError> {
+    let mut validated = BTreeMap::new();
+    for (&partition, &offset) in checkpoints {
+        let offset_i64 = i64::try_from(offset).map_err(|_| {
+            CodedError::new(
+                CODE_LAKE_IO,
+                format!("Lake bus checkpoint offset {offset} exceeds i64::MAX."),
+                "Keep bus offsets within signed 64-bit bounds.",
+            )
+        })?;
+        validated.insert(partition, offset_i64);
+    }
+    Ok(validated)
+}
+
 fn commit_flush_tx(
     conn: &mut Connection,
     org_id: &OrgId,
     flush_ctx: &FlushContext<'_>,
     meta: &ManifestMeta<'_>,
+    checkpoints: &BTreeMap<u32, i64>,
     archive_rows: Vec<ArchiveInsert>,
     segment_uploads: Vec<SealedSegment>,
 ) -> Result<(), CodedError> {
@@ -392,20 +412,13 @@ fn commit_flush_tx(
         ],
     )
     .map_err(lake_sql_err)?;
-    for (partition, offset) in flush_ctx.checkpoints {
-        let offset_i64 = i64::try_from(*offset).map_err(|_| {
-            CodedError::new(
-                CODE_LAKE_IO,
-                format!("Lake bus checkpoint offset {offset} exceeds i64::MAX."),
-                "Keep bus offsets within signed 64-bit bounds.",
-            )
-        })?;
+    for (partition, offset_i64) in checkpoints {
         tx.execute(
             "INSERT INTO lake_bus_checkpoints (organisation_id, partition, committed_through)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(organisation_id, partition) DO UPDATE SET
                committed_through = MAX(lake_bus_checkpoints.committed_through, excluded.committed_through)",
-            rusqlite::params![org_id.as_str(), i64::from(*partition), offset_i64],
+            rusqlite::params![org_id.as_str(), i64::from(*partition), *offset_i64],
         )
         .map_err(lake_sql_err)?;
     }

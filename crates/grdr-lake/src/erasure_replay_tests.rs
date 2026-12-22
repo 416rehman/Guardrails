@@ -8,7 +8,7 @@ use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::{AeadKey, sha256_digest};
 use grdr_ports::{
     BlobPort, CODE_LAKE_IO, EventsPort, FencingToken, LakeBatch, LakeObservable, LakeRecord, OrgId,
-    RetentionClass, SingleCtx, TenantCtx, TenantPath,
+    RetentionClass, SingleCtx, TenantCtx, TenantPath, TenantRelPath,
 };
 use grdr_ports_testkit::MemoryBlobStore;
 
@@ -289,6 +289,17 @@ fn flush_rejects_bus_checkpoint_offset_above_i64_max() {
         .unwrap_err();
     assert_eq!(err.code, CODE_LAKE_IO);
     assert!(err.message.contains("i64::MAX"));
+    let day = day_from_ms(NOW_MS).unwrap();
+    assert_eq!(lake.daily_put_stats(&ctx, &day).unwrap(), (0, 0));
+    assert!(
+        lake.blobs()
+            .list(
+                &TenantCtx::Single(ctx.clone()),
+                &TenantRelPath::parse_prefix("").unwrap(),
+            )
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
