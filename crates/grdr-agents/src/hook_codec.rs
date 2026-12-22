@@ -17,8 +17,11 @@ use crate::hook_codec_fields::{
 use crate::hook_dialects::{
     AUTO_DETECT_NAME, EMBEDDED_CLASSIFICATION_YAML, HookDialectTable, SESSION_SLOT,
 };
+use crate::hook_search::extract_search_attributes_with_table;
 
-const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
+pub use crate::hook_search::{extract_search_attributes, is_search_tool};
+
+pub(crate) const MAX_HOOK_STDIN_BYTES: usize = 1_048_576;
 static EMBEDDED_CODEC_CATALOGUE: OnceLock<Option<AgentCatalogue>> = OnceLock::new();
 
 pub fn parse_hook_stdin_with_dialect(
@@ -75,6 +78,7 @@ fn parse_hook_stdin_with_parts(
     normalize_hook_payload(
         &extracted,
         root_obj,
+        clean_raw.as_bytes(),
         matched_manifest,
         &agent_label,
         device_name,
@@ -189,6 +193,7 @@ fn declares_hint(
 fn normalize_hook_payload(
     fields: &ExtractedHookFields,
     root_obj: &Map<String, Value>,
+    raw_bytes: &[u8],
     matched_manifest: Option<&AgentManifest>,
     agent_name: &str,
     device_name: &str,
@@ -214,6 +219,14 @@ fn normalize_hook_payload(
         .unwrap_or("shell");
     let (action_class, target) = map_harness_action(table, fields, tool_label);
     let summary = format!("{tool_label} -> {target}");
+    let mut attributes = extract_search_attributes_with_table(
+        table,
+        fields.tool.as_deref().unwrap_or(""),
+        raw_bytes,
+    );
+    if let Some(cwd) = &fields.cwd {
+        attributes.insert("cwd".into(), cwd.clone());
+    }
 
     Ok(ActionAttempt {
         id: format!("att_{}", uuid::Uuid::now_v7().simple()),
@@ -226,11 +239,12 @@ fn normalize_hook_payload(
         target,
         summary,
         timestamp: Timestamp::now(),
+        attributes,
         ..Default::default()
     })
 }
 
-fn class_list<'a>(table: &'a HookDialectTable, key: &str) -> &'a [String] {
+pub(crate) fn class_list<'a>(table: &'a HookDialectTable, key: &str) -> &'a [String] {
     table
         .classification
         .get(key)
@@ -273,7 +287,12 @@ pub(crate) fn classify_action(
         || has_exact("write_events", event_name)
     {
         ActionClass::FileWrite
-    } else if has_sub("read_substrings") || has_exact("read_events", event_name) {
+    } else if has_exact("spawn_exact", &lower) || has_exact("skill_exact", &lower) {
+        ActionClass::AgentSpawn
+    } else if has_exact("read_exact", &lower)
+        || has_sub("read_substrings")
+        || has_exact("read_events", event_name)
+    {
         ActionClass::FileRead
     } else if has_url || has_sub("net_substrings") {
         ActionClass::NetRequest

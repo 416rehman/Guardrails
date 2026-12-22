@@ -28,6 +28,8 @@ struct HookStatusPayload {
     agent: String,
     state: HookInstallState,
     installed: bool,
+    stale_matcher: bool,
+    outdated_events: Vec<String>,
 }
 
 pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
@@ -66,6 +68,8 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
                 agent: report.agent.clone(),
                 state: report.state,
                 installed: report.installed,
+                stale_matcher: report.stale_matcher,
+                outdated_events: report.outdated_events.clone(),
             },
         };
         match serde_json::to_string(&payload) {
@@ -78,6 +82,7 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
     } else {
         let state_label = match report.state {
             HookInstallState::Effective => "effective",
+            HookInstallState::Outdated => "outdated",
             HookInstallState::NotConfigured => "not-configured",
             HookInstallState::NoHookFormat => "no hook format",
         };
@@ -88,6 +93,15 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
             report.installed,
             report.config_path.display()
         );
+        if report.state == HookInstallState::Outdated {
+            println!(
+                "Hook configuration for `{}` is outdated (stale_matcher={}, outdated_events={}). Run `grdr hook install --agent {} --apply` to repair it.",
+                report.agent,
+                report.stale_matcher,
+                report.outdated_events.join(","),
+                report.agent
+            );
+        }
         if report.state == HookInstallState::NoHookFormat {
             println!(
                 "Guardrails has no hook format for `{}`, so it cannot answer this agent's hook calls. The agent is not protected by hooks.",
@@ -242,6 +256,8 @@ mod tests {
                 agent: before.agent,
                 state: before.state,
                 installed: before.installed,
+                stale_matcher: before.stale_matcher,
+                outdated_events: before.outdated_events,
             },
         };
         let before_json: serde_json::Value =
@@ -270,6 +286,8 @@ mod tests {
                 agent: after.agent,
                 state: after.state,
                 installed: after.installed,
+                stale_matcher: after.stale_matcher,
+                outdated_events: after.outdated_events,
             },
         };
         let after_json: serde_json::Value =
@@ -304,6 +322,8 @@ mod tests {
                 agent: report.agent,
                 state: report.state,
                 installed: report.installed,
+                stale_matcher: report.stale_matcher,
+                outdated_events: report.outdated_events,
             },
         };
         let json: serde_json::Value =

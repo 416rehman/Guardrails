@@ -10,6 +10,79 @@ pub(super) use crate::analyze::cmd_wrappers_cmd::{
 use crate::analyze::decode_pipe::is_ps_value_flag_name;
 use crate::analyze::types::ShellDialect;
 
+pub(super) fn extract_fd_exec_invocations(unwrapped: &[String]) -> Vec<(ShellDialect, String)> {
+    let mut out = Vec::new();
+    let mut idx = 1usize;
+    while let Some(tok) = unwrapped.get(idx) {
+        if matches!(tok.as_str(), "-x" | "-X" | "--exec" | "--exec-batch") {
+            let Some(rest) = unwrapped.get(idx.saturating_add(1)..) else {
+                break;
+            };
+            let end = rest.iter().position(|a| a == ";").unwrap_or(rest.len());
+            if let Some(inner) = rest.get(..end)
+                && !inner.is_empty()
+            {
+                out.push(join_quoted_tokens(inner));
+            }
+            idx = idx.saturating_add(1).saturating_add(end).saturating_add(1);
+            continue;
+        }
+        idx = idx.saturating_add(1);
+    }
+    out
+}
+
+pub(super) fn is_find_one_arg_predicate(tok: &str) -> bool {
+    matches!(
+        tok,
+        "-D" | "-f"
+            | "-maxdepth"
+            | "-mindepth"
+            | "-name"
+            | "-iname"
+            | "-lname"
+            | "-ilname"
+            | "-path"
+            | "-ipath"
+            | "-wholename"
+            | "-iwholename"
+            | "-regex"
+            | "-iregex"
+            | "-regextype"
+            | "-type"
+            | "-xtype"
+            | "-perm"
+            | "-user"
+            | "-group"
+            | "-uid"
+            | "-gid"
+            | "-size"
+            | "-links"
+            | "-inum"
+            | "-samefile"
+            | "-fstype"
+            | "-atime"
+            | "-amin"
+            | "-anewer"
+            | "-ctime"
+            | "-cmin"
+            | "-cnewer"
+            | "-mtime"
+            | "-mmin"
+            | "-Btime"
+            | "-Bmin"
+            | "-Bnewer"
+            | "-used"
+            | "-context"
+            | "-flags"
+            | "-printf"
+            | "-fprint"
+            | "-fprint0"
+            | "-fls"
+            | "-files0-from"
+    ) || tok.starts_with("-newer")
+}
+
 pub(super) fn extract_env_split_string(argv: &[String]) -> Option<(ShellDialect, String)> {
     let mut i = 1usize;
     while let Some(arg) = argv.get(i) {

@@ -57,9 +57,9 @@ hook:
   config_format: json
   root_key: hooks
   entry_style: matcher-hooks
-  matcher: 'Bash|PowerShell|Read|Write|Edit|MultiEdit|WebFetch|mcp__.*'
-  events: [PreToolUse]
-  all_events: [PreToolUse, PostToolUse, SessionStart, SessionEnd]
+  matcher: '.*'
+  events: [PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SubagentStart, ConfigChange]
+  all_events: [PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, SessionEnd, SubagentStart, ConfigChange]
   payload_session_keys: [session_id, sessionId]
   response_format: hook-specific-output
   block_signal: reply

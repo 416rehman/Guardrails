@@ -20,11 +20,24 @@ pub fn evaluate_query_ir(
     scanned_segments: usize,
     tail_rows_merged: usize,
 ) -> Result<LakeQueryResult, CodedError> {
+    let windowed: Vec<(OrgId, LakeRecord, bool, bool)>;
+    let rows = match query.time_window() {
+        Some(window) => {
+            windowed = rows
+                .iter()
+                .filter(|(_, rec, _, _)| window.contains(rec.observed_time_ms))
+                .cloned()
+                .collect();
+            windowed.as_slice()
+        }
+        None => rows,
+    };
     match query {
         LakeQueryIr::Timeline {
             root_session_id,
             include_content,
             limit,
+            ..
         } => {
             let mut matched: Vec<QueryRowRef<'_>> = rows
                 .iter()
@@ -59,6 +72,7 @@ pub fn evaluate_query_ir(
                 coverage: LakeCoverage::Complete,
                 next_cursor: None,
                 scanned_segments,
+                scanned_row_groups: 0,
                 tail_rows_merged,
             })
         }
@@ -69,6 +83,7 @@ pub fn evaluate_query_ir(
             projection,
             include_content,
             limit,
+            ..
         } => {
             let cap = normalize_limit(*limit, DEFAULT_QUERY_LIMIT);
             let out = rows
@@ -90,6 +105,7 @@ pub fn evaluate_query_ir(
                 coverage: LakeCoverage::Complete,
                 next_cursor: None,
                 scanned_segments,
+                scanned_row_groups: 0,
                 tail_rows_merged,
             })
         }
@@ -98,6 +114,7 @@ pub fn evaluate_query_ir(
             group_by,
             aggregations,
             predicates,
+            ..
         } => eval_aggregate(
             rows,
             *retention_class,
@@ -131,6 +148,7 @@ pub fn evaluate_query_ir(
                 coverage: LakeCoverage::Complete,
                 next_cursor: None,
                 scanned_segments,
+                scanned_row_groups: 0,
                 tail_rows_merged,
             })
         }
@@ -138,6 +156,7 @@ pub fn evaluate_query_ir(
             sql_select,
             include_content,
             limit,
+            ..
         } => eval_hunt(
             rows,
             sql_select,
@@ -218,6 +237,7 @@ fn eval_aggregate(
         coverage: LakeCoverage::Complete,
         next_cursor: None,
         scanned_segments,
+        scanned_row_groups: 0,
         tail_rows_merged,
     })
 }
@@ -263,6 +283,7 @@ fn eval_hunt(
         coverage: LakeCoverage::Complete,
         next_cursor: None,
         scanned_segments,
+        scanned_row_groups: 0,
         tail_rows_merged,
     })
 }
@@ -308,6 +329,7 @@ fn eval_export(
         coverage: LakeCoverage::Complete,
         next_cursor,
         scanned_segments,
+        scanned_row_groups: 0,
         tail_rows_merged,
     })
 }
