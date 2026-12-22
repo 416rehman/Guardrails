@@ -282,8 +282,8 @@ async fn evaluate_and_record_leaves_memory_unchanged_when_persist_fails() {
         .fail_persist
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let input = grdr_model::DecideInput {
-        session_id: None,
-        device_id: None,
+        session_id: Some("sess-detect-persist".into()),
+        device_id: Some("dev-detect-persist".into()),
         device_name: None,
         agent_name: "claude-code".into(),
         action_class: ActionClass::NetRequest,

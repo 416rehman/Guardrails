@@ -843,6 +843,47 @@ mod tests {
             "proxy password must never leak"
         );
         assert!(serialized.contains("http://proxy.corp.test:8080"));
+
+        let gaps = crate::sensor_coverage::gaps_from_details(&serde_json::json!({ "sensors": [{
+            "source": "linux-ebpf",
+            "coverage": { "state": "unavailable", "reason": {
+                "code": "ring_buffer_not_attached", "detail": "private detail"
+            } }
+        }] }));
+        let gapped = DaemonProbeResult::Reachable {
+            pid: 4242,
+            floor_digest: "abcd".into(),
+            degraded_reason: String::new(),
+            engine: SubsystemRunState::Running,
+            uplink: SubsystemRunState::Running,
+            updater: SubsystemRunState::Running,
+            uplink_health: UplinkHealthKind::Connected,
+            daemon_version: Some("0.1.0".into()),
+            sensor_gaps: gaps.clone(),
+        };
+        let gapped_ctx = DoctorProbeContext {
+            daemon_result: &gapped,
+            ..ctx
+        };
+        let section = crate::doctor::probes_core::probe_daemon(&gapped_ctx);
+        let locale = grdr_ui_model::detect_locale();
+        assert_eq!(section.state, DoctorSectionState::Fail);
+        assert!(section.summary.contains(&gaps[0].summary(locale)));
+        assert!(!section.summary.contains("private detail"));
+        assert!(
+            section
+                .fix
+                .is_some_and(|fix| fix.contains(&gaps[0].fix(locale)))
+        );
+        let json = serde_json::to_value(gapped_ctx.daemon_result).unwrap();
+        assert_eq!(
+            json["sensor_gaps"][0],
+            serde_json::json!({
+                "source": "linux-ebpf",
+                "condition": "sensor-unavailable",
+                "reason": "ring_buffer_not_attached"
+            })
+        );
     }
 
     #[test]
