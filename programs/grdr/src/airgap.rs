@@ -75,7 +75,7 @@ pub mod verify_artefact_tuf;
 #[path = "verify_artefact_types.rs"]
 pub mod verify_artefact_types;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Subcommand;
@@ -122,7 +122,12 @@ pub struct AirgapRootReport {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AirgapCliError {
     #[error("GRDR-AIRGAP-0001: I/O failure on `{path}`: {detail}")]
-    Io { path: String, detail: String },
+    Io {
+        path: String,
+        detail: String,
+        /// The OS refused access; carried from the failure site, never read back from `detail`.
+        denied: bool,
+    },
     #[error("GRDR-AIRGAP-0002: {0}")]
     InvalidInput(String),
     #[error("GRDR-AIRGAP-0005: pack {pack:?}, file {file:?}: {detail}")]
@@ -149,6 +154,17 @@ pub enum AirgapCliError {
 
 /// Refusals about the online deployment keys and where the server keeps them.
 pub const CODE_ONLINE_KEYS: &str = "GRDR-AIRGAP-0017";
+
+pub(crate) fn io_err<C: crate::fs_safe::IoCause + ?Sized>(
+    path: &Path,
+    cause: &C,
+) -> AirgapCliError {
+    AirgapCliError::Io {
+        path: path.display().to_string(),
+        detail: cause.to_string(),
+        denied: cause.is_permission_denied(),
+    }
+}
 
 pub fn handle_airgap_command(cmd: AirgapCommand) -> ExitCode {
     exit_code_of(run_airgap(cmd))
@@ -196,3 +212,60 @@ mod airgap_pack_tests;
 #[cfg(target_os = "linux")]
 #[path = "verify_artefact_offline_tests.rs"]
 mod verify_artefact_offline_tests;
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, ErrorKind};
+    use std::path::Path;
+
+    use super::{AirgapCliError, io_err, server_keys_store, verify_artefact_refusal};
+
+    #[test]
+    fn io_err_propagates_permission_denied_only_from_os_cause() {
+        let path = Path::new("/protected/state");
+        assert!(matches!(
+            io_err(path, &Error::from(ErrorKind::PermissionDenied)),
+            AirgapCliError::Io { denied: true, .. }
+        ));
+        assert!(matches!(
+            io_err(path, &Error::from(ErrorKind::NotFound)),
+            AirgapCliError::Io { denied: false, .. }
+        ));
+        assert!(matches!(
+            io_err(path, "permission denied"),
+            AirgapCliError::Io { denied: false, .. }
+        ));
+    }
+
+    #[test]
+    fn rewrap_and_artefact_read_errors_preserve_permission_denied() {
+        let denied = io_err(
+            Path::new("/keys/deployment-keys.json"),
+            &Error::from(ErrorKind::PermissionDenied),
+        );
+        assert!(matches!(
+            server_keys_store::with_rewrap_io_hint(denied, 7),
+            AirgapCliError::Io { denied: true, ref detail, .. } if detail.contains("version 7")
+        ));
+        let not_found = io_err(
+            Path::new("/keys/deployment-keys.json"),
+            &Error::from(ErrorKind::NotFound),
+        );
+        assert!(matches!(
+            server_keys_store::with_rewrap_io_hint(not_found, 7),
+            AirgapCliError::Io { denied: false, .. }
+        ));
+        assert!(matches!(
+            verify_artefact_refusal::refusal_for(&sigstore_verify::Error::ArtifactRead(
+                Error::from(ErrorKind::PermissionDenied),
+            )),
+            AirgapCliError::Io { denied: true, .. }
+        ));
+        assert!(matches!(
+            verify_artefact_refusal::refusal_for(&sigstore_verify::Error::ArtifactRead(
+                Error::from(ErrorKind::NotFound),
+            )),
+            AirgapCliError::Io { denied: false, .. }
+        ));
+    }
+}

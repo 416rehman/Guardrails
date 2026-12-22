@@ -44,6 +44,7 @@ mod floor_compiler;
 mod floor_grant_tests;
 mod grant_ops;
 mod grant_signer;
+mod install_mode;
 mod intel_packs;
 mod intel_packs_plan;
 mod ipc_server;

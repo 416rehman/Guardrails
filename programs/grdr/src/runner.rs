@@ -72,7 +72,7 @@ pub fn run_contained_command(
             allow_env,
             command,
         },
-        crate::check::active_default_profile(),
+        crate::cli_term::detect_wire_profile(),
     )
 }
 

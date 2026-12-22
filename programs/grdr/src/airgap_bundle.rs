@@ -31,6 +31,7 @@ use crate::airgap::airgap_policy::{
     collect_scoped_files, split_archive_to_parts, validate_dependencies_and_generate_notices,
     validate_real_dir,
 };
+use crate::airgap::io_err;
 use crate::airgap_limits::{airgap_limits, product_name};
 use crate::airgap_pack::read_verified_pack_files;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
@@ -142,11 +143,11 @@ fn stage_manifest(
     targets: &grdr_update::TargetsMetadata,
 ) -> Result<AirgapBuildOutcome, AirgapCliError> {
     let path = PathBuf::from(format!("{}.manifest.json", base.out.display()));
-    atomic_write_bytes(&path, manifest_bytes, false).map_err(|e| io_err(&path, &e.to_string()))?;
+    atomic_write_bytes(&path, manifest_bytes, false).map_err(|e| io_err(&path, &e))?;
     let targets_path = PathBuf::from(format!("{}.targets.json", base.out.display()));
     let targets_bytes = serde_json::to_vec_pretty(targets).map_err(bad_input)?;
     atomic_write_bytes(&targets_path, &targets_bytes, false)
-        .map_err(|e| io_err(&targets_path, &e.to_string()))?;
+        .map_err(|e| io_err(&targets_path, &e))?;
     Ok(AirgapBuildOutcome::Staged(StagedManifest {
         manifest_path: path.display().to_string(),
         manifest_sha256,
@@ -229,7 +230,7 @@ pub fn build_full_airgap_tar(
     for (target_path, maybe_file, class) in optional_files {
         if let Some(src) = maybe_file {
             let bytes = read_bounded_regular(src, airgap_limits()?.max_asset_file_bytes)
-                .map_err(|e| io_err(src, &e.to_string()))?;
+                .map_err(|e| io_err(src, &e))?;
             assets.push(AirgapArtifact {
                 path: target_path.into(),
                 bytes,
@@ -378,8 +379,7 @@ pub fn build_full_airgap_tar(
     ]);
     tar_entries.sort_by(|a, b| a.path.cmp(&b.path));
     let tar_bytes = encode_tar(&tar_entries).map_err(bad_input)?;
-    atomic_write_bytes(base.out, &tar_bytes, false)
-        .map_err(|e| io_err(base.out, &e.to_string()))?;
+    atomic_write_bytes(base.out, &tar_bytes, false).map_err(|e| io_err(base.out, &e))?;
 
     let (parts_manifest, parts_count) = match req.split_bytes {
         Some(chunk_bytes) => {
@@ -482,13 +482,6 @@ fn append_extended_meta(
         });
     }
     Ok(())
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
 }
 
 fn bad_input(err: impl ToString) -> AirgapCliError {

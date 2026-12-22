@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
+use crate::airgap::io_err;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
     append_regular_nofollow, atomic_write_bytes, ensure_safe_dir_all, path_exists_nofollow,
@@ -212,9 +213,9 @@ fn load_or_init_upload_state(
     total_entries: usize,
     now: Timestamp,
 ) -> Result<ResumableUploadState, AirgapCliError> {
-    if path_exists_nofollow(path).map_err(|e| io_err(path, &e.to_string()))? {
+    if path_exists_nofollow(path).map_err(|e| io_err(path, &e))? {
         let raw = read_bounded_regular(path, airgap_limits()?.max_resume_json_bytes)
-            .map_err(|e| io_err(path, &e.to_string()))?;
+            .map_err(|e| io_err(path, &e))?;
         let state: ResumableUploadState = serde_json::from_slice(&raw)
             .map_err(|e| AirgapCliError::InvalidInput(format!("corrupt upload session: {e}")))?;
         if state.session_id != session_id
@@ -241,7 +242,7 @@ fn load_or_init_upload_state(
 fn persist_upload_state(path: &Path, state: &ResumableUploadState) -> Result<(), AirgapCliError> {
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    atomic_write_bytes(path, &bytes, true).map_err(|e| io_err(path, &e.to_string()))
+    atomic_write_bytes(path, &bytes, true).map_err(|e| io_err(path, &e))
 }
 
 pub fn append_audit_entry(
@@ -249,17 +250,10 @@ pub fn append_audit_entry(
     entry: &ServerImportAuditEntry,
 ) -> Result<(), AirgapCliError> {
     if let Some(parent) = path.parent() {
-        ensure_safe_dir_all(parent, true).map_err(|e| io_err(parent, &e.to_string()))?;
+        ensure_safe_dir_all(parent, true).map_err(|e| io_err(parent, &e))?;
     }
     let mut line =
         serde_json::to_string(entry).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
     line.push('\n');
-    append_regular_nofollow(path, line.as_bytes()).map_err(|e| io_err(path, &e.to_string()))
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
+    append_regular_nofollow(path, line.as_bytes()).map_err(|e| io_err(path, &e))
 }

@@ -97,13 +97,13 @@ fn prepare_mirror_vouch_inputs(
 ) -> Result<PreparedMirrorVouch, AirgapCliError> {
     let limits = airgap_limits()?;
     let dep_raw = read_bounded_regular(&args.deployment_root, limits.max_ceremony_json_bytes)
-        .map_err(|e| io_err(&args.deployment_root, &e.to_string()))?;
+        .map_err(|e| io_err(&args.deployment_root, &e))?;
     let dep_root: SignedMetadata<RootMetadata> = serde_json::from_slice(&dep_raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid deployment root: {e}")))?;
     verify_root_self(&dep_root, now)?;
 
     let snap_raw = read_bounded_regular(&args.project_snapshot, limits.max_ceremony_json_bytes)
-        .map_err(|e| io_err(&args.project_snapshot, &e.to_string()))?;
+        .map_err(|e| io_err(&args.project_snapshot, &e))?;
     let snap: SignedMetadata<SnapshotMetadata> = serde_json::from_slice(&snap_raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid snapshot: {e}")))?;
     let valid_hours = resolve_vouch_hours(args.valid_hours)?;

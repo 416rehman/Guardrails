@@ -12,8 +12,12 @@ use serde::Deserialize;
 
 use crate::install_settings::{
     InstallEndpoints, InstallNetworkMode, InstallSettings, MAX_INSTALL_CONFIG_BYTES,
-    PROJECT_ROOT_FILENAME,
+    NetworkAllowPresence, UpdateSourcesPresence,
 };
+use crate::install_settings_env::PROJECT_ROOT_FILENAME;
+
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,6 +96,8 @@ struct RawUpdatesSection {
     consistent_snapshots: Option<bool>,
     #[serde(default)]
     sources: Option<Vec<String>>,
+    #[serde(default)]
+    root_fingerprint: Option<String>,
     #[serde(default)]
     project_root: Option<String>,
     #[serde(default)]
@@ -196,8 +202,10 @@ pub fn parse_install_toml_strict(raw: &str) -> Result<InstallSettings, String> {
         cfg.consistent_snapshots = updates.consistent_snapshots;
         if let Some(sources) = updates.sources {
             cfg.update_sources = validate_string_list("updates.sources", sources)?;
-            cfg.update_sources_set = true;
+            cfg.update_sources_presence = UpdateSourcesPresence::Explicit;
         }
+        cfg.updates_root_fingerprint =
+            clean_non_empty(updates.root_fingerprint).map(|fp| fp.to_ascii_lowercase());
         if let Some(root) = clean_non_empty(updates.project_root.or(updates.project_root_path)) {
             cfg.project_root_path = Some(parse_safe_path("updates.project_root", &root)?);
         }
@@ -247,7 +255,7 @@ pub fn parse_install_toml_strict(raw: &str) -> Result<InstallSettings, String> {
         }
         if let Some(allow) = network.allow {
             cfg.network_allow = validate_string_list("network.allow", allow)?;
-            cfg.network_allow_set = true;
+            cfg.network_allow_presence = NetworkAllowPresence::Explicit;
         }
     }
 
@@ -297,25 +305,14 @@ pub(crate) fn is_safe_path_str(raw: &str) -> bool {
 }
 
 pub(crate) fn is_existing_regular_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+    fs::symlink_metadata(path).is_ok_and(|meta| is_regular_non_symlink_meta(&meta))
 }
 
 pub(crate) fn is_existing_bounded_regular_file(path: &Path, max_bytes: u64) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return false;
-        }
-    }
-    meta.len() > 0 && meta.len() <= max_bytes
+    is_regular_non_symlink_meta(&meta) && meta.len() > 0 && meta.len() <= max_bytes
 }
 
 pub(crate) enum ReadDropin {
@@ -328,7 +325,7 @@ pub(crate) fn read_dropin_bounded_utf8(path: &Path, max_bytes: usize) -> ReadDro
     let Ok(meta) = fs::symlink_metadata(path) else {
         return ReadDropin::Missing;
     };
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if !is_regular_non_symlink_meta(&meta) {
         return ReadDropin::Missing;
     }
     let Ok(file) = fs::File::open(path) else {
@@ -350,6 +347,20 @@ pub(crate) fn read_dropin_bounded_utf8(path: &Path, max_bytes: usize) -> ReadDro
         Ok(text) => ReadDropin::Ok(text),
         Err(_) => ReadDropin::Invalid("config file is not valid UTF-8"),
     }
+}
+
+fn is_regular_non_symlink_meta(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    true
 }
 
 fn clean_non_empty(value: Option<String>) -> Option<String> {

@@ -449,6 +449,59 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn protected_daemon_writes_install_mode_record_and_status_reports_protected() {
+        let dir = private_ephemeral_base_dir().join(format!(
+            "grdr-daemon-prot-mode-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data_dir: PathBuf = dir.join("data");
+        let state_dir: PathBuf = dir.join("state");
+        let state = DaemonState::initialize_with_keystore(
+            data_dir,
+            state_dir.clone(),
+            InstallProfile::Protected,
+            crate::dir_guard::key_scope_for_profile(InstallProfile::User),
+            crate::dir_guard::DirTrust::UserOwned,
+            None,
+        )
+        .expect("Protected DaemonState init with user test dir trust");
+        let principal = default_principal();
+
+        let status_resp = dispatch_local_command(
+            &LocalRequestFrame {
+                request_id: "status-prot-1".into(),
+                kind: LocalCommandKind::Status as i32,
+                argument: String::new(),
+                payload: Vec::new(),
+                limit: 0,
+            },
+            &state,
+            false,
+            &principal,
+        );
+        assert!(status_resp.ok, "{status_resp:?}");
+        let doc: serde_json::Value =
+            serde_json::from_slice(&status_resp.payload).expect("status JSON");
+        assert_eq!(
+            doc.get("install_profile").and_then(|v| v.as_str()),
+            Some("protected")
+        );
+        assert_eq!(
+            doc.get("daemon_version").and_then(|v| v.as_str()),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+
+        let mode_raw =
+            std::fs::read(state_dir.join(grdr_model::enrolment::INSTALL_MODE_RECORD_FILE))
+                .expect("read protected install-mode.json");
+        let mode = grdr_wire::data_dirs::parse_install_mode_record(&mode_raw).expect("parse mode");
+        assert_eq!(mode.install_profile, InstallProfile::Protected);
+        assert_eq!(mode.device_id, state.device_id());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn privileged_local_dispatch_handles_status_discovery_grants_killswitch_and_history() {
         let dir = private_ephemeral_base_dir().join(format!(
             "grdr-daemon-dispatch-{}",
@@ -508,6 +561,23 @@ mod tests {
             doc.get("identity_signing_custody").and_then(|v| v.as_str()),
             Some("software-file")
         );
+        assert_eq!(
+            doc.get("install_profile").and_then(|v| v.as_str()),
+            Some("user")
+        );
+        assert_eq!(
+            doc.get("daemon_version").and_then(|v| v.as_str()),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        let mode_raw = std::fs::read(
+            dir.join("state")
+                .join(grdr_model::enrolment::INSTALL_MODE_RECORD_FILE),
+        )
+        .expect("read user install-mode.json");
+        let mode =
+            grdr_wire::data_dirs::parse_install_mode_record(&mode_raw).expect("parse user mode");
+        assert_eq!(mode.install_profile, InstallProfile::User);
+        assert_eq!(mode.device_id, state.device_id());
         let health = status_resp.health.as_ref().expect("status carries health");
         assert_eq!(
             health.daemon_version.as_deref(),
@@ -1779,6 +1849,181 @@ mod tests {
         assert_ne!(proxy_verdict.rule_id, "DAEMON-FAIL-CLOSED");
         assert!(!proxy_verdict.reason.contains("GRDR-DAEM-0022"));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handle_decide_frame_emits_ack_without_blocking_on_inner_mutex() {
+        use std::collections::VecDeque;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use grdr_wire::frame::{
+            IPC_WIRE_VERSION, IpcFrameError, decode_proto_payload, encode_proto_payload,
+        };
+        use grdr_wire::messages::{ChannelProfileKind, HelloFrame};
+        use grdr_wire::peer_auth::{
+            OsPeerClaims, Profile, ServerIdentityPolicy, UnixPeerClaims, accept,
+        };
+
+        struct ChannelPipe {
+            inbound: VecDeque<Vec<u8>>,
+            tx: mpsc::Sender<Vec<u8>>,
+        }
+
+        impl FrameStream for ChannelPipe {
+            fn send_frame_bytes(&mut self, payload: &[u8]) -> Result<(), IpcFrameError> {
+                self.tx
+                    .send(payload.to_vec())
+                    .map_err(|e| IpcFrameError::Io {
+                        detail: e.to_string(),
+                    })
+            }
+
+            fn recv_frame_bytes(&mut self, _max_bytes: usize) -> Result<Vec<u8>, IpcFrameError> {
+                self.inbound.pop_front().ok_or_else(|| IpcFrameError::Io {
+                    detail: "eof".to_owned(),
+                })
+            }
+        }
+
+        let root = private_ephemeral_base_dir().join(format!(
+            "grdr-ack-lockfree-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("daemon state");
+        let expected_epoch = state.current_epoch();
+
+        let encode = |frame: WireFrame| encode_proto_payload(&frame, 1_048_576).expect("encode");
+        let hello = encode(WireFrame::with_payload(
+            1,
+            1,
+            WirePayload::Hello(HelloFrame {
+                protocol_version: IPC_WIRE_VERSION,
+                service: EndpointServiceKind::Decide as i32,
+                profile: ChannelProfileKind::User as i32,
+                client_nonce: vec![0xCD; 24],
+                pid: 4242,
+                capabilities: vec![],
+            }),
+        ));
+        let hb = encode(WireFrame::with_payload(
+            1,
+            2,
+            WirePayload::Heartbeat(HeartbeatFrame {
+                seq: 7,
+                ..Default::default()
+            }),
+        ));
+        let decide = encode(WireFrame::with_payload(
+            1,
+            3,
+            WirePayload::DecideRequest(DecideRequestFrame {
+                request_id: "ack-while-locked".to_owned(),
+                session_id: "sess-ack-lock".to_owned(),
+                agent: "codex".to_owned(),
+                control_point: WireControlPoint::Hook as i32,
+                action_class: WireActionClass::FileRead as i32,
+                target: "/tmp/readme.md".to_owned(),
+                ..Default::default()
+            }),
+        ));
+        let (tx, rx) = mpsc::channel();
+        let pipe = ChannelPipe {
+            inbound: VecDeque::from([hello, hb, decide]),
+            tx,
+        };
+        let policy = ServerIdentityPolicy {
+            profile: Profile::User,
+            allowed_client_uids: vec![1000],
+            allowed_windows_sids: vec![],
+            minimum_integrity_rid: 0x2000,
+            reject_app_container: true,
+            require_start_time_before_connect: true,
+            require_open_as_self_pipe_check: false,
+            require_kernel_peer_token: true,
+        };
+        let claims = OsPeerClaims::Unix(UnixPeerClaims {
+            uid: 1000,
+            gid: 1000,
+            pid: Some(4242),
+            peer_started_at_ticks: Some(777),
+            has_pidfd: true,
+            local_peertoken_verified: false,
+            logon_session: None,
+        });
+        let (chan, _) = accept(pipe, &claims, 1_000, &policy)
+            .expect("accept")
+            .first_frame(
+                EndpointServiceKind::Decide,
+                "sha256:floor",
+                expected_epoch,
+                HandoverStage::Normal,
+                1_048_576,
+            )
+            .expect("handshake");
+        let client = authorize_client(
+            &chan,
+            EndpointServiceKind::Decide,
+            Some(777),
+            None,
+            None,
+            &state,
+        );
+
+        let held_guard = state.inner.lock().expect("hold inner mutex");
+        let worker_state = state.clone();
+        let worker = std::thread::spawn(move || {
+            handle_authenticated_client(
+                chan,
+                EndpointServiceKind::Decide,
+                &worker_state,
+                &AtomicBool::new(false),
+                client,
+            );
+        });
+
+        let ready_raw = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Ready frame");
+        let hb_raw = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Heartbeat reply");
+        let ack_raw = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("DecideAck while mutex held");
+        let ready = decode_proto_payload(&ready_raw, 1_048_576).expect("decode ready");
+        assert!(matches!(ready.payload, Some(WirePayload::Ready(_))));
+        let hb_frame = decode_proto_payload(&hb_raw, 1_048_576).expect("decode hb");
+        match hb_frame.payload {
+            Some(WirePayload::Heartbeat(frame)) => assert_eq!(frame.epoch, expected_epoch),
+            other => panic!("expected Heartbeat, got {other:?}"),
+        }
+        let ack_frame = decode_proto_payload(&ack_raw, 1_048_576).expect("decode ack");
+        match ack_frame.payload {
+            Some(WirePayload::DecideAck(ack)) => {
+                assert_eq!(ack.request_id, "ack-while-locked");
+                assert_eq!(ack.epoch, expected_epoch);
+            }
+            other => panic!("expected DecideAck, got {other:?}"),
+        }
+
+        drop(held_guard);
+        let verdict_raw = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("DecideVerdict after mutex released");
+        let verdict_frame = decode_proto_payload(&verdict_raw, 1_048_576).expect("decode verdict");
+        assert!(matches!(
+            verdict_frame.payload,
+            Some(WirePayload::DecideVerdict(_))
+        ));
+        worker.join().expect("join worker");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

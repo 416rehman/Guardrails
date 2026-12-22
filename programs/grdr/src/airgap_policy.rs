@@ -13,6 +13,7 @@ use grdr_update::{
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
+use crate::airgap::io_err;
 use crate::airgap_limits::{airgap_limits, product_name};
 use crate::fs_safe::{
     atomic_write_bytes, read_bounded_regular, reject_symlinks_on_existing_prefixes,
@@ -253,10 +254,10 @@ pub fn evaluate_openvex_exposure(doc: &OpenVexDocument, known_cves: &[&str]) -> 
 }
 
 pub fn validate_real_dir(dir: &Path, label: &str) -> Result<(), AirgapCliError> {
-    reject_symlinks_on_existing_prefixes(dir).map_err(|e| policy_io_err(dir, &e.to_string()))?;
-    let meta = fs::symlink_metadata(dir).map_err(|e| policy_io_err(dir, &e.to_string()))?;
+    reject_symlinks_on_existing_prefixes(dir).map_err(|e| io_err(dir, &e))?;
+    let meta = fs::symlink_metadata(dir).map_err(|e| io_err(dir, &e))?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(policy_io_err(
+        return Err(io_err(
             dir,
             &format!("{label} must be a real non-symlink directory"),
         ));
@@ -278,17 +279,17 @@ pub fn collect_scoped_files(
         ));
     }
     let mut children: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(|e| policy_io_err(dir, &e.to_string()))?
+        .map_err(|e| io_err(dir, &e))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| policy_io_err(dir, &e.to_string()))?
+        .map_err(|e| io_err(dir, &e))?
         .into_iter()
         .map(|e| e.path())
         .collect();
     children.sort();
     for path in children {
-        let meta = fs::symlink_metadata(&path).map_err(|e| policy_io_err(&path, &e.to_string()))?;
+        let meta = fs::symlink_metadata(&path).map_err(|e| io_err(&path, &e))?;
         if meta.file_type().is_symlink() {
-            return Err(policy_io_err(
+            return Err(io_err(
                 &path,
                 "symlinks forbidden in bundle source directories",
             ));
@@ -304,7 +305,7 @@ pub fn collect_scoped_files(
             }
             let rel = path
                 .strip_prefix(root)
-                .map_err(|e| policy_io_err(&path, &e.to_string()))?;
+                .map_err(|e| io_err(&path, &e.to_string()))?;
             let rel_posix = format!("{prefix}/{}", rel.to_string_lossy().replace('\\', "/"));
             if !target_matches_platforms(&rel_posix, platforms) {
                 continue;
@@ -312,7 +313,7 @@ pub fn collect_scoped_files(
             validate_archive_rel_path(&rel_posix)
                 .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
             let bytes = read_bounded_regular(&path, limits.max_asset_file_bytes)
-                .map_err(|e| policy_io_err(&path, &e.to_string()))?;
+                .map_err(|e| io_err(&path, &e))?;
             out.push(AirgapArtifact {
                 path: rel_posix,
                 bytes,
@@ -320,13 +321,6 @@ pub fn collect_scoped_files(
         }
     }
     Ok(())
-}
-
-fn policy_io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
 }
 
 #[path = "airgap_policy_parts.rs"]

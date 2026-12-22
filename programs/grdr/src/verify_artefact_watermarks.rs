@@ -12,6 +12,18 @@ const DESIGNATED_TRUSTED_ROOT_PATHS: &[&str] = &[
     "meta/sigstore-trusted-root.json",
 ];
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ArtefactTufWatermarks {
+    pub(super) root_version: u64,
+    pub(super) root_fingerprint: String,
+    #[serde(default)]
+    pub(super) roles: BTreeMap<TufRole, RootKeyRole>,
+    pub(super) timestamp_version: u64,
+    pub(super) snapshot_version: u64,
+    #[serde(default)]
+    pub(crate) role_versions: BTreeMap<TufRole, u64>,
+}
+
 pub fn trusted_root_is_pinned_by_targets(
     targets: &SignedMetadata<TargetsMetadata>,
     trusted_root_sha256: &str,
@@ -30,18 +42,6 @@ pub fn trusted_root_is_pinned_by_targets(
                 && constant_time_eq(d.sha256.as_bytes(), trusted_root_sha256.as_bytes())
         })
     })
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(super) struct ArtefactTufWatermarks {
-    pub(super) root_version: u64,
-    pub(super) root_fingerprint: String,
-    #[serde(default)]
-    pub(super) roles: BTreeMap<TufRole, RootKeyRole>,
-    pub(super) timestamp_version: u64,
-    pub(super) snapshot_version: u64,
-    #[serde(default)]
-    pub(super) role_versions: BTreeMap<TufRole, u64>,
 }
 
 fn role_label(role: TufRole) -> &'static str {
@@ -65,18 +65,19 @@ fn role_label(role: TufRole) -> &'static str {
     }
 }
 
-pub(super) fn load_watermarks(state_dir: &Path) -> Result<ArtefactTufWatermarks, AirgapCliError> {
+pub(crate) fn load_watermarks(state_dir: &Path) -> Result<ArtefactTufWatermarks, AirgapCliError> {
     let p = state_dir.join(WATERMARK_FILE);
     if !path_exists_nofollow(&p).map_err(|e| AirgapCliError::Io {
         path: p.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })? {
         return Ok(ArtefactTufWatermarks::default());
     }
     read_json_meta(&p, "TUF artefact watermarks")
 }
 
-pub(super) fn check_watermarks(
+pub(crate) fn check_watermarks(
     wm: &ArtefactTufWatermarks,
     root: &PinnedTufRoot,
     ts: &SignedMetadata<TimestampMetadata>,
@@ -131,6 +132,7 @@ pub(super) fn check_watermarks(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn persist_watermarks(
     state_dir: &Path,
     root: &PinnedTufRoot,
@@ -138,16 +140,32 @@ pub(super) fn persist_watermarks(
     snap: &SignedMetadata<SnapshotMetadata>,
     targets: &SignedMetadata<TargetsMetadata>,
 ) -> Result<(), AirgapCliError> {
+    persist_watermarks_with_binaries(state_dir, root, ts, snap, targets, None)
+}
+
+pub(super) fn persist_watermarks_with_binaries(
+    state_dir: &Path,
+    root: &PinnedTufRoot,
+    ts: &SignedMetadata<TimestampMetadata>,
+    snap: &SignedMetadata<SnapshotMetadata>,
+    targets: &SignedMetadata<TargetsMetadata>,
+    binaries: Option<&SignedMetadata<TargetsMetadata>>,
+) -> Result<(), AirgapCliError> {
     ensure_safe_dir_all(state_dir, true).map_err(|e| AirgapCliError::Io {
         path: state_dir.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })?;
     let _lock = acquire_state_dir_lock(state_dir).map_err(|e| AirgapCliError::Io {
         path: state_dir.display().to_string(),
         detail: e.to_string(),
+        denied: crate::fs_safe::IoCause::is_permission_denied(&e),
     })?;
     let mut wm = load_watermarks(state_dir)?;
     check_watermarks(&wm, root, ts, snap, targets)?;
+    if let Some(bin) = binaries {
+        check_watermarks(&wm, root, ts, snap, bin)?;
+    }
     if root.metadata.signed.version > wm.root_version {
         let reset = roles_to_reset(&wm.roles, &root.metadata.signed.roles);
         for role in reset {
@@ -161,12 +179,16 @@ pub(super) fn persist_watermarks(
     wm.snapshot_version = snap.signed.version;
     wm.role_versions
         .insert(targets.signed.role, targets.signed.version);
+    if let Some(bin) = binaries {
+        wm.role_versions.insert(bin.signed.role, bin.signed.version);
+    }
     let bytes =
         serde_json::to_vec_pretty(&wm).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
     atomic_write_bytes(&state_dir.join(WATERMARK_FILE), &bytes, true).map_err(|e| {
         AirgapCliError::Io {
             path: state_dir.display().to_string(),
             detail: e.to_string(),
+            denied: crate::fs_safe::IoCause::is_permission_denied(&e),
         }
     })
 }

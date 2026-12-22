@@ -30,6 +30,7 @@ Contributors changing behaviour, integrators reading the API, and operators who 
 | `install.schema.json` | The install settings file (`install.toml`, schema `grdr.install.v1alpha1`) that a silent install carries: profile, update authority, the server to join and where its one-time credential is, update policy and network policy. A test holds it to the keys `grdr_wire::install_file::InstallFile` reads and writes |
 | `defaults.toml` | Starting defaults for install profile, capture level, retention periods, privacy profile, network mode, baseline rules and deployment keys, plus option catalogues and override layer precedence |
 | `server-boot.toml` | Default server boot configuration keys and their environment variable overrides, shared by `grdr-server`, `grdr server preflight`, and every install shape |
+| `package-arch.toml` | The CPU architecture families and the spellings a release package file name uses for each, read by `grdr protect` |
 | `architecture.toml` | Which crate sits in which layer, and which layer may depend on which |
 | `surfaces.toml` | The stability of each public crate and interface (all `experimental` today except one `internal`) |
 | `support.toml` | The support promise: supported operating systems, Kubernetes, databases, buses and object stores, and the compatibility matrix |

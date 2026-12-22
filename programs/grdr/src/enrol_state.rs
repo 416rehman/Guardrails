@@ -5,22 +5,14 @@
 
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-use grdr_model::InstallProfile;
-#[cfg(test)]
-use grdr_model::enrolment::{CaptureLevel, LOCAL_ORG_ID};
 use grdr_model::enrolment::{DeviceLifecycleState, ENROLMENT_RECORD_FILE};
 use grdr_model::enrolment_seal::SignedEnrolmentRecord;
 use grdr_wire::data_dirs::data_dirs;
 use grdr_wire::limits::EmbeddedLimits;
-use jiff::Timestamp;
 
 use crate::brand::cli_limits;
-use crate::check::active_default_profile;
-use crate::enrol::EnrolCliError;
+use crate::enrol::{CODE_ENROL_PROTECT_VERIFY, EnrolCliError};
 use crate::fs_safe::read_bounded_utf8;
-
-const LOCAL_AUDIT_FILE_NAME: &str = "audit.log.jsonl";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnrolmentRootPins {
@@ -32,19 +24,53 @@ fn limits() -> Result<EmbeddedLimits, EnrolCliError> {
     cli_limits().map_err(EnrolCliError::Invalid)
 }
 
-pub fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
-    let dir = match override_dir {
-        Some(d) => d.to_path_buf(),
-        None => {
-            data_dirs(active_default_profile())
-                .ok_or_else(|| {
-                    EnrolCliError::Invalid("brand manifest names no data directory".to_owned())
-                })?
-                .state_dir
+fn pick_state_dir_for_profile(
+    profile: grdr_wire::peer_auth::Profile,
+    override_dir: Option<&Path>,
+) -> Result<PathBuf, EnrolCliError> {
+    match override_dir {
+        Some(d) => {
+            if d.as_os_str().is_empty() {
+                return Err(EnrolCliError::Invalid(
+                    "--state-dir must not be empty".to_owned(),
+                ));
+            }
+            Ok(d.to_path_buf())
         }
-    };
-    crate::fs_safe::ensure_private_target_dir(&dir).map_err(|e| io_err(&dir, &e.to_string()))?;
+        None => Ok(data_dirs(profile)
+            .ok_or_else(|| {
+                EnrolCliError::Invalid("brand manifest names no data directory".to_owned())
+            })?
+            .state_dir),
+    }
+}
+
+fn pick_state_dir_path(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
+    pick_state_dir_for_profile(crate::cli_term::detect_wire_profile(), override_dir)
+}
+
+pub fn resolve_state_dir(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
+    let dir = pick_state_dir_path(override_dir)?;
+    crate::fs_safe::ensure_private_target_dir(&dir).map_err(|e| map_fs_safe_err(&dir, e))?;
     Ok(dir)
+}
+
+pub fn resolve_state_dir_readonly(override_dir: Option<&Path>) -> Result<PathBuf, EnrolCliError> {
+    let dir = pick_state_dir_path(override_dir)?;
+    crate::fs_safe::reject_symlinks_on_existing_prefixes(&dir)
+        .map_err(|e| map_fs_safe_err(&dir, e))?;
+    Ok(dir)
+}
+
+fn count_local_audit_entries(dir: &Path) -> usize {
+    let path = dir.join("audit.log.jsonl");
+    let Some(cap) = limits().ok().map(|l| l.enrolment_audit_scan_max_bytes) else {
+        return 0;
+    };
+    let Ok(raw) = read_bounded_utf8(&path, cap) else {
+        return 0;
+    };
+    raw.lines().filter(|l| !l.trim().is_empty()).count()
 }
 
 pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliError> {
@@ -58,28 +84,26 @@ pub fn load_or_init_state(dir: &Path) -> Result<DeviceLifecycleState, EnrolCliEr
                 ));
             }
             let raw = read_bounded_utf8(&path, limits()?.enrolment_record_max_bytes)
-                .map_err(|e| io_err(&path, &e.to_string()))?;
+                .map_err(|e| io_err(&path, &e))?;
             SignedEnrolmentRecord::extract_record(raw.as_bytes()).map_err(EnrolCliError::Invalid)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let defaults = grdr_wire::defaults::load_effective_defaults_for_state_dir(Some(dir))
                 .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
-            let profile =
-                grdr_wire::defaults::parse_install_profile(&defaults.config.install.profile)
-                    .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
+            let _ = grdr_wire::defaults::parse_install_profile(&defaults.config.install.profile)
+                .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
             let capture_level = grdr_wire::defaults::parse_endpoint_capture_level(
                 &defaults.config.capture.endpoint_level,
             )
             .map_err(|err| EnrolCliError::Invalid(err.to_string()))?;
             Ok(DeviceLifecycleState::Standalone {
-                profile,
                 capture_level,
                 local_org_id: defaults.config.install.local_org_id,
                 history_preserved_entries: count_local_audit_entries(dir),
-                updated_at: Timestamp::now(),
+                updated_at: jiff::Timestamp::now(),
             })
         }
-        Err(e) => Err(io_err(&path, &e.to_string())),
+        Err(e) => Err(io_err(&path, &e)),
     }
 }
 
@@ -94,7 +118,7 @@ pub fn load_enrolment_root_pins(state_dir: &Path) -> Result<EnrolmentRootPins, E
                 ));
             }
             let raw = read_bounded_utf8(&path, limits()?.enrolment_record_max_bytes)
-                .map_err(|e| io_err(&path, &e.to_string()))?;
+                .map_err(|e| map_fs_safe_err(&path, e))?;
             let state = SignedEnrolmentRecord::extract_record(raw.as_bytes()).map_err(|e| {
                 EnrolCliError::Invalid(format!("corrupt enrolment state `{}`: {e}", path.display()))
             })?;
@@ -112,12 +136,18 @@ pub fn load_enrolment_root_pins(state_dir: &Path) -> Result<EnrolmentRootPins, E
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(EnrolmentRootPins::default()),
-        Err(err) => Err(io_err(&path, &err.to_string())),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(EnrolCliError::ProtectRefused {
+                code: CODE_ENROL_PROTECT_VERIFY,
+                detail: format!("permission denied reading `{}`: {err}", path.display()),
+            })
+        }
+        Err(err) => Err(io_err(&path, &err)),
     }
 }
 
 pub fn load_enrolled_server(state_dir: Option<&Path>) -> Option<String> {
-    let dir = resolve_state_dir(state_dir).ok()?;
+    let dir = resolve_state_dir_readonly(state_dir).ok()?;
     let path = dir.join(ENROLMENT_RECORD_FILE);
     let raw = read_bounded_utf8(&path, limits().ok()?.enrolment_record_max_bytes).ok()?;
     match SignedEnrolmentRecord::extract_record(raw.as_bytes()).ok()? {
@@ -126,15 +156,22 @@ pub fn load_enrolled_server(state_dir: Option<&Path>) -> Option<String> {
     }
 }
 
-pub fn count_local_audit_entries(dir: &Path) -> usize {
-    let path = dir.join(LOCAL_AUDIT_FILE_NAME);
-    let Some(cap) = limits().ok().map(|l| l.enrolment_audit_scan_max_bytes) else {
-        return 0;
-    };
-    let Ok(raw) = read_bounded_utf8(&path, cap) else {
-        return 0;
-    };
-    raw.lines().filter(|l| !l.trim().is_empty()).count()
+fn map_fs_safe_err(path: &Path, err: crate::fs_safe::FsSafeError) -> EnrolCliError {
+    if crate::fs_safe::IoCause::is_permission_denied(&err) {
+        return EnrolCliError::ProtectRefused {
+            code: CODE_ENROL_PROTECT_VERIFY,
+            detail: err.to_string(),
+        };
+    }
+    io_err(path, &err)
+}
+
+fn io_err<C: crate::fs_safe::IoCause + ?Sized>(path: &Path, cause: &C) -> EnrolCliError {
+    EnrolCliError::Io {
+        path: path.display().to_string(),
+        detail: cause.to_string(),
+        denied: cause.is_permission_denied(),
+    }
 }
 
 /// Writes the record the service keeps after a join, for tests of readers of that record.
@@ -144,9 +181,11 @@ pub fn write_enrolled_record_for_tests(
     project_root_fingerprint: Option<&str>,
     deployment_root_fingerprint: Option<&str>,
 ) {
+    use grdr_model::enrolment::{CaptureLevel, LOCAL_ORG_ID};
+    use jiff::Timestamp;
+
     let record = DeviceLifecycleState::Enrolled {
         server_url: "https://server.airgap.test:8443".into(),
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: LOCAL_ORG_ID.into(),
         server_org_id: "org-default".into(),
@@ -170,12 +209,6 @@ pub fn write_enrolled_record_for_tests(
     );
 }
 
-fn io_err(path: &Path, detail: &str) -> EnrolCliError {
-    EnrolCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,12 +230,10 @@ mod tests {
         let state = load_or_init_state(&dir).expect("load state with override");
         match state {
             DeviceLifecycleState::Standalone {
-                profile,
                 capture_level,
                 local_org_id,
                 ..
             } => {
-                assert_eq!(profile, grdr_model::InstallProfile::Protected);
                 assert_eq!(
                     capture_level,
                     grdr_model::enrolment::CaptureLevel::Structural
@@ -212,5 +243,44 @@ mod tests {
             other => panic!("expected standalone state, got {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn readonly_state_dir_skips_creation_and_allows_relative_path() {
+        let rel = std::path::PathBuf::from(format!(
+            "rel-readonly-state-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        assert!(!rel.exists());
+        let resolved = resolve_state_dir_readonly(Some(&rel))
+            .expect("read-only resolution must allow absent relative path");
+        assert_eq!(resolved, rel);
+        assert!(
+            !rel.exists(),
+            "resolve_state_dir_readonly must not create absent state_dir"
+        );
+        let pins = load_enrolment_root_pins(&resolved)
+            .expect("absent state_dir yields empty pins cleanly");
+        assert!(pins.project_root_fingerprint.is_none());
+        assert!(pins.deployment_root_fingerprint.is_none());
+
+        let parent_escape = std::path::Path::new("bad/../state");
+        assert!(matches!(
+            resolve_state_dir_readonly(Some(parent_escape)),
+            Err(EnrolCliError::Io { .. })
+        ));
+        assert!(matches!(
+            resolve_state_dir_readonly(Some(std::path::Path::new(""))),
+            Err(EnrolCliError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn default_state_dir_resolution_separates_user_and_protected_profiles() {
+        let user_dir =
+            pick_state_dir_for_profile(grdr_wire::peer_auth::Profile::User, None).expect("user");
+        let prot_dir = pick_state_dir_for_profile(grdr_wire::peer_auth::Profile::Protected, None)
+            .expect("protected");
+        assert_ne!(user_dir, prot_dir);
     }
 }

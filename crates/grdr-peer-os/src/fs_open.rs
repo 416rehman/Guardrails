@@ -13,6 +13,7 @@ pub use crate::fs_open_trust::{
     verify_open_dir_trust, verify_open_file_trust, verify_open_private_file,
     verify_open_private_file_for_profile,
 };
+pub use crate::install_profile::protected_endpoint_or_service_present;
 
 #[cfg(windows)]
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -245,6 +246,38 @@ pub fn check_no_ancestor_symlinks(path: &Path) -> Result<(), PeerError> {
         }
     }
     Ok(())
+}
+
+/// Reads up to `max_bytes` from `path` after verifying ancestry, parent directory trust,
+/// nofollow open, and file owner/ACL trust for `protected`.
+pub fn read_trusted_file_bounded(
+    path: &Path,
+    protected: bool,
+    max_bytes: u64,
+) -> Result<Vec<u8>, PeerError> {
+    use std::io::Read as _;
+
+    check_no_ancestor_symlinks(path)?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let dir_handle = open_nofollow_dir(parent)?;
+        verify_open_dir_trust(&dir_handle, parent, protected)?;
+    }
+    let file = open_nofollow_file(path, OpenNofollowAccess::ReadOnly, 0)?;
+    verify_open_file_trust(&file, protected)?;
+    let mut out = Vec::new();
+    let cap = max_bytes.saturating_add(1);
+    file.take(cap)
+        .read_to_end(&mut out)
+        .map_err(|e| PeerError::PathUnsafe(format!("read {} failed: {e}", path.display())))?;
+    if u64::try_from(out.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(PeerError::PathUnsafe(format!(
+            "file {} exceeds {max_bytes} byte limit",
+            path.display()
+        )));
+    }
+    Ok(out)
 }
 
 pub fn create_private_dir_all(dir: &Path) -> Result<File, PeerError> {
@@ -519,19 +552,15 @@ pub fn resolve_pinned_posix_binary(candidates: &[&str]) -> Option<std::path::Pat
     })
 }
 
-#[cfg(all(test, unix))]
-mod pinned_tests {
+#[cfg(test)]
+mod dir_trust_tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_missing_binary_is_not_resolved() {
         assert!(resolve_pinned_posix_binary(&["/nonexistent/grdr-helper"]).is_none());
     }
-}
-
-#[cfg(test)]
-mod dir_trust_tests {
-    use super::*;
 
     fn private_base_dir() -> std::path::PathBuf {
         #[cfg(unix)]

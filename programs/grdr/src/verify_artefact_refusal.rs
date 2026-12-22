@@ -123,6 +123,7 @@ pub fn refusal_for(error: &Error) -> AirgapCliError {
         Error::ArtifactRead(io) => AirgapCliError::Io {
             path: "artefact".into(),
             detail: terminal_safe(&io.to_string()),
+            denied: io.kind() == std::io::ErrorKind::PermissionDenied,
         },
         other => SigstoreRefusal::of(other).refuse(other),
     }

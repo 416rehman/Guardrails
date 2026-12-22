@@ -10,6 +10,10 @@ privilege = "privileged"
 surface = "internal"
 renders = "none"
 
+[features]
+default = []
+install-profile-detect = ["grdr-wire/json-envelope"]
+
 [dependencies]
 base64 = { workspace = true }
 grdr-crypto = { workspace = true }

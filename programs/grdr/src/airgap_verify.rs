@@ -16,6 +16,7 @@ use crate::airgap::airgap_policy::{
     BundleTransferKind, ExtendedBundleDescriptor, PATH_BUNDLE_EXTENDED, reassemble_verified_parts,
 };
 use crate::airgap::airgap_state::parse_bundle_semver;
+use crate::airgap::io_err;
 use crate::airgap_bundle::{
     OCI_LAYOUT_BYTES, PATH_INDEX_JSON, PATH_MANIFEST_DSSE, PATH_MANIFEST_JSON, PATH_NOTICES,
     PATH_OCI_LAYOUT, PATH_PROJECT_ROOT, PATH_TERMS, PATH_TUF_SNAPSHOT, PATH_TUF_TARGETS,
@@ -148,7 +149,7 @@ pub fn read_root_metadata_file(
     path: &Path,
 ) -> Result<SignedMetadata<RootMetadata>, AirgapCliError> {
     let raw = read_bounded_regular(path, airgap_limits()?.max_root_metadata_bytes)
-        .map_err(|e| io_err(path, &e.to_string()))?;
+        .map_err(|e| io_err(path, &e))?;
     serde_json::from_slice(&raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid root metadata: {e}")).into())
 }
@@ -337,7 +338,7 @@ pub fn extract_verified_artifacts(
     dest: &Path,
     artifacts: &[AirgapArtifact],
 ) -> Result<(), AirgapCliError> {
-    ensure_safe_dir_all(dest, false).map_err(|e| io_err(dest, &e.to_string()))?;
+    ensure_safe_dir_all(dest, false).map_err(|e| io_err(dest, &e))?;
     let mut staged_targets = Vec::with_capacity(artifacts.len());
     for item in artifacts {
         validate_archive_rel_path(&item.path)
@@ -346,12 +347,11 @@ pub fn extract_verified_artifacts(
             .path
             .split('/')
             .fold(dest.to_path_buf(), |acc, s| acc.join(s));
-        reject_symlinks_on_existing_prefixes(&target)
-            .map_err(|e| io_err(&target, &e.to_string()))?;
+        reject_symlinks_on_existing_prefixes(&target).map_err(|e| io_err(&target, &e))?;
         staged_targets.push((target, &item.bytes));
     }
     for (target, bytes) in staged_targets {
-        atomic_write_bytes(&target, bytes, false).map_err(|e| io_err(&target, &e.to_string()))?;
+        atomic_write_bytes(&target, bytes, false).map_err(|e| io_err(&target, &e))?;
     }
     Ok(())
 }
@@ -363,7 +363,7 @@ pub fn load_yanks_for_verify(
     let mut yanks = Vec::new();
     if let Some(dir) = state_dir {
         let state_yanks = dir.join(STATE_YANKS_FILE);
-        if path_exists_nofollow(&state_yanks).map_err(|e| io_err(&state_yanks, &e.to_string()))? {
+        if path_exists_nofollow(&state_yanks).map_err(|e| io_err(&state_yanks, &e))? {
             yanks.extend(read_yanks_file(&state_yanks)?);
         }
     }
@@ -375,7 +375,7 @@ pub fn load_yanks_for_verify(
 
 fn read_yanks_file(path: &Path) -> Result<Vec<YankRecord>, AirgapCliError> {
     let raw = read_bounded_regular(path, airgap_limits()?.max_state_json_bytes)
-        .map_err(|e| io_err(path, &e.to_string()))?;
+        .map_err(|e| io_err(path, &e))?;
     serde_json::from_slice(&raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid yanks JSON: {e}")).into())
 }
@@ -415,11 +415,4 @@ pub fn check_yank_slice(
         }
     }
     Ok(())
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
 }

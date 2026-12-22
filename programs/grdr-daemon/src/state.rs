@@ -256,6 +256,14 @@ impl DaemonState {
             ),
             None => (DaemonLifecycle::Healthy, String::new()),
         };
+        let require_priv_owner = matches!(dir_trust, crate::dir_guard::DirTrust::PrivilegedOwned);
+        let _ = crate::install_mode::write_install_mode_record(
+            &state_dir,
+            profile,
+            &device_id,
+            require_priv_owner,
+        )
+        .map_err(|e| format!("write install-mode record: {e}"))?;
         let update_env = crate::managed_config::resolve_managed_update_environment(
             profile, &data_dir, &state_dir, None,
         )
@@ -430,10 +438,11 @@ impl DaemonState {
             return Err(reason);
         }
         let now_ts = now_wall_checked()?;
-        guard.epoch = guard
+        let next_epoch = guard
             .local_store
             .advance_epoch()
             .map_err(|e| format!("advance daemon epoch: {e}"))?;
+        guard.epoch = next_epoch;
         let next_floor = CompiledFloorCache::compile_and_write(
             &guard.packs,
             &guard.prior_floor_rules,
@@ -868,6 +877,37 @@ mod tests {
             "secondary child fault must never mask recovery reason: {}",
             summary_after_child.degraded_reason
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn current_epoch_tracks_init_advance_and_restore() {
+        let root = crate::dir_guard::private_ephemeral_base_dir().join(format!(
+            "grdr-state-epoch-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = DaemonState::initialize_unprivileged_for_test(
+            root.join("data"),
+            root.join("state"),
+            InstallProfile::User,
+        )
+        .expect("init state");
+        let initial = state.inner.lock().unwrap().epoch;
+        assert_eq!(state.current_epoch(), initial);
+
+        state.recompile_floor(None).expect("recompile floor");
+        let advanced = state.inner.lock().unwrap().epoch;
+        assert!(advanced > initial);
+        assert_eq!(state.current_epoch(), advanced);
+
+        let err = state
+            .set_rule_mode("nonexistent.rule", grdr_model::Mode::Block, None)
+            .expect_err("unknown rule must fail and restore");
+        assert!(!err.is_empty());
+        assert_eq!(state.inner.lock().unwrap().epoch, advanced);
+        assert_eq!(state.current_epoch(), advanced);
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -11,8 +11,6 @@ use std::time::{Duration, Instant};
 use grdr_ipc_os::LocalEndpointAddress;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::{BRAND_NAME, BRAND_SHORT_NAME};
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-use grdr_wire::data_dirs::{DataDirs, DirEnv, resolve_data_dirs};
 #[cfg(unix)]
 use grdr_wire::endpoint::PathExpectation;
 use grdr_wire::endpoint::{EndpointOverrides, PlatformKind, resolve_endpoint};
@@ -59,10 +57,6 @@ pub(crate) struct BrandPaths {
     pub(crate) linux_systemd_unit_prefix: &'static str,
     #[cfg(windows)]
     pub(crate) scm_service_names: Vec<String>,
-    #[cfg(any(target_os = "linux", test))]
-    pub(crate) linux_protected_dirs: [PathBuf; 2],
-    #[cfg(target_os = "macos")]
-    pub(crate) macos_protected_dirs: [PathBuf; 2],
 }
 
 impl IpcCallError {
@@ -111,21 +105,9 @@ pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
         ));
     }
 
-    #[cfg(any(target_os = "linux", test))]
-    let short_lower = short_name.to_ascii_lowercase();
     #[cfg(windows)]
     let scm_service_names = grdr_wire::windows_identity::declared_scm_probe_names()
         .map_err(|err| format!("GRDR-CLI-0001: {err}"))?;
-    #[cfg(any(target_os = "linux", test))]
-    let linux_protected_dirs = [
-        PathBuf::from(format!("/run/{short_lower}")),
-        protected_dirs(PlatformKind::Linux)?.state_dir,
-    ];
-    #[cfg(target_os = "macos")]
-    let macos_protected_dirs = {
-        let data_dir = protected_dirs(PlatformKind::MacOs)?.data_dir;
-        [data_dir.clone(), data_dir.join("run")]
-    };
 
     Ok(BrandPaths {
         namespace,
@@ -143,24 +125,7 @@ pub(crate) fn brand_paths() -> Result<BrandPaths, String> {
         linux_systemd_unit_prefix,
         #[cfg(windows)]
         scm_service_names,
-        #[cfg(any(target_os = "linux", test))]
-        linux_protected_dirs,
-        #[cfg(target_os = "macos")]
-        macos_protected_dirs,
     })
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-fn protected_dirs(platform: PlatformKind) -> Result<DataDirs, String> {
-    let names = grdr_schema::brand::embedded()
-        .map_err(|err| format!("GRDR-CLI-0001: {err}"))?
-        .data_dirs();
-    Ok(resolve_data_dirs(
-        Profile::Protected,
-        platform,
-        &DirEnv::default(),
-        &names,
-    ))
 }
 
 pub(crate) fn cli_limits() -> Result<EmbeddedLimits, String> {
@@ -496,14 +461,6 @@ mod tests {
     fn resolves_brand_paths_and_embedded_limits_without_fallbacks() {
         let paths = brand_paths().expect("embedded brand paths must load cleanly");
         assert_eq!(paths.short_name, BRAND_SHORT_NAME);
-        assert_eq!(
-            paths.linux_protected_dirs[0],
-            PathBuf::from("/run/guardrails")
-        );
-        assert_eq!(
-            paths.linux_protected_dirs[1],
-            PathBuf::from("/var/lib/grdr/state")
-        );
 
         let limits = cli_limits().expect("embedded limits.toml must load cleanly");
         assert!(limits.max_frame_bytes >= 65_536);

@@ -1186,14 +1186,17 @@ fn confirm_requires_https_for_remote_origins_and_classifies_transient_errors() {
     assert!(is_transient_origin_error(&AirgapCliError::Io {
         path: "https://mirror.example/tuf/timestamp.json".into(),
         detail: "unexpected HTTP status 503 Service Unavailable".into(),
+        denied: false,
     }));
     assert!(is_transient_origin_error(&AirgapCliError::Io {
         path: "https://mirror.example/tuf/timestamp.json".into(),
         detail: "DNS resolution failed for `mirror.example`: temporary failure".into(),
+        denied: false,
     }));
     assert!(!is_transient_origin_error(&AirgapCliError::Io {
         path: "https://mirror.example/tuf/timestamp.json".into(),
         detail: "unexpected HTTP status 403 Forbidden".into(),
+        denied: false,
     }));
     assert!(!is_transient_origin_error(&AirgapCliError::InvalidInput(
         "SSRF guard".into()

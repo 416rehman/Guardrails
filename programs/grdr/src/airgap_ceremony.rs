@@ -20,6 +20,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_custody::{HeldKey, KeyHolder, RootAccess};
 use crate::airgap::airgap_state::validate_safe_path_segment;
+pub(crate) use crate::airgap::io_err;
 use crate::airgap::server_keys::{KeyStore, KeysBackendArgs, check_ceremony_id};
 use crate::airgap::server_keys_cli::{OnlineKeySummary, OnlineKeysFile};
 use crate::airgap_limits::{airgap_limits, resolve_root_expires_days};
@@ -206,9 +207,9 @@ fn validate_place_args(args: &KeysCeremonyArgs) -> Result<&PathBuf, AirgapCliErr
             "`--out` cannot be empty".into(),
         ));
     }
-    reject_symlinks_on_existing_prefixes(out).map_err(|e| io_err(out, &e.to_string()))?;
-    if path_exists_nofollow(out).map_err(|e| io_err(out, &e.to_string()))?
-        && !is_regular_file_nofollow(out).map_err(|e| io_err(out, &e.to_string()))?
+    reject_symlinks_on_existing_prefixes(out).map_err(|e| io_err(out, &e))?;
+    if path_exists_nofollow(out).map_err(|e| io_err(out, &e))?
+        && !is_regular_file_nofollow(out).map_err(|e| io_err(out, &e))?
     {
         return Err(io_err(out, "output path must be a regular file"));
     }
@@ -245,7 +246,7 @@ pub fn run_contribute(
     }
     let key_dir = KeysCeremonyArgs::required(&args.key_dir, "--key-dir", phase)?;
     let out = KeysCeremonyArgs::required(&args.out, "--out", phase)?;
-    ensure_safe_dir_all(key_dir, true).map_err(|e| io_err(key_dir, &e.to_string()))?;
+    ensure_safe_dir_all(key_dir, true).map_err(|e| io_err(key_dir, &e))?;
     holder.refuse_shared_directory(&holder.key_path(key_dir, role))?;
     let held = holder.load_or_create(key_dir, role)?;
     let contribution = contribute_with_custody(
@@ -430,7 +431,7 @@ fn run_combine(args: &KeysCeremonyArgs) -> Result<CeremonyOutcome, AirgapCliErro
         .map(|p| read_json(p, max))
         .collect::<Result<_, _>>()?;
     let bundle = combine_draft(&draft, &signatures, Timestamp::now())?;
-    ensure_safe_dir_all(out_dir, false).map_err(|e| io_err(out_dir, &e.to_string()))?;
+    ensure_safe_dir_all(out_dir, false).map_err(|e| io_err(out_dir, &e))?;
     write_json_pretty(&out_dir.join("1.root.json"), &bundle.signed_root)?;
     write_json_pretty(
         &out_dir.join("ceremony-transcript.json"),
@@ -548,7 +549,7 @@ const fn ceremony_root_kind(kind: CeremonyKindCli) -> TufRootKind {
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result<T, AirgapCliError> {
-    let raw = read_bounded_regular(path, max_bytes).map_err(|e| io_err(path, &e.to_string()))?;
+    let raw = read_bounded_regular(path, max_bytes).map_err(|e| io_err(path, &e))?;
     serde_json::from_slice(&raw).map_err(|e| {
         UpdateError::MalformedMetadata(format!("invalid `{}`: {e}", path.display())).into()
     })
@@ -557,14 +558,7 @@ fn read_json<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result<T, Airg
 pub(crate) fn write_json_pretty<T: Serialize>(path: &Path, val: &T) -> Result<(), AirgapCliError> {
     let bytes =
         serde_json::to_vec_pretty(val).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    atomic_write_bytes(path, &bytes, false).map_err(|e| io_err(path, &e.to_string()))
-}
-
-pub(crate) fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
+    atomic_write_bytes(path, &bytes, false).map_err(|e| io_err(path, &e))
 }
 
 #[cfg(test)]

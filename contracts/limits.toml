@@ -126,6 +126,8 @@ key_max_chars = 1024
 state_reset_request_ttl_s = 86400
 # How far ahead of the daemon clock a state reset request may be dated (clock correction).
 state_reset_request_max_future_s = 300
+# Largest install-mode status marker file read by Protected mode probes.
+install_mode_max_bytes = 16384
 # Maximum entries in server-sent reader or locked-rule lists and maximum characters per enrolment text identifier.
 server_list_max_items = 256
 server_text_max_chars = 256
@@ -841,6 +843,8 @@ cold_sessions_max = 65536
 
 [cli]
 lineage_query_timeout_ms = 5000
+service_confirm_attempts = 30
+service_confirm_poll_delay_ms = 250
 
 # Activity reads on the server and in the local console (docs/design/27 section 14.11, 20 section 10).
 [activity]

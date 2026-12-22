@@ -137,11 +137,10 @@ pub fn handle_doctor_args(args: DoctorCliArgs) -> ExitCode {
     }
 
     let detected = detect_install_profile();
-    let cfg_hint = load_local_install_config(detected, args.state_dir.as_deref());
     let profile = match args.profile {
         Some(crate::ProfileArg::User) => InstallProfile::User,
         Some(crate::ProfileArg::Protected) => InstallProfile::Protected,
-        None => cfg_hint.profile.unwrap_or(detected),
+        None => detected,
     };
 
     let report = collect_doctor_report_with_options(&DoctorProbeOptions {
@@ -375,7 +374,6 @@ pub fn load_enrolment_readonly(
                 })
                 .unwrap_or(CaptureLevel::Metadata);
             EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
-                profile,
                 capture_level,
                 local_org_id,
                 history_preserved_entries: 0,
@@ -545,7 +543,6 @@ mod tests {
             detail: "not asked".into(),
         };
         let standalone = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_id: "org_local_standalone".into(),
             history_preserved_entries: 0,
@@ -628,7 +625,6 @@ mod tests {
             detail: "pipe missing".into(),
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_id: "org_local_standalone".into(),
             history_preserved_entries: 0,
@@ -755,7 +751,6 @@ mod tests {
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.airgap.test:8443".into(),
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: "org_local".into(),
             server_org_id: "org_acme".into(),
@@ -913,7 +908,6 @@ mod tests {
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.outside.example:8443".into(),
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: "org_local".into(),
             server_org_id: "org_acme".into(),
@@ -1003,7 +997,6 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let state = DeviceLifecycleState::Enrolled {
             server_url: "https://server.airgap.test:8443".into(),
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: LOCAL_ORG_ID.into(),
             server_org_id: "org_acme".into(),
@@ -1056,7 +1049,6 @@ mod tests {
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolling {
             server_url: "https://127.0.0.1:8443".into(),
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: LOCAL_ORG_ID.into(),
             backfill_audit: false,
@@ -1131,7 +1123,6 @@ mod tests {
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.airgap.test:8443".into(),
-            profile: InstallProfile::Protected,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: "org_local".into(),
             server_org_id: "org_acme".into(),

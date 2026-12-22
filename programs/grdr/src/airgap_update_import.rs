@@ -19,7 +19,7 @@ use crate::airgap::airgap_import::{
 };
 use crate::airgap::airgap_mirror::{MirrorSyncArgs, parse_json_signed, run_mirror_sync};
 use crate::airgap::airgap_state::resolve_expected_root_fingerprint;
-use crate::airgap::{AirgapCliError, exit_code_of};
+use crate::airgap::{AirgapCliError, exit_code_of, io_err};
 use crate::airgap_limits::airgap_limits;
 use crate::egress::NetworkMode;
 use crate::fs_safe::{is_regular_file_nofollow, path_exists_nofollow, read_bounded_regular};
@@ -40,7 +40,7 @@ pub enum ImportSource {
 }
 
 pub fn classify_source(source: &Path) -> Result<ImportSource, AirgapCliError> {
-    let meta = std::fs::symlink_metadata(source).map_err(|e| io_err(source, &e.to_string()))?;
+    let meta = std::fs::symlink_metadata(source).map_err(|e| io_err(source, &e))?;
     if meta.file_type().is_symlink() {
         return Err(io_err(source, "symlinks are refused as import sources"));
     }
@@ -66,15 +66,15 @@ pub fn classify_source(source: &Path) -> Result<ImportSource, AirgapCliError> {
 
 fn classify_directory(dir: &Path) -> Result<ImportSource, AirgapCliError> {
     let ts_path = dir.join("tuf/timestamp.json");
-    if is_regular_file_nofollow(&ts_path).map_err(|e| io_err(&ts_path, &e.to_string()))? {
+    if is_regular_file_nofollow(&ts_path).map_err(|e| io_err(&ts_path, &e))? {
         return Ok(ImportSource::Mirror(dir.to_path_buf()));
     }
     let mut candidates = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|e| io_err(dir, &e.to_string()))? {
-        let path = entry.map_err(|e| io_err(dir, &e.to_string()))?.path();
+    for entry in std::fs::read_dir(dir).map_err(|e| io_err(dir, &e))? {
+        let path = entry.map_err(|e| io_err(dir, &e))?.path();
         let name = path.to_string_lossy();
         if (name.ends_with(".parts.json") || name.ends_with(".tar"))
-            && is_regular_file_nofollow(&path).map_err(|e| io_err(&path, &e.to_string()))?
+            && is_regular_file_nofollow(&path).map_err(|e| io_err(&path, &e))?
         {
             candidates.push(path);
         }
@@ -155,17 +155,14 @@ pub fn refuse_halted_release(
     now: Timestamp,
 ) -> Result<(), AirgapCliError> {
     let committed_root = mirror_dir.join("tuf/root.json");
-    if !is_regular_file_nofollow(&committed_root)
-        .map_err(|e| io_err(&committed_root, &e.to_string()))?
-    {
+    if !is_regular_file_nofollow(&committed_root).map_err(|e| io_err(&committed_root, &e))? {
         return Err(io_err(
             &committed_root,
             "the mirror has no committed tuf/root.json; run `grdr server mirror sync` first",
         ));
     }
     let max = airgap_limits()?.max_mirror_json_bytes;
-    let read =
-        |path: &Path| read_bounded_regular(path, max).map_err(|e| io_err(path, &e.to_string()));
+    let read = |path: &Path| read_bounded_regular(path, max).map_err(|e| io_err(path, &e));
     let snapshot: SignedMetadata<SnapshotMetadata> = parse_json_signed(
         &read(&mirror_dir.join("tuf/snapshot.json"))?,
         "mirror snapshot",
@@ -173,7 +170,7 @@ pub fn refuse_halted_release(
     let trust = UpdateTrust::new(trusted_root.clone(), now)?;
     trust.verify_snapshot_signed(&snapshot, now)?;
     let rollout_path = mirror_dir.join("tuf/rollout.json");
-    if !path_exists_nofollow(&rollout_path).map_err(|e| io_err(&rollout_path, &e.to_string()))? {
+    if !path_exists_nofollow(&rollout_path).map_err(|e| io_err(&rollout_path, &e))? {
         if snapshot.signed.meta.contains_key(&TufRole::Rollout) {
             return Err(UpdateError::MixAndMatchDetected(
                 "mirror snapshot lists rollout.json but tuf/rollout.json is missing".into(),
@@ -198,13 +195,6 @@ pub fn refuse_halted_release(
         .into());
     }
     Ok(())
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
 }
 
 #[cfg(test)]

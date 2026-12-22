@@ -21,7 +21,8 @@ use serde::Serialize;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::check::{active_default_profile, wire_to_install_profile};
+use crate::check::wire_to_install_profile;
+use crate::cli_term::detect_wire_profile;
 use crate::egress::NetworkMode;
 use crate::enrol::EnrolCliError;
 use crate::enrol_credential::{JoinSources, delete_enrolment_file};
@@ -99,7 +100,7 @@ impl ApplyError {
 impl ApplyPlaces {
     fn resolve(state_dir_override: Option<&Path>) -> Result<Self, ApplyError> {
         let state_dir = resolve_state_dir(state_dir_override).map_err(ApplyError::Enrol)?;
-        let wire_profile = active_default_profile();
+        let wire_profile = detect_wire_profile();
         let profile = wire_to_install_profile(wire_profile);
         let search = data_dirs(wire_profile).map_or_else(Vec::new, |dirs| {
             install_config_candidates(

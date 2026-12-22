@@ -1,0 +1,23 @@
+# CPU architecture families and the spellings a release package file name may use for each.
+# `grdr protect` installs a package only when its file name carries one spelling of the host family.
+# The first alias is the family name `std::env::consts::ARCH` reports.
+
+[[family]]
+name = "x86_64"
+aliases = ["x86_64", "amd64", "x64"]
+
+[[family]]
+name = "aarch64"
+aliases = ["aarch64", "arm64"]
+
+[[family]]
+name = "x86"
+aliases = ["i686", "i386", "x86"]
+
+[[family]]
+name = "arm"
+aliases = ["armv7", "armhf", "armv7l"]
+
+[[family]]
+name = "riscv64"
+aliases = ["riscv64"]

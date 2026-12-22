@@ -20,6 +20,7 @@ use grdr_update::canonical_sha256;
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_tuf::root_fingerprint;
 use crate::airgap::airgap_custody::KeyHolder;
+use crate::airgap::io_err;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
 
@@ -61,7 +62,7 @@ pub fn load_pinned_project_root(
     now: Timestamp,
 ) -> Result<PinnedProject, AirgapCliError> {
     let root_json = read_bounded_regular(path, airgap_limits()?.max_root_metadata_bytes)
-        .map_err(|e| io_err(path, &e.to_string()))?;
+        .map_err(|e| io_err(path, &e))?;
     let root: SignedMetadata<RootMetadata> = serde_json::from_slice(&root_json)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid project root: {e}")))?;
     verify_root_self(&root, now)?;
@@ -107,11 +108,11 @@ pub fn refuse_shared_key_directory(dir: &Path, expected_file: &str) -> Result<()
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(io_err(dir, &err.to_string())),
+        Err(err) => return Err(io_err(dir, &err)),
     };
     let expected_lower = expected_file.to_ascii_lowercase();
     for entry in entries {
-        let entry = entry.map_err(|e| io_err(dir, &e.to_string()))?;
+        let entry = entry.map_err(|e| io_err(dir, &e))?;
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             return Err(AirgapCliError::InvalidInput(format!(
@@ -144,7 +145,7 @@ pub fn sign_manifest_file(
     holder.refuse_shared_directory(key_path)?;
     let limits = airgap_limits()?;
     let bytes = read_bounded_regular(manifest, limits.max_meta_json_bytes)
-        .map_err(|e| io_err(manifest, &e.to_string()))?;
+        .map_err(|e| io_err(manifest, &e))?;
     let sha256 = canonical_sha256(&bytes);
     if !constant_time_eq(sha256.as_bytes(), expected_sha256.as_bytes()) {
         return Err(UpdateError::MixAndMatchDetected(format!(
@@ -168,7 +169,7 @@ pub fn sign_manifest_file(
     let envelope = sign_dsse_envelope(&payload_type, &bytes, &[&key])?;
     let encoded = serde_json::to_vec_pretty(&envelope)
         .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    atomic_write_bytes(out, &encoded, false).map_err(|e| io_err(out, &e.to_string()))?;
+    atomic_write_bytes(out, &encoded, false).map_err(|e| io_err(out, &e))?;
     Ok(key.key_id().to_owned())
 }
 
@@ -184,7 +185,7 @@ pub fn assemble_manifest_dsse(
     let expected_payload_type = airgap_manifest_payload_type()?;
     let mut merged: Option<DsseEnvelope> = None;
     for path in signature_files {
-        let raw = read_bounded_regular(path, max).map_err(|e| io_err(path, &e.to_string()))?;
+        let raw = read_bounded_regular(path, max).map_err(|e| io_err(path, &e))?;
         let envelope: DsseEnvelope = serde_json::from_slice(&raw).map_err(|e| {
             UpdateError::MalformedMetadata(format!("invalid DSSE `{}`: {e}", path.display()))
         })?;
@@ -221,11 +222,4 @@ pub fn assemble_manifest_dsse(
     }
     verify_dsse_envelope(&envelope, &keys, threshold)?;
     Ok(envelope)
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
 }

@@ -249,13 +249,12 @@ pub(super) fn clear_readonly_for_wipe(
         opts.access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES);
         apply_nofollow_flags(&mut opts);
         let file = open_verified_nofollow(path, pre_meta, &opts)?;
-        let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
+        let handle_meta = file.metadata().map_err(|e| io_err(path, &e))?;
         let mut perms = handle_meta.permissions();
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
-        file.set_permissions(perms)
-            .map_err(|e| io_err(path, &e.to_string()))?;
-        file.metadata().map_err(|e| io_err(path, &e.to_string()))
+        file.set_permissions(perms).map_err(|e| io_err(path, &e))?;
+        file.metadata().map_err(|e| io_err(path, &e))
     }
     #[cfg(not(windows))]
     {
@@ -279,10 +278,10 @@ fn open_verified_nofollow(
             {
                 return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
             }
-            return Err(io_err(path, &err.to_string()));
+            return Err(io_err(path, &err));
         }
     };
-    let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
+    let handle_meta = file.metadata().map_err(|e| io_err(path, &e))?;
     if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
         return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
     }
@@ -298,7 +297,7 @@ fn create_safe_dir(dir: &Path, private_mode: bool) -> Result<(), FsSafeError> {
             let res = fs::create_dir(dir);
             if res.is_ok() && private_mode {
                 grdr_peer_os::fs_open::restrict_windows_private_dir(dir)
-                    .map_err(|e| io_err(dir, &e.to_string()))?;
+                    .map_err(|e| io_err(dir, &e))?;
             }
             res
         }
@@ -311,13 +310,13 @@ fn create_safe_dir(dir: &Path, private_mode: bool) -> Result<(), FsSafeError> {
     match created {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            let meta = fs::symlink_metadata(dir).map_err(|e| io_err(dir, &e.to_string()))?;
+            let meta = fs::symlink_metadata(dir).map_err(|e| io_err(dir, &e))?;
             if is_symlink_or_reparse(&meta) || !meta.is_dir() {
                 return Err(FsSafeError::SymlinkForbidden(dir.display().to_string()));
             }
             Ok(())
         }
-        Err(err) => Err(io_err(dir, &err.to_string())),
+        Err(err) => Err(io_err(dir, &err)),
     }
 }
 
@@ -352,7 +351,7 @@ pub(super) fn ensure_safe_dir_all_not_unix(
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 create_safe_dir(&acc, private_mode)?;
             }
-            Err(err) => return Err(io_err(&acc, &err.to_string())),
+            Err(err) => return Err(io_err(&acc, &err)),
         }
     }
     Ok(())
@@ -364,7 +363,7 @@ pub(super) fn read_bounded_regular_not_unix(
     max_bytes: u64,
 ) -> Result<Vec<u8>, FsSafeError> {
     reject_symlinks_on_existing_prefixes(path)?;
-    let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e.to_string()))?;
+    let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, &e))?;
     if is_symlink_or_reparse(&meta) || !meta.is_file() {
         return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
     }
@@ -378,10 +377,8 @@ pub(super) fn read_bounded_regular_not_unix(
     let mut open_opts = OpenOptions::new();
     open_opts.read(true);
     apply_nofollow_flags(&mut open_opts);
-    let file = open_opts
-        .open(path)
-        .map_err(|e| io_err(path, &e.to_string()))?;
-    let handle_meta = file.metadata().map_err(|e| io_err(path, &e.to_string()))?;
+    let file = open_opts.open(path).map_err(|e| io_err(path, &e))?;
+    let handle_meta = file.metadata().map_err(|e| io_err(path, &e))?;
     if is_symlink_or_reparse(&handle_meta) || !handle_meta.is_file() {
         return Err(FsSafeError::SymlinkForbidden(path.display().to_string()));
     }
@@ -409,7 +406,7 @@ pub(super) fn atomic_write_bytes_not_unix(
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => return Err(io_err(dest, &err.to_string())),
+        Err(err) => return Err(io_err(dest, &err)),
     }
 
     let tmp_path = unique_staging_path(dest)?;
@@ -419,16 +416,12 @@ pub(super) fn atomic_write_bytes_not_unix(
         if private_mode {
             apply_private_write_flags(&mut opts);
         }
-        let mut file = opts
-            .open(&tmp_path)
-            .map_err(|e| io_err(&tmp_path, &e.to_string()))?;
-        file.write_all(bytes)
-            .map_err(|e| io_err(&tmp_path, &e.to_string()))?;
+        let mut file = opts.open(&tmp_path).map_err(|e| io_err(&tmp_path, &e))?;
+        file.write_all(bytes).map_err(|e| io_err(&tmp_path, &e))?;
         if private_mode {
             set_private_file_handle_mode(&tmp_path, &file)?;
         }
-        file.sync_all()
-            .map_err(|e| io_err(&tmp_path, &e.to_string()))?;
+        file.sync_all().map_err(|e| io_err(&tmp_path, &e))?;
         Ok(())
     })();
 
@@ -453,7 +446,7 @@ pub(super) fn atomic_write_bytes_not_unix(
                 &format!("{err}; staging cleanup failed: {rm_err}"),
             ));
         }
-        return Err(io_err(dest, &err.to_string()));
+        return Err(io_err(dest, &err));
     }
     Ok(())
 }
@@ -488,12 +481,11 @@ pub(super) fn set_private_file_handle_mode(
     {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|e| io_err(path, &e.to_string()))?;
+            .map_err(|e| io_err(path, &e))?;
     }
     #[cfg(windows)]
     {
-        grdr_peer_os::fs_open::set_private_file_mode(file)
-            .map_err(|e| io_err(path, &e.to_string()))?;
+        grdr_peer_os::fs_open::set_private_file_mode(file).map_err(|e| io_err(path, &e))?;
     }
     #[cfg(not(any(unix, windows)))]
     {

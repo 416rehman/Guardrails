@@ -218,7 +218,6 @@ mod tests {
         fn pin_fp(&self, fp: &str) {
             let record = DeviceLifecycleState::Enrolled {
                 server_url: "https://fleet.example.test".to_owned(),
-                profile: InstallProfile::User,
                 capture_level: CaptureLevel::Metadata,
                 local_org_alias: LOCAL_ORG_ID.to_owned(),
                 server_org_id: "org_test".to_owned(),
@@ -479,7 +478,6 @@ mod tests {
             .expect("future");
         let record = DeviceLifecycleState::Enrolled {
             server_url: "https://fleet.example.test".to_owned(),
-            profile: InstallProfile::User,
             capture_level: CaptureLevel::Metadata,
             local_org_alias: LOCAL_ORG_ID.to_owned(),
             server_org_id: "org_test".to_owned(),

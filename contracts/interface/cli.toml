@@ -60,7 +60,7 @@ effect = "read"
 name = "protect"
 kind = "top-level"
 desc = "Enable boundary protection for discovered agents"
-flags = ["--json", "--plain", "--lang", "--context"]
+flags = ["--package", "--from", "--bundle", "--trusted-root", "--trusted-root-sha256", "--accept-terms", "--expected-fingerprint", "--root", "--tuf-timestamp", "--tuf-snapshot", "--tuf-targets", "--platform-sig", "--network-mode", "--allow", "--apply", "--state-dir", "--json", "--plain", "--lang", "--context"]
 agent_callable = false
 effect = "mutate"
 

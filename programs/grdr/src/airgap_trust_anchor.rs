@@ -12,6 +12,7 @@ use jiff::Timestamp;
 
 use super::load_airgap_journal;
 use crate::airgap::AirgapCliError;
+use crate::airgap::io_err;
 use crate::airgap_bundle::root_fingerprint;
 use crate::airgap_verify::{ParsedTarBundle, read_root_metadata_file};
 use crate::enrol_state::load_enrolment_root_pins;
@@ -55,7 +56,7 @@ pub fn resolve_trust_anchor(
         Some(dir) => {
             let pp = dir.join(PINNED_ROOT_FILE);
             path_exists_nofollow(&pp)
-                .map_err(|e| io_err(&pp, &e.to_string()))?
+                .map_err(|e| io_err(&pp, &e))?
                 .then_some(pp)
         }
         None => None,
@@ -149,15 +150,15 @@ pub fn persist_trust_anchor(
     anchor: &ResolvedTrustAnchor,
 ) -> Result<(), AirgapCliError> {
     let pp = state_dir.join(PINNED_ROOT_FILE);
-    let pinned = path_exists_nofollow(&pp).map_err(|e| io_err(&pp, &e.to_string()))?;
+    let pinned = path_exists_nofollow(&pp).map_err(|e| io_err(&pp, &e))?;
     if pinned && !anchor.should_persist {
         return Ok(());
     }
-    ensure_safe_dir_all(state_dir, true).map_err(|e| io_err(state_dir, &e.to_string()))?;
-    reject_symlinks_on_existing_prefixes(&pp).map_err(|e| io_err(&pp, &e.to_string()))?;
+    ensure_safe_dir_all(state_dir, true).map_err(|e| io_err(state_dir, &e))?;
+    reject_symlinks_on_existing_prefixes(&pp).map_err(|e| io_err(&pp, &e))?;
     let raw = serde_json::to_vec_pretty(&anchor.root)
         .map_err(|e| UpdateError::MalformedMetadata(e.to_string()))?;
-    atomic_write_bytes(&pp, &raw, true).map_err(|e| io_err(&pp, &e.to_string()))?;
+    atomic_write_bytes(&pp, &raw, true).map_err(|e| io_err(&pp, &e))?;
     Ok(())
 }
 
@@ -252,11 +253,4 @@ fn check_root_fingerprint(root: &RootMetadata, expected_fp: &str) -> Result<(), 
         .into());
     }
     Ok(())
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
 }

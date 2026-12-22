@@ -148,6 +148,29 @@ struct PrivacySummary {
     agent_caller: bool,
 }
 
+#[derive(serde::Deserialize)]
+struct StatusRuleModes {
+    #[serde(default)]
+    rules: Vec<StatusRuleMode>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StatusRuleModeValue {
+    Off,
+    Watch,
+    Ask,
+    Block,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(serde::Deserialize)]
+struct StatusRuleMode {
+    id: String,
+    mode: StatusRuleModeValue,
+}
+
 fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Off => "off",
@@ -180,8 +203,7 @@ fn compile_essentials_bundle() -> Result<CompiledPolicyBundle, String> {
 }
 
 pub fn handle_init(args: InitArgs) -> ExitCode {
-    let install_profile =
-        crate::check::wire_to_install_profile(crate::check::active_default_profile());
+    let install_profile = crate::cli_term::detect_install_profile();
     let report = discover_local_agents(install_profile, "grdr-hook", &grdr_peer_os::OsLocalFs);
     if args.output.json {
         return emit_json_success("init.scan", report, None, ExitStatusCode::Success);
@@ -278,18 +300,6 @@ fn mode_rank(mode: Mode) -> u8 {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct StatusRuleModes {
-    #[serde(default)]
-    rules: Vec<StatusRuleMode>,
-}
-
-#[derive(serde::Deserialize)]
-struct StatusRuleMode {
-    id: String,
-    mode: String,
-}
-
 /// The mode the daemon holds for `rule` now, from its status reply; `None` when it lists no such
 /// rule. A daemon that cannot be asked is an error, never a guess from the baseline pack.
 fn current_rule_mode(rule: &str) -> Result<Option<Mode>, String> {
@@ -302,12 +312,12 @@ fn current_rule_mode(rule: &str) -> Result<Option<Mode>, String> {
     Ok(serde_json::from_slice::<StatusRuleModes>(&reply.payload)
         .ok()
         .and_then(|status| status.rules.into_iter().find(|entry| entry.id == rule))
-        .and_then(|entry| match entry.mode.as_str() {
-            "off" => Some(Mode::Off),
-            "watch" => Some(Mode::Watch),
-            "ask" => Some(Mode::Ask),
-            "block" => Some(Mode::Block),
-            _ => None,
+        .and_then(|entry| match entry.mode {
+            StatusRuleModeValue::Off => Some(Mode::Off),
+            StatusRuleModeValue::Watch => Some(Mode::Watch),
+            StatusRuleModeValue::Ask => Some(Mode::Ask),
+            StatusRuleModeValue::Block => Some(Mode::Block),
+            StatusRuleModeValue::Other => None,
         }))
 }
 

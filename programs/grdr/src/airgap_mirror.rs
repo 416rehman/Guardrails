@@ -19,6 +19,7 @@ pub use crate::airgap::airgap_mirror_export::{MirrorExportArgs, MirrorKindCli, r
 use crate::airgap::airgap_mirror_origin::MirrorOrigin;
 pub use crate::airgap::airgap_mirror_sync::run_mirror_sync;
 pub use crate::airgap::airgap_mirror_vouch::{MirrorVouchArgs, run_mirror_vouch};
+pub(crate) use crate::airgap::io_err;
 use crate::airgap_limits::airgap_limits;
 use crate::egress::NetworkMode;
 use crate::fs_safe::{atomic_write_bytes, path_exists_nofollow, read_bounded_regular};
@@ -126,11 +127,11 @@ pub(crate) fn check_role_watermark(
 }
 
 pub(crate) fn load_sync_state(path: &Path) -> Result<MirrorSyncState, AirgapCliError> {
-    if !path_exists_nofollow(path).map_err(|e| io_err(path, &e.to_string()))? {
+    if !path_exists_nofollow(path).map_err(|e| io_err(path, &e))? {
         return Ok(MirrorSyncState::default());
     }
     let raw = read_bounded_regular(path, airgap_limits()?.max_mirror_json_bytes)
-        .map_err(|e| io_err(path, &e.to_string()))?;
+        .map_err(|e| io_err(path, &e))?;
     serde_json::from_slice(&raw)
         .map_err(|e| AirgapCliError::InvalidInput(format!("corrupt mirror sync state: {e}")))
 }
@@ -138,14 +139,14 @@ pub(crate) fn load_sync_state(path: &Path) -> Result<MirrorSyncState, AirgapCliE
 pub(crate) fn save_sync_state(path: &Path, state: &MirrorSyncState) -> Result<(), AirgapCliError> {
     let bytes = serde_json::to_vec_pretty(state)
         .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    atomic_write_bytes(path, &bytes, false).map_err(|e| io_err(path, &e.to_string()))
+    atomic_write_bytes(path, &bytes, false).map_err(|e| io_err(path, &e))
 }
 
 pub(crate) fn read_optional_json<T: serde::de::DeserializeOwned>(
     path: &Path,
     label: &str,
 ) -> Result<Option<T>, AirgapCliError> {
-    if !path_exists_nofollow(path).map_err(|e| io_err(path, &e.to_string()))? {
+    if !path_exists_nofollow(path).map_err(|e| io_err(path, &e))? {
         return Ok(None);
     }
     read_json_signed(path, label).map(Some)
@@ -167,7 +168,7 @@ pub(crate) fn read_json_signed<T: serde::de::DeserializeOwned>(
     label: &str,
 ) -> Result<T, AirgapCliError> {
     let raw = read_bounded_regular(path, airgap_limits()?.max_mirror_json_bytes)
-        .map_err(|e| io_err(path, &e.to_string()))?;
+        .map_err(|e| io_err(path, &e))?;
     parse_json_signed(&raw, label)
 }
 
@@ -177,11 +178,4 @@ pub(crate) fn parse_json_signed<T: serde::de::DeserializeOwned>(
 ) -> Result<T, AirgapCliError> {
     serde_json::from_slice(raw)
         .map_err(|e| UpdateError::MalformedMetadata(format!("invalid {label} JSON: {e}")).into())
-}
-
-pub(crate) fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
 }

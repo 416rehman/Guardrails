@@ -21,8 +21,8 @@ use grdr_model::enrolment::{
 };
 use grdr_model::{
     ActionAttempt, ActionClass, ApprovalGrade, ApprovalState, ControlPoint, Grant, GrantScope,
-    InstallProfile, KillSwitchState, LocalApproval, Mode, PolicyPack, PolicyRule, ProvenanceSource,
-    RuleMatch, SigningKeypairExt, Verdict, verify_receipt,
+    KillSwitchState, LocalApproval, Mode, PolicyPack, PolicyRule, ProvenanceSource, RuleMatch,
+    SigningKeypairExt, Verdict, verify_receipt,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::pipe_dacl::{
@@ -1026,6 +1026,25 @@ fn daemon_rejects_corrupt_snapshot_fail_closed() {
             Some((&mut _daemon.0, Some(&stderr_log))),
         )
         .expect("query status");
+        assert_eq!(
+            status
+                .get("install_profile")
+                .and_then(serde_json::Value::as_str),
+            Some("user")
+        );
+        assert_eq!(
+            status
+                .get("daemon_version")
+                .and_then(serde_json::Value::as_str),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        let mode_raw =
+            std::fs::read(state_dir.join(grdr_model::enrolment::INSTALL_MODE_RECORD_FILE))
+                .expect("live daemon writes install-mode.json");
+        let mode =
+            grdr_wire::data_dirs::parse_install_mode_record(&mode_raw).expect("parse mode record");
+        assert_eq!(mode.install_profile, grdr_model::InstallProfile::User);
+        assert_eq!(mode.daemon_version, env!("CARGO_PKG_VERSION"));
         assert_eq!(
             status.get("lifecycle").and_then(serde_json::Value::as_str),
             Some("safe_recovery")
@@ -2072,7 +2091,7 @@ fn org_intel_count_overflow_records_finding_and_keeps_daemon_and_engine_running(
 }
 
 const FLEET_SERVER: &str = "https://fleet.guardrails.test";
-const FLEET_STATUS_POLLS: u64 = 30;
+const FLEET_STATUS_POLLS: u64 = 60;
 /// Test-only IPC deadline; the product `endpoint.ipc.read_timeout_ms` is unchanged. A daemon
 /// started in a debug build on a loaded host can exceed it before answering its first request.
 const TEST_IPC_DEADLINE: Duration = Duration::from_secs(30);
@@ -2081,7 +2100,6 @@ const FLEET_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(500);
 fn enrolled_record_json() -> Result<String, serde_json::Error> {
     record_json(&DeviceLifecycleState::Enrolled {
         server_url: FLEET_SERVER.to_owned(),
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_alias: LOCAL_ORG_ID.to_owned(),
         server_org_id: "org_test".to_owned(),
@@ -2099,7 +2117,6 @@ fn enrolled_record_json() -> Result<String, serde_json::Error> {
 
 fn standalone_record_json() -> Result<String, serde_json::Error> {
     record_json(&DeviceLifecycleState::Standalone {
-        profile: InstallProfile::User,
         capture_level: CaptureLevel::Metadata,
         local_org_id: LOCAL_ORG_ID.to_owned(),
         history_preserved_entries: 0,
@@ -4577,7 +4594,10 @@ fn daemon_forwards_mediated_proxy_attributes_to_live_engine() {
         "expected HTTP 403 for unverified mediated proxy LLM request, got: {unverified_resp}"
     );
     assert!(
-        unverified_resp.contains("\"GRDR-PROXY-0003\"") && unverified_resp.contains("\"Deny\""),
+        unverified_resp.contains("\"GRDR-PROXY-0003\"")
+            && unverified_resp.contains("\"Deny\"")
+            && !unverified_resp.contains("GRDR-PROXY-0006")
+            && unverified_resp.contains("unverified LLM tenant blocked by Cedar"),
         "expected Cedar policy denial GRDR-PROXY-0003 before upstream forwarding: {unverified_resp}"
     );
 

@@ -352,7 +352,8 @@ mod tests {
         assert!(
             configured_args
                 .windows(2)
-                .any(|w| w == ["--authority", "image"])
+                .any(|w| w == ["--authority", "self"]),
+            "untrusted custom data_dir install.toml must not override Protected authority"
         );
         assert!(
             configured_args
@@ -363,6 +364,24 @@ mod tests {
             configured_args
                 .windows(2)
                 .any(|w| w == ["--handover-dir", &state_dir.display().to_string()])
+        );
+        let user_configured_args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            Some("dep-prod-1"),
+            InstallProfile::User,
+            UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
+        )
+        .unwrap();
+        assert!(
+            user_configured_args
+                .windows(2)
+                .any(|w| w == ["--authority", "image"])
+        );
+        assert!(
+            user_configured_args
+                .windows(2)
+                .any(|w| w == ["--channel", "canary"])
         );
         assert!(args.windows(2).any(|w| w
             == [
@@ -521,8 +540,8 @@ mod tests {
                 .to_string()
                 .replace('\\', "\\\\")
         );
-        std::fs::write(state_dir.join("install.toml"), install_toml).unwrap();
-        let configured_args = build_updater_args(
+        std::fs::write(state_dir.join("install.toml"), &install_toml).unwrap();
+        let stripped_args = build_updater_args(
             &state_dir,
             &data_dir,
             None,
@@ -531,9 +550,39 @@ mod tests {
         )
         .unwrap();
         assert!(
-            configured_args
+            stripped_args
                 .windows(2)
-                .any(|w| { w == ["--pgp-keyring", &configured_keyring.display().to_string(),] })
+                .any(|w| { w == ["--pgp-keyring", &default_keyring.display().to_string()] }),
+            "untrusted custom state_dir install.toml must not override Protected pgp_keyring_path"
+        );
+
+        std::fs::write(data_dir.join("install.toml"), install_toml).unwrap();
+        let protected_configured_args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            None,
+            InstallProfile::Protected,
+            UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
+        )
+        .unwrap();
+        assert!(
+            protected_configured_args
+                .windows(2)
+                .any(|w| { w == ["--pgp-keyring", &default_keyring.display().to_string()] }),
+            "untrusted custom data_dir install.toml must not override Protected pgp_keyring_path"
+        );
+        let user_configured_args = build_updater_args(
+            &state_dir,
+            &data_dir,
+            None,
+            InstallProfile::User,
+            UpdaterAuthority::Settings(UpdateAuthorityKind::SelfManaged),
+        )
+        .unwrap();
+        assert!(
+            user_configured_args
+                .windows(2)
+                .any(|w| { w == ["--pgp-keyring", &configured_keyring.display().to_string()] })
         );
 
         let _ = std::fs::remove_dir_all(&base);

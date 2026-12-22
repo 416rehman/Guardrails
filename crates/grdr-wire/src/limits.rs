@@ -41,6 +41,7 @@ pub struct EmbeddedLimits {
     pub enrolment_key_max_chars: u64,
     pub state_reset_request_ttl_s: u64,
     pub state_reset_request_max_future_s: u64,
+    pub install_mode_max_bytes: u64,
     pub server_tls_max_pem_bytes: u64,
     pub shim_hang_max_ms: u64,
     pub watchdog_margin_ms: u64,
@@ -111,6 +112,8 @@ pub struct EmbeddedLimits {
     pub dialog_reference_chars: u64,
     pub once_grant_ttl_s: u64,
     pub lineage_query_timeout_ms: u64,
+    pub service_confirm_attempts: usize,
+    pub service_confirm_poll_delay_ms: u64,
     pub hook_json_max_depth: usize,
     pub hook_offline_spool_cap_bytes: u64,
     pub hook_offline_ingest_cadence_s: u64,
@@ -207,6 +210,7 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         enrolment_key_max_chars: cfg.endpoint.enrolment.key_max_chars,
         state_reset_request_ttl_s: cfg.endpoint.enrolment.state_reset_request_ttl_s,
         state_reset_request_max_future_s: cfg.endpoint.enrolment.state_reset_request_max_future_s,
+        install_mode_max_bytes: cfg.endpoint.enrolment.install_mode_max_bytes,
         server_tls_max_pem_bytes: cfg.server.tls.max_pem_bytes,
         shim_hang_max_ms: u64::from(cfg.endpoint.latency_ms.shim_hang_max),
         watchdog_margin_ms: u64::from(cfg.endpoint.latency_ms.watchdog_margin),
@@ -281,6 +285,8 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         dialog_reference_chars: cfg.endpoint.prompts.dialog_reference_chars,
         once_grant_ttl_s: cfg.endpoint.prompts.once_grant_ttl_s,
         lineage_query_timeout_ms: cfg.cli.lineage_query_timeout_ms,
+        service_confirm_attempts: cfg.cli.service_confirm_attempts,
+        service_confirm_poll_delay_ms: cfg.cli.service_confirm_poll_delay_ms,
         hook_json_max_depth: cfg.endpoint.hook.json_max_depth,
         hook_offline_spool_cap_bytes: cfg.endpoint.hook.offline_spool_cap_bytes,
         hook_offline_ingest_cadence_s: cfg.endpoint.hook.offline_ingest_cadence_s,
@@ -324,6 +330,18 @@ mod tests {
         assert_eq!(
             limits.lineage_query_timeout_ms,
             contract.cli.lineage_query_timeout_ms
+        );
+        assert_eq!(
+            limits.service_confirm_attempts,
+            contract.cli.service_confirm_attempts
+        );
+        assert_eq!(
+            limits.service_confirm_poll_delay_ms,
+            contract.cli.service_confirm_poll_delay_ms
+        );
+        assert_eq!(
+            limits.install_mode_max_bytes,
+            contract.endpoint.enrolment.install_mode_max_bytes
         );
         assert_eq!(
             limits.child_startup_timeout_ms,

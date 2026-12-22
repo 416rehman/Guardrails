@@ -14,7 +14,7 @@ use grdr_wire::update_ipc::{UpdateActionRequest, UpdateActionResult, UpdateStatu
 
 use crate::ProfileArg;
 use crate::brand::{IpcCallError, ipc_budget_ms, resolve_endpoint_override};
-use crate::check::{active_default_profile, daemon_refusal_exit_code, resolve_requested_profile};
+use crate::check::{daemon_refusal_exit_code, resolve_requested_profile};
 use crate::cli_contract::{CliErrorDetail, emit_json_error, emit_json_success};
 use crate::cli_term::{ExitStatusCode, TermKit};
 use crate::status::query_local_command;
@@ -353,7 +353,8 @@ fn resolve_ipc_profile(profile: Option<ProfileArg>) -> Result<Profile, String> {
         ProfileArg::User => Profile::User,
         ProfileArg::Protected => Profile::Protected,
     });
-    resolve_requested_profile(mapped, active_default_profile()).map_err(|e| e.to_string())
+    resolve_requested_profile(mapped, crate::cli_term::detect_wire_profile())
+        .map_err(|e| e.to_string())
 }
 
 fn decode_fail(verb: &str, detail: &str, json: bool) -> ExitCode {

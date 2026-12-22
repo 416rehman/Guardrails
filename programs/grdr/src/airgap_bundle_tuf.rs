@@ -19,6 +19,7 @@ use zeroize::Zeroize;
 use crate::airgap::AirgapCliError;
 use crate::airgap::airgap_bundle_online::OnlineSigners;
 use crate::airgap::airgap_bundle_sign::refuse_shared_key_file_directory;
+use crate::airgap::io_err;
 use crate::airgap_limits::airgap_limits;
 use crate::fs_safe::{
     path_exists_nofollow, read_bounded_utf8, reject_symlinks_on_existing_prefixes,
@@ -78,7 +79,7 @@ pub fn build_signed_tuf_chain(
 }
 
 pub fn load_existing_private_keypair(path: &Path) -> Result<SigningKeypair, AirgapCliError> {
-    reject_symlinks_on_existing_prefixes(path).map_err(|e| io_err(path, &e.to_string()))?;
+    reject_symlinks_on_existing_prefixes(path).map_err(|e| io_err(path, &e))?;
     let meta = fs::symlink_metadata(path).map_err(|e| {
         AirgapCliError::InvalidInput(format!(
             "GRDR-AIRGAP-0003: missing required existing key `{}` ({e}); create the key with `grdr server keys init --ceremony --phase contribute`",
@@ -102,7 +103,7 @@ pub fn load_existing_private_keypair(path: &Path) -> Result<SigningKeypair, Airg
         }
     }
     let mut raw = read_bounded_utf8(path, airgap_limits()?.max_key_file_bytes)
-        .map_err(|e| io_err(path, &e.to_string()))?;
+        .map_err(|e| io_err(path, &e))?;
     let kp = SigningKeypair::from_seed_b64(&raw).map_err(bad_input);
     raw.zeroize();
     kp
@@ -160,7 +161,7 @@ pub fn load_deployment_signers(
         }
         let mut found = Vec::new();
         for path in candidates {
-            if path_exists_nofollow(&path).map_err(|e| io_err(&path, &e.to_string()))? {
+            if path_exists_nofollow(&path).map_err(|e| io_err(&path, &e))? {
                 refuse_shared_key_file_directory(&path)?;
                 found.push(path);
             }
@@ -203,13 +204,6 @@ pub fn load_deployment_signers(
         )));
     }
     Ok(signers)
-}
-
-fn io_err(path: &Path, detail: &str) -> AirgapCliError {
-    AirgapCliError::Io {
-        path: path.display().to_string(),
-        detail: detail.to_owned(),
-    }
 }
 
 fn bad_input(err: impl ToString) -> AirgapCliError {

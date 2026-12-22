@@ -177,7 +177,14 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ("retry.ingest_flush", RETRY_KEYS),
     ("retry.kms_unwrap", RETRY_KEYS),
     ("retry.webhook_deliver", RETRY_KEYS),
-    ("cli", &["lineage_query_timeout_ms"]),
+    (
+        "cli",
+        &[
+            "lineage_query_timeout_ms",
+            "service_confirm_attempts",
+            "service_confirm_poll_delay_ms",
+        ],
+    ),
     (ACTIVITY_SECTION, ACTIVITY_KEYS),
     (FILTER_SECTION, FILTER_KEYS),
     (WORKSPACE_BASELINE_SECTION, WORKSPACE_BASELINE_KEYS),

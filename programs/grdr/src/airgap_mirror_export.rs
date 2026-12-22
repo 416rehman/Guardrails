@@ -68,14 +68,14 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
         ("tuf/rollout.json", false),
     ] {
         let p = args.mirror_dir.join(rel);
-        if !path_exists_nofollow(&p).map_err(|e| io_err(&p, &e.to_string()))? {
+        if !path_exists_nofollow(&p).map_err(|e| io_err(&p, &e))? {
             if required {
                 return Err(io_err(&p, "missing committed TUF mirror metadata"));
             }
             continue;
         }
         let bytes = read_bounded_regular(&p, airgap_limits()?.max_mirror_json_bytes)
-            .map_err(|e| io_err(&p, &e.to_string()))?;
+            .map_err(|e| io_err(&p, &e))?;
         meta_files.push((rel, bytes));
     }
 
@@ -150,7 +150,7 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
             .split('/')
             .fold(args.mirror_dir.join("targets"), |a, s| a.join(s));
         let bytes = read_bounded_regular(&src, airgap_limits()?.max_mirror_target_bytes)
-            .map_err(|e| io_err(&src, &e.to_string()))?;
+            .map_err(|e| io_err(&src, &e))?;
         let actual_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let actual_sha = canonical_sha256(&bytes);
         if actual_len != descriptor.length
@@ -172,8 +172,7 @@ pub fn run_mirror_export(args: &MirrorExportArgs) -> Result<MirrorExportSummary,
     }
     let tar_bytes =
         encode_tar(&tar_entries).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
-    atomic_write_bytes(&args.out, &tar_bytes, false)
-        .map_err(|e| io_err(&args.out, &e.to_string()))?;
+    atomic_write_bytes(&args.out, &tar_bytes, false).map_err(|e| io_err(&args.out, &e))?;
 
     let parts_count = match args.split_bytes {
         Some(chunk_bytes) => {

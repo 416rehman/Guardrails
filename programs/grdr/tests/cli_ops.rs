@@ -968,7 +968,19 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
         ],
         &dir,
     )?;
-    check(protect.status.success(), "protect failed")?;
+    check(
+        !protect.status.success(),
+        "packs-only bundle without OS package must fail protect preview",
+    )?;
+    let protect_err = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&protect.stdout),
+        String::from_utf8_lossy(&protect.stderr)
+    );
+    check(
+        protect_err.contains("GRDR-ENROL-0016"),
+        "packs-only protect refusal must report GRDR-ENROL-0016",
+    )?;
     let protect_apply = run_cli(
         &[
             "protect",
@@ -989,11 +1001,41 @@ fn verify_end_to_end_ops_cli_flow() -> Result<(), Box<dyn Error>> {
     )?;
     check(
         !protect_apply.status.success(),
-        "protect --apply must refuse writing the service's enrolment record",
+        "packs-only protect --apply without OS package must fail",
     )?;
     check(
         !state_dir.join("enrolment-state.json").exists(),
         "protect --apply must not write enrolment-state.json",
+    )?;
+
+    let no_src_dir = dir.join("protect-no-source");
+    fs::create_dir_all(&no_src_dir)?;
+    fs::write(
+        no_src_dir.join("install.toml"),
+        "[updates]\nenabled = false\n",
+    )?;
+    let no_src = run_cli(
+        &["protect", "--state-dir", p_str(&no_src_dir)?, "--json"],
+        &dir,
+    )?;
+    check(
+        !no_src.status.success(),
+        "protect with no package source must exit non-zero",
+    )?;
+    let no_src_out = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&no_src.stdout),
+        String::from_utf8_lossy(&no_src.stderr)
+    );
+    check(
+        no_src_out.contains("GRDR-ENROL-0015")
+            && no_src_out.contains("--package")
+            && no_src_out.contains("--from"),
+        "protect with no source must emit GRDR-ENROL-0015 naming package sources",
+    )?;
+    check(
+        fs::read_dir(&no_src_dir)?.count() == 1,
+        "protect with no source must write no files",
     )?;
 
     #[cfg(unix)]
