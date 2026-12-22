@@ -57,6 +57,9 @@ struct RootValues {
     prompt: String,
 }
 
+pub(crate) const MAX_SEARCH_RULES: usize = 64;
+pub(crate) const MAX_SEARCH_RULE_BYTES: usize = 1024;
+
 /// Every non-blank value and present slot inside one input scope (`tool_input` or `parameters`).
 #[derive(Default)]
 struct ScopeValues {
@@ -67,6 +70,9 @@ struct ScopeValues {
     url: Vec<String>,
     cwd: Vec<String>,
     prompt: Vec<String>,
+    search_rules: Vec<String>,
+    search_hidden: bool,
+    search_overflow: bool,
 }
 
 impl FieldSlot {
@@ -83,7 +89,17 @@ impl FieldSlot {
             Self::Url => "url",
             Self::Cwd => "working directory",
             Self::Prompt => "prompt",
+            Self::SearchGlob => "search glob",
+            Self::SearchExclude => "search exclude",
+            Self::SearchHidden => "search hidden",
         }
+    }
+
+    pub(crate) const fn is_repeatable(self) -> bool {
+        matches!(
+            self,
+            Self::SearchGlob | Self::SearchExclude | Self::SearchHidden
+        )
     }
 }
 
@@ -104,7 +120,7 @@ impl ObjectKeys {
         }
         let slot = field_slot(scope, key);
         if let Some(slot) = slot {
-            if self.slots.contains(&slot) {
+            if !slot.is_repeatable() && self.slots.contains(&slot) {
                 match scope {
                     ExtractScope::Root | ExtractScope::Ignored => {
                         return Err(HookCodecError::AmbiguousPayload {
@@ -174,6 +190,24 @@ impl ExtractedFields {
                 } else {
                     &mut self.params
                 };
+                match slot {
+                    FieldSlot::SearchGlob | FieldSlot::SearchExclude => {
+                        if !val.trim().is_empty() {
+                            let prefix = if slot == FieldSlot::SearchExclude {
+                                '-'
+                            } else {
+                                '+'
+                            };
+                            bag.push_search_rule(prefix, &val);
+                        }
+                        return;
+                    }
+                    FieldSlot::SearchHidden => {
+                        self.record_search_hidden(val.eq_ignore_ascii_case("true"));
+                        return;
+                    }
+                    _ => {}
+                }
                 if let Some(values) = bag.values_mut(slot)
                     && !val.trim().is_empty()
                 {
@@ -206,6 +240,7 @@ impl ExtractedFields {
             FieldSlot::Url => self.root.url = val,
             FieldSlot::Cwd => self.root.cwd = val,
             FieldSlot::Prompt => self.root.prompt = val,
+            FieldSlot::SearchGlob | FieldSlot::SearchExclude | FieldSlot::SearchHidden => {}
         }
     }
 
@@ -291,6 +326,34 @@ impl ExtractedFields {
             out.join(" ")
         }
     }
+
+    pub(crate) fn record_search_hidden(&mut self, value: bool) {
+        self.input.search_hidden |= value;
+    }
+
+    fn search_overflow(&self) -> bool {
+        self.input.search_overflow
+            || self.params.search_overflow
+            || self
+                .input
+                .search_rules
+                .len()
+                .saturating_add(self.params.search_rules.len())
+                > MAX_SEARCH_RULES
+    }
+
+    pub(crate) fn search_rules(&self) -> Vec<String> {
+        if self.search_overflow() {
+            return Vec::new();
+        }
+        let mut merged = self.input.search_rules.clone();
+        merged.extend(self.params.search_rules.iter().cloned());
+        merged
+    }
+
+    pub(crate) fn search_hidden(&self) -> bool {
+        self.input.search_hidden || self.params.search_hidden || self.search_overflow()
+    }
 }
 
 impl RootValues {
@@ -306,12 +369,29 @@ impl RootValues {
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
             | FieldSlot::Tool
-            | FieldSlot::Session => "",
+            | FieldSlot::Session
+            | FieldSlot::SearchGlob
+            | FieldSlot::SearchExclude
+            | FieldSlot::SearchHidden => "",
         }
     }
 }
 
 impl ScopeValues {
+    fn push_search_rule(&mut self, prefix: char, pattern: &str) {
+        if self.search_overflow
+            || self.search_rules.len() >= MAX_SEARCH_RULES
+            || pattern.len().saturating_add(1) > MAX_SEARCH_RULE_BYTES
+        {
+            self.search_overflow = true;
+            self.search_rules.clear();
+            return;
+        }
+        let mut entry = String::with_capacity(pattern.len().saturating_add(1));
+        entry.push(prefix);
+        entry.push_str(pattern);
+        self.search_rules.push(entry);
+    }
     fn values(&self, slot: FieldSlot) -> Option<&Vec<String>> {
         match slot {
             FieldSlot::McpServer => Some(&self.mcp_server),
@@ -320,7 +400,10 @@ impl ScopeValues {
             FieldSlot::Url => Some(&self.url),
             FieldSlot::Cwd => Some(&self.cwd),
             FieldSlot::Prompt => Some(&self.prompt),
-            FieldSlot::ToolInput
+            FieldSlot::SearchGlob
+            | FieldSlot::SearchExclude
+            | FieldSlot::SearchHidden
+            | FieldSlot::ToolInput
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
             | FieldSlot::Tool
@@ -336,7 +419,10 @@ impl ScopeValues {
             FieldSlot::Url => Some(&mut self.url),
             FieldSlot::Cwd => Some(&mut self.cwd),
             FieldSlot::Prompt => Some(&mut self.prompt),
-            FieldSlot::ToolInput
+            FieldSlot::SearchGlob
+            | FieldSlot::SearchExclude
+            | FieldSlot::SearchHidden
+            | FieldSlot::ToolInput
             | FieldSlot::Event
             | FieldSlot::FallbackEvent
             | FieldSlot::Tool

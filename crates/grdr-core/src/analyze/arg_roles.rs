@@ -11,6 +11,10 @@ use grdr_model::yaml::{YamlValue, parse_yaml};
 use regex::{Regex, RegexBuilder};
 
 use crate::analyze::pack_io::pack_list_max_bytes;
+use crate::analyze::search_profiles::{
+    CwdRules, SearchProfile, parse_credential_env_vars, parse_cwd_rules,
+    parse_non_reading_programs, parse_search_profiles,
+};
 
 pub(crate) const EMBEDDED_ARGUMENT_ROLES_YAML: &str =
     include_str!("../../../../packs/lists/argument-roles.yaml");
@@ -37,6 +41,7 @@ pub(crate) enum OperandSelector {
     None,
     First,
     Last,
+    BeforeLast,
     All,
     AfterFirst,
     Urls,
@@ -50,6 +55,7 @@ pub(crate) struct Role {
     pub(crate) subcommand: Option<String>,
     pub(crate) verbs: Vec<String>,
     pub(crate) requires: Vec<FlagGroup>,
+    pub(crate) requires_none: Vec<FlagGroup>,
     pub(crate) operands: OperandSelector,
     pub(crate) value_flags: Vec<FlagSpelling>,
     pub(crate) keyed: Vec<String>,
@@ -66,6 +72,7 @@ pub(crate) struct InlineCode {
 pub(crate) struct Program {
     names: Vec<String>,
     pub(crate) takes_value: Vec<FlagSpelling>,
+    pub(crate) bundle_value_flags: Vec<char>,
     pub(crate) roles: Vec<Role>,
     pub(crate) inline_code: Option<InlineCode>,
 }
@@ -93,10 +100,14 @@ pub struct ArgumentRoleCatalog {
     programs: Vec<Program>,
     pub(crate) code_languages: BTreeMap<String, Vec<CodePattern>>,
     pub(crate) tool_calls: ToolCallRoles,
+    non_reading_programs: BTreeSet<String>,
+    credential_env_vars: BTreeMap<String, String>,
+    pub(crate) cwd_rules: CwdRules,
+    search_profiles: Vec<SearchProfile>,
 }
 
 impl FlagSpelling {
-    fn parse(raw: &str) -> Result<Self, String> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
         if let Some(name) = raw.strip_prefix("--") {
             return non_empty(name, raw).map(|n| Self::Long(n.to_owned()));
         }
@@ -143,10 +154,32 @@ impl FlagSpelling {
             }
         }
     }
+
+    pub(crate) fn matches_exact(&self, arg: &str) -> bool {
+        match self {
+            Self::Short(letter) => arg
+                .strip_prefix('-')
+                .is_some_and(|rest| rest.len() == 1 && rest.starts_with(*letter)),
+            Self::Long(name) => arg
+                .strip_prefix("--")
+                .is_some_and(|rest| rest.split('=').next() == Some(name.as_str())),
+            Self::Word(name) => arg
+                .strip_prefix('-')
+                .filter(|rest| !rest.starts_with('-'))
+                .is_some_and(|rest| {
+                    rest.split(':')
+                        .next()
+                        .is_some_and(|tok| tok.eq_ignore_ascii_case(name))
+                }),
+            Self::Switch(name) => arg
+                .strip_prefix('/')
+                .is_some_and(|rest| rest.eq_ignore_ascii_case(name)),
+        }
+    }
 }
 
 impl FlagGroup {
-    fn parse(raw: &str) -> Result<Self, String> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
         raw.split('|')
             .map(|alt| FlagSpelling::parse(alt.trim()))
             .collect::<Result<Vec<_>, _>>()
@@ -160,11 +193,12 @@ impl FlagGroup {
 }
 
 impl OperandSelector {
-    fn parse(raw: &str) -> Result<Self, String> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
         match raw {
             "none" => Ok(Self::None),
             "first" => Ok(Self::First),
             "last" => Ok(Self::Last),
+            "before_last" => Ok(Self::BeforeLast),
             "all" => Ok(Self::All),
             "after_first" => Ok(Self::AfterFirst),
             "urls" => Ok(Self::Urls),
@@ -235,11 +269,13 @@ impl ArgumentRoleCatalog {
             .iter()
             .map(parse_program)
             .collect::<Result<_, _>>()?;
+        let search_profiles = parse_search_profiles(&doc)?;
         let mut switches: BTreeSet<String> = strings_of(&doc, "switches")?
             .iter()
             .map(|s| s.trim_start_matches('/').to_ascii_lowercase())
             .collect();
         switches.extend(programs.iter().flat_map(Program::switch_names));
+        switches.extend(search_profiles.iter().flat_map(SearchProfile::switch_names));
         Ok(Self {
             executable_suffixes: strings_of(&doc, "executable_suffixes")?,
             redirect_operators: strings_of(&doc, "redirect_operators")?,
@@ -247,6 +283,10 @@ impl ArgumentRoleCatalog {
             programs,
             code_languages: parse_code_languages(&doc)?,
             tool_calls: parse_tool_calls(&doc)?,
+            non_reading_programs: parse_non_reading_programs(&doc)?,
+            credential_env_vars: parse_credential_env_vars(&doc)?,
+            cwd_rules: parse_cwd_rules(&doc)?,
+            search_profiles,
         })
     }
 
@@ -317,6 +357,24 @@ impl ArgumentRoleCatalog {
         self.programs
             .iter()
             .filter(move |program| program.matches_name(name))
+    }
+
+    pub(crate) fn search_profiles_named<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a SearchProfile> {
+        self.search_profiles
+            .iter()
+            .filter(move |profile| profile.matches_name(name))
+    }
+
+    pub(crate) fn is_non_reading_program(&self, name: &str) -> bool {
+        self.non_reading_programs
+            .contains(&name.to_ascii_lowercase())
+    }
+
+    pub(crate) fn credential_env_default(&self, var_name: &str) -> Option<&str> {
+        self.credential_env_vars.get(var_name).map(String::as_str)
     }
 }
 
@@ -411,9 +469,14 @@ fn parse_program(node: &YamlValue) -> Result<Program, String> {
             })
         })
         .transpose()?;
+    let bundle_value_flags: Vec<char> = strings_of(node, "bundle_value_flags")?
+        .into_iter()
+        .filter_map(|s| s.chars().next())
+        .collect();
     Ok(Program {
         names,
         takes_value: flags_of(node, "takes_value")?,
+        bundle_value_flags,
         roles,
         inline_code,
     })
@@ -436,6 +499,10 @@ fn parse_role(node: &YamlValue) -> Result<Role, String> {
             .map(str::to_owned),
         verbs: strings_of(node, "verbs")?,
         requires: strings_of(node, "requires")?
+            .iter()
+            .map(|raw| FlagGroup::parse(raw))
+            .collect::<Result<_, _>>()?,
+        requires_none: strings_of(node, "requires_none")?
             .iter()
             .map(|raw| FlagGroup::parse(raw))
             .collect::<Result<_, _>>()?,

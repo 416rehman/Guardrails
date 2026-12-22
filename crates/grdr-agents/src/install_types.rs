@@ -29,6 +29,7 @@ pub enum InstallOutcome {
 #[serde(rename_all = "kebab-case")]
 pub enum HookInstallState {
     Effective,
+    Outdated,
     NotConfigured,
     NoHookFormat,
 }
@@ -42,6 +43,10 @@ pub struct HookStatusReport {
     pub config_path: PathBuf,
     pub assurance_level: AssuranceLevel,
     pub tamper: TamperGrade,
+    #[serde(default)]
+    pub stale_matcher: bool,
+    #[serde(default)]
+    pub outdated_events: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

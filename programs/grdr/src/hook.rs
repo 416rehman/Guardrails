@@ -33,6 +33,8 @@ struct HookStatusPayload {
     installed: bool,
     assurance_level: AssuranceLevel,
     tamper: TamperGrade,
+    stale_matcher: bool,
+    outdated_events: Vec<String>,
 }
 
 impl From<&HookStatusReport> for HookStatusPayload {
@@ -43,6 +45,8 @@ impl From<&HookStatusReport> for HookStatusPayload {
             installed: report.installed,
             assurance_level: report.assurance_level,
             tamper: report.tamper,
+            stale_matcher: report.stale_matcher,
+            outdated_events: report.outdated_events.clone(),
         }
     }
 }
@@ -102,6 +106,7 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
     } else {
         let state_label = match report.state {
             HookInstallState::Effective => "effective",
+            HookInstallState::Outdated => "outdated",
             HookInstallState::NotConfigured => "not-configured",
             HookInstallState::NoHookFormat => "no hook format",
         };
@@ -112,6 +117,15 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
             report.installed,
             report.config_path.display()
         );
+        if report.state == HookInstallState::Outdated {
+            println!(
+                "Hook configuration for `{}` is outdated (stale_matcher={}, outdated_events={}). Run `grdr hook install --agent {} --apply` to repair it.",
+                report.agent,
+                report.stale_matcher,
+                report.outdated_events.join(","),
+                report.agent
+            );
+        }
         if report.state == HookInstallState::NoHookFormat {
             println!(
                 "Guardrails has no hook format for `{}`, so it cannot answer this agent's hook calls. The agent is not protected by hooks.",
