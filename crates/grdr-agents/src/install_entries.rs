@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::catalogue::{AgentCatalogue, AgentManifest, HookEntryStyle, TimeoutUnit};
+use crate::install_audit::{entry_matcher_matches, expected_matcher_for};
 use crate::json_edit::insert_array_entries_preserving_spans;
 use crate::parse::{
     discovery_json_max_depth, json_value_contains_hook_command_with_depth, runs_hook_command,
@@ -29,7 +30,7 @@ pub(crate) enum MergeOutcome {
 enum EntryState {
     Current,
     Missing,
-    /// A Guardrails entry written by another version, such as one without `--event`.
+    /// A Guardrails entry written by another version, such as one without `--event` or with a stale matcher.
     Stale,
 }
 
@@ -174,6 +175,7 @@ fn plan_event_entries(
     };
 
     let max_depth = discovery_json_max_depth().map_err(|e| e.to_string())?;
+    let expected_matcher = expected_matcher_for(manifest);
     let mut plan = Vec::with_capacity(manifest.hook.events.len());
     for event_key in &manifest.hook.events {
         let items = match hooks_obj.and_then(|hooks| hooks.get(event_key.as_str())) {
@@ -192,7 +194,10 @@ fn plan_event_entries(
             .peekable();
         let state = if ours.peek().is_none() {
             EntryState::Missing
-        } else if ours.all(|item| our_commands_are(item, hook_command, &expected)) {
+        } else if ours.all(|item| {
+            our_commands_are(item, hook_command, &expected)
+                && entry_matcher_matches(item, expected_matcher)
+        }) {
             EntryState::Current
         } else {
             EntryState::Stale
@@ -241,7 +246,39 @@ fn rewrite_our_commands(item: &mut Value, hook_command: &str, expected: &str) {
     }
 }
 
-/// Rewrites stale Guardrails entries in place and adds missing ones; other entries are kept.
+/// Whether an entry holds any command that does not run `hook_command`.
+fn has_other_commands(item: &Value, hook_command: &str) -> bool {
+    match item {
+        Value::Object(map) => map.iter().any(|(key, val)| {
+            if COMMAND_KEYS.contains(&key.as_str()) && val.is_string() {
+                !runs_hook_command(val, hook_command)
+            } else {
+                has_other_commands(val, hook_command)
+            }
+        }),
+        Value::Array(items) => items
+            .iter()
+            .any(|val| has_other_commands(val, hook_command)),
+        _ => false,
+    }
+}
+
+/// Drops Guardrails commands from an entry's `hooks` array, keeping sibling hooks untouched.
+fn strip_our_commands(item: &mut Value, hook_command: &str, max_depth: usize) {
+    let Some(hooks) = item
+        .as_object_mut()
+        .and_then(|obj| obj.get_mut("hooks"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    hooks.retain(|entry| {
+        !json_value_contains_hook_command_with_depth(entry, hook_command, max_depth)
+    });
+}
+
+/// Rewrites stale Guardrails entries in place and splits shared matcher blocks so sibling hooks
+/// keep their narrower matchers.
 fn rewrite_event_entries(
     root: &mut Value,
     manifest: &AgentManifest,
@@ -271,10 +308,26 @@ fn rewrite_event_entries(
             continue;
         }
         let expected = format_hook_command(manifest, hook_command, event_key);
+        let expected_matcher = expected_matcher_for(manifest);
+        let mut needs_split_entry = false;
         for item in arr.iter_mut().filter(|item| {
             json_value_contains_hook_command_with_depth(item, hook_command, max_depth)
         }) {
+            let matcher_stale = !entry_matcher_matches(item, expected_matcher);
+            if matcher_stale && has_other_commands(item, hook_command) {
+                strip_our_commands(item, hook_command, max_depth);
+                needs_split_entry = true;
+                continue;
+            }
             rewrite_our_commands(item, hook_command, &expected);
+            if let Some(matcher) = expected_matcher
+                && let Some(obj) = item.as_object_mut()
+            {
+                obj.insert("matcher".into(), Value::String(matcher.to_owned()));
+            }
+        }
+        if needs_split_entry {
+            arr.push(build_entry_for_manifest(manifest, hook_command, event_key));
         }
     }
     let serialized = serde_json::to_string_pretty(root)
@@ -518,18 +571,28 @@ mod tests {
         let (outcome, updated, added) =
             compute_hook_preview(&manifest, Some(installed_before), path, HOOK).unwrap();
         assert_eq!(outcome, MergeOutcome::Added);
-        assert_eq!(added, vec!["PreToolUse".to_owned()]);
+        assert_eq!(added, manifest.hook.events);
         let expected = format_hook_command(&manifest, HOOK, "PreToolUse");
         assert!(expected.ends_with("--event PreToolUse"), "{expected}");
         let root: Value = serde_json::from_str(&updated).unwrap();
-        let entry = &root["hooks"]["PreToolUse"][0];
-        assert_eq!(entry["matcher"], "Bash", "the entry is rewritten in place");
-        assert_eq!(entry["hooks"][0]["command"], expected.as_str());
-        assert_eq!(entry["hooks"][1]["command"], "other-tool check");
+        let sibling_entry = &root["hooks"]["PreToolUse"][0];
+        let grdr_entry = &root["hooks"]["PreToolUse"][1];
+        let expected_matcher = manifest.hook.matcher.as_deref().unwrap_or(".*");
+        assert_eq!(
+            sibling_entry["matcher"], "Bash",
+            "sibling hook keeps its narrower matcher"
+        );
+        assert_eq!(sibling_entry["hooks"].as_array().map(Vec::len), Some(1));
+        assert_eq!(sibling_entry["hooks"][0]["command"], "other-tool check");
+        assert_eq!(
+            grdr_entry["matcher"], expected_matcher,
+            "guardrails entry gets its own full matcher"
+        );
+        assert_eq!(grdr_entry["hooks"][0]["command"], expected.as_str());
         assert_eq!(root["hooks"]["Stop"][0]["hooks"][0]["command"], "keep-me");
         assert_eq!(
             root["hooks"]["PreToolUse"].as_array().map(Vec::len),
-            Some(1)
+            Some(2)
         );
 
         let (again, unchanged, none) =

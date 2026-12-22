@@ -26,6 +26,7 @@ mod endpoints_pack;
 pub mod hook_codec;
 mod hook_codec_fields;
 pub mod hook_dialects;
+mod hook_search;
 pub mod importers;
 mod inspection_engine;
 #[cfg(feature = "content-scan")]
@@ -35,6 +36,7 @@ pub mod inspection_pack;
 #[cfg(feature = "content-scan")]
 mod inspection_tests;
 pub mod install;
+mod install_audit;
 mod install_entries;
 mod install_journal;
 mod install_layout;

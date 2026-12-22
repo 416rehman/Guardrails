@@ -21,6 +21,7 @@ const DOS_DEVICE_NAMES: &[&str] = &[
 pub(crate) struct ValidatedTerminalSpec {
     pub(crate) target: String,
     pub(crate) summary: String,
+    pub(crate) cwd: String,
 }
 
 /// Resolve a caller-supplied path and confine it inside `workspace_root`.
@@ -183,7 +184,11 @@ pub(crate) fn validate_terminal_create_params(
     };
     let summary = format!("ACP terminal/create {full_cmd} cwd={confined_cwd} env_keys={env_tag}");
     let target = format!("{full_cmd} [cwd:{confined_cwd} env:{env_tag}]");
-    Ok(ValidatedTerminalSpec { target, summary })
+    Ok(ValidatedTerminalSpec {
+        target,
+        summary,
+        cwd: confined_cwd,
+    })
 }
 
 fn is_file_path_action(action_class: ActionClass) -> bool {
