@@ -12,4 +12,8 @@ mod subscription;
 mod tests;
 
 pub use publish::EventFeed;
+#[cfg(test)]
+pub(crate) use record::changes_since;
+#[cfg(test)]
+pub(crate) use render::envelope;
 pub use subscription::FeedSubscription;
