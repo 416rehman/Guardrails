@@ -34,6 +34,7 @@ pub(crate) fn coverage_finding(
     device_name: &str,
     detected_at: Timestamp,
 ) -> Option<Finding> {
+    let code = report.coverage.health_code()?;
     let reason = report.coverage.reason()?;
     let detail = scrub_p8_text(&reason.detail);
     Some(Finding {
@@ -51,7 +52,7 @@ pub(crate) fn coverage_finding(
         severity: report.coverage.severity(),
         lifecycle: FindingLifecycle::Open,
         rule_id: None,
-        title: report.health_code(),
+        title: code.as_str().to_owned(),
         summary: format!("{}:{}", reason.code.as_str(), detail),
         target: report.source.clone(),
         detected_at,
