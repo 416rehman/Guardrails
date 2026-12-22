@@ -97,6 +97,8 @@ mod update_stage;
 mod uplink;
 mod uplink_launch;
 mod uplink_transport;
+#[cfg(windows)]
+mod win_egress;
 
 use std::process::ExitCode;
 

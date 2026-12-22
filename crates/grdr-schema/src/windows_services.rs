@@ -49,6 +49,40 @@ pub enum WindowsNetworkRule {
     LoopbackAndPolicyUpstreams,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsChildRole {
+    Engine,
+    Uplink,
+    Proxy,
+    Updater,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsChildIntegrity {
+    Low,
+    Medium,
+    Inherit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsChildMitigations {
+    Strict,
+    Baseline,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsDaemonChild {
+    pub role: WindowsChildRole,
+    pub binary: String,
+    pub network: WindowsNetworkRule,
+    pub outbound_network: bool,
+    pub integrity: WindowsChildIntegrity,
+    pub mitigations: WindowsChildMitigations,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedWindowsService {
     pub role: WindowsServiceRole,
@@ -67,12 +101,15 @@ pub struct WindowsServiceModel {
     pub short_name: String,
     pub windows_data_dir: String,
     pub services: Vec<ResolvedWindowsService>,
+    pub daemon_children: Vec<WindowsDaemonChild>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RawWindowsServicesManifest {
     schema: String,
     services: Vec<RawWindowsServiceDecl>,
+    #[serde(default)]
+    daemon_children: Vec<WindowsDaemonChild>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,10 +201,12 @@ impl WindowsServiceModel {
         if !has_daemon {
             return Err("grdr-services.json must declare a daemon service".to_owned());
         }
+        validate_daemon_children(&manifest.daemon_children)?;
         Ok(Self {
             short_name: brand.identity.short_name.clone(),
             windows_data_dir,
             services,
+            daemon_children: manifest.daemon_children,
         })
     }
 
@@ -178,6 +217,47 @@ impl WindowsServiceModel {
             .iter()
             .find(|svc| svc.role == WindowsServiceRole::Daemon)
     }
+
+    /// Returns the declared daemon-spawned child policy for `role`.
+    #[must_use]
+    pub fn child(&self, role: WindowsChildRole) -> Option<&WindowsDaemonChild> {
+        self.daemon_children.iter().find(|child| child.role == role)
+    }
+}
+
+fn validate_daemon_children(children: &[WindowsDaemonChild]) -> Result<(), String> {
+    for (idx, child) in children.iter().enumerate() {
+        if children
+            .iter()
+            .skip(idx.saturating_add(1))
+            .any(|other| other.role == child.role)
+        {
+            return Err(format!(
+                "duplicate daemon child role `{:?}` in grdr-services.json",
+                child.role
+            ));
+        }
+        let binary = child.binary.trim();
+        if binary.is_empty()
+            || binary != child.binary
+            || binary.contains(['/', '\\', ':', '\0'])
+            || binary.contains("..")
+            || binary.chars().any(char::is_control)
+        {
+            return Err(format!(
+                "invalid daemon child binary `{}` for {:?}",
+                child.binary, child.role
+            ));
+        }
+        let allows_egress = child.network != WindowsNetworkRule::None;
+        if child.outbound_network != allows_egress {
+            return Err(format!(
+                "daemon child {:?} outbound_network={} contradicts network={:?}",
+                child.role, child.outbound_network, child.network
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn service_name_for_key<'a>(os: &'a BrandOsIdentity, brand_key: &str) -> Option<&'a str> {
@@ -202,5 +282,87 @@ mod tests {
         assert_eq!(daemon.sid_type, WindowsServiceSidType::Unrestricted);
         assert_eq!(daemon.network, WindowsNetworkRule::None);
         assert_eq!(model.services, vec![daemon.clone()]);
+
+        let engine = model.child(WindowsChildRole::Engine).expect("engine child");
+        assert_eq!(engine.binary, "grdr-engine.exe");
+        assert_eq!(engine.network, WindowsNetworkRule::None);
+        assert!(!engine.outbound_network);
+        assert_eq!(engine.integrity, WindowsChildIntegrity::Low);
+        assert_eq!(engine.mitigations, WindowsChildMitigations::Strict);
+
+        let uplink = model.child(WindowsChildRole::Uplink).expect("uplink child");
+        assert_eq!(uplink.binary, "grdr-uplink.exe");
+        assert_eq!(uplink.network, WindowsNetworkRule::OutboundServerAndUpdates);
+        assert!(uplink.outbound_network);
+        assert_eq!(uplink.integrity, WindowsChildIntegrity::Medium);
+        assert_eq!(uplink.mitigations, WindowsChildMitigations::Strict);
+
+        let proxy = model.child(WindowsChildRole::Proxy).expect("proxy child");
+        assert_eq!(proxy.binary, "grdr-proxy.exe");
+        assert_eq!(
+            proxy.network,
+            WindowsNetworkRule::LoopbackAndPolicyUpstreams
+        );
+        assert!(proxy.outbound_network);
+        assert_eq!(proxy.integrity, WindowsChildIntegrity::Medium);
+        assert_eq!(proxy.mitigations, WindowsChildMitigations::Strict);
+
+        let updater = model
+            .child(WindowsChildRole::Updater)
+            .expect("updater child");
+        assert_eq!(updater.binary, "grdr-updater.exe");
+        assert_eq!(updater.network, WindowsNetworkRule::None);
+        assert!(!updater.outbound_network);
+        assert_eq!(updater.integrity, WindowsChildIntegrity::Inherit);
+        assert_eq!(updater.mitigations, WindowsChildMitigations::Baseline);
+    }
+
+    #[test]
+    fn rejects_contradictory_or_unsafe_daemon_child_entries() {
+        let brand = include_str!("../../../contracts/interface/brand/brand.toml");
+        let base = |children_json: &str| {
+            format!(
+                r#"{{
+  "schema": "grdr.windows.services.v1alpha1",
+  "services": [{{
+    "role": "daemon",
+    "brand_key": "windows_daemon_service",
+    "account_kind": "local_system",
+    "start_type": "auto",
+    "sid_type": "unrestricted",
+    "network": "none",
+    "outbound_network": false
+  }}],
+  "daemon_children": {children_json}
+}}"#
+            )
+        };
+        assert!(
+            WindowsServiceModel::parse(
+                brand,
+                &base(
+                    r#"[{"role":"engine","binary":"grdr-engine.exe","network":"none","outbound_network":true,"integrity":"low","mitigations":"strict"}]"#
+                )
+            )
+            .is_err()
+        );
+        assert!(
+            WindowsServiceModel::parse(
+                brand,
+                &base(
+                    r#"[{"role":"uplink","binary":"..\\evil.exe","network":"outbound_server_and_updates","outbound_network":true,"integrity":"medium","mitigations":"strict"}]"#
+                )
+            )
+            .is_err()
+        );
+        assert!(
+            WindowsServiceModel::parse(
+                brand,
+                &base(
+                    r#"[{"role":"proxy","binary":"grdr-proxy.exe","network":"loopback_and_policy_upstreams","outbound_network":true,"integrity":"medium","mitigations":"strict"},{"role":"proxy","binary":"other.exe","network":"none","outbound_network":false,"integrity":"low","mitigations":"strict"}]"#
+                )
+            )
+            .is_err()
+        );
     }
 }
