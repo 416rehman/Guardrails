@@ -59,7 +59,7 @@ fn locked_rules(
 }
 
 /// What the organisation records about a machine, as the enrolment record names it.
-fn capture_level(data: &StoreData, org_id: &str) -> CaptureLevel {
+pub(crate) fn capture_level(data: &StoreData, org_id: &str) -> CaptureLevel {
     data.effective_compliance_for(org_id)
         .map_or_else(CaptureLevel::default, |compliance| compliance.capture_level)
 }
