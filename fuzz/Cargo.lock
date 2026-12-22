@@ -1484,7 +1484,6 @@ dependencies = [
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
- "grdr-model",
  "serde",
  "thiserror",
 ]

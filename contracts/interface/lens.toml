@@ -1,0 +1,22 @@
+# The Activity Lens grammar shared by the server, the desktop and the browser (docs/design/27
+# sections 3.6 and 14.1). `grdr-ui-model` reads this file; nothing else spells a range.
+schema = 1
+
+# Relative windows that keep their own spelling. Any other length is written in the largest
+# whole unit that divides it (`m`, `h` or `d`), so equal windows have one canonical spelling.
+presets = ["15m", "1h", "24h", "7d", "30d"]
+
+# A mistyped field name is matched to a real one when it is within one edit per this many
+# characters of the input (plus one), or when it is a prefix or an abbreviation of it.
+suggest_edit_share = 3
+
+# The typed prefixes of the ids a Focus holds (design/27 section 3.6).
+[id_prefix]
+session = "ses_"
+event = "evt_"
+
+# The range a link leaves out, by scope (design/27 section 14.2).
+[default_range]
+local = "7d"
+organisation = "24h"
+provider = "24h"

@@ -3735,6 +3735,7 @@ dependencies = [
  "grdr-schema",
  "grdr-sensor-host",
  "grdr-sensor-linux",
+ "grdr-sensor-windows",
  "grdr-session-join",
  "grdr-store-local",
  "grdr-update",
@@ -4694,7 +4695,6 @@ dependencies = [
 name = "grdr-strings"
 version = "0.1.0"
 dependencies = [
- "grdr-model",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -4734,6 +4734,7 @@ dependencies = [
  "grdr-core",
  "grdr-messages",
  "grdr-model",
+ "grdr-proto",
  "grdr-schema",
  "grdr-strings",
  "grdr-ui-model",
@@ -4741,6 +4742,7 @@ dependencies = [
  "jiff 1.1.0",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

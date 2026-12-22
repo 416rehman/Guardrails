@@ -17,6 +17,7 @@ Contributors working on the interface. Customers use the built result, which `gr
 | [`packages/kit`](packages/kit/) | Guardrails-specific parts built from `ui` |
 | [`packages/i18n`](packages/i18n/) | Translated text and formatting |
 | [`packages/tokens`](packages/tokens/) | Design tokens: spacing, fonts and colours |
+| [`wasm/ui-model`](wasm/ui-model/) | `grdr-ui-model` built for the browser: the Lens and filter checker the console's worker runs |
 | `tests/` | Unit tests for the apps (Vitest) |
 | `e2e/` | Browser tests (Playwright) that run against a live server |
 
@@ -30,6 +31,7 @@ pnpm --dir web run dev            # Console on http://localhost:5173
 pnpm --dir web run dev:operator   # Operator on http://localhost:5174
 pnpm --dir web run typecheck
 pnpm --dir web run test
+pnpm --dir web run build:wasm     # builds the Lens module the worker loads
 pnpm --dir web run build          # writes web/dist and web/dist-operator
 pnpm --dir web run test:e2e       # needs a running server and Playwright browsers
 ```
