@@ -238,6 +238,16 @@ pub fn lookup_with_count(locale: Locale, key: MessageKey, count: i64) -> String 
     format_for_locale(locale, &resolved)
 }
 
+/// Renders a language token by its identifier for a registered code. `None` when no token has that identifier.
+#[must_use]
+pub fn lookup_by_id(locale: Locale, token_id: &str) -> Option<String> {
+    if let Some(tr) = translated_by_id(locale, token_id) {
+        return Some(resolve_mf2_template(tr, None, locale));
+    }
+    let resolved = resolve_mf2_template(english_by_id(token_id)?, None, locale);
+    Some(format_for_locale(locale, &resolved))
+}
+
 "#,
     );
 
