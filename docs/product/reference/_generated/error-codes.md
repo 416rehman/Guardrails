@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (810 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (816 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -477,6 +477,12 @@ Generated automatically from `contracts/codes/registry.toml` (810 registered cod
 | `GRDR-LAKE-0006` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0007` | `grdr` | `programs/grdr/src/server_lake.rs` |
 | `GRDR-LAKE-0008` | `grdr` | `programs/grdr/src/server_lake.rs` |
+| `GRDR-LENS-0001` | `grdr-ui-model` | `crates/grdr-ui-model/src/lens_error.rs` |
+| `GRDR-LENS-0002` | `grdr-ui-model` | `crates/grdr-ui-model/src/lens_error.rs` |
+| `GRDR-LENS-0003` | `grdr-ui-model` | `crates/grdr-ui-model/src/lens_error.rs` |
+| `GRDR-LENS-0004` | `grdr-ui-model` | `web/packages/api/src/lens/engine.ts` |
+| `GRDR-LENS-0005` | `grdr-ui-model` | `web/packages/api/src/lens/engine.ts` |
+| `GRDR-LENS-0006` | `grdr-ui-model` | `web/packages/api/src/lens/engine.ts` |
 | `GRDR-LIMITS-0001` | `grdr-schema` | `crates/grdr-schema/src/limits_types.rs` |
 | `GRDR-LIMITS-0002` | `grdr-schema` | `crates/grdr-schema/src/limits_types.rs` |
 | `GRDR-LIMITS-0003` | `grdr-schema` | `crates/grdr-schema/src/limits_types.rs` |
