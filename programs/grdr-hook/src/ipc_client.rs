@@ -459,7 +459,9 @@ fn build_bounded_decide_request(
     Ok(frame)
 }
 
-fn recv_non_credit_frame<S: grdr_wire::peer_auth::FrameStream + TimeoutConfigurableStream>(
+pub(crate) fn recv_non_credit_frame<
+    S: grdr_wire::peer_auth::FrameStream + TimeoutConfigurableStream,
+>(
     chan: &mut grdr_wire::peer_auth::AuthenticatedChannel<S>,
     deadline: Instant,
     timeout_label: &str,
