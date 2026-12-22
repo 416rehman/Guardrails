@@ -306,7 +306,8 @@ impl AppState {
             at: Timestamp::now(),
         };
         let version = match self
-            .operator_kv
+            .operator_plane
+            .kv
             .put(SERVER_TLS_ROTATION, SWITCH, expect, &record)
         {
             Ok(version) => version,
@@ -328,7 +329,8 @@ impl AppState {
     }
 
     fn stored_switch(&self) -> Result<Option<Versioned<SwitchRecord>>, CodedError> {
-        self.operator_kv
+        self.operator_plane
+            .kv
             .get::<SwitchRecord>(SERVER_TLS_ROTATION, SWITCH)
             .map_err(coded)
     }

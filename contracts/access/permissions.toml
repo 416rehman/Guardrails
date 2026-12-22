@@ -424,6 +424,22 @@ widens = false
 summary = "See the deployment's signing and enrolment keys"
 
 [[permission]]
+id = "organisation.read"
+realm = "operator"
+resource = "Deployment"
+kind = "read"
+widens = false
+summary = "See organisations and their lifecycle status"
+
+[[permission]]
+id = "organisation.write"
+realm = "operator"
+resource = "Deployment"
+kind = "write"
+widens = false
+summary = "Create, suspend, resume and delete organisations"
+
+[[permission]]
 id = "support_grants.read"
 realm = "operator"
 resource = "SupportGrant"

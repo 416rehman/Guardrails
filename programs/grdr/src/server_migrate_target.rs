@@ -7,16 +7,19 @@ use grdr_bus_nats::{NatsConfig, NatsJetStreamBus};
 use grdr_model::CodedError;
 use grdr_ports::transport::BackendTransportPolicy;
 use grdr_ports::{
-    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, OperatorKvRepo,
-    OutboxImportPort, OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
+    FencingToken, JobPort, KvSnapshotRepo, LeaseAcquireOutcome, LeaseState, OutboxImportPort,
+    OutboxRowCount, ProfileKind, SingleCtx, TenantCtx,
 };
-use grdr_rel_postgres::{PostgresConfig, PostgresOperatorStore, PostgresRelationalStore};
-use grdr_server_config::state_layout::{EVENT_STORE_LEASE, IMPORT_LEASE};
+use grdr_rel_postgres::{
+    PostgresConfig, PostgresOperatorStore, PostgresOrganisationDirectory, PostgresRelationalStore,
+};
+use grdr_server_config::state_layout::{IMPORT_LEASE, event_store_lease};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::server_migrate::lake::ClusterLayout;
 use crate::server_migrate::objects::LakeBucket;
+use crate::server_migrate::organisations::DirectoryTarget;
 use crate::server_migrate::{
     CODE_MIGRATE_INVALID_TARGET, CODE_MIGRATE_TARGET_NOT_EMPTY, CODE_MIGRATE_TARGET_UNREADY,
     MigrateOptions,
@@ -50,8 +53,9 @@ pub(super) struct Marker {
 /// The cluster a migration writes into.
 pub(super) struct Targets {
     pub(super) relational: Arc<PostgresRelationalStore>,
-    /// The operator realm's own database connection; the tenant one holds no grant on it.
-    pub(super) operator: Arc<dyn OperatorKvRepo>,
+    /// The operator realm's own database connection (`grdr_operator`), serving `organisation` and
+    /// `operator_kv`; the runtime role holds no grant on either table.
+    pub(super) organisations: Arc<dyn DirectoryTarget>,
     /// The database's lease table, through which the import fences off cluster servers.
     pub(super) leases: Arc<dyn JobPort>,
     pub(super) bus: Option<NatsJetStreamBus>,
@@ -107,6 +111,19 @@ pub(super) fn required_targets(
             profile,
             "--operator-postgres-dsn",
             "GRDR_OPERATOR_POSTGRES_DSN",
+        ));
+    }
+    if opts
+        .operator_postgres_dsn
+        .is_none_or(|d| d.trim().is_empty())
+    {
+        return Err(CodedError::new(
+            CODE_MIGRATE_INVALID_TARGET,
+            format!(
+                "Migrating to `{}` needs the directory-only database role.",
+                profile.as_str()
+            ),
+            "Set GRDR_OPERATOR_POSTGRES_DSN in the environment.",
         ));
     }
     if profile == ProfileKind::Distributed && opts.nats_url.is_none_or(|u| u.trim().is_empty()) {
@@ -186,8 +203,9 @@ pub(super) fn connect(
     relational.check_runtime_schema()?;
     let operator_config =
         PostgresOperatorStore::config_for(dsn, operator_dsn, policy, opts.ca_pem)?;
-    let operator = Arc::new(PostgresOperatorStore::connect(operator_config)?);
+    let operator = PostgresOperatorStore::connect(operator_config.clone())?;
     operator.verify_paired_with(&relational)?;
+    let organisations = Arc::new(PostgresOrganisationDirectory::connect(operator_config)?);
     let bus = match profile {
         ProfileKind::Distributed => {
             let url = opts
@@ -200,29 +218,34 @@ pub(super) fn connect(
         ProfileKind::Embedded | ProfileKind::Ha => None,
     };
     Ok(Targets {
-        operator,
         leases: relational.clone(),
         outbox_rows: relational.clone(),
         relational,
+        organisations,
         bus,
         outbox: None,
         lake_bucket: layout.open_bucket()?,
     })
 }
 
-/// Refuses a database a cluster server is writing: its event-store lease is held.
-pub(super) fn refuse_running_cluster(dst: &dyn JobPort) -> Result<(), CodedError> {
-    match dst
-        .inspect_lease(EVENT_STORE_LEASE, Timestamp::now().as_millisecond())?
-        .state
-    {
-        LeaseState::Held { holder, .. } => Err(CodedError::new(
-            CODE_MIGRATE_TARGET_UNREADY,
-            format!("A cluster server (`{holder}`) is running against this database."),
-            "Stop every cluster server that uses this database, then retry the migration.",
-        )),
-        LeaseState::Vacant | LeaseState::Expired { .. } => Ok(()),
+/// Refuses a database a cluster server is writing: an event-store lease of a migrated
+/// organisation is held.
+pub(super) fn refuse_running_cluster(
+    dst: &dyn JobPort,
+    orgs: &[SingleCtx],
+) -> Result<(), CodedError> {
+    let now_ms = Timestamp::now().as_millisecond();
+    for org in orgs {
+        let lease = event_store_lease(org.organisation_id().as_str());
+        if let LeaseState::Held { holder, .. } = dst.inspect_lease(&lease, now_ms)?.state {
+            return Err(CodedError::new(
+                CODE_MIGRATE_TARGET_UNREADY,
+                format!("A cluster server (`{holder}`) is running against this database."),
+                "Stop every cluster server that uses this database, then retry the migration.",
+            ));
+        }
     }
+    Ok(())
 }
 
 /// Takes the import lease for this source, or keeps it when an earlier run of the same

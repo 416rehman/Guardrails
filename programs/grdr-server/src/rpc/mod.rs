@@ -15,6 +15,7 @@ pub(crate) mod inventory_fleet;
 pub mod operations;
 pub mod operator;
 pub mod operator_audit;
+pub mod operator_organisation;
 pub mod overview;
 mod paging;
 pub mod policy;
@@ -39,29 +40,28 @@ pub mod verdict;
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
-use axum::RequestExt as _;
 use axum::body::Body;
-use axum::http::{Request, request::Parts};
+use axum::http::Request;
 use axum::response::Response;
 use prost::Message;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_proto::common::{ErrorClass, MethodDescriptor, RevisionMeta, find_method};
+use grdr_schema::limits::LimitsConfig;
 
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind};
+use crate::auth::{AuthContext, AuthPlane};
 use crate::confirm::ConfirmRequestTarget;
-use crate::connect_codec::{extract_request_id, negotiate_encoding};
+use crate::connect_codec::extract_request_id;
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_INTERNAL, ConnectCode, WireEncoding, encode_connect_error,
 };
 use crate::store::AppState;
 
-use authorize::authorize_descriptor;
 pub(crate) use authorize::permission_denied_err;
 pub use contract::RpcContract;
-use execute::Call;
 pub use paging::{
     CollectionPageSpec, PageBinding, PageParams, page_collection_at, page_collection_bound,
     page_collection_ctx, revision_for_ctx,
@@ -74,6 +74,19 @@ const PUBLIC_HEALTH_PATH: &str = "/grdr.api.overview.v1alpha1.OverviewService/Ge
 const OPERATOR_PACKAGE_PREFIX: &str = "grdr.operator.";
 pub(crate) const CODE_PERMISSION_DENIED: &str = "GRDR-AUTH-0403";
 
+pub(crate) trait RpcState {
+    fn organisation(&self) -> Option<&grdr_ports::OrgId>;
+    fn limits(&self) -> &Arc<LimitsConfig>;
+    fn role_source(&self) -> &dyn crate::access::RoleSource;
+    fn app_state(&self) -> Option<&AppState>;
+    fn confirm_kv(&self, plane: AuthPlane) -> &crate::store::kv::DurableKv;
+    fn record_access(
+        &self,
+        read: crate::store::access_audit::AccessRead<'_>,
+    ) -> Result<String, grdr_model::CodedError>;
+    fn delete_access_record(&self, operator: bool, key: &str)
+    -> Result<(), grdr_model::CodedError>;
+}
 /// Post-audit work run only after the handler's `AuditClass::SensitiveRead` entry is persisted.
 pub(crate) type AuditCommitHook = Pin<Box<dyn Future<Output = Result<(), ApiError>> + Send>>;
 
@@ -86,37 +99,60 @@ pub(crate) struct AuditedResponse<Resp> {
     pub(crate) on_audited: Option<AuditCommitHook>,
 }
 
-pub async fn run_rpc<Req, Resp, F, Fut>(
-    method_path: &'static str,
-    state: AppState,
-    request: Request<Body>,
-    handler: F,
-) -> Response
-where
-    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
-    Resp: Message + Serialize + Default + Send + 'static,
-    F: FnOnce(AppState, Req) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
-{
-    run_rpc_ctx(method_path, state, request, |state, _auth, req| {
-        handler(state, req)
-    })
-    .await
+impl RpcState for AppState {
+    fn organisation(&self) -> Option<&grdr_ports::OrgId> {
+        Some(self.org_id())
+    }
+
+    fn limits(&self) -> &Arc<LimitsConfig> {
+        &self.limits
+    }
+
+    fn role_source(&self) -> &dyn crate::access::RoleSource {
+        self
+    }
+
+    fn app_state(&self) -> Option<&AppState> {
+        Some(self)
+    }
+
+    fn confirm_kv(&self, plane: AuthPlane) -> &crate::store::kv::DurableKv {
+        match plane {
+            AuthPlane::Operator => &self.operator_kv,
+            AuthPlane::Console | AuthPlane::Device => &self.kv,
+        }
+    }
+
+    fn record_access(
+        &self,
+        read: crate::store::access_audit::AccessRead<'_>,
+    ) -> Result<String, grdr_model::CodedError> {
+        AppState::record_access(self, read)
+    }
+
+    fn delete_access_record(
+        &self,
+        operator: bool,
+        key: &str,
+    ) -> Result<(), grdr_model::CodedError> {
+        AppState::delete_access_record(self, operator, key)
+    }
 }
 
 /// Runs one Connect RPC through its method descriptor's contract: realm, scope and confirmation,
 /// the rate-class quota, the listener's body limit, then for a mutation `If-Match`, dry run and
 /// `Idempotency-Key` replay, and for a sensitive read its `audit.access` record.
-pub async fn run_rpc_ctx<Req, Resp, F, Fut>(
+pub async fn run_rpc_ctx<S, Req, Resp, F, Fut>(
     method_path: &'static str,
-    state: AppState,
+    state: S,
     request: Request<Body>,
     handler: F,
 ) -> Response
 where
+    S: RpcState + Clone + Send + Sync + 'static,
     Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
-    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
 {
     run_rpc_scoped(method_path, state, request, |state, auth, req| async move {
@@ -133,26 +169,23 @@ where
 
 /// Runs one Connect RPC like `run_rpc_ctx` while allowing a handler to override the audited
 /// customer organisation and defer read-side state commits until access auditing succeeds.
-pub(crate) async fn run_rpc_scoped<Req, Resp, F, Fut>(
+pub(crate) async fn run_rpc_scoped<S, Req, Resp, F, Fut>(
     method_path: &'static str,
-    state: AppState,
+    state: S,
     request: Request<Body>,
     handler: F,
 ) -> Response
 where
+    S: RpcState + Clone + Send + Sync + 'static,
     Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
     Resp: Message + Serialize + Default + Send + 'static,
-    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
+    F: FnOnce(S, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
 {
-    let (parts, body, request_id, encoding) = match parse_rpc_request(request) {
-        Ok(parsed) => parsed,
-        Err(resp) => return resp,
-    };
-
     let Some(desc) = find_method(method_path) else {
+        let request_id = extract_request_id(request.headers());
         return encode_connect_error(
-            encoding,
+            WireEncoding::Json,
             &request_id,
             &ApiError::new(ApiErrorInner {
                 code: ConnectCode::Unimplemented,
@@ -165,7 +198,7 @@ where
             }),
         );
     };
-    serve_descriptor_parts(desc, state, parts, body, request_id, encoding, handler).await
+    execute::serve_descriptor_request(desc, state, request, handler).await
 }
 
 pub async fn run_rpc_descriptor<Req, Resp, F, Fut>(
@@ -180,125 +213,14 @@ where
     F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(Resp, Option<RevisionMeta>), ApiError>> + Send + 'static,
 {
-    let (parts, body, request_id, encoding) = match parse_rpc_request(request) {
-        Ok(parsed) => parsed,
-        Err(resp) => return resp,
-    };
-    serve_descriptor_parts(
-        desc,
-        state,
-        parts,
-        body,
-        request_id,
-        encoding,
-        |state, auth, req| async move {
-            let (response, revision) = handler(state, auth, req).await?;
-            Ok(AuditedResponse {
-                response,
-                revision,
-                accessed_organisation: None,
-                on_audited: None,
-            })
-        },
-    )
+    execute::serve_descriptor_request(desc, state, request, |state, auth, req| async move {
+        let (response, revision) = handler(state, auth, req).await?;
+        Ok(AuditedResponse {
+            response,
+            revision,
+            accessed_organisation: None,
+            on_audited: None,
+        })
+    })
     .await
-}
-
-#[allow(clippy::result_large_err)]
-fn parse_rpc_request(
-    request: Request<Body>,
-) -> Result<(Parts, Body, String, WireEncoding), Response> {
-    let (parts, body) = request.with_limited_body().into_parts();
-    let request_id = extract_request_id(&parts.headers);
-    let encoding = match negotiate_encoding(&parts.method, &parts.headers, &parts.uri) {
-        Ok(enc) => enc,
-        Err(err) => return Err(encode_connect_error(WireEncoding::Json, &request_id, &err)),
-    };
-    Ok((parts, body, request_id, encoding))
-}
-
-async fn serve_descriptor_parts<Req, Resp, F, Fut>(
-    desc: &'static MethodDescriptor,
-    state: AppState,
-    parts: Parts,
-    body: Body,
-    request_id: String,
-    encoding: WireEncoding,
-    handler: F,
-) -> Response
-where
-    Req: Message + DeserializeOwned + Serialize + ConfirmRequestTarget + Default + Send + 'static,
-    Resp: Message + Serialize + Default + Send + 'static,
-    F: FnOnce(AppState, AuthContext, Req) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<AuditedResponse<Resp>, ApiError>> + Send + 'static,
-{
-    let method_path = desc.path;
-
-    let public = method_path == PUBLIC_HEALTH_PATH;
-    let auth = if public {
-        AuthContext {
-            principal_id: PUBLIC_HEALTH_PRINCIPAL_ID.into(),
-            tenant_id: DEFAULT_TENANT.into(),
-            plane: AuthPlane::Console,
-            kind: PrincipalKind::ServiceAccount,
-            roles: Vec::new(),
-            token_scopes: None,
-            sponsor: None,
-            confirmation: ConfirmAssertion::None,
-        }
-    } else if let Some(ctx) = parts.extensions.get::<AuthContext>().cloned() {
-        ctx
-    } else if desc.permission == crate::access::perm::POLICY_DRAFT_WRITE {
-        return encode_connect_error(
-            encoding,
-            &request_id,
-            &crate::store::policy_ops::policy_subject_required().into(),
-        );
-    } else {
-        return encode_connect_error(
-            encoding,
-            &request_id,
-            &ApiError::unauthenticated(
-                "Missing server authentication context.",
-                "Authenticate via Bearer token before invoking this RPC.",
-            ),
-        );
-    };
-
-    if desc.permission == crate::access::perm::POLICY_DRAFT_WRITE
-        && auth.principal_id.trim().is_empty()
-    {
-        return encode_connect_error(
-            encoding,
-            &request_id,
-            &crate::store::policy_ops::policy_subject_required().into(),
-        );
-    }
-
-    if !public && let Err(err) = authorize_descriptor(desc, &auth, &state, &parts.headers) {
-        return encode_connect_error(encoding, &request_id, &err);
-    }
-
-    let Some(rpc_contract) = parts.extensions.get::<RpcContract>().cloned() else {
-        return encode_connect_error(encoding, &request_id, &contract::contract_missing());
-    };
-    let quota = match rpc_contract.admit(&state.limits, desc, &auth).await {
-        Ok(quota) => quota,
-        Err(refused) => {
-            let response =
-                encode_connect_error(encoding, &request_id, &contract::rate_limited(&refused));
-            return contract::with_quota(response, Some(&refused), &state.limits);
-        }
-    };
-
-    let limits = state.limits.clone();
-    let call = Call {
-        desc,
-        auth,
-        rpc_contract,
-        request_id,
-        encoding,
-    };
-    let response = call.serve(state, parts, body, handler).await;
-    contract::with_quota(response, quota.as_ref(), &limits)
 }

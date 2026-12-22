@@ -106,7 +106,7 @@ async fn read_method(
                 .findings
                 .iter()
                 .filter(|f| {
-                    org_owns_finding(&guard, &auth.tenant_id, f, local)
+                    org_owns_finding(&guard, &auth.tenant_id, state.org_id().as_str(), f, local)
                         && is_self_lineage(auth, Some(&f.session_id), Some(&f.agent_name))
                 })
                 .count();

@@ -205,7 +205,7 @@ pub(super) fn audit_entry(
             actor_suffix(auth),
         ),
         target: format!("org/{}/service-account/{}", auth.tenant_id, account.id),
-        org_id: Some(auth.tenant_id.clone()),
+        organisation: Some(auth.tenant_id.clone()),
         policy_change: None,
     }
 }

@@ -299,6 +299,7 @@ pub(crate) fn check_claims_and_record(
 
     if let Some(ref reason) = claim_mismatch_reason {
         let finding = Finding {
+            organisation: None,
             id: format!("fnd_claim_{}", uuid::Uuid::now_v7().simple()),
             session_id: session_id.clone(),
             device_id: guard.device_id.clone(),

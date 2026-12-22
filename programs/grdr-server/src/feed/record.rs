@@ -149,11 +149,14 @@ fn corrupt(err: impl std::fmt::Display) -> CodedError {
 pub(crate) fn changes_since(
     data: &StoreData,
     org_id: &str,
+    server_org: &str,
     local: bool,
     known: &BTreeSet<String>,
 ) -> (Vec<FeedEvent>, BTreeSet<String>) {
     let redaction = export_redaction(data, org_id);
-    let owns = |session: &str, device: &str| org_owns_record(data, org_id, session, device, local);
+    let owns = |session: &str, device: &str| {
+        org_owns_record(data, org_id, server_org, session, device, local)
+    };
     let mut fresh = Vec::new();
     let mut keys = BTreeSet::new();
     let mut visit = |event: Option<FeedEvent>, key: String| {
@@ -201,7 +204,7 @@ pub(crate) fn changes_since(
                 redaction,
                 FeedRecord::Approval {
                     request: a.clone(),
-                    owner: owner_of(data, org_id, local, &a.device_id),
+                    owner: owner_of(data, org_id, server_org, local, &a.device_id),
                 },
             )
         });
@@ -221,10 +224,17 @@ pub(crate) fn changes_since(
     let scoped_dir = StoreData {
         privacy: data.org_privacy(org_id).clone(),
         held_ceiling: data.held_ceiling,
-        user_directory: scope_user_directory(data, org_id, local),
+        user_directory: scope_user_directory(data, org_id, server_org, local),
         ..StoreData::default()
     };
-    let mut actions = actions_by_receipt(data, &scoped_dir, org_id, local, &unseen_decisions);
+    let mut actions = actions_by_receipt(
+        data,
+        &scoped_dir,
+        org_id,
+        server_org,
+        local,
+        &unseen_decisions,
+    );
     for r in decisions {
         let (is_new, key) = unseen(ExportStream::Decision, &r.receipt_id, 1);
         let event = is_new.then(|| {
@@ -245,7 +255,7 @@ pub(crate) fn changes_since(
     for e in data
         .audit
         .iter()
-        .filter(|e| audit_belongs_to_org(e, org_id))
+        .filter(|e| audit_belongs_to_org(e, org_id, server_org))
     {
         let (is_new, key) = unseen(ExportStream::Audit, &e.id, 1);
         let event = is_new.then(|| {
@@ -268,6 +278,7 @@ fn actions_by_receipt(
     data: &StoreData,
     scoped_dir: &StoreData,
     org_id: &str,
+    server_org: &str,
     local: bool,
     receipts: &[&DecisionReceipt],
 ) -> BTreeMap<String, ExportedAction> {
@@ -278,7 +289,14 @@ fn actions_by_receipt(
         .attempts
         .iter()
         .filter(|attempt| {
-            org_owns_record(data, org_id, &attempt.session_id, &attempt.device_id, local)
+            org_owns_record(
+                data,
+                org_id,
+                server_org,
+                &attempt.session_id,
+                &attempt.device_id,
+                local,
+            )
         })
         .map(|attempt| (attempt_key(attempt), attempt))
         .collect();
@@ -296,8 +314,14 @@ fn actions_by_receipt(
 
 /// The user a device belonging to `org_id` was admitted for, who is the author of what its agents
 /// ask for. It comes from the enrolment binding, never from what the device reports about itself.
-fn owner_of(data: &StoreData, org_id: &str, local: bool, device_id: &str) -> Option<String> {
-    if !org_owns_device(data, org_id, device_id, local) {
+fn owner_of(
+    data: &StoreData,
+    org_id: &str,
+    server_org: &str,
+    local: bool,
+    device_id: &str,
+) -> Option<String> {
+    if !org_owns_device(data, org_id, server_org, device_id, local) {
         return None;
     }
     data.device_owners.get(device_id).map(|o| o.user_id.clone())

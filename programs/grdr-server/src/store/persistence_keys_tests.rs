@@ -57,13 +57,16 @@ impl Drop for Scratch {
 fn open_replica(
     scratch: &Scratch,
     name: &str,
+    org: &OrgId,
     keys_config: &str,
 ) -> Result<ClusterStore, CodedError> {
     std::fs::create_dir_all(&scratch.0).unwrap();
     let limits = grdr_schema::limits::load_embedded_limits().unwrap();
     EmbeddedStorage::open_replica_on_shared_database(
         &scratch.replica(name),
+        &scratch.0,
         &scratch.database(),
+        org,
         scratch.jobs(),
         LeaseConfig::shared(&limits),
         BackendTrust {
@@ -73,20 +76,26 @@ fn open_replica(
     )
 }
 
-fn secrets_of(scratch: &Scratch, state_dir: &Path, keys_config: &str) -> ClusterSecrets {
+fn secrets_of(
+    scratch: &Scratch,
+    state_dir: &Path,
+    org: &OrgId,
+    keys_config: &str,
+) -> ClusterSecrets {
     let relational = ServerRelational::Sqlite(Arc::new(
         SqliteRelationalStore::open(&scratch.database()).unwrap(),
     ));
     let port = open_back_end(state_dir, Some(keys_config)).unwrap();
-    open_secrets(&relational, port.as_ref(), DOMAIN).unwrap()
+    open_secrets(&relational, org, port.as_ref(), DOMAIN).unwrap()
 }
 
 #[test]
 fn two_replicas_sign_and_unwrap_with_the_same_keys_and_keep_no_key_file() {
     let scratch = Scratch::new("shared");
     let config = scratch.keys_config("root.key");
-    let first = open_replica(&scratch, "a", &config).unwrap();
-    let second = open_replica(&scratch, "b", &config).unwrap();
+    let org = OrgId::new("org-cluster-a").unwrap();
+    let first = open_replica(&scratch, "a", &org, &config).unwrap();
+    let second = open_replica(&scratch, "b", &org, &config).unwrap();
     assert_eq!(first.signing_key.key_id(), second.signing_key.key_id());
     assert_eq!(
         first.signing_key.public_key_b64(),
@@ -94,8 +103,8 @@ fn two_replicas_sign_and_unwrap_with_the_same_keys_and_keep_no_key_file() {
     );
     drop((first, second));
 
-    let from_a = secrets_of(&scratch, &scratch.replica("a"), &config);
-    let from_b = secrets_of(&scratch, &scratch.replica("b"), &config);
+    let from_a = secrets_of(&scratch, &scratch.replica("a"), &org, &config);
+    let from_b = secrets_of(&scratch, &scratch.replica("b"), &org, &config);
     let sealed = seal_token(&from_a.lake_kek, "lake", b"aad", b"event").unwrap();
     assert_eq!(
         open_token(&from_b.lake_kek, "lake", b"aad", &sealed).unwrap(),
@@ -117,9 +126,10 @@ fn two_replicas_sign_and_unwrap_with_the_same_keys_and_keep_no_key_file() {
 #[test]
 fn a_replica_on_another_root_key_refuses_to_start() {
     let scratch = Scratch::new("foreign");
-    let first = open_replica(&scratch, "a", &scratch.keys_config("root.key")).unwrap();
+    let org = OrgId::new("org-foreign").unwrap();
+    let first = open_replica(&scratch, "a", &org, &scratch.keys_config("root.key")).unwrap();
     drop(first);
-    let err = open_replica(&scratch, "b", &scratch.keys_config("other-root.key"))
+    let err = open_replica(&scratch, "b", &org, &scratch.keys_config("other-root.key"))
         .err()
         .unwrap();
     assert_eq!(err.code, grdr_ports::CODE_KEYS_CONFIG);
@@ -128,10 +138,124 @@ fn a_replica_on_another_root_key_refuses_to_start() {
 #[test]
 fn unreadable_keys_settings_refuse_to_start() {
     let scratch = Scratch::new("settings");
+    let org = OrgId::new("org-settings").unwrap();
     for bad in ["not json", r#"{"backend":"local","unknown":1}"#] {
-        let err = open_replica(&scratch, "a", bad).err().unwrap();
+        let err = open_replica(&scratch, "a", &org, bad).err().unwrap();
         assert_eq!(err.code, grdr_ports::CODE_KEYS_CONFIG, "{bad}");
     }
+}
+
+#[test]
+fn destroying_one_organisation_secrets_leaves_another_intact() {
+    use grdr_ports::{KvSnapshotRepo, TenantCtx};
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct SharedKv(Mutex<BTreeMap<(String, String, String), String>>);
+
+    impl KvSnapshotRepo for SharedKv {
+        fn put_kv(
+            &self,
+            ctx: &SingleCtx,
+            ns: &str,
+            key: &str,
+            val: &str,
+        ) -> Result<(), CodedError> {
+            self.0.lock().unwrap().insert(
+                (
+                    ctx.organisation_id().as_str().to_owned(),
+                    ns.to_owned(),
+                    key.to_owned(),
+                ),
+                val.to_owned(),
+            );
+            Ok(())
+        }
+        fn put_kv_if_unchanged(
+            &self,
+            ctx: &SingleCtx,
+            ns: &str,
+            key: &str,
+            expected: Option<&str>,
+            val: &str,
+        ) -> Result<bool, CodedError> {
+            let mut rows = self.0.lock().unwrap();
+            let slot = (
+                ctx.organisation_id().as_str().to_owned(),
+                ns.to_owned(),
+                key.to_owned(),
+            );
+            if rows.get(&slot).map(String::as_str) != expected {
+                return Ok(false);
+            }
+            rows.insert(slot, val.to_owned());
+            Ok(true)
+        }
+        fn get_kv(
+            &self,
+            ctx: &TenantCtx,
+            ns: &str,
+            key: &str,
+        ) -> Result<Option<String>, CodedError> {
+            let org = ctx.organisation_ids()[0].as_str().to_owned();
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(&(org, ns.to_owned(), key.to_owned()))
+                .cloned())
+        }
+        fn list_kv(&self, ctx: &TenantCtx, ns: &str) -> Result<Vec<(String, String)>, CodedError> {
+            let org = ctx.organisation_ids()[0].as_str();
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|((o, n, _), _)| o == org && n == ns)
+                .map(|((_, _, k), v)| (k.clone(), v.clone()))
+                .collect())
+        }
+        fn delete_kv(&self, ctx: &SingleCtx, ns: &str, key: &str) -> Result<(), CodedError> {
+            self.0.lock().unwrap().remove(&(
+                ctx.organisation_id().as_str().to_owned(),
+                ns.to_owned(),
+                key.to_owned(),
+            ));
+            Ok(())
+        }
+    }
+
+    let scratch = Scratch::new("destroy");
+    let state = scratch.replica("a");
+    std::fs::create_dir_all(&state).unwrap();
+    let port = open_back_end(&state, Some(&scratch.keys_config("root.key"))).unwrap();
+    let kv = SharedKv::default();
+    let org_a = OrgId::new("org-destroy-a").unwrap();
+    let org_b = OrgId::new("org-destroy-b").unwrap();
+    let recs_a = grdr_keys::KvSecretRecords::new(&kv, SingleCtx::new(org_a.clone()));
+    let recs_b = grdr_keys::KvSecretRecords::new(&kv, SingleCtx::new(org_b.clone()));
+    let sec_a = grdr_keys::ServerSecrets::open_or_create(port.as_ref(), &recs_a).unwrap();
+    let sec_b = grdr_keys::ServerSecrets::open_or_create(port.as_ref(), &recs_b).unwrap();
+    assert_ne!(sec_a.signing_key().key_id(), sec_b.signing_key().key_id());
+    let b_key_id = sec_b.signing_key().key_id().to_owned();
+
+    destroy_secrets(&kv, &org_a).unwrap();
+    let ctx_a = TenantCtx::Single(SingleCtx::new(org_a));
+    for secret in grdr_keys::ServerSecret::ALL {
+        assert_eq!(
+            kv.get_kv(
+                &ctx_a,
+                grdr_keys::SERVER_SECRETS_NAMESPACE,
+                secret.record_name()
+            )
+            .unwrap(),
+            None
+        );
+    }
+    let after_b = grdr_keys::ServerSecrets::open_or_create(port.as_ref(), &recs_b).unwrap();
+    assert_eq!(after_b.signing_key().key_id(), b_key_id);
 }
 
 #[test]

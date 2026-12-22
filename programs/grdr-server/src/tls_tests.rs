@@ -407,7 +407,7 @@ async fn https_keeps_operator_mtls_and_enrolment_credentials_in_their_realms() {
     };
     let offer = signed.verify(&fleet_root).expect("signed by the fleet key");
     assert_eq!(offer.deployment_id, deployment_id);
-    assert_eq!(offer.org_id, crate::auth::DEFAULT_TENANT);
+    assert_eq!(offer.org_id, crate::store::organisation_tests::FIXTURE_ID);
     assert!(verify(client_ca.pem()).await.is_err());
     let tls12 = cert_client(&ca)
         .max_tls_version(reqwest::tls::Version::TLS_1_2)

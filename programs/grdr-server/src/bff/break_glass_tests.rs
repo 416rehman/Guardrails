@@ -15,10 +15,10 @@ use super::browser_support_tests::{BrowserPerson, browser, send};
 use super::soft_passkey_tests::SoftPasskey;
 use super::{Account, Bff, FETCH_SITE, OPERATOR_TENANT};
 use crate::auth::{
-    AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalIdentity, PrincipalKind,
-    ServerSecurityConfig,
+    AuthPlane, ConfirmAssertion, PrincipalIdentity, PrincipalKind, ServerSecurityConfig,
 };
 use crate::routes;
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
 
 const HOST: &str = "operator.example.test";

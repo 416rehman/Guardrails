@@ -97,7 +97,8 @@ impl AppState {
             .unwrap_or_default();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let prior_lake_req = if self.storage.is_some() && was_synced {
-            let tenant_evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+            let tenant_evidence =
+                tenant_evidence_for_org(&guard, &auth.tenant_id, self.org_id().as_str(), local);
             existing_holds
                 .iter()
                 .find(|h| h.hold_id == trimmed_id && h.organisation == auth.tenant_id)
@@ -173,7 +174,7 @@ impl AppState {
             released.hold_id.clone(),
         );
         // Persist released state before cascading erasures so ledger and lake stay idempotent on retry.
-        if let Err(err) = self.persist_store(&guard) {
+        if let Err(err) = self.persist_store(&mut guard) {
             if released_from_lake
                 && let Some(ref prior) = prior_lake_req
                 && let Err(rb_err) = self.place_lake_hold(&org_id, prior)
@@ -248,7 +249,8 @@ impl AppState {
                 )
             })
             .unwrap_or_default();
-        let tenant_evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        let tenant_evidence =
+            tenant_evidence_for_org(&guard, &auth.tenant_id, self.org_id().as_str(), local);
         let prior_lake_req = existing_holds
             .iter()
             .find(|h| h.hold_id == trimmed_id && h.organisation == auth.tenant_id)
@@ -327,7 +329,7 @@ impl AppState {
             )),
             renewed.hold_id.clone(),
         );
-        if let Err(err) = self.persist_store(&guard) {
+        if let Err(err) = self.persist_store(&mut guard) {
             if placed_in_lake {
                 let rollback_res = if was_synced && let Some(ref prior) = prior_lake_req {
                     self.place_lake_hold(&org_id, prior)
@@ -384,6 +386,7 @@ impl AppState {
             let finding_id = format!("fnd_hold_{}", Uuid::now_v7().simple());
             let finding = Finding {
                 id: finding_id.clone(),
+                organisation: Some(tenant_id.to_owned()),
                 session_id: String::new(),
                 device_id: String::new(),
                 device_name: "privacy-officer".to_owned(),
@@ -416,7 +419,7 @@ impl AppState {
                 safe_hold_id,
             );
         }
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(count)
     }
 }

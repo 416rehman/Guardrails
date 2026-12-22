@@ -116,9 +116,10 @@ pub(crate) fn export_failure(err: ExportError) -> CodedError {
 pub(crate) fn scope_user_directory(
     data: &StoreData,
     org: &str,
+    server_org: &str,
     local: bool,
 ) -> Vec<DirectoryUserRecord> {
-    let allow_unassigned = owns_unassigned(org, local);
+    let allow_unassigned = owns_unassigned(org, server_org, local);
     let mut owned_ids: BTreeSet<&str> = BTreeSet::new();
     let mut owned_lower: BTreeSet<String> = BTreeSet::new();
     let mut foreign_ids: BTreeSet<&str> = BTreeSet::new();
@@ -145,7 +146,7 @@ pub(crate) fn scope_user_directory(
     for device in &data.devices {
         if let Some(uid) = device.user_id.as_deref() {
             record_ref(
-                org_owns_device(data, org, &device.id, local),
+                org_owns_device(data, org, server_org, &device.id, local),
                 uid,
                 &mut owned_ids,
                 &mut owned_lower,
@@ -157,7 +158,14 @@ pub(crate) fn scope_user_directory(
     for attempt in &data.attempts {
         if let Some(uid) = attempt.user_id.as_deref() {
             record_ref(
-                org_owns_record(data, org, &attempt.session_id, &attempt.device_id, local),
+                org_owns_record(
+                    data,
+                    org,
+                    server_org,
+                    &attempt.session_id,
+                    &attempt.device_id,
+                    local,
+                ),
                 uid,
                 &mut owned_ids,
                 &mut owned_lower,
@@ -167,7 +175,7 @@ pub(crate) fn scope_user_directory(
         }
     }
     for entry in &data.audit {
-        let owned = audit_belongs_to_org(entry, org);
+        let owned = audit_belongs_to_org(entry, org, server_org);
         record_ref(
             owned,
             &entry.actor,

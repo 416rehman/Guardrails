@@ -36,7 +36,7 @@ pub(super) fn require_non_empty_actor(actor: &str, action: &str) -> Result<Strin
 
 /// The readers a key names, trimmed and deduplicated, within the bounds an enrolment record
 /// accepts, so every machine that joins with the key can record them.
-fn normalized_readers(readers: &[String]) -> Result<Vec<String>, CodedError> {
+fn normalized_readers(org_id: &str, readers: &[String]) -> Result<Vec<String>, CodedError> {
     let mut out: Vec<String> = readers
         .iter()
         .map(|reader| reader.trim().to_owned())
@@ -44,15 +44,13 @@ fn normalized_readers(readers: &[String]) -> Result<Vec<String>, CodedError> {
         .collect();
     out.sort();
     out.dedup();
-    grdr_model::enrolment::validate_server_fields(crate::auth::DEFAULT_TENANT, &out, &[]).map_err(
-        |_| {
-            CodedError::new(
-                CODE_CONNECT_INVALID,
-                "Deployment key readers must be short names without control characters.",
-                "Name each reader in plain text, at most 256 readers of 256 characters.",
-            )
-        },
-    )?;
+    grdr_model::enrolment::validate_server_fields(org_id, &out, &[]).map_err(|_| {
+        CodedError::new(
+            CODE_CONNECT_INVALID,
+            "Deployment key readers must be short names without control characters.",
+            "Name each reader in plain text, at most 256 readers of 256 characters.",
+        )
+    })?;
     Ok(out)
 }
 
@@ -124,7 +122,7 @@ impl AppState {
         let actor = require_non_empty_actor(&auth.principal_id, "Deployment key creation")?;
         let key_defaults = &self.defaults.config.deployment_key;
         let label = req.label.trim();
-        let readers = normalized_readers(&req.readers)?;
+        let readers = normalized_readers(org_id, &req.readers)?;
         if label.is_empty() {
             return Err(CodedError::new(
                 CODE_CONNECT_INVALID,
@@ -206,13 +204,13 @@ impl AppState {
         let mut guard = self.inner.write().await;
         self.issue_deployment_credential(org_id, &key, &plaintext_token)?;
         let entry = AuditEntry {
+            organisation: Some(org_id.to_owned()),
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.created".into(),
             actor,
             summary,
             target: key.id.clone(),
             timestamp: now,
-            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
@@ -254,13 +252,13 @@ impl AppState {
         let base_summary = format!("Revoked deployment key `{}`", updated.label);
         let summary = auth.with_confirm_note(base_summary);
         let entry = AuditEntry {
+            organisation: Some(org_id.to_owned()),
             id: format!("aud-{}", Uuid::now_v7().simple()),
             kind: "connect.key.revoked".into(),
             actor,
             summary,
             target: updated.id.clone(),
             timestamp: now,
-            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
@@ -399,7 +397,7 @@ impl AppState {
         id: &str,
         actor: &str,
     ) -> Result<IntegrationEntry, CodedError> {
-        super::device_credentials::ensure_tenant_realm(org_id)?;
+        self.require_store_org(org_id, "Integration readiness check")?;
         let actor = require_non_empty_actor(actor, "Integration readiness check")?;
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
@@ -415,6 +413,7 @@ impl AppState {
                 )
             })?;
 
+        let previous_integrations = guard.integrations_by_org.get(org_id).cloned();
         let updated = {
             let entries = guard.org_integrations_mut(org_id);
             let entry = entries
@@ -436,20 +435,32 @@ impl AppState {
             entry.clone()
         };
 
+        let audit_id = format!("aud-{}", Uuid::now_v7().simple());
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: Some(org_id.to_owned()),
                 policy_change: None,
-                id: format!("aud-{}", Uuid::now_v7().simple()),
+                id: audit_id.clone(),
                 kind: "integration.readiness.checked".into(),
                 actor,
                 summary: format!("Checked readiness for `{}`", updated.name),
                 target: updated.id.clone(),
                 timestamp: now,
-                org_id: Some(org_id.to_owned()),
             },
         );
-        self.persist_store(&guard)?;
+        if let Err(err) = self.persist_store(&mut guard) {
+            match previous_integrations {
+                Some(prev) => {
+                    guard.integrations_by_org.insert(org_id.to_owned(), prev);
+                }
+                None => {
+                    guard.integrations_by_org.remove(org_id);
+                }
+            }
+            guard.audit.retain(|entry| entry.id != audit_id);
+            return Err(err);
+        }
         Ok(updated)
     }
 }

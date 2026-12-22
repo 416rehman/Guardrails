@@ -330,13 +330,15 @@ pub async fn apply_packs_to_store(
         let prev_by_org = store.packs_by_org.clone();
         *store.org_packs_mut(org_id) = next_packs;
         store.prune_stale_rule_hits_for(org_id);
-        let res = app_state.persist_org_policy_audit(
-            &store.packs_by_org,
-            Some(&store.rule_hits_by_org),
-            Some(&store.rule_authors),
-            &store.audit,
-            maybe_finding.as_ref(),
-        );
+        let res = store.bind_organisation(app_state.org_id()).and_then(|()| {
+            app_state.persist_org_policy_audit(
+                &store.packs_by_org,
+                Some(&store.rule_hits_by_org),
+                Some(&store.rule_authors),
+                &store.audit,
+                maybe_finding.as_ref(),
+            )
+        });
         if res.is_err() {
             store.packs_by_org = prev_by_org;
         }
@@ -345,17 +347,19 @@ pub async fn apply_packs_to_store(
         let previous_packs = std::mem::replace(&mut store.packs, next_packs);
         let prev_by_org = std::mem::take(&mut store.packs_by_org);
         store.prune_all_stale_rule_hits();
-        let res = app_state.persist_policy_audit(
-            &store.packs,
-            &removed_pack_refs,
-            crate::store::PolicyAuditKv {
-                packs_by_org: Some(&store.packs_by_org),
-                rule_hits_by_org: Some(&store.rule_hits_by_org),
-                rule_authors: Some(&store.rule_authors),
-            },
-            &store.audit,
-            maybe_finding.as_ref(),
-        );
+        let res = store.bind_organisation(app_state.org_id()).and_then(|()| {
+            app_state.persist_policy_audit(
+                &store.packs,
+                &removed_pack_refs,
+                crate::store::PolicyAuditKv {
+                    packs_by_org: Some(&store.packs_by_org),
+                    rule_hits_by_org: Some(&store.rule_hits_by_org),
+                    rule_authors: Some(&store.rule_authors),
+                },
+                &store.audit,
+                maybe_finding.as_ref(),
+            )
+        });
         if res.is_err() {
             store.packs = previous_packs;
             store.packs_by_org = prev_by_org;
@@ -436,6 +440,7 @@ fn update_rule_authors_from_pack_change(
 /// enforced policy no longer matches the Git source.
 fn drift_finding(effective_hash_after: &str) -> Finding {
     Finding {
+        organisation: None,
         id: format!("fnd_{}", Uuid::now_v7().simple()),
         session_id: "gitops-drift".into(),
         device_id: "control-plane".into(),

@@ -162,6 +162,8 @@ function main() {
         `GRANT USAGE ON SCHEMA public TO ${RUNTIME}`,
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${RUNTIME}`,
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO ${RUNTIME}`,
+        `GRANT CONNECT ON DATABASE ${suite.database} TO ${OPERATOR}`,
+        `GRANT USAGE ON SCHEMA public TO ${OPERATOR}`,
       ].join("; "));
       const at = { port, database: suite.database, caFile };
       const runtimeDsn = dsn({ ...at, user: RUNTIME, password: runtimePassword });
@@ -172,13 +174,22 @@ function main() {
         GRDR_TEST_POSTGRES_OPERATOR_DSN: operatorDsn,
         GRDR_TEST_PG_DSN: dsn({ ...at, user: OWNER, password: ownerPassword }),
       };
-      for (const args of [APPLY_SCHEMA, suite.cargo]) {
-        const output = run("cargo", ["test", "--locked", ...args], {
+      {
+        const output = run("cargo", ["test", "--locked", ...APPLY_SCHEMA], {
           env: suiteEnv,
           capture: true,
           label: `cargo test (${suite.database})`,
         });
-        if (passedCount(output) === 0) throw new Error(`no test ran for ${suite.database}: ${args.join(" ")}`);
+        if (passedCount(output) === 0) throw new Error(`no test ran for ${suite.database}: ${APPLY_SCHEMA.join(" ")}`);
+      }
+      psql(name, suite.database, `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE organisation, operator_kv TO ${OPERATOR}`);
+      {
+        const output = run("cargo", ["test", "--locked", ...suite.cargo], {
+          env: suiteEnv,
+          capture: true,
+          label: `cargo test (${suite.database})`,
+        });
+        if (passedCount(output) === 0) throw new Error(`no test ran for ${suite.database}: ${suite.cargo.join(" ")}`);
       }
     }
   } finally {

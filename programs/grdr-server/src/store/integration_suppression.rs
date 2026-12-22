@@ -63,7 +63,7 @@ impl AppState {
                 deleted.reason.as_str()
             )),
             target: address,
-            org_id: Some(org.as_str().to_owned()),
+            organisation: Some(org.as_str().to_owned()),
             timestamp: Timestamp::now(),
             policy_change: None,
         };

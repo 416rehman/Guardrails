@@ -51,11 +51,20 @@ impl AppState {
             ));
         }
 
+        if auth.tenant_id != self.org_id().as_str() {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "Subject request belongs to a different organisation.",
+                "Run this request against the organisation's own store.",
+            ));
+        }
+
         let local = self.outbox_mode() != OutboxMode::Shared;
         let mut guard = self.inner.write().await;
         ensure_compliance_seeded_for(&mut guard, &auth.tenant_id, now);
 
-        let evidence = tenant_evidence_for_org(&guard, &auth.tenant_id, local);
+        let evidence =
+            tenant_evidence_for_org(&guard, &auth.tenant_id, self.org_id().as_str(), local);
         let (pseudonyms, root_sessions) = collect_subject_targets(&evidence, trimmed);
         let ledger = HoldsLedger {
             holds: guard
@@ -144,6 +153,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: Some(auth.tenant_id.clone()),
                     policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
@@ -154,7 +164,6 @@ impl AppState {
                         exec.exclusion_added.len()
                     ),
                     target: exec.record.id.clone(),
-                    org_id: Some(auth.tenant_id.clone()),
                 },
             );
         }
@@ -163,6 +172,7 @@ impl AppState {
             let scrubbed = apply_store_erasure_cascade(
                 &mut guard,
                 &auth.tenant_id,
+                self.org_id().as_str(),
                 local,
                 trimmed,
                 &cascade.pseudonyms_unlinked,
@@ -173,6 +183,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: Some(auth.tenant_id.clone()),
                     policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
@@ -183,12 +194,11 @@ impl AppState {
                         cascade.destroyed_session_content_keys.len()
                     ),
                     target: exec.record.id.clone(),
-                    org_id: Some(auth.tenant_id.clone()),
                 },
             );
         }
 
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(exec)
     }
 
@@ -216,6 +226,14 @@ impl AppState {
         auth: &AuthContext,
         now: Timestamp,
     ) -> Result<usize, CodedError> {
+        if auth.tenant_id != self.org_id().as_str() {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "Subject request belongs to a different organisation.",
+                "Run this request against the organisation's own store.",
+            ));
+        }
+
         let local = self.outbox_mode() != OutboxMode::Shared;
         let pending: Vec<(usize, String)> = guard
             .compliance_for(&auth.tenant_id)
@@ -233,7 +251,8 @@ impl AppState {
             })
             .unwrap_or_default();
 
-        let evidence = tenant_evidence_for_org(guard, &auth.tenant_id, local);
+        let evidence =
+            tenant_evidence_for_org(guard, &auth.tenant_id, self.org_id().as_str(), local);
         let mut ready = Vec::new();
         for (idx, subject_ref) in pending {
             let (pseudonyms, root_sessions) = collect_subject_targets(&evidence, &subject_ref);
@@ -271,6 +290,7 @@ impl AppState {
             let scrubbed = apply_store_erasure_cascade(
                 guard,
                 &auth.tenant_id,
+                self.org_id().as_str(),
                 local,
                 &item.subject_ref,
                 &cascade.pseudonyms_unlinked,
@@ -289,6 +309,7 @@ impl AppState {
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: Some(auth.tenant_id.clone()),
                     policy_change: None,
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
@@ -299,7 +320,6 @@ impl AppState {
                         cascade.destroyed_session_content_keys.len()
                     ),
                     target: item.exec.record.id,
-                    org_id: Some(auth.tenant_id.clone()),
                 },
             );
             self.persist_store(guard)?;

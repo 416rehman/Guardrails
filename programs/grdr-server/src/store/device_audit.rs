@@ -74,12 +74,12 @@ fn audit_total_cap() -> usize {
 }
 
 fn org_bucket(entry: &AuditEntry) -> &str {
-    if let Some(org) = entry.org_id.as_deref() {
+    if let Some(org) = entry.organisation.as_deref() {
         org
     } else if Budget::of(entry) == Budget::UnauthenticatedDenial {
         UNAUTHENTICATED_BUCKET
     } else {
-        crate::auth::DEFAULT_TENANT
+        "__unassigned__"
     }
 }
 
@@ -198,11 +198,11 @@ pub(crate) fn is_support_record(kind: &str) -> bool {
     kind.starts_with("support.")
 }
 
-fn trim_support_records(audit: &mut Vec<AuditEntry>, cutoff: Timestamp) {
+pub(super) fn trim_support_records(audit: &mut Vec<AuditEntry>, cutoff: Timestamp) {
     audit.retain(|entry| !is_support_record(&entry.kind) || entry.timestamp >= cutoff);
 }
 
-fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
+pub(super) fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
     let mut ids: HashSet<_> = audit.iter().map(|entry| entry.id.clone()).collect();
     audit.extend(
         entries
@@ -214,14 +214,14 @@ fn add_entries(audit: &mut Vec<AuditEntry>, entries: &[AuditEntry]) {
     keep_within_budgets(audit);
 }
 
-fn decode_audit(raw: Option<&str>) -> Result<Vec<AuditEntry>, CodedError> {
+pub(super) fn decode_audit(raw: Option<&str>) -> Result<Vec<AuditEntry>, CodedError> {
     raw.map(serde_json::from_str)
         .transpose()
         .map(Option::unwrap_or_default)
         .map_err(|_| audit_error())
 }
 
-fn audit_error() -> CodedError {
+pub(super) fn audit_error() -> CodedError {
     CodedError::new(
         grdr_model::error::CODE_STORE_IO,
         "Could not encode or decode the administrative audit log.",
@@ -229,21 +229,25 @@ fn audit_error() -> CodedError {
     )
 }
 
+pub(super) fn filter_org_audit(entries: &mut Vec<AuditEntry>, tenant_id: &str, default_org: &str) {
+    entries.retain(|entry| audit_belongs_to_org(entry, tenant_id, default_org));
+}
+
 fn endpoint_entry(
     kind: &str,
     actor: &str,
     target: &str,
     summary: &str,
-    org_id: Option<String>,
+    organisation: Option<String>,
 ) -> AuditEntry {
     AuditEntry {
+        organisation,
         id: format!("aud_{}", Uuid::now_v7().simple()),
         timestamp: Timestamp::now(),
         kind: kind.to_owned(),
         actor: actor.to_owned(),
         summary: summary.to_owned(),
         target: target.to_owned(),
-        org_id,
         policy_change: None,
     }
 }
@@ -382,7 +386,7 @@ impl AppState {
         tenant_id: &str,
     ) -> Result<Vec<AuditEntry>, CodedError> {
         let mut entries = self.raw_audit_snapshot(data)?;
-        entries.retain(|entry| audit_belongs_to_org(entry, tenant_id));
+        filter_org_audit(&mut entries, tenant_id, self.org_id().as_str());
         Ok(entries)
     }
 
@@ -398,8 +402,14 @@ impl AppState {
         target: &str,
         summary: &str,
     ) -> Result<(), CodedError> {
-        self.record_endpoint_audit(endpoint_entry(kind, actor, target, summary, None))
-            .await
+        self.record_endpoint_audit(endpoint_entry(
+            kind,
+            actor,
+            target,
+            summary,
+            Some(self.org_id().to_string()),
+        ))
+        .await
     }
 
     /// Records an entry that belongs to organisation `org`; only that organisation lists it.
@@ -507,13 +517,13 @@ impl AppState {
     }
 }
 
-pub(crate) fn audit_belongs_to_org(entry: &AuditEntry, tenant_id: &str) -> bool {
-    match entry.org_id.as_deref() {
+pub(crate) fn audit_belongs_to_org(entry: &AuditEntry, tenant_id: &str, default_org: &str) -> bool {
+    if Budget::of(entry) == Budget::UnauthenticatedDenial {
+        return false;
+    }
+    match entry.organisation.as_deref() {
         Some(org) => org == tenant_id,
-        None => {
-            tenant_id == crate::auth::DEFAULT_TENANT
-                && Budget::of(entry) != Budget::UnauthenticatedDenial
-        }
+        None => tenant_id == default_org,
     }
 }
 
@@ -523,13 +533,13 @@ mod tests {
 
     fn mk_entry(id: &str, org: &str, kind: &str, sec: i64) -> AuditEntry {
         AuditEntry {
+            organisation: Some(org.to_owned()),
             id: id.to_owned(),
             timestamp: Timestamp::from_second(sec).unwrap_or(Timestamp::UNIX_EPOCH),
             kind: kind.to_owned(),
             actor: "acc_test".to_owned(),
             summary: id.to_owned(),
             target: kind.to_owned(),
-            org_id: Some(org.to_owned()),
             policy_change: None,
         }
     }
@@ -559,14 +569,14 @@ mod tests {
         assert_eq!(
             entries
                 .iter()
-                .filter(|e| e.org_id.as_deref() == Some("org_quiet"))
+                .filter(|e| e.organisation.as_deref() == Some("org_quiet"))
                 .count(),
             3
         );
         assert_eq!(
             entries
                 .iter()
-                .filter(|e| e.org_id.as_deref() == Some("org_noisy"))
+                .filter(|e| e.organisation.as_deref() == Some("org_noisy"))
                 .count(),
             3
         );
@@ -622,7 +632,7 @@ mod tests {
         assert_eq!(entries.len(), 12);
         let noisy_ids: Vec<&str> = entries
             .iter()
-            .filter(|e| e.org_id.as_deref() == Some("org_noisy"))
+            .filter(|e| e.organisation.as_deref() == Some("org_noisy"))
             .map(|e| e.id.as_str())
             .collect();
         assert_eq!(
@@ -639,7 +649,7 @@ mod tests {
         assert_eq!(
             entries
                 .iter()
-                .filter(|e| e.org_id.as_deref() == Some("org_other"))
+                .filter(|e| e.organisation.as_deref() == Some("org_other"))
                 .count(),
             6
         );
@@ -679,7 +689,7 @@ mod tests {
         assert_eq!(entries.len(), 8);
         let a_ids: Vec<&str> = entries
             .iter()
-            .filter(|e| e.org_id.as_deref() == Some("org_a"))
+            .filter(|e| e.organisation.as_deref() == Some("org_a"))
             .map(|e| e.id.as_str())
             .collect();
         assert_eq!(a_ids, vec!["chg_a_04", "chg_a_03", "chg_a_02", "chg_a_01"]);

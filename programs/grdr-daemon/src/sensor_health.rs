@@ -38,6 +38,7 @@ pub(crate) fn coverage_finding(
     let reason = report.coverage.reason()?;
     let detail = scrub_p8_text(&reason.detail);
     Some(Finding {
+        organisation: None,
         id: format!(
             "find-sensor-{}-{}",
             report.source,

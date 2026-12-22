@@ -19,7 +19,7 @@ use grdr_schema::limits::ServerRestLimits;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use crate::auth::{DEFAULT_TENANT, single_header};
+use crate::auth::{LifecycleClass, single_header, with_lifecycle};
 use crate::bff::{Account, Bff, SignIn, private_response};
 use crate::http_routes::{
     ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
@@ -33,7 +33,6 @@ mod tests;
 const HANDLERS: RouteHandlerTable<Arc<ConsoleLaunch>> = &[("launch", || {
     RouteBinding::get(launch_page).and_post(exchange_launch)
 })];
-
 pub(crate) const LAUNCH_PRINCIPAL_ID: &str = "acc_local_console";
 const FETCH_SITE: &str = "sec-fetch-site";
 const CODE_LAUNCH_DENIED: &str = "GRDR-AUTH-0001";
@@ -89,6 +88,7 @@ pub struct LaunchCode {
 }
 
 pub struct ConsoleLaunch {
+    organisation: grdr_ports::OrgId,
     host: String,
     origin: String,
     launch_path: &'static str,
@@ -100,6 +100,7 @@ pub struct ConsoleLaunch {
 impl ConsoleLaunch {
     pub fn new(
         address: SocketAddr,
+        organisation: grdr_ports::OrgId,
         code: LaunchCode,
         overview: Option<String>,
         bff: Arc<Bff>,
@@ -110,10 +111,11 @@ impl ConsoleLaunch {
         let launch_path = try_path_for("console_launch.launch").ok()?;
         let origin = bff.origin().origin().ascii_serialization();
         let host = origin.strip_prefix("http://")?.to_owned();
-        bff.bind_sign_in(&launch_account(), &SignIn::LocalConsole)
+        bff.bind_sign_in(&launch_account(&organisation), &SignIn::LocalConsole)
             .ok()?;
         Some((
             Self {
+                organisation,
                 host,
                 origin,
                 launch_path,
@@ -144,6 +146,7 @@ impl ConsoleLaunch {
         address: SocketAddr,
         code: LaunchCode,
         web_dir: Option<&std::path::Path>,
+        organisation: grdr_ports::OrgId,
         bff: Option<Arc<Bff>>,
     ) -> Option<(Arc<Self>, Zeroizing<String>)> {
         let overview = if web_dir.is_some_and(crate::routes::has_web_index) {
@@ -158,20 +161,23 @@ impl ConsoleLaunch {
             ))
         };
         let bff = bff?;
-        let (launch, token) = Self::new(address, code, overview, bff)?;
+        let (launch, token) = Self::new(address, organisation, code, overview, bff)?;
         let link = launch.link(&token);
         Some((Arc::new(launch), link))
     }
 
     pub fn try_router(self: Arc<Self>) -> Result<Router, RouteTableError> {
-        Ok(mount_owner_routes(
+        let mut router = mount_owner_routes(
             OwnerModule::ConsoleLaunch,
             ListenerKind::Api,
             RoutePlane::Console,
             |spec| matches!(spec.condition, None | Some(RouteCondition::ConsoleLaunch)),
             binding_for,
-        )?
-        .with_state(self))
+        )?;
+        if let Some(app) = self.bff.console() {
+            router = with_lifecycle(router, app.clone(), LifecycleClass::Read);
+        }
+        Ok(router.with_state(self))
     }
 
     fn on_listener(&self, request: &Request) -> bool {
@@ -213,7 +219,14 @@ impl ConsoleLaunch {
         }
         let cookie = self
             .bff
-            .issue_session(launch_account(), SignIn::LocalConsole)
+            .issue_session(
+                Account {
+                    id: LAUNCH_PRINCIPAL_ID.into(),
+                    tenant: self.organisation.to_string(),
+                    roles: LOCAL_ROLES.iter().map(|role| (*role).to_string()).collect(),
+                },
+                SignIn::LocalConsole,
+            )
             .ok()?;
         *access = None;
         Some(cookie)
@@ -245,10 +258,10 @@ pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<ConsoleLaunch>>> 
     binding_from_table(HANDLERS, id)
 }
 
-fn launch_account() -> Account {
+fn launch_account(organisation: &grdr_ports::OrgId) -> Account {
     Account {
         id: LAUNCH_PRINCIPAL_ID.into(),
-        tenant: DEFAULT_TENANT.into(),
+        tenant: organisation.to_string(),
         roles: LOCAL_ROLES.iter().map(ToString::to_string).collect(),
     }
 }

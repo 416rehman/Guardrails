@@ -72,13 +72,13 @@ impl PolicyApplyAudit<'_> {
 
     pub fn fallback_entry(&self, target: &str) -> AuditEntry {
         AuditEntry {
+            organisation: self.org_id.map(str::to_owned),
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: Timestamp::now(),
             kind: "policy.gitops.applied".into(),
             actor: self.actor.into(),
             summary: self.summary.into(),
             target: target.into(),
-            org_id: self.org_id.map(str::to_owned),
             policy_change: None,
         }
     }
@@ -91,13 +91,13 @@ impl PolicyApplyAudit<'_> {
         (target, before, after): (&str, Option<&PolicyRule>, Option<&PolicyRule>),
     ) -> AuditEntry {
         AuditEntry {
+            organisation: self.org_id.map(str::to_owned),
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp,
             kind: "policy.gitops.applied".into(),
             actor: self.actor.into(),
             summary: self.summary.into(),
             target: target.into(),
-            org_id: self.org_id.map(str::to_owned),
             policy_change: Some(Box::new(PolicyAuditChange {
                 change_id: self.change_id.into(),
                 source: self.source,

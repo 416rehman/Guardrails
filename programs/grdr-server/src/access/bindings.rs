@@ -33,17 +33,6 @@ pub(crate) enum BindingSource {
     OperatorBootstrap,
 }
 
-impl BindingSource {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::PrincipalsFile => "the principals file",
-            Self::BrowserSignIn => "the browser sign-in accounts",
-            Self::LocalConsole => "the local console",
-            Self::OperatorBootstrap => "the Operator bootstrap account",
-        }
-    }
-}
-
 /// Why a binding was not recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BindingError {
@@ -56,6 +45,21 @@ pub(crate) enum BindingError {
     },
     /// The bindings could not be read, so a conflict could not be ruled out.
     Unavailable,
+}
+
+/// Bindings keyed by organisation (or the Operator realm's tenant) and principal id.
+#[derive(Debug, Default)]
+pub(crate) struct RoleBindings(RwLock<BTreeMap<(String, String), (BindingSource, Binding)>>);
+
+impl BindingSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::PrincipalsFile => "the principals file",
+            Self::BrowserSignIn => "the browser sign-in accounts",
+            Self::LocalConsole => "the local console",
+            Self::OperatorBootstrap => "the Operator bootstrap account",
+        }
+    }
 }
 
 impl fmt::Display for BindingError {
@@ -79,10 +83,6 @@ impl fmt::Display for BindingError {
         }
     }
 }
-
-/// Bindings keyed by organisation (or the Operator realm's tenant) and principal id.
-#[derive(Debug, Default)]
-pub(crate) struct RoleBindings(RwLock<BTreeMap<(String, String), (BindingSource, Binding)>>);
 
 impl RoleBindings {
     /// Records `binding`. The same binding from a second source is accepted; a different one is a
@@ -110,12 +110,16 @@ impl RoleBindings {
         Ok(())
     }
 
-    /// Registers the principals of the principals file, Console and Operator alike.
+    /// Registers the principals of the principals file that belong to `plane`.
     pub(crate) fn bind_principals<'a>(
         &self,
+        plane: AuthPlane,
         identities: impl Iterator<Item = &'a PrincipalIdentity>,
     ) -> Result<(), BindingError> {
-        for identity in identities.filter(|id| id.plane != AuthPlane::Device) {
+        if plane == AuthPlane::Device {
+            return Ok(());
+        }
+        for identity in identities.filter(|id| id.plane == plane) {
             self.bind(
                 BindingSource::PrincipalsFile,
                 &identity.tenant_id,
@@ -275,5 +279,67 @@ mod tests {
             ),
             Err(BindingError::Unavailable)
         );
+    }
+
+    #[test]
+    fn bind_principals_filters_by_plane_and_ignores_device_tokens() {
+        let identities = [
+            PrincipalIdentity {
+                principal_id: "svc_console".into(),
+                tenant_id: "org_a".into(),
+                plane: AuthPlane::Console,
+                kind: PrincipalKind::ServiceAccount,
+                roles: vec!["gateway".into()],
+                assurance: crate::auth::ConfirmAssertion::None,
+            },
+            PrincipalIdentity {
+                principal_id: "opr_admin".into(),
+                tenant_id: crate::bff::OPERATOR_TENANT.into(),
+                plane: AuthPlane::Operator,
+                kind: PrincipalKind::ServiceAccount,
+                roles: vec!["platform-operator".into()],
+                assurance: crate::auth::ConfirmAssertion::None,
+            },
+            PrincipalIdentity {
+                principal_id: "dev_1".into(),
+                tenant_id: "org_a".into(),
+                plane: AuthPlane::Device,
+                kind: PrincipalKind::Device,
+                roles: vec!["owner".into()],
+                assurance: crate::auth::ConfirmAssertion::None,
+            },
+        ];
+
+        let console = RoleBindings::default();
+        console
+            .bind_principals(AuthPlane::Console, identities.iter())
+            .unwrap();
+        assert_eq!(
+            console.roles("org_a", "svc_console"),
+            vec!["gateway".to_owned()]
+        );
+        assert!(
+            console
+                .get(crate::bff::OPERATOR_TENANT, "opr_admin")
+                .is_none()
+        );
+        assert!(console.get("org_a", "dev_1").is_none());
+
+        let operator = RoleBindings::default();
+        operator
+            .bind_principals(AuthPlane::Operator, identities.iter())
+            .unwrap();
+        assert_eq!(
+            operator.roles(crate::bff::OPERATOR_TENANT, "opr_admin"),
+            vec!["platform-operator".to_owned()]
+        );
+        assert!(operator.get("org_a", "svc_console").is_none());
+        assert!(operator.get("org_a", "dev_1").is_none());
+
+        let device = RoleBindings::default();
+        device
+            .bind_principals(AuthPlane::Device, identities.iter())
+            .unwrap();
+        assert!(device.bound_roles().is_empty());
     }
 }

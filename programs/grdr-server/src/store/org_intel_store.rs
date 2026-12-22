@@ -286,12 +286,12 @@ impl AppState {
                 actor: actor_label.to_owned(),
                 summary,
                 target: target.to_owned(),
-                org_id: Some(org_id.as_str().to_owned()),
+                organisation: Some(org_id.as_str().to_owned()),
                 policy_change: None,
             },
         );
         guard.audit.truncate(MAX_RETAINED_EVENTS);
-        if let Err(err) = self.persist_store(&guard) {
+        if let Err(err) = self.persist_store(&mut guard) {
             guard.audit = snapshot_before;
             return Err(err);
         }

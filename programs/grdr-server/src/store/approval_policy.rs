@@ -117,7 +117,11 @@ pub(super) fn check_self_approval(
 ) -> Result<(), CodedError> {
     let actor = actor.trim();
     let is_self = actor.eq_ignore_ascii_case(req.session_id.trim())
-        || requester_person.is_some_and(|person| person.trim().eq_ignore_ascii_case(actor));
+        || requester_person.is_some_and(|person| person.trim().eq_ignore_ascii_case(actor))
+        || req
+            .requested_by
+            .as_deref()
+            .is_some_and(|person| person.trim().eq_ignore_ascii_case(actor));
     if !is_self {
         return Ok(());
     }

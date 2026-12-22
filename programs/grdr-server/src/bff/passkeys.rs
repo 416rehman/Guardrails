@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 use webauthn_rs::prelude::*;
 
+use crate::auth::{LifecycleClass, with_lifecycle};
 use crate::http_routes::{
-    ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable, RoutePlane,
-    RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
+    HttpRouteSpec, ListenerKind, OwnerModule, RouteBinding, RouteCondition, RouteHandlerTable,
+    RoutePlane, RouteTableError, binding_from_table, ids_from_table, mount_owner_routes,
 };
 use crate::store::kv::{Expect, KvError, Versioned};
 
@@ -106,7 +107,7 @@ impl Bff {
     }
 
     pub(super) fn passkey_lifetime(&self) -> u64 {
-        self.app.limits.server.rest.step_up_challenge_secs
+        self.limits.server.rest.step_up_challenge_secs
     }
 
     pub(super) fn start_assertion(
@@ -155,14 +156,32 @@ pub(crate) fn binding_for(id: &str) -> Option<RouteBinding<Arc<Bff>>> {
     binding_from_table(HANDLERS, id)
 }
 
+fn is_change(spec: &HttpRouteSpec) -> bool {
+    matches!(
+        spec.id.as_str(),
+        "passkeys.credentials.delete" | "passkeys.register.start" | "passkeys.register.finish"
+    )
+}
+
 pub(super) fn try_router(bff: Arc<Bff>, plane: RoutePlane) -> Result<Router, RouteTableError> {
+    let mut changes = mount_owner_routes(
+        OwnerModule::Passkeys,
+        ListenerKind::Api,
+        plane,
+        |spec| matches!(spec.condition, None | Some(RouteCondition::Passkeys)) && is_change(spec),
+        binding_for,
+    )?;
+    if let Some(app) = bff.console.clone() {
+        changes = with_lifecycle(changes, app, LifecycleClass::Change);
+    }
     let mut router = mount_owner_routes(
         OwnerModule::Passkeys,
         ListenerKind::Api,
         plane,
-        |spec| matches!(spec.condition, None | Some(RouteCondition::Passkeys)),
+        |spec| matches!(spec.condition, None | Some(RouteCondition::Passkeys)) && !is_change(spec),
         binding_for,
-    )?;
+    )?
+    .merge(changes);
     if bff.plane == BrowserPlane::Operator && bff.bootstrap.is_some() {
         router = router.merge(super::bootstrap::try_router()?);
     }
@@ -281,7 +300,7 @@ async fn register_start(
     {
         return Err(Error::Forbidden);
     }
-    let input = parse_register_start(request, bff.app.limits.server.rest.max_body_bytes).await?;
+    let input = parse_register_start(request, bff.limits.server.rest.max_body_bytes).await?;
     let sanitized = sanitize_untrusted_text(input.label.trim());
     let label = if sanitized.is_empty() {
         format!("Passkey {}", existing.len().saturating_add(1))

@@ -104,6 +104,7 @@ impl AppState {
 
         let (from_mode, to_mode) = display_mode_pair(&transitions);
         let audit = AuditEntry {
+            organisation: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: detection_mode_audit_kind("pack", &transitions),
@@ -115,7 +116,6 @@ impl AppState {
                 layer
             ),
             target: pack_id.to_owned(),
-            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         self.commit_detection_change(&mut guard, candidate_detections, audit)?;
@@ -238,6 +238,7 @@ impl AppState {
         );
         let (from_mode, to_mode) = display_mode_pair(&transitions);
         let audit = AuditEntry {
+            organisation: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: detection_mode_audit_kind("rule", &transitions),
@@ -248,7 +249,6 @@ impl AppState {
                 to_mode.label()
             ),
             target: rule_id.to_owned(),
-            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         self.commit_detection_change(&mut guard, candidate_detections, audit)?;

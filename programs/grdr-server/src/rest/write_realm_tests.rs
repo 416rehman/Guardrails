@@ -14,7 +14,8 @@ use tower::ServiceExt as _;
 
 use super::if_match_middleware;
 use crate::aip::revision::scope_tag;
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
+use crate::store::organisation_tests::FIXTURE_ID;
 use crate::store::write_revision::NAMESPACE;
 use crate::store::{AppState, StorageBackend};
 
@@ -28,7 +29,7 @@ fn app() -> AppState {
 fn caller(plane: AuthPlane) -> AuthContext {
     AuthContext {
         principal_id: "acc_caller".into(),
-        tenant_id: DEFAULT_TENANT.into(),
+        tenant_id: FIXTURE_ID.into(),
         plane,
         kind: PrincipalKind::Person,
         roles: Vec::new(),
@@ -50,10 +51,7 @@ fn listener(state: &AppState, plane: AuthPlane) -> Router {
 }
 
 fn etag_naming(revision: u64) -> String {
-    format!(
-        "\"rev-{}\"",
-        scope_tag(COLLECTION, DEFAULT_TENANT, revision)
-    )
+    format!("\"rev-{}\"", scope_tag(COLLECTION, FIXTURE_ID, revision))
 }
 
 async fn put_with(app: &Router, if_match: &str) -> (StatusCode, Value) {
@@ -80,7 +78,7 @@ async fn put_with(app: &Router, if_match: &str) -> (StatusCode, Value) {
 fn revision(state: &AppState, plane: AuthPlane) -> u64 {
     state
         .write_realm(plane)
-        .revision(DEFAULT_TENANT, COLLECTION)
+        .revision(FIXTURE_ID, COLLECTION)
         .unwrap()
 }
 
@@ -88,7 +86,7 @@ fn advance(state: &AppState, plane: AuthPlane, times: u64) {
     for _ in 0..times {
         state
             .write_realm(plane)
-            .advance(DEFAULT_TENANT, COLLECTION)
+            .advance(FIXTURE_ID, COLLECTION)
             .unwrap();
     }
 }

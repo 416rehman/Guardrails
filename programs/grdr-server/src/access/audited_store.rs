@@ -171,9 +171,9 @@ fn live<T>(stored: Versioned<Stored<T>>) -> Option<Versioned<T>> {
 mod tests {
     use super::*;
 
-    use crate::auth::DEFAULT_TENANT;
     use crate::store::StorageBackend;
     use crate::store::kv::{tenant_key, tenant_prefix};
+    use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 
     const NS: AuditedNs = AuditedNs("access.test_records");
 
@@ -190,7 +190,7 @@ mod tests {
             actor: "acc_owner".into(),
             summary: "A test record changed".into(),
             target: "org/org-default/test/note".into(),
-            org_id: Some(DEFAULT_TENANT.into()),
+            organisation: Some(DEFAULT_TENANT.into()),
             policy_change: None,
         }
     }

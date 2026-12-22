@@ -442,7 +442,7 @@ async fn record_bundle_audit(
             actor: auth.principal_id.clone(),
             summary: auth.with_confirm_note(summary),
             target: "policy-bundle".into(),
-            org_id: Some(auth.tenant_id.clone()),
+            organisation: Some(auth.tenant_id.clone()),
             policy_change: None,
         })
         .await

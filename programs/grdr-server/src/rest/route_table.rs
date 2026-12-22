@@ -43,7 +43,7 @@ pub(crate) fn mount_plane(plane: EndpointPlane) -> Router<AppState> {
     router
 }
 
-fn fail_closed(message: String) -> Router<AppState> {
+fn fail_closed<S: Clone + Send + Sync + 'static>(message: String) -> Router<S> {
     Router::new().fallback(move || {
         let body = json!({ "code": "internal", "reason": "ENDPOINT_TABLE_INVALID", "message": message });
         async move { (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(body)).into_response() as Response }

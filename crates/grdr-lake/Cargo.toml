@@ -15,6 +15,7 @@ arrow = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
 datafusion = { workspace = true }
+dunce.workspace = true
 futures-util = { workspace = true }
 grdr-crypto = { workspace = true }
 grdr-model = { workspace = true }

@@ -104,14 +104,18 @@ pub(super) async fn sweep_stuck_operations_tick(store: &GitopsStore, state: &App
 
 /// Sweeps once per approval window, so an operation nobody loads again is settled at most two
 /// windows after it was requested.
-pub(crate) async fn run_stuck_operation_sweep(state: AppState) {
-    let store = GitopsStore::new(&state);
-    let window =
-        std::time::Duration::from_secs(state.limits.server.rest.edit_anyway_ttl_secs.max(1));
+pub(crate) async fn run_stuck_operation_sweep(live: crate::store::LiveAppState) {
+    let window = std::time::Duration::from_secs(
+        live.limits_config().server.rest.edit_anyway_ttl_secs.max(1),
+    );
     let mut interval = tokio::time::interval(window);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
+        let Ok(state) = live.resolve().await else {
+            continue;
+        };
+        let store = GitopsStore::new(&state);
         sweep_stuck_operations_tick(&store, &state).await;
     }
 }

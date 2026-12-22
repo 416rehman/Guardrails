@@ -19,11 +19,29 @@ use support::temp_dir;
 /// One shared database: every replica's handle reads and writes the same map.
 #[derive(Default)]
 struct SharedRecords {
+    org: String,
     rows: Mutex<BTreeMap<&'static str, String>>,
     inserts: Mutex<u32>,
 }
 
+impl SharedRecords {
+    fn for_org(org: &str) -> Self {
+        Self {
+            org: org.to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
 impl SecretRecords for SharedRecords {
+    fn organisation(&self) -> &str {
+        if self.org.is_empty() {
+            "org-test"
+        } else {
+            &self.org
+        }
+    }
+
     fn read(&self, secret: ServerSecret) -> Result<Option<String>, KeyError> {
         Ok(self.rows.lock().unwrap().get(secret.record_name()).cloned())
     }
@@ -37,6 +55,11 @@ impl SecretRecords for SharedRecords {
         *self.inserts.lock().unwrap() += 1;
         Ok(true)
     }
+
+    fn delete(&self, secret: ServerSecret) -> Result<(), KeyError> {
+        self.rows.lock().unwrap().remove(secret.record_name());
+        Ok(())
+    }
 }
 
 /// Reads as empty once, then shows the record another replica stored in the meantime.
@@ -46,6 +69,10 @@ struct LosesTheRace {
 }
 
 impl SecretRecords for LosesTheRace {
+    fn organisation(&self) -> &str {
+        self.winner.organisation()
+    }
+
     fn read(&self, secret: ServerSecret) -> Result<Option<String>, KeyError> {
         let mut first = self.first_read.lock().unwrap();
         if std::mem::replace(&mut *first, false) {
@@ -57,16 +84,28 @@ impl SecretRecords for LosesTheRace {
     fn insert(&self, secret: ServerSecret, record: &str) -> Result<bool, KeyError> {
         self.winner.insert(secret, record)
     }
+
+    fn delete(&self, secret: ServerSecret) -> Result<(), KeyError> {
+        self.winner.delete(secret)
+    }
 }
 
 struct Unreachable;
 
 impl SecretRecords for Unreachable {
+    fn organisation(&self) -> &str {
+        "org-test"
+    }
+
     fn read(&self, _: ServerSecret) -> Result<Option<String>, KeyError> {
         Err(KeyError::unavailable("down", "retry"))
     }
 
     fn insert(&self, _: ServerSecret, _: &str) -> Result<bool, KeyError> {
+        Err(KeyError::unavailable("down", "retry"))
+    }
+
+    fn delete(&self, _: ServerSecret) -> Result<(), KeyError> {
         Err(KeyError::unavailable("down", "retry"))
     }
 }
@@ -230,4 +269,28 @@ fn importing_keeps_the_embedded_key_and_never_overwrites_a_stored_one() {
 
     let opened = ServerSecrets::open_or_create(port.as_ref(), &records).unwrap();
     assert_eq!(opened.signing_key().key_id(), embedded.key_id());
+}
+
+#[test]
+fn a_record_moved_to_another_organisation_does_not_open_and_destroy_removes_both() {
+    let dir = temp_dir();
+    let port = local_port(&dir.join("root.key"));
+    let org_a = SharedRecords::for_org("org-a");
+    let org_b = SharedRecords::for_org("org-b");
+    ServerSecrets::open_or_create(port.as_ref(), &org_a).unwrap();
+    {
+        let src = org_a.rows.lock().unwrap();
+        let mut dst = org_b.rows.lock().unwrap();
+        for secret in ServerSecret::ALL {
+            dst.insert(secret.record_name(), src[secret.record_name()].clone());
+        }
+    }
+    let err = ServerSecrets::open_or_create(port.as_ref(), &org_b)
+        .err()
+        .unwrap();
+    assert_eq!(err.failure, KeyFailure::Integrity);
+
+    ServerSecrets::destroy(&org_a).unwrap();
+    assert!(org_a.rows.lock().unwrap().is_empty());
+    ServerSecrets::destroy(&org_a).unwrap();
 }

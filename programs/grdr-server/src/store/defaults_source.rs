@@ -448,8 +448,10 @@ mod tests {
         )
         .expect("server boots with override defaults");
 
+        let org_id = state.org_id().as_str().to_owned();
         let (op_state, _) = state
-            .get_operator_state(OperatorView::Configuration, "org-default")
+            .operator_plane
+            .get_operator_state(OperatorView::Configuration, &org_id)
             .await
             .expect("operator state");
         let rt = op_state.runtime_config.expect("runtime config");
@@ -461,7 +463,7 @@ mod tests {
         assert_eq!(op_state.default_residency_zone, "uk-london");
         assert!(op_state.config_options.is_some());
 
-        let ws = state.get_compliance_workspace("org-default").await;
+        let ws = state.get_compliance_workspace(&org_id).await;
         let ret = ws.retention.expect("retention");
         assert_eq!(ret.privacy_profile, "standard");
         assert_eq!(ret.presets, vec!["eu-ai-act-deployer"]);
@@ -474,10 +476,7 @@ mod tests {
         assert_eq!(preset_src.source, "distribution");
         assert!(ws.config_options.is_some());
 
-        let connect = state
-            .connect_config(crate::auth::DEFAULT_TENANT)
-            .await
-            .expect("connect config");
+        let connect = state.connect_config(&org_id).await.expect("connect config");
         assert_eq!(connect.default_key_profile, "user");
         assert_eq!(connect.default_key_wave, "wave-canary");
         assert_eq!(connect.default_key_max_uses, 25);
@@ -485,7 +484,7 @@ mod tests {
         assert!(!connect.deployment_key_profile_options.is_empty());
 
         let auth = AuthContext {
-            tenant_id: "org-default".into(),
+            tenant_id: org_id.clone(),
             principal_id: "dpo@acme.test".into(),
             plane: AuthPlane::Console,
             kind: PrincipalKind::Person,
@@ -506,7 +505,7 @@ mod tests {
             )
             .await
             .expect("update compliance preset");
-        let sources_after = state.compliance_setting_sources("org-default").await;
+        let sources_after = state.compliance_setting_sources(&org_id).await;
         let updated_preset_src = sources_after
             .iter()
             .find(|s| s.key == "retention.preset")

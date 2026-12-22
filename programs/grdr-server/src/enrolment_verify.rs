@@ -103,19 +103,19 @@ mod tests {
             .verify(&root)
             .expect("the fleet key signed the offer");
         assert_eq!(offer.deployment_id, state.fleet_replies.deployment_id());
-        assert_eq!(offer.org_id, crate::auth::DEFAULT_TENANT);
+        assert_eq!(offer.org_id, state.org_id().as_str());
         assert_eq!(offer.fleet_keys, state.trusted_keys());
         assert_eq!(offer.capture_level, CaptureLevel::Metadata);
         assert!(!offer.requires_approval);
         assert!(state.enrolment_offer("another-key").await.is_err());
 
         let id = state
-            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .deployment_keys(state.org_id().as_str())
             .expect("keys")[0]
             .id
             .clone();
         state
-            .revoke_deployment_credential(crate::auth::DEFAULT_TENANT, &id)
+            .revoke_deployment_credential(state.org_id().as_str(), &id)
             .expect("revoke");
         assert!(state.enrolment_offer("active-enrolment-key").await.is_err());
     }

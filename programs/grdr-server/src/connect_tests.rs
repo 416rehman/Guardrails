@@ -66,9 +66,19 @@ async fn rpc_post_json<Req: Serialize, Resp: DeserializeOwned>(
     path: &str,
     req: &Req,
 ) -> (StatusCode, Resp) {
+    rpc_post_json_with_token(app, path, "test-console-token", req).await
+}
+
+async fn rpc_post_json_with_token<Req: Serialize, Resp: DeserializeOwned>(
+    app: &Router,
+    path: &str,
+    token: &str,
+    req: &Req,
+) -> (StatusCode, Resp) {
     let body_bytes = serde_json::to_vec(req).unwrap();
+    let auth_header = format!("Bearer {token}");
     let src = crate::confirm::test_support::pair_headers(&[
-        ("authorization", "Bearer test-console-token"),
+        ("authorization", &auth_header),
         ("content-type", "application/json"),
         ("connect-protocol-version", "1"),
     ]);
@@ -81,7 +91,7 @@ async fn rpc_post_json<Req: Serialize, Resp: DeserializeOwned>(
     )
     .await;
     let mut builder = Request::post(path)
-        .header(header::AUTHORIZATION, "Bearer test-console-token")
+        .header(header::AUTHORIZATION, &auth_header)
         .header(header::CONTENT_TYPE, "application/json")
         .header("connect-protocol-version", "1");
     for (k, v) in confirm {
@@ -566,7 +576,11 @@ async fn aip158_sealed_pagination_and_aip160_filtering() {
 #[tokio::test]
 async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = routes::build_router(state.clone(), None);
+    let security = ServerSecurityConfig {
+        api_token: Some("test-console-token".into()),
+        ..Default::default()
+    };
+    let app = routes::build_router_with_security(state.clone(), None, security);
 
     let (st, eval_resp): (_, EvaluateResponse) = rpc_post_json(
         &app,
@@ -600,8 +614,20 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
     let pending = approvals_resp.approvals.into_iter().next().unwrap();
     assert_eq!(pending.status, ApprovalStatus::Pending as i32);
 
+    let decide_path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
+    let unprivileged = DecideApprovalRequest {
+        id: pending.id.clone(),
+        approve: true,
+        scope: Some(grant_scope_to_proto(GrantScope::Session)),
+        note: Some("Verified CI key read".into()),
+        actor: Some("tester".into()),
+    };
+    let (status, _, _) = rpc_post_raw(&app, decide_path, &unprivileged).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     let approver_key =
         grdr_crypto::SigningKeypair::from_seed(grdr_crypto::sha256_digest(b"tester"));
+    let tester_tenant = state.org_id().to_string();
     let decide_app = routes::build_console_router_with_security(
         state,
         None,
@@ -610,7 +636,7 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
                 "tester-tok".to_owned(),
                 crate::auth::PrincipalIdentity {
                     principal_id: "tester".to_owned(),
-                    tenant_id: crate::auth::DEFAULT_TENANT.to_owned(),
+                    tenant_id: tester_tenant,
                     plane: crate::auth::AuthPlane::Console,
                     kind: crate::auth::PrincipalKind::ServiceAccount,
                     roles: crate::access::builtin_roles_without_response(),
@@ -644,7 +670,6 @@ async fn lifecycle_evaluate_approve_replay_and_kill_switch() {
         .as_str()
         .unwrap()
         .to_owned();
-    let decide_path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
     let decide_bytes = serde_json::to_vec(&DecideApprovalRequest {
         id: pending.id,
         approve: true,
@@ -1280,7 +1305,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     let reopened = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
     assert_eq!(
         reopened
-            .overview(crate::auth::DEFAULT_TENANT)
+            .overview(reopened.org_id().as_str())
             .await
             .total_devices,
         1
@@ -1313,8 +1338,14 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         grdr_model::StorageMode::Postgres { schema_version: 7 }
     );
     assert!(
-        AppState::init_with_profile(ProfileKind::Ha, StorageBackend::Disk(dir.clone()), false)
-            .is_err()
+        AppState::init_with_profile(
+            ProfileKind::Ha,
+            StorageBackend::Disk(dir.clone()),
+            false,
+            Some("Test organisation".into()),
+            None,
+        )
+        .is_err()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1383,7 +1414,15 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
         .saturating_add(60_000);
     let flushed = state.flush_lake(future_ms).unwrap();
     assert!(flushed.rows_flushed >= 1);
-    assert!(state.lake_manifest().unwrap().is_some());
+    assert!(
+        state
+            .storage
+            .as_ref()
+            .unwrap()
+            .lake_manifest()
+            .unwrap()
+            .is_some()
+    );
 
     let timeline = state
         .query_lake(&LakeQueryIr::Timeline {
@@ -1421,7 +1460,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     // Ensure raw unencrypted ingest/events/offset-*.json copies are never written.
     assert!(
         !dir.join("blobs")
-            .join("org=org-embedded")
+            .join("org=org-default")
             .join("ingest")
             .exists()
     );
@@ -1991,7 +2030,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
                 tok_a.to_owned(),
                 crate::auth::PrincipalIdentity {
                     principal_id: "acc_alice".into(),
-                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
+                    tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
                     plane: crate::auth::AuthPlane::Console,
                     kind: crate::auth::PrincipalKind::Person,
                     roles: vec!["policy-author".into(), "owner".into()],
@@ -2013,7 +2052,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
                 tok_drafter.to_owned(),
                 crate::auth::PrincipalIdentity {
                     principal_id: "acc_drafter".into(),
-                    tenant_id: crate::auth::DEFAULT_TENANT.into(),
+                    tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
                     plane: crate::auth::AuthPlane::Console,
                     kind: crate::auth::PrincipalKind::Person,
                     roles: vec!["policy-author".into()],
@@ -2045,24 +2084,23 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         ]),
         ..Default::default()
     };
+    let state_b = crate::store::organisation_tests::tenant_with_id("Tenant B", "acc_bob", org_b)
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security.clone());
+    let app_b = routes::build_router_with_security(state_b.clone(), None, security.clone());
     let operator = routes::build_operator_router_with_security(state.clone(), None, security);
     let mut live_rx = state.live_tx.subscribe();
+    let mut live_rx_b = state_b.live_tx.subscribe();
 
     let ep_a = crate::device_auth_tests::TestEndpoint::named(&state, "dev-iso-a");
     ep_a.enrol(&app, &state, "host-a").await;
-    let ep_b = crate::device_auth_tests::TestEndpoint::named(&state, "dev-iso-b");
-    ep_b.enrol(&app, &state, "host-b").await;
-    {
-        let mut guard = state.inner.write().await;
-        guard
-            .respond
-            .device_orgs
-            .insert(ep_b.id.clone(), org_b.to_owned());
-    }
+    let ep_b = crate::device_auth_tests::TestEndpoint::named(&state_b, "dev-iso-b");
+    ep_b.enrol(&app_b, &state_b, "host-b").await;
 
-    let post_as = |token: &'static str, path: &'static str, body: serde_json::Value| {
-        let app = app.clone();
+    let post_to = |router: Router,
+                   token: &'static str,
+                   path: &'static str,
+                   body: serde_json::Value| {
         async move {
             let body_bytes = serde_json::to_vec(&body).unwrap();
             let auth_header = format!("Bearer {token}");
@@ -2072,7 +2110,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
                 ("connect-protocol-version", "1"),
             ]);
             let confirm = crate::confirm::test_support::preview_confirm_headers(
-                &app,
+                &router,
                 axum::http::Method::POST,
                 path,
                 &src,
@@ -2086,7 +2124,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
             for (k, v) in confirm {
                 builder = builder.header(k, v);
             }
-            let resp = app
+            let resp = router
                 .oneshot(builder.body(Body::from(body_bytes)).unwrap())
                 .await
                 .unwrap();
@@ -2097,6 +2135,12 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
             let val: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
             (status, val)
         }
+    };
+    let post_as = |token: &'static str, path: &'static str, body: serde_json::Value| {
+        post_to(app.clone(), token, path, body)
+    };
+    let post_b = |token: &'static str, path: &'static str, body: serde_json::Value| {
+        post_to(app_b.clone(), token, path, body)
     };
 
     let sample = include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
@@ -2158,7 +2202,20 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         .current(grdr_proto::common::CollectionKind::Packs);
     assert!(rev_after > rev_before);
 
-    let (st, _) = post_as(
+    let (st_cross, _) = post_as(
+        tok_b,
+        "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
+        serde_json::to_value(RegisterOrgIntelKeyRequest {
+            key: Some(key_to_proto(
+                &key_b.public_info_for(&[KeyPurpose::OrgIntelOrganisation]),
+            )),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st_cross, StatusCode::FORBIDDEN);
+
+    let (st, _) = post_b(
         tok_b,
         "/grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey",
         serde_json::to_value(RegisterOrgIntelKeyRequest {
@@ -2197,7 +2254,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     assert_eq!(st, StatusCode::OK);
 
     // Org B cannot upload a pack signed by Org A's registered key.
-    let (st, _) = post_as(
+    let (st, _) = post_b(
         tok_b,
         "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
         serde_json::to_value(UpsertOrgIntelPackRequest {
@@ -2221,7 +2278,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         },
     )
     .unwrap();
-    let (st, _) = post_as(
+    let (st, _) = post_b(
         tok_b,
         "/grdr.api.policy.v1alpha1.PolicyService/UpsertOrgIntelPack",
         serde_json::to_value(UpsertOrgIntelPackRequest {
@@ -2249,7 +2306,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         .collect();
     assert_eq!(ids_a, vec!["org.a.only"]);
 
-    let (st, list_b) = post_as(
+    let (st, list_b) = post_b(
         tok_b,
         "/grdr.api.policy.v1alpha1.PolicyService/ListOrgIntelPacks",
         serde_json::json!({}),
@@ -2264,7 +2321,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         .collect();
     assert_eq!(ids_b, vec!["org.b.only"]);
 
-    let (st, _) = post_as(
+    let (st, _) = post_b(
         tok_b,
         "/grdr.api.policy.v1alpha1.PolicyService/DeleteOrgIntelPack",
         serde_json::to_value(DeleteOrgIntelPackRequest {
@@ -2294,7 +2351,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     assert_eq!(check_ids_a, vec!["org.a.only"]);
 
     let (st, reply_b) = crate::device_auth_tests::post(
-        &app,
+        &app_b,
         ep_b.request(grdr_wire::device_request::CHECKIN_PATH, &checkin_body, None),
     )
     .await;
@@ -2311,11 +2368,13 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
 
     // 5. Audit entries and live events preserve actual caller principal and tenant org_id.
     {
-        let guard = state.inner.read().await;
+        let guard = state_b.inner.read().await;
         let bob_audits: Vec<_> = guard
             .audit
             .iter()
-            .filter(|a| a.kind.starts_with("org_intel.") && a.org_id.as_deref() == Some(org_b))
+            .filter(|a| {
+                a.kind.starts_with("org_intel.") && a.organisation.as_deref() == Some(org_b)
+            })
             .collect();
         assert!(!bob_audits.is_empty());
         assert!(bob_audits.iter().all(|a| a.actor == "acc_bob"));
@@ -2350,12 +2409,26 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     while let Ok(ev) = live_rx.try_recv() {
         if ev.event.topic == "policy.org_intel" {
             assert_eq!(ev.permission, crate::access::perm::POLICY_READ);
-            assert!(crate::access::permits(&state, &reader_auth, ev.permission));
-            assert!(!crate::access::permits(&state, &denied_auth, ev.permission));
             live_tenants.push(ev.tenant);
         }
     }
-    assert!(live_tenants.contains(&crate::auth::DEFAULT_TENANT.to_owned()));
+    while let Ok(ev) = live_rx_b.try_recv() {
+        if ev.event.topic == "policy.org_intel" {
+            assert_eq!(ev.permission, crate::access::perm::POLICY_READ);
+            assert!(crate::access::permits(
+                &state_b,
+                &reader_auth,
+                ev.permission
+            ));
+            assert!(!crate::access::permits(
+                &state_b,
+                &denied_auth,
+                ev.permission
+            ));
+            live_tenants.push(ev.tenant);
+        }
+    }
+    assert!(live_tenants.contains(&crate::store::organisation_tests::FIXTURE_ID.to_owned()));
     assert!(live_tenants.contains(&org_b.to_owned()));
 
     // 6. AuthPlane::Operator is rejected with PermissionDenied on all four RPCs and 401/404 on routers.
@@ -2486,7 +2559,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         .revisions
         .current(grdr_proto::common::CollectionKind::Packs);
     let packs_before_lock = state
-        .list_org_intel_packs(crate::auth::DEFAULT_TENANT)
+        .list_org_intel_packs(crate::store::organisation_tests::FIXTURE_ID)
         .await
         .unwrap();
 
@@ -2570,7 +2643,7 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
     );
     assert_eq!(
         state
-            .list_org_intel_packs(crate::auth::DEFAULT_TENANT)
+            .list_org_intel_packs(crate::store::organisation_tests::FIXTURE_ID)
             .await
             .unwrap(),
         packs_before_lock
@@ -2588,7 +2661,7 @@ async fn org_intel_watermark_blocks_equivocation_deleted_replay_and_cas_conflict
     let state = AppState::init(StorageBackend::Memory, false)
         .unwrap()
         .with_placed_fleet_key();
-    let tenant = crate::auth::DEFAULT_TENANT;
+    let tenant = crate::store::organisation_tests::FIXTURE_ID;
     let sample_a = include_str!("../../../crates/grdr-intel/tests/fixtures/sample-intel-pack.json");
     let sample_b = sample_a.replace("\"1.0.0\"", "\"1.0.1\"");
     let exp = jiff::Timestamp::now()
@@ -2777,7 +2850,7 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
         confirmation: crate::auth::ConfirmAssertion::StepUpVerified,
         ..console_auth(
             "acc_owner",
-            crate::auth::DEFAULT_TENANT,
+            crate::store::organisation_tests::FIXTURE_ID,
             crate::auth::PrincipalKind::Person,
             "owner",
         )
@@ -2809,7 +2882,7 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
                 tok_author.to_owned(),
                 console_identity(
                     "acc_author",
-                    crate::auth::DEFAULT_TENANT,
+                    crate::store::organisation_tests::FIXTURE_ID,
                     crate::auth::PrincipalKind::Person,
                     "policy-author",
                     crate::auth::ConfirmAssertion::ConfirmedIntent,
@@ -2819,7 +2892,7 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
                 tok_keys.to_owned(),
                 console_identity(
                     "acc_keys",
-                    crate::auth::DEFAULT_TENANT,
+                    crate::store::organisation_tests::FIXTURE_ID,
                     crate::auth::PrincipalKind::Person,
                     "owner",
                     crate::auth::ConfirmAssertion::ConfirmedIntent,
@@ -2829,7 +2902,7 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
                 tok_reader.to_owned(),
                 console_identity(
                     "acc_reader",
-                    crate::auth::DEFAULT_TENANT,
+                    crate::store::organisation_tests::FIXTURE_ID,
                     crate::auth::PrincipalKind::Person,
                     "auditor",
                     crate::auth::ConfirmAssertion::None,
@@ -2839,7 +2912,7 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
                 tok_no_policy.to_owned(),
                 console_identity(
                     "acc_overview_only",
-                    crate::auth::DEFAULT_TENANT,
+                    crate::store::organisation_tests::FIXTURE_ID,
                     crate::auth::PrincipalKind::Person,
                     "overview-only",
                     crate::auth::ConfirmAssertion::None,
@@ -2849,7 +2922,7 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
                 tok_gateway.to_owned(),
                 console_identity(
                     "svc_gateway",
-                    crate::auth::DEFAULT_TENANT,
+                    crate::store::organisation_tests::FIXTURE_ID,
                     crate::auth::PrincipalKind::ServiceAccount,
                     "gateway",
                     crate::auth::ConfirmAssertion::None,
@@ -2898,12 +2971,18 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
     assert_eq!(st_gw_ticket, StatusCode::FORBIDDEN);
 
     let mut tickets = Vec::new();
-    for tok in [tok_reader, tok_no_policy, tok_other_org] {
+    for tok in [tok_reader, tok_no_policy] {
         let (st, bytes) = issue_ticket(tok).await;
         assert_eq!(st, StatusCode::OK, "ticket failed for {tok}");
         let issued: IssueLiveTicketResponse = serde_json::from_slice(&bytes).unwrap();
         tickets.push(issued.ticket);
     }
+    let (st_other_org, _) = issue_ticket(tok_other_org).await;
+    assert_eq!(
+        st_other_org,
+        StatusCode::FORBIDDEN,
+        "other tenant must be denied a live ticket on this organisation's Console"
+    );
 
     let reader_sse = app
         .clone()
@@ -2929,18 +3008,6 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
         )
         .await
         .unwrap();
-    let other_org_sse = app
-        .clone()
-        .oneshot(
-            Request::get(format!(
-                "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents?ticket={}",
-                tickets[2]
-            ))
-            .body(Body::empty())
-            .unwrap(),
-        )
-        .await
-        .unwrap();
     let gateway_sse = app
         .clone()
         .oneshot(
@@ -2951,6 +3018,11 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
         )
         .await
         .unwrap();
+    assert_eq!(
+        gateway_sse.status(),
+        StatusCode::FORBIDDEN,
+        "gateway role without overview.read must be refused on LiveEvents"
+    );
 
     let mut live_rx = state.live_tx.subscribe();
 
@@ -3036,14 +3108,14 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
     .await;
 
     state.emit_live(
-        crate::auth::DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         crate::access::perm::OVERVIEW_READ,
         "overview.marker",
         "overview-marker".into(),
         None,
     );
     state.emit_live(
-        crate::auth::DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         crate::access::perm::ACCESS_EVALUATE_ANY,
         "access.marker",
         "gateway-marker".into(),
@@ -3059,19 +3131,19 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
 
     let reader_auth = console_auth(
         "acc_reader",
-        crate::auth::DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         crate::auth::PrincipalKind::Person,
         "auditor",
     );
     let overview_only_auth = console_auth(
         "acc_overview_only",
-        crate::auth::DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         crate::auth::PrincipalKind::Person,
         "overview-only",
     );
     let gateway_auth = console_auth(
         "svc_gateway",
-        crate::auth::DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         crate::auth::PrincipalKind::ServiceAccount,
         "gateway",
     );
@@ -3111,11 +3183,9 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
     }
     assert_eq!(org_intel_events, 3);
 
-    let (reader_frames, overview_frames, gateway_frames, other_org_frames) = tokio::join!(
+    let (reader_frames, overview_frames) = tokio::join!(
         read_sse_until_marker(reader_sse, "overview-marker"),
         read_sse_until_marker(overview_only_sse, "overview-marker"),
-        read_sse_until_marker(gateway_sse, "gateway-marker"),
-        read_sse_until_marker(other_org_sse, "org-b-marker"),
     );
 
     let reader_org_intel: Vec<&String> = reader_frames
@@ -3144,17 +3214,5 @@ async fn org_intel_live_events_authorize_policy_readers_and_deny_unauthorized_ca
             .iter()
             .all(|f| !f.contains("policy.org_intel") && !f.contains("org-intel")),
         "overview-only role must not receive policy.org_intel events: {overview_frames:?}"
-    );
-    assert!(
-        gateway_frames
-            .iter()
-            .all(|f| !f.contains("policy.org_intel") && !f.contains("org-intel")),
-        "gateway role must not receive policy.org_intel events: {gateway_frames:?}"
-    );
-    assert!(
-        other_org_frames
-            .iter()
-            .all(|f| !f.contains("policy.org_intel") && !f.contains("org-intel")),
-        "other tenant must not receive DEFAULT_TENANT policy.org_intel events: {other_org_frames:?}"
     );
 }

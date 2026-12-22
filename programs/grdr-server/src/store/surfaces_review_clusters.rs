@@ -52,6 +52,7 @@ pub(super) fn sha256_prefix(seed: &str) -> String {
 pub(super) fn build_review_clusters(
     data: &StoreData,
     tenant_id: &str,
+    server_org: &str,
     local: bool,
 ) -> Vec<ReviewCluster> {
     let org_packs = data.packs_for(tenant_id);
@@ -64,7 +65,16 @@ pub(super) fn build_review_clusters(
     let attempt_by_key: BTreeMap<(&str, &str, &str), _> = data
         .attempts
         .iter()
-        .filter(|a| org_owns_record(data, tenant_id, &a.session_id, &a.device_id, local))
+        .filter(|a| {
+            org_owns_record(
+                data,
+                tenant_id,
+                server_org,
+                &a.session_id,
+                &a.device_id,
+                local,
+            )
+        })
         .map(|a| {
             (
                 (a.id.as_str(), a.device_id.as_str(), a.session_id.as_str()),
@@ -79,6 +89,7 @@ pub(super) fn build_review_clusters(
         if !org_owns_record(
             data,
             tenant_id,
+            server_org,
             &receipt.session_id,
             &receipt.device_id,
             local,
@@ -97,7 +108,8 @@ pub(super) fn build_review_clusters(
             .as_deref()
             .unwrap_or("essentials.baseline-activity");
         let rule_meta = rules_by_id.get(rule_id).copied();
-        let (_, rule_title) = resolve_rule_meta(data, tenant_id, local, rule_id, receipt.verdict);
+        let (_, rule_title) =
+            resolve_rule_meta(data, tenant_id, server_org, local, rule_id, receipt.verdict);
         let current_mode = receipt
             .mode_applied
             .or_else(|| rule_meta.map(|r| r.mode))

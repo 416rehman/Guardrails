@@ -43,8 +43,8 @@ pub(crate) use self::facts::ObservedAction;
 use self::pack::ShippedPack;
 use self::state::EventDecision;
 pub(crate) use self::state::OrgDetectState;
-use crate::auth::DEFAULT_TENANT;
 use crate::store::{AppState, SERVER_ACTOR, StoreData, org_owns_record, receipt_matches_attempt};
+use grdr_server_config::state_layout::EMBEDDED_ORG_ID;
 
 /// Which rules of the shipped pack this server runs, and why it skips the others.
 #[derive(Debug)]
@@ -109,7 +109,7 @@ impl DetectHost {
         let (_, report) = SigmaDetectionEngine::load_with_overrides(
             &pack.content,
             BTreeMap::new(),
-            &host_profile(DEFAULT_TENANT),
+            &host_profile(EMBEDDED_ORG_ID),
         )
         .map_err(CodedError::from)?;
         let (device_only, gaps): (Vec<_>, Vec<_>) = report
@@ -171,7 +171,14 @@ impl DetectHost {
         }
         for action in &actions {
             let attempt = &action.attempt;
-            if !org_owns_record(data, org_id, &attempt.session_id, &attempt.device_id, local) {
+            if !org_owns_record(
+                data,
+                org_id,
+                org_id,
+                &attempt.session_id,
+                &attempt.device_id,
+                local,
+            ) {
                 return Err(CodedError::new(
                     CODE_UNAUTHORIZED,
                     "Detection action does not belong to the caller organisation.",
@@ -510,6 +517,7 @@ fn restore_org_state(
         encoded,
     };
     let finding = Finding {
+        organisation: Some(org_id.to_owned()),
         id: format!("fnd_detect_corrupt_{digest}"),
         session_id: String::new(),
         device_id: SERVER_ACTOR.to_owned(),

@@ -292,7 +292,7 @@ mod tests {
             assert!(check_sql.contains("NOT LIKE 'pg\\_toast%' ESCAPE '\\'"));
             assert!(check_sql.contains("NOT LIKE 'pg\\_temp%' ESCAPE '\\'"));
             assert!(!check_sql.contains("pg_table_is_visible(other.oid)"));
-            assert!(check_sql.contains("NOT (other.relname = 'operator_kv'"));
+            assert!(check_sql.contains("NOT (other.relname IN ('operator_kv', 'organisation')"));
             assert!(check_sql.contains("has_any_column_privilege(reachable.oid, other.oid"));
             assert!(check_sql.contains(
                 "has_sequence_privilege(reachable.oid, other.oid, 'USAGE, SELECT, UPDATE')"

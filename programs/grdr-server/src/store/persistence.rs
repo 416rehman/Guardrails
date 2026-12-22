@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use grdr_crypto::AeadKey;
-use grdr_lake::LakeStore;
+use grdr_lake::{LakeStore, LocalLakeKek};
 use grdr_model::CodedError;
 use grdr_ports::{
     ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LegalHold, LegalHoldRequest,
@@ -15,7 +17,6 @@ use grdr_ports::{
 use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
 use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_server_config::dir_lock::DirLock;
-use grdr_server_config::state_layout::EMBEDDED_ORG_ID;
 
 use super::adapters::{ServerBus, ServerOperatorKv, ServerRelational};
 use super::lake_blobs::LakeBlobs;
@@ -23,7 +24,7 @@ use super::lake_blobs::LakeBlobs;
 #[path = "persistence_keys.rs"]
 mod keys;
 #[path = "lake_ops.rs"]
-mod lake_ops;
+pub(in crate::store) mod lake_ops;
 #[path = "persistence_lease.rs"]
 mod lease;
 #[path = "persistence_open.rs"]
@@ -33,9 +34,9 @@ mod snapshot;
 #[path = "persistence_tuning.rs"]
 mod tuning;
 
-use lease::WriterLease;
-pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig};
-pub(crate) use open::open_signing_key_and_storage;
+pub(crate) use keys::destroy_secrets as destroy_organisation_secrets;
+pub(crate) use lease::{CODE_STORE_WRITER_STANDBY, LeaseConfig, LeaseStart};
+use lease::{LeaseScope, WriterLease};
 pub(in crate::store) use snapshot::signed_packs_by_org;
 
 pub(super) const KV_NAMESPACE_STATE: &str = "server_state";
@@ -52,15 +53,17 @@ const STORE_CONSUMER_GROUP: &str = "store";
 
 pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
-    pub(super) relational: ServerRelational,
+    pub(super) relational: Arc<ServerRelational>,
     operator_kv: ServerOperatorKv,
     bus: Arc<ServerBus>,
+    events_stream: String,
     jobs: Arc<dyn JobPort + Send + Sync>,
-    lake: LakeStore<LakeBlobs>,
+    lake: Arc<LakeStore<LakeBlobs>>,
+    #[cfg(test)]
     blobs_dir: Option<PathBuf>,
     lease: Arc<WriterLease>,
     /// Keeps a second process off the same data or state directory.
-    _dir_lock: DirLock,
+    _dir_lock: Arc<DirLock>,
 }
 
 /// The adapters one profile runs the store on.
@@ -108,16 +111,32 @@ impl Drop for EmbeddedStorage {
     }
 }
 
+/// Where a store gets the lake KEK it seals and reads segments with.
+enum LakeKeySource<'a> {
+    Local(&'a LocalLakeKek),
+    Managed(AeadKey),
+}
+
 impl EmbeddedStorage {
+    pub(crate) fn dir_lock(&self) -> Arc<DirLock> {
+        Arc::clone(&self._dir_lock)
+    }
+
     pub(crate) fn postgres(&self) -> Option<&std::sync::Arc<PostgresRelationalStore>> {
-        match &self.relational {
+        match self.relational.as_ref() {
             ServerRelational::Postgres(store) => Some(store),
             ServerRelational::Sqlite(_) => None,
         }
     }
 
+    /// Drops the organisation's lake key from memory and its lease; lake reads and writes fail
+    /// from then on.
+    pub(crate) fn retire_key(&self) {
+        self.lake.retire_key();
+    }
+
     pub(crate) fn token_use_repo(&self) -> Arc<dyn grdr_ports::TokenUseRepo + Send + Sync> {
-        match &self.relational {
+        match &*self.relational {
             ServerRelational::Sqlite(store) => {
                 Arc::clone(store) as Arc<dyn grdr_ports::TokenUseRepo + Send + Sync>
             }
@@ -128,6 +147,7 @@ impl EmbeddedStorage {
     }
 
     /// The local folder event lake blobs live in, or `None` when backed by an S3 bucket.
+    #[cfg(test)]
     pub(crate) fn blobs_dir(&self) -> Option<&Path> {
         self.blobs_dir.as_deref()
     }
@@ -137,12 +157,13 @@ impl EmbeddedStorage {
     }
 
     fn open_with_adapters(
-        dir_lock: DirLock,
+        dir_lock: Arc<DirLock>,
         state_dir: &Path,
         lake_blobs: LakeBlobs,
         adapters: StoreAdapters,
         lease: LeaseConfig,
-        lake_kek: AeadKey,
+        org: &OrgId,
+        lake_key: LakeKeySource<'_>,
     ) -> Result<Self, CodedError> {
         let StoreAdapters {
             relational,
@@ -150,25 +171,57 @@ impl EmbeddedStorage {
             bus,
             jobs,
         } = adapters;
-        let org = OrgId::new(EMBEDDED_ORG_ID)?;
-        let org_ctx = SingleCtx::new(org);
-
+        let org_ctx = SingleCtx::new(org.clone());
+        let events_stream = match &bus {
+            ServerBus::Nats(_) => format!("{EVENTS_STREAM}-{}", org.as_str()),
+            ServerBus::Log(_) => EVENTS_STREAM.into(),
+        };
+        let relational = Arc::new(relational);
+        #[cfg(test)]
         let blobs_dir = lake_blobs.root_dir().map(Path::to_path_buf);
-        let lake = LakeStore::open(
-            &state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE),
-            lake_blobs,
-            lake_kek,
-        )?;
+        let catalogue_path = state_dir.join(grdr_server_config::state_layout::LAKE_CATALOGUE_FILE);
+        let lake = Arc::new(match lake_key {
+            LakeKeySource::Local(local) => {
+                LakeStore::open_with_local_key(&catalogue_path, lake_blobs, local)?
+            }
+            LakeKeySource::Managed(kek) => LakeStore::open(&catalogue_path, lake_blobs, kek)?,
+        });
 
         let bus = Arc::new(bus);
-        let lease = WriterLease::start(jobs.clone(), bus.clone(), lease)?;
+        let report_relational = Arc::clone(&relational);
+        let report_lake = Arc::clone(&lake);
+        let report_ctx = org_ctx.clone();
+        let scope = LeaseScope {
+            name: grdr_server_config::state_layout::event_store_lease(org.as_str()),
+            stream: events_stream.clone(),
+            on_acquired: Some(Arc::new(move |holder, fence| {
+                if let Err(err) = lake_ops::mirror_lake_holds_snapshot(
+                    &report_relational,
+                    &report_lake,
+                    &report_ctx,
+                    holder,
+                    fence,
+                    jiff::Timestamp::now().as_millisecond(),
+                ) {
+                    tracing::warn!(
+                        organisation = %report_ctx.organisation_id(),
+                        holder = %holder,
+                        code = %err.code,
+                        "Lake holds were not mirrored after lease acquisition"
+                    );
+                }
+            })),
+        };
+        let lease = WriterLease::start(jobs.clone(), bus.clone(), lease, scope)?;
         Ok(Self {
             org_ctx,
             relational,
             operator_kv,
             bus,
+            events_stream,
             jobs,
             lake,
+            #[cfg(test)]
             blobs_dir,
             lease,
             _dir_lock: dir_lock,
@@ -183,6 +236,9 @@ impl EmbeddedStorage {
 
     /// Frees the event-store lease when the server stops, so its successor writes at once.
     pub(crate) fn release_store_writer(&self) {
+        if self.claim_store_writer().is_ok() {
+            let _ = self.report_lake_holds(jiff::Timestamp::now().as_millisecond());
+        }
         self.lease.release();
     }
 
@@ -364,7 +420,7 @@ impl EmbeddedStorage {
     }
 
     pub(crate) fn check_schema_health(&self) -> Result<u32, CodedError> {
-        match &self.relational {
+        match self.relational.as_ref() {
             ServerRelational::Postgres(store) => {
                 let version = store.check_runtime_schema_health()?;
                 self.operator_kv.check_role()?;
@@ -415,10 +471,18 @@ impl EmbeddedStorage {
         org_id: &OrgId,
         hold: &LegalHoldRequest,
     ) -> Result<LegalHold, CodedError> {
-        self.claim_store_writer()?;
+        let fence = self.claim_store_writer()?;
         let mut scoped = hold.clone();
         scoped.hold_id = scoped_lake_hold_id(org_id, &hold.hold_id);
         let mut record = self.lake.place_hold(&self.org_ctx, &scoped)?;
+        lake_ops::mirror_lake_holds_snapshot(
+            &self.relational,
+            &self.lake,
+            &self.org_ctx,
+            self.lease.holder(),
+            fence,
+            hold.created_at_ms,
+        )?;
         record.organisation_id = org_id.clone();
         record.hold_id = hold.hold_id.clone();
         Ok(record)
@@ -430,9 +494,17 @@ impl EmbeddedStorage {
         hold_id: &str,
         now_ms: i64,
     ) -> Result<LegalHold, CodedError> {
-        self.claim_store_writer()?;
+        let fence = self.claim_store_writer()?;
         let scoped_id = scoped_lake_hold_id(org_id, hold_id);
         let mut record = self.lake.release_hold(&self.org_ctx, &scoped_id, now_ms)?;
+        lake_ops::mirror_lake_holds_snapshot(
+            &self.relational,
+            &self.lake,
+            &self.org_ctx,
+            self.lease.holder(),
+            fence,
+            now_ms,
+        )?;
         record.organisation_id = org_id.clone();
         record.hold_id = hold_id.to_owned();
         Ok(record)

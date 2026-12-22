@@ -60,10 +60,10 @@ impl RpcContract {
     }
 
     /// Operator RPC contract storing idempotency records in the separated operator KV realm.
-    pub fn new_operator(state: &AppState) -> Self {
+    pub fn for_operator(state: &crate::store::OperatorPlaneState) -> Self {
         Self {
             quota: RpcQuota::new(),
-            idempotency: IdempotencyCache::new(state.operator_kv.clone(), state.limits.clone()),
+            idempotency: IdempotencyCache::new(state.kv.clone(), state.limits.clone()),
         }
     }
 

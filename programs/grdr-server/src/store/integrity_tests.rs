@@ -61,7 +61,7 @@ async fn endpoint_audit_survives_a_writer_persisting_an_older_snapshot() {
         )
         .await
         .unwrap();
-    writer.persist_store(&stale).unwrap();
+    writer.persist_store_snapshot(&stale).unwrap();
     let audit = writer.audit_snapshot(&stale).unwrap();
     assert_eq!(audit.len(), 2);
     assert!(audit.iter().any(|event| event.kind == "device.revoked"));
@@ -112,7 +112,10 @@ async fn startup_quarantines_unverified_packs_and_receipts_once() {
     let endpoint = TestEndpoint::named(&state, "quarantine");
     endpoint.enrol(&app, &state, "store-test").await;
     drop(app);
-    let valid = state.evaluate_and_record(decision()).await.unwrap();
+    let valid = state
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     let storage = state.storage.as_ref().unwrap();
 
     let mut unsigned_pack = essentials_pack();
@@ -232,7 +235,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
         verify_pack(pack, &state.trusted_keys()),
         SignatureStatus::Verified
     );
-    let receipt = state.evaluate_and_record(decision()).await.unwrap();
+    let receipt = state
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     assert_eq!(
         verify_receipt(&receipt, &state.trusted_keys()),
         SignatureStatus::Verified
@@ -258,7 +264,10 @@ async fn reviewed_publication_and_decision_survive_restart_with_original_signatu
     );
     drop(data);
 
-    let next = restored.evaluate_and_record(decision()).await.unwrap();
+    let next = restored
+        .evaluate_and_record(decision(), "acc_test")
+        .await
+        .unwrap();
     let storage = restored.storage.as_ref().unwrap();
     let mut entries: Vec<Value> = storage
         .kv_list("decision_audit")
@@ -309,7 +318,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
 
     let mut input = decision();
     input.device_id = Some(endpoint.id.clone());
-    let mut receipt = state.evaluate_and_record(input).await.unwrap();
+    let mut receipt = state.evaluate_and_record(input, "acc_test").await.unwrap();
     receipt.receipt_id = "rcp-device".into();
     endpoint.key.sign_receipt(&mut receipt).unwrap();
     let request = |receipt| {
@@ -335,7 +344,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
     assert!(reopened.inner.read().await.receipts.contains(&receipt));
     assert_eq!(
         reopened
-            .explain_receipt(crate::auth::DEFAULT_TENANT, &receipt.receipt_id)
+            .explain_receipt(reopened.org_id().as_str(), &receipt.receipt_id)
             .await
             .unwrap()
             .signature_status,
@@ -353,7 +362,7 @@ async fn endpoint_receipts_keep_their_original_device_signature() {
         .push_str(" changed");
     assert_eq!(
         reopened
-            .explain_receipt(crate::auth::DEFAULT_TENANT, &receipt.receipt_id)
+            .explain_receipt(reopened.org_id().as_str(), &receipt.receipt_id)
             .await
             .unwrap()
             .signature_status,
@@ -370,11 +379,11 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
     let exp = jiff::Timestamp::now()
         .checked_add(jiff::SignedDuration::from_secs(3600))
         .unwrap();
-    let org_id = grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap();
+    let org_id = grdr_ports::OrgId::new(crate::store::organisation_tests::FIXTURE_ID).unwrap();
 
     state
         .upsert_org_intel_pack(
-            crate::auth::DEFAULT_TENANT,
+            crate::store::organisation_tests::FIXTURE_ID,
             "acc-admin",
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                 id: "org.quarantine.test".into(),
@@ -405,11 +414,12 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
             .unwrap()
     );
 
-    // Also tamper the sealed watermarks row for a second org so Hardening 4 watermark quarantine is covered.
-    let org_b = grdr_ports::OrgId::new("org-watermark-tamper").unwrap();
-    state
+    // Also tamper the sealed watermarks row in a separate embedded deployment so watermark quarantine is covered.
+    let wm_dir = StateDir::new();
+    let wm_state = wm_dir.open();
+    wm_state
         .upsert_org_intel_pack(
-            org_b.as_str(),
+            org_id.as_str(),
             "acc-b",
             crate::store::org_intel_ops::UpsertOrgIntelPackInput::Draft {
                 id: "org.b.pack".into(),
@@ -422,25 +432,27 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
         )
         .await
         .unwrap();
-    let wm_key = super::org_intel_store::org_watermarks_key(&org_b);
-    let wm_raw = storage
-        .kv_get_for_org(&org_b, "org_intel", &wm_key)
+    let wm_storage = wm_state.storage.as_ref().unwrap();
+    let wm_key = super::org_intel_store::org_watermarks_key(&org_id);
+    let wm_raw = wm_storage
+        .kv_get_for_org(&org_id, "org_intel", &wm_key)
         .unwrap()
         .unwrap();
     let mut wm_ver: super::kv::Versioned<String> = serde_json::from_str(&wm_raw).unwrap();
     wm_ver.value = "corrupt-seal".to_owned();
     let wm_tampered = serde_json::to_string(&wm_ver).unwrap();
     assert!(
-        storage
-            .kv_put_if_unchanged_for_org(&org_b, "org_intel", &wm_key, Some(&wm_raw), &wm_tampered)
+        wm_storage
+            .kv_put_if_unchanged_for_org(&org_id, "org_intel", &wm_key, Some(&wm_raw), &wm_tampered)
             .unwrap()
     );
+    drop(wm_state);
     drop(state);
 
     let reopened = dir.open();
     assert!(
         reopened
-            .list_org_intel_packs(crate::auth::DEFAULT_TENANT)
+            .list_org_intel_packs(crate::store::organisation_tests::FIXTURE_ID)
             .await
             .unwrap()
             .is_empty()
@@ -455,14 +467,16 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
         "expected quarantine finding for tampered pack: {:?}",
         data.findings
     );
+    let wm_reopened = wm_dir.open();
+    let wm_data = wm_reopened.inner.read().await;
     assert!(
-        data.findings.iter().any(|f| {
+        wm_data.findings.iter().any(|f| {
             f.class == FindingClass::Tamper
                 && f.title.contains("Organisation intel watermark")
                 && f.summary.contains(CODE_STORE_CORRUPT)
         }),
         "expected quarantine finding for tampered watermark: {:?}",
-        data.findings
+        wm_data.findings
     );
     let quarantine = reopened
         .storage
@@ -476,21 +490,21 @@ async fn org_intel_kv_rows_are_verified_and_quarantined_on_restart() {
             .any(|(_, row)| row.contains("org_intel_pack") && row.contains(&row_key)),
         "expected org_intel_pack record in org quarantine: {quarantine:?}"
     );
-    let quarantine_b = reopened
+    let quarantine_wm = wm_reopened
         .storage
         .as_ref()
         .unwrap()
-        .kv_list_for_org(&org_b, "store_quarantine")
+        .kv_list_for_org(&org_id, "store_quarantine")
         .unwrap();
     assert!(
-        quarantine_b
+        quarantine_wm
             .iter()
             .any(|(_, row)| row.contains("org_intel_watermark") && row.contains(&wm_key)),
-        "expected org_intel_watermark record in org_b quarantine: {quarantine_b:?}"
+        "expected org_intel_watermark record in wm_reopened quarantine: {quarantine_wm:?}"
     );
     assert!(
-        quarantine_b.iter().all(|(_, row)| !row.contains(&row_key)),
-        "org_b quarantine must stay isolated from org_id: {quarantine_b:?}"
+        quarantine_wm.iter().all(|(_, row)| !row.contains(&row_key)),
+        "wm_reopened quarantine must stay isolated from dir: {quarantine_wm:?}"
     );
 }
 
@@ -505,7 +519,7 @@ async fn list_org_intel_packs_withholds_tombstoned_and_equivocating_watermarks()
         .checked_add(jiff::SignedDuration::from_secs(3600))
         .unwrap();
     let now = jiff::Timestamp::now();
-    let tenant = crate::auth::DEFAULT_TENANT;
+    let tenant = crate::store::organisation_tests::FIXTURE_ID;
     let org_id = grdr_ports::OrgId::new(tenant).unwrap();
 
     for id in ["org.keep", "org.tomb", "org.superseded", "org.eq"] {
@@ -861,6 +875,7 @@ async fn packs_by_org_restore_prefers_verified_global_essentials_when_present() 
 async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_verified_packs() {
     let dir = StateDir::new();
     let state = dir.open();
+    let org_id = state.org_id().to_string();
 
     let mut custom_pack = essentials_pack();
     custom_pack.id = "pack-org-alpha-custom".into();
@@ -868,12 +883,12 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
     custom_pack.rules.retain(|rule| !rule.locked);
     {
         let mut guard = state.inner.write().await;
-        guard.org_packs_mut("org-alpha").push(custom_pack.clone());
+        guard.org_packs_mut(&org_id).push(custom_pack.clone());
     }
 
     let created = state
         .create_rule(
-            super::policy_ops::PolicyWriter::for_test_org("org-alpha", "alice"),
+            super::policy_ops::PolicyWriter::for_test_org(&org_id, "alice"),
             CreateRuleInput {
                 pack_id: Some("pack-org-alpha-custom".into()),
                 title: "Custom Rule On Secondary Pack".into(),
@@ -894,8 +909,8 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
         .unwrap();
 
     {
-        let guard = state.inner.read().await;
-        state.persist_store(&guard).unwrap();
+        let mut guard = state.inner.write().await;
+        state.persist_store(&mut guard).unwrap();
     }
     drop(state);
 
@@ -912,10 +927,7 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
         storage.kv_list("store_quarantine").unwrap().is_empty(),
         "no baseline or custom packs should be quarantined"
     );
-    let org_packs = data
-        .packs_by_org
-        .get("org-alpha")
-        .expect("org-alpha packs restored");
+    let org_packs = data.packs_by_org.get(&org_id).expect("org packs restored");
     assert_eq!(org_packs.len(), 2);
     assert_eq!(org_packs[0].id, essentials_pack().id);
     assert_eq!(
@@ -934,6 +946,7 @@ async fn org_packs_mut_custom_rule_write_persist_store_and_restart_preserves_ver
 async fn org_packs_mut_unsigned_custom_pack_with_persist_store_never_writes_unsigned_packs() {
     let dir = StateDir::new();
     let state = dir.open();
+    let org_id = state.org_id().to_string();
 
     let mut signed_custom = essentials_pack();
     signed_custom.id = "pack-org-alpha-signed".into();
@@ -946,10 +959,10 @@ async fn org_packs_mut_unsigned_custom_pack_with_persist_store_never_writes_unsi
 
     {
         let mut guard = state.inner.write().await;
-        let org_packs = guard.org_packs_mut("org-alpha");
+        let org_packs = guard.org_packs_mut(&org_id);
         org_packs.push(signed_custom.clone());
         org_packs.push(unsigned_extra);
-        state.persist_store(&guard).unwrap();
+        state.persist_store(&mut guard).unwrap();
     }
     drop(state);
 
@@ -970,10 +983,7 @@ async fn org_packs_mut_unsigned_custom_pack_with_persist_store_never_writes_unsi
             .unwrap()
             .is_empty()
     );
-    let org_packs = data
-        .packs_by_org
-        .get("org-alpha")
-        .expect("org-alpha packs restored");
+    let org_packs = data.packs_by_org.get(&org_id).expect("org packs restored");
     assert_eq!(org_packs.len(), 2);
     assert_eq!(org_packs[0].id, essentials_pack().id);
     assert_eq!(

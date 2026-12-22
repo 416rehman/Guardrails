@@ -150,6 +150,37 @@ impl FederationState {
         audience: &str,
         ttl_secs: i64,
     ) -> String {
+        let token = self
+            .mint_test_token_for_sponsor(
+                tenant_id,
+                subject,
+                TEST_SPONSOR,
+                scope,
+                audience,
+                ttl_secs,
+            )
+            .await;
+        self.app.role_bindings.rebind(
+            tenant_id,
+            TEST_SPONSOR,
+            crate::access::Binding {
+                kind: crate::auth::PrincipalKind::Person,
+                roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
+            },
+        );
+        token
+    }
+
+    /// Issues an access token and lease for an existing sponsor without mutating `role_bindings`.
+    pub(crate) async fn mint_test_token_for_sponsor(
+        &self,
+        tenant_id: &str,
+        subject: &str,
+        sponsor_id: &str,
+        scope: &str,
+        audience: &str,
+        ttl_secs: i64,
+    ) -> String {
         use super::runtime::tenant_trust_domain;
         use super::types::ActiveServerLease;
         let mut rt = self.runtime.write().await;
@@ -168,7 +199,7 @@ impl FederationState {
             spiffe_id: format!("spiffe://{}/agent", tenant_trust_domain(tenant_id)),
             session_id: "ses_test".into(),
             device_id: Some("dev_test".into()),
-            sponsor_id: "sponsor_test".into(),
+            sponsor_id: sponsor_id.to_owned(),
             act: None,
             cnf: None,
         };
@@ -184,20 +215,12 @@ impl FederationState {
             session_id: "ses_test".into(),
             instance_agi_id: "agi_test".into(),
             device_id: Some("dev_test".into()),
-            sponsor_id: TEST_SPONSOR.into(),
+            sponsor_id: sponsor_id.to_owned(),
             expires_at: now.saturating_add(ttl_secs.max(0)),
             revoked: false,
         });
         self.app
-            .bind_session_sponsor(tenant_id, "ses_test", TEST_SPONSOR);
-        self.app.role_bindings.rebind(
-            tenant_id,
-            TEST_SPONSOR,
-            crate::access::Binding {
-                kind: crate::auth::PrincipalKind::Person,
-                roles: crate::access::all_builtin_roles(grdr_schema::access::Realm::Console),
-            },
-        );
+            .bind_session_sponsor(tenant_id, "ses_test", sponsor_id);
         token
     }
 }

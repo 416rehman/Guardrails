@@ -34,8 +34,8 @@ use tokio::sync::Mutex;
 
 use crate::connect_error::ApiError;
 
-use super::AppState;
 use super::kv::{DurableKv, Expect, KvError, Versioned};
+use super::operator_state::OperatorPlaneState;
 use super::surfaces_types::OperatorGovernanceState;
 
 pub(crate) use history::AuditHistory;
@@ -353,7 +353,7 @@ pub(crate) fn operator_state_revision(tenant: &str, version: u64) -> RevisionMet
     }
 }
 
-impl AppState {
+impl OperatorPlaneState {
     pub(crate) async fn record_operator_audit(
         &self,
         actor: &str,
@@ -367,27 +367,23 @@ impl AppState {
             summary: summary.to_owned(),
             target: target.to_owned(),
         };
-        self.operator_realm
-            .record_audit(&self.operator_kv, &spec)
-            .await
+        self.realm.record_audit(&self.kv, &spec).await
     }
 
     pub(crate) async fn record_operator_abort(&self, intent: &OperatorAuditRecord) {
-        self.operator_realm
-            .record_abort(&self.operator_kv, intent)
-            .await;
+        self.realm.record_abort(&self.kv, intent).await;
     }
 
     /// The verified operator audit ledger, newest entry first.
     pub(crate) fn operator_audit_entries(&self) -> Result<AuditHistory, CodedError> {
-        self.operator_realm.verified_history(&self.operator_kv)
+        self.realm.verified_history(&self.kv)
     }
 
     /// The verified operator audit ledger, read on a blocking thread so a first verification of a
     /// long archive never stalls the async workers.
     pub(crate) async fn operator_audit_history(&self) -> Result<AuditHistory, CodedError> {
-        let state = self.clone();
-        tokio::task::spawn_blocking(move || state.operator_audit_entries())
+        let plane = self.clone();
+        tokio::task::spawn_blocking(move || plane.operator_audit_entries())
             .await
             .map_err(|err| {
                 CodedError::new(
@@ -396,6 +392,36 @@ impl AppState {
                     "Retry.",
                 )
             })?
+    }
+}
+
+impl super::AppState {
+    /// The verified operator audit ledger, newest entry first.
+    #[cfg(test)]
+    pub(crate) fn operator_audit_entries(&self) -> Result<AuditHistory, CodedError> {
+        self.operator_plane.operator_audit_entries()
+    }
+
+    /// The verified operator audit ledger, read on a blocking thread so a first verification of a
+    /// long archive never stalls the async workers.
+    pub(crate) async fn operator_audit_history(&self) -> Result<AuditHistory, CodedError> {
+        self.operator_plane.operator_audit_history().await
+    }
+
+    pub(crate) async fn record_operator_audit(
+        &self,
+        actor: &str,
+        kind: &str,
+        summary: &str,
+        target: &str,
+    ) -> Result<OperatorAuditRecord, CodedError> {
+        self.operator_plane
+            .record_operator_audit(actor, kind, summary, target)
+            .await
+    }
+
+    pub(crate) async fn record_operator_abort(&self, intent: &OperatorAuditRecord) {
+        self.operator_plane.record_operator_abort(intent).await;
     }
 }
 

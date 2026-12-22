@@ -87,8 +87,9 @@ fn receipt(tag: &str, receipt_id: &str, class: ActionClass) -> DecisionReceipt {
     }
 }
 
-fn finding(tag: &str) -> Finding {
+fn finding(tag: &str, org: &str) -> Finding {
     Finding {
+        organisation: Some(org.into()),
         id: format!("fnd-{tag}"),
         session_id: format!("sess-{tag}"),
         device_id: format!("dev-{tag}"),
@@ -106,8 +107,10 @@ fn finding(tag: &str) -> Finding {
     }
 }
 
-fn approval(tag: &str) -> ApprovalRequest {
+fn approval(tag: &str, org: &str) -> ApprovalRequest {
     ApprovalRequest {
+        organisation: Some(org.into()),
+        requested_by: None,
         id: format!("apr-{tag}"),
         receipt_id: format!("rcpt-{tag}"),
         session_id: format!("sess-{tag}"),
@@ -168,7 +171,7 @@ fn audit_entry(tag: &str, org: &str, change: Option<PolicyAuditChange>) -> Audit
         actor: format!("admin-{tag}@example.test"),
         summary: "signed in".into(),
         target: "console".into(),
-        org_id: Some(org.into()),
+        organisation: Some(org.into()),
         policy_change: change.map(Box::new),
     }
 }
@@ -198,8 +201,8 @@ fn seed_with_class(
     data.attempts.push(attempt(tag, class, &user, SECRET_NOTE));
     data.receipts
         .push(receipt(tag, &format!("rcpt-{tag}"), class));
-    data.findings.push(finding(tag));
-    data.approvals.push(approval(tag));
+    data.findings.push(finding(tag, org));
+    data.approvals.push(approval(tag, org));
     data.audit.push(audit_entry(tag, org, change));
     data.user_directory.push(DirectoryUserRecord {
         id: user,
@@ -238,11 +241,17 @@ async fn download(state: &AppState, org: &str) -> Vec<Value> {
 
 async fn stream_records(state: &AppState, org: &str) -> Vec<Value> {
     let guard = state.inner.read().await;
-    changes_since(&guard, org, false, &BTreeSet::new())
-        .0
-        .iter()
-        .map(|event| envelope(org, event).expect("envelope").record)
-        .collect()
+    changes_since(
+        &guard,
+        org,
+        state.org_id().as_str(),
+        false,
+        &BTreeSet::new(),
+    )
+    .0
+    .iter()
+    .map(|event| envelope(org, event).expect("envelope").record)
+    .collect()
 }
 
 fn event_by_id<'a>(events: &'a [Value], event_id: &str) -> &'a Value {

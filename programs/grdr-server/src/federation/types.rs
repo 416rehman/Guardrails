@@ -30,6 +30,7 @@ use super::trust_anchors::WorkloadTrustAnchor;
 pub const FEDERATION_STATE_FILENAME: &str = grdr_server_config::state_layout::FEDERATION_FILE;
 pub const MAX_LOCAL_CEILING_TTL_SECS: i64 = 900;
 
+#[derive(Clone)]
 pub struct FederationLimits {
     pub federation: grdr_schema::limits::ServerFederationLimits,
     pub max_devices: usize,
@@ -46,6 +47,7 @@ pub enum DeviceFlowStatus {
     Authorized,
     Denied,
     Expired,
+    Consumed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,8 +269,6 @@ pub struct FederationRuntime {
     pub enrol_challenge_hmac_key: Zeroizing<[u8; 32]>,
     pub snapshot_key: AeadKey,
     pub key_ring: TokenKeyRing,
-    pub device_codes: BTreeMap<String, DeviceCodeRecord>,
-    pub user_code_index: BTreeMap<String, String>,
     pub tenants: BTreeMap<String, TenantFederationState>,
 }
 
@@ -281,6 +281,9 @@ pub struct FederationState {
     pub trusted_proxies: Arc<Vec<crate::device_auth::TrustedProxyCidr>>,
     pub state_dir: Option<PathBuf>,
     pub load_error: Option<CodedError>,
+    pub(crate) prune_stop: Arc<(std::sync::atomic::AtomicBool, tokio::sync::Notify)>,
+    #[cfg(test)]
+    pub(crate) prune_started: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SsfStreamState {

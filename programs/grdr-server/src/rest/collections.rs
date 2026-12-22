@@ -27,7 +27,7 @@ use crate::rpc::{
 use crate::store::AppState;
 
 use super::super::gitops::api_error_json_response;
-use super::authz::{RestPolicy, authorize_org_rest, authorize_rest};
+use super::authz::{RestPolicy, authorize_org_rest};
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct CollectionQuery {
@@ -71,7 +71,12 @@ pub(crate) fn with_etag(mut resp: Response, rev: &grdr_proto::common::RevisionMe
 }
 
 pub async fn get_health(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let rev = revision_for_ctx(&state, &default_sys_auth(), CollectionKind::Packs, "health");
+    let rev = revision_for_ctx(
+        &state,
+        &default_sys_auth(&state),
+        CollectionKind::Packs,
+        "health",
+    );
     if let Some(not_mod) = etag_not_modified(&headers, &rev) {
         return not_mod;
     }
@@ -88,7 +93,7 @@ pub async fn get_overview(
     Extension(auth): Extension<AuthContext>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rev = revision_for_ctx(&state, &auth, CollectionKind::Packs, "overview");
@@ -116,7 +121,7 @@ pub async fn list_devices(
     headers: HeaderMap,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let filter_text = q.filter.as_deref().unwrap_or("");
@@ -171,7 +176,7 @@ pub async fn list_agents(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rows = match state.agent_rows_in(&auth.tenant_id).await {
@@ -220,7 +225,7 @@ pub async fn list_mcp_servers(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let rows = match state.mcp_rows_in(&auth.tenant_id).await {
@@ -269,7 +274,7 @@ pub async fn list_artifacts(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_org_rest(&auth, RestPolicy::READ) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let filter_text = q.filter.as_deref().unwrap_or("");
@@ -313,7 +318,7 @@ pub async fn list_sessions(
     Extension(auth): Extension<AuthContext>,
     Query(q): Query<CollectionQuery>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
@@ -368,7 +373,7 @@ pub async fn get_session(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
-    if let Err(err) = authorize_rest(&auth, RestPolicy::READ) {
+    if let Err(err) = authorize_org_rest(&state, &auth, RestPolicy::READ) {
         return api_error_json_response(&err);
     }
     let tenant = match crate::rpc::activity_reads::tenant_ctx(&auth) {
@@ -395,10 +400,10 @@ pub async fn get_session(
     }
 }
 
-fn default_sys_auth() -> AuthContext {
+fn default_sys_auth(state: &AppState) -> AuthContext {
     AuthContext {
         principal_id: "public".into(),
-        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        tenant_id: state.org_id().to_string(),
         plane: crate::auth::AuthPlane::Console,
         kind: crate::auth::PrincipalKind::ServiceAccount,
         roles: Vec::new(),

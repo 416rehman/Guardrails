@@ -145,6 +145,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
         let mut g = state.inner.write().await;
         let now = Timestamp::now();
         g.findings.push(Finding {
+            organisation: None,
             id: open_fnd_id.clone(),
             session_id: "sess-drill-open".into(),
             device_id: "dev-drill".into(),
@@ -161,6 +162,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
             detected_at: now,
         });
         g.findings.push(Finding {
+            organisation: None,
             id: resolved_fnd_id.clone(),
             session_id: "sess-drill-closed".into(),
             device_id: "dev-drill".into(),
@@ -176,6 +178,7 @@ async fn compliance_honesty_lag_not_evaluable_and_works_council_drill_down() {
             target: ".env".into(),
             detected_at: now,
         });
+        state.persist_store(&mut g).unwrap();
     }
     let live_incidents = state.incidents_for("org-default").await;
     let open_inc = live_incidents
@@ -322,6 +325,8 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             root_session_id: None,
         });
         g.approvals.push(ApprovalRequest {
+            organisation: None,
+            requested_by: None,
             id: "apr-eva-1".into(),
             receipt_id: "rcp-eva-1".into(),
             session_id: "sess-eva-01".into(),
@@ -359,6 +364,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
             signature: None,
         });
         g.findings.push(Finding {
+            organisation: None,
             id: "fnd-eva-1".into(),
             session_id: "sess-eva-01".into(),
             device_id: "dev-eva".into(),
@@ -1102,17 +1108,19 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
 
     // Reset back to Standard cleanly to verify D-70 isolation between Operator runtime config and
     // customer Compliance co-approver quorum.
-    {
+    let (audit_before_operator, otlp_before_operator) = {
         let mut g = state.inner.write().await;
         g.org_privacy_mut("org-default").identity_mode = IdentityMode::Named;
         let comp = g.compliance_mut("org-default").unwrap();
         comp.privacy_profile = PrivacyCeilingProfile::Standard;
         comp.pending_capture_change = None;
         comp.co_approver_group = vec!["council-rep@acme.example".into()];
-    }
+        (g.audit.len(), g.otlp_config.enabled)
+    };
 
     // 3. Operator config revisions stay strictly isolated from customer privacy and Compliance state (D-70).
     let op_rev_eu = state
+        .operator_plane
         .stage_config_revision(
             StageConfigRevisionRequest {
                 capture_level: "metadata-only".into(),
@@ -1131,12 +1139,13 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     assert_eq!(op_rev_eu.config.unwrap().privacy_profile, "standard");
 
     let wc_rev = state
+        .operator_plane
         .stage_config_revision(
             StageConfigRevisionRequest {
                 capture_level: "metadata-only".into(),
                 privacy_profile: "works-council".into(),
                 retention_preset: "default".into(),
-                otlp_enabled: false,
+                otlp_enabled: !otlp_before_operator,
                 release_channel: "stable".into(),
                 summary: "Operator works-council profile".into(),
             },
@@ -1147,10 +1156,12 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
         .unwrap()
         .0;
     state
+        .operator_plane
         .apply_config_revision(&wc_rev.revision_id, &dpo_a, None)
         .await
         .unwrap();
     {
+        // The operator's works-council profile and OTLP switch never touch tenant state or audit.
         let g = state.inner.read().await;
         assert_eq!(
             g.org_privacy("org-default").identity_mode,
@@ -1160,6 +1171,8 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             g.compliance_for("org-default").unwrap().privacy_profile,
             PrivacyCeilingProfile::Standard
         );
+        assert_eq!(g.audit.len(), audit_before_operator);
+        assert_eq!(g.otlp_config.enabled, otlp_before_operator);
     }
 
     // Customer Compliance enforces its own WorksCouncil -> Standard co-approver quorum.
@@ -1233,6 +1246,10 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
             PrivacyCeilingProfile::Standard
         );
     }
+    assert!(
+        state.operator_plane.operator_audit_entries().is_ok(),
+        "the signed operator ledger verifies across operator actions"
+    );
 
     // 4. H4: OSCAL exports validate against strict structural validator.
     let comp_export = state
@@ -1247,6 +1264,25 @@ async fn session_hold_notice_extension_operator_parity_and_oscal_validation_work
     validate_oscal_assessment_json(&assess_export.payload).unwrap();
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn open_disk_org(dir: &std::path::Path, id: &str, owner: &str) -> AppState {
+    let org_dir = crate::store::organisation::OrganisationDirectory::open_embedded(None).unwrap();
+    let mut record = crate::store::organisation::Organisation::new(
+        id,
+        crate::store::organisation::OwnerOfRecord::Customer,
+        owner.into(),
+    )
+    .unwrap();
+    record.id = grdr_ports::OrgId::new(id).unwrap();
+    org_dir.insert_initial(&record).unwrap();
+    AppState::open_organisation(
+        StorageBackend::Disk(dir.to_path_buf()),
+        record,
+        std::sync::Arc::new(org_dir),
+        false,
+    )
+    .unwrap()
 }
 
 async fn apply_operator_profile(
@@ -1316,6 +1352,7 @@ async fn drill_down_enforces_active_operator_works_council_ceiling() {
     {
         let mut g = state.inner.write().await;
         g.findings.push(Finding {
+            organisation: None,
             id: open_fnd_id.clone(),
             session_id: "sess-op-ceiling".into(),
             device_id: "dev-op".into(),
@@ -1368,14 +1405,17 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     use grdr_model::{Mode, UpdatePrivacyConfigInput};
     use grdr_proto::api::surfaces::DecideReviewClusterRequest;
 
+    use super::super::organisation_tests::FIXTURE_ID as DEFAULT_ORG;
     use super::super::surfaces_comply_seed::ensure_compliance_seeded_for;
 
     let other_org = "org_other";
     let dir = test_scratch_dir("grdr-multi-org-audit");
+    let other_dir = test_scratch_dir("grdr-multi-org-audit-other");
     let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+    let other_state = open_disk_org(&other_dir, other_org, "rev-1@other.example");
     let now = Timestamp::now();
     let cluster_id = {
-        let mut g = state.inner.write().await;
+        let mut g = other_state.inner.write().await;
         g.respond
             .register_tenant_binding(other_org, Some("sess-rev-other"), Some("dev-other"))
             .unwrap();
@@ -1438,6 +1478,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             root_session_id: None,
         });
         g.findings.push(Finding {
+            organisation: Some(other_org.into()),
             id: "fnd-other-open".into(),
             session_id: "sess-rev-other".into(),
             device_id: "dev-other".into(),
@@ -1454,6 +1495,8 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             detected_at: now,
         });
         g.approvals.push(ApprovalRequest {
+            organisation: Some(other_org.into()),
+            requested_by: None,
             id: "apr-other-1".into(),
             receipt_id: "rcp-rev-other".into(),
             session_id: "sess-rev-other".into(),
@@ -1475,7 +1518,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
             },
         });
         drop(g);
-        let queue = state.list_review_queue(other_org, "all", "").await;
+        let queue = other_state.list_review_queue(other_org, "all", "").await;
         queue.clusters[0].id.clone()
     };
 
@@ -1485,7 +1528,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     let auth_4 = test_auth(other_org, "rev-4@other.example");
     let auth_5 = test_auth(other_org, "rev-5@other.example");
 
-    let hold = state
+    let hold = other_state
         .create_legal_hold(
             CreateLegalHoldRequest {
                 matter_ref: "MATTER-OTHER-1".into(),
@@ -1496,7 +1539,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         )
         .await
         .unwrap();
-    state
+    other_state
         .approve_legal_hold(
             ApproveLegalHoldRequest {
                 hold_id: hold.hold_id.clone(),
@@ -1506,7 +1549,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         )
         .await
         .unwrap();
-    state
+    other_state
         .approve_legal_hold(
             ApproveLegalHoldRequest {
                 hold_id: hold.hold_id,
@@ -1517,7 +1560,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         .await
         .unwrap();
 
-    let reid = state
+    let reid = other_state
         .request_reidentification(
             RequestReidentificationRequest {
                 pseudonym_id: "prn_other_01".into(),
@@ -1528,7 +1571,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         )
         .await
         .unwrap();
-    state
+    other_state
         .approve_reidentification(
             ApproveReidentificationRequest {
                 request_id: reid.request_id,
@@ -1539,15 +1582,15 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         .await
         .unwrap();
 
-    state
+    other_state
         .execute_server_subject_request(SubjectRequestKind::Restriction, "prn_other_01", &auth_1)
         .await
         .unwrap();
-    state
+    other_state
         .export_compliance_artifact("oscal-component", &auth_1)
         .await
         .unwrap();
-    state
+    other_state
         .update_compliance_policy(
             UpdateCompliancePolicyRequest {
                 privacy_profile: "works-council".into(),
@@ -1559,7 +1602,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         )
         .await
         .unwrap();
-    let drill = state
+    let drill = other_state
         .validate_and_log_drill_down(
             "prn_other_01",
             None,
@@ -1569,7 +1612,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         )
         .await
         .unwrap();
-    state
+    other_state
         .decide_review_cluster(
             DecideReviewClusterRequest {
                 id: cluster_id,
@@ -1582,7 +1625,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         )
         .await
         .unwrap();
-    state
+    other_state
         .update_privacy_config_with_auth(
             UpdatePrivacyConfigInput {
                 identity_mode: Some(IdentityMode::Pseudonymous),
@@ -1593,7 +1636,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         )
         .await
         .unwrap();
-    state
+    other_state
         .record_feed_audit(
             other_org,
             "feed.sync.test",
@@ -1602,7 +1645,7 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         )
         .await
         .unwrap();
-    let changed_egress = state
+    let changed_egress = other_state
         .apply_egress_declaration(
             vec![(
                 other_org,
@@ -1618,15 +1661,14 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     assert_eq!(changed_egress, 1);
 
     let g = state.inner.read().await;
-    let other_audit = state.audit_snapshot_for(&g, other_org).unwrap();
-    let default_audit = state
-        .audit_snapshot_for(&g, crate::auth::DEFAULT_TENANT)
-        .unwrap();
+    let other_g = other_state.inner.read().await;
+    let other_audit = other_state.audit_snapshot_for(&other_g, other_org).unwrap();
+    let default_audit = state.audit_snapshot_for(&g, DEFAULT_ORG).unwrap();
     assert!(!other_audit.is_empty());
     assert!(
         other_audit
             .iter()
-            .all(|entry| entry.org_id.as_deref() == Some(other_org))
+            .all(|entry| entry.organisation.as_deref() == Some(other_org))
     );
     let expected_kinds = [
         "compliance.hold.proposed",
@@ -1649,31 +1691,28 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         );
         assert!(
             !default_audit.iter().any(|entry| entry.kind == kind),
-            "unexpected `{kind}` leaked into DEFAULT_TENANT audit_snapshot_for"
+            "unexpected `{kind}` leaked into DEFAULT_ORG audit_snapshot_for"
         );
     }
     assert!(
         !default_audit
             .iter()
-            .any(|entry| entry.org_id.as_deref() == Some(other_org))
+            .any(|entry| entry.organisation.as_deref() == Some(other_org))
     );
     drop(g);
+    drop(other_g);
 
     let third_org = "org_third";
     let mut default_rx = state.live_tx.subscribe();
-    let other_oversight = state
+    let other_oversight = other_state
         .build_server_oversight_report(other_org)
         .await
         .unwrap();
     assert_eq!(other_oversight.organisation, other_org);
     assert_eq!(other_oversight.rule_class_stats.len(), 1);
     assert!(
-        state
-            .privacy_config_for(crate::auth::DEFAULT_TENANT)
-            .await
-            .identity_mode
-            == IdentityMode::Named,
-        "DEFAULT_TENANT privacy must remain Named when {other_org} switched to Pseudonymous"
+        state.privacy_config_for(DEFAULT_ORG).await.identity_mode == IdentityMode::Named,
+        "DEFAULT_ORG privacy must remain Named when {other_org} switched to Pseudonymous"
     );
     assert_eq!(
         state.privacy_config_for(third_org).await.identity_mode,
@@ -1681,30 +1720,29 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
     );
 
     let default_oversight_empty = state
-        .build_server_oversight_report(crate::auth::DEFAULT_TENANT)
+        .build_server_oversight_report(DEFAULT_ORG)
         .await
-        .expect("empty oversight report for DEFAULT_TENANT");
+        .expect("empty oversight report for DEFAULT_ORG");
     assert!(
         default_oversight_empty.rule_class_stats.is_empty(),
-        "DEFAULT_TENANT must not include approvals owned by {other_org}"
+        "DEFAULT_ORG must not include approvals owned by {other_org}"
     );
     {
         let mut g = state.inner.write().await;
-        ensure_compliance_seeded_for(&mut g, crate::auth::DEFAULT_TENANT, now);
-        let comp = g.compliance_mut(crate::auth::DEFAULT_TENANT).unwrap();
+        ensure_compliance_seeded_for(&mut g, DEFAULT_ORG, now);
+        let comp = g.compliance_mut(DEFAULT_ORG).unwrap();
         for idx in 0..5 {
             comp.co_approver_group
                 .push(format!("default-reviewer-{idx}@acme.example"));
         }
     }
     let default_oversight_isolated = state
-        .build_server_oversight_report(crate::auth::DEFAULT_TENANT)
+        .build_server_oversight_report(DEFAULT_ORG)
         .await
         .expect("oversight report with reviewers still excludes foreign org approvals");
     assert!(default_oversight_isolated.rule_class_stats.is_empty());
 
-    // Mutating DEFAULT_TENANT privacy does not leak into third_org or other_org.
-    let default_auth = test_auth(crate::auth::DEFAULT_TENANT, "admin@default.example");
+    let default_auth = test_auth(DEFAULT_ORG, "admin@default.example");
     let updated_default = state
         .update_privacy_config_with_auth(
             UpdatePrivacyConfigInput {
@@ -1726,17 +1764,20 @@ async fn multi_org_compliance_review_privacy_egress_and_feed_audits_are_org_scop
         live_seen.push(ev);
     }
     assert!(
-        live_seen
-            .iter()
-            .all(|ev| ev.tenant == crate::auth::DEFAULT_TENANT),
+        live_seen.iter().all(|ev| ev.tenant == DEFAULT_ORG),
         "live events must match caller tenant"
     );
 
+    drop(other_state);
+    drop(state);
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other_dir);
 }
 
 #[tokio::test]
 async fn tenant_evidence_includes_baseline_packs_for_non_default_org() {
+    use super::super::organisation_tests::{FIXTURE_ID as DEFAULT_ORG, tenant_with_id};
+
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let beta_org = "org-beta";
     let now = Timestamp::now();
@@ -1744,12 +1785,17 @@ async fn tenant_evidence_includes_baseline_packs_for_non_default_org() {
         let guard = state.inner.read().await;
         assert!(!guard.packs.is_empty());
         assert!(!guard.packs_by_org.contains_key(beta_org));
-        let beta_scoped =
-            super::super::surfaces_exports::tenant_evidence_for_org(&guard, beta_org, false);
+        let beta_scoped = super::super::surfaces_exports::tenant_evidence_for_org(
+            &guard,
+            beta_org,
+            state.org_id().as_str(),
+            false,
+        );
         assert_eq!(beta_scoped.packs, guard.packs);
         let default_scoped = super::super::surfaces_exports::tenant_evidence_for_org(
             &guard,
-            crate::auth::DEFAULT_TENANT,
+            DEFAULT_ORG,
+            state.org_id().as_str(),
             true,
         );
         assert_eq!(beta_scoped.packs, default_scoped.packs);
@@ -1764,7 +1810,7 @@ async fn tenant_evidence_includes_baseline_packs_for_non_default_org() {
         let d_items = super::super::surfaces_comply_helpers::evaluate_live_evidence_with_lake(
             &default_scoped,
             &state.signing_key,
-            crate::auth::DEFAULT_TENANT,
+            DEFAULT_ORG,
             Ok(None),
             now,
         )
@@ -1788,8 +1834,9 @@ async fn tenant_evidence_includes_baseline_packs_for_non_default_org() {
     assert_ne!(beta_digests[0], empty_packs_digest);
     assert_eq!(beta_digests, default_digests);
 
+    let beta_state = tenant_with_id("Beta", "compliance@beta.example", beta_org);
     let beta_auth = test_auth(beta_org, "compliance@beta.example");
-    let exported = state
+    let exported = beta_state
         .export_compliance_artifact("oscal-component", &beta_auth)
         .await
         .expect("export oscal-component for non-default org");
@@ -1798,15 +1845,18 @@ async fn tenant_evidence_includes_baseline_packs_for_non_default_org() {
 
 #[tokio::test]
 async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
+    use super::super::organisation_tests::{FIXTURE_ID as DEFAULT_ORG, tenant_with_id};
+
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let now = Timestamp::now();
-    let alpha_org = crate::auth::DEFAULT_TENANT;
+    let alpha_org = DEFAULT_ORG;
     let beta_org = "org-beta";
+    let beta_state = tenant_with_id("Beta", "dpo@beta.example", beta_org);
     let alpha_auth = test_auth(alpha_org, "dpo@alpha.example");
     let beta_auth = test_auth(beta_org, "dpo@beta.example");
 
-    {
-        let mut g = state.inner.write().await;
+    for target in [&state, &beta_state] {
+        let mut g = target.inner.write().await;
         ensure_compliance_seeded_for(&mut g, alpha_org, now);
         ensure_compliance_seeded_for(&mut g, beta_org, now);
         g.respond
@@ -1920,6 +1970,8 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
                 root_session_id: None,
             });
             g.approvals.push(ApprovalRequest {
+                organisation: None,
+                requested_by: None,
                 id: apr_id.into(),
                 receipt_id: rcp_id.into(),
                 session_id: sess_id.into(),
@@ -1957,6 +2009,7 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
                 signature: None,
             });
             g.findings.push(Finding {
+                organisation: None,
                 id: fnd_id.into(),
                 session_id: sess_id.into(),
                 device_id: dev_id.into(),
@@ -2028,7 +2081,6 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
         });
     }
 
-    // Held erasure in alpha stays PendingHeld without blocking or leaking to beta.
     let alpha_held = state
         .execute_server_subject_request(
             SubjectRequestKind::Erasure,
@@ -2042,8 +2094,7 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
         ComplySubjectLifecycle::PendingHeld { .. }
     ));
 
-    // Beta executes erasure by the shared email AND explicitly probes alpha's pseudonym.
-    let beta_exec = state
+    let beta_exec = beta_state
         .execute_server_subject_request(
             SubjectRequestKind::Erasure,
             "shared@acme.example",
@@ -2055,13 +2106,19 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
         beta_exec.record.lifecycle,
         ComplySubjectLifecycle::Fulfilled { .. }
     ));
-    let _ = state
+    let _ = beta_state
         .execute_server_subject_request(SubjectRequestKind::Erasure, "prn_alpha_01", &beta_auth)
         .await
         .unwrap();
-    assert_eq!(state.reprocess_held_erasures(&beta_auth).await.unwrap(), 0);
+    assert_eq!(
+        beta_state
+            .reprocess_held_erasures(&beta_auth)
+            .await
+            .unwrap(),
+        0
+    );
 
-    let g = state.inner.read().await;
+    let g = beta_state.inner.read().await;
     // Beta's own user and tenant-bound records were erased.
     assert!(!g.user_directory.iter().any(|u| u.id == "usr-beta"));
     assert_eq!(
@@ -2169,9 +2226,11 @@ async fn multi_org_dsar_erasure_and_reprocess_preserve_foreign_org_records() {
         alpha_reid.resolved_identity.as_deref(),
         Some("Alpha Shared")
     );
-    assert_eq!(alpha_comp.subject_requests.len(), 1);
+    let alpha_own_g = state.inner.read().await;
+    let alpha_own_comp = alpha_own_g.compliance_for(alpha_org).unwrap();
+    assert_eq!(alpha_own_comp.subject_requests.len(), 1);
     assert_eq!(
-        alpha_comp.subject_requests[0].subject_ref,
+        alpha_own_comp.subject_requests[0].subject_ref,
         "shared@acme.example"
     );
 }
@@ -2300,7 +2359,16 @@ async fn overdue_hold_blocks_trim_raises_finding_renews_releases_and_enforces_fl
             .await
             .is_err()
     );
-    let org_b_dsar = state
+    let cross_org_dsar = state
+        .execute_server_subject_request(SubjectRequestKind::Erasure, "sess-held-687", &b1)
+        .await;
+    assert_eq!(
+        cross_org_dsar.unwrap_err().code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    let beta_state =
+        crate::store::organisation_tests::tenant_with_id("Beta", "dpo-b1@beta.example", org_b);
+    let org_b_dsar = beta_state
         .execute_server_subject_request(SubjectRequestKind::Erasure, "sess-held-687", &b1)
         .await
         .unwrap();
@@ -2541,8 +2609,10 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
         .unwrap();
 
     // B3: Overdue-hold findings stay scoped to owning org in both local and Shared modes.
+    let beta_state =
+        crate::store::organisation_tests::tenant_with_id("Beta", "dpo-b@beta.example", org_b);
     {
-        let mut g = state.inner.write().await;
+        let mut g = beta_state.inner.write().await;
         ensure_compliance_seeded_for(&mut g, org_b, now);
         let beta_hold = HoldsLedger::default()
             .place_hold(PlaceHoldInput {
@@ -2566,9 +2636,16 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
             .unwrap();
         g.compliance_mut(org_b).unwrap().legal_holds.push(beta_hold);
     }
-    assert_eq!(state.flag_overdue_legal_holds(org_b, now).await.unwrap(), 1);
+    assert_eq!(state.flag_overdue_legal_holds(org_b, now).await.unwrap(), 0);
+    assert_eq!(
+        beta_state
+            .flag_overdue_legal_holds(org_b, now)
+            .await
+            .unwrap(),
+        1
+    );
     let beta_finding_id = {
-        let g = state.inner.read().await;
+        let g = beta_state.inner.read().await;
         let beta_finding = g
             .findings
             .iter()
@@ -2576,38 +2653,46 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
             .unwrap();
         assert!(!beta_finding.summary.contains('\u{1b}'));
         for local in [true, false] {
-            let scoped_b =
-                crate::store::surfaces_exports::tenant_evidence_for_org(&g, org_b, local);
-            let scoped_a =
-                crate::store::surfaces_exports::tenant_evidence_for_org(&g, org_a, local);
+            let scoped_b = crate::store::surfaces_exports::tenant_evidence_for_org(
+                &g,
+                org_b,
+                beta_state.org_id().as_str(),
+                local,
+            );
+            let scoped_a = crate::store::surfaces_exports::tenant_evidence_for_org(
+                &g,
+                org_a,
+                beta_state.org_id().as_str(),
+                local,
+            );
             assert!(scoped_b.findings.iter().any(|f| f.id == beta_finding.id));
             assert!(!scoped_a.findings.iter().any(|f| f.id == beta_finding.id));
         }
         beta_finding.id.clone()
     };
     assert!(
-        state
+        beta_state
             .findings_for(org_b)
             .await
             .iter()
             .any(|f| f.id == beta_finding_id)
     );
     assert!(
-        !state
+        !beta_state
             .findings_for(org_a)
             .await
             .iter()
             .any(|f| f.id == beta_finding_id)
     );
     assert!(
-        state
+        beta_state
             .incidents_for(org_b)
             .await
             .iter()
             .any(|inc| inc.finding_ids.contains(&beta_finding_id))
     );
     assert!(
-        !state
+        !beta_state
             .incidents_for(org_a)
             .await
             .iter()

@@ -5,7 +5,8 @@ use grdr_schema::access::{Realm, catalogue};
 
 use super::custom_roles::{self, RoleDraft};
 use super::*;
-use crate::auth::{ConfirmAssertion, DEFAULT_TENANT, PrincipalKind};
+use crate::auth::{ConfirmAssertion, PrincipalKind};
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
 
 fn ctx(plane: AuthPlane, kind: PrincipalKind, roles: &[&str]) -> AuthContext {

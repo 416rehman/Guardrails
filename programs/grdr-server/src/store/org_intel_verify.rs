@@ -29,11 +29,13 @@ pub(super) fn verify_org_intel_kv_rows(
     now: Timestamp,
 ) -> Result<(), CodedError> {
     let mut orgs = BTreeSet::new();
-    orgs.insert(OrgId::new(crate::auth::DEFAULT_TENANT)?);
     orgs.insert(storage.embedded_org_id().clone());
-    for raw_org in extra_org_ids {
-        if let Ok(org_id) = OrgId::new(raw_org.as_str()) {
-            orgs.insert(org_id);
+    let multi_org = storage.postgres().is_some();
+    if multi_org {
+        for raw_org in extra_org_ids {
+            if let Ok(org_id) = OrgId::new(raw_org.as_str()) {
+                orgs.insert(org_id);
+            }
         }
     }
     if let Some(raw) = storage.kv_get(KV_NAMESPACE_STATE, KV_KEY_ORG_INTEL_ORGS)? {
@@ -50,9 +52,11 @@ pub(super) fn verify_org_intel_kv_rows(
             });
         match valid {
             Some(registered) => {
-                for raw_org in registered {
-                    if let Ok(org_id) = OrgId::new(raw_org.as_str()) {
-                        orgs.insert(org_id);
+                if multi_org {
+                    for raw_org in registered {
+                        if let Ok(org_id) = OrgId::new(raw_org.as_str()) {
+                            orgs.insert(org_id);
+                        }
                     }
                 }
             }

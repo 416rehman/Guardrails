@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use grdr_crypto::SigningKeypair;
+use grdr_identity::jwt_keys::TokenKeyRing;
 use grdr_model::{
     CreateDeploymentKeyRequest, DeviceCheckinRequest, IdentityMode, InstallProfile,
     SigningKeypairExt as _,
@@ -643,7 +646,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
     // Create Protected deployment key + User deployment key
     let prot_key = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             CreateDeploymentKeyRequest {
                 label: "Prot".into(),
                 wave: "w1".into(),
@@ -658,7 +661,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
         .expect("prot key");
     let user_key = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             CreateDeploymentKeyRequest {
                 label: "User".into(),
                 wave: "w1".into(),
@@ -700,9 +703,13 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
         assert_eq!(st, StatusCode::OK, "admit {dev_id}: {body}");
     }
 
-    // Enroll a Protected device in another tenant (org-acme) via hardware attestation
+    // Enroll a Protected device in another tenant (org-acme) on its own isolated router;
+    // org-acme credentials are rejected on org-default's router.
+    let acme_state =
+        crate::store::organisation_tests::tenant_with_id("Acme", "usr_acme", "org-acme");
+    let acme_app = routes::build_router_with_security(acme_state, None, scim_security_config());
     let (st_acme_dev, acme_dev_body, acme_dev_id) =
-        enrol_acme_hardware(&app, &kp_other_tenant).await;
+        enrol_acme_hardware(&acme_app, &kp_other_tenant).await;
     assert_eq!(st_acme_dev, StatusCode::OK, "{acme_dev_body}");
 
     // Check in dev_prot_ok with hook_effective = true
@@ -844,7 +851,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
 
     // Revoking dev_prot_ok drops agi_prot to AL1 immediately while keeping agi_user at AL2
     state
-        .revoke_endpoint(crate::auth::DEFAULT_TENANT, "dev_prot_ok")
+        .revoke_endpoint(state.org_id().as_str(), "dev_prot_ok")
         .await
         .expect("revoke");
     let (st_ag2, _, ag2) = send_scim_json(&app, "GET", "/scim/v2/Agents", tok, None).await;
@@ -1231,7 +1238,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
     // 6. A device id enrolled in this tenant is trusted only through this tenant's credential
     let prot_key = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             CreateDeploymentKeyRequest {
                 label: "ProtSec".into(),
                 wave: "w1".into(),
@@ -1262,13 +1269,26 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
     .await;
     assert_eq!(st_def_admit, StatusCode::OK);
 
-    let (st_collide, collide_body, _) = enrol_acme_hardware(&app, &kp_def).await;
-    assert_eq!(
-        st_collide,
-        StatusCode::PRECONDITION_FAILED,
-        "{collide_body}"
-    );
-    assert!(!collide_body.to_string().contains("dev_collision_guard"));
+    let acme_state =
+        crate::store::organisation_tests::tenant_with_id("Acme", "usr_acme", "org-acme");
+    let acme_app = routes::build_router_with_security(acme_state, None, scim_security_config());
+    let acme_ca = SigningKeypair::generate().expect("acme_ca");
+    let acme_ring = TokenKeyRing::from_active(Arc::new(acme_ca.clone()));
+    let (st_cross_anchor, _, _) = send_scim_json(
+        &app,
+        "POST",
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
+        Some("acme-admin"),
+        Some(serde_json::json!({
+            "kind": "hardware_ca",
+            "hardware_vendor": "tpm2",
+            "jwk": acme_ring.active_jwk()
+        })),
+    )
+    .await;
+    assert_eq!(st_cross_anchor, StatusCode::FORBIDDEN);
+    let (st_collide, collide_body, acme_collide_id) = enrol_acme_hardware(&acme_app, &kp_def).await;
+    assert_eq!(st_collide, StatusCode::OK, "{collide_body}");
 
     // 7. ReenrolmentAllowed drops AL3 -> AL1, and Pseudonymous masks Agent.sponsor_id & includes meta
     let ep_def = crate::device_auth_tests::TestEndpoint::with_key(
@@ -1301,7 +1321,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
     .await;
     assert_eq!(st_chk, StatusCode::OK);
     let (st_acme_sponsor, _, _) = send_scim_json(
-        &app,
+        &acme_app,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
         Some("acme-admin"),
@@ -1309,11 +1329,24 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
             "local_agi_id": "agi_acme_collision",
             "org_id": "org-acme",
             "sponsor_id": "acme.sponsor@acme.example",
-            "device_id": "dev_collision_guard"
+            "device_id": acme_collide_id
         })),
     )
     .await;
-    assert_eq!(st_acme_sponsor, StatusCode::FORBIDDEN);
+    assert_eq!(st_acme_sponsor, StatusCode::OK);
+    let (st_acme_ag, _, acme_ag) = send_scim_json(
+        &acme_app,
+        "GET",
+        "/scim/v2/Agents",
+        Some("acme-admin"),
+        None,
+    )
+    .await;
+    assert_eq!(st_acme_ag, StatusCode::OK);
+    assert_eq!(
+        acme_ag["Resources"][0]["urn:ietf:params:scim:schemas:extension:agent:2.0:Agent"]["assurance_level"],
+        "AL1"
+    );
     let (st_reg_ag, _, _) = send_scim_json(
         &app,
         "POST",
@@ -1330,12 +1363,12 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
     assert_eq!(st_reg_ag, StatusCode::OK);
     let replacement_kp = SigningKeypair::generate().expect("repl");
     state
-        .revoke_endpoint(crate::auth::DEFAULT_TENANT, "dev_collision_guard")
+        .revoke_endpoint(state.org_id().as_str(), "dev_collision_guard")
         .await
         .expect("revoke");
     state
         .allow_endpoint_reenrolment(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             "dev_collision_guard",
             &replacement_kp.public_info_for(&grdr_model::KeyPurpose::DEVICE_REPORTED),
         )

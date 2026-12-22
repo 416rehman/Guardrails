@@ -11,13 +11,13 @@ use std::sync::Arc;
 use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_keys::{KeyBackendConfig, KvSecretRecords, ServerSecrets, open_key_port};
 use grdr_model::CodedError;
-use grdr_ports::{KeyPort, SingleCtx};
-use grdr_server_config::state_layout::{EMBEDDED_ORG_ID, ROOT_KEY_FILE};
+use grdr_ports::{KeyPort, OrgId, SingleCtx};
+use grdr_server_config::state_layout::ROOT_KEY_FILE;
 
 use super::ServerRelational;
 
-/// What the cluster's replicas share: the fleet signing key and the key the lake's data keys
-/// derive from.
+/// What the cluster's replicas share for one organisation: its signing key and the key its
+/// lake's data keys derive from.
 pub(super) struct ClusterSecrets {
     pub(super) signing_key: SigningKeypair,
     pub(super) lake_kek: AeadKey,
@@ -41,19 +41,30 @@ pub(super) fn open_back_end(
     )?)
 }
 
-/// Opens the cluster's secrets through `port`, creating each the first time any replica starts.
+/// Opens `org`'s secrets through `port`, creating each the first time any replica opens `org`.
 pub(super) fn open_secrets(
     relational: &ServerRelational,
+    org: &OrgId,
     port: &dyn KeyPort,
     lake_kek_domain: &str,
 ) -> Result<ClusterSecrets, CodedError> {
-    let ctx = SingleCtx::new(grdr_ports::OrgId::new(EMBEDDED_ORG_ID)?);
+    let ctx = SingleCtx::new(org.clone());
     let records = KvSecretRecords::new(relational.kv_repo(), ctx);
     let secrets = ServerSecrets::open_or_create(port, &records)?;
     Ok(ClusterSecrets {
         signing_key: secrets.signing_key().clone(),
         lake_kek: secrets.lake_kek().derive_aead_key(lake_kek_domain),
     })
+}
+
+/// Destroys `org`'s wrapped signing key and lake KEK records in the shared relational store.
+pub(crate) fn destroy_secrets(
+    relational: &dyn grdr_ports::KvSnapshotRepo,
+    org: &OrgId,
+) -> Result<(), CodedError> {
+    let ctx = SingleCtx::new(org.clone());
+    let records = KvSecretRecords::new(relational, ctx);
+    Ok(ServerSecrets::destroy(&records)?)
 }
 
 #[cfg(test)]

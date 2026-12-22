@@ -22,7 +22,6 @@ use tokio::net::TcpListener;
 use super::OutboxWorker;
 use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
 use super::sink_spec::SinkSpec;
-use crate::store::{AppState, StorageBackend};
 
 const CHANNELS: [(&str, NotificationChannelKind); 4] = [
     ("slack", NotificationChannelKind::Slack),
@@ -170,9 +169,9 @@ fn register_alert_destinations(worker: &OutboxWorker, org: &OrgId, stub: &Stub) 
 }
 
 fn worker_for(org_name: &str) -> (Arc<OutboxWorker>, OrgId) {
-    let state = AppState::init(StorageBackend::Memory, true).expect("state");
+    let state = crate::store::organisation_tests::tenant_with_id(org_name, "usr_alert", org_name);
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    (worker, OrgId::new(org_name).expect("org"))
+    (worker, state.org_id().clone())
 }
 
 #[tokio::test]

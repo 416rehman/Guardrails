@@ -20,9 +20,12 @@ use super::{
 #[path = "outbox_store_shared_tests.rs"]
 mod tests;
 
+/// The organisations whose outbox rows a shared worker reads; the organisation directory in
+/// production, so the tenant role never lists another organisation itself.
+pub(crate) type OrganisationSource = Arc<dyn Fn() -> Result<Vec<OrgId>, CodedError> + Send + Sync>;
+
 pub(crate) trait SharedMetadata: Send + Sync {
     fn outbox_delivery_signer(&self, seal: &OutboxSeal) -> Result<SigningKeypair, CodedError>;
-    fn outbox_organisations(&self) -> Result<Vec<OrgId>, CodedError>;
     fn outbox_metadata(
         &self,
         ctx: &SingleCtx,
@@ -32,6 +35,7 @@ pub(crate) trait SharedMetadata: Send + Sync {
 
 pub(super) struct SharedOutbox {
     pub(super) postgres: Arc<PostgresRelationalStore>,
+    pub(super) organisations: OrganisationSource,
     metadata: Arc<dyn SharedMetadata>,
     seal: OutboxSeal,
     pub(super) signer: SigningKeypair,
@@ -40,10 +44,6 @@ pub(super) struct SharedOutbox {
 impl SharedMetadata for PostgresRelationalStore {
     fn outbox_delivery_signer(&self, seal: &OutboxSeal) -> Result<SigningKeypair, CodedError> {
         PostgresRelationalStore::outbox_delivery_signer(self, seal)
-    }
-
-    fn outbox_organisations(&self) -> Result<Vec<OrgId>, CodedError> {
-        PostgresRelationalStore::outbox_organisations(self)
     }
 
     fn outbox_metadata(
@@ -147,12 +147,14 @@ impl SharedOutbox {
     pub(super) fn open_with_metadata(
         postgres: Arc<PostgresRelationalStore>,
         metadata: Arc<dyn SharedMetadata>,
+        organisations: OrganisationSource,
         key: AeadKey,
     ) -> Result<Self, CodedError> {
         let seal = OutboxSeal::new(key);
         let signer = metadata.outbox_delivery_signer(&seal)?;
         Ok(Self {
             postgres,
+            organisations,
             metadata,
             seal,
             signer,
@@ -190,17 +192,30 @@ impl SharedOutbox {
         &self,
     ) -> Result<Vec<(OrgId, OutboxDestinationSpec)>, CodedError> {
         let mut destinations = Vec::new();
-        for org in self.metadata.outbox_organisations()? {
-            let ctx = SingleCtx::new(org.clone());
-            for json in self
-                .metadata
-                .outbox_metadata(&ctx, OutboxMetadataKind::Destination)?
-            {
-                match self.open_destination(&org, &json) {
-                    Ok(spec) => destinations.push((org.clone(), spec)),
-                    Err(err) => {
-                        tracing::error!(code = %err.code, organisation = %org, "Could not open shared destination")
-                    }
+        for org in (self.organisations)()? {
+            for spec in self.organisation_destinations(&org)? {
+                destinations.push((org.clone(), spec));
+            }
+        }
+        Ok(destinations)
+    }
+
+    /// One organisation's destinations, whether or not it is still served, so deleting it can
+    /// name every credential they hold.
+    pub(super) fn organisation_destinations(
+        &self,
+        org: &OrgId,
+    ) -> Result<Vec<OutboxDestinationSpec>, CodedError> {
+        let ctx = SingleCtx::new(org.clone());
+        let mut destinations = Vec::new();
+        for json in self
+            .metadata
+            .outbox_metadata(&ctx, OutboxMetadataKind::Destination)?
+        {
+            match self.open_destination(org, &json) {
+                Ok(spec) => destinations.push(spec),
+                Err(err) => {
+                    tracing::error!(code = %err.code, organisation = %org, "Could not open shared destination")
                 }
             }
         }
@@ -212,7 +227,7 @@ impl SharedOutbox {
         kind: OutboxMetadataKind,
     ) -> Result<Vec<(OrgId, T)>, CodedError> {
         let mut rows = Vec::new();
-        for org in self.metadata.outbox_organisations()? {
+        for org in (self.organisations)()? {
             let ctx = SingleCtx::new(org.clone());
             for json in self.metadata.outbox_metadata(&ctx, kind)? {
                 match serde_json::from_str(&json) {

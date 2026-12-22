@@ -112,7 +112,6 @@ const config: Config = {
           items: [
             { label: 'Runbook Index (RB-01..12)', to: '/docs/runbooks/rb-index' },
             { label: 'Fleet Verification Checklist', to: '/docs/runbooks/FLEET-VERIFY' },
-            { label: 'Hosted SaaS Cells', to: '/docs/product/operate/saas-cells' },
           ],
         },
         {

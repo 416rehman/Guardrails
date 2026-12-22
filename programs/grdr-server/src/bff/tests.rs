@@ -35,7 +35,7 @@ fn realm(app: &AppState, plane: AuthPlane, host: &str) -> Arc<Bff> {
 fn console_account(id: &str) -> Account {
     Account {
         id: id.into(),
-        tenant: DEFAULT_TENANT.into(),
+        tenant: crate::store::organisation_tests::FIXTURE_ID.into(),
         roles: vec!["content-reader".into()],
     }
 }
@@ -643,6 +643,89 @@ async fn logout_all_invalidates_the_principals_other_sessions_only() {
     let _ = session_json(&reopened, cookie_value(&fresh)).await;
 }
 
+/// Sends `method path` with the session's CSRF token and returns the status and body text.
+async fn send_signed_in(
+    router: &Router,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    csrf: &str,
+) -> (StatusCode, String) {
+    let response = send(
+        router,
+        request(method, SHOP, path, cookie).header(CSRF_HEADER, csrf),
+        "{}",
+    )
+    .await;
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[tokio::test]
+async fn sign_in_and_passkey_routes_follow_the_organisation_lifecycle() {
+    use crate::store::organisation::{DeletionQuorum, LifecycleChange};
+
+    let app = app();
+    let org = app.org_id().clone();
+    let console = realm(&app, AuthPlane::Console, SHOP);
+    let cookie = console.issue(console_account("acc_anna")).unwrap();
+    let cookie = cookie_value(&cookie).to_owned();
+    let router = console.clone().router(AuthPlane::Console);
+    let info = session_json(&router, &cookie).await;
+    let csrf = info["csrf_token"].as_str().unwrap().to_owned();
+    let refused = "unavailable for the organisation's current state";
+    let changes = [
+        (Method::POST, "/auth/webauthn/register/start"),
+        (Method::POST, "/auth/webauthn/register/finish"),
+        (Method::DELETE, "/auth/webauthn/credentials/cred-1"),
+    ];
+
+    let (_, body) =
+        send_signed_in(&router, changes[0].0.clone(), changes[0].1, &cookie, &csrf).await;
+    assert!(
+        !body.contains(refused),
+        "an active organisation registers passkeys: {body}"
+    );
+
+    app.organisation_directory
+        .change(&org, LifecycleChange::Suspend, "opr")
+        .unwrap();
+    let _ = session_json(&router, &cookie).await;
+    for (method, path) in changes.clone() {
+        let (status, body) = send_signed_in(&router, method, path, &cookie, &csrf).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "suspended {path}: {body}");
+        assert!(body.contains(refused), "{body}");
+    }
+
+    let past = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_secs(60))
+        .unwrap();
+    app.organisation_directory
+        .change(
+            &org,
+            LifecycleChange::RequestDeletion {
+                shred_after: past,
+                quorum: DeletionQuorum::One,
+            },
+            "opr",
+        )
+        .unwrap();
+    for (method, path) in [
+        (Method::GET, "/bff/session"),
+        (Method::GET, "/bff/auth-methods"),
+        (Method::POST, "/auth/logout"),
+        (Method::POST, "/auth/webauthn/step-up/start"),
+    ]
+    .into_iter()
+    .chain(changes)
+    {
+        let (status, body) = send_signed_in(&router, method, path, &cookie, &csrf).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "fenced {path}: {body}");
+        assert!(body.contains(refused), "{body}");
+    }
+}
+
 #[test]
 fn pending_ceremonies_are_consumed_once_across_reopened_listeners() {
     let app = app();
@@ -687,14 +770,14 @@ async fn live_events_apply_tenant_and_scope_before_serializing() {
         None,
     );
     app.emit_live(
-        DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         "audit.read",
         "audit",
         "outside-scope".into(),
         None,
     );
     app.emit_live(
-        DEFAULT_TENANT,
+        crate::store::organisation_tests::FIXTURE_ID,
         "session.metadata.read",
         "activity",
         "allowed-event".into(),
@@ -1373,7 +1456,7 @@ pub(super) mod security_audit_e2e {
     async fn cedar_person_proof_age_and_cli_bearer_step_up_work_with_operator_bff() {
         let step_up_ctx = AuthContext {
             principal_id: "op_cli".into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Operator,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["platform-operator".into()],
@@ -1414,7 +1497,7 @@ pub(super) mod security_audit_e2e {
         let cli_kp = SigningKeypair::from_seed(sha256_digest(b"operator-cli-step-up"));
         let cli_auth = AuthContext {
             principal_id: "op_cli".into(),
-            tenant_id: DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Operator,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["platform-observer".into(), "platform-operator".into()],
@@ -1422,13 +1505,13 @@ pub(super) mod security_audit_e2e {
             sponsor: None,
             confirmation: ConfirmAssertion::ConfirmedIntent,
         };
-        let challenge = issue_challenge(&app.operator_kv, 60, &cli_auth).unwrap();
+        let challenge = issue_challenge(&app.operator_plane.kv, 60, &cli_auth).unwrap();
         let mut principals = BTreeMap::new();
         principals.insert(
             "cli-op-token".into(),
             PrincipalIdentity {
                 principal_id: "op_cli".into(),
-                tenant_id: DEFAULT_TENANT.into(),
+                tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
                 plane: AuthPlane::Operator,
                 kind: crate::auth::PrincipalKind::ServiceAccount,
                 roles: vec!["platform-observer".into(), "platform-operator".into()],
@@ -1888,7 +1971,7 @@ pub(super) mod security_audit_e2e {
             "sub-empty".into(),
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 roles: vec![],
             },
         )]);
@@ -1897,22 +1980,22 @@ pub(super) mod security_audit_e2e {
         for bad_console in [
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 roles: vec!["".into()],
             },
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 roles: vec!["policy:*".into()],
             },
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 roles: vec!["policy: read".into()],
             },
             Account {
                 id: "acc_alice".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 roles: vec!["platform-operator".into()],
             },
         ] {
@@ -1923,7 +2006,7 @@ pub(super) mod security_audit_e2e {
             "sub-admin".into(),
             Account {
                 id: crate::auth::CONSOLE_ADMIN_ID.to_ascii_uppercase(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: state.org_id().to_string(),
                 roles: vec!["auditor".into()],
             },
         )]);
@@ -2000,5 +2083,385 @@ pub(super) mod security_audit_e2e {
             console.auth(&mut req, AuthPlane::Device).await,
             Err(Error::Forbidden)
         ));
+    }
+
+    #[tokio::test]
+    async fn operator_browser_session_proxies_organisation_service() {
+        use grdr_proto::api::operator_organisation::{
+            CANCEL_DELETION, CREATE, DELETE, GET, LIST, RESUME, SUSPEND,
+        };
+        use grdr_server_config::state_layout;
+
+        let dir = std::env::temp_dir().join(format!("grdr-bff-org-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let initial = crate::store::organisation::Organisation::new(
+            "Seed Org",
+            crate::store::organisation::OwnerOfRecord::Customer,
+            "opr_seed".into(),
+        )
+        .unwrap();
+        let initial_id = initial.id.clone();
+        crate::store::organisation::OrganisationDirectory::open_embedded(Some(&dir))
+            .unwrap()
+            .insert_initial(&initial)
+            .unwrap();
+        let state = AppState::init(StorageBackend::Disk(dir.clone()), false).unwrap();
+        let console = realm(&state, AuthPlane::Console, SHOP);
+        let operator = realm(&state, AuthPlane::Operator, OPERATOR);
+
+        let console_cookie = console
+            .issue(Account {
+                id: "acc_alice".into(),
+                tenant: initial_id.as_str().into(),
+                roles: vec!["auditor".into()],
+            })
+            .unwrap();
+        let reader_cookie = operator
+            .issue(Account {
+                id: "opr_reader".into(),
+                tenant: OPERATOR_TENANT.into(),
+                roles: vec!["platform-observer".into()],
+            })
+            .unwrap();
+        let writer_one_cookie = operator
+            .issue(Account {
+                id: "opr_alice".into(),
+                tenant: OPERATOR_TENANT.into(),
+                roles: vec!["platform-operator".into()],
+            })
+            .unwrap();
+        let writer_two_cookie = operator
+            .issue(Account {
+                id: "opr_bob".into(),
+                tenant: OPERATOR_TENANT.into(),
+                roles: vec!["platform-operator".into()],
+            })
+            .unwrap();
+
+        let router = routes::build_operator_router_with_security(
+            state.clone(),
+            None,
+            ServerSecurityConfig {
+                bff: Some(operator.clone()),
+                ..Default::default()
+            },
+        );
+        let op_session_csrf = |cookie: &HeaderValue| {
+            let router = router.clone();
+            let raw = cookie_value(cookie).to_owned();
+            async move {
+                let res = send(
+                    &router,
+                    request(Method::GET, OPERATOR, "/bff/session", &raw),
+                    Body::empty(),
+                )
+                .await;
+                assert_eq!(res.status(), StatusCode::OK);
+                let json: Value =
+                    serde_json::from_slice(&to_bytes(res.into_body(), 8192).await.unwrap())
+                        .unwrap();
+                json["csrf_token"].as_str().unwrap().to_owned()
+            }
+        };
+        let reader_csrf = op_session_csrf(&reader_cookie).await;
+        let writer_one_csrf = op_session_csrf(&writer_one_cookie).await;
+        let writer_two_csrf = op_session_csrf(&writer_two_cookie).await;
+
+        assert_eq!(
+            send(
+                &router,
+                request(Method::POST, OPERATOR, LIST, cookie_value(&console_cookie))
+                    .header(CSRF_HEADER, &writer_one_csrf),
+                "{}",
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        for stale in ["Create", "Get", "List", "Suspend", "Delete"] {
+            let path = format!("/grdr.operator.v1alpha1.OrganisationService/{stale}");
+            let mut req = request(
+                Method::POST,
+                OPERATOR,
+                &path,
+                cookie_value(&writer_one_cookie),
+            )
+            .header(CSRF_HEADER, &writer_one_csrf)
+            .header("x-grdr-confirm", "confirmed")
+            .body(Body::from("{}"))
+            .unwrap();
+            assert!(
+                matches!(
+                    operator.auth(&mut req, AuthPlane::Operator).await,
+                    Err(Error::Forbidden)
+                ),
+                "stale route {path} must stay blocked by operator BFF"
+            );
+        }
+        assert_eq!(
+            send(
+                &router,
+                request(
+                    Method::POST,
+                    OPERATOR,
+                    "/grdr.operator.v1alpha1.OperatorService/RunBackupDrill",
+                    cookie_value(&writer_one_cookie),
+                )
+                .header(CSRF_HEADER, &writer_one_csrf)
+                .header("x-grdr-confirm", "confirmed"),
+                "{}",
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN,
+            "mounted non-browser OperatorService RPC must return 403 for browser sessions"
+        );
+
+        for method in [Method::GET, Method::POST] {
+            let mut list_req =
+                request(method.clone(), OPERATOR, LIST, cookie_value(&reader_cookie));
+            if method == Method::POST {
+                list_req = list_req.header(CSRF_HEADER, &reader_csrf);
+            }
+            let list_res = send(
+                &router,
+                list_req,
+                if method == Method::POST {
+                    Body::from("{}")
+                } else {
+                    Body::empty()
+                },
+            )
+            .await;
+            assert_eq!(list_res.status(), StatusCode::OK, "list {method}");
+            let get_path = if method == Method::GET {
+                format!("{GET}?organisationId={initial_id}")
+            } else {
+                GET.to_owned()
+            };
+            let mut get_req = request(
+                method.clone(),
+                OPERATOR,
+                &get_path,
+                cookie_value(&reader_cookie),
+            );
+            if method == Method::POST {
+                get_req = get_req.header(CSRF_HEADER, &reader_csrf);
+            }
+            let get_res = send(
+                &router,
+                get_req,
+                if method == Method::POST {
+                    Body::from(json!({"organisationId": initial_id.as_str()}).to_string())
+                } else {
+                    Body::empty()
+                },
+            )
+            .await;
+            if method == Method::POST {
+                assert_eq!(get_res.status(), StatusCode::OK, "get {method}");
+            }
+        }
+        assert_eq!(
+            send(
+                &router,
+                request(Method::POST, OPERATOR, GET, cookie_value(&reader_cookie))
+                    .header(CSRF_HEADER, &reader_csrf),
+                json!({"organisationId": initial_id.as_str()}).to_string(),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        // Read-only operator session fails on scope check (not route allowlist).
+        let read_only_suspend = send(
+            &router,
+            request(
+                Method::POST,
+                OPERATOR,
+                SUSPEND,
+                cookie_value(&reader_cookie),
+            )
+            .header(CSRF_HEADER, &reader_csrf)
+            .header("x-grdr-confirm", "confirmed"),
+            json!({"organisationId": initial_id.as_str()}).to_string(),
+        )
+        .await;
+        assert_eq!(read_only_suspend.status(), StatusCode::FORBIDDEN);
+        let denied_body: Value =
+            serde_json::from_slice(&to_bytes(read_only_suspend.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(denied_body["code"], "permission_denied");
+
+        // Mutating lifecycle RPCs enforce X-Grdr-Confirm via Connect confirmation check.
+        for (path, payload) in [
+            (
+                CREATE,
+                json!({"name": "New Co", "requestId": "bff-unconfirmed"}),
+            ),
+            (SUSPEND, json!({"organisationId": initial_id.as_str()})),
+            (RESUME, json!({"organisationId": initial_id.as_str()})),
+            (
+                DELETE,
+                json!({"organisationId": initial_id.as_str(), "confirmation": initial_id.as_str()}),
+            ),
+            (
+                CANCEL_DELETION,
+                json!({"organisationId": initial_id.as_str()}),
+            ),
+        ] {
+            let unconfirmed = send(
+                &router,
+                request(
+                    Method::POST,
+                    OPERATOR,
+                    path,
+                    cookie_value(&writer_one_cookie),
+                )
+                .header(CSRF_HEADER, &writer_one_csrf),
+                payload.to_string(),
+            )
+            .await;
+            assert_eq!(
+                unconfirmed.status(),
+                StatusCode::PRECONDITION_FAILED,
+                "{path} without X-Grdr-Confirm"
+            );
+        }
+
+        // Suspend -> Resume -> 2-operator Delete proposal -> CancelDeletion -> Delete & shred -> Create.
+        let send_confirmed =
+            |cookie: &HeaderValue, csrf: &str, path: &'static str, body: String| {
+                let router = router.clone();
+                let raw_cookie = cookie_value(cookie).to_owned();
+                let csrf = csrf.to_owned();
+                let origin = format!("https://{OPERATOR}");
+                async move {
+                    let raw_bytes = body.into_bytes();
+                    let src = crate::confirm::test_support::pair_headers(&[
+                        ("host", OPERATOR),
+                        ("origin", &origin),
+                        ("cookie", &raw_cookie),
+                        ("sec-fetch-site", "same-origin"),
+                        ("x-grdr-csrf", &csrf),
+                        ("content-type", "application/json"),
+                    ]);
+                    let confirm = crate::confirm::test_support::preview_confirm_headers(
+                        &router,
+                        Method::POST,
+                        path,
+                        &src,
+                        &raw_bytes,
+                    )
+                    .await;
+                    let mut builder = request(Method::POST, OPERATOR, path, &raw_cookie)
+                        .header(CSRF_HEADER, &csrf);
+                    for (k, v) in confirm {
+                        builder = builder.header(k, v);
+                    }
+                    send(&router, builder, Body::from(raw_bytes)).await
+                }
+            };
+
+        let suspend_res = send_confirmed(
+            &writer_one_cookie,
+            &writer_one_csrf,
+            SUSPEND,
+            json!({"organisationId": initial_id.as_str()}).to_string(),
+        )
+        .await;
+        assert_eq!(suspend_res.status(), StatusCode::OK);
+
+        let resume_res = send_confirmed(
+            &writer_one_cookie,
+            &writer_one_csrf,
+            RESUME,
+            json!({"organisationId": initial_id.as_str()}).to_string(),
+        )
+        .await;
+        assert_eq!(resume_res.status(), StatusCode::OK);
+
+        let delete_req = json!({
+            "organisationId": initial_id.as_str(),
+            "confirmation": initial_id.as_str(),
+        })
+        .to_string();
+        assert_eq!(
+            send_confirmed(
+                &writer_one_cookie,
+                &writer_one_csrf,
+                DELETE,
+                delete_req.clone()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send_confirmed(
+                &writer_two_cookie,
+                &writer_two_csrf,
+                DELETE,
+                delete_req.clone()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send_confirmed(
+                &writer_one_cookie,
+                &writer_one_csrf,
+                CANCEL_DELETION,
+                json!({"organisationId": initial_id.as_str()}).to_string(),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        assert_eq!(
+            send_confirmed(
+                &writer_one_cookie,
+                &writer_one_csrf,
+                DELETE,
+                delete_req.clone()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send_confirmed(&writer_two_cookie, &writer_two_csrf, DELETE, delete_req)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let future = jiff::Timestamp::now()
+            .checked_add(jiff::SignedDuration::from_secs(
+                (i64::from(state.limits.server.tenancy.deletion_cancel_window_days) + 1) * 86_400,
+            ))
+            .unwrap();
+        state.operator_plane.sweep_deletions(future).await.unwrap();
+        assert!(dir.join(state_layout::ORGANISATION_DELETED_FILE).is_file());
+
+        let create_res = send_confirmed(
+            &writer_one_cookie,
+            &writer_one_csrf,
+            CREATE,
+            json!({"name": "Browser Created Co", "requestId": "bff-org-create-1"}).to_string(),
+        )
+        .await;
+        assert_eq!(create_res.status(), StatusCode::OK);
+        let created_json: Value =
+            serde_json::from_slice(&to_bytes(create_res.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(created_json["organisation"]["name"], "Browser Created Co");
+
+        drop(router);
+        drop(console);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

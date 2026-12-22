@@ -26,7 +26,6 @@ use super::dispatch::{OutboxDestinationSpec, OutboxDispatchPayload};
 use super::sink_auth::SinkAuth;
 use super::sink_registry::{register_sink_manifests_text, sink_manifest};
 use super::sink_spec::{SinkSettings, SinkSpec};
-use crate::store::{AppState, StorageBackend};
 
 const SECRET_VALUE: &str = "s3cr3t-value-0042";
 
@@ -95,9 +94,10 @@ fn destination(addr: SocketAddr, sink: SinkSpec) -> OutboxDestinationSpec {
 }
 
 fn worker_for(org: &str) -> (Arc<OutboxWorker>, OrgId) {
-    let state = AppState::init(StorageBackend::Memory, true).expect("state");
+    let state = crate::store::organisation_tests::tenant(org, "acc_sink");
+    let org_id = state.org_id().clone();
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    (worker, OrgId::new(org).expect("org"))
+    (worker, org_id)
 }
 
 fn no_envelopes() -> OutboxDispatchPayload {

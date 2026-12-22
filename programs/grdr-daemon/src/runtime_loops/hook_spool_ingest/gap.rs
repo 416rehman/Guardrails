@@ -45,6 +45,7 @@ pub(super) fn coverage_finding(
         format!(" account={account}")
     };
     Finding {
+        organisation: None,
         id: format!("find-hook-offline-{device_id}-{batch}-{sha_prefix}"),
         session_id: String::new(),
         device_id: device_id.to_owned(),

@@ -63,33 +63,20 @@ impl AppState {
     /// Appends the read to the organisation's access trail and returns its store key. The caller
     /// refuses the read when this fails, so no sensitive data leaves without its record.
     pub(crate) fn record_access(&self, read: AccessRead<'_>) -> Result<String, CodedError> {
-        let record = AccessRecord {
-            id: format!("acc_{}", Uuid::now_v7().simple()),
-            timestamp: Timestamp::now(),
-            request_id: read.request_id.map(ToOwned::to_owned),
-            organisation: read.organisation.to_owned(),
-            principal: read.principal.to_owned(),
-            channel: read.channel,
-            method: read.method,
-            target: read.target,
-            rows: read.rows,
-        };
         let (kv, namespace) = self.access_store(read.operator);
-        let key = format!("{}/{}", record.organisation, record.id);
-        kv.append(namespace, &key, &record).map_err(access_error)?;
-        Ok(key)
+        record_kv_access(kv, namespace, read)
     }
 
     /// Removes a newly written access record when a post-audit commit fails so the trail never
     /// retains an entry for a refused read.
     pub(crate) fn delete_access_record(&self, operator: bool, key: &str) -> Result<(), CodedError> {
         let (kv, namespace) = self.access_store(operator);
-        kv.delete(namespace, key).map_err(access_error)
+        delete_kv_access(kv, namespace, key)
     }
 
     fn access_store(&self, operator: bool) -> (&DurableKv, &str) {
         if operator {
-            (&self.operator_kv, OPERATOR_NAMESPACE)
+            (&self.operator_plane.kv, OPERATOR_NAMESPACE)
         } else {
             (&self.kv, NAMESPACE)
         }
@@ -129,6 +116,39 @@ impl AppState {
         records.sort_by(|a, b| b.id.cmp(&a.id));
         Ok(records)
     }
+}
+
+pub(crate) fn operator_access_namespace() -> &'static str {
+    OPERATOR_NAMESPACE
+}
+
+pub(crate) fn record_kv_access(
+    kv: &DurableKv,
+    namespace: &str,
+    read: AccessRead<'_>,
+) -> Result<String, CodedError> {
+    let record = AccessRecord {
+        id: format!("acc_{}", Uuid::now_v7().simple()),
+        timestamp: Timestamp::now(),
+        request_id: read.request_id.map(ToOwned::to_owned),
+        organisation: read.organisation.to_owned(),
+        principal: read.principal.to_owned(),
+        channel: read.channel,
+        method: read.method,
+        target: read.target,
+        rows: read.rows,
+    };
+    let key = format!("{}/{}", record.organisation, record.id);
+    kv.append(namespace, &key, &record).map_err(access_error)?;
+    Ok(key)
+}
+
+pub(crate) fn delete_kv_access(
+    kv: &DurableKv,
+    namespace: &str,
+    key: &str,
+) -> Result<(), CodedError> {
+    kv.delete(namespace, key).map_err(access_error)
 }
 
 fn access_error(err: KvError) -> CodedError {

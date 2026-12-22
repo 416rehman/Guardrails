@@ -33,6 +33,7 @@ impl LakeBlobs {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn root_dir(&self) -> Option<&Path> {
         match self {
             Self::Filesystem(store) => Some(store.root_dir()),

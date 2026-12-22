@@ -115,7 +115,7 @@ impl AppState {
                     c.privacy_profile
                 }),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         auth.mark_confirm_audit_recorded();
         Ok(reid_to_proto(&rec, profile))
     }
@@ -150,7 +150,8 @@ impl AppState {
         let ceiling = guard.operator_ceiling();
 
         let directory_clone =
-            tenant_evidence_for_org(&guard, &auth.tenant_id, local).user_directory;
+            tenant_evidence_for_org(&guard, &auth.tenant_id, self.org_id().as_str(), local)
+                .user_directory;
         let comp = guard.compliance_mut(&auth.tenant_id).ok_or_else(|| {
             CodedError::new(
                 CODE_NOT_FOUND,
@@ -276,7 +277,7 @@ impl AppState {
             )),
             updated_rec.request_id.clone(),
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         auth.mark_confirm_audit_recorded();
         Ok(reid_to_proto(&updated_rec, effective_profile))
     }

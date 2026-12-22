@@ -570,7 +570,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
             .is_some()
     );
 
-    // First-run + per-principal Provider acting-as isolation + Ring promotion
+    // First-run and provider actions without a delegation.
     let (st, fr): (_, CompleteFirstRunResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/CompleteFirstRun",
@@ -586,21 +586,19 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     assert!(fr.first_run.expect("first_run").confirmed);
 
-    let (st, switched): (_, SwitchProviderOrgResponse) = post_json(
+    let (st, _): (_, serde_json::Value) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
         ALICE_TOK,
         true,
         &SwitchProviderOrgRequest {
-            org_id: Some("org-acme-core".into()),
-            reason: Some("Review queue drill".into()),
+            org_id: Some("org_other".into()),
+            reason: Some("Review queue".into()),
         },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(switched.acting_as_org_id.as_deref(), Some("org-acme-core"));
+    assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // Bob must NOT see Alice's acting-as session
     let (st, bob_ws): (_, GetProviderWorkspaceResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
@@ -610,9 +608,15 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert!(bob_ws.acting_as_org_id.is_none());
+    assert_eq!(
+        bob_ws.acting_as_org_id.as_deref(),
+        Some(state.org_id().as_str()),
+        "without a delegation the workspace is the caller's own organisation"
+    );
+    assert!(bob_ws.orgs.is_empty());
+    assert!(bob_ws.rings.is_empty());
 
-    let (st, promoted_ring): (_, AdvanceProviderRingResponse) = post_json(
+    let (st, _): (_, serde_json::Value) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
         CONSOLE_TOK,
@@ -623,8 +627,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(promoted_ring.ring.expect("ring").target_version, "1.3.0");
+    assert_eq!(st, StatusCode::FORBIDDEN);
 
     // Live stream ticket (never puts api_token in URL)
     let (st, ticket): (_, IssueLiveTicketResponse) = post_json(
@@ -830,6 +833,38 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
     assert_eq!(st, StatusCode::OK);
     assert!(otlp_restored.runtime_config.expect("cfg").otlp_enabled);
     let _ = (baseline_otlp, otlp_off_id);
+
+    let (st, reenable_staged): (_, StageConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/StageConfigRevision",
+        OP_TOK,
+        true,
+        &StageConfigRevisionRequest {
+            capture_level: "metadata-only".into(),
+            privacy_profile: "standard".into(),
+            retention_preset: "default".into(),
+            otlp_enabled: true,
+            release_channel: "stable".into(),
+            summary: "Enable OTLP before closed breaker probe".into(),
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let reenable_id = reenable_staged
+        .revision
+        .expect("reenable staged")
+        .revision_id;
+    let (st, _): (_, ApplyConfigRevisionResponse) = post_json(
+        &operator_app,
+        "/grdr.operator.v1alpha1.OperatorService/ApplyConfigRevision",
+        OP_STEPUP_TOK,
+        true,
+        &ApplyConfigRevisionRequest {
+            revision_id: reenable_id,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
 
     let (st, preflight): (_, RunUpgradePreflightResponse) = post_json(
         &operator_app,
@@ -1081,12 +1116,27 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (status, denied) = post_raw_json(
+    let (status, auth_denied) = post_raw_json(
         &console_app,
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
         Some(TENANT_B_TOK),
         false,
         &serde_json::json!({ "org_id": "org-default", "local_agi_id": "agi_cross" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        auth_denied.contains("requested organisation operation")
+            || auth_denied.contains("another tenant trust domain"),
+        "unexpected refusal body: {auth_denied}"
+    );
+
+    let (status, denied) = post_raw_json(
+        &console_app,
+        "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
+        Some(CONSOLE_TOK),
+        false,
+        &serde_json::json!({ "org_id": "org-beta", "local_agi_id": "agi_cross" }),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -1127,7 +1177,8 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         assert_eq!(st_chan, StatusCode::BAD_REQUEST, "channel={legacy}");
     }
 
-    // 4. AdvanceProviderRing rejects downward rollback (1.2.0 -> 0.0.1)
+    // 4. Console credentials cannot advance a provider ring without delegation
+    //    and downward rollback (1.2.0 -> 0.0.1) is also guarded.
     let (st_down, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
@@ -1139,7 +1190,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         },
     )
     .await;
-    assert_eq!(st_down, StatusCode::BAD_REQUEST);
+    assert_eq!(st_down, StatusCode::FORBIDDEN);
 
     // 5. Locked rule promotion via DecideReviewCluster is rejected explicitly
     let (_, queue): (_, ListReviewQueueResponse) = post_json(
@@ -1278,10 +1329,18 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         },
     )
     .await;
-    assert_eq!(st_cross_reid, StatusCode::NOT_FOUND);
+    assert_eq!(st_cross_reid, StatusCode::FORBIDDEN);
 
+    let state_b = crate::store::organisation_tests::tenant("Organisation B", "admin@beta.example");
+    let mut security_b = test_security();
+    security_b
+        .principal_tokens
+        .get_mut(TENANT_B_TOK)
+        .unwrap()
+        .tenant_id = state_b.org_id().to_string();
+    let console_b = routes::build_console_router_with_security(state_b, None, security_b);
     let (st, comp_b): (_, GetComplianceWorkspaceResponse) = post_json(
-        &console_app,
+        &console_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
@@ -1319,7 +1378,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
     assert_eq!(st, StatusCode::OK);
 
     let (st, queue_b): (_, ListReviewQueueResponse) = post_json(
-        &console_app,
+        &console_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ListReviewQueue",
         TENANT_B_TOK,
         false,
@@ -1332,7 +1391,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         "tenant b must not see tenant a review clusters"
     );
 
-    let (st_cross_decide, _) = post_raw_json(
+    let (st_cross_tenant, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
         Some(TENANT_B_TOK),
@@ -1340,6 +1399,22 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         &DecideReviewClusterRequest {
             id: locked_cluster.id.clone(),
             decision: "dismiss".into(),
+            target_mode: None,
+            note: Some("Cross-tenant override attempt".into()),
+            actor: None,
+        },
+    )
+    .await;
+    assert_eq!(st_cross_tenant, StatusCode::FORBIDDEN);
+
+    let (st_cross_decide, _) = post_raw_json(
+        &console_b,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/DecideReviewCluster",
+        Some(TENANT_B_TOK),
+        true,
+        &DecideReviewClusterRequest {
+            id: locked_cluster.id.clone(),
+            decision: "suppress".into(),
             target_mode: None,
             note: Some("Cross-tenant override attempt".into()),
             actor: None,
@@ -1414,7 +1489,9 @@ async fn persistence_roundtrip_compliance_honesty_and_csprng_work() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_ne!(ticket1.ticket, ticket2.ticket);
-    assert_eq!(ticket1.ticket.len(), 64);
+    let (org, nonce) = ticket1.ticket.split_once('.').unwrap();
+    assert_eq!(org, empty_state.org_id().as_str());
+    assert_eq!(nonce.len(), 64);
     assert!(empty_state.consume_live_ticket(&ticket1.ticket).is_some());
     assert!(empty_state.consume_live_ticket(&ticket1.ticket).is_none());
 
@@ -1593,13 +1670,14 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
         // tenant's own stored setting is left untouched.
         let guard = state.inner.read().await;
         assert_eq!(guard.privacy, privacy_before);
-        let effective = guard.effective_privacy_for(crate::auth::DEFAULT_TENANT);
+        let org_id = state.org_id().as_str();
+        let effective = guard.effective_privacy_for(org_id);
         assert_eq!(
             effective.identity_mode,
             grdr_model::IdentityMode::Pseudonymous
         );
         assert!(!effective.user_risk_scoring);
-        if let Some(comp) = guard.effective_compliance_for(crate::auth::DEFAULT_TENANT) {
+        if let Some(comp) = guard.effective_compliance_for(org_id) {
             assert_eq!(
                 comp.privacy_profile,
                 grdr_comply::PrivacyCeilingProfile::WorksCouncil
@@ -1608,7 +1686,7 @@ async fn operator_rpcs_do_not_read_or_mutate_customer_stores_or_audit_exports() 
     }
     assert_eq!(
         state
-            .privacy_config_for(crate::auth::DEFAULT_TENANT)
+            .privacy_config_for(state.org_id().as_str())
             .await
             .identity_mode,
         grdr_model::IdentityMode::Pseudonymous
@@ -2855,12 +2933,15 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let conn = rusqlite::Connection::open_with_flags(
-        dir.join("relational.sqlite3"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .expect("open relational.sqlite3");
-    let mut stmt = conn
+    let read_only = |file: &str| {
+        rusqlite::Connection::open_with_flags(
+            dir.join(file),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap()
+    };
+    let directory = read_only("organisation.sqlite3");
+    let mut stmt = directory
         .prepare("SELECT DISTINCT namespace FROM operator_kv ORDER BY namespace")
         .unwrap();
     let op_namespaces: Vec<String> = stmt
@@ -2871,7 +2952,10 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     assert!(op_namespaces.iter().any(|n| n == "operator.governance"));
     assert!(op_namespaces.iter().any(|n| n == "operator.audit"));
     assert!(op_namespaces.iter().any(|n| n == "gitops.binding"));
+    drop(stmt);
+    drop(directory);
 
+    let conn = read_only("relational.sqlite3");
     let leaked_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM tenant_kv WHERE namespace LIKE 'operator.%' OR namespace LIKE 'bff.operator.%' OR namespace IN ('gitops.binding', 'gitops.operations')",
@@ -2880,8 +2964,13 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
         )
         .unwrap();
     assert_eq!(leaked_count, 0);
-
-    drop(stmt);
+    let tenant_operator_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM operator_kv", [], |r| r.get(0))
+        .unwrap_or(0);
+    assert_eq!(
+        tenant_operator_rows, 0,
+        "operator state stays out of the tenant database"
+    );
     drop(conn);
 
     // The embedded store admits one server per directory, so a second instance sees operator
@@ -3017,6 +3106,27 @@ async fn operator_pruning_audit_chain_and_sqlite_kv_isolation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn open_org_state(id: &str, name: &str, owner: &str, demo: bool) -> AppState {
+    let dir = crate::store::organisation::OrganisationDirectory::open_embedded(None).unwrap();
+    let mut record = crate::store::organisation::Organisation::new(
+        name,
+        crate::store::organisation::OwnerOfRecord::Customer,
+        owner.into(),
+    )
+    .unwrap();
+    record.id = grdr_ports::OrgId::new(id).unwrap();
+    dir.insert_initial(&record).unwrap();
+    let mut state = AppState::open_organisation(
+        StorageBackend::Memory,
+        record,
+        std::sync::Arc::new(dir),
+        demo,
+    )
+    .unwrap();
+    state.ephemeral_outbox = true;
+    state
+}
+
 #[tokio::test]
 async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
     use grdr_model::{ActionClass, AuditEntry, DecideInput, Mode};
@@ -3140,16 +3250,19 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
         let rule_id = rule_id.to_owned();
         async move {
             state
-                .evaluate_and_record(DecideInput {
-                    session_id: Some(format!("sess-{marker}")),
-                    device_id: Some(device_id),
-                    device_name: None,
-                    agent_name: "claude-code".into(),
-                    action_class: ActionClass::FileRead,
-                    control_point: None,
-                    target: format!("/workspace/notes/{marker}.txt"),
-                    summary: None,
-                })
+                .evaluate_and_record(
+                    DecideInput {
+                        session_id: Some(format!("sess-{marker}")),
+                        device_id: Some(device_id),
+                        device_name: None,
+                        agent_name: "claude-code".into(),
+                        action_class: ActionClass::FileRead,
+                        control_point: None,
+                        target: format!("/workspace/notes/{marker}.txt"),
+                        summary: None,
+                    },
+                    "sensor",
+                )
                 .await
                 .expect("evaluate watch rule");
             let (st_q, queue): (_, ListReviewQueueResponse) = post_json(
@@ -3326,7 +3439,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
                 actor: "sensor".into(),
                 summary: "noise".into(),
                 target: "unrelated".into(),
-                org_id: None,
+                organisation: None,
                 policy_change: None,
             });
         }
@@ -3391,7 +3504,7 @@ async fn surfaces_review_promotion_enforces_author_separation_and_auth() {
             actor: "tech-a@acme.example".into(),
             summary: "Legacy promotion".into(),
             target: rule_legacy.clone(),
-            org_id: None,
+            organisation: None,
             policy_change: None,
         });
     }
@@ -3472,8 +3585,10 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
 
     let mut state = AppState::init(StorageBackend::Memory, true).expect("init store");
     state.ephemeral_outbox = true;
+    let state_b = open_org_state("org-tenant-b", "Beta", "admin@beta.example", true);
     let sec = test_security();
-    let console_app = routes::build_console_router_with_security(state.clone(), None, sec);
+    let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
+    let console_app_b = routes::build_console_router_with_security(state_b.clone(), None, sec);
 
     let (st_a0, list_a0): (_, ListBrowserPoliciesResponse) = post_json(
         &console_app,
@@ -3494,7 +3609,6 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
     let orig_uploads_b = first.block_file_uploads;
     let orig_blocked_b = first.blocked_24h;
 
-    // Org A locks down the browser app to Block via Connect RPC.
     let (st_upd_a, upd_a): (_, UpdateBrowserPolicyResponse) = post_json(
         &console_app,
         "/grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy",
@@ -3512,9 +3626,18 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
     assert_eq!(st_upd_a, StatusCode::OK);
     assert_eq!(upd_a.policy.as_ref().unwrap().mode, Mode::Block as i32);
 
-    // Org B's view over both Connect RPC and REST remains untouched.
-    let (st_b0, list_b0): (_, ListBrowserPoliciesResponse) = post_json(
+    let (st_b_on_a, _) = post_raw_json(
         &console_app,
+        "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
+        Some(TENANT_B_TOK),
+        false,
+        &ListBrowserPoliciesRequest {},
+    )
+    .await;
+    assert_eq!(st_b_on_a, StatusCode::FORBIDDEN);
+
+    let (st_b0, list_b0): (_, ListBrowserPoliciesResponse) = post_json(
+        &console_app_b,
         "/grdr.api.policy.v1alpha1.PolicyService/ListBrowserPolicies",
         TENANT_B_TOK,
         false,
@@ -3545,7 +3668,7 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
         ("content-type", "application/json"),
     ]);
     let put_b_confirm = crate::confirm::test_support::preview_confirm_headers(
-        &console_app,
+        &console_app_b,
         axum::http::Method::PUT,
         &put_b_path,
         &put_b_src,
@@ -3559,14 +3682,13 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
     for (k, v) in put_b_confirm {
         put_b_builder = put_b_builder.header(k, v);
     }
-    let put_b_resp = console_app
+    let put_b_resp = console_app_b
         .clone()
         .oneshot(put_b_builder.body(Body::from(put_b_body)).unwrap())
         .await
         .unwrap();
     assert_eq!(put_b_resp.status(), StatusCode::OK);
 
-    // Org A still retains Block via Connect RPC and REST GET while Org B sees Watch.
     let get_a_rest = console_app
         .clone()
         .oneshot(
@@ -3595,7 +3717,7 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
         serde_json::Value::Bool(true)
     );
 
-    let get_b_rest = console_app
+    let get_b_rest = console_app_b
         .clone()
         .oneshot(
             Request::get("/v1/browser-policies")
@@ -3623,7 +3745,6 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
         serde_json::Value::Bool(false)
     );
 
-    // EvaluateBrowser uses caller tenant policy and only increments caller audit/counters.
     let eval_req = EvaluateBrowserRequest {
         app_id: first.id.clone(),
         domain,
@@ -3643,7 +3764,7 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
     assert_eq!(eval_a.verdict, Verdict::Deny as i32);
 
     let (st_eval_b, eval_b): (_, EvaluateBrowserResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
         TENANT_B_TOK,
         false,
@@ -3655,7 +3776,8 @@ async fn browser_policies_and_verdicts_are_partitioned_per_org() {
 
     let guard = state.inner.read().await;
     let policies_a = guard.browser_policies_for("org-default");
-    let policies_b = guard.browser_policies_for("org-tenant-b");
+    let guard_b = state_b.inner.read().await;
+    let policies_b = guard_b.browser_policies_for("org-tenant-b");
     let a_entry = policies_a.iter().find(|p| p.id == first.id).unwrap();
     let b_entry = policies_b.iter().find(|p| p.id == first.id).unwrap();
     assert_eq!(a_entry.mode, grdr_model::Mode::Block);
@@ -3679,7 +3801,6 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     const DPO_B2_TOK: &str = "dpo-b2-stepup-tok";
     const REP_B_TOK: &str = "rep-b-stepup-tok";
     const SHARED_A_TOK: &str = "shared-principal-org-a-tok";
-    const SHARED_B_TOK: &str = "shared-principal-org-b-tok";
 
     let mut sec = test_security();
     for (tok, id, tenant_id, assurance) in [
@@ -3719,12 +3840,6 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             "org-default",
             ConfirmAssertion::ConfirmedIntent,
         ),
-        (
-            SHARED_B_TOK,
-            "shared-admin@acme.example",
-            "org-tenant-b",
-            ConfirmAssertion::ConfirmedIntent,
-        ),
     ] {
         sec.principal_tokens.insert(
             tok.to_owned(),
@@ -3741,6 +3856,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
 
     let mut state = AppState::init(StorageBackend::Memory, false).expect("init store");
     state.ephemeral_outbox = true;
+    let state_b = open_org_state("org-tenant-b", "Beta", "admin@beta.example", false);
     let now = jiff::Timestamp::now();
     {
         let mut g = state.inner.write().await;
@@ -3749,73 +3865,40 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             "org-default",
             now,
         );
-        crate::store::surfaces_comply_seed::ensure_compliance_seeded_for(
-            &mut g,
-            "org-tenant-b",
-            now,
-        );
         g.compliance_mut("org-default")
             .unwrap()
             .co_approver_group
             .push("rep-a@acme.example".into());
-        g.compliance_mut("org-tenant-b")
-            .unwrap()
-            .co_approver_group
-            .push("rep-b@beta.example".into());
-
         g.respond
             .register_tenant_binding("org-default", Some("sess-alpha-iso"), Some("dev-alpha-iso"))
             .unwrap();
-        g.respond
-            .register_tenant_binding("org-tenant-b", Some("sess-beta-iso"), Some("dev-beta-iso"))
-            .unwrap();
-
-        for (uid, name, email, pseudonym, dev_id, host) in [
-            (
-                "usr-alpha-iso",
-                "Alpha Iso",
-                "alpha-iso@acme.example",
-                "prn_alpha_iso",
-                "dev-alpha-iso",
-                "alpha-host",
-            ),
-            (
-                "usr-beta-iso",
-                "Beta Iso",
-                "beta-iso@beta.example",
-                "prn_beta_iso",
-                "dev-beta-iso",
-                "beta-host",
-            ),
-        ] {
-            g.user_directory
-                .push(crate::store::users::DirectoryUserRecord {
-                    id: uid.into(),
-                    display_name: name.into(),
-                    email: email.into(),
-                    department: "Security".into(),
-                    idp_source: "scim".into(),
-                    pseudonym_id: pseudonym.into(),
-                });
-            g.devices.push(Device {
-                id: dev_id.into(),
-                hostname: host.into(),
-                os: "macOS".into(),
-                arch: "arm64".into(),
-                install_profile: InstallProfile::User,
-                daemon_version: "0.1.0".into(),
-                online: true,
-                hook_effective: true,
-                agents: vec![],
-                mcp_servers: vec![],
-                artifacts: vec![],
-                user_id: Some(uid.into()),
-                user_display: Some(name.into()),
-                last_seen: now,
-                public_key: None,
-                last_refusal: None,
+        g.user_directory
+            .push(crate::store::users::DirectoryUserRecord {
+                id: "usr-alpha-iso".into(),
+                display_name: "Alpha Iso".into(),
+                email: "alpha-iso@acme.example".into(),
+                department: "Security".into(),
+                idp_source: "scim".into(),
+                pseudonym_id: "prn_alpha_iso".into(),
             });
-        }
+        g.devices.push(Device {
+            id: "dev-alpha-iso".into(),
+            hostname: "alpha-host".into(),
+            os: "macOS".into(),
+            arch: "arm64".into(),
+            install_profile: InstallProfile::User,
+            daemon_version: "0.1.0".into(),
+            online: true,
+            hook_effective: true,
+            agents: vec![],
+            mcp_servers: vec![],
+            artifacts: vec![],
+            user_id: Some("usr-alpha-iso".into()),
+            user_display: Some("Alpha Iso".into()),
+            last_seen: now,
+            public_key: None,
+            last_refusal: None,
+        });
         g.attempts.push(ActionAttempt {
             id: "att-alpha-iso".into(),
             session_id: "sess-alpha-iso".into(),
@@ -3841,6 +3924,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             ..Default::default()
         });
         g.findings.push(Finding {
+            organisation: Some("org-default".into()),
             id: "fnd-alpha-iso".into(),
             session_id: "sess-alpha-iso".into(),
             device_id: "dev-alpha-iso".into(),
@@ -3857,10 +3941,53 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
             detected_at: now,
         });
     }
+    {
+        let mut g_b = state_b.inner.write().await;
+        crate::store::surfaces_comply_seed::ensure_compliance_seeded_for(
+            &mut g_b,
+            "org-tenant-b",
+            now,
+        );
+        g_b.compliance_mut("org-tenant-b")
+            .unwrap()
+            .co_approver_group
+            .push("rep-b@beta.example".into());
+        g_b.respond
+            .register_tenant_binding("org-tenant-b", Some("sess-beta-iso"), Some("dev-beta-iso"))
+            .unwrap();
+        g_b.user_directory
+            .push(crate::store::users::DirectoryUserRecord {
+                id: "usr-beta-iso".into(),
+                display_name: "Beta Iso".into(),
+                email: "beta-iso@beta.example".into(),
+                department: "Security".into(),
+                idp_source: "scim".into(),
+                pseudonym_id: "prn_beta_iso".into(),
+            });
+        g_b.devices.push(Device {
+            id: "dev-beta-iso".into(),
+            hostname: "beta-host".into(),
+            os: "macOS".into(),
+            arch: "arm64".into(),
+            install_profile: InstallProfile::User,
+            daemon_version: "0.1.0".into(),
+            online: true,
+            hook_effective: true,
+            agents: vec![],
+            mcp_servers: vec![],
+            artifacts: vec![],
+            user_id: Some("usr-beta-iso".into()),
+            user_display: Some("Beta Iso".into()),
+            last_seen: now,
+            public_key: None,
+            last_refusal: None,
+        });
+    }
 
-    let console_app = routes::build_console_router_with_security(state.clone(), None, sec);
+    let console_app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
+    let console_app_b = routes::build_console_router_with_security(state_b.clone(), None, sec);
 
-    // 1. UpdateCompliancePolicy + pending_profile_downgrade non-collision across orgs.
+    // 1. UpdateCompliancePolicy + pending_profile_downgrade isolation across orgs.
     let (st, upd_wc_a): (_, UpdateCompliancePolicyResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
@@ -3878,7 +4005,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     assert_eq!(upd_wc_a.retention.unwrap().privacy_profile, "works-council");
 
     let (st, ws_b_init): (_, GetComplianceWorkspaceResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
@@ -3889,7 +4016,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     assert_eq!(ws_b_init.retention.unwrap().privacy_profile, "standard");
 
     let (st, _): (_, UpdateCompliancePolicyResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
         DPO_B_TOK,
         true,
@@ -3903,7 +4030,6 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    // Org A DPO stages downgrade; Org B co-approver cannot complete Org A's pending downgrade.
     let (st, a_staged): (_, UpdateCompliancePolicyResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
@@ -3920,10 +4046,10 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     assert_eq!(st, StatusCode::OK);
     assert_eq!(a_staged.retention.unwrap().privacy_profile, "works-council");
 
-    let (st, b_only_stages): (_, UpdateCompliancePolicyResponse) = post_json(
+    let (st_cross_rep, _) = post_raw_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
-        REP_B_TOK,
+        Some(REP_B_TOK),
         true,
         &UpdateCompliancePolicyRequest {
             privacy_profile: "standard".into(),
@@ -3933,11 +4059,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        b_only_stages.retention.unwrap().privacy_profile,
-        "works-council"
-    );
+    assert_eq!(st_cross_rep, StatusCode::FORBIDDEN);
 
     let (st, a_two_of_three): (_, UpdateCompliancePolicyResponse) = post_json(
         &console_app,
@@ -3975,7 +4097,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     assert_eq!(a_completed.retention.unwrap().privacy_profile, "standard");
 
     let (st, ws_b_still_wc): (_, GetComplianceWorkspaceResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
@@ -4005,7 +4127,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     assert!(fr_a.first_run.expect("first run a").confirmed);
 
     let (st, ws_b_fr): (_, GetComplianceWorkspaceResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
@@ -4024,8 +4146,9 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
                 .install_profile,
             InstallProfile::User
         );
+        let g_b = state_b.inner.read().await;
         assert_eq!(
-            g.devices
+            g_b.devices
                 .iter()
                 .find(|d| d.id == "dev-beta-iso")
                 .unwrap()
@@ -4077,7 +4200,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     );
 
     let (st, ws_b_after_export): (_, GetComplianceWorkspaceResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetComplianceWorkspace",
         TENANT_B_TOK,
         false,
@@ -4125,11 +4248,22 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         },
     )
     .await;
-    assert_eq!(st_cross_hold, StatusCode::NOT_FOUND);
+    assert_eq!(st_cross_hold, StatusCode::FORBIDDEN);
+    let (st_b_hold, _) = post_raw_json(
+        &console_app_b,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveLegalHold",
+        Some(TENANT_B_TOK),
+        true,
+        &ApproveLegalHoldRequest {
+            hold_id: hold_a_id,
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st_b_hold, StatusCode::NOT_FOUND);
 
-    // Org B requesting re-identification on Org A's pseudonym never discloses Org A's user.
     let (st, reid_b_resp): (_, RequestReidentificationResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/RequestReidentification",
         TENANT_B_TOK,
         true,
@@ -4143,7 +4277,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     assert_eq!(st, StatusCode::OK);
     let reid_b_id = reid_b_resp.request.expect("reid b").request_id;
     let (st, _): (_, ApproveReidentificationResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
         DPO_B_TOK,
         true,
@@ -4167,7 +4301,7 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     .await;
     assert_eq!(st, StatusCode::OK);
     let (st, reid_b_done): (_, ApproveReidentificationResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
         REP_B_TOK,
         true,
@@ -4186,11 +4320,28 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     assert!(!resolved_b.contains("Alpha Iso"));
     assert!(!resolved_b.contains("alpha-iso@acme.example"));
 
-    // 5. Provider workspace acting-as session and ring promotion isolation (even for same principal_id).
-    let (st, switched_shared_a): (_, SwitchProviderOrgResponse) = post_json(
+    // 5. Provider workspace stays pinned to the router's organisation; delegation-only mutations refuse.
+    let (st_switch, switched_self): (_, SwitchProviderOrgResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
         SHARED_A_TOK,
+        true,
+        &SwitchProviderOrgRequest {
+            org_id: Some("org-default".into()),
+            reason: Some("Same org workspace".into()),
+        },
+    )
+    .await;
+    assert_eq!(st_switch, StatusCode::OK);
+    assert_eq!(
+        switched_self.acting_as_org_id.as_deref(),
+        Some("org-default")
+    );
+
+    let (st_cross_switch, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/SwitchProviderOrg",
+        Some(SHARED_A_TOK),
         true,
         &SwitchProviderOrgRequest {
             org_id: Some("org-acme-core".into()),
@@ -4198,57 +4349,10 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         },
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        switched_shared_a.acting_as_org_id.as_deref(),
-        Some("org-acme-core")
-    );
+    assert_eq!(st_cross_switch, StatusCode::FORBIDDEN);
 
     let (st, prov_shared_b): (_, GetProviderWorkspaceResponse) = post_json(
-        &console_app,
-        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
-        SHARED_B_TOK,
-        false,
-        &GetProviderWorkspaceRequest::default(),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(prov_shared_b.acting_as_org_id.is_none());
-    let beta_findings_sum: u32 = prov_shared_b.orgs.iter().map(|o| o.open_findings).sum();
-    let (st, prov_shared_a): (_, GetProviderWorkspaceResponse) = post_json(
-        &console_app,
-        "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
-        SHARED_A_TOK,
-        false,
-        &GetProviderWorkspaceRequest::default(),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    let alpha_acme_findings = prov_shared_a
-        .orgs
-        .iter()
-        .find(|o| o.org_id == "org-acme-core")
-        .unwrap()
-        .open_findings;
-    assert!(alpha_acme_findings >= 1);
-    assert_eq!(beta_findings_sum, 1);
-
-    let (st, promoted_a): (_, AdvanceProviderRingResponse) = post_json(
-        &console_app,
-        "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
-        ALICE_TOK,
-        true,
-        &AdvanceProviderRingRequest {
-            ring: "canary".into(),
-            target_version: "1.3.0".into(),
-        },
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(promoted_a.ring.expect("ring a").target_version, "1.3.0");
-
-    let (st, prov_b_after_ring): (_, GetProviderWorkspaceResponse) = post_json(
-        &console_app,
+        &console_app_b,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace",
         TENANT_B_TOK,
         false,
@@ -4256,10 +4360,23 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let canary_b = prov_b_after_ring
-        .rings
-        .iter()
-        .find(|r| r.ring == "canary")
-        .expect("canary ring b");
-    assert_eq!(canary_b.target_version, "1.2.0");
+    assert_eq!(
+        prov_shared_b.acting_as_org_id.as_deref(),
+        Some("org-tenant-b")
+    );
+
+    let (st_ring, _) = post_raw_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/AdvanceProviderRing",
+        Some(ALICE_TOK),
+        true,
+        &AdvanceProviderRingRequest {
+            ring: "canary".into(),
+            target_version: "1.3.0".into(),
+        },
+    )
+    .await;
+    assert_eq!(st_ring, StatusCode::FORBIDDEN);
+
+    let _: Option<AdvanceProviderRingResponse> = None;
 }

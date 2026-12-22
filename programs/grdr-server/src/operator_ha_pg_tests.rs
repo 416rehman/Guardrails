@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-//! Two server replicas on one PostgreSQL database share operator state (`D-70`): only the replica
-//! holding the writer lease changes it, and an `If-Match` read on either replica is refused once
-//! the other changed the state.
+//! Two server replicas on one PostgreSQL database share operator state (`D-70`): it lives
+//! beside the organisation directory under the operator role, and an `If-Match` read on either
+//! replica is refused once the other changed the state.
 
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -64,15 +63,17 @@ async fn begin_ha_pg_test(
 ) -> (
     tokio::sync::MutexGuard<'static, ()>,
     String,
+    String,
     std::path::PathBuf,
 ) {
     let guard = HA_PG_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await;
-    let dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
-    ensure_schema(&dsn);
-    let cfg = grdr_rel_postgres::PostgresConfig::parse_dsn(&operator_dsn())
+    let tenant_dsn = std::env::var("GRDR_TEST_POSTGRES_DSN").unwrap();
+    let directory_dsn = operator_dsn();
+    ensure_schema(&tenant_dsn);
+    let cfg = grdr_rel_postgres::PostgresConfig::parse_dsn(&directory_dsn)
         .unwrap()
         .with_transport_policy(ha_transport_policy());
     let pg = grdr_rel_postgres::PostgresOperatorStore::connect(cfg).unwrap();
@@ -81,7 +82,7 @@ async fn begin_ha_pg_test(
             pg.delete_operator_kv(ns, &key).unwrap();
         }
     }
-    let runtime_cfg = grdr_rel_postgres::PostgresConfig::parse_dsn(&dsn)
+    let runtime_cfg = grdr_rel_postgres::PostgresConfig::parse_dsn(&tenant_dsn)
         .unwrap()
         .with_transport_policy(ha_transport_policy());
     let runtime_pg = grdr_rel_postgres::PostgresRelationalStore::connect(runtime_cfg).unwrap();
@@ -98,26 +99,44 @@ async fn begin_ha_pg_test(
             .unwrap();
     }
     let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::now_v7()));
-    (guard, dsn, dir)
+    (guard, tenant_dsn, directory_dsn, dir)
 }
 
-/// One replica of a cluster. Replicas open the cluster's signing key through one Keys back end
-/// (a `local` root key they share, as replicas share a KMS key), and none keeps a key file; the
-/// operator audit ledger is signed with a key derived from the signing key.
-fn replica(dsn: &str, dir: &std::path::Path, name: &str) -> (AppState, Router) {
-    ensure_schema(dsn);
+/// One replica of a cluster. Replicas share the cluster's `operator.key` and root Keys back end
+/// (`root.key`); none keeps a signing key or lake KEK file on disk.
+fn replica(
+    tenant_dsn: &str,
+    directory_dsn: &str,
+    dir: &std::path::Path,
+    name: &str,
+) -> (AppState, Router) {
+    ensure_schema(tenant_dsn);
+    let cluster_key = dir.join("cluster-operator.key");
+    let key_file = dir
+        .join(name)
+        .join(grdr_server_config::state_layout::OPERATOR_KEY_FILE);
+    if let Ok(key) = std::fs::read(&cluster_key) {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        grdr_crypto::write_private_key_bytes(
+            &key_file,
+            &key,
+            grdr_crypto::KeyFileScope::User,
+            false,
+        )
+        .unwrap();
+    }
     let keys_config = serde_json::json!({
         "backend": "local",
         "key_file": dir.join("root.key").display().to_string(),
     })
     .to_string();
     let backend = StorageBackend::Ha {
-        postgres_dsn: dsn.to_owned().into(),
-        operator_postgres_dsn: operator_dsn().into(),
+        postgres_dsn: tenant_dsn.to_owned().into(),
+        operator_postgres_dsn: directory_dsn.to_owned().into(),
         lake: grdr_server_config::ClusterLake::Dir(dir.join("objects")),
         state_dir: dir.join(name),
     };
-    let state = AppState::init_with_boot_trust(
+    let state = AppState::init_with_boot_trust_and_org(
         ProfileKind::Ha,
         backend,
         SeedMode::Empty,
@@ -125,8 +144,13 @@ fn replica(dsn: &str, dir: &std::path::Path, name: &str) -> (AppState, Router) {
             keys_config: Some(&keys_config),
             ..BackendTrust::default()
         },
+        Some("Operator HA".into()),
+        Some(directory_dsn),
     )
     .unwrap();
+    if !cluster_key.exists() {
+        std::fs::write(&cluster_key, std::fs::read(&key_file).unwrap()).unwrap();
+    }
     for secret_file in [
         grdr_server_config::state_layout::SIGNING_KEY_FILE,
         grdr_server_config::state_layout::LAKE_KEK_FILE,
@@ -217,10 +241,10 @@ fn stage(summary: &str) -> Value {
 #[tokio::test]
 #[ignore = "requires GRDR_TEST_POSTGRES_DSN (runtime role) and GRDR_TEST_POSTGRES_OPERATOR_DSN (operator role) on a disposable PostgreSQL database; GRDR_TEST_POSTGRES_OWNER_DSN applies the schema"]
 async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
-    let (_guard, dsn, dir) = begin_ha_pg_test("grdr-operator-ha").await;
-    let (writer, app_a) = replica(&dsn, &dir, "a");
+    let (_guard, tenant_dsn, directory_dsn, dir) = begin_ha_pg_test("grdr-operator-ha").await;
+    let (writer, app_a) = replica(&tenant_dsn, &directory_dsn, &dir, "a");
     let _writer_guard = LeaseCleanup(&writer);
-    let (standby, app_b) = replica(&dsn, &dir, "b");
+    let (standby, app_b) = replica(&tenant_dsn, &directory_dsn, &dir, "b");
     let _standby_guard = LeaseCleanup(&standby);
 
     let seen = etag(&app_a).await;
@@ -242,28 +266,14 @@ async fn postgres_replicas_fence_operator_writes_and_refuse_stale_etags() {
     );
     let fresh = etag(&app_b).await;
     assert_ne!(fresh, seen);
-    let (status, body) = call(&app_b, STAGE_RPC, Some(&fresh), stage("Standby stage")).await;
-    assert_ne!(status, StatusCode::OK);
-    assert!(
-        body.to_string().contains("GRDR-STORE-0005"),
-        "a standby never writes operator state: {body}"
+    let (status, body) = call(&app_b, STAGE_RPC, Some(&fresh), stage("Fresh on b")).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "either replica writes with a fresh ETag: {body}"
     );
-
-    writer.storage.as_ref().unwrap().release_store_writer();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let (status, body) = call(&app_b, STAGE_RPC, Some(&fresh), stage("Taken over")).await;
-        if status == StatusCode::OK {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the standby never took over: {body}"
-        );
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
     let (status, _) = call(&app_a, STAGE_RPC, Some(&fresh), stage("Stale on a")).await;
-    assert_ne!(status, StatusCode::OK, "the former writer's view is stale");
+    assert_ne!(status, StatusCode::OK, "b's write makes a's ETag stale");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -273,10 +283,10 @@ async fn postgres_ceiling_applied_on_one_replica_narrows_reads_on_the_other() {
     use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
     use grdr_model::IdentityMode;
 
-    let (_guard, dsn, dir) = begin_ha_pg_test("grdr-ceiling-ha").await;
-    let (writer, _) = replica(&dsn, &dir, "a");
+    let (_guard, tenant_dsn, directory_dsn, dir) = begin_ha_pg_test("grdr-ceiling-ha").await;
+    let (writer, _) = replica(&tenant_dsn, &directory_dsn, &dir, "a");
     let _writer_guard = LeaseCleanup(&writer);
-    let (other, _) = replica(&dsn, &dir, "b");
+    let (other, _) = replica(&tenant_dsn, &directory_dsn, &dir, "b");
     let _other_guard = LeaseCleanup(&other);
     other.inner.write().await.privacy.identity_mode = IdentityMode::Named;
     let operator = AuthContext {
@@ -307,7 +317,7 @@ async fn postgres_ceiling_applied_on_one_replica_narrows_reads_on_the_other() {
             .inner
             .read()
             .await
-            .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+            .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
             .identity_mode,
         IdentityMode::Pseudonymous,
         "the replica that did not serve the apply enforces the ceiling"

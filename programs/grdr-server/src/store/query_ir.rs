@@ -94,7 +94,7 @@ impl AppState {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let org_id = tenant.organisation_id().as_str();
         let guard = self.inner.read().await;
-        let owned = tenant_evidence(&guard, tenant, local);
+        let owned = tenant_evidence(&guard, tenant, self.org_id(), local);
         let identity_mode = owned.effective_privacy_for(org_id).identity_mode;
         let is_pseudo = identity_mode == IdentityMode::Pseudonymous;
         let scope = QueryScope {

@@ -12,6 +12,8 @@ const HEALTH_PATH = "/grdr.api.overview.v1alpha1.OverviewService/GetHealth?encod
 const LIST_DEVICES_PATH = "/grdr.api.inventory.v1alpha1.InventoryService/ListDevices";
 const EVALUATE_PATH = "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate";
 const LIST_APPROVALS_PATH = "/grdr.api.response.v1alpha1.ResponseService/ListApprovals";
+const GET_PROVIDER_WORKSPACE_PATH =
+  "/grdr.api.surfaces.v1alpha1.SurfaceService/GetProviderWorkspace";
 const STARTUP_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 250;
 const E2E_TARGET_RELEASE = "0.3.0";
@@ -139,8 +141,12 @@ async function rpcJson(
   return Object.fromEntries(Object.entries(parsed));
 }
 
-async function ensureMinimumSeedData(baseUrl: string, token: string): Promise<void> {
-  const listRes = await rpcJson(baseUrl, LIST_DEVICES_PATH, { pageSize: 10 }, token);
+async function ensureMinimumSeedData(
+  baseUrl: string,
+  consoleToken: string,
+  evaluateToken: string,
+): Promise<void> {
+  const listRes = await rpcJson(baseUrl, LIST_DEVICES_PATH, { pageSize: 10 }, consoleToken);
   const existingDevices = Array.isArray(listRes.devices) ? listRes.devices : [];
   if (existingDevices.length < 3) {
     throw new Error(
@@ -155,7 +161,7 @@ async function ensureMinimumSeedData(baseUrl: string, token: string): Promise<vo
       pageSize: 10,
       filter: 'status = "pending"',
     },
-    token,
+    consoleToken,
   );
   const pending = Array.isArray(approvalsRes.approvals) ? approvalsRes.approvals : [];
   if (pending.length === 0) {
@@ -171,32 +177,59 @@ async function ensureMinimumSeedData(baseUrl: string, token: string): Promise<vo
         target: "~/.ssh/id_rsa",
         summary: "Seed pending approval for QA",
       },
-      token,
+      evaluateToken,
     );
   }
+}
+
+function restrictWindowsPrivateFile(filePath: string): void {
+  const whoamiOut = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], {
+    encoding: "utf8",
+  });
+  const sidMatch = whoamiOut.match(/S-1-[0-9-]+/);
+  if (!sidMatch) {
+    throw new Error("Unable to resolve current Windows user SID for private E2E file ACL");
+  }
+  execFileSync(
+    "icacls",
+    [
+      filePath,
+      "/inheritance:r",
+      "/grant:r",
+      "*S-1-5-18:(F)",
+      "*S-1-5-32-544:(F)",
+      `*${sidMatch[0]}:(F)`,
+    ],
+    { stdio: "pipe" },
+  );
+}
+
+async function stopServerProcess(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null) {
+    return;
+  }
+  const exited = new Promise<void>((resolveExit) => {
+    child.once("exit", () => resolveExit());
+  });
+  child.kill("SIGTERM");
+  await Promise.race([
+    exited,
+    new Promise<void>((resolveTimeout) => {
+      setTimeout(() => {
+        if (child.exitCode === null) {
+          child.kill("SIGKILL");
+        }
+        resolveTimeout();
+      }, 5_000);
+    }),
+  ]);
 }
 
 async function stopServerAndCleanup(
   child: ChildProcess,
   dataDir: string,
 ): Promise<void> {
-  if (child.exitCode === null) {
-    const exited = new Promise<void>((resolveExit) => {
-      child.once("exit", () => resolveExit());
-    });
-    child.kill("SIGTERM");
-    await Promise.race([
-      exited,
-      new Promise<void>((resolveTimeout) => {
-        setTimeout(() => {
-          if (child.exitCode === null) {
-            child.kill("SIGKILL");
-          }
-          resolveTimeout();
-        }, 5_000);
-      }),
-    ]);
-  }
+  await stopServerProcess(child);
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
@@ -221,51 +254,50 @@ function generateE2eStepUpKey(): { publicKeyB64: string; privateKeyDerB64: strin
   };
 }
 
-function restrictPrincipalsFile(principalsPath: string): void {
-  if (process.platform === "win32") {
-    const line = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], {
-      encoding: "utf8",
-    }).trim();
-    const sidMatch = line.match(/,"(S-1-[0-9-]+)"$/);
-    if (!sidMatch) {
-      throw new Error(`Could not determine current Windows user SID from whoami output: ${line}`);
-    }
-    execFileSync(
-      "icacls",
-      [principalsPath, "/inheritance:r", "/grant:r", `*${sidMatch[1]}:(F)`],
-      { stdio: "pipe" },
-    );
-    return;
-  }
-  chmodSync(principalsPath, 0o600);
-}
-
 function writeE2ePrincipalsFile(
   dataDir: string,
-  principalId: string,
-  token: string,
+  orgId: string,
+  evaluateToken: string,
+  approverId: string,
+  approverToken: string,
   stepUpPublicKeyB64: string,
 ): string {
   const principalsPath = join(dataDir, "principals.json");
-  const tokenSha256 = createHash("sha256").update(token).digest("hex");
+  const evaluateTokenSha256 = createHash("sha256").update(evaluateToken, "utf8").digest("hex");
+  const approverTokenSha256 = createHash("sha256").update(approverToken, "utf8").digest("hex");
   writeFileSync(
     principalsPath,
-    JSON.stringify({
-      schema: "grdr.principals.v1alpha1",
-      principals: [
-        {
-          id: principalId,
-          tenant: "org-default",
-          plane: "console",
-          roles: ["owner", "policy-approver", "responder", "privacy-officer"],
-          token_sha256: tokenSha256,
-          step_up_public_key: stepUpPublicKeyB64,
-        },
-      ],
-    }),
-    "utf8",
+    JSON.stringify(
+      {
+        schema: "grdr.principals.v1alpha1",
+        principals: [
+          {
+            id: "e2e-agent-requester",
+            tenant: orgId,
+            plane: "console",
+            roles: ["gateway"],
+            token_sha256: evaluateTokenSha256,
+          },
+          {
+            id: approverId,
+            tenant: orgId,
+            plane: "console",
+            roles: ["owner", "policy-approver", "responder", "privacy-officer"],
+            token_sha256: approverTokenSha256,
+            step_up_public_key: stepUpPublicKeyB64,
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+    { mode: 0o600 },
   );
-  restrictPrincipalsFile(principalsPath);
+  if (process.platform === "win32") {
+    restrictWindowsPrivateFile(principalsPath);
+  } else {
+    chmodSync(principalsPath, 0o600);
+  }
   return principalsPath;
 }
 
@@ -278,6 +310,7 @@ async function startEphemeralServer(
   baseUrl: string;
   operatorBaseUrl: string;
   consoleToken: string;
+  evaluateToken: string;
   approverId: string;
   approverToken: string;
   stepUpPrivateKeyDerB64: string;
@@ -286,89 +319,120 @@ async function startEphemeralServer(
   child: ChildProcess;
   dataDir: string;
 }> {
-  const consolePort = await reserveEphemeralPort();
-  const operatorPort = await reserveEphemeralPort();
-  const bindAddr = `127.0.0.1:${consolePort}`;
-  const operatorBindAddr = `127.0.0.1:${operatorPort}`;
-  const baseUrl = `http://${bindAddr}`;
-  const operatorBaseUrl = `http://${operatorBindAddr}`;
   const consoleToken = `e2e-console-${randomBytes(16).toString("hex")}`;
+  const evaluateToken = `e2e-eval-${randomBytes(16).toString("hex")}`;
   const approverId = "e2e-console-approver";
   const approverToken = `e2e-approver-${randomBytes(16).toString("hex")}`;
   const stepUpKey = generateE2eStepUpKey();
   const operatorToken = `e2e-operator-${randomBytes(16).toString("hex")}`;
   const dataDir = mkdtempSync(join(tmpdir(), "grdr-e2e-"));
   seedE2eReleaseCatalogue(dataDir, repoRoot);
-  const principalsPath = writeE2ePrincipalsFile(
-    dataDir,
-    approverId,
-    approverToken,
-    stepUpKey.publicKeyB64,
-  );
-  const stderrTail: string[] = [];
 
-  const cliArgs = [
-    "--bind",
-    bindAddr,
-    "--operator-bind",
-    operatorBindAddr,
-    "--profile",
-    "embedded",
-    "--data-dir",
-    dataDir,
-    "--web-dir",
-    webDistDir,
-    "--api-token",
-    consoleToken,
-    "--operator-token",
-    operatorToken,
-    "--principals-file",
-    principalsPath,
-    "--demo-seed",
-  ];
-  if (operatorWebDistDir) {
-    cliArgs.push("--operator-web-dir", operatorWebDistDir);
-  }
-
-  const child = spawn(serverBin, cliArgs, {
-    cwd: repoRoot,
-    stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      RUST_LOG: process.env.RUST_LOG ?? "grdr_server=warn,tower_http=warn",
-    },
-  });
-
-  const pushLog = (chunk: Buffer) => {
-    stderrTail.push(chunk.toString("utf8"));
-    if (stderrTail.length > 40) {
-      stderrTail.shift();
+  const spawnInstance = async (extraArgs: string[]) => {
+    const consolePort = await reserveEphemeralPort();
+    const operatorPort = await reserveEphemeralPort();
+    const bindAddr = `127.0.0.1:${consolePort}`;
+    const operatorBindAddr = `127.0.0.1:${operatorPort}`;
+    const baseUrl = `http://${bindAddr}`;
+    const operatorBaseUrl = `http://${operatorBindAddr}`;
+    const stderrTail: string[] = [];
+    const cliArgs = [
+      "--bind",
+      bindAddr,
+      "--operator-bind",
+      operatorBindAddr,
+      "--profile",
+      "embedded",
+      "--data-dir",
+      dataDir,
+      "--web-dir",
+      webDistDir,
+      "--api-token",
+      consoleToken,
+      "--operator-token",
+      operatorToken,
+      "--demo-seed",
+      ...extraArgs,
+    ];
+    if (operatorWebDistDir) {
+      cliArgs.push("--operator-web-dir", operatorWebDistDir);
+    }
+    const child = spawn(serverBin, cliArgs, {
+      cwd: repoRoot,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        RUST_LOG: process.env.RUST_LOG ?? "grdr_server=warn,tower_http=warn",
+      },
+    });
+    const pushLog = (chunk: Buffer) => {
+      stderrTail.push(chunk.toString("utf8"));
+      if (stderrTail.length > 40) {
+        stderrTail.shift();
+      }
+    };
+    child.stdout?.on("data", pushLog);
+    child.stderr?.on("data", pushLog);
+    try {
+      await waitForServerReady(baseUrl, child, stderrTail);
+      if (operatorWebDistDir) {
+        await waitForServerReady(operatorBaseUrl, child, stderrTail);
+      }
+      return { baseUrl, operatorBaseUrl, child };
+    } catch (err) {
+      await stopServerProcess(child);
+      throw err;
     }
   };
-  child.stdout?.on("data", pushLog);
-  child.stderr?.on("data", pushLog);
 
+  let activeChild: ChildProcess | null = null;
   try {
-    await waitForServerReady(baseUrl, child, stderrTail);
-    if (operatorWebDistDir) {
-      await waitForServerReady(operatorBaseUrl, child, stderrTail);
+    const bootstrap = await spawnInstance([]);
+    activeChild = bootstrap.child;
+    const ws = await rpcJson(
+      bootstrap.baseUrl,
+      GET_PROVIDER_WORKSPACE_PATH,
+      {},
+      consoleToken,
+    );
+    const orgId = String(ws.actingAsOrgId ?? ws.acting_as_org_id ?? "").trim();
+    if (!orgId) {
+      throw new Error("GetProviderWorkspace returned empty actingAsOrgId during E2E bootstrap");
     }
-    await ensureMinimumSeedData(baseUrl, consoleToken);
+    await stopServerProcess(bootstrap.child);
+    activeChild = null;
+
+    const principalsPath = writeE2ePrincipalsFile(
+      dataDir,
+      orgId,
+      evaluateToken,
+      approverId,
+      approverToken,
+      stepUpKey.publicKeyB64,
+    );
+
+    const run = await spawnInstance(["--principals-file", principalsPath]);
+    activeChild = run.child;
+    await ensureMinimumSeedData(run.baseUrl, consoleToken, evaluateToken);
     const deploymentId = readFileSync(join(dataDir, "deployment.id"), "utf8").trim();
     return {
-      baseUrl,
-      operatorBaseUrl,
+      baseUrl: run.baseUrl,
+      operatorBaseUrl: run.operatorBaseUrl,
       consoleToken,
+      evaluateToken,
       approverId,
       approverToken,
       stepUpPrivateKeyDerB64: stepUpKey.privateKeyDerB64,
       deploymentId,
       operatorToken,
-      child,
+      child: run.child,
       dataDir,
     };
   } catch (err) {
-    await stopServerAndCleanup(child, dataDir);
+    if (activeChild) {
+      await stopServerProcess(activeChild);
+    }
+    rmSync(dataDir, { recursive: true, force: true });
     throw err;
   }
 }
@@ -376,9 +440,10 @@ async function startEphemeralServer(
 export default async function globalSetup(): Promise<() => Promise<void>> {
   const externalUrl = process.env.GRDR_E2E_BASE_URL?.trim();
   const externalToken = process.env.GRDR_E2E_CONSOLE_TOKEN?.trim() ?? "";
+  const externalEvalToken = process.env.GRDR_E2E_EVALUATE_TOKEN?.trim() || externalToken;
   if (externalUrl) {
     await waitForServerReady(externalUrl, null, []);
-    await ensureMinimumSeedData(externalUrl, externalToken);
+    await ensureMinimumSeedData(externalUrl, externalToken, externalEvalToken);
     return async () => {};
   }
 
@@ -402,6 +467,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   );
   process.env.GRDR_E2E_BASE_URL = srv.baseUrl;
   process.env.GRDR_E2E_CONSOLE_TOKEN = srv.consoleToken;
+  process.env.GRDR_E2E_EVALUATE_TOKEN = srv.evaluateToken;
   process.env.GRDR_E2E_APPROVER_ID = srv.approverId;
   process.env.GRDR_E2E_APPROVER_TOKEN = srv.approverToken;
   process.env.GRDR_E2E_STEP_UP_PRIVATE_KEY = srv.stepUpPrivateKeyDerB64;

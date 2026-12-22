@@ -13,6 +13,10 @@ mod keys;
 mod lake;
 #[path = "server_migrate_objects.rs"]
 mod objects;
+#[path = "server_migrate_operator.rs"]
+mod operator;
+#[path = "server_migrate_organisations.rs"]
+mod organisations;
 #[path = "server_migrate_outbox.rs"]
 mod outbox;
 #[path = "server_migrate_outbox_stream.rs"]
@@ -46,7 +50,7 @@ use grdr_rel_postgres::{OutboxSeal, SealedOutboxImport};
 use grdr_rel_sqlite::SqliteRelationalStore;
 use grdr_server_config::S3Lake;
 use grdr_server_config::state_layout::{
-    BLOBS_DIR, BUS_FILE, ClusterHome, Migration, RELATIONAL_FILE, dirs_overlap,
+    BLOBS_DIR, BUS_FILE, ClusterHome, Migration, ORGANISATION_FILE, RELATIONAL_FILE, dirs_overlap,
 };
 pub use lake::LakeReport;
 use lake::{ClusterLayout, LakeTarget};
@@ -80,7 +84,7 @@ pub struct MigrateOptions<'a> {
     /// The cluster's lake bucket (`storage.object_store.bucket` and its settings).
     pub target_s3_lake: Option<&'a S3Lake>,
     pub postgres_dsn: Option<&'a str>,
-    /// The cluster's operator realm DSN, which logs in as the only role granted `operator_kv`.
+    /// The cluster's operator realm DSN (`grdr_operator`), which holds `organisation` and `operator_kv`.
     pub operator_postgres_dsn: Option<&'a str>,
     pub nats_url: Option<&'a str>,
     pub nats_credentials: Option<&'a str>,
@@ -97,6 +101,8 @@ pub struct MigrateOptions<'a> {
 struct Plan {
     profile: ProfileKind,
     inventory: SourceInventory,
+    directory: Vec<organisations::SourceOrganisation>,
+    operator: operator::OperatorRows,
     outbox: outbox::SourceOutbox,
     /// From [`outbox::SourceOutbox::needs_import`].
     outbox_import: bool,
@@ -193,6 +199,8 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
             "Rebuild grdr from a tree with a valid contracts/limits.toml.",
         )
     })?;
+    let directory = organisations::read_source(inventory.path_of(ORGANISATION_FILE))?;
+    let operator = operator::read_source(inventory.path_of(ORGANISATION_FILE))?;
     let outbox = outbox::read_source(&inventory)?;
     let outbox_import = outbox.needs_import(opts.resume);
     let outbox_key = if outbox_import {
@@ -214,6 +222,8 @@ fn plan(opts: &MigrateOptions<'_>) -> Result<Plan, CodedError> {
     let plan = Plan {
         profile,
         inventory,
+        directory,
+        operator,
         outbox,
         outbox_import,
         outbox_key,
@@ -241,10 +251,9 @@ fn execute(
     targets: Option<&Targets>,
 ) -> Result<MigrationReport, CodedError> {
     let rel_path = plan.source(RELATIONAL_FILE)?;
-    let orgs: Vec<SingleCtx> = copy::discover_organisations(rel_path)?
-        .into_iter()
-        .map(SingleCtx::new)
-        .collect();
+    let owners = copy::discover_organisations(rel_path)?;
+    organisations::check_covers(&plan.directory, &owners)?;
+    let orgs: Vec<SingleCtx> = owners.into_iter().map(SingleCtx::new).collect();
     outbox::check_organisations(&plan.outbox, &orgs)?;
     let (verification, signer) = match targets {
         None => (copy_everything(plan, &orgs, None, None)?, None),
@@ -331,7 +340,14 @@ fn write_targets(
     }
     // Last before the commit, so a run that stops earlier creates no root key and stores no
     // wrapped server secret; once import begins, any generated root.key lives in state_dir.
-    match keys::import_into(plan, t, &staged) {
+    let initial_org = plan
+        .directory
+        .iter()
+        .find(|org| org.initial)
+        .map(organisations::SourceOrganisation::id)
+        .cloned()
+        .or_else(|| orgs.first().map(|ctx| ctx.organisation_id().clone()));
+    match keys::import_into(plan, t, &staged, initial_org) {
         Ok(imported) => verification.extend(imported),
         Err(err) => {
             staged.discard();
@@ -382,12 +398,13 @@ fn admit(
     orgs: &[SingleCtx],
     lease: &ImportLease,
 ) -> Result<(), CodedError> {
-    target::refuse_running_cluster(t.leases.as_ref())?;
+    organisations::ensure_target_free(t.organisations.as_ref(), &plan.directory)?;
+    target::refuse_running_cluster(t.leases.as_ref(), orgs)?;
     let rel_path = plan.source(RELATIONAL_FILE)?;
     // A cluster server cannot start while an import lease is held, so operator rows under a
     // lease this run inherited were written by its own earlier attempt.
     if !(opts.resume && !lease.fresh) {
-        copy::ensure_target_operator_empty(t.operator.as_ref(), rel_path)?;
+        operator::ensure_target_empty(t.organisations.as_ref(), &plan.operator)?;
     }
     for org in orgs {
         let marker = target::read_marker(&t.relational, org)?;
@@ -429,8 +446,16 @@ fn copy_everything(
     for org in orgs {
         copy::copy_org(&src_rel, dst_rel, rel_path, org, &mut ledger)?;
     }
-    let dst_operator = targets.map(|t| t.operator.as_ref());
-    copy::copy_operator(&src_rel, dst_operator, rel_path, &mut ledger)?;
+    organisations::copy(
+        &plan.directory,
+        targets.map(|t| t.organisations.as_ref()),
+        &mut ledger,
+    )?;
+    operator::copy(
+        &plan.operator,
+        targets.map(|t| t.organisations.as_ref()),
+        &mut ledger,
+    )?;
     let mut verification = ledger.records(dst_rel.is_some());
     let lake_dir = staged.and_then(StagedPair::lake_staging);
     let state = staged.map(|s| s.state.staging.as_path());
@@ -472,15 +497,21 @@ fn copy_everything(
                 });
                 continue;
             }
-            // Keystore secrets are sealed to this host, and the lock file belongs to a
-            // running server.
+            // Keystore secrets are sealed to this host, the lock file belongs to a running
+            // server, and the relational rows and organisation directory were copied above.
             (Migration::Keys, _) => {
                 if targets.is_none() {
                     verification.push(keys::plan_entry(entry, path)?);
                 }
                 continue;
             }
-            (Migration::Rows | Migration::HostBound | Migration::Runtime, _) => continue,
+            (
+                Migration::Rows
+                | Migration::HostBound
+                | Migration::Runtime
+                | Migration::Organisations,
+                _,
+            ) => continue,
         };
         verification.push(state::copy_entry(
             entry,
@@ -538,6 +569,7 @@ fn migrate_with_targets(
 #[cfg(test)]
 fn offline_targets(
     relational: grdr_rel_postgres::PostgresRelationalStore,
+    organisations: Arc<dyn organisations::DirectoryTarget>,
     leases: Arc<dyn grdr_ports::JobPort>,
     bus: Option<grdr_bus_nats::NatsJetStreamBus>,
     outbox: Option<Arc<dyn OutboxImportPort>>,
@@ -548,8 +580,8 @@ fn offline_targets(
     };
     let relational = Arc::new(relational);
     Targets {
-        operator: relational.clone(),
         relational,
+        organisations,
         leases,
         bus,
         outbox,

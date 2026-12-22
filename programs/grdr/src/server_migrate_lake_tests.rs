@@ -170,7 +170,7 @@ fn bucket_opts<'a>(fx: &'a Fixture, data_dir: &'a Path, lake: &'a S3Lake) -> Mig
 fn targets_on(bucket: Bucket, cluster: &Targets) -> Targets {
     Targets {
         relational: Arc::clone(&cluster.relational),
-        operator: Arc::clone(&cluster.operator),
+        organisations: Arc::clone(&cluster.organisations),
         leases: Arc::clone(&cluster.leases),
         bus: None,
         outbox: None,

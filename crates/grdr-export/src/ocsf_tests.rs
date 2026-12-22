@@ -113,6 +113,7 @@ fn named_action(class: ActionClass, target: &str) -> ExportedAction {
 
 fn finding(lifecycle: FindingLifecycle) -> Finding {
     Finding {
+        organisation: None,
         id: "fnd-1".into(),
         session_id: "sess-1".into(),
         device_id: "dev-1".into(),
@@ -138,7 +139,7 @@ fn audit(change: Option<PolicyAuditChange>) -> ExportedAudit {
         actor: "admin@example.com".into(),
         summary: "set rule to block".into(),
         target: "essentials.test".into(),
-        org_id: None,
+        organisation: None,
         policy_change: change.map(Box::new),
     };
     ExportedAudit::new(
@@ -396,7 +397,7 @@ fn text_an_agent_wrote_is_redacted_in_every_class() {
         actor: "admin@example.com".into(),
         summary: SECRET.into(),
         target: SECRET.into(),
-        org_id: None,
+        organisation: None,
         policy_change: None,
     };
     entry.summary = SECRET.into();

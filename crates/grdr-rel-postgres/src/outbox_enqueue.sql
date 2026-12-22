@@ -23,9 +23,6 @@ WITH archive AS (
       AND ($12::text IS NULL OR EXISTS (SELECT 1 FROM archive))
       AND (SELECT count(*) FROM grdr_job WHERE organisation_id = $1 AND kind = $3 AND state->>'state' IN ('queued', 'running')) < $10::bigint
     RETURNING id, sequence
-), scheduled AS (
-    INSERT INTO outbox_schedule SELECT $1 FROM inserted
-    ON CONFLICT (organisation_id) DO NOTHING
 ), indexed AS (
     INSERT INTO outbox_job_record (organisation_id, job_id, destination_id, stream, record_id, revision)
     SELECT $1, i.id, $9, r.stream, r.record_id, r.revision FROM inserted i CROSS JOIN input_records r

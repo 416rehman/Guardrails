@@ -117,6 +117,7 @@ mod test_support {
     use grdr_ports::{BlobPort, CODE_LAKE_IO, SingleCtx};
 
     use crate::compaction::{CompactionPassStats, coalesce_day_segments};
+    use crate::key_slot::live_kek;
     use crate::retention::load_active_holds;
     use crate::schema::lake_sql_err;
     use crate::store::LakeStore;
@@ -127,12 +128,14 @@ mod test_support {
             ctx: &SingleCtx,
             now_ms: i64,
         ) -> Result<CompactionPassStats, CodedError> {
+            let kek_slot = self.kek_slot()?;
+            let org_kek = live_kek(&kek_slot)?;
             let mut conn = self.lock_cat()?;
             let holds = load_active_holds(&conn, ctx.organisation_id(), now_ms)?;
             coalesce_day_segments(
                 &mut conn,
                 self.blobs(),
-                self.org_kek(),
+                org_kek,
                 self.bounds(),
                 ctx,
                 &holds,

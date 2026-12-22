@@ -50,6 +50,14 @@ impl AppState {
             .as_deref()
             .is_some_and(|id| !id.trim().is_empty());
         let local = self.outbox_mode() != OutboxMode::Shared;
+        let server_org = self.org_id().as_str();
+        if org_id != server_org {
+            return Err(CodedError::new(
+                grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                "Dry-run request organisation does not match this server instance.",
+                "Send the dry-run request to the owning organisation endpoint.",
+            ));
+        }
         let now = Timestamp::now();
         let attempt = input.into_dry_run_attempt("Dry-run action attempt", now);
 
@@ -58,6 +66,7 @@ impl AppState {
             let attempt_org_ok = org_owns_record(
                 &guard,
                 org_id,
+                server_org,
                 &attempt.session_id,
                 &attempt.device_id,
                 local,
@@ -68,7 +77,14 @@ impl AppState {
                     .iter()
                     .filter(|a| {
                         a.session_id == attempt.session_id
-                            && org_owns_record(&guard, org_id, &a.session_id, &a.device_id, local)
+                            && org_owns_record(
+                                &guard,
+                                org_id,
+                                server_org,
+                                &a.session_id,
+                                &a.device_id,
+                                local,
+                            )
                     })
                     .cloned()
                     .collect()
@@ -81,7 +97,14 @@ impl AppState {
                     .iter()
                     .filter(|r| {
                         r.session_id == attempt.session_id
-                            && org_owns_record(&guard, org_id, &r.session_id, &r.device_id, local)
+                            && org_owns_record(
+                                &guard,
+                                org_id,
+                                server_org,
+                                &r.session_id,
+                                &r.device_id,
+                                local,
+                            )
                     })
                     .cloned()
                     .collect()
@@ -96,6 +119,7 @@ impl AppState {
                         && org_owns_record(
                             &guard,
                             org_id,
+                            server_org,
                             &grant.session_id,
                             &grant.device_id,
                             local,

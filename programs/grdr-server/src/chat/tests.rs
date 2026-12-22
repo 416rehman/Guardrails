@@ -13,9 +13,10 @@ use grdr_model::{
 use jiff::Timestamp;
 use tower::ServiceExt as _;
 
-use super::{ChatCallbackSpec, parse_callbacks};
-use crate::auth::{DEFAULT_TENANT, ServerSecurityConfig};
+use super::{ChatCallbackSpec, parse_callbacks, parse_callbacks_for_org};
+use crate::auth::ServerSecurityConfig;
 use crate::routes;
+use crate::store::organisation_tests::FIXTURE_ID;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::resolve_org_id;
 use crate::store::{AppState, DeviceOwner, StorageBackend};
@@ -27,7 +28,7 @@ const APPROVER: &str = "alice@acme.example";
 
 fn spec() -> ChatCallbackSpec {
     ChatCallbackSpec {
-        organisation_id: DEFAULT_TENANT.to_owned(),
+        organisation_id: FIXTURE_ID.to_owned(),
         instance_id: "slack-1".to_owned(),
         signing_secret: SecretRef {
             key: "chat-key".to_owned(),
@@ -63,6 +64,8 @@ fn device(id: &str, user_id: Option<&str>) -> Device {
 
 fn approval(id: &str, device_id: &str) -> ApprovalRequest {
     ApprovalRequest {
+        organisation: None,
+        requested_by: Some(OWNER.to_owned()),
         id: id.to_owned(),
         receipt_id: format!("rcpt-{id}"),
         session_id: "sess-1".to_owned(),
@@ -86,7 +89,7 @@ fn approval(id: &str, device_id: &str) -> ApprovalRequest {
 async fn state_with_rule(grade: &str, approver: &str) -> AppState {
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+    let org = resolve_org_id(FIXTURE_ID).expect("org");
     worker
         .set_org_secret(&org, "chat-key", SIGNING_SECRET.to_owned())
         .expect("secret");
@@ -290,11 +293,32 @@ async fn presses_that_are_not_genuine_approve_nothing() {
 #[test]
 fn the_callbacks_file_accepts_only_the_console_tenant_and_unique_ids() {
     let good = serde_json::to_string(&vec![spec()]).expect("json");
-    assert_eq!(parse_callbacks(&good).expect("parse").len(), 1);
-    assert!(parse_callbacks(&serde_json::to_string(&vec![spec(), spec()]).expect("json")).is_err());
+    assert_eq!(parse_callbacks(&good, FIXTURE_ID).expect("parse").len(), 1);
+    assert!(
+        parse_callbacks(
+            &serde_json::to_string(&vec![spec(), spec()]).expect("json"),
+            FIXTURE_ID,
+        )
+        .is_err()
+    );
     let mut other = spec();
     other.organisation_id = "org-other".to_owned();
-    assert!(parse_callbacks(&serde_json::to_string(&vec![other]).expect("json")).is_err());
+    assert!(
+        parse_callbacks(
+            &serde_json::to_string(&vec![other]).expect("json"),
+            FIXTURE_ID,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_callback_id_declared_for_two_organisations_is_refused_for_both() {
+    let mut other = spec();
+    other.organisation_id = "org_other".to_owned();
+    let text = serde_json::to_string(&vec![spec(), other]).expect("json");
+    assert!(parse_callbacks_for_org(&text, FIXTURE_ID).is_err());
+    assert!(parse_callbacks_for_org(&text, "org_other").is_err());
 }
 
 #[tokio::test]
@@ -344,7 +368,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
     crate::fleet_key::ensure_online_keys(&dir);
     let state = AppState::init(StorageBackend::Disk(dir), false).expect("state");
     let worker = OutboxWorker::for_app_state(&state).expect("worker");
-    let org = resolve_org_id(DEFAULT_TENANT).expect("org");
+    let org = resolve_org_id(FIXTURE_ID).expect("org");
     worker
         .set_org_secret(&org, "chat-key", SIGNING_SECRET.to_owned())
         .expect("secret");
@@ -366,7 +390,7 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
 
     let key = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             CreateDeploymentKeyRequest {
                 label: "laptops".into(),
                 wave: "w1".into(),
@@ -516,12 +540,11 @@ async fn an_enrolled_devices_ask_is_approved_from_slack_by_someone_other_than_it
 
 #[tokio::test]
 async fn chat_callback_uses_configured_non_default_organisation_for_secret_pack_and_decision() {
-    let state = AppState::init(StorageBackend::Memory, false).expect("state");
-    let worker = OutboxWorker::for_app_state(&state).expect("worker");
     let alpha = "org-alpha";
-    let org_ctx = resolve_org_id(alpha).expect("org");
+    let state = crate::store::organisation_tests::tenant_with_id("Alpha", OWNER, alpha);
+    let worker = OutboxWorker::for_app_state(&state).expect("worker");
     worker
-        .set_org_secret(&org_ctx, "chat-key", SIGNING_SECRET.to_owned())
+        .set_org_secret(state.org_id(), "chat-key", SIGNING_SECRET.to_owned())
         .expect("secret");
     let mut alpha_spec = spec();
     alpha_spec.organisation_id = alpha.to_owned();
@@ -616,7 +639,7 @@ async fn chat_callback_uses_configured_non_default_organisation_for_secret_pack_
         .audit_snapshot_for(&guard, alpha)
         .expect("alpha audit");
     let default_audit = state
-        .audit_snapshot_for(&guard, DEFAULT_TENANT)
+        .audit_snapshot_for(&guard, FIXTURE_ID)
         .expect("default audit");
     assert!(
         alpha_audit

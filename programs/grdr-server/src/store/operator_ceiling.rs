@@ -6,18 +6,42 @@
 //! reads resolve their effective setting as the narrower of their own and this ceiling; the
 //! operator never writes a tenant row to impose it.
 
+#[path = "operator_ceiling_sync.rs"]
+mod sync;
+
+pub(crate) use sync::run_operator_ceiling_sync;
+
+#[cfg(test)]
+use std::future::Future;
+#[cfg(test)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use grdr_comply::{CaptureLevel, PrivacyCeilingProfile, RetentionPreset, parse_retention_preset};
-use grdr_model::{CodedError, IdentityMode, OrgPrivacyConfig};
+#[cfg(test)]
+use grdr_model::CodedError;
+use grdr_model::{IdentityMode, OrgPrivacyConfig};
 use grdr_proto::common::CollectionKind;
 
+use crate::aip::revision::RevisionTable;
+
+#[cfg(test)]
+use super::CODE_STORE_IO;
 use super::surfaces_comply::ops::{capture_level_str, parse_capture_level};
-use super::surfaces_types::{
-    ComplianceGovernanceState, OperatorConfigSnapshot, OperatorGovernanceState,
-};
-use super::{AppState, CODE_STORE_IO, StoreData};
+#[cfg(test)]
+use super::surfaces_types::OperatorGovernanceState;
+use super::surfaces_types::{ComplianceGovernanceState, OperatorConfigSnapshot};
+use super::{AppState, StoreData};
+
+const NARROWED_COLLECTIONS: [CollectionKind; 7] = [
+    CollectionKind::PrivacyConfig,
+    CollectionKind::ComplianceWorkspace,
+    CollectionKind::Users,
+    CollectionKind::Sessions,
+    CollectionKind::Devices,
+    CollectionKind::Artifacts,
+    CollectionKind::ConnectConfig,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorCeiling {
@@ -48,12 +72,12 @@ pub(crate) enum HeldCeiling {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CeilingSnapshot {
-    held: HeldCeiling,
-    epoch: u64,
+    pub(super) held: HeldCeiling,
+    pub(super) epoch: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CeilingTransition {
+pub(super) enum CeilingTransition {
     NoChange,
     Updated(HeldCeiling),
     Diverged {
@@ -78,7 +102,7 @@ impl HeldCeiling {
         }
     }
 
-    fn version(self) -> Option<u64> {
+    pub(super) fn version(self) -> Option<u64> {
         match self {
             Self::Unread => None,
             Self::Current { version, .. } | Self::Stale { version } => Some(version),
@@ -89,7 +113,7 @@ impl HeldCeiling {
     /// version replaces the held one; a regression below the held version or a different ceiling
     /// or snapshot digest at the held version (as after restoring `operator_kv`) is treated as
     /// store divergence and drops to `Stale`.
-    fn apply_read(
+    pub(super) fn apply_read(
         self,
         version: u64,
         ceiling: OperatorCeiling,
@@ -138,7 +162,7 @@ impl HeldCeiling {
         }
     }
 
-    fn stale(self) -> CeilingTransition {
+    pub(super) fn stale(self) -> CeilingTransition {
         match self {
             Self::Current { version, .. } => CeilingTransition::Updated(Self::Stale { version }),
             Self::Unread | Self::Stale { .. } => CeilingTransition::NoChange,
@@ -146,7 +170,7 @@ impl HeldCeiling {
     }
 }
 
-fn snapshot_digest(snapshot: &OperatorConfigSnapshot) -> [u8; 32] {
+pub(super) fn snapshot_digest(snapshot: &OperatorConfigSnapshot) -> [u8; 32] {
     let encoded = serde_json::to_vec(snapshot).unwrap_or_default();
     grdr_crypto::sha256_digest(&encoded)
 }
@@ -226,6 +250,57 @@ impl OperatorCeiling {
     }
 }
 
+pub(super) fn bump_narrowed_revisions(revisions: &RevisionTable) {
+    for kind in NARROWED_COLLECTIONS {
+        revisions.bump(kind);
+    }
+}
+
+pub(super) fn decide_commit_transition(
+    before_put: CeilingSnapshot,
+    held: HeldCeiling,
+    epoch: u64,
+    version: u64,
+    ceiling: OperatorCeiling,
+    digest: [u8; 32],
+) -> CeilingTransition {
+    if epoch != before_put.epoch
+        && let HeldCeiling::Current {
+            version: current_ver,
+            ..
+        } = held
+        && current_ver > version
+        && before_put.held.version().is_none_or(|v| v <= version)
+    {
+        return CeilingTransition::NoChange;
+    }
+    held.apply_read(version, ceiling, digest)
+}
+
+pub(super) fn apply_transition(
+    held: &mut HeldCeiling,
+    epoch: &mut u64,
+    version: u64,
+    transition: CeilingTransition,
+) -> bool {
+    let next = match transition {
+        CeilingTransition::NoChange => return false,
+        CeilingTransition::Updated(next) => next,
+        CeilingTransition::Diverged { held_version, next } => {
+            tracing::warn!(
+                read = version,
+                held = held_version,
+                "Operator governance state diverged; enforcing the most private ceiling until the next read"
+            );
+            next
+        }
+    };
+    let old_effective = held.effective();
+    *held = next;
+    *epoch = epoch.saturating_add(1);
+    old_effective != next.effective()
+}
+
 impl AppState {
     pub(crate) async fn ceiling_snapshot(&self) -> CeilingSnapshot {
         let guard = self.inner.read().await;
@@ -233,34 +308,6 @@ impl AppState {
             held: guard.held_ceiling,
             epoch: guard.ceiling_epoch,
         }
-    }
-
-    /// Enforces the ceiling committed by a local governance write while `operator_realm.gate` is
-    /// still held. If `sync_operator_ceiling` already advanced `held_ceiling` to a newer store
-    /// version after `kv.put`, this commit was overtaken and leaves that newer state intact;
-    /// otherwise any regression or same-version mismatch logs divergence and falls back to `Stale`.
-    pub(crate) async fn refresh_operator_ceiling_after_commit(
-        &self,
-        before_put: CeilingSnapshot,
-        version: u64,
-        current: &OperatorConfigSnapshot,
-    ) {
-        let ceiling = OperatorCeiling::from_snapshot(current);
-        let digest = snapshot_digest(current);
-        self.commit_ceiling_transition(version, |guard| {
-            if guard.ceiling_epoch != before_put.epoch
-                && let HeldCeiling::Current {
-                    version: current_ver,
-                    ..
-                } = guard.held_ceiling
-                && current_ver > version
-                && before_put.held.version().is_none_or(|v| v <= version)
-            {
-                return CeilingTransition::NoChange;
-            }
-            guard.held_ceiling.apply_read(version, ceiling, digest)
-        })
-        .await;
     }
 
     /// Falls back to the most private ceiling after reads of the operator store kept failing.
@@ -278,65 +325,43 @@ impl AppState {
         version: u64,
         decide: impl FnOnce(&StoreData) -> CeilingTransition,
     ) {
-        let (changed, diverged_from) = {
+        let changed = {
             let mut guard = self.inner.write().await;
-            let (next, diverged_from) = match decide(&guard) {
-                CeilingTransition::NoChange => return,
-                CeilingTransition::Updated(next) => (next, None),
-                CeilingTransition::Diverged { held_version, next } => (next, Some(held_version)),
-            };
-            let old_effective = guard.held_ceiling.effective();
-            guard.held_ceiling = next;
-            guard.ceiling_epoch = guard.ceiling_epoch.saturating_add(1);
-            (old_effective != next.effective(), diverged_from)
+            let transition = decide(&guard);
+            let mut held = guard.held_ceiling;
+            let mut epoch = guard.ceiling_epoch;
+            let changed = apply_transition(&mut held, &mut epoch, version, transition);
+            guard.held_ceiling = held;
+            guard.ceiling_epoch = epoch;
+            changed
         };
-        if let Some(held) = diverged_from {
-            tracing::warn!(
-                read = version,
-                held,
-                "Operator governance state diverged; enforcing the most private ceiling until the next read"
-            );
-        }
         if changed {
-            for kind in [
-                CollectionKind::PrivacyConfig,
-                CollectionKind::ComplianceWorkspace,
-                CollectionKind::Users,
-                CollectionKind::Sessions,
-                CollectionKind::Devices,
-                CollectionKind::Artifacts,
-                CollectionKind::ConnectConfig,
-            ] {
-                self.bump_revision(kind);
-            }
+            bump_narrowed_revisions(&self.revisions);
         }
     }
 
-    /// Re-reads the applied operator revision from the shared operator store and enforces its
-    /// ceiling here, so an apply or rollback on any replica reaches this one.
     #[cfg(test)]
     pub(crate) async fn sync_operator_ceiling(&self) -> Result<(), CodedError> {
         self.sync_operator_ceiling_guarded(&AtomicBool::new(false))
             .await
     }
 
+    #[cfg(test)]
     async fn sync_operator_ceiling_guarded(
         &self,
         cancelled: &AtomicBool,
     ) -> Result<(), CodedError> {
-        let realm = self.clone();
+        let plane = Arc::clone(&self.operator_plane);
         self.sync_operator_ceiling_with(cancelled, || async move {
-            tokio::task::spawn_blocking(move || {
-                realm.operator_realm.snapshot_governance(&realm.operator_kv)
-            })
-            .await
-            .map_err(|err| {
-                CodedError::new(
-                    CODE_STORE_IO,
-                    format!("Operator ceiling read did not finish: {err}"),
-                    "Retry.",
-                )
-            })?
+            tokio::task::spawn_blocking(move || plane.realm.snapshot_governance(&plane.kv))
+                .await
+                .map_err(|err| {
+                    CodedError::new(
+                        CODE_STORE_IO,
+                        format!("Operator ceiling read did not finish: {err}"),
+                        "Retry.",
+                    )
+                })?
         })
         .await
     }
@@ -344,6 +369,7 @@ impl AppState {
     /// Snapshots `held_ceiling` and its epoch before reading governance so an overtaken read
     /// ignores concurrent local updates, and checks `cancelled` under the write lock so a
     /// timed-out read never overwrites `Stale`.
+    #[cfg(test)]
     async fn sync_operator_ceiling_with<F, R>(
         &self,
         cancelled: &AtomicBool,
@@ -358,16 +384,28 @@ impl AppState {
         }
         let start = self.ceiling_snapshot().await;
         let (version, governance) = read().await?;
+        self.apply_ceiling_snapshot(start, cancelled, version, &governance.current)
+            .await;
+        Ok(())
+    }
+
+    pub(super) async fn apply_ceiling_snapshot(
+        &self,
+        start: CeilingSnapshot,
+        cancelled: &AtomicBool,
+        version: u64,
+        snapshot: &OperatorConfigSnapshot,
+    ) {
         if cancelled.load(Ordering::Acquire) {
-            return Ok(());
+            return;
         }
-        let ceiling = OperatorCeiling::from_snapshot(&governance.current);
-        let digest = snapshot_digest(&governance.current);
+        let ceiling = OperatorCeiling::from_snapshot(snapshot);
+        let digest = snapshot_digest(snapshot);
         if matches!(
             start.held.apply_read(version, ceiling, digest),
             CeilingTransition::NoChange
         ) {
-            return Ok(());
+            return;
         }
         self.commit_ceiling_transition(version, |guard| {
             if cancelled.load(Ordering::Acquire) || guard.ceiling_epoch != start.epoch {
@@ -376,79 +414,12 @@ impl AppState {
             guard.held_ceiling.apply_read(version, ceiling, digest)
         })
         .await;
-        Ok(())
-    }
-}
-
-/// Keeps every replica on the applied operator ceiling (`D-11`). The interval bounds how long a
-/// replica that did not serve the apply keeps its previous ceiling; after `ceiling_stale_after_ms`
-/// without a successful read it enforces the most private ceiling until a read succeeds.
-pub(crate) async fn run_operator_ceiling_sync(state: AppState) {
-    let reader = state.clone();
-    keep_ceiling_current(&state, move |cancelled| {
-        let reader = reader.clone();
-        async move { reader.sync_operator_ceiling_guarded(&cancelled).await }
-    })
-    .await;
-}
-
-/// Each read is bounded by the remaining budget in `ceiling_stale_after_ms` (and by
-/// `ceiling_stale_after_ms` once already stale), so a read that hangs (a pool checkout, a slow
-/// statement, a saturated blocking pool) counts as failed and never postpones the fallback past
-/// `ceiling_stale_after_ms`. A read that timed out is flagged cancelled and keeps running, holding
-/// a pool connection and a blocking thread, so no new read starts until it ends: a database
-/// brownout costs one connection, not one per tick, and the slow read can never commit after timeout.
-async fn keep_ceiling_current<F, R>(state: &AppState, read: F)
-where
-    F: Fn(Arc<AtomicBool>) -> R,
-    R: Future<Output = Result<(), CodedError>> + Send + 'static,
-{
-    let limits = &state.limits.server.operator;
-    let stale_after = std::time::Duration::from_millis(limits.ceiling_stale_after_ms);
-    let mut interval = tokio::time::interval(std::time::Duration::from_millis(
-        limits.ceiling_refresh_interval_ms,
-    ));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut last_read = tokio::time::Instant::now();
-    let mut timed_out: Option<tokio::task::JoinHandle<Result<(), CodedError>>> = None;
-    loop {
-        interval.tick().await;
-        let remaining = stale_after.saturating_sub(last_read.elapsed());
-        if remaining.is_zero() {
-            state.mark_operator_ceiling_stale().await;
-        }
-        if timed_out.as_ref().is_some_and(|task| !task.is_finished()) {
-            tracing::warn!("Operator ceiling refresh skipped: the previous read is still running");
-        } else {
-            timed_out = None;
-            let budget = if remaining.is_zero() {
-                stale_after
-            } else {
-                remaining
-            };
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let mut task = tokio::spawn(read(Arc::clone(&cancelled)));
-            match tokio::time::timeout(budget, &mut task).await {
-                Ok(Ok(Ok(()))) => last_read = tokio::time::Instant::now(),
-                Ok(Ok(Err(err))) => {
-                    tracing::warn!(code = %err.code, message = %err.message, "Operator ceiling refresh failed");
-                }
-                Ok(Err(err)) => tracing::warn!(error = %err, "Operator ceiling refresh stopped"),
-                Err(_) => {
-                    cancelled.store(true, Ordering::Release);
-                    tracing::warn!("Operator ceiling refresh did not finish in time");
-                    timed_out = Some(task);
-                }
-            }
-        }
-        if last_read.elapsed() >= stale_after {
-            state.mark_operator_ceiling_stale().await;
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::sync::keep_ceiling_current;
     use super::*;
 
     fn snapshot(profile: &str, capture: &str, otlp: bool) -> OperatorConfigSnapshot {
@@ -643,7 +614,7 @@ mod tests {
         ));
         assert_eq!(
             guard
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous,
             "the older read does not put back the wider ceiling"
@@ -799,7 +770,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Named
         );
@@ -808,7 +779,7 @@ mod tests {
         let guard = a.inner.read().await;
         assert_eq!(
             guard
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -824,7 +795,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Named,
             "a successful read of the same version restores the applied ceiling"
@@ -850,7 +821,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Named,
             "inside the window the held ceiling stays"
@@ -861,7 +832,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous,
             "the fallback takes effect right at ceiling_stale_after_ms"
@@ -899,7 +870,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Named,
             "inside the window after the last success the held ceiling stays"
@@ -910,7 +881,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous,
             "a read hanging one tick after success still falls back at ceiling_stale_after_ms"
@@ -1007,7 +978,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -1027,7 +998,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -1053,7 +1024,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Named
         );
@@ -1078,7 +1049,7 @@ mod tests {
             b.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -1109,7 +1080,7 @@ mod tests {
             b.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -1118,7 +1089,7 @@ mod tests {
             b.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Named,
             "the next read enforces what the restored store holds"
@@ -1193,7 +1164,7 @@ mod tests {
             b.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -1202,7 +1173,7 @@ mod tests {
             b.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -1246,7 +1217,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous,
             "local refresh after apply at the same version never keeps the old wider ceiling"
@@ -1339,7 +1310,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -1403,7 +1374,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -1426,7 +1397,7 @@ mod tests {
         assert_eq!(unread.operator_ceiling(), OperatorCeiling::MOST_PRIVATE);
         assert_eq!(
             unread
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );
@@ -1457,7 +1428,7 @@ mod tests {
             a.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous,
             "the replica that served the apply enforces it at once"
@@ -1466,7 +1437,7 @@ mod tests {
             b.inner
                 .read()
                 .await
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Named,
             "before its next refresh the other replica still holds its old ceiling"
@@ -1476,7 +1447,7 @@ mod tests {
         let guard = b.inner.read().await;
         assert_eq!(
             guard
-                .effective_privacy_for(crate::auth::DEFAULT_TENANT)
+                .effective_privacy_for(crate::store::organisation_tests::FIXTURE_ID)
                 .identity_mode,
             IdentityMode::Pseudonymous
         );

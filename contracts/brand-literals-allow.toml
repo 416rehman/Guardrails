@@ -503,7 +503,7 @@ values = ["Guardrails"]
 count = 4
 
 [[allow]]
-path = "programs/grdr-server/src/store/surfaces_exports.rs"
+path = "programs/grdr-server/src/store/surfaces_exports_grc.rs"
 owner = "#484"
 reason = "export, compliance, packaging and MDM payload names"
 values = ["Guardrails", "Guardrails ADR"]

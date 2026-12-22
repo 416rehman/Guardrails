@@ -18,6 +18,8 @@ The server. It writes events as they arrive and reads them back for the Sessions
 
 It implements `EventsPort` from [`grdr-ports`](../grdr-ports/) and stores bytes through `BlobPort`, so it runs on a local folder or on S3.
 
+Each server organisation has a local lake key in its state directory. An open lake holds a lease on the key. Key retirement refuses while any store holds a lease and records the retirement so a later startup cannot recreate the key.
+
 ## How events are stored
 
 - One segment is one Parquet file with one row group of at most `row_group_max_rows` rows, compressed with zstd, with column statistics and page indexes on. Rows are sorted by device, session, epoch, monotonic time, lane and sequence, so a session sits in a few contiguous ranges.

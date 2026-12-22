@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+#[path = "device_request_sig.rs"]
+mod sig;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grdr_crypto::{
-    SigningKeypair, constant_time_eq, sha256_digest, sha256_hex, validate_ed25519_public_key,
-    verify_bytes, verify_ed25519_raw,
+    SigningKeypair, constant_time_eq, sha256_hex, validate_ed25519_public_key, verify_bytes,
 };
 use serde::{Deserialize, Serialize};
+pub use sig::{next_device_key_payload, sign_device_request};
 
 use crate::WireError;
-use crate::fleet_response::{compute_rfc9530_sha256_digest, is_valid_rfc9421_token};
+use crate::fleet_response::is_valid_rfc9421_token;
 
 pub const ENROL_DEVICE_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/EnrolDevice";
 pub const CHECKIN_PATH: &str = "/grdr.api.inventory.v1alpha1.InventoryService/DeviceCheckin";
@@ -27,8 +30,6 @@ pub const NEXT_DEVICE_KEY_DOMAIN: &str = "grdr.next-device-key.v1";
 /// Maximum lifetime permitted on an ephemeral per-epoch transport key certificate (24 hours).
 pub const MAX_TRANSPORT_CERT_LIFETIME_S: i64 = 86_400;
 
-const COVERED: &str =
-    "\"@method\" \"@target-uri\" \"content-type\" \"content-digest\" \"grdr-device\" \"grdr-cert\"";
 const TRANSPORT_CERT_DOMAIN: &str = "grdr-transport-cert-v1";
 
 /// A transport key can sign requests within its lease.
@@ -69,6 +70,15 @@ pub struct DeviceRequestProof {
     pub nonce: String,
     pub expires_at: i64,
     pub binding: String,
+}
+
+pub struct SignedDeviceHeaders<'a> {
+    pub target: DeviceRequestTarget<'a>,
+    pub device_id: &'a str,
+    pub certificate: &'a str,
+    pub content_digest: &'a str,
+    pub signature_input: &'a str,
+    pub signature: &'a str,
 }
 
 pub struct SignedDeviceRequest<'a> {
@@ -230,6 +240,18 @@ impl TransportKeyCertificate {
         Ok(STANDARD.encode(json))
     }
 
+    /// Decode and cryptographically validate a `Grdr-Cert` header value against `now_unix_s`.
+    pub fn from_verified_header_b64(b64: &str, now_unix_s: i64) -> Result<Self, WireError> {
+        let trimmed = b64.trim();
+        if trimmed.len() > 4096 {
+            return Err(invalid_request());
+        }
+        let raw = STANDARD.decode(trimmed).map_err(|_| invalid_request())?;
+        let cert: Self = serde_json::from_slice(&raw).map_err(|_| invalid_request())?;
+        cert.validate(Some(now_unix_s))?;
+        Ok(cert)
+    }
+
     pub fn canonical_payload(&self) -> Result<Vec<u8>, WireError> {
         let signable = (
             self.cert_version,
@@ -271,244 +293,19 @@ pub fn device_id_for_key(public_key_b64: &str) -> String {
     format!("dev-{short}")
 }
 
-fn invalid_request() -> WireError {
+pub(super) fn invalid_request() -> WireError {
     WireError::Crypto("invalid signed device request".into())
 }
 
-fn validate_token(field: &str, value: &str) -> Result<(), WireError> {
+pub(super) fn validate_token(field: &str, value: &str) -> Result<(), WireError> {
     if !is_valid_rfc9421_token(value) {
         return Err(WireError::Crypto(format!("invalid RFC 9421 {field}")));
     }
     Ok(())
 }
 
-fn valid_header_value(value: &str) -> bool {
+pub(super) fn valid_header_value(value: &str) -> bool {
     !value.is_empty() && !value.bytes().any(|b| b < 0x20 || b == 0x7f)
-}
-
-fn valid_nonce(nonce: &str) -> bool {
-    !nonce.is_empty()
-        && nonce.len() <= 128
-        && nonce
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-}
-
-fn covered_components(enrolment: bool) -> String {
-    if enrolment {
-        format!("({COVERED} \"{ENROL_TOKEN_HEADER}\")")
-    } else {
-        format!("({COVERED})")
-    }
-}
-
-fn signature_params(
-    covered: &str,
-    created: i64,
-    expires: i64,
-    key: &str,
-    nonce: Option<&str>,
-) -> String {
-    let nonce_param = nonce.map_or_else(String::new, |n| format!(";nonce=\"{n}\""));
-    format!(
-        "{covered};created={created};expires={expires};keyid=\"{key}\";alg=\"ed25519\";tag=\"grdr-uplink-v1\"{nonce_param}"
-    )
-}
-
-fn signature_base(
-    target: &DeviceRequestTarget<'_>,
-    digest: &str,
-    device_id: &str,
-    certificate: &str,
-    params: &str,
-) -> zeroize::Zeroizing<String> {
-    use std::fmt::Write as _;
-
-    let prefix = format!(
-        "\"@method\": {}\n\"@target-uri\": {}\n\"content-type\": {}\n\"content-digest\": {digest}\n\"grdr-device\": {device_id}\n\"grdr-cert\": {certificate}\n",
-        target.method, target.uri, target.content_type,
-    );
-    let parameter_line = format!("\"@signature-params\": {params}");
-    let token_line_len = target.enrol_token.map_or(0, |token| {
-        ENROL_TOKEN_HEADER
-            .len()
-            .saturating_add(token.len())
-            .saturating_add("\"\": \n".len())
-    });
-    let capacity = prefix
-        .len()
-        .saturating_add(token_line_len)
-        .saturating_add(parameter_line.len());
-    let mut base = zeroize::Zeroizing::new(String::with_capacity(capacity));
-    base.push_str(&prefix);
-    if let Some(token) = target.enrol_token {
-        let _ = writeln!(base, "\"{ENROL_TOKEN_HEADER}\": {token}");
-    }
-    base.push_str(&parameter_line);
-    base
-}
-
-pub fn sign_device_request(
-    signer: &SigningKeypair,
-    cert: &TransportKeyCertificate,
-    target: DeviceRequestTarget<'_>,
-    body: &[u8],
-    created: i64,
-    nonce: Option<&str>,
-) -> Result<Rfc9421RequestHeaders, WireError> {
-    validate_token("method", target.method)?;
-    validate_token("target_uri", target.uri)?;
-    if !valid_header_value(target.content_type) {
-        return Err(WireError::Crypto("invalid RFC 9421 content_type".into()));
-    }
-    if target
-        .enrol_token
-        .is_some_and(|token| !valid_header_value(token))
-    {
-        return Err(WireError::Crypto("invalid RFC 9421 enrol_token".into()));
-    }
-    if nonce.is_some_and(|n| !valid_nonce(n)) {
-        return Err(invalid_request());
-    }
-    cert.validate(Some(created))?;
-    let cert_b64 = cert.to_header_b64()?;
-    let digest = compute_rfc9530_sha256_digest(body);
-    let params = signature_params(
-        &covered_components(target.enrol_token.is_some()),
-        created,
-        created
-            .saturating_add(REQUEST_SIGNATURE_TTL_S)
-            .min(cert.not_after_unix_s),
-        signer.key_id(),
-        nonce,
-    );
-    let base = signature_base(&target, &digest, &cert.device_id, &cert_b64, &params);
-    let signature = STANDARD.encode(signer.sign_ed25519_raw(base.as_bytes()));
-    Ok(Rfc9421RequestHeaders {
-        content_digest: digest,
-        signature_input: format!("sig1={params}"),
-        signature: format!("sig1=:{signature}:"),
-        grdr_device: cert.device_id.clone(),
-        grdr_cert_b64: cert_b64,
-        request_sig_digest_b64: STANDARD.encode(sha256_digest(signature.as_bytes())),
-        created_unix_s: created,
-    })
-}
-
-impl SignedDeviceRequest<'_> {
-    pub fn verify(&self, deployment_id: &str, now: i64) -> Result<DeviceRequestProof, WireError> {
-        let bad = invalid_request;
-        let params = self.signature_input.strip_prefix("sig1=").ok_or_else(bad)?;
-        let covered = covered_components(self.target.enrol_token.is_some());
-        let after_covered = params.strip_prefix(&covered).ok_or_else(bad)?;
-        let mut fields = after_covered.split(';').skip(1);
-        let created: i64 = fields
-            .next()
-            .and_then(|f| f.strip_prefix("created="))
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(bad)?;
-        let expires: i64 = fields
-            .next()
-            .and_then(|f| f.strip_prefix("expires="))
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(bad)?;
-        let nonce = params
-            .rsplit_once(";nonce=\"")
-            .and_then(|(_, n)| n.strip_suffix('"'))
-            .filter(|n| valid_nonce(n))
-            .ok_or_else(bad)?;
-        if created > now
-            || expires <= now
-            || expires <= created
-            || expires.saturating_sub(created) > REQUEST_SIGNATURE_TTL_S
-            || !is_valid_rfc9421_token(self.target.method)
-            || !is_valid_rfc9421_token(self.target.uri)
-            || !valid_header_value(self.target.content_type)
-            || self
-                .target
-                .enrol_token
-                .is_some_and(|token| !valid_header_value(token))
-            || self.content_digest != compute_rfc9530_sha256_digest(self.body)
-            || self.certificate.len() > 4096
-        {
-            return Err(bad());
-        }
-        let encoded = STANDARD.decode(self.certificate).map_err(|_| bad())?;
-        let cert: TransportKeyCertificate = serde_json::from_slice(&encoded).map_err(|_| bad())?;
-        cert.validate(Some(now))?;
-        if self.device_id != cert.device_id
-            || cert.deployment_id != deployment_id
-            || created < cert.not_before_unix_s
-            || expires > cert.not_after_unix_s
-            || params
-                != signature_params(
-                    &covered,
-                    created,
-                    expires,
-                    &cert.transport_key_id,
-                    Some(nonce),
-                )
-        {
-            return Err(bad());
-        }
-        let public_key = STANDARD
-            .decode(&cert.transport_public_key_b64)
-            .map_err(|_| bad())?
-            .try_into()
-            .map_err(|_| bad())?;
-        let sig_b64 = self
-            .signature
-            .strip_prefix("sig1=:")
-            .and_then(|s| s.strip_suffix(':'))
-            .ok_or_else(bad)?;
-        let signature = STANDARD
-            .decode(sig_b64)
-            .map_err(|_| bad())?
-            .try_into()
-            .map_err(|_| bad())?;
-        let base = signature_base(
-            &self.target,
-            self.content_digest,
-            self.device_id,
-            self.certificate,
-            params,
-        );
-        verify_ed25519_raw(&public_key, base.as_bytes(), &signature).map_err(|_| bad())?;
-        Ok(DeviceRequestProof {
-            device_id: cert.device_id.clone(),
-            certificate: cert,
-            nonce: nonce.to_owned(),
-            expires_at: expires,
-            binding: STANDARD.encode(sha256_digest(sig_b64.as_bytes())),
-        })
-    }
-}
-
-impl DeviceRequestProof {
-    pub fn verify_device_key(&self, key_id: &str, public_key_b64: &str) -> Result<(), WireError> {
-        if self.certificate.device_key_id != key_id {
-            return Err(invalid_request());
-        }
-        self.certificate
-            .validate_against_device_key(public_key_b64, None)
-            .map_err(|_| invalid_request())
-    }
-}
-
-pub fn next_device_key_payload(
-    deployment_id: &str,
-    device_id: &str,
-    old_key_id: &str,
-    next: &grdr_model::TrustedKeyInfo,
-) -> Result<Vec<u8>, WireError> {
-    serde_json::to_vec(&(
-        deployment_id,
-        device_id,
-        old_key_id,
-        &next.key_id,
-        &next.public_key_b64,
-    ))
-    .map_err(|e| WireError::Codec(e.to_string()))
 }
 
 #[cfg(test)]

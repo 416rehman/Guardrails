@@ -22,6 +22,10 @@ pub(crate) struct Args {
     #[arg(long, env = "GRDR_FEDERATION_LIMITS_FILE")]
     pub(crate) federation_limits_file: Option<PathBuf>,
 
+    /// Name for the organisation created at first start.
+    #[arg(long, env = "GRDR_ORGANISATION_NAME")]
+    pub(crate) organisation_name: Option<String>,
+
     #[arg(long, env = "GRDR_POSTGRES_DSN", hide_env_values = true)]
     pub(crate) postgres_dsn: Option<SecretToken>,
 

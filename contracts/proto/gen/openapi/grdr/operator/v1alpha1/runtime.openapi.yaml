@@ -1495,6 +1495,12 @@ components:
           title: policy_change
           description: Policy revision and rule snapshots, when the entry records a policy change.
           $ref: '#/components/schemas/grdr.common.v1alpha1.PolicyAuditChange'
+        organisation:
+          type:
+            - string
+            - "null"
+          title: organisation
+          description: Organisation that owns the record.
       title: AuditEntry
       additionalProperties: false
       description: Tamper-evident control-plane audit log record.

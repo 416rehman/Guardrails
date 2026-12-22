@@ -25,15 +25,15 @@ use crate::connect_error::{ApiError, CODE_API_BAD_REQUEST};
 use crate::device_auth::{EndpointRequest, audit_denial};
 use crate::fleet_reply::{RequestBinding, sign_checkin_response};
 use crate::routes::gitops::store::GitopsStore;
-use crate::rpc::{run_rpc, run_rpc_ctx};
+use crate::rpc::run_rpc_ctx;
 use crate::store::AppState;
 
 pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) -> Response {
-    run_rpc(
+    run_rpc_ctx(
         "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
         state,
         request,
-        |state, req: EvaluateRequest| async move {
+        |state, auth, req: EvaluateRequest| async move {
             let action_class = proto_to_action_class(req.action_class).ok_or_else(|| {
                 ApiError::invalid_argument(
                     CODE_API_BAD_REQUEST,
@@ -52,7 +52,7 @@ pub async fn evaluate(State(state): State<AppState>, request: Request<Body>) -> 
                 target: req.target,
                 summary: req.summary,
             };
-            let receipt = state.evaluate_and_record(input).await?;
+            let receipt = state.evaluate_and_record(input, &auth.principal_id).await?;
             state.bump_revision(CollectionKind::Sessions);
             state.bump_revision(CollectionKind::Approvals);
             state.bump_revision(CollectionKind::Findings);
@@ -171,11 +171,11 @@ pub async fn ingest_batch(
 ) -> Response {
     let binding = RequestBinding::Bound(endpoint.proof.binding.clone());
     let signing_state = state.clone();
-    let reply = run_rpc(
+    let reply = run_rpc_ctx(
         INGEST_PATH,
         state,
         request,
-        move |state, req: IngestBatchRequest| async move {
+        move |state, _auth, req: IngestBatchRequest| async move {
             let max_events = state.limits.server.rest.max_batch_events;
             if req.attempts.len().saturating_add(req.receipts.len()) > max_events {
                 return Err(ApiError::invalid_argument(

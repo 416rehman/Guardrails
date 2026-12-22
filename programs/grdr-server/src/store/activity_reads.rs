@@ -100,7 +100,7 @@ impl AppState {
     pub(crate) async fn org_sessions(&self, tenant: &SingleCtx) -> Vec<SessionSummary> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let owned = tenant_evidence(&guard, tenant, local);
+        let owned = tenant_evidence(&guard, tenant, self.org_id(), local);
         summarize_sessions_for(&owned, &guard, tenant.organisation_id().as_str())
     }
 
@@ -112,7 +112,7 @@ impl AppState {
     ) -> Result<SessionDetailResponse, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let owned = tenant_evidence(&guard, tenant, local);
+        let owned = tenant_evidence(&guard, tenant, self.org_id(), local);
         build_session_detail(self, &owned, tenant.organisation_id().as_str(), session_id)
     }
 
@@ -126,10 +126,12 @@ impl AppState {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let org = tenant.organisation_id().as_str();
-        let mut owned = tenant_evidence(&guard, tenant, local);
+        let mut owned = tenant_evidence(&guard, tenant, self.org_id(), local);
         let sessions = summarize_sessions_for(&owned, &guard, org);
         users::mask_attempts(&mut owned.attempts, &guard, org);
-        let horizon = guard.retained.for_org(org, owns_unassigned(org, local));
+        let horizon = guard
+            .retained
+            .for_org(org, owns_unassigned(org, self.org_id().as_str(), local));
         let held = u64::try_from(owned.receipts.len().saturating_add(owned.findings.len()))
             .unwrap_or(u64::MAX);
         let source = SnapshotSource::new(&SnapshotRecords {

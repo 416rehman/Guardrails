@@ -131,6 +131,7 @@ pub fn served_methods() -> impl Iterator<Item = &'static MethodDescriptor> {
         .chain(ROLE_METHODS.iter())
         .chain(SERVICE_ACCOUNT_METHODS.iter())
         .chain(OPERATIONS_METHODS.iter())
+        .chain(crate::api::operator_organisation::METHODS.iter())
         .chain(SUPPORT_ACCESS_METHODS.iter())
 }
 

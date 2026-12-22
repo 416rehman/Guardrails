@@ -14,7 +14,8 @@ use grdr_model::{
 };
 use jiff::Timestamp;
 
-use crate::auth::{ApprovalProofMeta, DEFAULT_TENANT};
+use crate::auth::ApprovalProofMeta;
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 
 use super::decision_state::find_rule_metadata;
 use super::state_types::DeviceOwner;
@@ -33,7 +34,6 @@ fn decide_input(approve: bool) -> DecideApprovalInput {
         approve,
         scope: Some(GrantScope::Once),
         note: Some("reviewed".into()),
-        actor: None,
     }
 }
 
@@ -110,6 +110,8 @@ async fn seed_approval(
     g.approvals.insert(
         0,
         ApprovalRequest {
+            organisation: Some(DEFAULT_TENANT.into()),
+            requested_by: owner.map(str::to_owned),
             id: id.into(),
             receipt_id: format!("rcpt-{id}"),
             session_id: "sess-581".into(),

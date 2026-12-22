@@ -406,6 +406,8 @@ mod tests {
         let cli = Cli::try_parse_from(["grdr-approve", "--request", "apr-test"]).unwrap();
         let mut approval = LocalApproval {
             request: ApprovalRequest {
+                organisation: None,
+                requested_by: None,
                 id: "apr-test".to_owned(),
                 receipt_id: "rcp-test".to_owned(),
                 session_id: "session-test".to_owned(),
@@ -537,6 +539,8 @@ mod tests {
         let now = SystemClock::new().now_wall().unwrap();
         let approval = LocalApproval {
             request: grdr_model::ApprovalRequest {
+                organisation: None,
+                requested_by: None,
                 id: request_id.clone(),
                 receipt_id: "rcp-queued".to_owned(),
                 session_id: "sess-queued".to_owned(),
@@ -1017,6 +1021,8 @@ mod tests {
                 .map_err(|e| ApproveError::DaemonIpc(e.to_string()))?;
             let base_approval = LocalApproval {
                 request: ApprovalRequest {
+                    organisation: None,
+                    requested_by: None,
                     id: self.approval_id.clone(),
                     receipt_id: receipt_id.clone(),
                     session_id: "sess-protected".to_owned(),

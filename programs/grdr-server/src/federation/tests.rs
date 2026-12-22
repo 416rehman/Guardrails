@@ -70,6 +70,16 @@ pub(super) fn test_security_config() -> ServerSecurityConfig {
     sec
 }
 
+fn acme_router() -> (axum::Router, FederationState) {
+    let state = crate::store::organisation_tests::tenant_with_id("Acme", "usr_acme", "org-acme");
+    let federation = FederationState::from_app(state.clone());
+    let mut security = test_security_config();
+    security.api_token = None;
+    let router =
+        routes::build_console_router_with_federation(state, None, security, federation.clone());
+    (router, federation)
+}
+
 pub(super) async fn send_json(
     app: &axum::Router,
     method: &str,
@@ -643,8 +653,9 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         assert_eq!(st_ssrf_anchor, StatusCode::BAD_REQUEST);
     }
 
+    let (acme, _) = acme_router();
     let (st_reg_acme_inst, _) = send_json(
-        &app,
+        &acme,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterInstance",
         Some("acme-admin"),
@@ -661,7 +672,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
     let acme_idp_ring =
         TokenKeyRing::from_active(Arc::new(SigningKeypair::generate().expect("acme idp")));
     let (st_acme_anchor, _) = send_json(
-        &app,
+        &acme,
         "POST",
         "/grdr.api.identity.v1alpha1.IdentityService/RegisterTrustAnchor",
         Some("acme-admin"),
@@ -686,7 +697,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         )
         .expect("cross forgery");
     let (st_cross_forge, _) = send_json(
-        &app,
+        &acme,
         "POST",
         "/oauth2/token",
         None,
@@ -749,7 +760,7 @@ async fn server_federation_oidc_device_flow_token_exchange_dpop_and_id_jag() {
         )
         .expect("acme jag");
     let (st_acme_jag_ok, _) = send_json(
-        &app,
+        &acme,
         "POST",
         "/oauth2/token",
         None,
@@ -1170,7 +1181,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
         None,
     )
     .await;
-    assert_eq!(st_cross_tenant_read, StatusCode::NOT_FOUND);
+    assert_eq!(st_cross_tenant_read, StatusCode::FORBIDDEN);
 
     {
         state.inner.write().await.privacy.identity_mode = IdentityMode::Pseudonymous;
@@ -1197,7 +1208,7 @@ async fn server_scim_ssf_tenancy_lifecycle_and_receipts() {
 
     let user_dev_key = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             CreateDeploymentKeyRequest {
                 label: "ScimUserDevice".into(),
                 wave: "w1".into(),
@@ -1713,7 +1724,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
     let dev_kp_m2 = SigningKeypair::generate().expect("dev kp m2");
     let user_key = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             CreateDeploymentKeyRequest {
                 label: "UserProfile".into(),
                 wave: "w1".into(),
@@ -1783,7 +1794,7 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
 
     let prot_key = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             CreateDeploymentKeyRequest {
                 label: "Protected-1".into(),
                 wave: "w1".into(),
@@ -1861,9 +1872,12 @@ async fn server_enrolment_mdm_vdi_and_tampered_snapshot_fail_closed() {
         anchors[0]["issuer_url"],
         "https://token.actions.githubusercontent.com"
     );
-    let (status, other) = send_json(&app, "POST", list, Some("acme-admin"), &[], None).await;
+    let (status, _) = send_json(&app, "POST", list, Some("acme-admin"), &[], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (acme, _) = acme_router();
+    let (status, anchors) = send_json(&acme, "POST", list, Some("acme-admin"), &[], None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(other, serde_json::json!([]));
+    assert_eq!(anchors, serde_json::json!([]));
     for (principal, tenant) in [
         ("acme-admin", "org-default"),
         ("ordinary-caller", "org-default"),
@@ -2087,11 +2101,10 @@ async fn status_list_and_trust_management_use_only_the_console_organisation() {
     use grdr_identity::standards_adapters::{TokenStatusList, TokenStatusListDocument};
 
     let state = AppState::init(StorageBackend::Memory, false).expect("init");
-    let fed = FederationState::from_app(state.clone());
     let sec = test_security_config();
-    let app =
-        routes::build_console_router_with_federation(state.clone(), None, sec.clone(), fed.clone());
+    let app = routes::build_console_router_with_security(state.clone(), None, sec.clone());
     let operator = routes::build_operator_router_with_security(state, None, sec);
+    let (acme_router, fed) = acme_router();
     let now = Timestamp::now().as_second();
     let index = {
         let mut rt = fed.runtime.write().await;
@@ -2113,7 +2126,15 @@ async fn status_list_and_trust_management_use_only_the_console_organisation() {
     let revoke = "/grdr.api.identity.v1alpha1.IdentityService/RevokeLease";
     let list = "/oauth2/status-list?org_id=org-acme";
     let body = serde_json::json!({"scope":"session", "target_id":"ses-acme"});
-    let (status, _) = send_json(&app, "POST", revoke, Some("acme-admin"), &[], Some(body)).await;
+    let (status, _) = send_json(
+        &acme_router,
+        "POST",
+        revoke,
+        Some("acme-admin"),
+        &[],
+        Some(body),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     for credential in [None, Some("operator-secret")] {
         let (status, _) = send_json(&app, "GET", list, credential, &[], None).await;
@@ -2121,7 +2142,9 @@ async fn status_list_and_trust_management_use_only_the_console_organisation() {
     }
     let (status, _) = send_json(&app, "GET", list, Some("console-secret"), &[], None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, doc) = send_json(&app, "GET", list, Some("acme-admin"), &[], None).await;
+    let (status, _) = send_json(&app, "GET", list, Some("acme-admin"), &[], None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, doc) = send_json(&acme_router, "GET", list, Some("acme-admin"), &[], None).await;
     assert_eq!(status, StatusCode::OK);
     let acme: TokenStatusListDocument = serde_json::from_value(doc).expect("acme list");
     assert!(acme.sub.ends_with("?org_id=org-acme"));
@@ -2194,7 +2217,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
 
     let key = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             CreateDeploymentKeyRequest {
                 label: "Fed-Auth".into(),
                 wave: "w1".into(),
@@ -2226,7 +2249,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     .await;
     assert_eq!(bad_id_status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        state.deployment_keys(state.org_id().as_str()).unwrap()[0].used_count,
         0
     );
 
@@ -2247,7 +2270,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     .await;
     assert_eq!(admit_status, StatusCode::OK);
     assert_eq!(
-        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        state.deployment_keys(state.org_id().as_str()).unwrap()[0].used_count,
         1
     );
 
@@ -2288,7 +2311,7 @@ async fn admit_deployment_key_authenticates_checkin_enforces_limits_and_rolls_ba
     .await;
     assert!(fail_status.is_server_error());
     assert_eq!(
-        state.deployment_keys(crate::auth::DEFAULT_TENANT).unwrap()[0].used_count,
+        state.deployment_keys(state.org_id().as_str()).unwrap()[0].used_count,
         1
     );
     assert!(
@@ -2369,7 +2392,7 @@ async fn admit_deployment_key_rejects_cross_tenant_and_operator_realm() {
 
     let key = app_state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            app_state.org_id().as_str(),
             grdr_model::CreateDeploymentKeyRequest {
                 label: "FedIso".into(),
                 wave: String::new(),
@@ -2429,7 +2452,7 @@ async fn admit_deployment_key_rejects_cross_tenant_and_operator_realm() {
     assert_ne!(op_status, StatusCode::OK);
     assert_eq!(
         app_state
-            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .deployment_keys(app_state.org_id().as_str())
             .unwrap()[0]
             .used_count,
         0
@@ -2596,6 +2619,8 @@ async fn id_jag_and_device_code_bind_registered_sponsor_before_restart() {
             ("apr-devcode-sponsor", "ses_devcode_preboot"),
         ] {
             guard.approvals.push(grdr_model::ApprovalRequest {
+                organisation: Some("org-default".into()),
+                requested_by: None,
                 id: approval_id.into(),
                 receipt_id: format!("rcp-{approval_id}"),
                 session_id: session_id.into(),
@@ -2770,33 +2795,201 @@ async fn transfer_sponsor_accept_refuses_step_up_proofs_without_server_nonce() {
 }
 
 #[tokio::test]
-async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
-    let boot = BootSettings::load(
-        None,
-        &|key| match key {
-            "GRDR_PUBLIC_URL" => Some(FederationState::TEST_PUBLIC_URL.into()),
-            "GRDR_SERVER_PROFILE" => Some("ha".into()),
-            _ => None,
-        },
-        &crate::boot_config::verify_boot_file_trust,
-    )
-    .expect("boot settings")
-    .resolve()
-    .expect("boot configuration");
-    let issuer = boot
-        .public_origin("0.0.0.0:8787".parse().expect("listener address"))
-        .expect("configured public URL");
-    let fed = FederationState::try_new(state.clone(), issuer, test_limits()).expect("federation");
-    let app = routes::build_console_router_with_federation(
-        state.clone(),
+async fn device_code_cross_replica_visibility_and_single_use_cas_consumption() {
+    let rep1 =
+        crate::store::organisation_tests::tenant_with_id("MultiReplica", "usr_rep", "org-default");
+    let mut rep2 =
+        crate::store::organisation_tests::tenant_with_id("MultiReplica", "usr_rep", "org-default");
+    rep2.kv = rep1.kv.clone();
+    rep2.operator_plane = rep1.operator_plane.clone();
+
+    let fed1 = FederationState::from_app(rep1.clone());
+    let fed2 = FederationState::from_app(rep2.clone());
+    let app1 = routes::build_console_router_with_federation(
+        rep1.clone(),
         None,
         test_security_config(),
-        fed.clone(),
+        fed1.clone(),
+    );
+    let app2 = routes::build_console_router_with_federation(
+        rep2.clone(),
+        None,
+        test_security_config(),
+        fed2.clone(),
+    );
+    let auth_tok = Some("console-secret");
+
+    // 1) Issue on Replica 1, authorize on Replica 2, then race two concurrent token polls across both.
+    let (st_dev, dev) = send_json(
+        &app1,
+        "POST",
+        "/oauth2/device_authorization",
+        None,
+        &[],
+        Some(serde_json::json!({"client_id": "cli_multi", "scope": "broker:lease"})),
+    )
+    .await;
+    assert_eq!(st_dev, StatusCode::OK, "{dev}");
+    let dvc = dev["device_code"].as_str().expect("device_code").to_owned();
+    let usr = dev["user_code"].as_str().expect("user_code").to_owned();
+
+    let (st_pending, _) = send_json(
+        &app2,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": "cli_multi",
+            "device_code": dvc,
+        })),
+    )
+    .await;
+    assert_eq!(st_pending, StatusCode::BAD_REQUEST);
+
+    let (st_authz, _) = send_json(
+        &app2,
+        "POST",
+        "/oauth2/device_authorize",
+        auth_tok,
+        &[],
+        Some(serde_json::json!({
+            "user_code": usr,
+            "os_username": "alice_local",
+            "idp_subject": "alice@multi.test",
+            "approve": true
+        })),
+    )
+    .await;
+    assert_eq!(st_authz, StatusCode::OK);
+
+    let req_body = serde_json::json!({
+        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        "client_id": "cli_multi",
+        "device_code": dvc,
+        "instance_agi_id": "agi_race_1"
+    });
+    let ((st1, b1), (st2, b2)) = tokio::join!(
+        send_json(
+            &app1,
+            "POST",
+            "/oauth2/token",
+            None,
+            &[],
+            Some(req_body.clone())
+        ),
+        send_json(&app2, "POST", "/oauth2/token", None, &[], Some(req_body)),
+    );
+    let statuses = [st1, st2];
+    assert_eq!(
+        statuses.iter().filter(|&&s| s == StatusCode::OK).count(),
+        1,
+        "exactly one replica may mint a token: ({st1}: {b1}, {st2}: {b2})"
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|&&s| s == StatusCode::NOT_FOUND)
+            .count(),
+        1,
+        "losing replica must observe consumed device_code: ({st1}: {b1}, {st2}: {b2})"
     );
 
+    // 2) Denial on Replica 2 is visible immediately on Replica 1.
+    let (st_den_dev, den_dev) = send_json(
+        &app1,
+        "POST",
+        "/oauth2/device_authorization",
+        None,
+        &[],
+        Some(serde_json::json!({"client_id": "cli_multi", "scope": "broker:lease"})),
+    )
+    .await;
+    assert_eq!(st_den_dev, StatusCode::OK);
+    let den_dvc = den_dev["device_code"].as_str().expect("dvc").to_owned();
+    let den_usr = den_dev["user_code"].as_str().expect("usr").to_owned();
+    let (st_deny, _) = send_json(
+        &app2,
+        "POST",
+        "/oauth2/device_authorize",
+        auth_tok,
+        &[],
+        Some(serde_json::json!({
+            "user_code": den_usr,
+            "os_username": "alice_local",
+            "idp_subject": "alice@multi.test",
+            "approve": false
+        })),
+    )
+    .await;
+    assert_eq!(st_deny, StatusCode::FORBIDDEN);
+    let (st_poll_denied, poll_denied) = send_json(
+        &app1,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": "cli_multi",
+            "device_code": den_dvc,
+        })),
+    )
+    .await;
+    assert_eq!(st_poll_denied, StatusCode::BAD_REQUEST, "{poll_denied}");
+
+    // 3) Expiry in shared KV is observed immediately by Replica 2 without local cache interference.
+    let (st_exp_dev, exp_dev) = send_json(
+        &app1,
+        "POST",
+        "/oauth2/device_authorization",
+        None,
+        &[],
+        Some(serde_json::json!({"client_id": "cli_multi", "scope": "broker:lease"})),
+    )
+    .await;
+    assert_eq!(st_exp_dev, StatusCode::OK);
+    let exp_dvc = exp_dev["device_code"].as_str().expect("dvc").to_owned();
+    let kv_key = format!("dvc/{exp_dvc}");
+    let mut stored = rep1
+        .kv
+        .get::<super::types::DeviceCodeRecord>("federation.device_codes.v1", &kv_key)
+        .unwrap()
+        .unwrap();
+    stored.value.expires_at = Timestamp::now().as_second().saturating_sub(10);
+    rep1.kv
+        .put(
+            "federation.device_codes.v1",
+            &kv_key,
+            crate::store::kv::Expect::Version(stored.version),
+            &stored.value,
+        )
+        .unwrap();
+    let (st_poll_exp, poll_exp) = send_json(
+        &app2,
+        "POST",
+        "/oauth2/token",
+        None,
+        &[],
+        Some(serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": "cli_multi",
+            "device_code": exp_dvc,
+        })),
+    )
+    .await;
+    assert_eq!(st_poll_exp, StatusCode::BAD_REQUEST, "{poll_exp}");
+}
+
+#[tokio::test]
+async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
+    let default_state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let (acme_app, acme_fed) = acme_router();
+    let acme_state = acme_fed.app.clone();
+
     let (st_scim, _) = send_json(
-        &app,
+        &acme_app,
         "POST",
         "/scim/v2/Users",
         Some("acme-admin"),
@@ -2810,27 +3003,32 @@ async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
     .await;
     assert_eq!(st_scim, StatusCode::CREATED);
 
-    fed.append_audit(
-        "org-acme",
-        "federation.cross_tenant.check",
-        "usr_acme",
-        "Scoped federation check".into(),
-        "tgt-acme".into(),
-    )
-    .await
-    .expect("append_audit");
+    acme_fed
+        .append_audit(
+            "org-acme",
+            "federation.cross_tenant.check",
+            "usr_acme",
+            "Scoped federation check".into(),
+            "tgt-acme".into(),
+        )
+        .await
+        .expect("append_audit");
 
-    let g = state.inner.read().await;
-    let acme_audit = state
+    let g = acme_state.inner.read().await;
+    let acme_audit = acme_state
         .audit_snapshot_for(&g, "org-acme")
         .expect("org-acme audit");
-    let default_audit = state
-        .audit_snapshot_for(&g, crate::auth::DEFAULT_TENANT)
+    let same_store_default = acme_state
+        .audit_snapshot_for(&g, crate::store::organisation_tests::FIXTURE_ID)
         .expect("default audit");
+    let g_default = default_state.inner.read().await;
+    let default_audit = default_state
+        .audit_snapshot_for(&g_default, crate::store::organisation_tests::FIXTURE_ID)
+        .expect("default store audit");
     assert!(
         acme_audit
             .iter()
-            .all(|entry| entry.org_id.as_deref() == Some("org-acme"))
+            .all(|entry| entry.organisation.as_deref() == Some("org-acme"))
     );
     for kind in ["scim.user.provisioned", "federation.cross_tenant.check"] {
         assert!(
@@ -2838,13 +3036,17 @@ async fn federation_multi_org_audit_entries_never_leak_to_default_tenant() {
             "missing `{kind}` in org-acme audit snapshot"
         );
         assert!(
+            !same_store_default.iter().any(|entry| entry.kind == kind),
+            "unexpected `{kind}` leaked into default tenant snapshot"
+        );
+        assert!(
             !default_audit.iter().any(|entry| entry.kind == kind),
-            "unexpected `{kind}` leaked into DEFAULT_TENANT audit snapshot"
+            "unexpected `{kind}` leaked into default store audit snapshot"
         );
     }
     assert!(
         !default_audit
             .iter()
-            .any(|entry| entry.org_id.as_deref() == Some("org-acme"))
+            .any(|entry| entry.organisation.as_deref() == Some("org-acme"))
     );
 }

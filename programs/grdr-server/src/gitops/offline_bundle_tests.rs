@@ -12,9 +12,9 @@ use super::diff::compute_effective_hash;
 use super::offline_bundle::{NS_PENDING_IMPORTS, import_key, parse_org_policy_signers};
 use super::tests::{send_req, test_security};
 use crate::routes;
+use crate::store::organisation_tests::FIXTURE_ID as TENANT;
 use crate::store::{AppState, StorageBackend};
 
-const TENANT: &str = "org-1";
 const EXPORT: &str = "/v1/policy-bundle";
 const IMPORT: &str = "/v1/policy-bundle:import";
 const PACK: &str = "pack-essentials-slice0";

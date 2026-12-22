@@ -1032,7 +1032,7 @@ async fn unplaced_server_checks_auth_first_and_preserves_tokens_challenges_and_k
     let dep_key = h
         .state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            crate::store::organisation_tests::FIXTURE_ID,
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Wave".into(),
                 wave: String::new(),
@@ -1079,7 +1079,7 @@ async fn unplaced_server_checks_auth_first_and_preserves_tokens_challenges_and_k
     assert_eq!(grdr_code(&admin_body), grdr_ports::CODE_KEYS_CONFIG);
     assert_eq!(
         h.state
-            .deployment_keys(crate::auth::DEFAULT_TENANT)
+            .deployment_keys(crate::store::organisation_tests::FIXTURE_ID)
             .expect("keys")[0]
             .used_count,
         0

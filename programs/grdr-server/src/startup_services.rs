@@ -12,13 +12,13 @@ use tracing::{error, info};
 use crate::CODE_STARTUP_AUTH;
 use crate::auth::{SecretToken, ServerSecurityConfig};
 use crate::bff::{Bff, Notice};
-use crate::chat::{ChatCallbackSpec, declared_callbacks};
+use crate::chat::ChatCallbackSpec;
 use crate::pollers::{Poller, PollerSourceSpec};
 use crate::store::AppState;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::bootstrap::OpenedOutbox;
-use crate::store::outbox::store::SharedMetadata;
-use crate::vpa::{VpaInstanceSpec, declared_instances};
+use crate::store::outbox::store::{OrganisationSource, SharedMetadata};
+use crate::vpa::VpaInstanceSpec;
 
 /// The operator's integration files, read, checked and, for vendor hooks and chat callbacks,
 /// loaded into memory, and the delivery store opened, before any port opens, so a malformed
@@ -56,16 +56,18 @@ impl RuntimeServices {
     /// the stuck GitOps operation sweep, support retention and the pollers, and hands back where
     /// to find the bootstrap credential, if one is open.
     pub(crate) fn start(self, state: &AppState) -> Option<Notice> {
+        let live = crate::store::LiveAppState::from_app(state);
         state.start_outbox_delivery(self.outbox.as_ref());
         tokio::spawn(crate::store::tls_pins::run_server_certificate_gate(
-            state.clone(),
+            live.clone(),
         ));
+        state.operator_plane.start_deletion_sweep();
         tokio::spawn(crate::store::operator_ceiling::run_operator_ceiling_sync(
-            state.clone(),
+            live.clone(),
         ));
-        tokio::spawn(crate::routes::gitops::lock_sweep::run_stuck_operation_sweep(state.clone()));
+        tokio::spawn(crate::routes::gitops::lock_sweep::run_stuck_operation_sweep(live.clone()));
         tokio::spawn(crate::store::support_access_audit::run_support_retention(
-            state.clone(),
+            live,
         ));
         if let Some(pollers) = self.pollers {
             pollers.spawn();
@@ -99,17 +101,7 @@ pub(crate) fn build_security_config(
         error!(code = CODE_STARTUP_AUTH, reason = %reason, "Invalid --trusted-proxies entry");
         return Err(ExitCode::FAILURE);
     }
-    if let Err(conflict) = state
-        .role_bindings
-        .bind_principals(principals.by_token_sha256.values())
-    {
-        error!(
-            code = crate::access::CODE_ROLE_BINDING_CONFLICT,
-            %conflict,
-            "Conflicting role bindings"
-        );
-        return Err(ExitCode::FAILURE);
-    }
+    crate::startup::bind_principals(state, &principals)?;
     let operator_cors_origins =
         match parse_allowed_origins("--operator-cors-origins", &opts.operator_cors_origins) {
             Ok(origins) => origins,
@@ -165,7 +157,11 @@ pub(super) fn prepare_integrations_with_shared(
     state: &AppState,
     operator: Option<&Bff>,
     enroll_token: Option<&str>,
-    shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+    shared: Option<(
+        Arc<PostgresRelationalStore>,
+        Arc<dyn SharedMetadata>,
+        OrganisationSource,
+    )>,
 ) -> Result<Integrations, ExitCode> {
     if let Some(operator) = operator
         && operator.check_bootstrap_record().is_err()
@@ -184,9 +180,12 @@ pub(super) fn prepare_integrations_with_shared(
     let poller_sources = state
         .declared_poller_sources()
         .map_err(failed("Invalid poller sources file"))?;
-    let vpa_hooks = declared_instances().map_err(failed("Invalid vendor hook instances file"))?;
-    let chat_callbacks =
-        declared_callbacks().map_err(failed("Invalid chat callback instances file"))?;
+    let vpa_hooks = state
+        .declared_vpa_instances()
+        .map_err(failed("Invalid vendor hook instances file"))?;
+    let chat_callbacks = state
+        .declared_chat_callbacks()
+        .map_err(failed("Invalid chat callback instances file"))?;
     prepare_integrations_with_declarations(
         state,
         IntegrationDeclarations {
@@ -201,7 +200,11 @@ pub(super) fn prepare_integrations_with_shared(
 pub(super) fn prepare_integrations_with_declarations(
     state: &AppState,
     declared: IntegrationDeclarations,
-    shared: Option<(Arc<PostgresRelationalStore>, Arc<dyn SharedMetadata>)>,
+    shared: Option<(
+        Arc<PostgresRelationalStore>,
+        Arc<dyn SharedMetadata>,
+        OrganisationSource,
+    )>,
 ) -> Result<Integrations, ExitCode> {
     let IntegrationDeclarations {
         poller_sources,

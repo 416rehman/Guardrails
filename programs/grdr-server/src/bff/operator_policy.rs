@@ -24,19 +24,24 @@ const DEPLOYMENT_BROWSER_METHODS: &[&str] = &[
 ];
 
 /// The Operator Plane method a browser session asks for, from the method table: every support
-/// access method, so a new one reaches browser sessions with no change here, and the deployment
-/// methods the web app offers.
+/// access method, every organisation lifecycle method, and the deployment methods the web app
+/// offers.
 fn operator_method(path: &str) -> Option<&'static MethodDescriptor> {
-    let support = SUPPORT_ACCESS_METHODS
+    SUPPORT_ACCESS_METHODS
         .iter()
-        .find(|method| method.service == OPERATOR_SERVICE && method.path == path);
-    support.or_else(|| {
-        served_methods().find(|method| {
-            method.service == OPERATOR_SERVICE
-                && method.path == path
-                && DEPLOYMENT_BROWSER_METHODS.contains(&method.method)
+        .find(|method| method.service == OPERATOR_SERVICE && method.path == path)
+        .or_else(|| {
+            grdr_proto::api::operator_organisation::METHODS
+                .iter()
+                .find(|method| method.path == path)
         })
-    })
+        .or_else(|| {
+            served_methods().find(|method| {
+                method.service == OPERATOR_SERVICE
+                    && method.path == path
+                    && DEPLOYMENT_BROWSER_METHODS.contains(&method.method)
+            })
+        })
 }
 
 /// A critical change to deployment settings, which a browser session makes only with a fresh
@@ -155,6 +160,23 @@ mod tests {
                 allows_browser_route(method.path) && is_setting_write(method),
                 "{}",
                 method.method
+            );
+        }
+        for method in grdr_proto::api::operator_organisation::METHODS {
+            assert!(allows_browser_route(method.path), "{}", method.method);
+            assert_eq!(
+                requires_passkey(method.path),
+                is_setting_write(method),
+                "{}",
+                method.method
+            );
+        }
+        for stale in ["Create", "Get", "List", "Suspend", "Delete"] {
+            assert!(
+                !allows_browser_route(&format!(
+                    "/grdr.operator.v1alpha1.OrganisationService/{stale}"
+                )),
+                "{stale}"
             );
         }
         assert!(!allows_browser_route(&path("RunBackupDrill")));

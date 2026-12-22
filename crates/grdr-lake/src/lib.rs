@@ -12,7 +12,9 @@ mod errors;
 mod export_scan;
 mod fence;
 mod flush;
+mod key_slot;
 mod lake_columns;
+mod local_kek;
 mod manifest_verify;
 mod query;
 mod query_build;
@@ -36,9 +38,12 @@ mod segment_filter;
 mod segment_read;
 mod segment_split;
 mod store;
+mod store_events;
 
 pub use export_scan::{ExportScanCursor, ExportScanPage, ExportScanRange};
+pub use local_kek::LocalLakeKek;
 pub use rebuild::LakeRebuildResult;
+pub use retention::catalogue_active_hold_ids;
 pub use store::LakeStore;
 
 #[cfg(test)]

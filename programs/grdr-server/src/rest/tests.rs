@@ -402,7 +402,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         "human-admin".into(),
         PrincipalIdentity {
             principal_id: "alice".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: crate::access::builtin_roles_without_response(),
@@ -413,7 +413,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         "narrow-reader".into(),
         PrincipalIdentity {
             principal_id: "bob".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: vec!["auditor".into()],
@@ -435,7 +435,7 @@ async fn rest_authz_operator_isolation_new_endpoints_redaction_and_non_json_idem
         "agent-tok".into(),
         PrincipalIdentity {
             principal_id: "agent:triage".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: crate::access::builtin_roles_without_response(),
@@ -717,7 +717,7 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         "human-admin".into(),
         PrincipalIdentity {
             principal_id: "alice".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: crate::access::builtin_roles_without_response(),
@@ -728,7 +728,7 @@ async fn rest_ingest_browser_policy_kill_switch_webhook_gitops_and_rule_actions(
         "responder".into(),
         PrincipalIdentity {
             principal_id: "carol".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: vec!["responder".into()],
@@ -959,7 +959,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         "human-admin".into(),
         PrincipalIdentity {
             principal_id: "alice".into(),
-            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: crate::access::builtin_roles_without_response(),
@@ -970,7 +970,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
         "responder".into(),
         PrincipalIdentity {
             principal_id: "carol".into(),
-            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: vec!["responder".into()],
@@ -1120,7 +1120,7 @@ async fn rest_confirmation_bypasses_kill_switch_numeric_release_idempotency_and_
     let set_cookie = bff
         .issue(Account {
             id: "alice".into(),
-            tenant: crate::auth::DEFAULT_TENANT.into(),
+            tenant: crate::store::organisation_tests::FIXTURE_ID.into(),
             roles: crate::access::builtin_roles_without_response(),
         })
         .unwrap()

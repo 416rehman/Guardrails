@@ -17,7 +17,7 @@ use crate::store::rule_tunables::{SetRuleTunableInput, tuned_session_rules};
 use crate::store::surfaces_suppressions::{CreateSuppressionInput, RenewSuppressionInput};
 use crate::store::{AppState, StorageBackend};
 
-const ORG: &str = "org-acme";
+const ORG: &str = crate::store::organisation_tests::FIXTURE_ID;
 const RULE: &str = "grdr.det.core.r04.credential-read";
 const CREDENTIALS: &str = "/home/alice/.aws/credentials";
 const MASS_CHANGE: &str = "grdr.destructive.mass-change";
@@ -135,6 +135,7 @@ async fn suppressed_match_is_counted_on_one_device_and_still_raises_on_another()
                 "host-a",
                 &denied_read("dev-a", n),
                 Timestamp::now(),
+                "acc_responder",
             );
         }
         assert_eq!(
@@ -148,6 +149,7 @@ async fn suppressed_match_is_counted_on_one_device_and_still_raises_on_another()
             "host-b",
             &denied_read("dev-b", 0),
             Timestamp::now(),
+            "acc_responder",
         );
         assert_eq!(
             guard.findings.len(),
@@ -223,6 +225,7 @@ async fn renewal_is_audited_and_removal_raises_findings_again() {
             "host-a",
             &denied_read("dev-a", 9),
             Timestamp::now(),
+            "acc_responder",
         );
         assert_eq!(guard.findings.len(), before + 1);
         let kinds: Vec<&str> = guard.audit.iter().map(|a| a.kind.as_str()).collect();
@@ -430,6 +433,7 @@ async fn round2_enforces_owner_approver_baseline_duplicate_pruning_and_p8_audit(
         "prior approver must not silently carry forward on renewal"
     );
 
+    let mut standalone = state.inner.read().await.clone();
     {
         let mut guard = state.inner.write().await;
         let expired_other = grdr_model::Suppression {
@@ -451,6 +455,7 @@ async fn round2_enforces_owner_approver_baseline_duplicate_pruning_and_p8_audit(
             last_matched_at: None,
             approver_id: None,
         };
+        standalone.respond.suppressions.push(expired_other.clone());
         guard.respond.suppressions.push(expired_other);
         let audit_text: String = guard
             .audit
@@ -462,24 +467,23 @@ async fn round2_enforces_owner_approver_baseline_duplicate_pruning_and_p8_audit(
         assert!(!audit_text.contains("secret-marker-justification"));
         assert!(!audit_text.contains("renew-marker-text"));
     }
-    state
+    let refused = state
         .create_suppression(
             &resp,
             suppression_input(credential_scope("dev-z"), in_days(14)),
         )
         .await
-        .expect("create in ORG");
-    {
-        let guard = state.inner.read().await;
-        assert!(
-            guard
-                .respond
-                .suppressions
-                .iter()
-                .any(|s| s.suppression_id == "sup_other_expired"),
-            "ORG pruning must never delete another tenant's records"
-        );
-    }
+        .expect_err("foreign org suppression must fail closed on Disk persistence");
+    assert_eq!(refused.code, grdr_ports::CODE_TENANT_SCOPE_MISMATCH);
+    super::surfaces_suppressions::prune_expired(&mut standalone, ORG, Timestamp::now());
+    assert!(
+        standalone
+            .respond
+            .suppressions
+            .iter()
+            .any(|s| s.suppression_id == "sup_other_expired"),
+        "ORG pruning must never delete another tenant's records"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -878,6 +882,295 @@ async fn round3_rollback_review_receipt_ref_dup_renew_and_custom_provider_refusa
         .expect_err("non-provider roles refused on provider layer");
     assert_eq!(custom_err.code, CODE_UNAUTHORIZED);
     assert!(custom_err.message.contains("built-in provider policy role"));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn tuning_and_ingest_refuse_foreign_org_and_defer_confirm_audit_mark() {
+    use std::collections::BTreeSet;
+    let (state, dir) = store();
+    let storage = state.storage.as_ref().expect("disk storage");
+
+    let foreign_set = BTreeSet::from(["org-other".to_owned()]);
+    assert_eq!(
+        storage
+            .load_org_suppressions(&foreign_set)
+            .expect_err("foreign suppressions read")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    assert_eq!(
+        storage
+            .load_org_tunables(&foreign_set)
+            .expect_err("foreign tunables read")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    let invalid_set = BTreeSet::from(["bad/org".to_owned()]);
+    assert!(storage.load_org_suppressions(&invalid_set).is_err());
+    let padded_set = BTreeSet::from([format!(" {ORG} ")]);
+    assert_eq!(
+        storage
+            .load_org_suppressions(&padded_set)
+            .expect_err("padded org id must fail exact match")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+
+    let mut bad_data = state.inner.read().await.clone();
+    bad_data.detections.org_tuning_index.insert(ORG.into());
+    bad_data.respond.suppressions.push(grdr_model::Suppression {
+        suppression_id: "sup-should-not-write".into(),
+        org_id: ORG.into(),
+        rule_id: RULE.into(),
+        scope_digest: "cafebabe".into(),
+        owner: "owner@example".into(),
+        justification: "must not partially persist".into(),
+        expires_at: in_days(7),
+        scope: Some(credential_scope("dev-no-write")),
+        created_at: None,
+        renewed_at: None,
+        renewal_count: 0,
+        suppressed_count: 0,
+        last_matched_at: None,
+        approver_id: None,
+    });
+    bad_data
+        .detections
+        .org_tuning_index
+        .insert("org-zzz".into());
+    assert_eq!(
+        storage
+            .persist_org_tuning(&bad_data)
+            .expect_err("foreign tuning index write")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    let own_set = BTreeSet::from([ORG.to_owned()]);
+    assert!(
+        storage
+            .load_org_suppressions(&own_set)
+            .expect("load own suppressions")
+            .is_empty(),
+        "pre-validation must prevent partial writes for self org when a later org fails"
+    );
+
+    let foreign_auth = AuthContext {
+        principal_id: "other@example".into(),
+        tenant_id: "org-other".into(),
+        plane: AuthPlane::Console,
+        kind: PrincipalKind::Person,
+        roles: vec!["responder".into(), "policy-author".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: ConfirmAssertion::ConfirmedIntent,
+    };
+    assert_eq!(
+        state
+            .create_suppression(
+                &foreign_auth,
+                suppression_input(credential_scope("dev-a"), in_days(7)),
+            )
+            .await
+            .expect_err("foreign create_suppression")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    assert_eq!(
+        state
+            .renew_suppression(
+                &foreign_auth,
+                RenewSuppressionInput {
+                    suppression_id: "sup-1".into(),
+                    expires_at: in_days(14),
+                    justification: "nope".into(),
+                    approver_id: None,
+                },
+            )
+            .await
+            .expect_err("foreign renew_suppression")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    assert_eq!(
+        state
+            .delete_suppression(&foreign_auth, "sup-1", None)
+            .await
+            .expect_err("foreign delete_suppression")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    assert_eq!(
+        state
+            .set_rule_tunable(
+                &foreign_auth,
+                SetRuleTunableInput {
+                    rule_id: MASS_CHANGE.into(),
+                    name: "count_threshold".into(),
+                    layer: LayerKind::Org,
+                    scope_id: None,
+                    value: Some(TunableValue::Integer(100)),
+                    locked: false,
+                    reason: None,
+                },
+            )
+            .await
+            .expect_err("foreign set_rule_tunable")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    assert_eq!(
+        state
+            .decide_review_cluster(
+                grdr_proto::api::surfaces::DecideReviewClusterRequest {
+                    id: "rev-1".into(),
+                    decision: "dismiss".into(),
+                    target_mode: None,
+                    note: None,
+                    actor: None,
+                },
+                &foreign_auth,
+            )
+            .await
+            .expect_err("foreign decide_review_cluster")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    assert!(
+        state
+            .list_suppressions("org-other", None, true)
+            .await
+            .is_empty()
+    );
+    assert!(
+        state
+            .list_rule_tunables("org-other", None, None, None)
+            .await
+            .is_empty()
+    );
+    assert!(
+        state
+            .list_review_queue("org-other", "all", "")
+            .await
+            .clusters
+            .is_empty()
+    );
+
+    // Foreign device_orgs entry must reject ingest_observed_attempts and roll back prior items.
+    {
+        let mut guard = state.inner.write().await;
+        guard
+            .respond
+            .device_orgs
+            .insert("dev-foreign".into(), "org-other".into());
+    }
+    let before_attempts = state.inner.read().await.attempts.len();
+    let ok_attempt = grdr_model::ActionAttempt {
+        id: "att-ok".into(),
+        session_id: "ses-ok".into(),
+        device_id: "dev-ok".into(),
+        device_name: "ok".into(),
+        agent_name: "claude-code".into(),
+        action_class: ActionClass::FileRead,
+        control_point: ControlPoint::Hook,
+        target: "/tmp/ok".into(),
+        summary: "ok".into(),
+        timestamp: Timestamp::now(),
+        ..Default::default()
+    };
+    let foreign_attempt = grdr_model::ActionAttempt {
+        id: "att-foreign".into(),
+        session_id: "ses-foreign".into(),
+        device_id: "dev-foreign".into(),
+        device_name: "foreign".into(),
+        agent_name: "claude-code".into(),
+        action_class: ActionClass::FileRead,
+        control_point: ControlPoint::Hook,
+        target: "/tmp/foreign".into(),
+        summary: "foreign".into(),
+        timestamp: Timestamp::now(),
+        ..Default::default()
+    };
+    assert_eq!(
+        state
+            .ingest_observed_attempts("src-1", vec![ok_attempt, foreign_attempt])
+            .await
+            .expect_err("foreign device_orgs ingest")
+            .code,
+        grdr_ports::CODE_TENANT_SCOPE_MISMATCH
+    );
+    assert_eq!(state.inner.read().await.attempts.len(), before_attempts);
+
+    // Confirm audit flag must stay unset if persist_store fails.
+    let audit_flag = crate::auth::ConfirmAuditFlag::default();
+    let failing_auth = AuthContext {
+        principal_id: "responder@acme.example".into(),
+        tenant_id: ORG.into(),
+        plane: AuthPlane::Console,
+        kind: PrincipalKind::Person,
+        roles: vec!["responder".into()],
+        token_scopes: None,
+        sponsor: None,
+        confirmation: ConfirmAssertion::ServerConfirmed {
+            evidence: crate::auth::VerifiedConfirmEvidence {
+                confirm_class: "destructive".into(),
+                nonce_id: Some("n-1".into()),
+                request_digest: "deadbeef".into(),
+                typed_name: None,
+                proof_ref: None,
+                proof_meta: None,
+            },
+            approval_key_registered: false,
+            audit_recorded: audit_flag.clone(),
+        },
+    };
+    let created = state
+        .create_suppression(
+            &responder(),
+            suppression_input(credential_scope("dev-persist-ok"), in_days(7)),
+        )
+        .await
+        .expect("seed suppression for renew/delete fail_persist checks");
+    state
+        .fail_persist
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        state
+            .create_suppression(
+                &failing_auth,
+                suppression_input(credential_scope("dev-persist-fail"), in_days(7)),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .renew_suppression(
+                &failing_auth,
+                RenewSuppressionInput {
+                    suppression_id: created.suppression_id.clone(),
+                    expires_at: in_days(14),
+                    justification: "retry".into(),
+                    approver_id: None,
+                },
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .delete_suppression(&failing_auth, &created.suppression_id, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        !audit_flag.0.load(std::sync::atomic::Ordering::SeqCst),
+        "confirm audit flag must not be marked when persist_store fails"
+    );
+    state
+        .fail_persist
+        .store(false, std::sync::atomic::Ordering::SeqCst);
 
     let _ = std::fs::remove_dir_all(dir);
 }

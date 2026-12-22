@@ -36,10 +36,10 @@ use crate::rpc::{
     AuditedResponse, CollectionPageSpec, PageParams, page_collection_ctx, run_rpc_ctx,
     run_rpc_scoped,
 };
-use crate::store::AppState;
 use crate::store::support_access_ops::OperatorCall;
 use crate::store::support_access_owner::OwnerDecision;
 use crate::store::support_policy::{Caller, CallerKind, SecondFactor};
+use crate::store::{AppState, LiveAppState};
 
 const SUPPORT_SVC: &str = "/grdr.api.tenancy.v1alpha1.SupportAccessService/";
 const OPERATOR_SVC: &str = "/grdr.operator.v1alpha1.OperatorService/";
@@ -77,7 +77,7 @@ pub async fn list_active_support_access(
         state,
         request,
         |state, auth, _req: ListActiveSupportAccessRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let response = state.list_active_support_access(&auth).await?;
             Ok((response, None))
         },
@@ -94,7 +94,7 @@ pub async fn list_support_access(
         state,
         request,
         |state, auth, _req: ListSupportAccessRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             Ok((state.list_support_access(&auth).await?, None))
         },
     )
@@ -108,7 +108,7 @@ async fn decide(
     grant_id: &str,
     decision: OwnerDecision,
 ) -> Result<SupportGrant, ApiError> {
-    require_tenant_console(auth)?;
+    require_tenant_console(state, auth)?;
     state
         .decide_support_access(auth, caller, grant_id, decision)
         .await
@@ -176,7 +176,7 @@ pub async fn update_support_access_settings(
         state,
         request,
         move |state, auth, req: UpdateSupportAccessSettingsRequest| async move {
-            require_tenant_console(&auth)?;
+            require_tenant_console(&state, &auth)?;
             let break_glass_allowed = state
                 .update_support_access_settings(&auth, caller, req.break_glass_allowed)
                 .await?;
@@ -192,15 +192,16 @@ pub async fn update_support_access_settings(
 }
 
 pub async fn request_support_access(
-    State(state): State<AppState>,
+    State(live): State<LiveAppState>,
     request: Request<Body>,
 ) -> Response {
     let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/RequestSupportAccess",
-        state,
+        live,
         request,
-        move |state, auth, req: RequestSupportAccessRequest| async move {
+        move |live, auth, req: RequestSupportAccessRequest| async move {
+            let state = live.resolve().await?;
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -213,15 +214,16 @@ pub async fn request_support_access(
 }
 
 pub async fn approve_break_glass(
-    State(state): State<AppState>,
+    State(live): State<LiveAppState>,
     request: Request<Body>,
 ) -> Response {
     let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/ApproveBreakGlass",
-        state,
+        live,
         request,
-        move |state, auth, req: ApproveBreakGlassRequest| async move {
+        move |live, auth, req: ApproveBreakGlassRequest| async move {
+            let state = live.resolve().await?;
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -233,13 +235,17 @@ pub async fn approve_break_glass(
     .await
 }
 
-pub async fn end_support_access(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn end_support_access(
+    State(live): State<LiveAppState>,
+    request: Request<Body>,
+) -> Response {
     let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/EndSupportAccess",
-        state,
+        live,
         request,
-        move |state, auth, req: EndSupportAccessRequest| async move {
+        move |live, auth, req: EndSupportAccessRequest| async move {
+            let state = live.resolve().await?;
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -251,13 +257,17 @@ pub async fn end_support_access(State(state): State<AppState>, request: Request<
     .await
 }
 
-pub async fn revoke_break_glass(State(state): State<AppState>, request: Request<Body>) -> Response {
+pub async fn revoke_break_glass(
+    State(live): State<LiveAppState>,
+    request: Request<Body>,
+) -> Response {
     let caller = caller_of(&request);
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/RevokeBreakGlass",
-        state,
+        live,
         request,
-        move |state, auth, req: RevokeBreakGlassRequest| async move {
+        move |live, auth, req: RevokeBreakGlassRequest| async move {
+            let state = live.resolve().await?;
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -270,14 +280,15 @@ pub async fn revoke_break_glass(State(state): State<AppState>, request: Request<
 }
 
 pub async fn list_support_grants(
-    State(state): State<AppState>,
+    State(live): State<LiveAppState>,
     request: Request<Body>,
 ) -> Response {
     run_rpc_ctx(
         "/grdr.operator.v1alpha1.OperatorService/ListSupportGrants",
-        state,
+        live,
         request,
-        |state, auth, _req: ListSupportGrantsRequest| async move {
+        |live, auth, _req: ListSupportGrantsRequest| async move {
+            let state = live.resolve().await?;
             Ok((state.list_support_grants(&auth).await?, None))
         },
     )
@@ -285,15 +296,16 @@ pub async fn list_support_grants(
 }
 
 pub async fn get_organisation_overview(
-    State(state): State<AppState>,
+    State(live): State<LiveAppState>,
     request: Request<Body>,
 ) -> Response {
     let caller = caller_of(&request);
     run_rpc_scoped(
         "/grdr.operator.v1alpha1.OperatorService/GetOrganisationOverview",
-        state,
+        live,
         request,
-        move |state, auth, req: GetOrganisationOverviewRequest| async move {
+        move |live, auth, req: GetOrganisationOverviewRequest| async move {
+            let state = live.resolve().await?;
             let call = OperatorCall {
                 auth: &auth,
                 caller,
@@ -305,7 +317,7 @@ pub async fn get_organisation_overview(
             };
             let rev =
                 crate::rpc::revision_for_ctx(&state, &scoped, CollectionKind::Overview, "overview");
-            let overview = state.overview(&org).await;
+            let overview = state.support_overview_for(&org).await?;
             let audit_state = state.clone();
             Ok(AuditedResponse {
                 response: organisation_overview_to_proto(&overview, Some(rev.clone())),
@@ -323,25 +335,23 @@ pub async fn get_organisation_overview(
 }
 
 pub async fn list_organisation_audit_events(
-    State(state): State<AppState>,
+    State(live): State<LiveAppState>,
     request: Request<Body>,
 ) -> Response {
     let caller = caller_of(&request);
     run_rpc_scoped(
         "/grdr.operator.v1alpha1.OperatorService/ListOrganisationAuditEvents",
-        state,
+        live,
         request,
-        move |state, auth, req: ListOrganisationAuditEventsRequest| async move {
+        move |live, auth, req: ListOrganisationAuditEventsRequest| async move {
+            let state = live.resolve().await?;
             let call = OperatorCall {
                 auth: &auth,
                 caller,
             };
             let (org, prepared) = state.prepare_support_read(call, &req.grant_id)?;
             state.prune_support_retention().await;
-            let entries = {
-                let data = state.inner.read().await;
-                state.audit_snapshot_for(&data, &org)?
-            };
+            let entries = state.support_audit_snapshot_for(&org).await?;
             let scoped = AuthContext {
                 tenant_id: org.clone(),
                 ..auth.clone()
@@ -413,7 +423,7 @@ pub(crate) fn console_routes() -> Router<AppState> {
 }
 
 /// Operator RPC paths, mounted on the Operator listener only.
-pub(crate) fn operator_routes() -> Router<AppState> {
+pub(crate) fn operator_routes() -> Router<LiveAppState> {
     Router::new()
         .route(
             &format!("{OPERATOR_SVC}RequestSupportAccess"),

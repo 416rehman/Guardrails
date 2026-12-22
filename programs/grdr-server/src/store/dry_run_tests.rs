@@ -8,9 +8,10 @@ use grdr_model::{
 use serde_json::Value;
 
 use super::{AppState, StorageBackend};
-use crate::auth::{ApprovalProofMeta, DEFAULT_TENANT};
+use crate::auth::ApprovalProofMeta;
 use crate::routes::gitops::diff::compute_policy_diff;
 use crate::routes::gitops::types::PolicyChangeOp;
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 
 const SESSION: &str = "sess-dry-1";
 const DEVICE: &str = "dev-dry-1";
@@ -43,7 +44,7 @@ async fn everything_stored(state: &AppState) -> Value {
 async fn state_with_open_approval() -> AppState {
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
     let receipt = state
-        .evaluate_and_record(real_secret_read())
+        .evaluate_and_record(real_secret_read(), "requester")
         .await
         .expect("real evaluation");
     assert_eq!(receipt.verdict, Verdict::StepUp);
@@ -60,7 +61,6 @@ async fn approve_once(state: &AppState, approval_id: &str) {
                 approve: true,
                 scope: Some(GrantScope::Once),
                 note: None,
-                actor: None,
             },
             "tester",
             Some(ApprovalProofMeta {
@@ -144,7 +144,7 @@ async fn a_dry_run_reports_a_single_use_grant_and_leaves_it_unspent() {
     );
 
     let real = state
-        .evaluate_and_record(real_secret_read())
+        .evaluate_and_record(real_secret_read(), "requester")
         .await
         .expect("real evaluation after the dry run");
     assert_eq!(
@@ -254,7 +254,7 @@ async fn a_real_evaluation_without_its_device_is_refused() {
 
     assert!(
         state
-            .evaluate_and_record(read_secret(None, None))
+            .evaluate_and_record(read_secret(None, None), "tester")
             .await
             .is_err()
     );
@@ -299,16 +299,26 @@ async fn a_dry_run_skips_unassigned_records_for_non_default_org_and_shared_outbo
         guard.respond.device_orgs.remove(DEVICE);
     }
 
-    let other_org = state
+    let other_org_err = state
         .evaluate_dry_run("org-other", read_secret(Some(SESSION), Some(DEVICE)), None)
         .await
-        .expect("dry run");
-    assert_eq!(other_org.verdict, Verdict::StepUp);
-    assert!(other_org.grant_id.is_none());
+        .expect_err("foreign organisation dry run refused");
+    assert_eq!(other_org_err.code, grdr_ports::CODE_TENANT_SCOPE_MISMATCH);
+
+    let other_local = super::org_owns_record(
+        &*state.inner.read().await,
+        "org-other",
+        state.org_id().as_str(),
+        SESSION,
+        DEVICE,
+        true,
+    );
+    assert!(!other_local);
 
     let shared_local = super::org_owns_record(
         &*state.inner.read().await,
         DEFAULT_TENANT,
+        state.org_id().as_str(),
         SESSION,
         DEVICE,
         false,
@@ -359,11 +369,11 @@ async fn oversized_dry_run_fields_are_refused() {
 async fn into_attempt_rejects_dry_prefix_and_trims_identifiers() {
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
     let reserved = read_secret(Some(" dry_123 "), Some(DEVICE));
-    assert!(state.evaluate_and_record(reserved).await.is_err());
+    assert!(state.evaluate_and_record(reserved, "tester").await.is_err());
 
     let trimmed = read_secret(Some("  sess-trim  "), Some("  dev-trim  "));
     let receipt = state
-        .evaluate_and_record(trimmed)
+        .evaluate_and_record(trimmed, "tester")
         .await
         .expect("trimmed real eval");
     assert_eq!(receipt.session_id, "sess-trim");

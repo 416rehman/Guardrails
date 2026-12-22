@@ -25,10 +25,10 @@ use grdr_strings::sanitize_untrusted_text as sanitize_inert_text;
 use crate::auth::AuthContext;
 use crate::connect_error::{ApiError, ApiErrorInner, ConnectCode};
 
-use super::AppState;
 use super::kv::Expect;
 use super::operator_realm::seed::{TargetProbe, target_spec, unchecked_target};
 use super::operator_realm::{OperatorAuditSpec, OperatorPrecondition, operator_state_revision};
+use super::operator_state::OperatorPlaneState;
 use super::surfaces_operator_helpers::validate_operator_text_len;
 use super::surfaces_types::{
     BackupDrillStateRecord, DrillLifecycle, OperatorGovernanceState, TargetHealthLifecycle,
@@ -39,7 +39,7 @@ const CODE_RESTORE_DRILL_UNAVAILABLE: &str = "GRDR-OPERATOR-0002";
 const SNAPSHOT_DOMAIN: &str = "grdr.operator.backup-drill.v1";
 const KEY_HEALTH_PROBE: &str = "probe";
 const DEFAULT_DRILL_NOTE: &str =
-    "Metadata check: operator records, audit ledger and event lake manifest";
+    "Metadata check: operator records, audit ledger and object store root";
 
 /// What a backup drill checked. Every input is metadata: no tenant content is read.
 struct BackupCheck {
@@ -49,7 +49,7 @@ struct BackupCheck {
     passed: bool,
 }
 
-impl AppState {
+impl OperatorPlaneState {
     pub async fn run_upgrade_preflight(
         &self,
         target_version: &str,
@@ -77,8 +77,8 @@ impl AppState {
         let inputs = self.preflight_inputs().await?;
 
         let mutated = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
+            .realm
+            .mutate_with_audit(&self.kv, precondition, |op| {
                 let (matrix, overall) = compute_compat_matrix(op, &trimmed, &inputs)?;
                 op.target_upgrade_version = trimmed.clone();
                 let spec = OperatorAuditSpec {
@@ -141,8 +141,8 @@ impl AppState {
         });
 
         let mutated = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
+            .realm
+            .mutate_with_audit(&self.kv, precondition, |op| {
                 if !op.targets.iter().any(|t| t.id == spec.id) {
                     op.targets.push(unchecked_target(spec));
                 }
@@ -197,30 +197,24 @@ impl AppState {
                 .map(|history| format!("{} audit entries verified", history.len()))
                 .map_err(|e| e.message),
             TargetProbe::ObjectStore => self.probe_object_store(),
-            TargetProbe::EventLake => match &self.storage {
-                None => Ok("No event lake: this server keeps data in memory only".to_owned()),
-                Some(_) => match self.lake_manifest() {
-                    Ok(Some(manifest)) => Ok(format!(
-                        "Lake manifest {} lists {} segments",
-                        manifest.manifest_seq,
-                        manifest.entries.len()
-                    )),
-                    Ok(None) => Ok("Lake reachable; no segments committed yet".to_owned()),
-                    Err(e) => Err(format!("Lake manifest could not be read: {}", e.message)),
-                },
+            TargetProbe::EventLake => match self.tenant_port() {
+                Ok(port) => port
+                    .event_lake_probe()
+                    .await
+                    .unwrap_or_else(|e| Err(e.message)),
+                Err(e) => Err(format!("Event lake could not be reached: {}", e.message)),
             },
             TargetProbe::TelemetryExporter => {
-                let guard = self.inner.read().await;
-                let enabled = guard
-                    .operator_ceiling()
-                    .telemetry_export(guard.otlp_config.enabled);
-                let collectors = guard.otlp_config.downstream_targets.len();
-                if !enabled {
-                    Err("Telemetry export is turned off".to_owned())
-                } else if collectors == 0 {
-                    Err("Telemetry export is on but no collector is configured".to_owned())
+                if self.ceiling().telemetry_export(true) {
+                    Ok(
+                        "Telemetry export is allowed; each organisation sets its own collectors"
+                            .to_owned(),
+                    )
                 } else {
-                    Ok(format!("Exporting to {collectors} collectors"))
+                    Err(
+                        "Telemetry export is turned off by the applied operator revision"
+                            .to_owned(),
+                    )
                 }
             }
         }
@@ -229,7 +223,7 @@ impl AppState {
     /// Writes, reads back and removes a scratch record in the operator store.
     fn probe_operator_store(&self) -> Result<String, String> {
         let token = format!("probe-{}", Uuid::now_v7().simple());
-        let kv = &self.operator_kv;
+        let kv = &self.kv;
         kv.put(OPERATOR_HEALTH, KEY_HEALTH_PROBE, Expect::Any, &token)
             .map_err(|_| "The operator store refused a write".to_owned())?;
         let read_back = kv.get::<String>(OPERATOR_HEALTH, KEY_HEALTH_PROBE);
@@ -243,16 +237,23 @@ impl AppState {
         }
     }
 
-    /// Writes and removes a scratch file in the object store folder, so a missing, read-only or
-    /// full folder shows as degraded.
+    /// Writes and removes a scratch file in the object store root, so a missing, read-only or
+    /// full directory shows as degraded without reading any organisation's objects.
     fn probe_object_store(&self) -> Result<String, String> {
-        let Some(storage) = &self.storage else {
-            return Ok("No object store: this server keeps data in memory only".to_owned());
+        let Some(root) = self.object_store_root() else {
+            return Ok(match &self.backend {
+                super::StorageBackend::Ha {
+                    lake: grdr_server_config::ClusterLake::S3(_),
+                    ..
+                }
+                | super::StorageBackend::Distributed {
+                    lake: grdr_server_config::ClusterLake::S3(_),
+                    ..
+                } => "Object store is an S3 bucket; startup data-plane probe passed".to_owned(),
+                _ => "No object store: this server keeps data in memory only".to_owned(),
+            });
         };
-        let Some(dir) = storage.blobs_dir() else {
-            return Ok("Object store is an S3 bucket; startup data-plane probe passed".to_owned());
-        };
-        let scratch = dir.join(format!(".probe-{}", Uuid::now_v7().simple()));
+        let scratch = root.join(format!(".probe-{}", Uuid::now_v7().simple()));
         std::fs::write(&scratch, KEY_HEALTH_PROBE)
             .map_err(|err| format!("The object store folder is not writable: {err}"))?;
         std::fs::remove_file(&scratch)
@@ -261,9 +262,9 @@ impl AppState {
     }
 
     /// Checks backup metadata: the operator records serialise and parse, the operator audit
-    /// ledger verifies, the operator store round-trips and the event lake manifest loads.
+    /// ledger verifies, the operator store round-trips and the object store root is reachable.
     fn check_backup_metadata(&self) -> BackupCheck {
-        let governance = self.operator_realm.snapshot_governance(&self.operator_kv);
+        let governance = self.realm.snapshot_governance(&self.kv);
         let governance_bytes = governance
             .as_ref()
             .ok()
@@ -271,18 +272,14 @@ impl AppState {
         let governance_ok = governance_bytes
             .as_deref()
             .is_some_and(|b| serde_json::from_slice::<OperatorGovernanceState>(b).is_ok());
-        let ledger = self.operator_realm.verified_history(&self.operator_kv);
+        let ledger = self.realm.verified_history(&self.kv);
         let ledger_head = ledger
             .as_ref()
             .ok()
             .and_then(|history| history.first())
             .map(|newest| (newest.chain_digest.clone(), newest.seq));
         let store_ok = self.probe_operator_store().is_ok();
-        let manifest = match &self.storage {
-            None => Ok(None),
-            Some(_) => self.lake_manifest(),
-        };
-        let manifest_ref = manifest.as_ref().ok().and_then(|m| m.as_ref());
+        let objects_ok = self.probe_object_store().is_ok();
 
         let governance_records = governance.as_ref().map_or(0, |(_, gov)| {
             gov.revisions
@@ -290,21 +287,17 @@ impl AppState {
                 .saturating_add(gov.targets.len())
                 .saturating_add(gov.drills.len())
         });
-        let lake_segments = manifest_ref.map_or(0, |m| m.entries.len());
-        let total = u64::try_from(governance_records.saturating_add(lake_segments))
+        let total = u64::try_from(governance_records)
             .unwrap_or(u64::MAX)
             .saturating_add(
                 ledger
                     .as_ref()
                     .map_or(0, |l| u64::try_from(l.len()).unwrap_or(u64::MAX)),
             );
-        let checks = [governance_ok, ledger.is_ok(), store_ok, manifest.is_ok()];
-        let digest_input = serde_json::to_vec(&(
-            governance_bytes.as_deref().map(sha256_hex),
-            ledger_head,
-            manifest_ref.map(|m| (m.manifest_seq, m.manifest_digest.clone())),
-        ))
-        .unwrap_or_default();
+        let checks = [governance_ok, ledger.is_ok(), store_ok, objects_ok];
+        let digest_input =
+            serde_json::to_vec(&(governance_bytes.as_deref().map(sha256_hex), ledger_head))
+                .unwrap_or_default();
         BackupCheck {
             snapshot_digest: domain_sha256_hex(SNAPSHOT_DOMAIN, &digest_input),
             record_count: u32::try_from(total).unwrap_or(u32::MAX),
@@ -353,8 +346,8 @@ impl AppState {
         });
 
         let mutated = self
-            .operator_realm
-            .mutate_with_audit(&self.operator_kv, precondition, |op| {
+            .realm
+            .mutate_with_audit(&self.kv, precondition, |op| {
                 let rec = BackupDrillStateRecord {
                     drill_id: format!("drill_{}", Uuid::now_v7().simple()),
                     kind: "backup".to_owned(),

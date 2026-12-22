@@ -36,7 +36,9 @@ use crate::store::surfaces_respond_playbooks::{
     SoarPlaybookSpec, StepJournalStatus, import_cacao_playbook,
 };
 use crate::store::surfaces_respond_soar_sup::{PromotePlaybookRequest, RunPlaybookRequest};
-use crate::store::surfaces_respond_store::{load_persisted_respond, save_persisted_respond};
+use crate::store::surfaces_respond_store::{
+    load_persisted_respond_for_org, save_persisted_respond_for_org,
+};
 use crate::store::surfaces_respond_webauthn::{
     ApproverAttestationStatus, ApproverRole, ApproverRosterEntry, ApproverRosterState,
     WebAuthnStepUpAssertion,
@@ -158,6 +160,8 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
         ProfileKind::Embedded,
         StorageBackend::Disk(dir.path().to_path_buf()),
         false,
+        Some("Test organisation".into()),
+        None,
     )
     .expect("init store");
 
@@ -292,6 +296,8 @@ async fn w3_4_persisted_kill_switch_webauthn_rosters_provider_caps_and_containme
         ProfileKind::Embedded,
         StorageBackend::Disk(dir.path().to_path_buf()),
         false,
+        Some("Test organisation".into()),
+        None,
     )
     .expect("reopen from disk");
     assert!(
@@ -583,22 +589,27 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         state_dir: shared_dir.path().join("node-b"),
     };
     let cluster_kp = SigningKeypair::generate().unwrap();
+    let ha_org = app.org_id().clone();
     {
         let guard = app.inner.read().await;
-        save_persisted_respond(&ha_a, &cluster_kp, &guard.respond)
+        save_persisted_respond_for_org(&ha_a, &ha_org, &cluster_kp, &guard.respond)
             .expect("save to shared HA store");
     }
-    let loaded_b = load_persisted_respond(&ha_b, &cluster_kp)
+    let loaded_b = load_persisted_respond_for_org(&ha_b, &ha_org, &cluster_kp)
         .expect("node B reads shared HA object store")
         .expect("present");
     assert_eq!(loaded_b.response_actions.len(), 5);
     std::fs::write(
-        shared_dir.path().join("respond-ops.json"),
+        shared_dir
+            .path()
+            .join("respond-ops")
+            .join(format!("org={}", ha_org.as_str()))
+            .join("respond-ops.json"),
         b"tampered-bytes",
     )
     .unwrap();
     assert!(
-        load_persisted_respond(&ha_b, &cluster_kp).is_err(),
+        load_persisted_respond_for_org(&ha_b, &ha_org, &cluster_kp).is_err(),
         "tampered respond-ops.json must fail closed"
     );
 
@@ -608,6 +619,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         let mut guard = app.inner.write().await;
         for i in 0..100_u32 {
             let f = Finding {
+                organisation: None,
                 id: format!("f-{i}"),
                 session_id: format!("sess-{i}"),
                 device_id: "dev-1".into(),
@@ -630,6 +642,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
         }
         // Historical finding 48h ago in org-1 -> retro page_eligible must be false!
         let old_f = Finding {
+            organisation: None,
             id: "f-old".into(),
             session_id: "sess-old".into(),
             device_id: "dev-1".into(),
@@ -660,6 +673,7 @@ async fn w3_4_adversarial_provider_cap_ha_store_tamper_hunts_suppressions_and_so
 
         // Cross-tenant attempt/receipt/finding owned by org-2 -> MUST NOT leak to org-1 hunts!
         let other_f = Finding {
+            organisation: None,
             id: "f-org2".into(),
             session_id: "sess-org2".into(),
             device_id: "dev-org2".into(),
@@ -1142,6 +1156,8 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
         ProfileKind::Embedded,
         StorageBackend::Disk(dir.path().to_path_buf()),
         false,
+        Some("Test organisation".into()),
+        None,
     )
     .expect("disk init validates respond even when respond-ops.json absent");
 
@@ -1437,6 +1453,7 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
     {
         let mut guard = app.inner.write().await;
         let resolved = Finding {
+            organisation: None,
             id: "f-res".into(),
             session_id: "s-t1".into(),
             device_id: "d-t1".into(),
@@ -1459,11 +1476,13 @@ async fn w3_4_pass3_adversarial_b1_b2_h4_h5_invariants() {
                 .is_none()
         );
         let open1 = Finding {
+            organisation: None,
             id: "f-o1".into(),
             lifecycle: FindingLifecycle::Open,
             ..resolved.clone()
         };
         let open2 = Finding {
+            organisation: None,
             id: "f-o2".into(),
             session_id: "s-t2".into(),
             lifecycle: FindingLifecycle::Open,
@@ -1504,7 +1523,7 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
 
     use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 
-    let app = AppState::init(StorageBackend::Memory, false).expect("init store");
+    let app = crate::store::organisation_tests::tenant_with_id("Acme", "usr_acme", "org-acme");
     let mut rx = app.live_tx.subscribe();
 
     let kp1 = SigningKeypair::generate().expect("kp1");
@@ -1585,12 +1604,12 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
         .audit_snapshot_for(&guard, "org-acme")
         .expect("acme audit");
     let default_audit = app
-        .audit_snapshot_for(&guard, crate::auth::DEFAULT_TENANT)
+        .audit_snapshot_for(&guard, super::organisation_tests::FIXTURE_ID)
         .expect("default audit");
     assert!(
         acme_audit
             .iter()
-            .all(|a| a.org_id.as_deref() == Some("org-acme"))
+            .all(|a| a.organisation.as_deref() == Some("org-acme"))
     );
     for kind in [
         "roster.updated",
@@ -1609,6 +1628,6 @@ async fn tenant_live_events_isolate_kill_privacy_and_first_run() {
     assert!(
         !default_audit
             .iter()
-            .any(|a| a.org_id.as_deref() == Some("org-acme"))
+            .any(|a| a.organisation.as_deref() == Some("org-acme"))
     );
 }

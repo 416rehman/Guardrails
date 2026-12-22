@@ -695,7 +695,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
 
     let key = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            state.org_id().as_str(),
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Typed key".into(),
                 wave: String::new(),
@@ -988,7 +988,9 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     assert_eq!(st_pol, StatusCode::OK, "{body_pol}");
     {
         let mut g = state.inner.write().await;
-        let comp = g.compliance_mut(crate::auth::DEFAULT_TENANT).unwrap();
+        let comp = g
+            .compliance_mut(crate::store::organisation_tests::FIXTURE_ID)
+            .unwrap();
         comp.co_approver_group = vec!["council-rep@acme.example".into()];
     }
 
@@ -1233,7 +1235,9 @@ async fn quorum_requires_two_distinct_passkey_principals_and_enforces_works_coun
     // Update co_approver_group so bob/dave/carol succeed.
     {
         let mut g = state.inner.write().await;
-        let comp = g.compliance_mut(crate::auth::DEFAULT_TENANT).unwrap();
+        let comp = g
+            .compliance_mut(crate::store::organisation_tests::FIXTURE_ID)
+            .unwrap();
         comp.co_approver_group.push("carol@acme.example".into());
     }
     let app_reid_bytes = serde_json::to_vec(&ApproveReidentificationRequest {
@@ -1595,7 +1599,14 @@ async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() 
         },
     );
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let (console, operator) = routers(state, sec);
+    let mut state_beta = crate::store::organisation_tests::tenant_with_id(
+        "Beta",
+        "mallory@beta.example",
+        "org-beta",
+    );
+    state_beta.kv = state.kv.clone();
+    let (console, operator) = routers(state, sec.clone());
+    let console_beta = routes::build_console_router_with_security(state_beta, None, sec);
 
     // Quorum preview succeeds without step-up proofs (nonce: null, confirm_class: "quorum").
     let approve_body = serde_json::to_vec(&ApproveLegalHoldRequest {
@@ -1663,7 +1674,7 @@ async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() 
 
     // Cross-tenant nonce rejection: tenant B nonce rejected when used by tenant A (and vice versa).
     let (st_cross_tenant, _, body_cross) = send_raw(
-        &console,
+        &console_beta,
         Method::POST,
         CREATE_KEY,
         &[
@@ -2150,13 +2161,14 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
     let (console, _) = routers(state.clone(), sec);
     let auth = format!("Bearer {ADMIN_TOK}");
 
-    // Seed a pending approval via VerdictService/Evaluate.
+    // Seed a pending approval via VerdictService/Evaluate from another principal.
+    let initiator_auth = format!("Bearer {OTHER_USER_TOK}");
     let (st_eval, _, eval_val) = send_raw(
         &console,
         Method::POST,
         "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
         &[
-            ("authorization", &auth),
+            ("authorization", &initiator_auth),
             ("content-type", "application/json"),
             ("connect-protocol-version", "1"),
         ],
@@ -2199,7 +2211,7 @@ async fn decide_approval_uses_authenticated_principal_and_isolates_concurrent_au
                 actor: "concurrent-worker".into(),
                 summary: "Concurrent background event".into(),
                 target: "background".into(),
-                org_id: None,
+                organisation: None,
                 policy_change: None,
             },
         );

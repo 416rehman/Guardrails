@@ -12,7 +12,7 @@ use grdr_proto::api::operator_support::RequestSupportAccessRequest;
 use grdr_proto::api::support_access::SupportGrant;
 use jiff::{SignedDuration, Timestamp};
 
-use crate::auth::{AuthContext, DEFAULT_TENANT};
+use crate::auth::AuthContext;
 use crate::connect_error::ApiError;
 
 use super::AppState;
@@ -64,8 +64,8 @@ pub(super) struct Planned {
 impl AppState {
     /// The organisation this server's store holds. A grant reaches records only when it names
     /// this organisation; the support base policy checks that on every read.
-    pub(crate) fn served_organisation(&self) -> &'static str {
-        DEFAULT_TENANT
+    pub(crate) fn served_organisation(&self) -> &str {
+        self.org_id().as_str()
     }
 
     /// Commits a grant change according to its `CommitEffect`. A grant changed since it was read
@@ -93,7 +93,7 @@ impl AppState {
             .record_operator_audit(actor, &change.kind, &text, &grant.id)
             .await?;
         if let Some(verb) = change.notice
-            && let Err(err) = self.raise_break_glass_notice(grant, verb).await
+            && let Err(err) = self.raise_break_glass_notice_for(grant, verb).await
         {
             self.record_operator_abort(&operator).await;
             return Err(err.into());
@@ -141,7 +141,7 @@ impl AppState {
             &grant.id,
             format!("{text}; operator record {}", operator.id),
         );
-        if let Err(err) = self.append_support_audit(copy).await {
+        if let Err(err) = self.append_support_audit_for(&grant.org_id, copy).await {
             if restore_grant(kv, &written, change.stored.map(|s| &s.record)).is_ok() {
                 self.undo_fail_closed_prefix(grant, change.notice, &operator)
                     .await;
@@ -163,13 +163,7 @@ impl AppState {
             return Err(err.into());
         }
         change.auth.mark_confirm_audit_recorded();
-        self.emit_live(
-            &grant.org_id,
-            crate::access::perm::OVERVIEW_READ,
-            LIVE_TOPIC,
-            text,
-            None,
-        );
+        self.emit_support_live_for(&grant.org_id, LIVE_TOPIC, text);
         Ok(Some(change.next))
     }
 
@@ -189,7 +183,7 @@ impl AppState {
             return;
         }
         if let Some(verb) = change.notice {
-            self.withdraw_break_glass_notice(grant, verb).await;
+            self.withdraw_break_glass_notice_for(grant, verb).await;
         }
         self.queue_pending_org_audit(
             &grant.org_id,
@@ -208,7 +202,7 @@ impl AppState {
         operator: &OperatorAuditRecord,
     ) {
         if let Some(verb) = notice {
-            self.withdraw_break_glass_notice(grant, verb).await;
+            self.withdraw_break_glass_notice_for(grant, verb).await;
         }
         self.record_operator_abort(operator).await;
     }
@@ -239,13 +233,7 @@ impl AppState {
             .await;
         change.auth.mark_confirm_audit_recorded();
         if both_logged {
-            self.emit_live(
-                &grant.org_id,
-                crate::access::perm::OVERVIEW_READ,
-                LIVE_TOPIC,
-                text,
-                None,
-            );
+            self.emit_support_live_for(&grant.org_id, LIVE_TOPIC, text);
         }
         Ok(Some(change.next))
     }
@@ -291,10 +279,11 @@ impl AppState {
         let auth = call.auth;
         require_named_operator(auth)?;
         let limits = &self.limits.server.operator;
+        let target_org = self.resolve_support_organisation(&req.org_id)?;
         let new = validate_request(
             limits,
-            self.served_organisation(),
-            &req.org_id,
+            target_org.as_str(),
+            target_org.as_str(),
             &req.kind,
             &req.ticket_ref,
             &req.reason,

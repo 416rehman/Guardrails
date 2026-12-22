@@ -15,7 +15,6 @@ use super::rule_tunables::tuned_session_rules;
 use super::surfaces_holds::push_compliance_audit;
 use super::surfaces_suppressions::finding_is_suppressed;
 use super::{AppState, MAX_RETAINED_EVENTS};
-use crate::auth::DEFAULT_TENANT;
 
 const OBSERVED_TITLE_PREFIX: &str = "Observed: ";
 
@@ -34,10 +33,17 @@ impl AppState {
         source_id: &str,
         attempts: Vec<ActionAttempt>,
     ) -> Result<usize, CodedError> {
+        let server_org = self.org_id().as_str();
         let mut recorded = 0_usize;
         for group in attempts.chunks(MAX_RETAINED_EVENTS) {
             let now = Timestamp::now();
             let mut guard = self.inner.write().await;
+            let prev_suppressions = guard.respond.suppressions.clone();
+            let prev_findings = guard.findings.clone();
+            let prev_attempts = guard.attempts.clone();
+            let prev_receipts = guard.receipts.clone();
+            let prev_retained = guard.retained.clone();
+            let prev_audit = guard.audit.clone();
             let mut known: BTreeSet<String> = guard.attempts.iter().map(|a| a.id.clone()).collect();
             let mut sessions = session::replay_session_states(&guard.attempts, &guard.receipts);
             let mut taken = 0_usize;
@@ -46,13 +52,26 @@ impl AppState {
                 if !known.insert(attempt.id.clone()) {
                     continue;
                 }
+                let org_id =
+                    guard.org_for_record(&attempt.session_id, &attempt.device_id, server_org);
+                if org_id != server_org {
+                    guard.respond.suppressions = prev_suppressions;
+                    guard.findings = prev_findings;
+                    guard.attempts = prev_attempts;
+                    guard.receipts = prev_receipts;
+                    guard.retained = prev_retained;
+                    guard.audit = prev_audit;
+                    return Err(CodedError::new(
+                        grdr_ports::CODE_TENANT_SCOPE_MISMATCH,
+                        "Observed attempt belongs to a different organisation.",
+                        "Ingest attempts only into the owning organisation's store.",
+                    ));
+                }
+                let org_id = org_id.to_owned();
                 let mut state = sessions
                     .remove(&attempt.session_id)
                     .unwrap_or_else(|| session::SessionRuleState::new(attempt.session_id.clone()));
                 let judged = {
-                    let org_id = guard
-                        .org_for_record(&attempt.session_id, &attempt.device_id)
-                        .to_owned();
                     state.tuned_rules = tuned_session_rules(&guard, &org_id, &attempt.device_id);
                     let packs = guard.packs_for(&org_id).to_vec();
                     let kill_switch = guard.kill_switch_for(&org_id).clone();
@@ -68,32 +87,42 @@ impl AppState {
                 sessions.insert(attempt.session_id.clone(), state);
                 if let Some(finding) = detect::finding_from_receipt(&judged, &attempt.device_name)
                     && !guard.findings.iter().any(|f| f.id == finding.id)
+                    && !finding_is_suppressed(&mut guard, &org_id, &finding, now)
                 {
-                    let org_id = guard
-                        .org_for_record(&attempt.session_id, &attempt.device_id)
-                        .to_owned();
-                    if !finding_is_suppressed(&mut guard, &org_id, &finding, now) {
-                        let mut finding = finding;
-                        finding.title = format!("{OBSERVED_TITLE_PREFIX}{}", finding.title);
-                        guard.findings.insert(0, finding);
-                    }
+                    let mut finding = finding;
+                    finding.title = format!("{OBSERVED_TITLE_PREFIX}{}", finding.title);
+                    guard.findings.insert(0, finding);
                 }
                 let mut receipt = judged;
                 keep_as_observed(&mut receipt);
-                self.signing_key.sign_receipt(&mut receipt).map_err(|e| {
-                    CodedError::new(
+                if let Err(err) = self.signing_key.sign_receipt(&mut receipt) {
+                    guard.respond.suppressions = prev_suppressions;
+                    guard.findings = prev_findings;
+                    guard.attempts = prev_attempts;
+                    guard.receipts = prev_receipts;
+                    guard.retained = prev_retained;
+                    guard.audit = prev_audit;
+                    return Err(CodedError::new(
                         grdr_model::error::CODE_STORE_IO,
-                        format!("Signing an observed-activity receipt failed: {e}"),
+                        format!("Signing an observed-activity receipt failed: {err}"),
                         "Check the server signing key.",
-                    )
-                })?;
+                    ));
+                }
                 guard.attempts.push(attempt);
                 guard.receipts.push(receipt);
                 taken = taken.saturating_add(1);
             }
             if taken > 0 {
                 trim_retained(&mut guard);
-                self.persist_store(&guard)?;
+                if let Err(err) = self.persist_store(&mut guard) {
+                    guard.respond.suppressions = prev_suppressions;
+                    guard.findings = prev_findings;
+                    guard.attempts = prev_attempts;
+                    guard.receipts = prev_receipts;
+                    guard.retained = prev_retained;
+                    guard.audit = prev_audit;
+                    return Err(err);
+                }
             }
             recorded = recorded.saturating_add(taken);
         }
@@ -109,7 +138,7 @@ impl AppState {
         records_added: usize,
         last_error: Option<&str>,
     ) {
-        if organisation_id != DEFAULT_TENANT {
+        if organisation_id != self.org_id().as_str() {
             return;
         }
         let mut guard = self.inner.write().await;
@@ -150,7 +179,7 @@ impl AppState {
             summary,
             source_id.to_owned(),
         );
-        self.persist_store(&guard)
+        self.persist_store(&mut guard)
     }
 }
 

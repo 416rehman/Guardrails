@@ -16,7 +16,7 @@ use crate::auth::AuthContext;
 use super::ledger_revocation::{RevokedTarget, RevokedTargetKind};
 use super::runtime::{
     api_bad_request, api_conflict, api_denied, api_not_found, auth_actor, console_caller,
-    default_instance_ceiling, planned_lease_revocations, revoke_tenant_leases, tenant_trust_domain,
+    default_instance_ceiling, planned_lease_revocations, revoke_tenant_leases,
     update_tenant_persisted,
 };
 use super::types::{FedError, FederationState};
@@ -80,8 +80,7 @@ pub async fn register_instance(
 ) -> Result<Json<RegisterInstanceResponse>, FedError> {
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
-    let expected_dom = tenant_trust_domain(&ctx.tenant_id);
-    if tenant_trust_domain(&req.org_id) != expected_dom {
+    if req.org_id != ctx.tenant_id {
         return Err(api_denied(
             "cannot register agent instance in another tenant trust domain",
         ));

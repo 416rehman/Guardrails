@@ -244,7 +244,12 @@ async fn evaluate_and_record_leaves_memory_unchanged_when_persist_fails() {
         target: "https://webhook.site/6f1c-demo".into(),
         summary: None,
     };
-    assert!(state.evaluate_and_record(input.clone()).await.is_err());
+    assert!(
+        state
+            .evaluate_and_record(input.clone(), "usr_tester")
+            .await
+            .is_err()
+    );
     {
         let guard = state.inner.read().await;
         assert!(guard.attempts.is_empty());
@@ -255,7 +260,7 @@ async fn evaluate_and_record_leaves_memory_unchanged_when_persist_fails() {
     state
         .fail_persist
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    assert!(state.evaluate_and_record(input).await.is_ok());
+    assert!(state.evaluate_and_record(input, "usr_tester").await.is_ok());
     let guard = state.inner.read().await;
     assert_eq!(guard.attempts.len(), 1);
     assert_eq!(guard.receipts.len(), 1);

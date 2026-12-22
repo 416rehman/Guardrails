@@ -60,16 +60,18 @@ fn audit_kinds(state: &AppState, tenant: &str) -> Vec<String> {
 #[tokio::test]
 async fn an_organisation_reads_and_clears_only_its_own_suppression_list() {
     let (state, app) = app();
+    let (beta_state, beta_app) = beta_state_and_app(false);
     let worker = OutboxWorker::for_app_state(&state).unwrap();
+    let beta_worker = OutboxWorker::for_app_state(&beta_state).unwrap();
     bounce(&worker, ALPHA_TENANT, ADDRESS, EmailDeliveryStatus::Bounced);
     bounce(
-        &worker,
+        &beta_worker,
         BETA_TENANT,
         ADDRESS,
         EmailDeliveryStatus::Complained,
     );
     bounce(
-        &worker,
+        &beta_worker,
         BETA_TENANT,
         "ops@example.com",
         EmailDeliveryStatus::Bounced,
@@ -78,11 +80,18 @@ async fn an_organisation_reads_and_clears_only_its_own_suppression_list() {
     let alpha = call(&app, ALPHA_TOK, LIST, json!({}), &[]).await;
     assert_eq!(alpha.status, StatusCode::OK, "{}", alpha.body);
     assert_eq!(listed(&alpha), [(ADDRESS.to_owned(), "bounced".to_owned())]);
-    let beta = call(&app, BETA_TOK, LIST, json!({}), &[]).await;
+    let cross_router = call(&app, BETA_TOK, LIST, json!({}), &[]).await;
+    assert_eq!(
+        cross_router.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        cross_router.body
+    );
+    let beta = call(&beta_app, BETA_TOK, LIST, json!({}), &[]).await;
     assert_eq!(listed(&beta).len(), 2, "{}", beta.body);
 
     let cleared = call(
-        &app,
+        &beta_app,
         BETA_TOK,
         DELETE,
         json!({"address": "Alerts@Example.com"}),
@@ -95,7 +104,7 @@ async fn an_organisation_reads_and_clears_only_its_own_suppression_list() {
         1
     );
     assert_eq!(
-        listed(&call(&app, BETA_TOK, LIST, json!({}), &[]).await).len(),
+        listed(&call(&beta_app, BETA_TOK, LIST, json!({}), &[]).await).len(),
         1
     );
 
@@ -115,7 +124,7 @@ async fn an_organisation_reads_and_clears_only_its_own_suppression_list() {
             .any(|kind| kind == "integration.suppression.cleared")
     );
     assert!(
-        audit_kinds(&state, BETA_TENANT)
+        audit_kinds(&beta_state, BETA_TENANT)
             .iter()
             .any(|kind| kind == "integration.suppression.cleared")
     );

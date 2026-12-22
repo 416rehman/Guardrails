@@ -162,7 +162,7 @@ impl EmbeddedStorage {
         extra_orgs.extend(
             data.audit
                 .iter()
-                .filter_map(|entry| entry.org_id.as_ref().cloned()),
+                .filter_map(|entry| entry.organisation.as_ref().cloned()),
         );
         super::org_intel_ops::verify_org_intel_storage(
             self,
@@ -287,6 +287,7 @@ impl EmbeddedStorage {
             .put_kv(&ctx, QUARANTINE, &digest, &encoded)?;
         if !findings.iter().any(|finding| finding.id == finding_id) {
             let finding = Finding {
+                organisation: None,
                 id: finding_id,
                 session_id: String::new(),
                 device_id: String::new(),

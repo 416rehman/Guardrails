@@ -13,6 +13,7 @@ mod jobs_lease;
 mod jobs_transfer;
 pub mod migrations;
 mod operator_store;
+mod organisations;
 mod outbox;
 mod outbox_import;
 mod outbox_metadata;
@@ -48,6 +49,7 @@ pub use dialect::{
 };
 pub use migrations::POSTGRES_MIGRATIONS;
 pub use operator_store::{PairingIdentity, PostgresOperatorStore};
+pub use organisations::{InsertIdempotentOutcome, PostgresOrganisationDirectory};
 pub use outbox::{
     OUTBOX_JOB_KIND, OutboxEnqueue, OutboxFinalState, OutboxRecordRevision, OutboxSettlement,
 };
@@ -109,6 +111,29 @@ mod tests {
         sock.write_all(&(vbytes.len() as i32).to_be_bytes())
             .unwrap();
         sock.write_all(vbytes).unwrap();
+    }
+
+    #[test]
+    fn a_ledger_written_by_earlier_migration_sql_is_refused() {
+        let row = |name: &str, requires: Option<&str>| {
+            crate::schema_pg::record_from_text(&[
+                Some("1".into()),
+                Some(name.into()),
+                Some("expand".into()),
+                Some("0.1.0".into()),
+                requires.map(Into::into),
+                Some("2026-01-01".into()),
+            ])
+            .unwrap()
+        };
+        for earlier in [
+            row("0001_expand_core_tables_and_rls", None),
+            row("0001_expand_core_tables", Some("0")),
+        ] {
+            let err =
+                grdr_ports::SchemaStatus::compute(POSTGRES_MIGRATIONS, vec![earlier]).unwrap_err();
+            assert_eq!(err.code, grdr_ports::CODE_MIGRATION_DIVERGED);
+        }
     }
 
     #[test]
@@ -202,8 +227,9 @@ mod tests {
         assert_eq!(
             write_sql,
             vec![
-                "SET LOCAL app.org_id = 'org-pg-a'",
-                "SET LOCAL grdr.orgs = 'org-pg-a'"
+                "SET LOCAL grdr.org = 'org-pg-a'",
+                "SET LOCAL grdr.orgs = ''",
+                "SET LOCAL grdr.orgset = ''"
             ]
         );
 
@@ -212,6 +238,8 @@ mod tests {
         assert_eq!(
             read_sql,
             vec![
+                "SET TRANSACTION READ ONLY",
+                "SET LOCAL grdr.org = ''",
                 "SET LOCAL grdr.orgset = 'snap-pg-1'",
                 "SET LOCAL grdr.orgs = 'org-pg-a,org-pg-b'"
             ]
@@ -271,7 +299,7 @@ mod tests {
                 match tag {
                     b'Q' => {
                         let sql = String::from_utf8_lossy(&body);
-                        if sql.contains("SET LOCAL app.org_id = 'org-wire-kv'") {
+                        if sql.contains("SET LOCAL grdr.org = 'org-wire-kv'") {
                             send_cmd_complete(&mut sock, b"BEGIN\0");
                         } else if sql.contains("SELECT 1") {
                             send_cmd_complete(&mut sock, b"SELECT 1\0");
@@ -877,7 +905,8 @@ mod tests {
         assert!(outbox.contains("privilege_type NOT IN ('USAGE', 'SELECT')"));
 
         let runtime_sql = role_checks::runtime_role_sql_for_test();
-        assert!(runtime_sql.contains("'outbox_schedule'"));
+        assert!(runtime_sql.contains("'organisation'"));
+        assert!(!runtime_sql.contains("'outbox_schedule'"));
         assert!(runtime_sql.contains("'token_use_schedule'"));
         assert!(runtime_sql.contains("relname = 'grdr_delivery_key'"));
         assert!(runtime_sql.contains("relname = 'grdr_job_fence'"));
@@ -1040,6 +1069,27 @@ mod tests {
     }
 
     #[test]
+    fn postgres_migrations_token_use_ledger_rls_uses_grdr_org_guc() {
+        let token_use_sql = POSTGRES_MIGRATIONS
+            .iter()
+            .find(|m| {
+                m.sql
+                    .contains("CREATE TABLE IF NOT EXISTS token_use_ledger")
+            })
+            .expect("token_use_ledger migration")
+            .sql;
+        assert!(token_use_sql.contains("FORCE ROW LEVEL SECURITY"));
+        assert!(token_use_sql.contains("NULLIF(current_setting('grdr.org', true), '')"));
+        for step in POSTGRES_MIGRATIONS {
+            assert!(
+                !step.sql.contains("app.org_id"),
+                "migration {} still references app.org_id",
+                step.step.name
+            );
+        }
+    }
+
+    #[test]
     fn judge_verdict_cache_passes_contract_and_enforces_strict_rls() {
         let store = PostgresRelationalStore::connect(PostgresConfig::offline()).unwrap();
         grdr_ports_testkit::assert_judge_cache_contract(&store).unwrap();
@@ -1186,7 +1236,7 @@ mod tests {
         assert!(
             rls_stmts
                 .iter()
-                .any(|q| q.contains("SET LOCAL app.org_id = 'org-wire-judge'"))
+                .any(|q| q.contains("SET LOCAL grdr.org = 'org-wire-judge'"))
         );
         assert!(
             parse_sqls

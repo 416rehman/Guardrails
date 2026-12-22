@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use grdr_blob::FilesystemBlobStore;
 use grdr_crypto::{AeadKey, SigningKeypair};
-use grdr_lake::LakeStore;
+use grdr_lake::{LakeStore, LocalLakeKek};
 use grdr_model::CodedError;
 use grdr_ports::{
     BlobMetadata, BlobObject, BlobPort, BlobVersionCondition, ByteRange, CODE_LAKE_HOLD_ACTIVE,
@@ -136,6 +137,77 @@ fn make_record(
         content_fields,
         observables,
     }
+}
+
+#[test]
+fn local_key_retirement_leaves_retained_ciphertext_unreadable() {
+    let dir = std::env::temp_dir().join(format!("grdr-lake-retire-{}", uuid::Uuid::now_v7()));
+    let org = OrgId::new("org_retire").unwrap();
+    let single = SingleCtx::new(org.clone());
+    let tenant = TenantCtx::Single(single.clone());
+    let key = LocalLakeKek::open(&dir).unwrap();
+    let catalogue = dir.join("catalogue.sqlite3");
+    let blob_dir = dir.join("blobs");
+    let lake = LakeStore::open_with_local_key(
+        &catalogue,
+        FilesystemBlobStore::open(&blob_dir).unwrap(),
+        &key,
+    )
+    .unwrap();
+    let stamp = 1_700_000_000_000;
+    let fence = FencingToken::new(1);
+    lake.append(
+        &single,
+        fence,
+        &LakeBatch {
+            partition: 0,
+            bus_offset: 1,
+            lane: "evidence".into(),
+            records: vec![make_record("evt_retire", 1, "session", "body", None, stamp)],
+            archive_bytes: Vec::new(),
+        },
+    )
+    .unwrap();
+    lake.flush(&single, fence, stamp, stamp).unwrap();
+    let manifest = lake.manifest(&tenant).unwrap().unwrap();
+    let object_key = &manifest.entries.first().unwrap().object_key;
+    let object_path = TenantPath::parse(&single, object_key).unwrap();
+    assert!(
+        lake.export_segment_as_par1(&tenant, &org, object_key)
+            .is_ok()
+    );
+    assert!(key.destroy().is_err());
+    drop(lake);
+
+    key.destroy().unwrap();
+    assert!(
+        LakeStore::open_with_local_key(
+            &catalogue,
+            FilesystemBlobStore::open(&blob_dir).unwrap(),
+            &key,
+        )
+        .is_err()
+    );
+    let replacement = LakeStore::open(
+        &catalogue,
+        FilesystemBlobStore::open(&blob_dir).unwrap(),
+        AeadKey::generate().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        replacement
+            .blobs()
+            .get(&tenant, &object_path)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        replacement
+            .export_segment_as_par1(&tenant, &org, object_key)
+            .is_err()
+    );
+    drop(replacement);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

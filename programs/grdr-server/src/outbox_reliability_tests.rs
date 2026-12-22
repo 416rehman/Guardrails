@@ -248,7 +248,7 @@ async fn splunk_indexer_ack_is_persisted_polled_and_retried_on_expiry() {
     let listener_task = tokio::spawn(async move { axum::serve(listener, internal).await.unwrap() });
     let state = AppState::init(StorageBackend::Memory, false).unwrap();
     let worker = OutboxWorker::with_declaration(&state, || Ok(Default::default())).unwrap();
-    let org = OrgId::new("org-hec-ack").unwrap();
+    let org = state.org_id().clone();
     let ctx = SingleCtx::new(org.clone());
     let dest = OutboxDestinationSpec {
         destination_id: "hec".into(),

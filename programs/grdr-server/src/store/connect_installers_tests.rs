@@ -374,7 +374,7 @@ fn state_with(origin: Option<&str>, artefacts: Vec<Value>) -> crate::store::AppS
 async fn the_page_config_carries_the_configured_origin_and_the_published_installers() {
     let state = state_with(Some(ORIGIN), release());
     let config = state
-        .connect_config(crate::auth::DEFAULT_TENANT)
+        .connect_config(state.org_id().as_str())
         .await
         .expect("config");
     assert_eq!(config.server_origin, ORIGIN);
@@ -391,7 +391,7 @@ async fn the_page_config_carries_the_configured_origin_and_the_published_install
 async fn without_an_origin_the_page_config_says_nothing_is_configured() {
     let state = state_with(None, release());
     let config = state
-        .connect_config(crate::auth::DEFAULT_TENANT)
+        .connect_config(state.org_id().as_str())
         .await
         .expect("config");
     assert!(config.server_origin.is_empty());
@@ -402,7 +402,7 @@ async fn without_an_origin_the_page_config_says_nothing_is_configured() {
 async fn with_an_origin_and_no_manifest_the_page_config_lists_no_installers() {
     let state = state_with(Some(ORIGIN), Vec::new());
     let config = state
-        .connect_config(crate::auth::DEFAULT_TENANT)
+        .connect_config(state.org_id().as_str())
         .await
         .expect("config");
     assert_eq!(config.server_origin, ORIGIN);

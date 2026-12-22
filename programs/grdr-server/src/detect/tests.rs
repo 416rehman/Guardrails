@@ -493,7 +493,7 @@ fn invalid_event_id_and_cross_org_actions_are_rejected() {
     let err = host
         .evaluate(
             &mut data,
-            crate::auth::DEFAULT_TENANT,
+            grdr_server_config::state_layout::EMBEDDED_ORG_ID,
             false,
             observed(unbound, None),
             clock(),

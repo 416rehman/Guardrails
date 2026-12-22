@@ -107,7 +107,7 @@ impl Bff {
             }
         }
         let body = std::mem::replace(request.body_mut(), Body::empty());
-        let bytes = to_bytes(body, self.app.limits.server.rest.max_body_bytes)
+        let bytes = to_bytes(body, self.limits.server.rest.max_body_bytes)
             .await
             .map_err(|_| Error::Forbidden)?;
         if sha256_hex(&bytes) != action.body_sha256 {
@@ -138,8 +138,9 @@ pub(super) fn proof_key(session: &Session, id: &str) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::{AuthPlane, DEFAULT_TENANT};
+    use crate::auth::AuthPlane;
     use crate::bff::{Account, CSRF_HEADER, random};
+    use crate::store::organisation_tests::FIXTURE_ID;
     use crate::store::{AppState, StorageBackend};
 
     const ORIGIN: &str = "https://console.example.test";
@@ -152,7 +153,7 @@ mod tests {
         let issued = bff
             .issue(Account {
                 id: "acc_author".into(),
-                tenant: DEFAULT_TENANT.into(),
+                tenant: FIXTURE_ID.into(),
                 roles: vec![],
             })
             .unwrap();

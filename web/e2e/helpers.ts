@@ -214,8 +214,9 @@ export async function rpcPost(
   request: APIRequestContext,
   methodPath: string,
   body: Record<string, unknown> = {},
+  tokenOverride?: string,
 ): Promise<Record<string, unknown>> {
-  const token = process.env.GRDR_E2E_CONSOLE_TOKEN?.trim() ?? "";
+  const token = (tokenOverride ?? process.env.GRDR_E2E_CONSOLE_TOKEN)?.trim() ?? "";
   const resp = await request.post(`${getBaseUrl()}${methodPath}`, {
     headers: {
       "Content-Type": "application/json",

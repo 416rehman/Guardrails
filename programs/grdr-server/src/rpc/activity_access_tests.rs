@@ -36,10 +36,14 @@ const INVENTORY: &str = "/grdr.api.inventory.v1alpha1.InventoryService/";
 const SESSIONS: &str = "/grdr.api.activity.v1alpha1.SessionService/";
 const WINDOW: &str = r#"{ "window": { "relativeWindow": { "seconds": 3600 } } }"#;
 
+use crate::store::organisation_tests::{FIXTURE_ID, tenant_with_id};
+
+const DEFAULT_TENANT: &str = FIXTURE_ID;
+
 fn principal(id: &str, plane: AuthPlane, kind: PrincipalKind, roles: &[&str]) -> PrincipalIdentity {
     PrincipalIdentity {
         principal_id: id.into(),
-        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        tenant_id: DEFAULT_TENANT.into(),
         plane,
         kind,
         roles: roles.iter().map(ToString::to_string).collect(),
@@ -138,6 +142,24 @@ async fn app() -> (AppState, Router) {
     app_on(StorageBackend::Memory).await
 }
 
+async fn other_app() -> (AppState, Router) {
+    let state = tenant_with_id("Other", "acc_carol", "org_other");
+    seed(&state).await;
+    {
+        let mut data = state.inner.write().await;
+        data.attempts.retain(|a| a.session_id == "ses_2");
+        data.receipts.retain(|r| r.session_id == "ses_2");
+        for a in &mut data.attempts {
+            a.device_id = "dev_2".into();
+        }
+        for r in &mut data.receipts {
+            r.device_id = "dev_2".into();
+        }
+    }
+    let app = routes::build_router_with_security(state.clone(), None, security());
+    (state, app)
+}
+
 async fn app_on(backend: StorageBackend) -> (AppState, Router) {
     let state = match backend {
         StorageBackend::Disk(ref dir) => {
@@ -151,7 +173,7 @@ async fn app_on(backend: StorageBackend) -> (AppState, Router) {
     };
     let owner_ctx = AuthContext {
         principal_id: "acc_owner".into(),
-        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        tenant_id: DEFAULT_TENANT.into(),
         plane: AuthPlane::Console,
         kind: PrincipalKind::Person,
         roles: vec!["owner".into()],
@@ -379,15 +401,24 @@ async fn sensitive_reads_are_audited_without_the_filter() {
     assert!(
         access
             .iter()
-            .all(|e| e.org_id.as_deref() == Some(crate::auth::DEFAULT_TENANT)),
+            .all(|e| e.organisation.as_deref() == Some(DEFAULT_TENANT)),
         "{access:?}"
     );
     assert!(access[0].target.ends_with("SearchEvents"));
     assert!(access[1].target.ends_with("ListSessions"));
     assert!(!format!("{access:?}").contains("claude-code"), "{access:?}");
 
-    let (status, body) = post_as(
+    let (status, _) = post_as(
         &app,
+        OTHER_ORG,
+        &format!("{ACTIVITY}SearchEvents"),
+        &json!({ "lens": window() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_other_state, other) = other_app().await;
+    let (status, body) = post_as(
+        &other,
         OTHER_ORG,
         &format!("{ACTIVITY}SearchEvents"),
         &json!({ "lens": window() }),
@@ -422,7 +453,7 @@ async fn reads_never_push_changes_out_of_the_audit_log() {
     for _ in 0..600 {
         state
             .audit_org_endpoint(
-                crate::auth::DEFAULT_TENANT,
+                DEFAULT_TENANT,
                 crate::store::AUDIT_ACCESS,
                 "acc_reader",
                 "SearchEvents",
@@ -526,8 +557,7 @@ async fn pseudonymous_organisations_never_show_or_filter_by_person() {
 #[tokio::test]
 async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
     let (state, app) = app().await;
-    let tenant =
-        grdr_ports::SingleCtx::new(grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap());
+    let tenant = grdr_ports::SingleCtx::new(grdr_ports::OrgId::new(DEFAULT_TENANT).unwrap());
     let before = {
         use grdr_model::activity::ActivitySource as _;
         state.org_activity(&tenant).await.source.revision()
@@ -578,7 +608,14 @@ async fn receipts_past_the_store_horizon_leave_coverage_incomplete() {
                 claimed_session_id: None,
                 root_session_id: None,
             };
-            crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, at);
+            crate::store::record_attempt_and_receipt(
+                &mut data,
+                attempt,
+                receipt,
+                at,
+                DEFAULT_TENANT,
+                "acc_alice",
+            );
         }
         assert_eq!(data.receipts.len(), MAX_RETAINED_EVENTS);
         assert!(data.retained.unassigned.dropped_receipts > 0);
@@ -645,6 +682,7 @@ async fn list_sessions_page_tokens_stay_with_their_lens() {
 #[tokio::test]
 async fn an_organisation_reads_only_its_own_activity() {
     let (state, app) = app().await;
+    let (other_state, other) = other_app().await;
     state
         .inner
         .write()
@@ -652,6 +690,13 @@ async fn an_organisation_reads_only_its_own_activity() {
         .respond
         .session_orgs
         .insert("ses_2".into(), "org_other".into());
+    {
+        let mut other_data = other_state.inner.write().await;
+        other_data
+            .respond
+            .session_orgs
+            .insert("ses_2".into(), "org_other".into());
+    }
 
     let reads = [
         ("SearchEvents", json!({ "lens": window() })),
@@ -685,7 +730,9 @@ async fn an_organisation_reads_only_its_own_activity() {
             !mine.to_string().contains("ses_2"),
             "{method} showed another organisation's session: {mine}"
         );
-        let (status, theirs) = post_as(&app, OTHER_ORG, &path, req).await;
+        let (cross_status, _) = post_as(&app, OTHER_ORG, &path, req).await;
+        assert_eq!(cross_status, StatusCode::FORBIDDEN, "{method}");
+        let (status, theirs) = post_as(&other, OTHER_ORG, &path, req).await;
         assert_eq!(status, StatusCode::OK, "{method}: {theirs}");
         let text = theirs.to_string();
         assert!(
@@ -695,7 +742,7 @@ async fn an_organisation_reads_only_its_own_activity() {
     }
 
     let (_, totals) = post_as(
-        &app,
+        &other,
         OTHER_ORG,
         &format!("{ACTIVITY}AggregateEvents"),
         &json!({ "lens": window() }),
@@ -707,7 +754,7 @@ async fn an_organisation_reads_only_its_own_activity() {
         "{totals}"
     );
     let (_, facets) = post_as(
-        &app,
+        &other,
         OTHER_ORG,
         &format!("{ACTIVITY}GetFacetCounts"),
         &json!({ "lens": window(), "facets": ["verdict"] }),
@@ -729,13 +776,13 @@ async fn an_organisation_reads_only_its_own_activity() {
         ("ListSessionEvents", json!({ "id": "ses_0" })),
     ] {
         let path = format!("{ACTIVITY}{method}");
-        let (status, body) = post_as(&app, OTHER_ORG, &path, &req).await;
+        let (status, body) = post_as(&other, OTHER_ORG, &path, &req).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method}: {body}");
         let (status, body) = post_as(&app, ALICE, &path, &req).await;
         assert_eq!(status, StatusCode::OK, "{method}: {body}");
     }
     let (status, body) = post_as(
-        &app,
+        &other,
         OTHER_ORG,
         &format!("{ACTIVITY}GetEvent"),
         &json!({ "id": "att_002" }),
@@ -757,7 +804,7 @@ async fn an_organisation_reads_only_its_own_activity() {
         );
         assert!(!mine_text.contains("ses_2"), "{label}: {mine}");
 
-        let (status, theirs) = post_as(&app, OTHER_ORG, &path, &req).await;
+        let (status, theirs) = post_as(&other, OTHER_ORG, &path, &req).await;
         assert_eq!(status, StatusCode::OK, "{label}: {theirs}");
         let theirs_text = theirs.to_string();
         assert!(theirs_text.contains("ses_2"), "{label}: {theirs}");
@@ -768,7 +815,7 @@ async fn an_organisation_reads_only_its_own_activity() {
     }
 
     let get_session = format!("{SESSIONS}GetSession");
-    let carol_audits_before = state
+    let carol_audits_before = other_state
         .inner
         .read()
         .await
@@ -776,9 +823,9 @@ async fn an_organisation_reads_only_its_own_activity() {
         .iter()
         .filter(|e| e.kind == "audit.access" && e.actor == "acc_carol")
         .count();
-    let (status, body) = post_as(&app, OTHER_ORG, &get_session, &json!({ "id": "ses_0" })).await;
+    let (status, body) = post_as(&other, OTHER_ORG, &get_session, &json!({ "id": "ses_0" })).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let carol_audits_after = state
+    let carol_audits_after = other_state
         .inner
         .read()
         .await
@@ -794,13 +841,14 @@ async fn an_organisation_reads_only_its_own_activity() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = post_as(&app, ALICE, &get_session, &json!({ "id": "ses_2" })).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let (status, body) = post_as(&app, OTHER_ORG, &get_session, &json!({ "id": "ses_2" })).await;
+    let (status, body) = post_as(&other, OTHER_ORG, &get_session, &json!({ "id": "ses_2" })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
 async fn shared_session_id_does_not_mix_organisations_in_session_service() {
     let (state, app) = app().await;
+    let (other_state, other) = other_app().await;
     let now = Timestamp::now();
     {
         let mut data = state.inner.write().await;
@@ -858,7 +906,42 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
             claimed_session_id: None,
             root_session_id: None,
         };
-        crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, now);
+        crate::store::record_attempt_and_receipt(
+            &mut data,
+            attempt.clone(),
+            receipt.clone(),
+            now,
+            "org_other",
+            "acc_carol",
+        );
+
+        let mut other_data = other_state.inner.write().await;
+        other_data.privacy.identity_mode = IdentityMode::Pseudonymous;
+        other_data.attempts.clear();
+        other_data.receipts.clear();
+        other_data.user_directory.push(
+            serde_json::from_value(json!({
+                "id": "usr_other",
+                "display_name": "Carol Other",
+                "email": "carol@other.example",
+                "department": "Sec",
+                "idp_source": "okta",
+                "pseudonym_id": "prn_other"
+            }))
+            .unwrap(),
+        );
+        other_data
+            .respond
+            .device_orgs
+            .insert("dev_other".into(), "org_other".into());
+        crate::store::record_attempt_and_receipt(
+            &mut other_data,
+            attempt,
+            receipt,
+            now,
+            "org_other",
+            "acc_carol",
+        );
     }
 
     for (label, req) in [
@@ -888,7 +971,7 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
             "{label}: {mine}"
         );
 
-        let (status, theirs) = post_as(&app, OTHER_ORG, &path, &req).await;
+        let (status, theirs) = post_as(&other, OTHER_ORG, &path, &req).await;
         assert_eq!(status, StatusCode::OK, "{label}: {theirs}");
         let list = theirs["sessions"].as_array().unwrap();
         assert_eq!(list.len(), 1, "{label}: {theirs}");
@@ -917,7 +1000,8 @@ async fn shared_session_id_does_not_mix_organisations_in_session_service() {
         "{mine}"
     );
 
-    let (status, theirs) = post_as(&app, OTHER_ORG, &get_session, &json!({ "id": "ses_0" })).await;
+    let (status, theirs) =
+        post_as(&other, OTHER_ORG, &get_session, &json!({ "id": "ses_0" })).await;
     assert_eq!(status, StatusCode::OK, "{theirs}");
     assert!(
         !theirs.to_string().contains("usr_"),
@@ -972,8 +1056,9 @@ async fn saved_views_are_listed_a_page_at_a_time() {
 #[tokio::test]
 async fn another_organisation_cannot_list_change_or_delete_a_shared_view() {
     let (_, app) = app().await;
+    let (_other_state, other) = other_app().await;
     let shared = create_view(&app, ALICE, "Alice shared", "organisation").await;
-    assert!(view_names(&app, OTHER_ORG).await.is_empty());
+    assert!(view_names(&other, OTHER_ORG).await.is_empty());
     for (method, req) in [
         (
             "UpdateSavedView",
@@ -987,6 +1072,8 @@ async fn another_organisation_cannot_list_change_or_delete_a_shared_view() {
         ("DeleteSavedView", json!({ "id": shared })),
     ] {
         let (status, body) = post_as(&app, OTHER_ORG, &format!("{VIEWS}{method}"), &req).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method}: {body}");
+        let (status, body) = post_as(&other, OTHER_ORG, &format!("{VIEWS}{method}"), &req).await;
         assert_eq!(
             status,
             StatusCode::NOT_FOUND,
@@ -1122,17 +1209,17 @@ fn far_receipt(i: usize, at: Timestamp) -> DecisionReceipt {
 
 async fn default_revision(state: &AppState) -> u64 {
     use grdr_model::activity::ActivitySource as _;
-    let tenant =
-        grdr_ports::SingleCtx::new(grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT).unwrap());
+    let tenant = grdr_ports::SingleCtx::new(grdr_ports::OrgId::new(DEFAULT_TENANT).unwrap());
     state.org_activity(&tenant).await.source.revision()
 }
 
 #[tokio::test]
 async fn one_organisations_dropped_receipts_leave_others_coverage_alone() {
     let (state, app) = app().await;
+    let (other_state, other) = other_app().await;
     let before = default_revision(&state).await;
-    {
-        let mut data = state.inner.write().await;
+    for target in [&state, &other_state] {
+        let mut data = target.inner.write().await;
         data.respond
             .device_orgs
             .insert("dev_far".into(), "org_other".into());
@@ -1152,7 +1239,14 @@ async fn one_organisations_dropped_receipts_leave_others_coverage_alone() {
                 timestamp: now,
                 ..Default::default()
             };
-            crate::store::record_attempt_and_receipt(&mut data, attempt, far_receipt(i, now), now);
+            crate::store::record_attempt_and_receipt(
+                &mut data,
+                attempt,
+                far_receipt(i, now),
+                now,
+                "org_other",
+                "acc_carol",
+            );
         }
         assert!(
             !data.receipts.iter().any(|r| r.decided_at == far_future),
@@ -1177,7 +1271,7 @@ async fn one_organisations_dropped_receipts_leave_others_coverage_alone() {
             .is_none_or(Vec::is_empty),
         "{mine}"
     );
-    let (status, theirs) = post_as(&app, OTHER_ORG, &path, &aggregate).await;
+    let (status, theirs) = post_as(&other, OTHER_ORG, &path, &aggregate).await;
     assert_eq!(status, StatusCode::OK, "{theirs}");
     let end: Timestamp = theirs["coverage"]["gaps"][0]["endTime"]
         .as_str()
@@ -1240,15 +1334,16 @@ async fn audit_exports_and_rest_never_leak_other_organisations_or_admit_foreign_
         });
     }
 
+    let (_other_state, other) = other_app().await;
     let (status, _) = post_as(
-        &app,
+        &other,
         OTHER_ORG,
         &format!("{ACTIVITY}SearchEvents"),
         &json!({ "lens": window() }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let _ = create_view(&app, OTHER_ORG, "Other Org Private View", "organisation").await;
+    let _ = create_view(&other, OTHER_ORG, "Other Org Private View", "organisation").await;
 
     let (status, _) = post_as(
         &app,
@@ -1303,9 +1398,10 @@ async fn audit_exports_and_rest_never_leak_other_organisations_or_admit_foreign_
 #[tokio::test]
 async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_access() {
     let (state, app) = app().await;
+    let (other_state, other) = other_app().await;
     let now = Timestamp::now();
     {
-        let mut data = state.inner.write().await;
+        let mut data = other_state.inner.write().await;
         data.respond
             .device_orgs
             .insert("dev_other".into(), "org_other".into());
@@ -1359,10 +1455,42 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
             claimed_session_id: None,
             root_session_id: None,
         };
-        crate::store::record_attempt_and_receipt(&mut data, attempt, receipt, now);
+        crate::store::record_attempt_and_receipt(
+            &mut data,
+            attempt,
+            receipt,
+            now,
+            "org_other",
+            "acc_carol",
+        );
+        let mut default_data = state.inner.write().await;
+        default_data
+            .respond
+            .device_orgs
+            .insert("dev_other".into(), "org_other".into());
+        default_data
+            .respond
+            .session_orgs
+            .insert("ses_other_only".into(), "org_other".into());
+        default_data.attempts.push(ActionAttempt {
+            id: "att_other_only".into(),
+            session_id: "ses_other_only".into(),
+            device_id: "dev_other".into(),
+            device_name: "other-ws".into(),
+            agent_name: "codex".into(),
+            action_class: ActionClass::FileRead,
+            control_point: ControlPoint::Hook,
+            target: "/tmp/other_iso".into(),
+            summary: "other iso attempt".into(),
+            timestamp: now,
+            user_id: Some("usr_other_iso".into()),
+            ..Default::default()
+        });
     }
 
-    let (status, other_list) = get_as(&app, OTHER_ORG, "/v1/sessions").await;
+    let (status, _) = get_as(&app, OTHER_ORG, "/v1/sessions").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, other_list) = get_as(&other, OTHER_ORG, "/v1/sessions").await;
     assert_eq!(status, StatusCode::OK, "{other_list}");
     assert!(
         other_list.to_string().contains("ses_other_only")
@@ -1370,12 +1498,12 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
             && !other_list.to_string().contains("dev_1"),
         "{other_list}"
     );
-    let (status, _) = get_as(&app, OTHER_ORG, "/v1/sessions/ses_other_only").await;
+    let (status, _) = get_as(&other, OTHER_ORG, "/v1/sessions/ses_other_only").await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = get_as(&app, OTHER_ORG, "/v1/sessions/ses_0").await;
+    let (status, _) = get_as(&other, OTHER_ORG, "/v1/sessions/ses_0").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(
-        !state
+        !other_state
             .access_records("org_other")
             .unwrap()
             .iter()
@@ -1383,7 +1511,7 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
         "refused cross-org REST GetSession must not log audit.access"
     );
     let (status, _) = get_as(&app, BAD_ORG, "/v1/sessions").await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     let (status, rest_list) = get_as(&app, ALICE, "/v1/sessions").await;
     assert_eq!(status, StatusCode::OK, "{rest_list}");
@@ -1393,7 +1521,7 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
         "{rest_list}"
     );
     let get_access_before = state
-        .access_records(crate::auth::DEFAULT_TENANT)
+        .access_records(DEFAULT_TENANT)
         .unwrap()
         .into_iter()
         .filter(|r| r.method == "SessionService/GetSession")
@@ -1401,7 +1529,7 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
     let (status, _) = get_as(&app, ALICE, "/v1/sessions/ses_other_only").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let get_access_after = state
-        .access_records(crate::auth::DEFAULT_TENANT)
+        .access_records(DEFAULT_TENANT)
         .unwrap()
         .into_iter()
         .filter(|r| r.method == "SessionService/GetSession")
@@ -1431,7 +1559,7 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
         );
 
         let (status, theirs) = post_as(
-            &app,
+            &other,
             OTHER_ORG,
             &sample_path,
             &json!({ "entity": entity, "limit": 20 }),
@@ -1444,8 +1572,8 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
         );
     }
 
-    let alice_records = state.access_records(crate::auth::DEFAULT_TENANT).unwrap();
-    let other_records = state.access_records("org_other").unwrap();
+    let alice_records = state.access_records(DEFAULT_TENANT).unwrap();
+    let other_records = other_state.access_records("org_other").unwrap();
     assert!(
         alice_records
             .iter()
@@ -1467,10 +1595,11 @@ async fn rest_sessions_and_connect_sample_query_scope_to_organisation_and_log_ac
             .any(|r| r.method == "SessionService/SampleQuery" && r.principal == "acc_carol")
     );
     let data = state.inner.read().await;
-    let alice_audit = state
-        .audit_snapshot_for(&data, crate::auth::DEFAULT_TENANT)
+    let other_data = other_state.inner.read().await;
+    let alice_audit = state.audit_snapshot_for(&data, DEFAULT_TENANT).unwrap();
+    let other_audit = other_state
+        .audit_snapshot_for(&other_data, "org_other")
         .unwrap();
-    let other_audit = state.audit_snapshot_for(&data, "org_other").unwrap();
     assert!(
         alice_audit
             .iter()
@@ -1612,17 +1741,12 @@ async fn noisy_organisation_audit_burst_never_evicts_other_organisations_audit_l
         .await
         .audit
         .iter()
-        .filter(|e| {
-            e.org_id.as_deref().unwrap_or(crate::auth::DEFAULT_TENANT)
-                == crate::auth::DEFAULT_TENANT
-        })
+        .filter(|e| e.organisation.as_deref().unwrap_or(DEFAULT_TENANT) == DEFAULT_TENANT)
         .cloned()
         .collect();
     let persisted_default = {
         let data = state.inner.read().await;
-        state
-            .audit_snapshot_for(&data, crate::auth::DEFAULT_TENANT)
-            .unwrap()
+        state.audit_snapshot_for(&data, DEFAULT_TENANT).unwrap()
     };
     let persisted_other = {
         let data = state.inner.read().await;
@@ -1669,7 +1793,7 @@ async fn schema_and_query_metadata_validate_caller_organisation() {
             json!({})
         };
         let (status, err) = post_as(&app, BAD_ORG, &path, &body).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {err}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {err}");
         let (status, ok_body) = post_as(&app, ALICE, &path, &body).await;
         assert_eq!(status, StatusCode::OK, "{path}: {ok_body}");
     }
@@ -1680,8 +1804,7 @@ async fn schema_and_query_metadata_validate_caller_organisation() {
         format!("{VIEWS}DeleteSavedView"),
     ] {
         let (status, err) = post_as(&app, BAD_ORG, &path, &json!({})).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {err}");
-        assert_eq!(grdr_code(&err), "GRDR-ACTIVITY-0001", "{err}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {err}");
     }
 }
 
@@ -1809,17 +1932,17 @@ async fn seed_inventory_fixture(state: &AppState) {
     ));
     data.respond
         .device_orgs
-        .insert("dev_default".into(), crate::auth::DEFAULT_TENANT.into());
+        .insert("dev_default".into(), DEFAULT_TENANT.into());
     data.respond
         .device_orgs
-        .insert("dev_unlisted".into(), crate::auth::DEFAULT_TENANT.into());
+        .insert("dev_unlisted".into(), DEFAULT_TENANT.into());
     data.respond
         .device_orgs
         .insert("dev_foreign".into(), "org_other".into());
     drop(data);
     for (dev_id, org_id) in [
-        ("dev_default", crate::auth::DEFAULT_TENANT),
-        ("dev_unlisted", crate::auth::DEFAULT_TENANT),
+        ("dev_default", state.org_id().as_str()),
+        ("dev_unlisted", state.org_id().as_str()),
         ("dev_foreign", "org_other"),
     ] {
         let kp = grdr_crypto::SigningKeypair::generate().unwrap();

@@ -7,7 +7,8 @@ use grdr_crypto::sha256_hex;
 use super::service_account_token::{self as token, TOKEN_INDEX};
 use super::service_accounts::{self, AccountDraft};
 use super::{Target, decide};
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, PrincipalKind};
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
 
 fn app() -> AppState {

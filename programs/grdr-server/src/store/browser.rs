@@ -62,6 +62,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: Some(writer.tenant_id.to_owned()),
                 policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 kind: "browser.policy.updated".into(),
@@ -72,10 +73,9 @@ impl AppState {
                 )),
                 target: updated.id.clone(),
                 timestamp: now,
-                org_id: Some(writer.tenant_id.to_owned()),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         writer.mark_confirm_audit_recorded();
         Ok(updated)
     }
@@ -111,7 +111,7 @@ impl AppState {
             res
         };
 
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         Ok(response)
     }
 }

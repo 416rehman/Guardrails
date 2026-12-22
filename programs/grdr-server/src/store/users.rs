@@ -285,7 +285,12 @@ impl AppState {
     pub async fn users_for(&self, org_id: &str) -> Vec<UserProfile> {
         let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let owned = super::surfaces_exports::tenant_evidence_for_org(&guard, org_id, local);
+        let owned = super::surfaces_exports::tenant_evidence_for_org(
+            &guard,
+            org_id,
+            self.org_id().as_str(),
+            local,
+        );
         build_user_profiles_for(&owned, org_id)
     }
 
@@ -296,7 +301,12 @@ impl AppState {
     ) -> Result<UserDetailResponse, CodedError> {
         let local = self.outbox_mode() != super::surfaces_exports::OutboxMode::Shared;
         let guard = self.inner.read().await;
-        let owned = super::surfaces_exports::tenant_evidence_for_org(&guard, org_id, local);
+        let owned = super::surfaces_exports::tenant_evidence_for_org(
+            &guard,
+            org_id,
+            self.org_id().as_str(),
+            local,
+        );
         let users = build_user_profiles_for(&owned, org_id);
         let user = users
             .into_iter()
@@ -416,6 +426,7 @@ impl AppState {
         guard.audit.insert(
             0,
             AuditEntry {
+                organisation: Some(auth.tenant_id.clone()),
                 policy_change: None,
                 id: format!("aud_{}", Uuid::now_v7().simple()),
                 timestamp: now,
@@ -426,10 +437,9 @@ impl AppState {
                     updated.identity_mode, updated.user_risk_scoring
                 )),
                 target: "org-privacy".into(),
-                org_id: Some(auth.tenant_id.clone()),
             },
         );
-        self.persist_store(&guard)?;
+        self.persist_store(&mut guard)?;
         auth.mark_confirm_audit_recorded();
         let effective = guard.effective_privacy_for(&auth.tenant_id);
         drop(guard);

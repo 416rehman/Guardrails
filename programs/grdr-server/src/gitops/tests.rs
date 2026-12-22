@@ -20,7 +20,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "human-admin".into(),
         PrincipalIdentity {
             principal_id: "alice".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: crate::access::builtin_roles_without_response(),
@@ -31,7 +31,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "human-reviewer".into(),
         PrincipalIdentity {
             principal_id: "carol".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: crate::access::builtin_roles_without_response(),
@@ -42,7 +42,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "human-normal".into(),
         PrincipalIdentity {
             principal_id: "bob".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::ServiceAccount,
             roles: crate::access::builtin_roles_without_response(),
@@ -64,7 +64,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "agent-tok".into(),
         PrincipalIdentity {
             principal_id: "agent:triage".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::AgentSession,
             roles: vec!["policy-contributor".into()],
@@ -75,7 +75,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "contributor-tok".into(),
         PrincipalIdentity {
             principal_id: "contrib-bob".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["policy-contributor".into()],
@@ -86,7 +86,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "mixed-writer-responder".into(),
         PrincipalIdentity {
             principal_id: "mixed-eve".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["policy-author".into(), "responder".into()],
@@ -97,7 +97,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "approver-tok".into(),
         PrincipalIdentity {
             principal_id: "grace".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["policy-approver".into()],
@@ -108,7 +108,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "erin-contrib".into(),
         PrincipalIdentity {
             principal_id: "erin".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["policy-contributor".into()],
@@ -119,7 +119,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "erin-approver".into(),
         PrincipalIdentity {
             principal_id: "erin".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["policy-approver".into()],
@@ -130,7 +130,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "local-console-tok".into(),
         PrincipalIdentity {
             principal_id: "acc_local_console".into(),
-            tenant_id: "org-1".into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["auditor".into(), "policy-contributor".into()],
@@ -141,7 +141,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "default-admin".into(),
         PrincipalIdentity {
             principal_id: "alice-default".into(),
-            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::Person,
             roles: crate::access::builtin_roles_without_response(),
@@ -152,7 +152,7 @@ pub(super) fn test_security() -> ServerSecurityConfig {
         "draft-writer-tok".into(),
         PrincipalIdentity {
             principal_id: "frank".into(),
-            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: crate::auth::PrincipalKind::Person,
             roles: vec!["custom-draft-writer".into()],
@@ -468,7 +468,7 @@ async fn policy_change_narrowing_autostarts_while_widening_and_agent_require_hum
     assert_ne!(change.before.as_ref().unwrap().mode, grdr_model::Mode::Off);
     assert_eq!(change.after.as_ref().unwrap().mode, grdr_model::Mode::Off);
     let pack = data
-        .packs_for("org-1")
+        .packs_for(state.org_id().as_str())
         .iter()
         .find(|pack| pack.id == change.pack_id)
         .unwrap();
@@ -653,7 +653,17 @@ async fn gitops_cross_tenant_isolation_lock_on_apply_terminal_states_and_diff_ha
     .await;
     assert_eq!(st_b, StatusCode::OK);
 
-    let (st_b2, b2) = send_req(&app, "GET", "/v1/gitops-binding", "org2-admin", None, None).await;
+    let (st_other, _) = send_req(&app, "GET", "/v1/gitops-binding", "org2-admin", None, None).await;
+    assert_eq!(st_other, StatusCode::FORBIDDEN);
+    let (st_b2, b2) = send_req(
+        &app,
+        "GET",
+        "/v1/gitops-binding",
+        "human-normal",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(st_b2, StatusCode::OK);
     assert_eq!(b2["binding"]["source"], "git");
     for operator_field in [
@@ -734,7 +744,7 @@ async fn gitops_cross_tenant_isolation_lock_on_apply_terminal_states_and_diff_ha
         None,
     )
     .await;
-    assert_eq!(st_cross, StatusCode::NOT_FOUND);
+    assert_eq!(st_cross, StatusCode::FORBIDDEN);
 
     // Nobody can drop the lock with a plain PUT; it takes the two-operator removal flow.
     let (st_unlock_fail, _) = send_req(
@@ -1186,7 +1196,7 @@ async fn policy_contributor_cannot_check_simulate_cancel_others_or_halt_rollouts
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
     let draft_role_admin = crate::auth::AuthContext {
         principal_id: "alice-default".into(),
-        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
         plane: AuthPlane::Console,
         kind: crate::auth::PrincipalKind::Person,
         roles: crate::access::builtin_roles_without_response(),

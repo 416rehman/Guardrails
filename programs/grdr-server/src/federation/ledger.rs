@@ -350,9 +350,22 @@ impl FederationState {
         let interval_secs = ledger.prune_interval_secs;
         let jitter = deterministic_jitter_secs(&ledger.holder_id, ledger.prune_jitter_secs);
         let sleep_dur = Duration::from_secs(interval_secs.saturating_add(jitter));
+        let stop = Arc::clone(&self.prune_stop);
+        #[cfg(test)]
+        self.prune_started
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(sleep_dur).await;
+                if stop.0.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                tokio::select! {
+                    _ = stop.1.notified() => break,
+                    _ = tokio::time::sleep(sleep_dur) => {}
+                }
+                if stop.0.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
                 let worker_ledger = ledger.clone();
                 let now_ms = Timestamp::now().as_millisecond();
                 match tokio::task::spawn_blocking(move || worker_ledger.prune_expired_once(now_ms))
@@ -375,6 +388,19 @@ impl FederationState {
                 }
             }
         });
+    }
+
+    pub(crate) fn stop_prune_worker(&self) {
+        self.prune_stop
+            .0
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.prune_stop.1.notify_waiters();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_prune_worker_active(&self) -> bool {
+        self.prune_started.load(std::sync::atomic::Ordering::SeqCst)
+            && !self.prune_stop.0.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

@@ -40,7 +40,7 @@ impl AppState {
         guard
             .findings
             .iter()
-            .filter(|f| org_owns_finding(&guard, org_id, f, local))
+            .filter(|f| org_owns_finding(&guard, org_id, self.org_id().as_str(), f, local))
             .cloned()
             .collect()
     }
@@ -148,7 +148,7 @@ impl AppState {
         actor: &str,
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
-        super::device_credentials::ensure_tenant_realm(org_id)?;
+        self.require_store_org(org_id, "Finding update")?;
         let actor = super::connect::require_non_empty_actor(actor, "Finding update")?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
@@ -157,7 +157,10 @@ impl AppState {
             let idx = guard
                 .findings
                 .iter()
-                .position(|f| f.id == finding_id && org_owns_finding(&guard, org_id, f, local))
+                .position(|f| {
+                    f.id == finding_id
+                        && org_owns_finding(&guard, org_id, self.org_id().as_str(), f, local)
+                })
                 .ok_or_else(|| {
                     CodedError::new(
                         CODE_NOT_FOUND,
@@ -172,13 +175,16 @@ impl AppState {
                     "Refresh Respond to reload findings.",
                 ));
             };
+            let previous_lifecycle = item.lifecycle;
             item.lifecycle = input.lifecycle;
             let updated = item.clone();
+            let audit_id = format!("aud_{}", Uuid::now_v7().simple());
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: Some(org_id.to_owned()),
                     policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    id: audit_id.clone(),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
                     actor: actor.to_owned(),
@@ -194,10 +200,15 @@ impl AppState {
                             .unwrap_or_default()
                     ),
                     target: updated.id.clone(),
-                    org_id: Some(org_id.to_owned()),
                 },
             );
-            self.persist_store(&guard)?;
+            if let Err(err) = self.persist_store(&mut guard) {
+                if let Some(item) = guard.findings.get_mut(idx) {
+                    item.lifecycle = previous_lifecycle;
+                }
+                guard.audit.retain(|entry| entry.id != audit_id);
+                return Err(err);
+            }
             updated
         };
 
@@ -214,14 +225,19 @@ impl AppState {
     pub(crate) async fn set_kill_switch_as(
         &self,
         auth: &AuthContext,
-        input: KillSwitchInput,
+        mut input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
         let org_id = auth.tenant_id.as_str();
+        self.require_store_org(org_id, "Kill switch update")?;
+        let actor =
+            super::connect::require_non_empty_actor(&auth.principal_id, "Kill switch update")?;
+        if input.scope == KillScope::Organisation && input.target_id.trim().is_empty() {
+            input.target_id = org_id.to_owned();
+        }
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let target_id = input.target_id.clone();
         let scope = input.scope;
-        let actor = auth.principal_id.clone();
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
             KillAction::Freeze => {
@@ -247,14 +263,25 @@ impl AppState {
 
         {
             let mut guard = self.inner.write().await;
-            if input.action != KillAction::Release && !target_id.trim().is_empty() {
+            if input.action != KillAction::Release || !target_id.trim().is_empty() {
+                let server_org = self.org_id().as_str();
                 let owns_target = match scope {
-                    KillScope::Device => org_owns_device(&guard, org_id, &target_id, local),
-                    KillScope::Session => guard
-                        .respond
-                        .session_orgs
-                        .get(&target_id)
-                        .map_or_else(|| owns_unassigned(org_id, local), |owner| owner == org_id),
+                    KillScope::Device => {
+                        target_id == "*"
+                            || ((guard.devices.iter().any(|d| d.id == target_id)
+                                || guard.respond.device_orgs.contains_key(&target_id))
+                                && org_owns_device(&guard, org_id, server_org, &target_id, local))
+                    }
+                    KillScope::Session => {
+                        target_id == "*"
+                            || ((guard.respond.session_orgs.contains_key(&target_id)
+                                || guard.attempts.iter().any(|a| a.session_id == target_id)
+                                || guard.receipts.iter().any(|r| r.session_id == target_id))
+                                && guard.respond.session_orgs.get(&target_id).map_or_else(
+                                    || owns_unassigned(org_id, server_org, local),
+                                    |owner| owner == org_id,
+                                ))
+                    }
                     KillScope::Organisation => target_id == "*" || target_id == org_id,
                 };
                 if !owns_target {
@@ -265,23 +292,36 @@ impl AppState {
                     ));
                 }
             }
+            let previous_kill = guard.kill_switch_by_org.get(org_id).cloned();
+            let audit_id = format!("aud_{}", Uuid::now_v7().simple());
             guard
                 .kill_switch_by_org
                 .insert(org_id.to_owned(), next.clone());
             guard.audit.insert(
                 0,
                 AuditEntry {
+                    organisation: Some(org_id.to_owned()),
                     policy_change: None,
-                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    id: audit_id.clone(),
                     timestamp: now,
                     kind: "kill_switch.updated".into(),
                     actor,
                     summary,
                     target: "kill-switch".into(),
-                    org_id: Some(org_id.to_owned()),
                 },
             );
-            self.persist_store(&guard)?;
+            if let Err(err) = self.persist_store(&mut guard) {
+                match previous_kill {
+                    Some(prev) => {
+                        guard.kill_switch_by_org.insert(org_id.to_owned(), prev);
+                    }
+                    None => {
+                        guard.kill_switch_by_org.remove(org_id);
+                    }
+                }
+                guard.audit.retain(|entry| entry.id != audit_id);
+                return Err(err);
+            }
             auth.mark_confirm_audit_recorded();
         }
 
@@ -312,7 +352,7 @@ impl AppState {
             actor: principal_id.to_owned(),
             summary: format!("{method} confirmed [confirm: {evidence_note}]"),
             target: method.to_owned(),
-            org_id: Some(org_id.to_owned()),
+            organisation: Some(org_id.to_owned()),
         };
         let mut guard = self.inner.write().await;
         if let Some(storage) = &self.storage {

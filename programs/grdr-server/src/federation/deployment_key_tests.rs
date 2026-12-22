@@ -8,8 +8,8 @@ use grdr_model::{CreateDeploymentKeyRequest, InstallProfile};
 use super::FederationState;
 use super::runtime::test_limits;
 use super::tests::{send_json, test_security_config};
-use crate::auth::DEFAULT_TENANT;
 use crate::routes;
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::{AppState, StorageBackend};
 
 const ADMIT_PATH: &str = "/grdr.api.connect.v1alpha1.ConnectService/AdmitDeploymentKey";

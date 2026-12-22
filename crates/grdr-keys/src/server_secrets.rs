@@ -27,14 +27,20 @@ pub enum ServerSecret {
     LakeKek,
 }
 
-/// The cluster's shared store of wrapped secrets. A record written by one replica is read by
-/// every other.
+/// The cluster's shared store of wrapped secrets for one organisation. A record written by one
+/// replica is read by every other.
 pub trait SecretRecords {
+    /// The organisation whose secret records this handle reads, writes, and destroys.
+    fn organisation(&self) -> &str;
+
     fn read(&self, secret: ServerSecret) -> Result<Option<String>, KeyError>;
 
     /// Stores `record` only while none exists. Returns `false` when another replica stored one
     /// first, which is then the record to use.
     fn insert(&self, secret: ServerSecret, record: &str) -> Result<bool, KeyError>;
+
+    /// Removes the wrapped record for `secret` if present.
+    fn delete(&self, secret: ServerSecret) -> Result<(), KeyError>;
 }
 
 /// The records in the installation's key-value store, which every replica shares.
@@ -60,11 +66,8 @@ impl ServerSecret {
         }
     }
 
-    const fn binding_organisation(self) -> &'static str {
-        match self {
-            Self::SigningKey => "grdr:server:signing-key",
-            Self::LakeKek => "grdr:server:lake-kek",
-        }
+    fn binding_organisation(self, organisation: &str) -> String {
+        format!("grdr:server:{organisation}:{}", self.record_name())
     }
 }
 
@@ -75,6 +78,10 @@ impl<'a> KvSecretRecords<'a> {
 }
 
 impl SecretRecords for KvSecretRecords<'_> {
+    fn organisation(&self) -> &str {
+        self.ctx.organisation_id().as_str()
+    }
+
     fn read(&self, secret: ServerSecret) -> Result<Option<String>, KeyError> {
         self.repo
             .get_kv(
@@ -96,6 +103,12 @@ impl SecretRecords for KvSecretRecords<'_> {
             )
             .map_err(|e| KeyError::new(KeyFailure::Unavailable, e))
     }
+
+    fn delete(&self, secret: ServerSecret) -> Result<(), KeyError> {
+        self.repo
+            .delete_kv(&self.ctx, SERVER_SECRETS_NAMESPACE, secret.record_name())
+            .map_err(|e| KeyError::new(KeyFailure::Unavailable, e))
+    }
 }
 
 impl ServerSecrets {
@@ -110,6 +123,14 @@ impl ServerSecrets {
         })
     }
 
+    /// Destroys every wrapped server secret record for the organisation.
+    pub fn destroy(records: &dyn SecretRecords) -> Result<(), KeyError> {
+        for secret in ServerSecret::ALL {
+            records.delete(secret)?;
+        }
+        Ok(())
+    }
+
     pub fn signing_key(&self) -> &SigningKeypair {
         &self.signing_key
     }
@@ -119,13 +140,14 @@ impl ServerSecrets {
     }
 }
 
-/// Opens a wrapped record previously read from [`SecretRecords::read`].
+/// Opens a wrapped record previously read from [`SecretRecords::read`] for `organisation`.
 pub fn open_secret_record(
     port: &dyn KeyPort,
+    organisation: &str,
     secret: ServerSecret,
     record: &str,
 ) -> Result<SigningKeypair, KeyError> {
-    open_record(port, secret, record)
+    open_record(port, organisation, secret, record)
 }
 
 /// Stores `keypair` as `secret` unless a record already exists, and returns the key the store
@@ -138,7 +160,7 @@ pub fn import_secret(
     keypair: SigningKeypair,
 ) -> Result<SigningKeypair, KeyError> {
     if let Some(record) = records.read(secret)? {
-        return open_record(port, secret, &record);
+        return open_record(port, records.organisation(), secret, &record);
     }
     place(port, records, secret, keypair)
 }
@@ -149,7 +171,7 @@ fn open_or_create_one(
     secret: ServerSecret,
 ) -> Result<SigningKeypair, KeyError> {
     if let Some(record) = records.read(secret)? {
-        return open_record(port, secret, &record);
+        return open_record(port, records.organisation(), secret, &record);
     }
     let fresh = SigningKeypair::generate().map_err(|_| {
         KeyError::unavailable(
@@ -167,7 +189,8 @@ fn place(
     secret: ServerSecret,
     keypair: SigningKeypair,
 ) -> Result<SigningKeypair, KeyError> {
-    let record = seal_record(port, secret, &keypair)?;
+    let org = records.organisation();
+    let record = seal_record(port, org, secret, &keypair)?;
     if records.insert(secret, &record)? {
         return Ok(keypair);
     }
@@ -177,23 +200,22 @@ fn place(
             "Retry the start.",
         )
     })?;
-    open_record(port, secret, &stored)
-}
-
-fn binding(secret: ServerSecret) -> RootBinding<'static> {
-    RootBinding {
-        organisation: secret.binding_organisation(),
-        kek_version: SECRET_KEK_VERSION,
-    }
+    open_record(port, org, secret, &stored)
 }
 
 fn seal_record(
     port: &dyn KeyPort,
+    organisation: &str,
     secret: ServerSecret,
     keypair: &SigningKeypair,
 ) -> Result<String, KeyError> {
+    let binding_org = secret.binding_organisation(organisation);
+    let binding = RootBinding {
+        organisation: &binding_org,
+        kek_version: SECRET_KEK_VERSION,
+    };
     let seed = Zeroizing::new(keypair.seed_b64());
-    let wrapped = port.root_wrap(&binding(secret), seed.as_bytes())?;
+    let wrapped = port.root_wrap(&binding, seed.as_bytes())?;
     serde_json::to_string(&wrapped).map_err(|_| {
         KeyError::integrity(
             "A wrapped server key could not be written.",
@@ -204,6 +226,7 @@ fn seal_record(
 
 fn open_record(
     port: &dyn KeyPort,
+    organisation: &str,
     secret: ServerSecret,
     record: &str,
 ) -> Result<SigningKeypair, KeyError> {
@@ -217,7 +240,12 @@ fn open_record(
     if wrapped.backend != port.backend() || wrapped.key_ref != port.key_ref() {
         return Err(crate::foreign_key_error());
     }
-    let seed = port.root_unwrap(&binding(secret), &wrapped)?;
+    let binding_org = secret.binding_organisation(organisation);
+    let binding = RootBinding {
+        organisation: &binding_org,
+        kek_version: SECRET_KEK_VERSION,
+    };
+    let seed = port.root_unwrap(&binding, &wrapped)?;
     let text = std::str::from_utf8(seed.expose()).map_err(|_| corrupt())?;
     SigningKeypair::from_seed_b64(text).map_err(|_| corrupt())
 }

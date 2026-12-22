@@ -149,7 +149,7 @@ async fn a_server_with_no_placed_set_refuses_enrolment_and_check_in_replies() {
     let state = dir.open().unwrap();
     let token = state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            crate::store::organisation_tests::FIXTURE_ID,
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Wave".into(),
                 wave: String::new(),
@@ -193,7 +193,7 @@ async fn a_server_with_no_placed_set_refuses_enrolment_and_check_in_replies() {
     assert_eq!(
         state
             .admit_rule_endpoint(
-                crate::auth::DEFAULT_TENANT,
+                crate::store::organisation_tests::FIXTURE_ID,
                 "rule-1",
                 &device_id,
                 &device_key
@@ -237,7 +237,7 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
     let placed_state = dir.open().unwrap();
     let created = placed_state
         .create_deployment_key(
-            crate::auth::DEFAULT_TENANT,
+            crate::store::organisation_tests::FIXTURE_ID,
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Wave".into(),
                 wave: String::new(),
@@ -287,7 +287,7 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
     std::fs::remove_file(dir.path().join(ROOT_KEY_FILE)).unwrap();
     let unplaced = dir.open().unwrap();
     let used_before = unplaced
-        .deployment_keys(crate::auth::DEFAULT_TENANT)
+        .deployment_keys(crate::store::organisation_tests::FIXTURE_ID)
         .unwrap()
         .into_iter()
         .find(|k| k.id == key_id)
@@ -348,7 +348,7 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
     assert_eq!(
         unplaced
             .admit_endpoint(
-                crate::auth::DEFAULT_TENANT,
+                crate::store::organisation_tests::FIXTURE_ID,
                 &key_id,
                 &newcomer.id,
                 &newcomer_key,
@@ -360,7 +360,7 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
         CODE_KEYS_CONFIG
     );
     let used_after = unplaced
-        .deployment_keys(crate::auth::DEFAULT_TENANT)
+        .deployment_keys(crate::store::organisation_tests::FIXTURE_ID)
         .unwrap()
         .into_iter()
         .find(|k| k.id == key_id)

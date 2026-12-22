@@ -148,7 +148,8 @@ name = "Platform operator"
 summary = "Runs the deployment: settings, health, upgrades, backups and keys."
 permissions = [
   "deployment.read", "deployment.manage", "setting.read", "setting.write", "backup.run",
-  "operator_audit.read", "key.read", "operator_step_up.request",
+  "operator_audit.read", "key.read", "organisation.read", "organisation.write",
+  "operator_step_up.request",
 ]
 
 [[role]]
@@ -163,7 +164,7 @@ id = "platform-observer"
 realm = "operator"
 name = "Platform observer"
 summary = "Sees deployment health, settings, keys and the Operator audit log. Changes nothing."
-permissions = ["deployment.read", "setting.read", "operator_audit.read", "key.read"]
+permissions = ["deployment.read", "setting.read", "operator_audit.read", "key.read", "organisation.read"]
 
 [[role]]
 id = "support-staff"

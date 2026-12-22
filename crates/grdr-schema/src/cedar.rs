@@ -11,6 +11,10 @@ use crate::codes::{
     CODE_SCHEMA_CEDAR_SCHEMA_PARSE,
 };
 
+#[path = "cedar_tenant.rs"]
+mod tenant;
+pub use tenant::{TenantAction, TenantCaller, tenant_allows};
+
 pub const SCHEMA_VERSION: &str = "v1alpha2";
 
 pub const V1ALPHA2: &str = include_str!("../../../contracts/cedar/v1alpha2.cedarschema");

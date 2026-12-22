@@ -34,7 +34,6 @@ pub enum SubjectRequestLifecycle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubjectReqRecord {
     pub request_id: String,
-    #[serde(default = "default_org_id")]
     pub organisation: String,
     pub kind: String,
     pub subject_ref: String,
@@ -62,7 +61,6 @@ pub struct QuorumApprovalEvidence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReidentificationRecord {
     pub request_id: String,
-    #[serde(default = "default_org_id")]
     pub organisation: String,
     pub pseudonym_id: String,
     pub requester: String,
@@ -80,7 +78,6 @@ pub struct ReidentificationRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisclosureRecord {
     pub id: String,
-    #[serde(default = "default_org_id")]
     pub organisation: String,
     pub kind: String,
     pub actor: String,
@@ -180,7 +177,6 @@ pub struct PendingProfileDowngrade {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectionExclusionRecord {
-    #[serde(default = "default_org_id")]
     pub organisation: String,
     pub request_id: String,
     pub entry: String,
@@ -216,52 +212,6 @@ pub struct ComplianceGovernanceState {
     pub pending_profile_downgrade: Option<PendingProfileDowngrade>,
     #[serde(default)]
     pub field_sources: BTreeMap<String, grdr_schema::defaults_types::ValueSource>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderActingSession {
-    pub org_id: String,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderOrgHealthState {
-    Healthy,
-    Attention,
-    Offline,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderOrgRecord {
-    pub org_id: String,
-    pub name: String,
-    pub org_set: String,
-    pub ring: String,
-    pub devices_count: u32,
-    pub open_findings: u32,
-    pub pending_approvals: u32,
-    pub coverage_pct: u32,
-    pub floor_version: String,
-    pub delegated_overrides: u32,
-    pub status: ProviderOrgHealthState,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderRingRecord {
-    pub ring: String,
-    pub org_count: u32,
-    pub target_version: String,
-    pub health_state: String,
-    pub soak_hours: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderGovernanceState {
-    #[serde(default)]
-    pub acting_sessions: BTreeMap<String, ProviderActingSession>,
-    pub orgs: Vec<ProviderOrgRecord>,
-    pub rings: Vec<ProviderRingRecord>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,12 +320,11 @@ pub struct OperatorGovernanceState {
 pub struct SurfacesGovernanceState {
     pub review_overrides: BTreeMap<String, ReviewDecisionOverride>,
     pub first_run: FirstRunPersistedState,
+    pub compliance: Option<ComplianceGovernanceState>,
     #[serde(default)]
     pub first_run_by_org: BTreeMap<String, FirstRunPersistedState>,
     #[serde(default)]
     pub compliance_by_org: BTreeMap<String, ComplianceGovernanceState>,
-    #[serde(default)]
-    pub provider_by_org: BTreeMap<String, ProviderGovernanceState>,
 }
 
 impl Default for FirstRunPersistedState {
@@ -389,10 +338,4 @@ impl Default for FirstRunPersistedState {
             step_up_enabled: false,
         }
     }
-}
-
-fn default_org_id() -> String {
-    grdr_schema::defaults::load_embedded_defaults()
-        .map(|d| d.config.install.default_org_id)
-        .unwrap_or_else(|_| "org-default".to_owned())
 }

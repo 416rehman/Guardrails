@@ -8,6 +8,7 @@ use arrow::record_batch::RecordBatch;
 use grdr_model::CodedError;
 use grdr_ports::{BlobPort, CODE_LAKE_IO, LakeCoverage, LakeQueryIr, LakeQueryResult, TenantCtx};
 
+use crate::key_slot::live_kek;
 use crate::query_content::ContentOpener;
 use crate::query_engine::run_plan;
 use crate::query_policy::validate_query_content_policy;
@@ -35,10 +36,12 @@ pub(crate) fn run_lake_query<B: BlobPort + Sync>(
     validate_query_content_policy(query)?;
     let shape = QueryShape::for_query(query, store.bounds())?;
     let scans = snapshot(store, ctx, &shape)?;
+    let kek_slot = store.kek_slot()?;
+    let org_kek = live_kek(&kek_slot)?;
     let opener = shape
         .wants_content()
-        .then(|| ContentOpener::new(store.catalogue(), store.org_kek()));
-    let outcome = execute(store, ctx, &shape, scans, opener.as_ref())?;
+        .then(|| ContentOpener::new(store.catalogue(), org_kek));
+    let outcome = execute(store, ctx, org_kek, &shape, scans, opener.as_ref())?;
     let answer = answer_rows(&outcome.batches, &shape, ctx, opener.as_ref())?;
     Ok(LakeQueryResult {
         rows: answer.rows,
@@ -88,6 +91,7 @@ fn snapshot<B: BlobPort + Sync>(
 fn execute<B: BlobPort + Sync>(
     store: &LakeStore<B>,
     ctx: &TenantCtx,
+    org_kek: &grdr_crypto::AeadKey,
     shape: &QueryShape,
     scans: Vec<OrgScan>,
     opener: Option<&ContentOpener<'_>>,
@@ -98,7 +102,7 @@ fn execute<B: BlobPort + Sync>(
     let scan = Scan {
         blobs: store.blobs(),
         ctx,
-        org_kek: store.org_kek(),
+        org_kek,
         bounds,
         shape,
         schema: schema.clone(),

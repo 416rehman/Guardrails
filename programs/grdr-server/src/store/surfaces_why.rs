@@ -49,6 +49,7 @@ fn clean_rule_heading(raw: &str) -> String {
 pub(crate) fn resolve_rule_meta(
     data: &StoreData,
     tenant_id: &str,
+    server_org: &str,
     local: bool,
     rule_id: &str,
     verdict: Verdict,
@@ -64,7 +65,7 @@ pub(crate) fn resolve_rule_meta(
     if let Some(finding_title) = data
         .findings
         .iter()
-        .filter(|f| org_owns_finding(data, tenant_id, f, local))
+        .filter(|f| org_owns_finding(data, tenant_id, server_org, f, local))
         .find(|f| f.rule_id.as_deref() == Some(rule_id))
         .map(|f| clean_rule_heading(&f.title))
     {
@@ -107,6 +108,7 @@ impl AppState {
         }
 
         let local = self.outbox_mode() != OutboxMode::Shared;
+        let server_org = self.org_id().as_str();
         let guard = self.inner.read().await;
         let receipt = guard
             .receipts
@@ -114,27 +116,54 @@ impl AppState {
             .rev()
             .find(|r| {
                 (r.receipt_id == needle || r.attempt_id == needle)
-                    && org_owns_record(&guard, tenant_id, &r.session_id, &r.device_id, local)
+                    && org_owns_record(
+                        &guard,
+                        tenant_id,
+                        server_org,
+                        &r.session_id,
+                        &r.device_id,
+                        local,
+                    )
             })
             .or_else(|| {
                 let apr = guard.approvals.iter().find(|a| {
                     a.id == needle
-                        && org_owns_record(&guard, tenant_id, &a.session_id, &a.device_id, local)
+                        && org_owns_record(
+                            &guard,
+                            tenant_id,
+                            server_org,
+                            &a.session_id,
+                            &a.device_id,
+                            local,
+                        )
                 })?;
                 guard.receipts.iter().find(|r| {
                     r.receipt_id == apr.receipt_id
-                        && org_owns_record(&guard, tenant_id, &r.session_id, &r.device_id, local)
+                        && org_owns_record(
+                            &guard,
+                            tenant_id,
+                            server_org,
+                            &r.session_id,
+                            &r.device_id,
+                            local,
+                        )
                 })
             })
             .or_else(|| {
-                let finding = guard
-                    .findings
-                    .iter()
-                    .find(|f| f.id == needle && org_owns_finding(&guard, tenant_id, f, local))?;
+                let finding = guard.findings.iter().find(|f| {
+                    f.id == needle && org_owns_finding(&guard, tenant_id, server_org, f, local)
+                })?;
                 guard.receipts.iter().rev().find(|r| {
                     r.session_id == finding.session_id
                         && (finding.rule_id.is_none() || r.rule_id == finding.rule_id)
-                        && org_owns_record(&guard, tenant_id, &r.session_id, &r.device_id, local)
+                        && org_owns_record(
+                            &guard,
+                            tenant_id,
+                            server_org,
+                            &r.session_id,
+                            &r.device_id,
+                            local,
+                        )
                 })
             })
             .cloned()
@@ -151,7 +180,14 @@ impl AppState {
             .iter()
             .find(|a| {
                 a.id == receipt.attempt_id
-                    && org_owns_record(&guard, tenant_id, &a.session_id, &a.device_id, local)
+                    && org_owns_record(
+                        &guard,
+                        tenant_id,
+                        server_org,
+                        &a.session_id,
+                        &a.device_id,
+                        local,
+                    )
             })
             .cloned();
         let approval = guard
@@ -159,7 +195,14 @@ impl AppState {
             .iter()
             .find(|a| {
                 a.receipt_id == receipt.receipt_id
-                    && org_owns_record(&guard, tenant_id, &a.session_id, &a.device_id, local)
+                    && org_owns_record(
+                        &guard,
+                        tenant_id,
+                        server_org,
+                        &a.session_id,
+                        &a.device_id,
+                        local,
+                    )
             })
             .cloned();
 
@@ -167,8 +210,14 @@ impl AppState {
             .rule_id
             .clone()
             .unwrap_or_else(|| "essentials.baseline".to_owned());
-        let (pack_id, rule_title) =
-            resolve_rule_meta(&guard, tenant_id, local, &rule_id, receipt.verdict);
+        let (pack_id, rule_title) = resolve_rule_meta(
+            &guard,
+            tenant_id,
+            server_org,
+            local,
+            &rule_id,
+            receipt.verdict,
+        );
         drop(guard);
 
         let sig_status = match verify_receipt(&receipt, &self.trusted_keys()) {

@@ -115,6 +115,7 @@ pub(super) fn import_into(
     plan: &Plan,
     targets: &Targets,
     staged: &StagedPair,
+    initial_org: Option<OrgId>,
 ) -> Result<Vec<ParityRecord>, CodedError> {
     let keys: Vec<_> = plan
         .inventory
@@ -133,10 +134,11 @@ pub(super) fn import_into(
         sources.push((entry.name, secret, source));
     }
 
-    let records = KvSecretRecords::new(
-        targets.relational.as_ref(),
-        SingleCtx::new(OrgId::new(EMBEDDED_ORG_ID)?),
-    );
+    let org_id = match initial_org {
+        Some(id) => id,
+        None => OrgId::new(EMBEDDED_ORG_ID)?,
+    };
+    let records = KvSecretRecords::new(targets.relational.as_ref(), SingleCtx::new(org_id));
     let mut existing = Vec::with_capacity(sources.len());
     for (_, secret, _) in &sources {
         existing.push(records.read(*secret)?);
@@ -169,7 +171,8 @@ pub(super) fn import_into(
             let Some(open_port) = port.as_ref() else {
                 return Err(grdr_keys::foreign_key_error().into());
             };
-            let stored = open_secret_record(open_port.as_ref(), secret, &record)?;
+            let stored =
+                open_secret_record(open_port.as_ref(), records.organisation(), secret, &record)?;
             check_same_key(name, &source, &stored)?;
             parity.push(key_parity(name, &source, &stored));
         } else {

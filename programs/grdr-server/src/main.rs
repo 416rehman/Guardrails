@@ -97,6 +97,7 @@ use crate::store::{AppState, BackendTrust, SeedMode, StorageBackend};
 use crate::tls_listener::Transport;
 
 pub(crate) const CODE_STARTUP_AUTH: &str = "GRDR-AUTH-0002";
+const OPERATOR_POSTGRES_DSN_ENV: &str = "GRDR_OPERATOR_POSTGRES_DSN";
 pub(crate) const CODE_BOOT_TRANSPORT: &str = "GRDR-BOOT-0001";
 
 #[tokio::main]
@@ -242,6 +243,11 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    // D-59: the directory role's credential comes from the environment, never from argv.
+    let operator_postgres_dsn = std::env::var(OPERATOR_POSTGRES_DSN_ENV)
+        .ok()
+        .filter(|dsn| !dsn.trim().is_empty())
+        .map(zeroize::Zeroizing::new);
     #[cfg(feature = "demo-seed")]
     let seed_mode = if args.demo_seed {
         tracing::warn!(
@@ -253,7 +259,7 @@ async fn main() -> ExitCode {
     };
     #[cfg(not(feature = "demo-seed"))]
     let seed_mode = SeedMode::Empty;
-    let mut state = match AppState::init_with_boot_trust(
+    let mut state = match AppState::init_with_boot_trust_and_org(
         profile,
         backend,
         seed_mode,
@@ -263,6 +269,8 @@ async fn main() -> ExitCode {
             object_store_endpoint: boot.object_store.endpoint.as_deref(),
             keys_config: keys_config.as_deref(),
         },
+        args.organisation_name,
+        operator_postgres_dsn.as_deref().map(String::as_str),
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -466,6 +474,7 @@ async fn main() -> ExitCode {
             console_address,
             code,
             boot.api.web_dir.as_deref(),
+            state.org_id().clone(),
             browser.console.clone(),
         ) else {
             error!(

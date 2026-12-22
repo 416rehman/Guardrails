@@ -135,6 +135,7 @@ async fn rotating_or_deleting_an_account_stops_its_old_token_at_once() {
 #[tokio::test]
 async fn only_a_caller_with_role_assign_in_the_organisation_manages_its_accounts() {
     let (_state, app) = app();
+    let (_beta_state, beta_app) = beta_state_and_app(false);
     let account = create(&app, &[AUDIT_ROLE]).await;
     let create_path = format!("{ACCOUNTS}/CreateServiceAccount");
     let body = json!({"name": "x", "roles": [AUDIT_ROLE]});
@@ -146,7 +147,7 @@ async fn only_a_caller_with_role_assign_in_the_organisation_manages_its_accounts
         responder.body
     );
 
-    let other_organisation = call(&app, ALPHA_TOK, &create_path, body, &[]).await;
+    let other_organisation = call(&app, BETA_TOK, &create_path, body, &[]).await;
     assert_eq!(
         other_organisation.status,
         StatusCode::FORBIDDEN,
@@ -154,8 +155,8 @@ async fn only_a_caller_with_role_assign_in_the_organisation_manages_its_accounts
         other_organisation.body
     );
     let listed = call(
-        &app,
-        ALPHA_TOK,
+        &beta_app,
+        BETA_TOK,
         &format!("{ACCOUNTS}/ListServiceAccounts"),
         json!({}),
         &[],
@@ -164,7 +165,7 @@ async fn only_a_caller_with_role_assign_in_the_organisation_manages_its_accounts
     assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
     assert!(listed.body["accounts"].as_array().is_none_or(Vec::is_empty));
     let delete = format!("{ACCOUNTS}/DeleteServiceAccount");
-    let foreign = call(&app, ALPHA_TOK, &delete, json!({"id": account.id}), &[]).await;
+    let foreign = call(&app, BETA_TOK, &delete, json!({"id": account.id}), &[]).await;
     assert_eq!(foreign.status, StatusCode::FORBIDDEN, "{}", foreign.body);
     let still = call(&app, &account.token, USERS_LIST, json!({}), &[]).await;
     assert_eq!(still.status, StatusCode::OK, "{}", still.body);
@@ -338,9 +339,12 @@ async fn secret_bearing_rpcs_are_no_store_and_dedupe_without_storing_tokens() {
     assert_eq!(reason(&second), "IDEMPOTENCY_REPLAY_REDACTED");
     assert_eq!(second.headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(
-        crate::access::service_accounts::list(&state.kv, crate::auth::DEFAULT_TENANT)
-            .unwrap()
-            .len(),
+        crate::access::service_accounts::list(
+            &state.kv,
+            crate::store::organisation_tests::FIXTURE_ID
+        )
+        .unwrap()
+        .len(),
         1
     );
 
@@ -400,7 +404,7 @@ async fn runtime_service_account_cannot_use_step_up_key_registered_for_its_id() 
         &state,
         &crate::auth::AuthContext {
             principal_id: "setup".into(),
-            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: PrincipalKind::Person,
             roles: crate::access::builtin_roles_without_response(),
@@ -428,7 +432,7 @@ async fn runtime_service_account_cannot_use_step_up_key_registered_for_its_id() 
         cfg_tok.into(),
         PrincipalIdentity {
             principal_id: cfg_id.into(),
-            tenant_id: crate::auth::DEFAULT_TENANT.into(),
+            tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
             plane: AuthPlane::Console,
             kind: PrincipalKind::Person,
             roles: vec!["owner".into()],
@@ -453,7 +457,7 @@ async fn runtime_service_account_cannot_use_step_up_key_registered_for_its_id() 
 
     let sa_ctx = crate::auth::AuthContext {
         principal_id: sa_id.clone(),
-        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
         plane: AuthPlane::Console,
         kind: PrincipalKind::ServiceAccount,
         roles: vec!["owner".into()],
@@ -487,7 +491,7 @@ async fn runtime_service_account_cannot_use_step_up_key_registered_for_its_id() 
 
     let cfg_ctx = crate::auth::AuthContext {
         principal_id: cfg_id.into(),
-        tenant_id: crate::auth::DEFAULT_TENANT.into(),
+        tenant_id: crate::store::organisation_tests::FIXTURE_ID.into(),
         plane: AuthPlane::Console,
         kind: PrincipalKind::Person,
         roles: vec!["owner".into()],

@@ -42,8 +42,8 @@ impl AppState {
             .filter(|record| record.kind.starts_with("support."))
             .take(self.limits.server.operator.max_audit_entries)
             .map(|record| AuditEntry {
+                organisation: None,
                 id: record.id.clone(),
-                org_id: None,
                 timestamp: record.recorded_at,
                 kind: record.kind.clone(),
                 actor: record.actor.clone(),
@@ -78,13 +78,14 @@ impl AppState {
         let stored = find_grant(&self.operator_kv, grant_id)?;
         let org = stored.record.org_id.clone();
         let (_, cfg) = settings(&self.operator_kv, &org)?;
+        let target_org = self.support_target_org_for_policy(&org)?;
         authorize(
             self,
             call.auth,
             call.caller,
             SupportAction::Read,
             SupportTarget {
-                org_id: self.served_organisation(),
+                org_id: &target_org,
                 grant: Some(&stored.record),
                 break_glass_allowed: cfg.break_glass_allowed,
             },
@@ -122,13 +123,7 @@ impl AppState {
             undo_counted_read(kv, s, what, &counted);
             return Err(err);
         }
-        self.emit_live(
-            &grant.org_id,
-            crate::access::perm::OVERVIEW_READ,
-            LIVE_TOPIC,
-            text,
-            None,
-        );
+        self.emit_support_live_for(&grant.org_id, LIVE_TOPIC, text);
         Ok(())
     }
 }

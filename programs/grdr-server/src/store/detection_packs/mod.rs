@@ -156,6 +156,7 @@ impl AppState {
         }
         let resolved = resolve_pack_modes(&candidate, org_id, &content.pack_id)?;
         let audit = AuditEntry {
+            organisation: None,
             id: format!("aud_{}", Uuid::now_v7().simple()),
             timestamp: now,
             kind: "detect.pack.installed".into(),
@@ -167,7 +168,6 @@ impl AppState {
                 resolved.pack_mode.label()
             ),
             target: content.pack_id.clone(),
-            org_id: Some(org_id.to_owned()),
             policy_change: None,
         };
         self.commit_detection_change(&mut guard, candidate, audit)?;
@@ -239,7 +239,7 @@ impl AppState {
             }
         }
         let previous_detections = std::mem::replace(&mut guard.detections, candidate_detections);
-        if let Err(err) = self.persist_store(&guard) {
+        if let Err(err) = self.persist_store(&mut guard) {
             guard.detections = previous_detections;
             guard.findings.drain(..inserted_findings);
             return Err(err);

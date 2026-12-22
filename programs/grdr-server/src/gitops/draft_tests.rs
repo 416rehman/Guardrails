@@ -20,7 +20,7 @@ fn app() -> Router {
 
 fn role_security() -> crate::auth::ServerSecurityConfig {
     let mut security = test_security();
-    let default_org = crate::auth::DEFAULT_TENANT;
+    let default_org = crate::store::organisation_tests::FIXTURE_ID;
     for (tok, id, roles, assurance) in [
         (
             "default-admin",
@@ -173,7 +173,7 @@ async fn another_organisations_draft_cannot_be_tested() {
     )
     .await;
 
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -186,7 +186,7 @@ async fn evaluate_dry_run_refuses_get_requests() {
 #[tokio::test]
 async fn evaluate_dry_run_enforces_policy_read_roles_and_omits_grant_id_without_session_read() {
     let state = AppState::init(StorageBackend::Memory, false).expect("state");
-    let default_org = crate::auth::DEFAULT_TENANT;
+    let default_org = crate::store::organisation_tests::FIXTURE_ID;
     let owner_ctx = AuthContext {
         principal_id: "owner-setup".into(),
         tenant_id: default_org.into(),

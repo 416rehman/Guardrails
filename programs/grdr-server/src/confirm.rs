@@ -20,7 +20,7 @@ use crate::confirm_targets::{
 use crate::connect_error::{
     ApiError, ApiErrorInner, CODE_API_BAD_REQUEST, CODE_API_INTERNAL, ConnectCode,
 };
-use crate::store::AppState;
+use crate::rpc::RpcState;
 use crate::store::kv::Expect;
 
 pub const CONFIRM_HEADER: &str = "x-grdr-confirm";
@@ -146,14 +146,18 @@ pub(crate) fn precheck_rpc_confirmation(
 }
 
 /// Enforces `ConfirmClass` requirements against the canonical decoded request payload.
-pub(crate) fn enforce_rpc_confirmation<Req: ConfirmRequestTarget>(
-    state: &AppState,
+pub(crate) fn enforce_rpc_confirmation<S, Req>(
+    state: &S,
     auth: &AuthContext,
     desc: &MethodDescriptor,
     headers: &HeaderMap,
     canonical_bytes: &[u8],
     req_msg: &Req,
-) -> Result<ConfirmGateOutcome, ApiError> {
+) -> Result<ConfirmGateOutcome, ApiError>
+where
+    S: RpcState + ?Sized,
+    Req: ConfirmRequestTarget,
+{
     let class = desc.confirm;
     let requirement = confirm_requirement(class);
     let now_sec = Timestamp::now().as_second();
@@ -214,14 +218,18 @@ pub(crate) fn enforce_rpc_confirmation<Req: ConfirmRequestTarget>(
     .map(|ev| ConfirmGateOutcome::Proceed(Some(ev)))
 }
 
-pub(crate) fn try_preview_rpc<Req: ConfirmRequestTarget>(
-    state: &AppState,
+pub(crate) fn try_preview_rpc<S, Req>(
+    state: &S,
     auth: &AuthContext,
     desc: &MethodDescriptor,
     headers: &HeaderMap,
     canonical_bytes: &[u8],
     req_msg: &Req,
-) -> Option<Result<axum::response::Response, ApiError>> {
+) -> Option<Result<axum::response::Response, ApiError>>
+where
+    S: RpcState + ?Sized,
+    Req: ConfirmRequestTarget,
+{
     if !is_preview_request(headers) {
         return None;
     }
@@ -242,14 +250,18 @@ pub(crate) fn try_preview_rpc<Req: ConfirmRequestTarget>(
     )
 }
 
-pub(crate) fn verify_rpc_execution<Req: ConfirmRequestTarget>(
-    state: &AppState,
+pub(crate) fn verify_rpc_execution<S, Req>(
+    state: &S,
     auth: &AuthContext,
     desc: &MethodDescriptor,
     headers: &HeaderMap,
     canonical_bytes: &[u8],
     req_msg: &Req,
-) -> Result<Option<VerifiedConfirmEvidence>, ApiError> {
+) -> Result<Option<VerifiedConfirmEvidence>, ApiError>
+where
+    S: RpcState + ?Sized,
+    Req: ConfirmRequestTarget,
+{
     match enforce_rpc_confirmation(state, auth, desc, headers, canonical_bytes, req_msg)? {
         ConfirmGateOutcome::Proceed(ev) => Ok(ev),
         ConfirmGateOutcome::Preview(_) => {
@@ -259,8 +271,8 @@ pub(crate) fn verify_rpc_execution<Req: ConfirmRequestTarget>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn issue_preview_at(
-    state: &AppState,
+pub(crate) fn issue_preview_at<S: RpcState + ?Sized>(
+    state: &S,
     auth: &AuthContext,
     class: ConfirmClass,
     method: &str,
@@ -297,7 +309,7 @@ pub(crate) fn issue_preview_at(
         });
     }
 
-    let ttl_secs = state.limits.server.rest.confirmation_nonce_secs;
+    let ttl_secs = state.limits().server.rest.confirmation_nonce_secs;
     let ttl_i64 = i64::try_from(ttl_secs).unwrap_or(i64::MAX);
     let nonce_hex =
         random_csprng_hex("grdr-confirm-nonce", method.as_bytes()).ok_or_else(|| {
@@ -346,8 +358,8 @@ pub(crate) fn issue_preview_at(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn verify_and_consume_nonce_at(
-    state: &AppState,
+pub(crate) fn verify_and_consume_nonce_at<S: RpcState + ?Sized>(
+    state: &S,
     auth: &AuthContext,
     class: ConfirmClass,
     requirement: ConfirmRequirement,

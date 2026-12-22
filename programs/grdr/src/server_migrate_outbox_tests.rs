@@ -94,6 +94,7 @@ fn write_outbox_key(fx: &Fixture) -> PathBuf {
 fn targets_with(outbox: Arc<MemoryOutboxImport>) -> Targets {
     offline_targets(
         PostgresRelationalStore::open_offline().unwrap(),
+        Arc::new(MemoryDirectory::default()),
         Arc::new(MemoryJobJournal::default()),
         None,
         Some(outbox),
@@ -529,6 +530,7 @@ fn an_empty_outbox_verifies_without_an_outbox_key() {
     drop(outbox_file(&fx.src));
     let targets = offline_targets(
         PostgresRelationalStore::open_offline().unwrap(),
+        Arc::new(MemoryDirectory::default()),
         Arc::new(MemoryJobJournal::default()),
         None,
         None,
@@ -603,6 +605,7 @@ fn a_database_error_opening_the_signing_key_is_not_reported_as_a_wrong_key() {
     opts.outbox_key_file = Some(&key);
     let targets = offline_targets(
         PostgresRelationalStore::open_offline().unwrap(),
+        Arc::new(MemoryDirectory::default()),
         Arc::new(MemoryJobJournal::default()),
         None,
         Some(Arc::new(UnwritableOutbox)),

@@ -55,7 +55,7 @@ pub async fn admit_deployment_key(
 ) -> Result<Json<EnrolmentDecisionResponse>, FedError> {
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
-    require_device_administrator(ctx).map_err(|err| api_denied(&err.message))?;
+    require_device_administrator(&st.app, ctx).map_err(|err| api_denied(&err.message))?;
     st.app.fleet_signer().map_err(fleet_key_error)?;
     if req.device_id.trim().is_empty()
         || req.device_id.trim() != req.device_id
@@ -169,7 +169,7 @@ pub async fn admit_deployment_key(
         last_refusal: None,
     });
     store_guard.bind_device_owner(&req.device_id, req.owner_user_id.as_deref(), now);
-    if let Err(err) = st.app.persist_store(&store_guard) {
+    if let Err(err) = st.app.persist_store(&mut store_guard) {
         let rb_err = revert_admitted_store(&st, &mut store_guard, &req.device_id, undo, &rollback);
         return Err(combine_store_err(&err.message, rb_err));
     }
@@ -209,6 +209,7 @@ pub async fn admit_deployment_key(
         return Err(err);
     }
     let entry = AuditEntry {
+        organisation: Some(ctx.tenant_id.clone()),
         id: format!("aud-{}", Uuid::now_v7().simple()),
         kind: "connect.enrol.deployment_key".into(),
         actor: ctx.principal_id.clone(),
@@ -218,7 +219,6 @@ pub async fn admit_deployment_key(
         ),
         target: dev.device_id.clone(),
         timestamp: now,
-        org_id: Some(ctx.tenant_id.clone()),
         policy_change: None,
     };
     if let Err(err) = st.app.append_endpoint_audit(&mut store_guard, &[entry]) {

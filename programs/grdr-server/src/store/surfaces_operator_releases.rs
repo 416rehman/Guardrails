@@ -13,13 +13,14 @@ use grdr_model::CodedError;
 use grdr_model::error::CODE_STORE_IO;
 use grdr_peer_os::fs_open::{OpenNofollowAccess, open_nofollow_file};
 
+use super::StorageBackend;
+use super::operator_state::OperatorPlaneState;
 use super::surfaces_operator_ops::PreflightInputs;
-use super::{AppState, StorageBackend};
 
 const RELEASES_DIR: &str = "releases";
 const MANIFEST_EXTENSION: &str = "json";
 
-impl AppState {
+impl OperatorPlaneState {
     /// Reads the release catalogue. A server that keeps no state directory knows no releases.
     pub(crate) fn release_catalogue(&self) -> Result<ReleaseCatalogue, CodedError> {
         let Some(state_dir) = release_state_dir(&self.backend) else {
@@ -34,18 +35,13 @@ impl AppState {
     }
 
     /// Reads the catalogue, the daemon version each enrolled machine last reported and the live
-    /// database schema state.
+    /// database schema state via the metadata-only tenant port.
     pub(crate) async fn preflight_inputs(&self) -> Result<PreflightInputs, CodedError> {
         let catalogue = self.release_catalogue()?;
-        let fleet_versions = self
-            .inner
-            .read()
-            .await
-            .devices
-            .iter()
-            .map(|device| device.daemon_version.clone())
-            .collect();
-        let database_schema = self.schema_health.read().await.clone();
+        let (fleet_versions, database_schema) = match self.tenant_port() {
+            Ok(port) => port.preflight_metadata().await?,
+            Err(err) => (Vec::new(), Err(err)),
+        };
         Ok(PreflightInputs {
             catalogue,
             fleet_versions,

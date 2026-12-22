@@ -182,6 +182,15 @@ pub(super) async fn analyze(
     if let Err(err) = grdr_integrations::verify_copilot_bearer(token, &policy, now.as_second()) {
         return rejection(&err).into_response();
     }
+    if !state
+        .organisation_directory
+        .current(state.org_id())
+        .is_ok_and(|org| {
+            org.is_some_and(|o| o.state == crate::store::organisation::OrganisationState::Active)
+        })
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let Some(call) = parse_analysis(&body, JsonBounds::request(&state.limits.server.rest)) else {
         return StatusCode::BAD_REQUEST.into_response();
     };

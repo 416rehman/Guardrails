@@ -22,8 +22,9 @@ use super::support_access_tests::{
     CONSOLE, approved, call, dave_opens, grant_id, operator_rpc, organisation_log, owner_decides,
     planes, planes_on, read_audit, read_overview, request,
 };
-use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT};
+use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion};
 use crate::store::kv::{DurableKv, Expect, KvError};
+use crate::store::organisation_tests::FIXTURE_ID as DEFAULT_TENANT;
 use crate::store::support_access::{
     Approval, Decision, GrantKind, GrantLifecycle, SupportGrantRecord,
 };
@@ -282,8 +283,8 @@ async fn support_records_leave_the_organisation_log_by_age_only() {
     limits.server.operator.support_record_retention_days = 30;
     state.limits = Arc::new(limits);
     let entry = |n: u32, kind: &str, age_days: i64| AuditEntry {
+        organisation: None,
         id: format!("aud_{kind}_{n}"),
-        org_id: None,
         timestamp: Timestamp::now()
             .checked_sub(SignedDuration::from_hours(age_days * 24))
             .unwrap(),
@@ -1013,8 +1014,8 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
     {
         let mut guard = state.inner.write().await;
         guard.audit.push(AuditEntry {
+            organisation: None,
             id: "aud_old_support".into(),
-            org_id: None,
             timestamp: old_ts,
             kind: "support.access.approved".into(),
             actor: "acc_owner".into(),
@@ -1023,8 +1024,8 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
             policy_change: None,
         });
         guard.audit.push(AuditEntry {
+            organisation: None,
             id: "aud_fresh_support".into(),
-            org_id: None,
             timestamp: fresh_ts,
             kind: "support.break_glass.opened".into(),
             actor: "opr_dave".into(),
@@ -1033,8 +1034,8 @@ async fn support_retention_prunes_on_read_and_post_commit_prune_error_does_not_f
             policy_change: None,
         });
         guard.audit.push(AuditEntry {
+            organisation: None,
             id: "aud_old_device".into(),
-            org_id: None,
             timestamp: old_ts,
             kind: "device.enrolled".into(),
             actor: "acc_admin".into(),
@@ -1464,7 +1465,7 @@ async fn failed_operator_audit_during_first_support_read_restores_tally_cleanly(
 
 #[tokio::test]
 async fn restore_grant_delete_on_none_is_version_guarded() {
-    let kv = DurableKv::new_operator(None).unwrap();
+    let kv = DurableKv::operator_in_memory().unwrap();
     let now = Timestamp::now();
     let initial = SupportGrantRecord {
         id: "sgr_version_guard".into(),

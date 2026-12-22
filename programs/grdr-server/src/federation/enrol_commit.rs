@@ -65,7 +65,7 @@ pub(super) fn audit_entry(
         summary,
         target: audit_text(target),
         timestamp: now,
-        org_id: Some(tenant_id.to_owned()),
+        organisation: Some(tenant_id.to_owned()),
         policy_change: None,
     }
 }
@@ -217,7 +217,7 @@ pub(super) async fn commit_rule_join(
         public_key: Some(device_key),
         last_refusal: None,
     });
-    if let Err(err) = st.app.persist_store(&store) {
+    if let Err(err) = st.app.persist_store(&mut store) {
         let rb = revert_admitted_store(st, &mut store, join.device_id, undo, &rollback);
         return Err(match rb {
             None => api_internal(&err.message),

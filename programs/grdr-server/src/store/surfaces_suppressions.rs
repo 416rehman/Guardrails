@@ -5,23 +5,24 @@
 //! before a Finding is raised and audited on every change (`D-54`, `docs/design/18`).
 
 use jiff::Timestamp;
-use uuid::Uuid;
 
 use grdr_core::detect::suppression::{
     NewSuppressionParams, SuppressionMatchInput, build_suppression, detect_tuning_limits,
     is_suppression_active, match_and_count_suppression, renew_suppression, suppression_matches,
 };
 use grdr_core::detect::types::DetectError;
-use grdr_crypto::domain_sha256_hex;
 use grdr_model::error::{CODE_NOT_FOUND, CODE_UNAUTHORIZED};
-use grdr_model::{AuditEntry, CodedError, Finding, ProtoTimestamp, Suppression, SuppressionScope};
+use grdr_model::{CodedError, Finding, ProtoTimestamp, Suppression, SuppressionScope};
+use grdr_ports::CODE_TENANT_SCOPE_MISMATCH;
 
 use super::surfaces_exports::{OutboxMode, org_owns_record};
 use super::{AppState, StoreData};
 use crate::access::perm;
 use crate::auth::{AuthContext, AuthPlane};
 
-const AUDIT_DIGEST_DOMAIN: &str = "grdr.audit.suppression.v1";
+#[path = "surfaces_suppressions_audit.rs"]
+mod audit;
+use audit::{format_expiry, push_audit, short_digest, short_hex};
 
 pub(crate) struct CreateSuppressionInput {
     pub rule_id: String,
@@ -54,13 +55,21 @@ impl AppState {
         let prev_sups = guard.respond.suppressions.clone();
         let prev_audit = guard.audit.clone();
         let prev_idx = guard.detections.org_tuning_index.clone();
-        let suppression = insert_suppression_in_lock(&mut guard, auth, input, now, local)?;
-        if let Err(err) = self.persist_store(&guard) {
+        let suppression = insert_suppression_in_lock(
+            &mut guard,
+            auth,
+            self.org_id().as_str(),
+            input,
+            now,
+            local,
+        )?;
+        if let Err(err) = self.persist_store(&mut guard) {
             guard.respond.suppressions = prev_sups;
             guard.audit = prev_audit;
             guard.detections.org_tuning_index = prev_idx;
             return Err(err);
         }
+        auth.mark_confirm_audit_recorded();
         Ok(suppression)
     }
 
@@ -71,6 +80,9 @@ impl AppState {
         rule_id: Option<&str>,
         include_expired: bool,
     ) -> Vec<Suppression> {
+        if org_id != self.org_id().as_str() {
+            return Vec::new();
+        }
         let now = Timestamp::now();
         let guard = self.inner.read().await;
         let mut found: Vec<Suppression> = guard
@@ -149,11 +161,12 @@ impl AppState {
             &candidate,
             now,
         );
-        if let Err(err) = self.persist_store(&guard) {
+        if let Err(err) = self.persist_store(&mut guard) {
             guard.respond.suppressions = prev_sups;
             guard.audit = prev_audit;
             return Err(err);
         }
+        auth.mark_confirm_audit_recorded();
         Ok(candidate)
     }
 
@@ -192,11 +205,12 @@ impl AppState {
             &removed,
             now,
         );
-        if let Err(err) = self.persist_store(&guard) {
+        if let Err(err) = self.persist_store(&mut guard) {
             guard.respond.suppressions = prev_sups;
             guard.audit = prev_audit;
             return Err(err);
         }
+        auth.mark_confirm_audit_recorded();
         Ok(())
     }
 }
@@ -206,10 +220,18 @@ impl AppState {
 pub(crate) fn insert_suppression_in_lock(
     data: &mut StoreData,
     auth: &AuthContext,
+    server_org: &str,
     input: CreateSuppressionInput,
     now: Timestamp,
     local: bool,
 ) -> Result<Suppression, CodedError> {
+    if auth.tenant_id != server_org {
+        return Err(CodedError::new(
+            CODE_TENANT_SCOPE_MISMATCH,
+            "Suppression changes must target this store's bound organisation.",
+            "Run this request against the organisation's own store.",
+        ));
+    }
     if let Some(claimed) = input
         .owner
         .as_deref()
@@ -235,7 +257,14 @@ pub(crate) fn insert_suppression_in_lock(
             .iter()
             .find(|r| {
                 r.receipt_id == receipt_ref
-                    && org_owns_record(data, &auth.tenant_id, &r.session_id, &r.device_id, local)
+                    && org_owns_record(
+                        data,
+                        &auth.tenant_id,
+                        server_org,
+                        &r.session_id,
+                        &r.device_id,
+                        local,
+                    )
             })
             .and_then(|r| {
                 let key = (
@@ -248,6 +277,7 @@ pub(crate) fn insert_suppression_in_lock(
                         && org_owns_record(
                             data,
                             &auth.tenant_id,
+                            server_org,
                             &a.session_id,
                             &a.device_id,
                             local,
@@ -399,7 +429,7 @@ pub(crate) fn has_active_suppression(
         .any(|s| suppression_matches(s, &input))
 }
 
-fn prune_expired(data: &mut StoreData, org_id: &str, now: Timestamp) {
+pub(super) fn prune_expired(data: &mut StoreData, org_id: &str, now: Timestamp) {
     data.respond
         .suppressions
         .retain(|s| s.org_id != org_id || is_suppression_active(s, now));
@@ -409,6 +439,13 @@ pub(crate) fn require_suppression_writer(
     state: &AppState,
     auth: &AuthContext,
 ) -> Result<(), CodedError> {
+    if auth.tenant_id != state.org_id().as_str() {
+        return Err(CodedError::new(
+            CODE_TENANT_SCOPE_MISMATCH,
+            "Suppression changes must target this store's bound organisation.",
+            "Run this request against the organisation's own store.",
+        ));
+    }
     if auth.plane != AuthPlane::Console
         || !crate::access::permits(state, auth, perm::FINDING_UPDATE)
     {
@@ -441,44 +478,4 @@ fn validate_caller_approver(
         .into());
     }
     Ok(Some(val.to_owned()))
-}
-
-fn short_hex(hex: &str) -> &str {
-    hex.get(..12).unwrap_or(hex)
-}
-
-fn short_digest(text: &str) -> String {
-    let full = domain_sha256_hex(AUDIT_DIGEST_DOMAIN, text.as_bytes());
-    full.get(..12).unwrap_or(&full).to_owned()
-}
-
-fn format_expiry(sup: &Suppression) -> String {
-    sup.expires_at
-        .as_ref()
-        .and_then(|t| Timestamp::new(t.seconds, t.nanos).ok())
-        .map_or_else(|| "an unknown date".into(), |t| t.to_string())
-}
-
-fn push_audit(
-    data: &mut StoreData,
-    auth: &AuthContext,
-    kind: &str,
-    summary: String,
-    sup: &Suppression,
-    now: Timestamp,
-) {
-    data.audit.insert(
-        0,
-        AuditEntry {
-            id: format!("aud_{}", Uuid::now_v7().simple()),
-            timestamp: now,
-            kind: kind.into(),
-            actor: auth.principal_id.clone(),
-            summary: auth.with_confirm_note(summary),
-            target: sup.suppression_id.clone(),
-            org_id: Some(auth.tenant_id.clone()),
-            policy_change: None,
-        },
-    );
-    auth.mark_confirm_audit_recorded();
 }

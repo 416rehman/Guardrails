@@ -213,6 +213,8 @@ pub(crate) fn queue(
         .collect();
     let approval = LocalApproval {
         request: ApprovalRequest {
+            organisation: None,
+            requested_by: None,
             id: format!(
                 "{}{}",
                 Grant::LOCAL_APPROVAL_PREFIX,

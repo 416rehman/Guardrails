@@ -3,12 +3,13 @@
 
 //! Approval decision handlers using rollback-safe staged persistence (#581).
 
-use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
+use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput,
     Grant, GrantScope, SigningKeypairExt as _,
 };
+use grdr_schema::cedar::{TenantAction, TenantCaller, tenant_allows};
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -41,7 +42,6 @@ impl AppState {
                 approve: true,
                 scope: Some(GrantScope::Once),
                 note: Some(note.to_owned()),
-                actor: None,
             },
             principal,
             Some(proof),
@@ -96,7 +96,14 @@ impl AppState {
                     .iter()
                     .position(|a| {
                         a.id == approval_id
-                            && org_owns_record(&guard, org_id, &a.session_id, &a.device_id, local)
+                            && org_owns_record(
+                                &guard,
+                                org_id,
+                                self.org_id().as_str(),
+                                &a.session_id,
+                                &a.device_id,
+                                local,
+                            )
                     })
                     .ok_or_else(|| {
                         CodedError::new(
@@ -111,6 +118,25 @@ impl AppState {
                         CodedError::new(CODE_NOT_FOUND, "Missing approval", "Retry.")
                     })?;
 
+                if input.approve
+                    && let Some(ctx) = auth
+                    && !tenant_allows(
+                        TenantCaller::Account,
+                        TenantAction::Approve {
+                            actor: &ctx.principal_id,
+                            initiator: req.requested_by.as_deref().unwrap_or_default(),
+                        },
+                        &ctx.tenant_id,
+                        self.org_id().as_str(),
+                    )
+                {
+                    return Err(CodedError::new(
+                        CODE_POLICY_DENIED,
+                        "Approval needs a known requester and a distinct approver.",
+                        "Have another authorised account decide the approval.",
+                    ));
+                }
+
                 match req.state {
                     ApprovalState::Pending { expires_at } if expires_at <= now => {
                         let mut staged = guard.clone();
@@ -118,7 +144,7 @@ impl AppState {
                             slot.state = ApprovalState::Expired { expired_at: now };
                         }
                         remove_quorum_entry(&mut staged, org_id, &req.id);
-                        self.persist_store(&staged)?;
+                        self.persist_store(&mut staged)?;
                         *guard = staged;
                         return Err(CodedError::new(
                             CODE_CONFLICT,
@@ -266,11 +292,11 @@ impl AppState {
                         actor,
                         summary,
                         target: decided.id.clone(),
-                        org_id: Some(org_id.to_owned()),
+                        organisation: Some(org_id.to_owned()),
                     },
                 );
 
-                self.persist_store(&staged)?;
+                self.persist_store(&mut staged)?;
                 *guard = staged;
                 if let Some(ctx) = auth {
                     ctx.mark_confirm_audit_recorded();

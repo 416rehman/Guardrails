@@ -1,4 +1,4 @@
-# Lab 2: Operator Split-Plane, Recovery Drills, and SaaS Cells
+# Lab 2: Operator Split-Plane and Recovery Drills
 
 ## Objectives
 

@@ -44,10 +44,12 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 
+use tower::ServiceExt as _;
+
 use crate::auth::{
     AuthContext, AuthLayerState, AuthPlane, require_console_auth, require_dedicated_operator_auth,
 };
-use crate::store::AppState;
+use crate::store::{AppState, LiveAppState};
 
 use endpoints::{
     EndpointPlane, find_endpoint, find_endpoint_on, path_served_on, requires_idempotency_key,
@@ -71,11 +73,15 @@ pub fn device_v1_router() -> Router<AppState> {
 }
 
 pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
+    let Some(app) = auth_state.console_app().cloned() else {
+        return Router::new();
+    };
     let protected = attach_v1_layers(
         route_table::mount_plane(EndpointPlane::Console).route_layer(
-            middleware::from_fn_with_state(auth_state.app.clone(), authz::rest_confirm_middleware),
+            middleware::from_fn_with_state(app.clone(), authz::rest_confirm_middleware),
         ),
         &auth_state,
+        app,
     )
     .route_layer(middleware::from_fn_with_state(
         auth_state,
@@ -85,47 +91,122 @@ pub fn v1_router(auth_state: AuthLayerState) -> Router<AppState> {
     Router::new().nest("/v1", protected)
 }
 
-pub fn operator_v1_router(auth_state: AuthLayerState) -> Router<AppState> {
-    let protected = attach_v1_layers(
-        route_table::mount_plane(EndpointPlane::Operator).route_layer(
-            middleware::from_fn_with_state(
-                auth_state.app.clone(),
-                authz::operator_confirm_middleware,
-            ),
-        ),
-        &auth_state,
-    )
-    .route_layer(middleware::from_fn_with_state(
-        auth_state,
-        require_dedicated_operator_auth,
-    ));
-
-    Router::new().nest("/v1", protected)
+struct CachedOperatorV1 {
+    inner: std::sync::Weak<tokio::sync::RwLock<crate::store::StoreData>>,
+    router: Router<()>,
 }
 
-fn attach_v1_layers(router: Router<AppState>, auth_state: &AuthLayerState) -> Router<AppState> {
-    router
-        .layer(Extension(auth_state.clone()))
+/// Resolves the live active `AppState` per request so in-place embedded Disk replacement
+/// immediately updates Operator REST/GitOps endpoints and middlewares.
+pub fn operator_v1_router(auth_state: AuthLayerState, live: LiveAppState) -> Router<()> {
+    let routes = route_table::mount_plane(EndpointPlane::Operator);
+    let cache = std::sync::Arc::new(tokio::sync::RwLock::new(None::<CachedOperatorV1>));
+    // Dispatch through fallback so the outer router does not capture path params into UrlParams
+    // before the inner router matches and extracts them; gate routes before auth and live reload.
+    let dispatcher = Router::new()
+        .fallback(dispatch_live_operator_v1)
+        .with_state((routes, auth_state.clone(), live, cache))
         .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
+            auth_state,
+            require_dedicated_operator_auth,
+        ))
+        .layer(middleware::from_fn(gate_operator_v1_route));
+    Router::new().nest("/v1", dispatcher)
+}
+
+async fn gate_operator_v1_route(request: Request<Body>, next: Next) -> Response {
+    let path = request.uri().path();
+    if endpoints::validate_path_encoding(path).is_err() {
+        return authz::reject_pre_execution(&endpoints::invalid_path_encoding_err());
+    }
+    if find_endpoint_on(EndpointPlane::Operator, request.method(), path).is_none() {
+        if path_served_on(EndpointPlane::Operator, path) {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
+}
+
+#[allow(clippy::type_complexity)]
+async fn dispatch_live_operator_v1(
+    State((routes, auth_state, live, cache)): State<(
+        Router<AppState>,
+        AuthLayerState,
+        LiveAppState,
+        std::sync::Arc<tokio::sync::RwLock<Option<CachedOperatorV1>>>,
+    )>,
+    mut request: Request<Body>,
+) -> Response {
+    let app = match live.resolve_api().await {
+        Ok(app) => app,
+        Err(err) => return crate::routes::gitops::api_error_json_response(&err),
+    };
+    request
+        .extensions_mut()
+        .insert(crate::routes::gitops::GitopsStore::new(&app));
+    let router = {
+        let guard = cache.read().await;
+        guard
+            .as_ref()
+            .filter(|entry| {
+                entry
+                    .inner
+                    .upgrade()
+                    .is_some_and(|prev| std::sync::Arc::ptr_eq(&prev, &app.inner))
+            })
+            .map(|entry| entry.router.clone())
+    };
+    let router = match router {
+        Some(router) => router,
+        None => {
+            let inner = std::sync::Arc::downgrade(&app.inner);
+            let built = attach_v1_layers(
+                routes.route_layer(middleware::from_fn_with_state(
+                    app.clone(),
+                    authz::operator_confirm_middleware,
+                )),
+                &auth_state,
+                app.clone(),
+            )
+            .with_state(app);
+            *cache.write().await = Some(CachedOperatorV1 {
+                inner,
+                router: built.clone(),
+            });
+            built
+        }
+    };
+    match router.oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
+}
+
+fn attach_v1_layers(
+    router: Router<AppState>,
+    auth_state: &AuthLayerState,
+    app: AppState,
+) -> Router<AppState> {
+    router
+        .route_layer(Extension(auth_state.clone()))
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
             access_audit::sensitive_read_audit_middleware,
         ))
-        .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
             if_match_middleware,
         ))
-        .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
+        .route_layer(middleware::from_fn_with_state(
+            auth_state.limits.clone(),
             idempotency_middleware,
         ))
-        .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
+        .route_layer(middleware::from_fn_with_state(
+            auth_state.limits.clone(),
             rate_limit_middleware,
         ))
-        .layer(middleware::from_fn_with_state(
-            auth_state.app.clone(),
-            permission_middleware,
-        ))
+        .route_layer(middleware::from_fn_with_state(app, permission_middleware))
         .layer(middleware::from_fn(validate_path_encoding_middleware))
         .layer(middleware::from_fn(access_audit::request_id_middleware))
 }
@@ -254,7 +335,7 @@ async fn if_match_middleware(
 }
 
 async fn rate_limit_middleware(
-    State(app): State<AppState>,
+    State(limits): State<std::sync::Arc<grdr_schema::limits::LimitsConfig>>,
     Extension(limiter): Extension<TenantRateLimiter>,
     request: Request<Body>,
     next: Next,
@@ -268,8 +349,7 @@ async fn rate_limit_middleware(
     };
     let path = request.uri().path();
     let class = traffic_class(request.method(), path);
-    let window_secs =
-        i64::try_from(app.limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
+    let window_secs = i64::try_from(limits.server.rest.rate_limit_window_secs).unwrap_or(i64::MAX);
     let decision = limiter
         .check(&auth.tenant_id, &auth.principal_id, class)
         .await;
@@ -290,7 +370,7 @@ fn storage_unavailable() -> Response {
 }
 
 async fn idempotency_middleware(
-    State(app): State<AppState>,
+    State(limits): State<std::sync::Arc<grdr_schema::limits::LimitsConfig>>,
     Extension(cache): Extension<IdempotencyCache>,
     request: Request<Body>,
     next: Next,
@@ -407,8 +487,7 @@ async fn idempotency_middleware(
         }
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let too_large =
-        !no_store && resp_bytes.len() > app.limits.server.rpc.idempotency_body_max_bytes;
+    let too_large = !no_store && resp_bytes.len() > limits.server.rpc.idempotency_body_max_bytes;
     let pre_execution_rejected = resp_parts
         .extensions
         .get::<authz::PreExecutionRejection>()

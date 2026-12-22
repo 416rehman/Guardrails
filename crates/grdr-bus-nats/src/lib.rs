@@ -8,6 +8,7 @@ mod bus_mem;
 pub mod config;
 mod js_account;
 mod js_api;
+mod js_purge;
 mod js_wire;
 mod listener_probe;
 pub mod nkey;

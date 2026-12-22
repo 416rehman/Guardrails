@@ -248,8 +248,14 @@ async fn session_rig(listed: &[&str]) -> SessionRig {
         .unwrap(),
     );
     let code = LaunchCode::new(&state.limits.server.rest).unwrap();
-    let (launch, code) =
-        ConsoleLaunch::new(HOST.parse().unwrap(), code, None, bff.clone()).unwrap();
+    let (launch, code) = ConsoleLaunch::new(
+        HOST.parse().unwrap(),
+        state.org_id().clone(),
+        code,
+        None,
+        bff.clone(),
+    )
+    .unwrap();
     let security = ServerSecurityConfig {
         bff: Some(bff),
         console_launch: Some(Arc::new(launch)),

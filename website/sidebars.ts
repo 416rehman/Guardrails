@@ -32,7 +32,6 @@ const sidebars: SidebarsConfig = {
       label: 'Operate',
       items: [
         'product/operate/server-profiles',
-        'product/operate/saas-cells',
         'product/operate/support-bundles-and-verify',
       ],
     },

@@ -111,7 +111,7 @@ pub(crate) async fn create(
     draft: AccountDraft,
 ) -> Result<Issued, ApiError> {
     let limits = &state.limits.server.tenancy;
-    let tenant = writable_tenant(auth)?;
+    let tenant = writable_tenant(state, auth)?;
     let name = checked_name(&draft.name, limits)?;
     let lifetime = token_lifetime(draft.ttl_days, limits)?;
     let _guard = state.kv.lock().await;
@@ -196,7 +196,7 @@ pub(crate) async fn update(
     asked_roles: &[String],
     version: u64,
 ) -> Result<Versioned<ServiceAccount>, ApiError> {
-    let tenant = writable_tenant(auth)?;
+    let tenant = writable_tenant(state, auth)?;
     let name = checked_name(name, &state.limits.server.tenancy)?;
     let _guard = state.kv.lock().await;
     ACCOUNTS
@@ -243,7 +243,7 @@ pub(crate) async fn rotate_token(
     ttl_days: u32,
     version: u64,
 ) -> Result<Issued, ApiError> {
-    let tenant = writable_tenant(auth)?;
+    let tenant = writable_tenant(state, auth)?;
     let lifetime = token_lifetime(ttl_days, &state.limits.server.tenancy)?;
     let _guard = state.kv.lock().await;
     ACCOUNTS
@@ -315,7 +315,7 @@ pub(crate) async fn rotate_token(
 }
 
 pub(crate) async fn delete(state: &AppState, auth: &AuthContext, id: &str) -> Result<(), ApiError> {
-    let tenant = writable_tenant(auth)?;
+    let tenant = writable_tenant(state, auth)?;
     let _guard = state.kv.lock().await;
     ACCOUNTS
         .deliver_pending::<ServiceAccount>(state, &tenant_prefix(tenant))
@@ -347,8 +347,8 @@ pub(crate) async fn recover_pending_audit(state: &AppState) {
 
 /// Accounts are organisation data: they are kept in the store of the organisation whose Console
 /// administers them, and their changes in that organisation's audit log.
-fn writable_tenant(auth: &AuthContext) -> Result<&str, ApiError> {
-    crate::device_auth::require_tenant_console(auth).map_err(ApiError::from_coded)?;
+fn writable_tenant<'a>(state: &AppState, auth: &'a AuthContext) -> Result<&'a str, ApiError> {
+    crate::device_auth::require_tenant_console(state, auth).map_err(ApiError::from_coded)?;
     if crate::routes::gitops::GitopsStore::is_agent_lineage(auth) {
         return Err(refusal::denied(
             "AGENT_LINEAGE_FORBIDDEN",
