@@ -106,7 +106,7 @@ export function runProtoGate(root = process.cwd(), deps = {}) {
 
   if (genCfg.toolNames.includes("protoc-gen-buffa")) {
     try {
-      applyBuffaRedactions(root, { check: false });
+      applyBuffaRedactions(root, { ...deps, check: false });
     } catch (err) {
       return failGate(
         io,

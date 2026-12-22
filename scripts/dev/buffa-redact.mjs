@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DESCRIPTOR_PATH_REL = "crates/grdr-proto/descriptors/proto.binpb";
@@ -17,6 +17,9 @@ const WIRE_I32 = 5;
 const FIELD_LABEL_REPEATED = 3;
 const FIELD_TYPE_STRING = 9;
 const FIELD_TYPE_BYTES = 12;
+const MAX_DESCRIPTOR_DEPTH = 64;
+const MAX_FIELD_TAG = 0x1fffffffn;
+const STANDALONE_DEFAULT_KEY = /(?:^|,)\s*default\s*(?:,|$|=)/;
 
 export function runBuffaRedactCli(argv = process.argv.slice(2), root = process.cwd()) {
   const check = argv.includes("--check");
@@ -27,7 +30,7 @@ export function runBuffaRedactCli(argv = process.argv.slice(2), root = process.c
         console.error(`  redaction drift: ${rel}`);
       }
       console.error(
-        "GRDR-GATE-0021: generated Buffa secret redactions/zeroize drifted; run `node scripts/dev/buffa-redact.mjs`",
+        "GRDR-GATE-0022: generated Buffa secret redactions/zeroize drifted; run `node scripts/dev/buffa-redact.mjs`",
       );
       return 1;
     }
@@ -44,23 +47,24 @@ export function runBuffaRedactCli(argv = process.argv.slice(2), root = process.c
 
 export function applyBuffaRedactions(root, opts = {}) {
   const check = Boolean(opts.check);
-  const descriptorBytes = (opts.readFileSync ?? readFileSync)(resolve(root, DESCRIPTOR_PATH_REL));
-  const bufGenText = (opts.readFileSync ?? readFileSync)(resolve(root, BUF_GEN_PATH_REL), "utf8");
+  const read = opts.readFileSync ?? readFileSync;
+  const write = opts.writeFileSync ?? writeFileSync;
+  const exists = opts.existsSync ?? existsSync;
+
+  const descriptorBytes = read(resolve(root, DESCRIPTOR_PATH_REL));
+  const bufGenText = read(resolve(root, BUF_GEN_PATH_REL), "utf8");
   const excludedPackages = parseBuffaExcludedPackages(bufGenText);
   const targets = collectRedactedFields(descriptorBytes, excludedPackages);
 
   const byFile = new Map();
   for (const target of targets) {
-    const rel = fileStemToGenPath(target.fileName);
+    const rel = fileStemToGenPath(root, target.fileName);
     if (!byFile.has(rel)) byFile.set(rel, new Map());
     const byMsg = byFile.get(rel);
     if (!byMsg.has(target.messageName)) byMsg.set(target.messageName, []);
     byMsg.get(target.messageName).push(target);
   }
 
-  const read = opts.readFileSync ?? readFileSync;
-  const write = opts.writeFileSync ?? writeFileSync;
-  const exists = opts.existsSync ?? existsSync;
   const updated = [];
   const drifted = [];
 
@@ -90,21 +94,72 @@ export function applyBuffaRedactions(root, opts = {}) {
 
 export function parseBuffaExcludedPackages(bufGenText) {
   const excluded = [];
+  let inPlugins = false;
+  let pluginIndent = -1;
+  let pluginPropIndent = -1;
   let inBuffa = false;
+  let inOpt = false;
+  let optIndent = -1;
+
   for (const rawLine of bufGenText.split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+#.*$/, "").trimEnd();
-    const trimmed = line.trim();
+    const clean = stripYamlComment(rawLine).trimEnd();
+    const trimmed = clean.trim();
     if (!trimmed) continue;
-    const localMatch = trimmed.match(/^-\s+local\s*:\s*(.+)$/);
-    if (localMatch) {
-      inBuffa = localMatch[1].trim().replace(/^["']|["']$/g, "") === "protoc-gen-buffa";
+
+    const indent = clean.length - clean.trimStart().length;
+
+    if (indent === 0 && /^[a-zA-Z0-9_-]+\s*:/.test(clean)) {
+      inPlugins = clean.startsWith("plugins:");
+      pluginIndent = -1;
+      pluginPropIndent = -1;
+      inBuffa = false;
+      inOpt = false;
+      optIndent = -1;
       continue;
     }
-    if (!inBuffa) continue;
-    const optMatch = trimmed.match(/^-\s+exclude_package\s*=\s*(.+)$/);
-    if (optMatch) {
-      excluded.push(optMatch[1].trim().replace(/^["']|["']$/g, ""));
+    if (!inPlugins) continue;
+
+    const itemMatch = trimmed.match(/^-\s+([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
+    if (itemMatch && (pluginIndent === -1 || indent <= pluginIndent)) {
+      pluginIndent = indent;
+      pluginPropIndent = -1;
+      inOpt = false;
+      optIndent = -1;
+      inBuffa = itemMatch[1] === "local" && unquoteYaml(itemMatch[2]) === "protoc-gen-buffa";
+      continue;
     }
+
+    if (inOpt && indent <= optIndent) {
+      inOpt = false;
+      optIndent = -1;
+    }
+
+    const propMatch = trimmed.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
+    if (propMatch && indent > pluginIndent && (pluginPropIndent === -1 || indent <= pluginPropIndent)) {
+      pluginPropIndent = indent;
+      if (propMatch[1] === "local") {
+        inBuffa = unquoteYaml(propMatch[2]) === "protoc-gen-buffa";
+        inOpt = false;
+        optIndent = -1;
+      } else if (propMatch[1] === "opt") {
+        inOpt = inBuffa;
+        optIndent = indent;
+      } else {
+        inOpt = false;
+        optIndent = -1;
+      }
+      continue;
+    }
+
+    if (!inBuffa || !inOpt || !trimmed.startsWith("-")) continue;
+    const rawOpt = trimmed.replace(/^-\s*/, "");
+    const value = unquoteYaml(rawOpt);
+    if (!value.startsWith("exclude_package=")) continue;
+    const pkg = unquoteYaml(value.slice("exclude_package=".length));
+    if (!pkg) {
+      throw new Error("empty exclude_package= value in contracts/proto/buf.gen.yaml");
+    }
+    excluded.push(pkg);
   }
   return excluded;
 }
@@ -121,13 +176,18 @@ export function collectRedactedFields(descriptorBytes, excludedPackages = []) {
   for (const file of files) {
     if (isPackageExcluded(file.packageName, excludedPackages)) continue;
     for (const msg of file.messages) {
-      collectMessageRedactions(file, msg, null, debugRedactTag, out);
+      collectMessageRedactions(file, msg, null, debugRedactTag, out, 0);
     }
   }
   return out;
 }
 
-function collectMessageRedactions(file, msg, parentName, debugRedactTag, out) {
+function collectMessageRedactions(file, msg, parentName, debugRedactTag, out, depth) {
+  if (depth > MAX_DESCRIPTOR_DEPTH) {
+    throw new Error(
+      `message traversal exceeded max depth ${MAX_DESCRIPTOR_DEPTH} in ${file.name}`,
+    );
+  }
   const fullMsg = parentName ? `${parentName}.${msg.name}` : msg.name;
   for (const field of msg.fields) {
     if (!hasBoolOption(field.rawOptions, debugRedactTag)) continue;
@@ -165,7 +225,7 @@ function collectMessageRedactions(file, msg, parentName, debugRedactTag, out) {
     });
   }
   for (const nested of msg.nestedMessages) {
-    collectMessageRedactions(file, nested, fullMsg, debugRedactTag, out);
+    collectMessageRedactions(file, nested, fullMsg, debugRedactTag, out, depth + 1);
   }
 }
 
@@ -220,16 +280,16 @@ export function patchBuffaSource(source, byMsg, label = "<generated>") {
       const braceIdx = out.indexOf("{", dropStart);
       const dropEnd = findClosingBrace(out, braceIdx, label, dropMatch[0]);
       const existingBlock = out.slice(dropStart, dropEnd + 1);
-      const expectedTrimmed = dropImpl.trim();
-      if (existingBlock !== expectedTrimmed) {
+      if (existingBlock !== dropImpl.trim()) {
         throw new Error(`conflicting existing Drop impl for ${msgName} in ${label}`);
       }
-      continue;
+    } else {
+      const updatedEnd = firstIdx + debugBlock.length;
+      out = `${out.slice(0, updatedEnd)}${dropImpl}${out.slice(updatedEnd)}`;
     }
 
-    const updatedEnd = firstIdx + debugBlock.length;
-    out = `${out.slice(0, updatedEnd)}${dropImpl}${out.slice(updatedEnd)}`;
     out = convertStructSerdeDefaultToFieldDefaults(out, msgName, label);
+    out = patchMessageClearZeroize(out, msgName, fields, label);
   }
   return out;
 }
@@ -248,7 +308,7 @@ function convertStructSerdeDefaultToFieldDefaults(source, msgName, label) {
   const structBodyClose = findClosingBrace(source, structBodyOpen, label, structMarker);
   const body = source.slice(structBodyOpen, structBodyClose + 1);
   const patchedBody = body.replace(/#\[serde\(([\s\S]*?)\)\]/g, (full, inner) => {
-    if (/\bdefault\b/.test(inner)) return full;
+    if (STANDALONE_DEFAULT_KEY.test(inner)) return full;
     if (/^\s*\n/.test(inner)) {
       const indentMatch = inner.match(/^\s*\n(\s*)/);
       const indent = indentMatch ? indentMatch[1] : "";
@@ -262,21 +322,99 @@ function convertStructSerdeDefaultToFieldDefaults(source, msgName, label) {
   const attrs = source.slice(attrWindowStart, structIdx);
   const structDefaultPattern = /#\[serde\(default\)\]\r?\n(?=(?:#\[[^\]]*\]\r?\n)*$)/;
   const patchedAttrs = attrs.replace(structDefaultPattern, "");
-  if (patchedAttrs === attrs && !/\bdefault\b/.test(body)) {
-    throw new Error(`missing #[serde(default)] above \`${structMarker}\` in ${label}`);
-  }
-  if (/#\[serde\(default\)\]/.test(patchedAttrs.slice(patchedAttrs.lastIndexOf("\n\n")))) {
+  const tailChunks = patchedAttrs.split(/\r?\n\r?\n/);
+  const immediateAttrs = tailChunks[tailChunks.length - 1] ?? "";
+  if (/#\[serde\(default\)\]/.test(immediateAttrs)) {
     throw new Error(`unexpected #[serde(default)] remaining on \`${structMarker}\` in ${label}`);
+  }
+  if (patchedAttrs === attrs) {
+    const fieldAttrs = [...body.matchAll(/#\[serde\(([\s\S]*?)\)\]/g)];
+    if (fieldAttrs.length === 0 || fieldAttrs.some((m) => !STANDALONE_DEFAULT_KEY.test(m[1]))) {
+      throw new Error(`missing #[serde(default)] above \`${structMarker}\` in ${label}`);
+    }
   }
   return `${prefix}${patchedAttrs}${source.slice(structIdx, structBodyOpen)}${patchedBody}${source.slice(structBodyClose + 1)}`;
 }
 
-function fileStemToGenPath(fileName) {
-  if (!fileName.endsWith(".proto")) {
+function patchMessageClearZeroize(source, msgName, fields, label) {
+  const implMarker = `impl ::buffa::Message for ${msgName} {`;
+  const implIdx = source.indexOf(implMarker);
+  if (implIdx === -1) {
+    throw new Error(`missing \`${implMarker}\` in ${label}`);
+  }
+  if (source.indexOf(implMarker, implIdx + implMarker.length) !== -1) {
+    throw new Error(`duplicate \`${implMarker}\` in ${label}`);
+  }
+
+  const implOpen = implIdx + implMarker.length - 1;
+  const implClose = findClosingBrace(source, implOpen, label, implMarker);
+  const implBody = source.slice(implIdx, implClose + 1);
+  const clearMarker = "fn clear(&mut self) {";
+  const clearIdx = implBody.indexOf(clearMarker);
+  if (clearIdx === -1) {
+    throw new Error(`missing \`${clearMarker}\` in ${msgName} (${label})`);
+  }
+  if (implBody.indexOf(clearMarker, clearIdx + clearMarker.length) !== -1) {
+    throw new Error(`duplicate \`${clearMarker}\` in ${msgName} (${label})`);
+  }
+
+  const clearOpen = clearIdx + clearMarker.length - 1;
+  const clearClose = findClosingBrace(implBody, clearOpen, label, clearMarker);
+  let clearBlock = implBody.slice(clearIdx, clearClose + 1);
+
+  for (const field of fields) {
+    const f = field.fieldName;
+    if (field.optional) {
+      const zeroizedOpt = `if let ::core::option::Option::Some(ref mut secret) = self.${f} {\n            ::zeroize::Zeroize::zeroize(secret);\n        }\n        self.${f} = ::core::option::Option::None;`;
+      if (clearBlock.includes(zeroizedOpt)) continue;
+      const noneStmt = `self.${f} = ::core::option::Option::None;`;
+      const clearStmt = `self.${f}.clear();`;
+      if (clearBlock.includes(noneStmt)) {
+        clearBlock = clearBlock.replace(noneStmt, zeroizedOpt);
+      } else if (clearBlock.includes(clearStmt)) {
+        clearBlock = clearBlock.replace(clearStmt, zeroizedOpt);
+      } else {
+        throw new Error(`missing clear statement for optional field "${f}" in ${msgName} (${label})`);
+      }
+      continue;
+    }
+
+    const zeroizedStmt = `::zeroize::Zeroize::zeroize(&mut self.${f});`;
+    if (clearBlock.includes(zeroizedStmt)) continue;
+    const clearStmt = `self.${f}.clear();`;
+    if (!clearBlock.includes(clearStmt)) {
+      throw new Error(`missing \`${clearStmt}\` in ${msgName}::clear (${label})`);
+    }
+    clearBlock = clearBlock.replace(clearStmt, zeroizedStmt);
+  }
+
+  const updatedImpl = `${implBody.slice(0, clearIdx)}${clearBlock}${implBody.slice(clearClose + 1)}`;
+  return `${source.slice(0, implIdx)}${updatedImpl}${source.slice(implClose + 1)}`;
+}
+
+export function fileStemToGenPath(root, fileName) {
+  if (!fileName || !fileName.endsWith(".proto")) {
     throw new Error(`unexpected proto file name ${fileName}`);
   }
-  const stem = fileName.slice(0, -".proto".length).replaceAll("/", ".");
-  return `${GEN_DIR_REL}/${stem}.rs`;
+  if (
+    fileName.includes("\\") ||
+    fileName.includes("\0") ||
+    fileName.startsWith("/") ||
+    /^[A-Za-z]:/.test(fileName)
+  ) {
+    throw new Error(`unsafe proto file path ${fileName}`);
+  }
+  const segments = fileName.slice(0, -".proto".length).split("/");
+  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
+    throw new Error(`unsafe proto file path ${fileName}`);
+  }
+  const rel = `${GEN_DIR_REL}/${segments.join(".")}.rs`;
+  const genRoot = resolve(root, GEN_DIR_REL);
+  const full = resolve(root, rel);
+  if (!full.startsWith(`${genRoot}${sep}`)) {
+    throw new Error(`generated Buffa path escapes ${GEN_DIR_REL}: ${fileName}`);
+  }
+  return rel;
 }
 
 function isPackageExcluded(packageName, excludedPackages) {
@@ -285,17 +423,131 @@ function isPackageExcluded(packageName, excludedPackages) {
   );
 }
 
+function stripYamlComment(line) {
+  let quote = "";
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === quote && line[i - 1] !== "\\") quote = "";
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function unquoteYaml(raw) {
+  const s = raw.trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    return s.slice(1, -1).replace(/\\(["\\])/g, "$1");
+  }
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  return s;
+}
+
 function findClosingBrace(text, openIdx, label, context) {
   let depth = 0;
-  for (let i = openIdx; i < text.length; i += 1) {
+  let i = openIdx;
+  while (i < text.length) {
     const ch = text[i];
+    const next = text[i + 1];
+
+    if (ch === "/" && next === "/") {
+      const nl = text.indexOf("\n", i + 2);
+      i = nl === -1 ? text.length : nl + 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = text.indexOf("*/", i + 2);
+      if (end === -1) throw new Error(`unterminated block comment in ${label}`);
+      i = end + 2;
+      continue;
+    }
+
+    const rawEnd = skipRawString(text, i);
+    if (rawEnd !== -1) {
+      i = rawEnd;
+      continue;
+    }
+    if (ch === '"' || (ch === "b" && next === '"')) {
+      i = skipQuoted(text, ch === "b" ? i + 1 : i, '"', label);
+      continue;
+    }
+    if (ch === "'" || (ch === "b" && next === "'")) {
+      const start = ch === "b" ? i + 1 : i;
+      const charEnd = trySkipCharLiteral(text, start);
+      if (charEnd !== -1) {
+        i = charEnd;
+        continue;
+      }
+    }
+
     if (ch === "{") depth += 1;
     else if (ch === "}") {
       depth -= 1;
       if (depth === 0) return i;
     }
+    i += 1;
   }
   throw new Error(`unterminated block \`${context}\` in ${label}`);
+}
+
+function skipRawString(text, idx) {
+  let p = idx;
+  if (text[p] === "b" && text[p + 1] === "r") p += 2;
+  else if (text[p] === "r") p += 1;
+  else return -1;
+
+  if (idx > 0 && /[A-Za-z0-9_]/.test(text[idx - 1])) return -1;
+  let hashes = 0;
+  while (text[p] === "#") {
+    hashes += 1;
+    p += 1;
+  }
+  if (text[p] !== '"') return -1;
+  const close = `"${"#".repeat(hashes)}`;
+  const end = text.indexOf(close, p + 1);
+  if (end === -1) {
+    throw new Error("unterminated raw string literal while scanning generated Rust");
+  }
+  return end + close.length;
+}
+
+function skipQuoted(text, quoteIdx, quoteChar, label) {
+  let i = quoteIdx + 1;
+  while (i < text.length) {
+    if (text[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (text[i] === quoteChar) return i + 1;
+    i += 1;
+  }
+  throw new Error(`unterminated string literal in ${label}`);
+}
+
+function trySkipCharLiteral(text, quoteIdx) {
+  if (text[quoteIdx + 1] === "\\") {
+    let i = quoteIdx + 2;
+    if (text[i] === "u" && text[i + 1] === "{") {
+      const closeBrace = text.indexOf("}", i + 2);
+      if (closeBrace !== -1 && text[closeBrace + 1] === "'") return closeBrace + 2;
+      return -1;
+    }
+    const maxEsc = text[i] === "x" ? quoteIdx + 5 : quoteIdx + 3;
+    if (text[maxEsc] === "'") return maxEsc + 1;
+    return -1;
+  }
+  if (text[quoteIdx + 2] === "'" && text[quoteIdx + 1] !== "\n") {
+    return quoteIdx + 3;
+  }
+  return -1;
 }
 
 function escapeRegExp(s) {
@@ -308,6 +560,9 @@ function readVarint(buf, pos) {
   while (pos < buf.length) {
     const byte = buf[pos];
     pos += 1;
+    if (shift === 63n && byte > 0x01) {
+      throw new Error("varint overflow while decoding proto.binpb");
+    }
     result |= BigInt(byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) {
       return { value: result, pos };
@@ -325,11 +580,12 @@ function forEachField(buf, fn) {
   while (pos < buf.length) {
     const keyRes = readVarint(buf, pos);
     pos = keyRes.pos;
-    const tag = Number(keyRes.value >> 3n);
-    const wire = Number(keyRes.value & 7n);
-    if (tag <= 0) {
-      throw new Error(`invalid field tag ${tag} in proto.binpb`);
+    const rawTag = keyRes.value >> 3n;
+    if (rawTag <= 0n || rawTag > MAX_FIELD_TAG) {
+      throw new Error(`invalid field tag ${rawTag.toString()} in proto.binpb`);
     }
+    const tag = Number(rawTag);
+    const wire = Number(keyRes.value & 7n);
     if (wire === WIRE_VARINT) {
       const valRes = readVarint(buf, pos);
       pos = valRes.pos;
@@ -372,17 +628,20 @@ function decodeFileDescriptor(buf) {
   forEachField(buf, (tag, wire, val) => {
     if (tag === 1 && wire === WIRE_LEN) file.name = val.toString("utf8");
     else if (tag === 2 && wire === WIRE_LEN) file.packageName = val.toString("utf8");
-    else if (tag === 4 && wire === WIRE_LEN) file.messages.push(decodeDescriptor(val));
+    else if (tag === 4 && wire === WIRE_LEN) file.messages.push(decodeDescriptor(val, 0));
   });
   return file;
 }
 
-function decodeDescriptor(buf) {
+function decodeDescriptor(buf, depth) {
+  if (depth > MAX_DESCRIPTOR_DEPTH) {
+    throw new Error(`descriptor nesting exceeded max depth ${MAX_DESCRIPTOR_DEPTH}`);
+  }
   const msg = { name: "", fields: [], nestedMessages: [] };
   forEachField(buf, (tag, wire, val) => {
     if (tag === 1 && wire === WIRE_LEN) msg.name = val.toString("utf8");
     else if (tag === 2 && wire === WIRE_LEN) msg.fields.push(decodeFieldDescriptor(val));
-    else if (tag === 3 && wire === WIRE_LEN) msg.nestedMessages.push(decodeDescriptor(val));
+    else if (tag === 3 && wire === WIRE_LEN) msg.nestedMessages.push(decodeDescriptor(val, depth + 1));
   });
   return msg;
 }
@@ -402,8 +661,10 @@ function decodeFieldDescriptor(buf) {
     else if (tag === 3 && wire === WIRE_VARINT) field.number = Number(val);
     else if (tag === 4 && wire === WIRE_VARINT) field.label = Number(val);
     else if (tag === 5 && wire === WIRE_VARINT) field.type = Number(val);
-    else if (tag === 8 && wire === WIRE_LEN) field.rawOptions = val;
-    else if (tag === 9 && wire === WIRE_VARINT) field.oneofIndex = Number(val);
+    else if (tag === 8 && wire === WIRE_LEN) {
+      field.rawOptions =
+        field.rawOptions.length === 0 ? val : Buffer.concat([field.rawOptions, val]);
+    } else if (tag === 9 && wire === WIRE_VARINT) field.oneofIndex = Number(val);
     else if (tag === 17 && wire === WIRE_VARINT) field.proto3Optional = val !== 0n;
   });
   return field;
@@ -425,9 +686,11 @@ function findFieldOptionTag(files, optionName) {
 function hasBoolOption(rawOptions, optionTag) {
   let found = false;
   forEachField(rawOptions, (tag, wire, val) => {
-    if (tag === optionTag && wire === WIRE_VARINT) {
-      found = val !== 0n;
+    if (tag !== optionTag) return;
+    if (wire !== WIRE_VARINT) {
+      throw new Error(`debug_redact option tag ${optionTag} has unexpected wire type ${wire}`);
     }
+    found = val !== 0n;
   });
   return found;
 }

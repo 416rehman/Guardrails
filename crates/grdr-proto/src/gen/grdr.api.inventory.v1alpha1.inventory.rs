@@ -8827,7 +8827,7 @@ impl ::buffa::Message for CreateDeploymentKeyResponse {
     }
     fn clear(&mut self) {
         self.key = ::buffa::MessageField::none();
-        self.plaintext_token.clear();
+        ::zeroize::Zeroize::zeroize(&mut self.plaintext_token);
         self.__buffa_unknown_fields.clear();
     }
 }

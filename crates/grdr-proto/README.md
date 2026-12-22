@@ -46,10 +46,10 @@ Service packages are at version `v1alpha1`, so field names and shapes can still 
 
 ### Secret-bearing generated messages
 
-`protoc-gen-buffa` currently emits plain `Debug` implementations with no `Drop` zeroization or `debug_redact` option, and `src/gen/` must not be hand-edited because `node scripts/dev/proto-gate.mjs` checks for generated drift. Until Buffa codegen supports redaction/zeroization (or callers wrap them in `Zeroizing` / redacted types), avoid logging raw `Debug` output for:
+Fields annotated with standard protobuf `[debug_redact = true]` are emitted with `&::core::format_args!("[REDACTED]")` by `protoc-gen-buffa`; `node scripts/dev/buffa-redact.mjs` (invoked by `node scripts/dev/proto-gate.mjs`) verifies that redaction, adds `Drop` and `Message::clear()` zeroization via `zeroize::Zeroize`, and rewrites struct-level `#[serde(default)]` to per-field `default,` attributes. `src/gen/` must not be hand-edited.
 
-- `grdr_proto::api::inventory::CreateDeploymentKeyResponse.plaintext_token` (also addressed in parallel by PR `#1236`)
-- `grdr_proto::api::inventory::RenderMdmConfigRequest.enrolment_key`
+- `grdr_proto::api::inventory::CreateDeploymentKeyResponse.plaintext_token`: redacted and zeroized via `[debug_redact = true]` and `buffa-redact.mjs`.
+- `grdr_proto::api::inventory::RenderMdmConfigRequest.enrolment_key`: not yet annotated with `[debug_redact = true]`; avoid logging raw `Debug` output.
 
 ## Related
 
