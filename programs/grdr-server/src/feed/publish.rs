@@ -14,7 +14,7 @@ use super::record::changes_since;
 use crate::store::outbox::OutboxWorker;
 use crate::store::outbox::dispatch::OutboxDestinationSpec;
 use crate::store::outbox::tuning::tuning;
-use crate::store::{AppState, StoreData};
+use crate::store::{AppState, OutboxMode, StoreData};
 
 enum FeedBaseline {
     Pending,
@@ -73,8 +73,13 @@ impl EventFeed {
 
     /// Takes the store as it is now as already known, so only records written from here on
     /// reach destinations.
-    pub(crate) fn baseline(&self, data: &StoreData) -> Result<(), CodedError> {
-        let (_, keys) = changes_since(data, &BTreeSet::new());
+    pub(crate) fn baseline(
+        &self,
+        data: &StoreData,
+        org_id: &str,
+        local: bool,
+    ) -> Result<(), CodedError> {
+        let (_, keys) = changes_since(data, org_id, org_id, local, &BTreeSet::new());
         *self.lock()? = FeedBaseline::Ready(keys);
         Ok(())
     }
@@ -95,7 +100,8 @@ impl EventFeed {
         };
         let worker = OutboxWorker::for_app_state(state)?;
         let org = state.org_id().clone();
-        let (fresh, keys) = changes_since(data, known);
+        let local = state.outbox_mode() != OutboxMode::Shared;
+        let (fresh, keys) = changes_since(data, org.as_str(), org.as_str(), local, known);
         let dispatcher = self.dispatcher(&worker, &org)?;
         let destinations = dispatcher.subscribed_destinations()?;
         if fresh.is_empty() || destinations.is_empty() {

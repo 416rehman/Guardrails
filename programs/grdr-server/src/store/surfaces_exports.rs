@@ -112,7 +112,6 @@ pub(super) fn tenant_evidence(
 ) -> StoreData {
     let org = ctx.organisation_id().as_str();
     let server_org = server_org.as_str();
-    let owns_unassigned = owns_unassigned(org, server_org, local);
     let owns = |session: &str, device: &str| {
         org_owns_record(data, org, server_org, session, device, local)
     };
@@ -160,33 +159,8 @@ pub(super) fn tenant_evidence(
             .filter(|r| org_owns_finding(data, org, server_org, r, local))
             .cloned(),
     );
-    let owned_users: std::collections::BTreeSet<&str> = scoped
-        .devices
-        .iter()
-        .filter_map(|d| d.user_id.as_deref())
-        .chain(scoped.attempts.iter().filter_map(|a| a.user_id.as_deref()))
-        .collect();
-    let foreign_users: std::collections::BTreeSet<&str> = data
-        .devices
-        .iter()
-        .filter(|d| !org_owns_device(data, org, server_org, &d.id, local))
-        .filter_map(|d| d.user_id.as_deref())
-        .chain(
-            data.attempts
-                .iter()
-                .filter(|r| !owns(&r.session_id, &r.device_id))
-                .filter_map(|a| a.user_id.as_deref()),
-        )
-        .collect();
-    scoped.user_directory.extend(
-        data.user_directory
-            .iter()
-            .filter(|u| {
-                let id = u.id.as_str();
-                owned_users.contains(id) || (owns_unassigned && !foreign_users.contains(id))
-            })
-            .cloned(),
-    );
+    scoped.user_directory =
+        super::export_download::scope_user_directory(data, org, server_org, local);
     scoped
 }
 
@@ -269,7 +243,8 @@ impl AppState {
     }
     /// Records the store as it is now, so only records written after startup reach destinations.
     pub async fn start_event_feed(&self) -> Result<(), CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let data = self.inner.read().await;
-        self.feed.baseline(&data)
+        self.feed.baseline(&data, self.org_id().as_str(), local)
     }
 }

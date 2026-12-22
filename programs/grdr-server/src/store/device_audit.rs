@@ -230,10 +230,7 @@ pub(super) fn audit_error() -> CodedError {
 }
 
 pub(super) fn filter_org_audit(entries: &mut Vec<AuditEntry>, tenant_id: &str, default_org: &str) {
-    entries.retain(|entry| match entry.organisation.as_deref() {
-        Some(org) => org == tenant_id && Budget::of(entry) != Budget::UnauthenticatedDenial,
-        None => tenant_id == default_org && Budget::of(entry) != Budget::UnauthenticatedDenial,
-    });
+    entries.retain(|entry| audit_belongs_to_org(entry, tenant_id, default_org));
 }
 
 fn endpoint_entry(
@@ -517,6 +514,16 @@ impl AppState {
         trim(&mut data.audit);
         self.bump_revision(CollectionKind::AuditEvents);
         Ok(())
+    }
+}
+
+pub(crate) fn audit_belongs_to_org(entry: &AuditEntry, tenant_id: &str, default_org: &str) -> bool {
+    if Budget::of(entry) == Budget::UnauthenticatedDenial {
+        return false;
+    }
+    match entry.organisation.as_deref() {
+        Some(org) => org == tenant_id,
+        None => tenant_id == default_org,
     }
 }
 
