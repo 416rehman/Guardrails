@@ -217,6 +217,7 @@ GRDR-DAEM-0023 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/brows
 GRDR-DAEM-0024 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/inventory_scan.rs" }
 GRDR-DAEM-0025 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/cli_args.rs" }
 GRDR-DAEM-0026 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/catalogue_packs.rs" }
+GRDR-DAEM-0028 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/fleet_root.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DESK-0001 = { owner = "grdr-desktop", file = "desktop/grdr-desktop/src/ipc_client.rs" }
@@ -746,6 +747,7 @@ GRDR-UPLINK-0014 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/err
 GRDR-UPLINK-0015 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0016 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
 GRDR-UPLINK-0017 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs" }
+GRDR-UPLINK-0018 = { owner = "grdr-uplink", file = "programs/grdr-uplink/src/error.rs", shared_with = ["grdr-daemon"] }
 GRDR-WIN-0001 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_discovery.rs" }
 GRDR-WIN-0002 = { owner = "grdr-agents", file = "crates/grdr-agents/src/windows_process_parse.rs" }
 GRDR-WINSENS-0001 = { owner = "grdr-sensor-windows", file = "crates/grdr-sensor-windows/src/lib.rs" }
