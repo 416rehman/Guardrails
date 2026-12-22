@@ -3,6 +3,7 @@
 
 use crate::limits_activity::{ACTIVITY_KEYS, ACTIVITY_SECTION};
 use crate::limits_airgap::{AIRGAP_KEYS, AIRGAP_SECTION};
+use crate::limits_attribution::{ATTRIBUTION_KEYS, ATTRIBUTION_SECTION};
 use crate::limits_connector_wasm::{CONNECTOR_WASM_KEYS, CONNECTOR_WASM_SECTION};
 use crate::limits_detect::{DETECT_TUNING_KEYS, DETECT_TUNING_SECTION};
 use crate::limits_egress::{EGRESS_DELIVERY_KEYS, EGRESS_DELIVERY_SECTION};
@@ -13,6 +14,7 @@ use crate::limits_proxy_mitm::{PROXY_MITM_KEYS, PROXY_MITM_SECTION};
 use crate::limits_sections_server::SERVER_SECTIONS;
 use crate::limits_session_join::{SESSION_JOIN_KEYS, SESSION_JOIN_SECTION};
 use crate::limits_updater::{UPDATER_KEYS, UPDATER_SECTION};
+use crate::limits_workspace_baseline::{WORKSPACE_BASELINE_KEYS, WORKSPACE_BASELINE_SECTION};
 
 const RETRY_KEYS: &[&str] = &[
     "max_attempts",
@@ -125,6 +127,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
         crate::limits_session::SESSION_KEYS,
     ),
     (SESSION_JOIN_SECTION, SESSION_JOIN_KEYS),
+    (ATTRIBUTION_SECTION, ATTRIBUTION_KEYS),
     (EGRESS_DELIVERY_SECTION, EGRESS_DELIVERY_KEYS),
     (DETECT_TUNING_SECTION, DETECT_TUNING_KEYS),
     (
@@ -184,6 +187,7 @@ const ALLOWED_SECTIONS: &[(&str, &[&str])] = &[
     ),
     (ACTIVITY_SECTION, ACTIVITY_KEYS),
     (FILTER_SECTION, FILTER_KEYS),
+    (WORKSPACE_BASELINE_SECTION, WORKSPACE_BASELINE_KEYS),
     ("broker", &["max_worker_threads"]),
     (
         "broker.circuit_breaker",

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::limits_activity::ActivityLimits;
 pub use crate::limits_airgap::AirgapLimits;
+pub use crate::limits_attribution::EndpointAttributionLimits;
 use crate::limits_detect::DetectLimits;
 use crate::limits_egress::EgressLimits;
 pub use crate::limits_federation::ServerFederationLimits;
@@ -45,6 +46,7 @@ pub struct LimitsConfig {
     pub filter: FilterLimits,
     pub model: ModelLimits,
     pub docs: crate::limits_docs::DocsLimits,
+    pub workspace_baseline: crate::limits_workspace_baseline::WorkspaceBaselineLimits,
     pub release_tuf: crate::limits_release_tuf::ReleaseTufLimits,
 }
 
@@ -90,6 +92,7 @@ pub struct EndpointLimits {
     pub windows_sensor: EndpointWindowsSensorLimits,
     pub local_identity: EndpointLocalIdentityLimits,
     pub session_join: EndpointSessionJoinLimits,
+    pub attribution: EndpointAttributionLimits,
     pub hook: crate::limits_hook::EndpointHookLimits,
     pub sandbox: EndpointSandboxLimits,
     pub proxy_mitm: EndpointProxyMitmLimits,
@@ -479,4 +482,16 @@ pub struct ServerLakeLimits {
     pub archive_lag_p99_s: u32,
     pub row_group_max_rows: u32,
     pub segment_max_bytes: u64,
+    pub segment_max_rows: u32,
+    pub zstd_level: u32,
+    pub bloom_filter_fpp: f64,
+    pub bloom_filter_min_rows: u32,
+    pub query_memory_bytes: u64,
+    pub query_prefetch_batches: u32,
+    pub query_batch_rows: u32,
+    pub read_merge_gap_bytes: u32,
+    pub query_default_rows: u32,
+    pub query_max_rows: u32,
+    pub query_max_group_by_keys: u32,
+    pub compaction_merge_buffer_rows: u32,
 }

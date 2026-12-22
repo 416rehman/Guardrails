@@ -312,7 +312,7 @@ fn build_decide_request_frame(
             target: attempt.target.clone(),
             summary: attempt.summary.clone(),
             command_line: String::new(),
-            cwd: String::new(),
+            cwd: attempt.attributes.get("cwd").cloned().unwrap_or_default(),
             sha256: String::new(),
             emitted_mono_ms,
             tool_name: attempt.skill_used.clone().unwrap_or_default(),
@@ -394,6 +394,30 @@ fn model_to_wire_action(class: ActionClass) -> WireActionClass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_decide_request_frame_forwards_cwd_from_attempt_attributes() {
+        let mut attempt = ActionAttempt {
+            id: "att-cwd".into(),
+            session_id: "sess-cwd".into(),
+            agent_name: "acp-agent".into(),
+            action_class: ActionClass::Exec,
+            target: "rg token".into(),
+            summary: "terminal".into(),
+            timestamp: Timestamp::UNIX_EPOCH,
+            ..ActionAttempt::default()
+        };
+        attempt
+            .attributes
+            .insert("cwd".into(), "/work/workspace".into());
+        let Ok(frame) = build_decide_request_frame(&attempt, &SystemClock::new(), 1_048_576) else {
+            panic!("expected decide request frame");
+        };
+        let Some(WirePayload::DecideRequest(req)) = frame.payload else {
+            panic!("expected DecideRequest payload");
+        };
+        assert_eq!(req.cwd, "/work/workspace");
+    }
 
     #[test]
     fn evaluate_blocking_omits_pipe_paths_from_reason_and_next_step() {

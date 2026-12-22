@@ -33,6 +33,7 @@ pub mod seal;
 pub mod server_boot;
 pub mod tenant;
 pub mod transport;
+pub mod workspace_capture;
 
 use serde::{Deserialize, Serialize};
 
@@ -90,8 +91,8 @@ pub use events::{
     CODE_LAKE_NOT_FOUND, CODE_LAKE_STALE_FENCE, ContentKeyState, ErasureReceipt, EventsPort,
     LakeAggOp, LakeAggSpec, LakeBatch, LakeCompactionResult, LakeCoverage, LakeFlushResult,
     LakeManifest, LakeManifestEntry, LakeObservable, LakePredicate, LakeQueryIr, LakeQueryResult,
-    LakeQueryRow, LakeRecord, LegalHold, LegalHoldRequest, LegalHoldScope, LegalHoldState,
-    RetentionClass, SessionContentKey,
+    LakeQueryRow, LakeRecord, LakeTimeWindow, LegalHold, LegalHoldRequest, LegalHoldScope,
+    LegalHoldState, RetentionClass, SessionContentKey,
 };
 pub use fs::{LocalFsPort, RegularEntryKind, validate_safe_rel_path};
 pub use hunt_sql::{HuntTable, ParsedHunt, parse_hunt_sql};
@@ -154,6 +155,7 @@ pub use token_use::{
     is_token_revoked_by_reads, validate_token_revocation_query, validate_token_revocations,
     validate_token_use_consume, validate_token_use_jti,
 };
+pub use workspace_capture::WorkspaceCapturePort;
 
 use grdr_model::{
     ActionAttempt, CodedError, DecisionReceipt, Grant, KillSwitchState, LiveEvent, PolicyPack,

@@ -12,7 +12,6 @@ use axum::http::header::{HeaderName, HeaderValue};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use grdr_llm_proto::providers::{parse_sigv4_request, resolve_sigv4_verdict};
-use grdr_model::eval::ObligationKind;
 use grdr_model::{ActionClass, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
@@ -198,11 +197,8 @@ async fn handle_base_url<C: ProxyDecisionClient + 'static>(
     if final_verdict == Verdict::Allow
         && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
             || receipt.reason.contains("obligation:snapshot"))
-        && let Err((rule_code, detail)) = state
-            .controls
-            .lock()
-            .await
-            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
+        && let Err((rule_code, detail)) =
+            crate::egress_controls::enforce_snapshot_for_state(&state, &reg.session_id, &[]).await
     {
         final_verdict = Verdict::Deny;
         denial_reason = format!("{rule_code}: {detail}");

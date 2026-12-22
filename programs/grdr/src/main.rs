@@ -44,6 +44,7 @@ mod protect_source;
 mod protect_tuf;
 mod release_tuf;
 mod runner;
+mod sensor_coverage;
 mod server_cmd;
 mod server_init;
 mod server_lake;
