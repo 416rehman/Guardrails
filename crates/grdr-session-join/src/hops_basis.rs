@@ -58,6 +58,8 @@ pub struct BasisEvidenceItem {
     pub consistency_valid: bool,
     pub is_registered_stamp: bool,
     pub heuristic_weight: u8,
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

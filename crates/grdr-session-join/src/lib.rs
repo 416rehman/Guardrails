@@ -14,6 +14,8 @@ mod k_join_rank;
 pub mod lifecycle;
 pub mod outward;
 pub mod reconcile;
+pub mod shared_host;
+mod shared_host_join;
 pub mod spill;
 
 pub use graph::{
@@ -51,4 +53,9 @@ pub use reconcile::{
     ReconciliationInput, ReconciliationV2Input, SensorObservation, SessionTelemetryAnomaly,
     reconcile_session_evidence, reconcile_session_evidence_v2,
 };
+pub use shared_host::{
+    AttributionEvaluationResult, AttributionScope, HostAttributionPolicy, SharedHostBindingMode,
+    SharedHostEffectInput, evaluate_effect_attribution, evaluate_effect_attribution_indexed,
+};
+pub use shared_host_join::SharedHostExpectationIndex;
 pub use spill::{RefuseSpill, embedded_session_limits};

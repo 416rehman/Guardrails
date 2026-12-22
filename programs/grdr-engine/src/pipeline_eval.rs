@@ -39,7 +39,37 @@ impl StatelessEngine {
             });
         }
 
-        let attempt = build_attempt(fwd, &self.default_device_id, &self.hostname, now_wall)?;
+        let mut attempt = build_attempt(fwd, &self.default_device_id, &self.hostname, now_wall)?;
+        if attempt.action_class == grdr_model::ActionClass::FileRead
+            && (grdr_agents::hook_codec::is_search_tool(&fwd.tool_name)
+                || !fwd.search_rules.is_empty()
+                || fwd.search_hidden)
+        {
+            if !fwd.tool_name.trim().is_empty() {
+                attempt
+                    .attributes
+                    .entry("tool.name".into())
+                    .or_insert_with(|| fwd.tool_name.clone());
+            }
+            attempt
+                .attributes
+                .entry("search.tool".into())
+                .or_insert_with(|| "true".into());
+            if !fwd.search_rules.is_empty()
+                && let Ok(json) = serde_json::to_string(&fwd.search_rules)
+            {
+                attempt
+                    .attributes
+                    .entry("search.rules".into())
+                    .or_insert(json);
+            }
+            if fwd.search_hidden {
+                attempt
+                    .attributes
+                    .entry("search.hidden".into())
+                    .or_insert_with(|| "true".into());
+            }
+        }
         let scope_prefix = (!fwd.caller_principal.trim().is_empty()
             || fwd.os_logon_session_id.is_some())
         .then(|| {
@@ -93,6 +123,7 @@ impl StatelessEngine {
             parent_session_id: parent_session,
             ancestor_session_ids,
             state_scope_prefix: scope_prefix,
+            cwd: (!fwd.cwd.trim().is_empty()).then(|| fwd.cwd.trim().to_owned()),
             verification: VerificationHints {
                 llm_tenant_verified: attempt.control_point == ControlPoint::Proxy
                     && attempt.provenance == ProvenanceSource::Mediated
@@ -723,6 +754,79 @@ mod tests {
         assert!(
             d_egress.labels.iter().any(|l| l == "credential_accessed"),
             "4-hop D must inherit credential_accessed from B via ancestor_session_ids: {d_egress:?}"
+        );
+    }
+
+    #[test]
+    fn grep_file_read_extracts_search_attributes_from_raw_payload_in_engine() {
+        let now = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut engine = StatelessEngine::new(
+            "dev-unit".into(),
+            64,
+            10,
+            now,
+            InstallProfile::Protected,
+            Mode::Block,
+            None,
+        )
+        .unwrap();
+
+        let mut excluded = forward_frame(
+            "r-grep-excl",
+            "obs-g1",
+            "obs-g1",
+            "",
+            "uid:1000",
+            Some(7),
+            WireActionClass::FileRead,
+            "/work/repo",
+        );
+        excluded.tool_name = "Grep".into();
+        excluded.search_rules = vec!["-*.pem".into(), "+server.pem".into(), "+src/**".into()];
+        excluded.search_hidden = true;
+        let res = engine.evaluate_forward(&excluded, now).unwrap();
+        assert_ne!(
+            res.verdict,
+            WireVerdict::Allow as i32,
+            "Grep over /work/repo with ordered search_rules and search_hidden must escalate in grdr-engine: {res:?}"
+        );
+
+        let mut in_kube = forward_frame(
+            "r-grep-cwd",
+            "obs-g2",
+            "obs-g2",
+            "",
+            "uid:1000",
+            Some(7),
+            WireActionClass::FileRead,
+            "",
+        );
+        in_kube.tool_name = "Grep".into();
+        in_kube.cwd = "/home/alice/.kube".into();
+        let kube_res = engine.evaluate_forward(&in_kube, now).unwrap();
+        assert_ne!(
+            kube_res.verdict,
+            WireVerdict::Allow as i32,
+            "Grep with cwd=/home/alice/.kube must escalate in grdr-engine: {kube_res:?}"
+        );
+
+        let mut ordered_pem = forward_frame(
+            "r-grep-pem-order",
+            "obs-g3",
+            "obs-g3",
+            "",
+            "uid:1000",
+            Some(7),
+            WireActionClass::FileRead,
+            "/work/repo",
+        );
+        ordered_pem.tool_name = "Grep".into();
+        ordered_pem.search_rules = vec!["-*.pem".into(), "+server.pem".into()];
+        let pem_res = engine.evaluate_forward(&ordered_pem, now).unwrap();
+        assert_ne!(
+            pem_res.verdict,
+            WireVerdict::Allow as i32,
+            "Grep with exclude *.pem before include server.pem must escalate in grdr-engine: {pem_res:?}"
         );
     }
 }

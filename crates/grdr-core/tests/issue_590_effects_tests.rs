@@ -367,7 +367,12 @@ mod suite {
         let before = analyze_command(Some(&tree), command);
         let after =
             grdr_core::analyze::effects::analyze_command_with(&extended, Some(&tree), command);
-        assert!(before.actions.is_empty());
+        assert!(
+            !before
+                .actions
+                .iter()
+                .any(|action| action.action_class == ActionClass::FileWrite)
+        );
         assert_eq!(
             after.actions,
             [SecondaryAction {

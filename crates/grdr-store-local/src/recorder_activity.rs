@@ -251,13 +251,15 @@ mod tests {
     use super::*;
 
     fn temp_db() -> std::path::PathBuf {
-        std::env::temp_dir()
-            .join(format!(
-                "grdr-recorder-owner-{}-{}",
-                std::process::id(),
-                jiff::Timestamp::now().as_nanosecond()
-            ))
-            .join("recorder.db")
+        static NEXT_DB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT_DB_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "grdr-recorder-owner-{}-{}-{id}",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("recorder.db")
     }
 
     #[test]
