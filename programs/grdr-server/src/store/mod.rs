@@ -32,9 +32,14 @@ pub(crate) mod device_admission;
 pub(crate) mod device_audit;
 mod integration_suppression;
 pub(crate) use device_audit::AUDIT_ACCESS;
+#[cfg(test)]
+mod deployment_key_tests;
 mod device_credential_lifecycle;
 pub(crate) mod device_credentials;
 mod device_inventory;
+pub(crate) mod export_download;
+#[cfg(test)]
+mod export_download_tests;
 #[cfg(test)]
 mod ingest_hardening_tests;
 mod integrity;
@@ -203,7 +208,11 @@ pub use profile::{
 pub use state_types::DeviceOwner;
 pub use state_types::StoreData;
 pub(crate) use state_types::{LiveStreamTicket, RuleAuthor, is_baseline_rule, resolve_rule_author};
-pub(crate) use surfaces_exports::{OutboxMode, org_owns_finding, org_owns_record, outbox};
+pub(crate) use surfaces_exports::{
+    OutboxMode, org_owns_device, org_owns_finding, org_owns_record, outbox,
+};
+#[cfg(test)]
+pub(crate) use surfaces_types::OperatorConfigSnapshot;
 
 pub(crate) const MAX_RETAINED_EVENTS: usize = 500;
 
@@ -274,6 +283,8 @@ pub struct AppState {
     /// Where machines reach this server and the roots its certificate chains to, written into
     /// the enrolment files and MDM scripts the console renders.
     pub(crate) device_endpoint: DeviceEndpoint,
+    /// Keys whose signature makes an offline organisation policy bundle importable; set at boot.
+    pub(crate) org_policy_signers: Arc<[grdr_model::TrustedKeyInfo]>,
 }
 
 /// The origin joining machines use, the private roots that authenticate it and the installers
@@ -466,6 +477,7 @@ impl AppState {
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
             device_endpoint: DeviceEndpoint::default(),
+            org_policy_signers: Arc::from([]),
         };
         #[cfg(any(test, feature = "demo-seed"))]
         if matches!(seed, SeedMode::Demo) {
