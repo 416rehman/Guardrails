@@ -63,15 +63,26 @@ initContainers:
         readOnly: true
       {{- end }}
       - name: server-tls
-        mountPath: /etc/grdr/tls/console
+        mountPath: /etc/grdr/tls/console/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: server-tls
+        mountPath: /etc/grdr/tls/console/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if .Values.operator.enabled }}
       - name: operator-tls
-        mountPath: /etc/grdr/tls/operator
+        mountPath: /etc/grdr/tls/operator/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: operator-tls
+        mountPath: /etc/grdr/tls/operator/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if trim .Values.operator.clientCA.existingSecret }}
       - name: operator-client-ca
-        mountPath: /etc/grdr/tls/operator-client-ca
+        mountPath: /etc/grdr/tls/operator-client-ca/ca.crt
+        subPath: ca.crt
         readOnly: true
       {{- end }}
       {{- end }}
@@ -202,15 +213,26 @@ containers:
         readOnly: true
       {{- end }}
       - name: server-tls
-        mountPath: /etc/grdr/tls/console
+        mountPath: /etc/grdr/tls/console/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: server-tls
+        mountPath: /etc/grdr/tls/console/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if .Values.operator.enabled }}
       - name: operator-tls
-        mountPath: /etc/grdr/tls/operator
+        mountPath: /etc/grdr/tls/operator/tls.crt
+        subPath: tls.crt
+        readOnly: true
+      - name: operator-tls
+        mountPath: /etc/grdr/tls/operator/tls.key
+        subPath: tls.key
         readOnly: true
       {{- if trim .Values.operator.clientCA.existingSecret }}
       - name: operator-client-ca
-        mountPath: /etc/grdr/tls/operator-client-ca
+        mountPath: /etc/grdr/tls/operator-client-ca/ca.crt
+        subPath: ca.crt
         readOnly: true
       {{- end }}
       {{- end }}
@@ -291,23 +313,21 @@ volumes:
 {{- end -}}
 
 {{- define "grdr-server.bootEnv" -}}
-{{- if (trim .Values.secrets.bootstrapExistingSecret) }}
 - name: GRDR_API_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ trim .Values.secrets.bootstrapExistingSecret }}
+      name: {{ trim .Values.existingSecret }}
       key: api-token
 - name: GRDR_ENROLL_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ trim .Values.secrets.bootstrapExistingSecret }}
+      name: {{ trim .Values.existingSecret }}
       key: enroll-token
-{{- end }}
-{{- if and .Values.operator.enabled (trim .Values.operator.existingSecret) }}
+{{- if .Values.operator.enabled }}
 - name: GRDR_OPERATOR_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ trim .Values.operator.existingSecret }}
+      name: {{ trim .Values.existingSecret }}
       key: operator-token
 {{- end }}
 {{- if (trim .Values.storage.database.existingSecret) }}

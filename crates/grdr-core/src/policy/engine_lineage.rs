@@ -132,10 +132,7 @@ impl Engine {
         if !self.allocate_session_slot(session_id, now) {
             return;
         }
-        let child = self
-            .sessions
-            .entry(session_id.to_owned())
-            .or_insert_with(|| SessionRuleState::new(session_id));
+        let child = self.session_entry(session_id.to_owned());
         if child.parent_session_id.is_none()
             && let Some(ref parent) = lineage.immediate_parent_scoped
             && parent != session_id

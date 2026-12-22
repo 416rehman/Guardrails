@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (785 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (797 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -56,6 +56,10 @@ Generated automatically from `contracts/codes/registry.toml` (785 registered cod
 | `GRDR-AI-0003` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0004` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AI-0005` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+| `GRDR-AI-0006` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+| `GRDR-AI-0007` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+| `GRDR-AI-0008` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
+| `GRDR-AI-0009` | `grdr-ports` | `crates/grdr-ports/src/ai.rs` |
 | `GRDR-AIRGAP-0001` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0002` | `grdr` | `programs/grdr/src/airgap.rs` |
 | `GRDR-AIRGAP-0003` | `grdr` | `programs/grdr/src/airgap_bundle.rs` |
@@ -227,6 +231,7 @@ Generated automatically from `contracts/codes/registry.toml` (785 registered cod
 | `GRDR-DAEM-0020` | `grdr-daemon` | `programs/grdr-daemon/src/main.rs` |
 | `GRDR-DAEM-0021` | `grdr-daemon` | `programs/grdr-daemon/src/peer_transport.rs` |
 | `GRDR-DAEM-0022` | `grdr-daemon` | `programs/grdr-daemon/src/decision.rs` |
+| `GRDR-DAEM-0023` | `grdr-daemon` | `programs/grdr-daemon/src/browser_host.rs` |
 | `GRDR-DAEM-0025` | `grdr-daemon` | `programs/grdr-daemon/src/cli_args.rs` |
 | `GRDR-DAEMON-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-DAEMON-0002` | `grdr-daemon` | `programs/grdr-daemon/src/unix_endpoint.rs` |
@@ -241,6 +246,10 @@ Generated automatically from `contracts/codes/registry.toml` (785 registered cod
 | `GRDR-DETECT-0005` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0006` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DETECT-0007` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
+| `GRDR-DETECT-0008` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
+| `GRDR-DETECT-0009` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
+| `GRDR-DETECT-0010` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
+| `GRDR-DETECT-0011` | `grdr-core` | `crates/grdr-core/src/detect/types.rs` |
 | `GRDR-DISC-0001` | `grdr-discover` | `crates/grdr-discover/src/discover/behavior.rs` |
 | `GRDR-DISC-0002` | `grdr-discover` | `crates/grdr-discover/src/discover/behavior.rs` |
 | `GRDR-DISC-0100` | `grdr-agents` | `crates/grdr-agents/examples/discovery_recall/main.rs` |
@@ -341,7 +350,6 @@ Generated automatically from `contracts/codes/registry.toml` (785 registered cod
 | `GRDR-EXT-0104` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
 | `GRDR-EXT-0105` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
 | `GRDR-EXT-0106` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
-| `GRDR-EXT-0107` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
 | `GRDR-EXT-0108` | `browser-ext` | `platform/browser-ext/src/native-protocol.ts` |
 | `GRDR-EXT-0201` | `browser-ext` | `platform/browser-ext/src/dnr-compiler.ts` |
 | `GRDR-EXT-0202` | `browser-ext` | `platform/browser-ext/src/dnr-compiler.ts` |
@@ -384,6 +392,8 @@ Generated automatically from `contracts/codes/registry.toml` (785 registered cod
 | `GRDR-HOOK-0007` | `grdr-hook-capture` | `crates/grdr-hook-capture/src/json_scan.rs` |
 | `GRDR-HOOK-0008` | `grdr-hook` | `programs/grdr-hook/src/ipc_client.rs` |
 | `GRDR-HOOK-0009` | `grdr-hook` | `programs/grdr-hook/benches/hook_lookup.rs` |
+| `GRDR-HOOK-0010` | `grdr-hook` | `programs/grdr-hook/src/native_allowlist.rs` |
+| `GRDR-HOOK-0011` | `grdr-hook` | `programs/grdr-hook/src/native_messaging.rs` |
 | `GRDR-ID-0001` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0002` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
 | `GRDR-ID-0003` | `grdr-identity` | `crates/grdr-identity/src/lib.rs` |
@@ -808,3 +818,5 @@ Generated automatically from `contracts/codes/registry.toml` (785 registered cod
 | `GRDR-WIRE-0040` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0041` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
 | `GRDR-WIRE-0042` | `grdr-wire` | `crates/grdr-wire/src/socket_units.rs` |
+| `GRDR-WIRE-0043` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |
+| `GRDR-WIRE-0044` | `grdr-wire` | `crates/grdr-wire/src/codes.rs` |

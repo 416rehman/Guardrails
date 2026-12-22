@@ -5,6 +5,10 @@
 #[cfg(feature = "json-envelope")]
 pub mod approval;
 pub mod approval_frames;
+pub mod browser_allowlist;
+pub mod browser_frames;
+#[cfg(feature = "browser-native")]
+pub mod browser_native;
 #[cfg(feature = "json-envelope")]
 pub mod checkin_reply;
 pub mod codes;
