@@ -274,13 +274,8 @@ function CoverageRouteView() {
 }
 
 function TesterRouteView() {
-  const { invalidateAll, onOpenEntity } = useConsoleWorkspace();
-  return (
-    <TesterPage
-      onEvaluated={() => void invalidateAll()}
-      onOpenEntity={onOpenEntity}
-    />
-  );
+  const { onOpenEntity } = useConsoleWorkspace();
+  return <TesterPage onOpenEntity={onOpenEntity} />;
 }
 
 /** One screen per web-rendered registry row. A row without one fails `tsc`. */

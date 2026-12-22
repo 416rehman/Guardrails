@@ -45,8 +45,8 @@ pub use lens_range::{Compare, Window};
 pub use lens_rules::LensRules;
 pub use lens_schema::{LENS_SCHEMA_ID, location_schema};
 pub use message::{
-    MessageRef, detect_locale, fill, format_clock, format_duration, format_list, locale_from_tag,
-    say, set_active_locale, set_os_locale_tag,
+    MessageRef, detect_locale, fill, format_clock, format_duration, format_list, health_text,
+    locale_from_tag, say, set_active_locale, set_os_locale_tag,
 };
 #[cfg(feature = "app")]
 pub use present::{
