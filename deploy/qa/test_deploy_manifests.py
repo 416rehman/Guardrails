@@ -1276,6 +1276,22 @@ amsi_display_name = "Acme AMSI Provider"
         self.assertIn("name: grdr-airgap-ca", rendered)
 
     def test_terraform_modules_enforce_d70_wif_and_tls(self) -> None:
+        srv_main = (ROOT / "deploy/terraform/modules/server/main.tf").read_text("utf-8")
+        srv_helm = (ROOT / "deploy/terraform/modules/server/helm.tf").read_text("utf-8")
+        srv_vars = (ROOT / "deploy/terraform/modules/server/variables.tf").read_text("utf-8")
+        srv_test = (ROOT / "deploy/terraform/modules/server/tests/server.tftest.hcl").read_text("utf-8")
+        for txt in (srv_main, srv_helm, srv_vars, srv_test):
+            self.assertEqual(txt.count("{"), txt.count("}"))
+        self.assertIn("server_existing_secret", srv_vars)
+        self.assertIn("egress_allow_cidrs", srv_vars)
+        self.assertIn("existingSecret = local.server_secret_name", srv_helm)
+        self.assertIn("allowEgressCidrs           = var.egress_allow_cidrs", srv_helm)
+        self.assertNotIn("bootstrapExistingSecret", srv_helm)
+        self.assertIn('dir            = "/var/lib/grdr-objects"', srv_helm)
+        self.assertIn("trimsuffix(lower(trimspace(", srv_main)
+        self.assertIn("precondition", srv_helm)
+        self.assertIn("reject_same_operator_host_precondition", srv_test)
+
         for cloud in ("aws", "azure", "gcp"):
             main_txt = (ROOT / f"deploy/terraform/{cloud}/main.tf").read_text("utf-8")
             vars_txt = (ROOT / f"deploy/terraform/{cloud}/variables.tf").read_text("utf-8")
@@ -1284,13 +1300,13 @@ amsi_display_name = "Acme AMSI Provider"
             self.assertEqual(vars_txt.count("{"), vars_txt.count("}"))
             self.assertEqual(test_txt.count("{"), test_txt.count("}"))
             self.assertIn("server_existing_secret", vars_txt)
-            self.assertIn("existingSecret = var.server_existing_secret", main_txt)
-            self.assertIn("allowEgressCidrs           = var.egress_allow_cidrs", main_txt)
-            self.assertIn('dir            = "/var/lib/grdr-objects"', main_txt)
-            self.assertIn("trimsuffix(lower(trimspace(", main_txt)
-            self.assertIn("precondition", main_txt)
+            self.assertIn("egress_allow_cidrs", vars_txt)
+            self.assertIn('source = "../modules/server"', main_txt)
+            self.assertIn("server_existing_secret", main_txt)
+            self.assertIn("egress_allow_cidrs", main_txt)
             self.assertIn("reject_same_operator_host_d70", test_txt)
             self.assertIn("reject_case_normalized_operator_host_d70", test_txt)
+            self.assertIn("reject_empty_server_secret", test_txt)
 
         aws_main = (ROOT / "deploy/terraform/aws/main.tf").read_text("utf-8")
         self.assertIn("aws:SourceAccount", aws_main)
