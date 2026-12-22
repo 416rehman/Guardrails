@@ -167,8 +167,11 @@ fn terminate_child(child: &mut Child) {
     }
     #[cfg(unix)]
     {
-        let kill_bin = std::path::Path::new("/bin/kill");
-        if super::git_safety::is_trusted_root_binary(kill_bin) {
+        if let Some(kill_bin) = ["/usr/bin/kill", "/bin/kill"]
+            .into_iter()
+            .map(std::path::Path::new)
+            .find(|path| super::git_safety::is_trusted_root_binary(path))
+        {
             let _ = Command::new(kill_bin)
                 .env_clear()
                 .args(["-KILL", &format!("-{pid}")])
