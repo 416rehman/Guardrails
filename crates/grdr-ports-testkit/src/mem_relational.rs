@@ -7,9 +7,9 @@ use std::sync::{Mutex, MutexGuard};
 use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{CodedError, Device, Finding, PolicyPack, SessionSummary};
 use grdr_ports::{
-    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, KvSnapshotRepo, MigrationRecord,
-    OperatorKvRepo, OrgId, PolicyRepo, ProfileKind, RelationalStorePort, SessionSummaryRepo,
-    SingleCtx, TenantCtx, TenantUserRecord, UserRepo,
+    DeviceRepo, EntityKind, EntitySearchHit, FindingRepo, JudgeCacheEntry, JudgeCacheKey,
+    KvSnapshotRepo, MigrationRecord, OperatorKvRepo, OrgId, PolicyRepo, ProfileKind,
+    RelationalStorePort, SessionSummaryRepo, SingleCtx, TenantCtx, TenantUserRecord, UserRepo,
 };
 
 #[derive(Debug, Default)]
@@ -22,6 +22,7 @@ pub(crate) struct MemRelInner {
     kv: BTreeMap<(String, String, String), String>,
     op_kv: BTreeMap<(String, String), String>,
     pub(crate) token_uses: BTreeMap<(String, &'static str, String), i64>,
+    pub(crate) judge_cache: BTreeMap<JudgeCacheKey, JudgeCacheEntry>,
 }
 
 #[derive(Debug, Default)]

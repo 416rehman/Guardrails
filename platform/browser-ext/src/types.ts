@@ -18,6 +18,12 @@ export type NativeHostStatus =
       protocolVersion: number;
       uiLocale: string;
       connectedAtMs: number;
+      deviceId?: string | null;
+      policyRevision?: string | null;
+      policyEpoch?: number | null;
+      floorDigest?: string | null;
+      policyDigest?: string | null;
+      failClosedOnDegraded?: boolean;
     }
   | { kind: "connecting"; startedAtMs: number }
   | {
@@ -26,6 +32,18 @@ export type NativeHostStatus =
       errorCode: string;
       message: string;
     };
+
+export interface SyncedOrgPolicy {
+  failClosedOnDegraded?: boolean;
+  deviceId?: string;
+  policyRevision?: string;
+  policyEpoch?: number;
+  floorDigest?: string;
+  policyDigest?: string;
+  floorSignerKeyId?: string;
+  floorSignatureB64?: string;
+  updatedAtMs: number;
+}
 
 export interface AiDestinationSpec {
   id: string;
@@ -126,6 +144,8 @@ export type ManagedExtensionConfig = {
   organizationDomain: string;
   profileScope: "all" | "work-only";
   failClosedOnDegraded: boolean;
+  /** Where `failClosedOnDegraded` came from: a managed setting, the host's policy, or the default. */
+  failClosedSource: "managed" | "organisation-policy" | "default";
   blockAnonymousSessions: boolean;
   tenantRestrictions: Record<string, string[]>;
   appModes: Record<string, BrowserMode>;

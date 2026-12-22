@@ -7,9 +7,12 @@ import tenantProvidersData from "../data/tenant-providers.json" with { type: "js
 import { compileTenantDnrRules } from "./dnr-compiler.js";
 import {
   DEFAULT_DECIDE_BUDGET_MS,
+  DEFAULT_HELLO_TIMEOUT_MS,
   NativeHostBridge,
   boundAnnotations,
   buildRedactedDecidePayload,
+  type NativeEventMessage,
+  type NativeHelloAckMessage,
 } from "./native-protocol.js";
 import { inactiveDecision } from "./content-notice.js";
 import type {
@@ -24,10 +27,12 @@ import type {
   ExtensionStateSnapshot,
   ProfileCoverage,
   ManagedExtensionConfig,
+  SyncedOrgPolicy,
   TenantProvidersCatalog,
   WebMcpToolEntry,
 } from "./types.js";
 import {
+  applyOrganisationPolicy,
   parseManagedConfig,
   EXT_VERSION,
   MAX_LEDGER_ENTRIES,
@@ -43,11 +48,29 @@ import {
   resolveProfileCoverage,
   type ExtensionApiSurface,
 } from "./service-worker-config.js";
-import { registerRuntimeMessageListener } from "./service-worker-messages.js";
+import { registerAlarmListener, registerRuntimeMessageListener } from "./service-worker-messages.js";
+import {
+  MAX_EVENT_OUTBOX_ENTRIES,
+  NativeOutboxAndReconnect,
+  RECONNECT_ALARM_NAME,
+  RECONNECT_BASE_DELAY_MS,
+  RECONNECT_MAX_DELAY_MS,
+  loadSyncedOrgPolicy,
+  mergeSyncedOrgPolicy,
+  saveSyncedOrgPolicy,
+} from "./service-worker-outbox.js";
 import { WasmPolicyEngine } from "./wasm-host.js";
 
 export { parseManagedConfig } from "./service-worker-config.js";
-export { registerRuntimeMessageListener } from "./service-worker-messages.js";
+export { registerAlarmListener, registerRuntimeMessageListener } from "./service-worker-messages.js";
+
+export interface ExtensionRuntimeOptions {
+  maxOutboxEntries?: number;
+  reconnectBaseDelayMs?: number;
+  reconnectMaxDelayMs?: number;
+  decideBudgetMs?: number;
+  helloTimeoutMs?: number;
+}
 
 export class ExtensionRuntimeController {
   readonly destinations = aiDestinationsData as AiDestinationsCatalog;
@@ -61,6 +84,7 @@ export class ExtensionRuntimeController {
   private engine: WasmPolicyEngine | null = null;
   private wasmBytesOverride?: Uint8Array;
   private managedConfig: ManagedExtensionConfig = parseManagedConfig({});
+  private organisationPolicy: SyncedOrgPolicy | null = null;
   private localAppModes: Record<string, BrowserMode> = {};
   private webMcpTools: WebMcpToolEntry[] = [];
   private recentDecisions: DecisionLedgerEntry[] = [];
@@ -73,15 +97,37 @@ export class ExtensionRuntimeController {
   };
   private readonly browserTarget: BrowserTarget;
   private readonly api: ExtensionApiSurface | null;
+  private readonly outbox: NativeOutboxAndReconnect;
+  private readonly decideBudgetMs: number;
+  private readonly helloTimeoutMs: number;
 
-  constructor(api = getExtApi()) {
+  constructor(api = getExtApi(), options: ExtensionRuntimeOptions = {}) {
     this.api = api;
     this.browserTarget = detectBrowserTarget(api);
+    const maxOutbox = Math.max(1, options.maxOutboxEntries ?? MAX_EVENT_OUTBOX_ENTRIES);
+    const baseDelay = Math.max(1, options.reconnectBaseDelayMs ?? RECONNECT_BASE_DELAY_MS);
+    const maxDelay = Math.max(baseDelay, options.reconnectMaxDelayMs ?? RECONNECT_MAX_DELAY_MS);
+    this.outbox = new NativeOutboxAndReconnect(api, maxOutbox, baseDelay, maxDelay);
+    this.decideBudgetMs = Math.max(1, options.decideBudgetMs ?? DEFAULT_DECIDE_BUDGET_MS);
+    this.helloTimeoutMs = Math.max(1, options.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS);
+    this.nativeBridge.setCallbacks({
+      onConnected: (ack) => {
+        void this.handleNativeConnected(ack);
+      },
+      onDisconnected: () => {
+        void this.outbox.scheduleReconnect();
+      },
+    });
   }
 
-  async initialize(wasmBytesOverride?: Uint8Array): Promise<void> {
+  initialize(wasmBytesOverride?: Uint8Array): Promise<void> {
     this.wasmBytesOverride = wasmBytesOverride;
-    await this.reloadConfiguration();
+    const preload = async () => {
+      await this.outbox.load();
+      this.organisationPolicy = await loadSyncedOrgPolicy(this.api);
+    };
+    this.configurationReady = this.configurationReady.then(preload, preload);
+    return this.reloadConfiguration();
   }
 
   private async loadEngine(): Promise<void> {
@@ -112,7 +158,7 @@ export class ExtensionRuntimeController {
       await this.clearDnrRules();
       let coverage: ProfileCoverage = "excluded";
       try {
-        this.managedConfig = await readManagedConfig(this.api);
+        this.managedConfig = await readManagedConfig(this.api, this.organisationPolicy);
         coverage = await resolveProfileCoverage(this.managedConfig, this.api);
       } catch {
         // Unreadable policy cannot authorize inspection.
@@ -143,7 +189,11 @@ export class ExtensionRuntimeController {
   }
 
   async getCoverage(): Promise<ProfileCoverage> {
-    await this.configurationReady;
+    let ready: Promise<void>;
+    do {
+      ready = this.configurationReady;
+      await ready;
+    } while (ready !== this.configurationReady);
     return this.coverage;
   }
 
@@ -190,6 +240,8 @@ export class ExtensionRuntimeController {
         EXT_VERSION,
         this.browserTarget,
         this.managedConfig,
+        undefined,
+        this.helloTimeoutMs,
       );
       return;
     }
@@ -199,6 +251,32 @@ export class ExtensionRuntimeController {
       this.browserTarget,
       this.managedConfig,
       () => this.api?.runtime?.lastError?.message,
+      this.helloTimeoutMs,
+    );
+  }
+
+  handleAlarm(alarmName: string): void {
+    if (alarmName !== RECONNECT_ALARM_NAME || this.coverage !== "active") return;
+    if (this.nativeBridge.getStatus().kind !== "connected") this.reconnectNativeHost();
+  }
+
+  getOutboxLength(): number {
+    return this.outbox.length;
+  }
+
+  getDroppedEvents(): number {
+    return this.outbox.droppedEvents;
+  }
+
+  async enqueueOrSendEvent(event: NativeEventMessage): Promise<void> {
+    await this.outbox.enqueue(event);
+    void this.flushEventOutbox();
+  }
+
+  private flushEventOutbox(): Promise<void> {
+    return this.outbox.flush(
+      () => this.nativeBridge.getStatus().kind === "connected",
+      ({ event, id }) => this.nativeBridge.sendEvent(event, id),
     );
   }
 
@@ -252,11 +330,11 @@ export class ExtensionRuntimeController {
       const decideMsg = buildRedactedDecidePayload(
         req,
         finalDecision.secretHits,
-        DEFAULT_DECIDE_BUDGET_MS,
+        this.decideBudgetMs,
       );
       const nativeVerdict = await this.nativeBridge.requestDecision(
         decideMsg,
-        DEFAULT_DECIDE_BUDGET_MS,
+        this.decideBudgetMs,
       );
       if (nativeVerdict) {
         finalDecision = {
@@ -268,12 +346,11 @@ export class ExtensionRuntimeController {
           hostDegraded: false,
         };
       } else {
-        const hostDegradedAfter = this.nativeBridge.getStatus().kind !== "connected";
         finalDecision = this.engine.evaluateLocally(
           req,
           combinedModes,
           this.managedConfig.failClosedOnDegraded,
-          hostDegradedAfter,
+          true,
         );
       }
     }
@@ -312,7 +389,7 @@ export class ExtensionRuntimeController {
       this.webMcpTools = [nextEntry, ...this.webMcpTools].slice(0, MAX_LEDGER_ENTRIES);
     }
     void this.saveSessionState();
-    this.nativeBridge.sendEvent({
+    void this.enqueueOrSendEvent({
       type: "event",
       kind: "mcp.call",
       hostname,
@@ -351,6 +428,15 @@ export class ExtensionRuntimeController {
       recentDecisions: this.recentDecisions,
       counters: { ...this.counters },
     };
+  }
+
+  private async handleNativeConnected(ack: NativeHelloAckMessage): Promise<void> {
+    await this.outbox.onConnected();
+    const nextPolicy = mergeSyncedOrgPolicy(this.organisationPolicy, ack);
+    this.organisationPolicy = nextPolicy;
+    this.managedConfig = applyOrganisationPolicy(this.managedConfig, nextPolicy);
+    await saveSyncedOrgPolicy(this.api, nextPolicy);
+    await this.flushEventOutbox();
   }
 
   private async loadSessionState(): Promise<void> {
@@ -424,6 +510,7 @@ export function startExtension(runtimeApi: ExtensionApiSurface | null): void {
   const controller = new ExtensionRuntimeController(runtimeApi);
   void controller.initialize().catch(reportCoverageError);
   registerRuntimeMessageListener(runtimeApi, controller);
+  registerAlarmListener(runtimeApi, controller);
   const waitForCoverage = () => {
     void controller.getCoverage().catch(reportCoverageError);
   };
