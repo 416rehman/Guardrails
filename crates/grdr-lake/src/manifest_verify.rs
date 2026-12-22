@@ -9,11 +9,12 @@ use rusqlite::{Connection, OptionalExtension};
 use grdr_crypto::{AeadKey, verify_ed25519_raw};
 use grdr_model::CodedError;
 use grdr_ports::{
-    BlobPort, CODE_LAKE_IO, CODE_LAKE_NOT_FOUND, OrgId, RetentionClass, SingleCtx, TenantCtx,
-    TenantPath,
+    BlobPort, CODE_LAKE_IO, CODE_LAKE_NOT_FOUND, LakeManifest, OrgId, RetentionClass, SingleCtx,
+    TenantCtx, TenantPath,
 };
 
 use crate::crypto::{derive_segment_dek, sha256_hex};
+use crate::flush::json_io_err;
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
 use crate::segment_check::verify_blob_digest;
@@ -302,4 +303,51 @@ pub(crate) fn verify_manifest_chain_conn(
         }
     }
     Ok(verified)
+}
+
+pub(crate) fn latest_manifest_conn(
+    conn: &Connection,
+    ctx: &TenantCtx,
+) -> Result<Option<LakeManifest>, CodedError> {
+    let mut latest: Option<LakeManifest> = None;
+    for org_id in ctx.organisation_ids() {
+        let row: Option<(i64, Option<String>, String, String, i64, String)> = conn
+            .query_row(
+                "SELECT manifest_seq, prev_manifest_digest, manifest_digest, object_key, created_at_ms, entries_json
+                 FROM lake_manifests WHERE organisation_id = ?1
+                 ORDER BY manifest_seq DESC LIMIT 1",
+                rusqlite::params![org_id.as_str()],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(lake_sql_err)?;
+        let Some((seq, prev, digest, obj_key, created_at_ms, entries_json)) = row else {
+            continue;
+        };
+        let manifest = LakeManifest {
+            organisation_id: org_id.clone(),
+            manifest_seq: u64::try_from(seq).unwrap_or(0),
+            prev_manifest_digest: prev,
+            manifest_digest: digest,
+            object_key: obj_key,
+            created_at_ms,
+            entries: serde_json::from_str(&entries_json).map_err(json_io_err)?,
+        };
+        if latest
+            .as_ref()
+            .is_none_or(|cur| manifest.created_at_ms >= cur.created_at_ms)
+        {
+            latest = Some(manifest);
+        }
+    }
+    Ok(latest)
 }

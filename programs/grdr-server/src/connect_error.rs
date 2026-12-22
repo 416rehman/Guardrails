@@ -20,7 +20,8 @@ use grdr_proto::common::{ErrorClass, ErrorDetail, ErrorInfo};
 use crate::aip::pagination::PaginationError;
 use crate::store::device_credentials::{CODE_DEVICE_FORBIDDEN, CODE_DEVICE_PROOF};
 use crate::store::{
-    CODE_CONNECT_NOT_FOUND, CODE_OPERATOR_AUDIT_TAMPERED, CODE_STORE_WRITER_STANDBY,
+    CODE_CONNECT_NOT_FOUND, CODE_INGEST_BACKPRESSURE, CODE_OPERATOR_AUDIT_TAMPERED,
+    CODE_STORE_WRITER_STANDBY, ingest_retry_after_s,
 };
 use grdr_wire::device_request::DEVICE_NOT_ENROLLED;
 
@@ -35,6 +36,8 @@ pub const CODE_API_IDEMPOTENCY: &str = "GRDR-API-0021";
 pub const CODE_API_PRECONDITION_UNSUPPORTED: &str = "GRDR-API-0022";
 pub const CODE_API_INTERNAL: &str = "GRDR-API-0099";
 pub const CODE_API_TOKEN_RATE_LIMITED: &str = "GRDR-API-0429";
+/// Error metadata key whose value a rate-limit response also sends as `Retry-After` seconds.
+const RETRY_AFTER_SECS_KEY: &str = "retry_after_secs";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireEncoding {
@@ -236,7 +239,7 @@ impl ApiError {
             message: message.into(),
             fix: fix.into(),
             metadata: BTreeMap::from([(
-                "retry_after_secs".to_owned(),
+                RETRY_AFTER_SECS_KEY.to_owned(),
                 retry_after_secs.max(1).to_string(),
             )]),
         })
@@ -266,6 +269,12 @@ impl ApiError {
                 ConnectCode::Unavailable,
                 "REPLICA_STANDBY",
                 ErrorClass::Internal,
+            )
+        } else if err.code == CODE_INGEST_BACKPRESSURE {
+            (
+                ConnectCode::ResourceExhausted,
+                "INGEST_BACKPRESSURE",
+                ErrorClass::RateLimit,
             )
         } else if err.code == CODE_DAEMON_UNREACHABLE {
             (
@@ -311,6 +320,12 @@ impl ApiError {
                 ErrorClass::Validation,
             )
         };
+        let mut metadata = BTreeMap::new();
+        if err.code == CODE_INGEST_BACKPRESSURE
+            && let Some(seconds) = ingest_retry_after_s()
+        {
+            metadata.insert(RETRY_AFTER_SECS_KEY.into(), seconds.to_string());
+        }
         Self::new(ApiErrorInner {
             code,
             grdr_code: err.code,
@@ -318,7 +333,7 @@ impl ApiError {
             class,
             message: err.message,
             fix: err.next_step,
-            metadata: BTreeMap::new(),
+            metadata,
         })
     }
 }
@@ -458,6 +473,40 @@ pub fn encode_connect_error(encoding: WireEncoding, request_id: &str, err: &ApiE
             HeaderValue::from(unavailable_retry_after_secs()),
         );
     }
+    if err.code == ConnectCode::ResourceExhausted
+        && let Some(seconds) = err.metadata.get(RETRY_AFTER_SECS_KEY)
+        && let Ok(value) = HeaderValue::from_str(seconds)
+    {
+        resp.headers_mut().insert(header::RETRY_AFTER, value);
+    }
     apply_common_headers(resp.headers_mut(), request_id, None);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_coded_attaches_retry_after_only_for_ingest_backpressure() {
+        let backpressure =
+            ApiError::from_coded(CodedError::new(CODE_INGEST_BACKPRESSURE, "busy", "retry"));
+        assert!(backpressure.0.metadata.contains_key(RETRY_AFTER_SECS_KEY));
+
+        let other = ApiError::from_coded(CodedError::new(CODE_CONFLICT, "conflict", "refresh"));
+        assert!(!other.0.metadata.contains_key(RETRY_AFTER_SECS_KEY));
+
+        let exhausted_without_meta = ApiError::new(ApiErrorInner {
+            code: ConnectCode::ResourceExhausted,
+            grdr_code: CODE_CONFLICT.into(),
+            reason: "QUOTA_EXCEEDED".into(),
+            class: ErrorClass::RateLimit,
+            message: "quota".into(),
+            fix: "wait".into(),
+            metadata: BTreeMap::new(),
+        });
+        let resp = encode_connect_error(WireEncoding::Json, "req-quota", &exhausted_without_meta);
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(resp.headers().get(header::RETRY_AFTER).is_none());
+    }
 }

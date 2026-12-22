@@ -101,22 +101,51 @@ pub enum UplinkError {
     )]
     Unauthenticated,
 
+    /// The server is applying flow control: the batch stays queued and is sent again later.
+    #[error("[GRDR-UPLINK-0019] server deferred the request with HTTP {status} ({hint})")]
+    RetryLater {
+        status: u16,
+        retry_after_ms: Option<u64>,
+        hint: String,
+    },
+
     /// The pinned fleet key could not be verified against the pinned deployment root.
     #[error("[GRDR-UPLINK-0018] pinned fleet key failed deployment root verification: {reason}")]
     DeploymentRootUnverified { reason: String },
 }
 
 impl UplinkError {
-    /// The error for a fleet reply with a non-success `status`. Only a policy refusal (403, 410)
-    /// is final; an authentication failure (401) may pass with a fresh proof, and every other
-    /// status, including a 404 for a device the server does not know yet, may pass on retry.
+    /// A deferral carrying the server's `Retry-After` delay, when it sent one.
     #[must_use]
-    pub fn from_status(status: reqwest::StatusCode) -> Self {
+    pub fn retry_later(status: u16, retry_after_ms: Option<u64>) -> Self {
+        let hint = retry_after_ms.map_or_else(
+            || "no retry delay given".to_string(),
+            |ms| format!("retry after {ms} ms"),
+        );
+        Self::RetryLater {
+            status,
+            retry_after_ms,
+            hint,
+        }
+    }
+
+    /// The error for a fleet reply with a non-success `status`. Only a policy refusal (403, 410)
+    /// is final; an authentication failure (401) may pass with a fresh proof; 429 and 503 are
+    /// the server's flow control and ask for a retry after `Retry-After`; every other status,
+    /// including a 404 for a device the server does not know yet, may pass on retry.
+    #[must_use]
+    pub fn from_response(
+        status: reqwest::StatusCode,
+        headers: &reqwest::header::HeaderMap,
+    ) -> Self {
         match status {
             reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::GONE => Self::Refused {
                 status: status.as_u16(),
             },
             reqwest::StatusCode::UNAUTHORIZED => Self::Unauthenticated,
+            reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+                Self::retry_later(status.as_u16(), retry_after_ms(headers))
+            }
             _ => Self::Transport {
                 detail: format!("fleet endpoint returned HTTP {}", status.as_u16()),
             },
@@ -160,6 +189,7 @@ impl UplinkError {
             Self::Refused { .. } => "GRDR-UPLINK-0016",
             Self::Unauthenticated => "GRDR-UPLINK-0017",
             Self::DeploymentRootUnverified { .. } => "GRDR-UPLINK-0018",
+            Self::RetryLater { .. } => "GRDR-UPLINK-0019",
         }
     }
 
@@ -191,24 +221,39 @@ impl UplinkError {
             | Self::HerdSimAssertion { .. }
             | Self::PinnedKeyRefused { .. }
             | Self::Refused { .. }
-            | Self::Unauthenticated => None,
+            | Self::Unauthenticated
+            | Self::RetryLater { .. } => None,
         }
     }
+}
+
+/// The delay-seconds form of `Retry-After` (RFC 9110 section 10.2.3) in milliseconds.
+fn retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|seconds| seconds.saturating_mul(1_000))
 }
 
 #[cfg(test)]
 mod tests {
     use super::UplinkError;
     use reqwest::StatusCode;
+    use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
     #[test]
     fn only_policy_refusals_are_final() {
+        let none = HeaderMap::new();
         for status in [StatusCode::FORBIDDEN, StatusCode::GONE] {
-            let err = UplinkError::from_status(status);
+            let err = UplinkError::from_response(status, &none);
             assert_eq!(err.code(), "GRDR-UPLINK-0016");
             assert!(err.is_final());
         }
-        let unauthenticated = UplinkError::from_status(StatusCode::UNAUTHORIZED);
+        let unauthenticated = UplinkError::from_response(StatusCode::UNAUTHORIZED, &none);
         assert_eq!(unauthenticated.code(), "GRDR-UPLINK-0017");
         assert!(!unauthenticated.is_final());
         assert!(unauthenticated.to_string().contains("clock"));
@@ -216,12 +261,53 @@ mod tests {
             StatusCode::NOT_FOUND,
             StatusCode::BAD_REQUEST,
             StatusCode::REQUEST_TIMEOUT,
-            StatusCode::TOO_MANY_REQUESTS,
             StatusCode::BAD_GATEWAY,
         ] {
-            let err = UplinkError::from_status(status);
+            let err = UplinkError::from_response(status, &none);
             assert_eq!(err.code(), "GRDR-UPLINK-0013", "{status}");
             assert!(!err.is_final(), "{status}");
         }
+    }
+
+    #[test]
+    fn only_flow_control_statuses_ask_for_a_retry() {
+        let mut headers = HeaderMap::new();
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("7"));
+        let busy = UplinkError::from_response(StatusCode::SERVICE_UNAVAILABLE, &headers);
+        assert!(matches!(
+            busy,
+            UplinkError::RetryLater {
+                status: 503,
+                retry_after_ms: Some(7_000),
+                ..
+            }
+        ));
+        assert_eq!(busy.code(), "GRDR-UPLINK-0019");
+        assert!(!busy.is_final());
+        let undated = UplinkError::from_response(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new());
+        assert!(matches!(
+            undated,
+            UplinkError::RetryLater {
+                retry_after_ms: None,
+                ..
+            }
+        ));
+        let http_date = {
+            let mut dated = HeaderMap::new();
+            dated.insert(
+                RETRY_AFTER,
+                HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"),
+            );
+            UplinkError::from_response(StatusCode::TOO_MANY_REQUESTS, &dated)
+        };
+        assert!(matches!(
+            http_date,
+            UplinkError::RetryLater {
+                retry_after_ms: None,
+                ..
+            }
+        ));
+        let rejected = UplinkError::from_response(StatusCode::BAD_REQUEST, &headers);
+        assert!(matches!(rejected, UplinkError::Transport { .. }));
     }
 }

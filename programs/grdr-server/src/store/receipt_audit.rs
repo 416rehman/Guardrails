@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
+
 use grdr_core::audit::{GENESIS_PREV_HASH, compute_chain_hash, merkle_root_hex};
 use grdr_crypto::{SigningKeypair, open_token, seal_token};
 use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
-use grdr_model::{CodedError, DecisionReceipt};
+use grdr_model::{ActionAttempt, BatchEventsInput, CodedError, DecisionReceipt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -26,8 +28,10 @@ impl EmbeddedStorage {
     pub(super) fn record_decision_audit(
         &self,
         signing_key: &SigningKeypair,
+        attempt: &ActionAttempt,
         receipt: &DecisionReceipt,
     ) -> Result<(), CodedError> {
+        self.check_ingest_capacity()?;
         let bytes = serde_json::to_vec(receipt).map_err(|_| write_error())?;
         let root = merkle_root_hex(&[&bytes]);
         let key = signing_key.derive_aead_key(HEAD_DOMAIN);
@@ -57,14 +61,23 @@ impl EmbeddedStorage {
             let entry_hash = compute_chain_hash(&prev_hash, &payload);
             entry.insert("entry_hash", Value::from(entry_hash.as_str()));
             let record = serde_json::to_string(&entry).map_err(|_| write_error())?;
+            self.check_ingest_capacity()?;
             self.relational
                 .put_kv(&self.org_ctx, DECISION_AUDIT, &entry_hash, &record)?;
             let head =
                 serde_json::to_vec(&AuditHead { seq, entry_hash }).map_err(|_| write_error())?;
             let sealed = seal_token(&key, HEAD_DOMAIN, &[], &head).map_err(|_| write_error())?;
             let encoded = serde_json::to_string(&sealed).map_err(|_| write_error())?;
+            self.check_ingest_capacity()?;
             if self.kv_put_if_unchanged(DECISION_AUDIT, HEAD, prior.as_deref(), &encoded)? {
-                return self.append_and_commit_event(&receipt.device_id, &bytes);
+                return self.append_batch(
+                    &BatchEventsInput {
+                        device_id: receipt.device_id.clone(),
+                        attempts: vec![attempt.clone()],
+                        receipts: vec![receipt.clone()],
+                    },
+                    Timestamp::now().as_millisecond(),
+                );
             }
             prior = self.kv_get(DECISION_AUDIT, HEAD)?;
         }

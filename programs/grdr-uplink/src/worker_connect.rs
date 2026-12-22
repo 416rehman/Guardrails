@@ -180,7 +180,7 @@ pub(crate) fn post_checkin(
         }
         return send_enrolment_request(pool, client, env, directive, signer, token);
     }
-    Err(UplinkError::from_status(status))
+    Err(UplinkError::from_response(status, &headers))
 }
 
 fn verify_intermediate_reply(
@@ -278,7 +278,7 @@ mod tests {
         ActionClass, ControlPoint, DecisionReceipt, Device, DeviceCheckinRequest,
         DeviceCheckinResponse, InstallProfile, KillSwitchState, TrustedKeyInfo, Verdict,
     };
-    use grdr_os_clock::SystemClock;
+    use grdr_os_clock::{ManualClock, SystemClock};
     use grdr_wire::checkin_reply::{checkin_reply_to_proto, sign_checkin_reply};
     use grdr_wire::messages::UplinkCommandFrame;
     use jiff::Timestamp;
@@ -1420,6 +1420,178 @@ mod tests {
         assert_eq!(seen[3].path, ENROL_DEVICE_PATH);
         assert_eq!(seen[4].path, CHECKIN_PATH);
         assert_eq!(seen[5].path, CHECKIN_PATH);
+        let _ = std::fs::remove_dir_all(&stage_dir);
+    }
+
+    /// A staging directory must sit under a folder only this user owns; on Windows the system
+    /// temp folder is not one.
+    fn private_stage_base() -> std::path::PathBuf {
+        #[cfg(windows)]
+        {
+            ["LOCALAPPDATA", "USERPROFILE"]
+                .into_iter()
+                .find_map(|key| std::env::var_os(key).map(std::path::PathBuf::from))
+                .filter(|p| p.is_absolute() && p.is_dir())
+                .unwrap_or_else(std::env::temp_dir)
+        }
+        #[cfg(not(windows))]
+        {
+            std::env::temp_dir()
+        }
+    }
+
+    #[test]
+    fn server_backpressure_defers_the_batch_and_keeps_it_queued() {
+        let clock = ManualClock::new(Timestamp::now(), std::time::Duration::from_secs(60));
+        let stage_dir = private_stage_base().join(format!(
+            "grdr-connect-retry-{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        let now_s = grdr_os_clock::Clock::now_wall(&clock)
+            .expect("now")
+            .as_second();
+        let fleet_kp = SigningKeypair::generate().expect("fleet kp");
+        let mut keys = BTreeMap::new();
+        keys.insert(fleet_kp.key_id().to_owned(), fleet_kp.public_key_b64());
+        let anchor = FleetTrustAnchor {
+            deployment_id: "dep-retry".to_owned(),
+            fleet_public_keys: keys,
+            deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
+        };
+        let dev_kp = SigningKeypair::generate().expect("dev kp");
+        let tr_kp = SigningKeypair::generate().expect("tr kp");
+        let t_cert = TransportKeyCertificate::issue(
+            &dev_kp,
+            "dev-retry-1",
+            "dep-retry",
+            &tr_kp,
+            now_s,
+            3600,
+        )
+        .expect("tcert");
+        let signer = EphemeralTransportSigner::new_verified_against_device(
+            tr_kp,
+            t_cert,
+            &dev_kp.public_key_b64(),
+            now_s,
+        )
+        .expect("signer");
+        let (port, recorded, srv) = spawn_connect_test_server(vec![
+            (
+                "429 Too Many Requests",
+                vec![("Retry-After", "5".to_owned())],
+                br#"{"code":"resource_exhausted"}"#.to_vec(),
+            ),
+            (
+                "503 Service Unavailable",
+                Vec::new(),
+                br#"{"code":"unavailable"}"#.to_vec(),
+            ),
+        ]);
+        let live_url = format!("http://127.0.0.1:{port}");
+        let mut st = UplinkWorkerState::with_config(
+            stage_dir.clone(),
+            UplinkWorkerConfig {
+                device_id: "dev-retry-1".to_owned(),
+                server_url: Some(live_url.clone()),
+                pinned_anchor: Some(anchor),
+                transport_signer: Some(signer),
+                ..UplinkWorkerConfig::default()
+            },
+            &clock,
+        )
+        .expect("init worker");
+        st.enable_test_http_loopback();
+        let auth_ev = st.handle_command(
+            &UplinkCommandFrame {
+                command_id: "auth-1".to_owned(),
+                action: "configure_auth".to_owned(),
+                lane: "decision".to_owned(),
+                seq_hint: 0,
+                payload: br#"{"bearer_token":"bearer-abc"}"#.to_vec(),
+            },
+            &clock,
+        );
+        assert!(auth_ev.degraded_reason.is_empty(), "{auth_ev:?}");
+
+        let rcp = serde_json::to_vec(&DecisionReceipt {
+            receipt_id: "rcp-retry".to_owned(),
+            attempt_id: "att-retry".to_owned(),
+            claimed_session_id: None,
+            root_session_id: None,
+            session_id: "sess-retry".to_owned(),
+            device_id: "dev-retry-1".to_owned(),
+            agent_name: "claude".to_owned(),
+            action_class: ActionClass::Exec,
+            control_point: ControlPoint::Hook,
+            target: "echo hi".to_owned(),
+            verdict: Verdict::Allow,
+            would_be: None,
+            rule_id: None,
+            pack_id: None,
+            mode_applied: None,
+            grant_id: None,
+            reason: "ok".to_owned(),
+            next_step: String::new(),
+            receipt_digest: sha256_hex(b"rcp-retry"),
+            decided_at: Timestamp::UNIX_EPOCH,
+            key_id: None,
+            signature: None,
+            signature_verified: None,
+        })
+        .expect("rcp json");
+        let flush = serde_json::to_vec(&serde_json::json!({
+            "records": [{"seq": 1, "entry_hash_hex": sha256_hex(&rcp), "payload": rcp}],
+            "server_url": live_url,
+        }))
+        .expect("flush json");
+        let frame = |id: &str| UplinkCommandFrame {
+            command_id: id.to_owned(),
+            action: "flush_spool".to_owned(),
+            lane: "decision".to_owned(),
+            seq_hint: 1,
+            payload: flush.clone(),
+        };
+
+        let deferred = st.handle_command(&frame("fl-1"), &clock);
+        assert!(
+            deferred.degraded_reason.starts_with("[GRDR-UPLINK-0019]"),
+            "{deferred:?}"
+        );
+        assert!(deferred.degraded_reason.contains("retry after 5000 ms"));
+        assert_eq!(st.durable_through_for(Lane::Decision), 0);
+
+        clock
+            .advance(std::time::Duration::from_millis(4_999))
+            .expect("advance clock");
+        let waiting = st.handle_command(&frame("fl-2"), &clock);
+        assert!(
+            waiting.degraded_reason.starts_with("[GRDR-UPLINK-0019]"),
+            "{waiting:?}"
+        );
+        assert_eq!(
+            recorded.lock().expect("lock recorded").len(),
+            1,
+            "nothing is resent inside the Retry-After window"
+        );
+
+        clock
+            .advance(std::time::Duration::from_millis(5_002))
+            .expect("advance clock");
+        let resent = st.handle_command(&frame("fl-3"), &clock);
+        assert!(
+            resent.degraded_reason.starts_with("[GRDR-UPLINK-0019]"),
+            "{resent:?}"
+        );
+        assert!(resent.degraded_reason.contains("HTTP 503"));
+        assert_eq!(
+            resent.durable_through_seq, 0,
+            "the batch stays unacknowledged"
+        );
+
+        let _ = srv.join();
+        assert_eq!(recorded.lock().expect("lock recorded").len(), 2);
         let _ = std::fs::remove_dir_all(&stage_dir);
     }
 }

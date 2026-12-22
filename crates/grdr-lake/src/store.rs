@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::CodedError;
@@ -17,15 +17,19 @@ use grdr_ports::{
 };
 
 use crate::compaction::read_daily_put_stats;
-use crate::crypto::{SessionKeyLookup, ensure_session_key, seal_content_fields};
+use crate::crypto::prepare_batch_for_append;
 use crate::erasure::{
     ErasureRequest, erase_session_records, place_hold_record, release_hold_record,
 };
 use crate::export_scan::{ExportScanPage, ExportScanRange, ExportScanSource};
 use crate::fence::check_and_advance_fence;
-use crate::flush::{FlushContext, flush_org_batches, json_io_err};
+use crate::flush::{FlushContext, flush_org_batches, read_bus_checkpoint};
 use crate::manifest_verify::{
-    daily_agg_rows_conn, export_segment_as_par1_conn, verify_manifest_chain_conn,
+    daily_agg_rows_conn, export_segment_as_par1_conn, latest_manifest_conn,
+    verify_manifest_chain_conn,
+};
+use crate::memtable::{
+    AppendDisposition, Memtable, MemtableStats, batch_key, embedded_memtable_budget_bytes,
 };
 use crate::query::run_lake_query;
 use crate::rebuild::{LakeRebuildResult, rebuild_oversized_segments};
@@ -35,22 +39,11 @@ use crate::segment_bounds::SegmentBounds;
 
 const DEFAULT_PITR_LAG_MS: i64 = 7 * 86_400_000;
 
-/// Unflushed batch plus erasure metadata captured before raw archive bytes are cleared.
-#[derive(Debug, Clone)]
-pub(crate) struct PendingTailBatch {
-    pub(crate) batch: Arc<LakeBatch>,
-    pub(crate) archive_reduced: bool,
-    pub(crate) archive_digest: Option<[u8; 32]>,
-    pub(crate) erased_sessions: BTreeSet<String>,
-}
-
-/// Appended batches not yet flushed, per organisation. Queries share them by reference count.
-pub(crate) type TailBatches = BTreeMap<String, Vec<PendingTailBatch>>;
-
 pub struct LakeStore<B: BlobPort> {
     blobs: B,
     catalogue: Mutex<Connection>,
-    memtable: Mutex<TailBatches>,
+    memtable: Mutex<Memtable>,
+    memtable_budget_bytes: u64,
     org_kek: AeadKey,
     bounds: SegmentBounds,
     pitr_lag_ms: i64,
@@ -113,7 +106,8 @@ impl<B: BlobPort + Sync> LakeStore<B> {
         Ok(Self {
             blobs,
             catalogue: Mutex::new(conn),
-            memtable: Mutex::new(BTreeMap::new()),
+            memtable: Mutex::new(Memtable::default()),
+            memtable_budget_bytes: embedded_memtable_budget_bytes()?,
             org_kek,
             bounds: SegmentBounds::from_embedded_limits()?,
             pitr_lag_ms: DEFAULT_PITR_LAG_MS,
@@ -128,7 +122,8 @@ impl<B: BlobPort + Sync> LakeStore<B> {
         Ok(Self {
             blobs,
             catalogue: Mutex::new(conn),
-            memtable: Mutex::new(BTreeMap::new()),
+            memtable: Mutex::new(Memtable::default()),
+            memtable_budget_bytes: embedded_memtable_budget_bytes()?,
             org_kek,
             bounds: SegmentBounds::from_embedded_limits()?,
             pitr_lag_ms: DEFAULT_PITR_LAG_MS,
@@ -158,6 +153,32 @@ impl<B: BlobPort + Sync> LakeStore<B> {
             }
         }
         self
+    }
+
+    pub fn set_memtable_budget_bytes(&mut self, budget_bytes: u64) {
+        self.memtable_budget_bytes = budget_bytes;
+    }
+
+    pub fn memtable_budget_bytes(&self) -> u64 {
+        self.memtable_budget_bytes
+    }
+
+    pub fn memtable_total_bytes(&self) -> Result<u64, CodedError> {
+        Ok(self.lock_mem()?.total_bytes())
+    }
+
+    pub fn memtable_stats(&self, ctx: &SingleCtx) -> Result<MemtableStats, CodedError> {
+        Ok(self.lock_mem()?.stats(ctx.organisation_id().as_str()))
+    }
+
+    /// Authoritative durable bus offset for `partition`: every row at or below it is committed.
+    pub fn committed_bus_offset(
+        &self,
+        ctx: &SingleCtx,
+        partition: u32,
+    ) -> Result<Option<u64>, CodedError> {
+        let conn = self.lock_cat()?;
+        read_bus_checkpoint(&conn, ctx.organisation_id(), partition)
     }
 
     #[cfg(test)]
@@ -257,7 +278,7 @@ impl<B: BlobPort + Sync> LakeStore<B> {
         })
     }
 
-    pub(crate) fn lock_mem(&self) -> Result<MutexGuard<'_, TailBatches>, CodedError> {
+    pub(crate) fn lock_mem(&self) -> Result<MutexGuard<'_, Memtable>, CodedError> {
         self.memtable.lock().map_err(|_| {
             CodedError::new(
                 CODE_LAKE_IO,
@@ -278,45 +299,24 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
         let org_id = ctx.organisation_id();
         let conn = self.lock_cat()?;
         check_and_advance_fence(&conn, org_id, fence)?;
-
-        let mut sealed_batch = batch.clone();
-        for rec in &mut sealed_batch.records {
-            if rec.content_fields.is_empty() {
-                continue;
-            }
-            match ensure_session_key(
-                &conn,
-                &self.org_kek,
-                org_id,
-                &rec.root_session_id,
-                rec.received_at_ms,
-            )? {
-                SessionKeyLookup::Active(session_key) => {
-                    rec.content_fields = seal_content_fields(
-                        &session_key,
-                        org_id,
-                        &rec.event_id,
-                        &rec.content_fields,
-                    )?;
-                }
-                SessionKeyLookup::Destroyed | SessionKeyLookup::Missing => {
-                    rec.content_fields.clear();
-                }
-            }
+        if read_bus_checkpoint(&conn, org_id, batch.partition)?
+            .is_some_and(|durable| batch.bus_offset <= durable)
+        {
+            return Ok(0);
         }
-        drop(conn);
 
-        let count = u64::try_from(sealed_batch.records.len()).unwrap_or(u64::MAX);
+        let pending = prepare_batch_for_append(&conn, &self.org_kek, org_id, batch)?;
+        let count = u64::try_from(pending.batch.records.len()).unwrap_or(u64::MAX);
+        // The catalogue stays locked until the batch is buffered, so an erasure cannot land
+        // between the key check above and the push and miss this batch.
         let mut mem = self.lock_mem()?;
-        mem.entry(org_id.as_str().to_string())
-            .or_default()
-            .push(PendingTailBatch {
-                batch: Arc::new(sealed_batch),
-                archive_reduced: false,
-                archive_digest: None,
-                erased_sessions: BTreeSet::new(),
-            });
-        Ok(count)
+        let disposition = mem.push(org_id.as_str(), pending, self.memtable_budget_bytes)?;
+        drop(mem);
+        drop(conn);
+        match disposition {
+            AppendDisposition::Buffered => Ok(count),
+            AppendDisposition::AlreadyBuffered => Ok(0),
+        }
     }
 
     fn flush(
@@ -330,28 +330,11 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
         let mut conn = self.lock_cat()?;
         let (snapshot_seq, manifest_seq) = check_and_advance_fence(&conn, org_id, fence)?;
 
-        let due_batches = {
-            let mem = self.lock_mem()?;
-            mem.get(org_id.as_str())
-                .map(|batches| {
-                    batches
-                        .iter()
-                        .filter(|p| {
-                            p.batch
-                                .records
-                                .iter()
-                                .map(|r| r.received_at_ms)
-                                .max()
-                                .unwrap_or(now_ms)
-                                <= due_before_ms
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        };
+        let selection = self
+            .lock_mem()?
+            .select_due(org_id.as_str(), due_before_ms, now_ms);
 
-        if due_batches.is_empty() {
+        if selection.batches.is_empty() {
             return Ok(LakeFlushResult {
                 organisation_id: org_id.clone(),
                 snapshot_id: snapshot_seq,
@@ -367,9 +350,10 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
             });
         }
 
-        let flushed_keys: BTreeSet<(u32, u64, String)> = due_batches
+        let flushed_keys: BTreeSet<_> = selection
+            .batches
             .iter()
-            .map(|p| (p.batch.partition, p.batch.bus_offset, p.batch.lane.clone()))
+            .map(|p| batch_key(&p.batch))
             .collect();
 
         let res = flush_org_batches(
@@ -384,20 +368,13 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
                 now_ms,
                 signing_key: self.signing_key.as_ref(),
                 bounds: &self.bounds,
+                checkpoints: &selection.checkpoints,
             },
-            &due_batches,
+            &selection.batches,
         )?;
 
-        let mut mem = self.lock_mem()?;
-        if let Some(org_batches) = mem.get_mut(org_id.as_str()) {
-            org_batches.retain(|p| {
-                !flushed_keys.contains(&(
-                    p.batch.partition,
-                    p.batch.bus_offset,
-                    p.batch.lane.clone(),
-                ))
-            });
-        }
+        self.lock_mem()?
+            .drop_flushed(org_id.as_str(), &flushed_keys);
         Ok(res)
     }
 
@@ -437,20 +414,25 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
     ) -> Result<ErasureReceipt, CodedError> {
         let mut conn = self.lock_cat()?;
         let mut mem = self.lock_mem()?;
-        let org_mem = mem.get_mut(ctx.organisation_id().as_str());
-        erase_session_records(
+        let org = ctx.organisation_id().as_str();
+        let had_org = mem.get(org).is_some();
+        let receipt = erase_session_records(
             &mut conn,
             &self.blobs,
             &self.org_kek,
             &self.bounds,
-            org_mem,
+            mem.org_batches_mut(org),
             ErasureRequest {
                 ctx,
                 root_session_id,
                 reason,
                 now_ms,
             },
-        )
+        );
+        if receipt.is_ok() && had_org {
+            mem.recount(org);
+        }
+        receipt
     }
 
     fn compact_and_retain(
@@ -474,45 +456,6 @@ impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
 
     fn manifest(&self, ctx: &TenantCtx) -> Result<Option<LakeManifest>, CodedError> {
         let conn = self.lock_cat()?;
-        let mut latest: Option<LakeManifest> = None;
-        for org_id in ctx.organisation_ids() {
-            let row: Option<(i64, Option<String>, String, String, i64, String)> = conn
-                .query_row(
-                    "SELECT manifest_seq, prev_manifest_digest, manifest_digest, object_key, created_at_ms, entries_json
-                     FROM lake_manifests WHERE organisation_id = ?1
-                     ORDER BY manifest_seq DESC LIMIT 1",
-                    rusqlite::params![org_id.as_str()],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(lake_sql_err)?;
-            if let Some((seq, prev, digest, obj_key, created_at_ms, entries_json)) = row {
-                let manifest = LakeManifest {
-                    organisation_id: org_id.clone(),
-                    manifest_seq: u64::try_from(seq).unwrap_or(0),
-                    prev_manifest_digest: prev,
-                    manifest_digest: digest,
-                    object_key: obj_key,
-                    created_at_ms,
-                    entries: serde_json::from_str(&entries_json).map_err(json_io_err)?,
-                };
-                if latest
-                    .as_ref()
-                    .is_none_or(|cur| manifest.created_at_ms >= cur.created_at_ms)
-                {
-                    latest = Some(manifest);
-                }
-            }
-        }
-        Ok(latest)
+        latest_manifest_conn(&conn, ctx)
     }
 }

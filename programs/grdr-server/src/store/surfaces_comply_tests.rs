@@ -460,9 +460,14 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
         .storage
         .as_ref()
         .unwrap()
-        .append_and_commit_event("dev-eva", payload)
+        .append_event("dev-eva", payload, now_ms)
         .unwrap();
-    let flushed = state.flush_lake(now_ms.saturating_add(1_000)).unwrap();
+    let flushed = state
+        .storage
+        .as_deref()
+        .unwrap()
+        .flush_lake(now_ms.saturating_add(1_000))
+        .unwrap();
     assert!(flushed.rows_flushed >= 1);
 
     // Held erasure stays PendingHeld and does not disclose deferred hold IDs.
@@ -550,6 +555,9 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
     drop(g);
 
     let timeline = state
+        .storage
+        .as_deref()
+        .unwrap()
         .query_lake(&LakeQueryIr::Timeline {
             root_session_id: "sess-eva-01".into(),
             time_window: None,
@@ -2468,14 +2476,14 @@ async fn r2_hold_scope_org_isolation_and_pseudonym_trim_protection() {
         .storage
         .as_ref()
         .unwrap()
-        .append_and_commit_event("dev-unheld", unheld_payload)
+        .append_event("dev-unheld", unheld_payload, now_ms)
         .unwrap();
     let col_a_payload = br#"{"receipt_id":"rcp_col_a_687","session_id":"sess-col-a","target":"hold","content":"keep"}"#;
     state
         .storage
         .as_ref()
         .unwrap()
-        .append_and_commit_event("dev-col-a", col_a_payload)
+        .append_event("dev-col-a", col_a_payload, now_ms)
         .unwrap();
     state.flush_lake(now_ms.saturating_add(500)).unwrap();
     state

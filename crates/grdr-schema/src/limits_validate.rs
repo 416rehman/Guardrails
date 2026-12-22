@@ -186,6 +186,51 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
         ),
         ("server.lake.segment_max_bytes", s.lake.segment_max_bytes),
         (
+            "server.lake.memtable_budget_bytes",
+            s.lake.memtable_budget_bytes,
+        ),
+        (
+            "server.lake.flush_trigger_bytes",
+            s.lake.flush_trigger_bytes,
+        ),
+        ("server.lake.flush_max_age_s", s.lake.flush_max_age_s),
+        (
+            "server.lake.store_poll_interval_ms",
+            s.lake.store_poll_interval_ms,
+        ),
+        (
+            "server.lake.store_fetch_max_messages",
+            s.lake.store_fetch_max_messages,
+        ),
+        (
+            "server.lake.compaction_day_end_delay_s",
+            s.lake.compaction_day_end_delay_s,
+        ),
+        (
+            "server.lake.compaction_spread_s",
+            s.lake.compaction_spread_s,
+        ),
+        (
+            "server.lake.compaction_retry_backoff_s",
+            s.lake.compaction_retry_backoff_s,
+        ),
+        (
+            "server.lake.ingest_max_store_lag_messages",
+            s.lake.ingest_max_store_lag_messages,
+        ),
+        (
+            "server.lake.ingest_retry_after_s",
+            s.lake.ingest_retry_after_s,
+        ),
+        (
+            "server.lake.session_history_max_rows",
+            s.lake.session_history_max_rows,
+        ),
+        (
+            "server.lake.session_history_timeout_ms",
+            s.lake.session_history_timeout_ms,
+        ),
+        (
             "server.lake.segment_max_rows",
             u64::from(s.lake.segment_max_rows),
         ),
@@ -226,6 +271,11 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     ] {
         ensure_positive_u64(k, v)?;
     }
+    ensure_le(
+        "server.lake.flush_trigger_bytes",
+        s.lake.flush_trigger_bytes,
+        s.lake.memtable_budget_bytes,
+    )?;
     ensure_le(
         "server.lake.query_default_rows",
         u64::from(s.lake.query_default_rows),

@@ -56,6 +56,27 @@ message SetupStep {
   reserved 900 to 999;
 }
 
+// Trace lake store progress, aggregated over every organisation the server holds.
+message LakeHealth {
+  // Bytes of trace rows buffered in memory and not yet flushed.
+  uint64 memtable_bytes = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Configured memtable budget; ingest is slowed once the buffer reaches it.
+  uint64 memtable_budget_bytes = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Age in milliseconds of the oldest buffered row that no flush has written yet.
+  uint64 flush_lag_ms = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Bus messages acknowledged to senders that the store has not yet committed to the lake.
+  uint64 store_pending_messages = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // RFC 3339 time of the last flush that wrote rows, when one has run.
+  optional string last_flush_at = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // RFC 3339 time of the least recent compaction among organisations that have compacted.
+  optional string oldest_compaction_at = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Number of organisations whose compaction and retention has run since the server started.
+  uint32 organisations_compacted = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
+  // Error code of the last store pass when it failed.
+  optional string last_error_code = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 900 to 999;
+}
+
 // Request for GetHealth.
 message GetHealthRequest {}
 
@@ -69,6 +90,9 @@ message GetHealthResponse {
   StorageMode storage_mode = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // RFC 3339 server clock timestamp.
   string timestamp = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Trace lake store progress. Only the Operator listener fills it, and only for a disk-backed
+  // lake; the public health probe never carries it.
+  optional LakeHealth lake = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_DERIVED];
   reserved 900 to 999;
 }
 

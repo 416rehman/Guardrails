@@ -19,6 +19,7 @@ use crate::archive::{ArchiveEntry, encode_archive};
 use crate::compaction::{record_daily_data_objects, reserve_daily_puts};
 use crate::crypto::{day_from_ms, derive_segment_dek, sha256_hex};
 use crate::manifest_verify::manifest_sig_message;
+use crate::memtable::{ArchiveState, PendingTailBatch};
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
 use crate::segment_catalogue::insert_segment_rows;
@@ -26,7 +27,6 @@ use crate::segment_crypto::ObjectKeys;
 use crate::segment_split::{
     SealedSegment, SegmentOrigin, SegmentSealer, order_segment_records, seal_bounded_segments,
 };
-use crate::store::PendingTailBatch;
 
 const MS_PER_DAY: i64 = 86_400_000;
 const MAX_BACKDATE_MS: i64 = 30 * MS_PER_DAY;
@@ -38,6 +38,7 @@ pub(crate) struct FlushContext<'a> {
     pub(crate) now_ms: i64,
     pub(crate) signing_key: Option<&'a SigningKeypair>,
     pub(crate) bounds: &'a SegmentBounds,
+    pub(crate) checkpoints: &'a BTreeMap<u32, u64>,
 }
 
 struct ManifestMeta<'a> {
@@ -79,7 +80,8 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     due_batches: &[PendingTailBatch],
 ) -> Result<LakeFlushResult, CodedError> {
     let org_id = ctx.organisation_id();
-    let mut committed_through: Option<u64> = None;
+    let validated_checkpoints = validate_checkpoints(flush_ctx.checkpoints)?;
+    let committed_through = flush_ctx.checkpoints.values().copied().max();
     let mut grouped: BTreeMap<(RetentionClass, String), Vec<LakeRecord>> = BTreeMap::new();
     let mut archive_groups: BTreeMap<(String, String), ArchiveGroup> = BTreeMap::new();
     let mut planned_puts: BTreeMap<String, u64> = BTreeMap::new();
@@ -87,11 +89,10 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
 
     for pending in due_batches {
         let batch = &pending.batch;
-        committed_through =
-            Some(committed_through.map_or(batch.bus_offset, |cur| cur.max(batch.bus_offset)));
         let mut archive_sessions = BTreeSet::new();
         let mut archive_day: Option<String> = None;
-        let keep_archive = !batch.archive_bytes.is_empty() || pending.archive_reduced;
+        let is_reduced = matches!(pending.archive, ArchiveState::Reduced { .. });
+        let keep_archive = !batch.archive_bytes.is_empty() || is_reduced;
         let mut batch_records = if keep_archive {
             Vec::with_capacity(batch.records.len())
         } else {
@@ -117,7 +118,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
                 .or_default()
                 .push(rec);
         }
-        if keep_archive && (!pending.archive_reduced || !batch_records.is_empty()) {
+        if keep_archive && (!is_reduced || !batch_records.is_empty()) {
             let archive_day = match archive_day {
                 Some(day) => day,
                 None => day_from_ms(flush_ctx.now_ms)?,
@@ -125,23 +126,19 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
             // Store both raw batch bytes (unless reduced pre-flush) and clamped records so lost
             // segments can be rebuilt without resurrecting erased sessions.
             let records_json = serde_json::to_vec(&batch_records).map_err(json_io_err)?;
-            let entry = if pending.archive_reduced {
-                let digest = pending
-                    .archive_digest
-                    .unwrap_or_else(|| grdr_crypto::sha256_digest(&batch.archive_bytes));
-                ArchiveEntry::reduced_received(
+            let entry = match pending.archive {
+                ArchiveState::Reduced { digest } => ArchiveEntry::reduced_received(
                     batch.bus_offset,
                     archive_sessions.iter().cloned().collect(),
                     digest,
                     records_json,
-                )
-            } else {
-                ArchiveEntry::received(
+                ),
+                ArchiveState::Raw => ArchiveEntry::received(
                     batch.bus_offset,
                     archive_sessions.iter().cloned().collect(),
                     batch.archive_bytes.clone(),
                     records_json,
-                )
+                ),
             };
             let group = archive_groups
                 .entry((batch.lane.clone(), archive_day))
@@ -293,6 +290,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
         org_id,
         &flush_ctx,
         &meta,
+        &validated_checkpoints,
         archive_rows,
         segment_uploads,
     )?;
@@ -308,11 +306,29 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     })
 }
 
+fn validate_checkpoints(
+    checkpoints: &BTreeMap<u32, u64>,
+) -> Result<BTreeMap<u32, i64>, CodedError> {
+    let mut validated = BTreeMap::new();
+    for (&partition, &offset) in checkpoints {
+        let offset_i64 = i64::try_from(offset).map_err(|_| {
+            CodedError::new(
+                CODE_LAKE_IO,
+                format!("Lake bus checkpoint offset {offset} exceeds i64::MAX."),
+                "Keep bus offsets within signed 64-bit bounds.",
+            )
+        })?;
+        validated.insert(partition, offset_i64);
+    }
+    Ok(validated)
+}
+
 fn commit_flush_tx(
     conn: &mut Connection,
     org_id: &OrgId,
     flush_ctx: &FlushContext<'_>,
     meta: &ManifestMeta<'_>,
+    checkpoints: &BTreeMap<u32, i64>,
     archive_rows: Vec<ArchiveInsert>,
     segment_uploads: Vec<SealedSegment>,
 ) -> Result<(), CodedError> {
@@ -396,8 +412,36 @@ fn commit_flush_tx(
         ],
     )
     .map_err(lake_sql_err)?;
+    for (partition, offset_i64) in checkpoints {
+        tx.execute(
+            "INSERT INTO lake_bus_checkpoints (organisation_id, partition, committed_through)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(organisation_id, partition) DO UPDATE SET
+               committed_through = MAX(lake_bus_checkpoints.committed_through, excluded.committed_through)",
+            rusqlite::params![org_id.as_str(), i64::from(*partition), *offset_i64],
+        )
+        .map_err(lake_sql_err)?;
+    }
     tx.commit().map_err(lake_sql_err)?;
     Ok(())
+}
+
+/// The bus offset per partition whose rows the lake has committed for the organisation.
+pub(crate) fn read_bus_checkpoint(
+    conn: &Connection,
+    org_id: &OrgId,
+    partition: u32,
+) -> Result<Option<u64>, CodedError> {
+    let value: Option<i64> = conn
+        .query_row(
+            "SELECT committed_through FROM lake_bus_checkpoints
+             WHERE organisation_id = ?1 AND partition = ?2",
+            rusqlite::params![org_id.as_str(), i64::from(partition)],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(lake_sql_err)?;
+    Ok(value.and_then(|v| u64::try_from(v).ok()))
 }
 
 pub(crate) fn json_io_err(err: serde_json::Error) -> CodedError {

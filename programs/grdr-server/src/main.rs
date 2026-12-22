@@ -51,7 +51,10 @@ mod fleet_reply_tests;
 mod http_routes;
 #[cfg(test)]
 mod inventory_totals_tests;
+#[cfg(test)]
+mod lake_health_tests;
 mod listeners;
+mod metrics;
 #[cfg(test)]
 mod operator_ha_pg_tests;
 #[cfg(test)]
@@ -558,8 +561,27 @@ async fn main() -> ExitCode {
         error!(error = %err, "Server terminated unexpectedly");
         return ExitCode::FAILURE;
     }
+    flush_lake_on_stop(&state).await;
     info!("Server stopped");
     ExitCode::SUCCESS
+}
+
+/// Flushes the trace rows this replica buffered, so a clean stop leaves no replay work. The bus
+/// still holds every acknowledged event if the flush fails.
+async fn flush_lake_on_stop(state: &AppState) {
+    let stopping = state.clone();
+    let flushed = tokio::task::spawn_blocking(move || {
+        stopping.shutdown_lake(jiff::Timestamp::now().as_millisecond())
+    })
+    .await;
+    match flushed {
+        Ok(Ok(Some(result))) => info!(rows = result.rows_flushed, "Lake flushed on stop"),
+        Ok(Ok(None)) => {}
+        Ok(Err(err)) => {
+            error!(code = %err.code, message = %err.message, "Lake flush on stop failed");
+        }
+        Err(err) => error!(error = %err, "Lake flush on stop aborted"),
+    }
 }
 
 #[cfg(test)]

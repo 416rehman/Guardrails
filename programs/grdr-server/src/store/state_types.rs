@@ -12,9 +12,7 @@ use grdr_model::{
     Grant, IntegrationEntry, KillSwitchState, OrgPrivacyConfig, OtlpFanoutConfig, PolicyPack,
     UpdateReport,
 };
-use grdr_ports::{ErasureReceipt, LakeManifest};
-#[cfg(test)]
-use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
+use grdr_ports::{ErasureReceipt, LakeFlushResult, LakeManifest};
 
 use super::defaults_source::coded_store_io;
 use super::operator_ceiling::{HeldCeiling, OperatorCeiling};
@@ -442,28 +440,12 @@ impl AppState {
         self.storage.as_deref().ok_or_else(|| coded_store_io(op))
     }
 
-    #[cfg(test)]
+    /// Buffers the bus tail and flushes everything buffered, whatever the triggers say.
     pub(crate) fn flush_lake(
         &self,
         now_ms: i64,
     ) -> Result<LakeFlushResult, grdr_model::CodedError> {
         self.disk_storage("Lake flush")?.flush_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn compact_lake(
-        &self,
-        now_ms: i64,
-    ) -> Result<LakeCompactionResult, grdr_model::CodedError> {
-        self.disk_storage("Lake compaction")?.compact_lake(now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn query_lake(
-        &self,
-        query: &LakeQueryIr,
-    ) -> Result<LakeQueryResult, grdr_model::CodedError> {
-        self.disk_storage("Lake query")?.query_lake(query)
     }
 
     pub(crate) fn erase_lake_session(

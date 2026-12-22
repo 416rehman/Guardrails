@@ -37,6 +37,9 @@ impl AppState {
             ));
         }
 
+        if let Some(storage) = &self.storage {
+            storage.check_ingest_capacity()?;
+        }
         let now = Timestamp::now();
         let attempt = input.into_attempt("Evaluated action attempt", now)?;
 
@@ -80,7 +83,7 @@ impl AppState {
                 self.detect_clock(now),
             )?;
             if let Some(storage) = &self.storage {
-                storage.record_decision_audit(&self.signing_key, &receipt)?;
+                storage.record_decision_audit(&self.signing_key, &attempt, &receipt)?;
                 storage.quarantine_detect_states(&detect_report.quarantined)?;
             }
             self.persist_store_snapshot(&staged)?;
@@ -121,6 +124,9 @@ impl AppState {
         mut batch: BatchEventsInput,
     ) -> Result<BatchEventsResponse, CodedError> {
         self.fleet_signer()?;
+        if let Some(storage) = &self.storage {
+            storage.check_ingest_capacity()?;
+        }
         let now = Timestamp::now();
         // `grdr-uplink` counts both new and idempotent records toward watermark advancement.
         let accepted = batch.attempts.len().saturating_add(batch.receipts.len());
@@ -355,7 +361,7 @@ impl AppState {
                     return Err(err);
                 }
                 if let Some(storage) = &self.storage
-                    && let Err(err) = storage.append_and_commit_batch(&batch)
+                    && let Err(err) = storage.append_batch(&batch, now.as_millisecond())
                 {
                     self.rollback_ingest_store(&guard, &staged, &staged_dedup);
                     return Err(err);
@@ -456,13 +462,9 @@ impl AppState {
         &self,
         session_id: &str,
     ) -> Result<SessionDetailResponse, CodedError> {
-        let guard = self.inner.read().await;
-        super::activity_reads::build_session_detail(
-            self,
-            &guard,
-            crate::auth::DEFAULT_TENANT,
-            session_id,
-        )
+        let tenant =
+            grdr_ports::SingleCtx::new(grdr_ports::OrgId::new(crate::auth::DEFAULT_TENANT)?);
+        self.org_session_detail(&tenant, session_id).await
     }
 
     pub fn trusted_keys(&self) -> Vec<TrustedKeyInfo> {

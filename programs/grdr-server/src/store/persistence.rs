@@ -2,28 +2,35 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
 
 use grdr_crypto::AeadKey;
 use grdr_lake::LakeStore;
 use grdr_model::CodedError;
-use grdr_ports::{
-    ErasureReceipt, EventsPort, FencingToken, JobPort, LakeManifest, LegalHold, LegalHoldRequest,
-    OrgId, SingleCtx, TenantCtx,
-};
-#[cfg(test)]
-use grdr_ports::{LakeCompactionResult, LakeFlushResult, LakeQueryIr, LakeQueryResult};
+use grdr_ports::{FencingToken, JobPort, OrgId, SingleCtx, TenantCtx};
 use grdr_rel_postgres::PostgresRelationalStore;
 use grdr_server_config::dir_lock::DirLock;
 use grdr_server_config::state_layout::EMBEDDED_ORG_ID;
 
 use super::adapters::{ServerBus, ServerOperatorKv, ServerRelational};
 use super::lake_blobs::LakeBlobs;
+use super::lake_task::{LakeSchedule, StoreActivity};
 
 #[path = "persistence_keys.rs"]
 mod keys;
 #[path = "lake_ops.rs"]
 mod lake_ops;
+#[path = "lake_records.rs"]
+pub(super) mod lake_records;
+#[cfg(test)]
+#[path = "lake_replica_tests.rs"]
+mod lake_replica_tests;
+#[path = "lake_store.rs"]
+mod lake_store;
+#[cfg(test)]
+#[path = "lake_store_tests.rs"]
+mod lake_store_tests;
 #[path = "persistence_lease.rs"]
 mod lease;
 #[path = "persistence_open.rs"]
@@ -49,6 +56,7 @@ pub(super) const KV_KEY_RETAINED: &str = "retained_horizon";
 const LAKE_KEK_DOMAIN: &str = "lake.kek.v1";
 const EVENTS_STREAM: &str = "events";
 const STORE_CONSUMER_GROUP: &str = "store";
+const STORE_PARTITION: u32 = 0;
 
 pub(crate) struct EmbeddedStorage {
     pub(super) org_ctx: SingleCtx,
@@ -59,6 +67,13 @@ pub(crate) struct EmbeddedStorage {
     lake: LakeStore<LakeBlobs>,
     blobs_dir: Option<PathBuf>,
     lease: Arc<WriterLease>,
+    schedule: LakeSchedule,
+    store_cursor: Mutex<lake_store::StoreCursor>,
+    store_activity: Mutex<StoreActivity>,
+    /// Bus messages ahead of the lake: ingest adds to it, each store pass re-reads it.
+    pending_messages: AtomicU64,
+    #[cfg(test)]
+    bus_appends_fail: std::sync::atomic::AtomicBool,
     /// Keeps a second process off the same data or state directory.
     _dir_lock: DirLock,
 }
@@ -161,6 +176,14 @@ impl EmbeddedStorage {
         )?;
 
         let bus = Arc::new(bus);
+        let initial_pending = bus
+            .lag(
+                &TenantCtx::Single(org_ctx.clone()),
+                STORE_CONSUMER_GROUP,
+                EVENTS_STREAM,
+                STORE_PARTITION,
+            )?
+            .pending_messages;
         let lease = WriterLease::start(jobs.clone(), bus.clone(), lease)?;
         Ok(Self {
             org_ctx,
@@ -171,6 +194,12 @@ impl EmbeddedStorage {
             lake,
             blobs_dir,
             lease,
+            schedule: LakeSchedule::from_embedded_limits()?,
+            store_cursor: Mutex::default(),
+            store_activity: Mutex::new(StoreActivity::new()),
+            pending_messages: AtomicU64::new(initial_pending),
+            #[cfg(test)]
+            bus_appends_fail: std::sync::atomic::AtomicBool::new(false),
             _dir_lock: dir_lock,
         })
     }
@@ -186,17 +215,12 @@ impl EmbeddedStorage {
         self.lease.release();
     }
 
-    /// Keeps the writer state but with a fence the lake has already passed, and frees the
-    /// real lease so a reopened store can take it.
+    /// Makes every later bus append fail, so a test can drive the rollback of a write that
+    /// already changed state.
     #[cfg(test)]
-    pub(in crate::store) fn force_stale_bus_fence_for_test(&self) {
-        self.lease.release();
-        self.lease.set_for_test(lease::StoreWriter::Holding {
-            fence: FencingToken::new(0),
-            valid_until: std::time::Instant::now()
-                .checked_add(std::time::Duration::from_secs(3_600))
-                .unwrap_or_else(std::time::Instant::now),
-        });
+    pub(in crate::store) fn fail_bus_appends_for_test(&self) {
+        self.bus_appends_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Makes this process a standby that another replica's writer lease keeps from writing.
@@ -377,73 +401,4 @@ impl EmbeddedStorage {
             }
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn flush_lake(&self, now_ms: i64) -> Result<LakeFlushResult, CodedError> {
-        let fence = self.claim_store_writer()?;
-        self.lake.flush(&self.org_ctx, fence, now_ms, now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn compact_lake(&self, now_ms: i64) -> Result<LakeCompactionResult, CodedError> {
-        let fence = self.claim_store_writer()?;
-        self.lake.compact_and_retain(&self.org_ctx, fence, now_ms)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn query_lake(&self, query: &LakeQueryIr) -> Result<LakeQueryResult, CodedError> {
-        let read_ctx = TenantCtx::Single(self.org_ctx.clone());
-        self.lake.execute_query_ir(&read_ctx, query)
-    }
-
-    pub(crate) fn erase_lake_session(
-        &self,
-        root_session_id: &str,
-        reason: &str,
-        now_ms: i64,
-    ) -> Result<ErasureReceipt, CodedError> {
-        self.claim_store_writer()?;
-        self.lake
-            .erase_session(&self.org_ctx, root_session_id, reason, now_ms)
-    }
-
-    // Embedded lake writes, compaction, and erasure share self.org_ctx until #260
-    // migrates them to per-org TenantCtx; namespace hold_id by org_id so holds
-    // protect lake segments without colliding across organisations.
-    pub(crate) fn place_lake_hold(
-        &self,
-        org_id: &OrgId,
-        hold: &LegalHoldRequest,
-    ) -> Result<LegalHold, CodedError> {
-        self.claim_store_writer()?;
-        let mut scoped = hold.clone();
-        scoped.hold_id = scoped_lake_hold_id(org_id, &hold.hold_id);
-        let mut record = self.lake.place_hold(&self.org_ctx, &scoped)?;
-        record.organisation_id = org_id.clone();
-        record.hold_id = hold.hold_id.clone();
-        Ok(record)
-    }
-
-    pub(crate) fn release_lake_hold(
-        &self,
-        org_id: &OrgId,
-        hold_id: &str,
-        now_ms: i64,
-    ) -> Result<LegalHold, CodedError> {
-        self.claim_store_writer()?;
-        let scoped_id = scoped_lake_hold_id(org_id, hold_id);
-        let mut record = self.lake.release_hold(&self.org_ctx, &scoped_id, now_ms)?;
-        record.organisation_id = org_id.clone();
-        record.hold_id = hold_id.to_owned();
-        Ok(record)
-    }
-
-    pub(crate) fn lake_manifest(&self) -> Result<Option<LakeManifest>, CodedError> {
-        let read_ctx = TenantCtx::Single(self.org_ctx.clone());
-        self.lake.manifest(&read_ctx)
-    }
-}
-
-fn scoped_lake_hold_id(org_id: &OrgId, hold_id: &str) -> String {
-    format!("{}:{}:{hold_id}", org_id.as_str().len(), org_id.as_str())
 }

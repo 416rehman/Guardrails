@@ -14,6 +14,7 @@ mod fence;
 mod flush;
 mod lake_columns;
 mod manifest_verify;
+mod memtable;
 mod query;
 mod query_build;
 mod query_content;
@@ -38,9 +39,12 @@ mod segment_split;
 mod store;
 
 pub use export_scan::{ExportScanCursor, ExportScanPage, ExportScanRange};
+pub use memtable::MemtableStats;
 pub use rebuild::LakeRebuildResult;
 pub use store::LakeStore;
 
+#[cfg(test)]
+mod erasure_replay_tests;
 #[cfg(test)]
 mod query_tests;
 #[cfg(test)]

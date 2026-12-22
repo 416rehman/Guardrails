@@ -18,7 +18,8 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use grdr_model::error::CODE_STORE_CORRUPT;
 use grdr_model::proto_conv::{
-    health_to_proto, key_to_proto, live_event_to_proto, overview_to_proto, server_health_to_proto,
+    health_to_proto, key_to_proto, lake_health_to_proto, live_event_to_proto, overview_to_proto,
+    server_health_to_proto,
 };
 use grdr_model::{CodedError, HealthResponse, ServerHealth};
 use grdr_proto::api::overview::{
@@ -63,12 +64,17 @@ pub async fn get_health(State(state): State<AppState>, request: Request<Body>) -
     response
 }
 
-pub(super) fn deployment_health(_state: &AppState) -> GetHealthResponse {
+/// The deployment's health with the trace store's progress, for the authenticated Operator
+/// listener only: the public probe never carries it.
+pub(super) fn deployment_health(state: &AppState) -> GetHealthResponse {
+    let now = Timestamp::now();
+    let (status, lake) = state.health_snapshot(now.as_millisecond());
     GetHealthResponse {
-        status: server_health_to_proto(ServerHealth::Healthy),
+        status: server_health_to_proto(status),
         version: env!("CARGO_PKG_VERSION").into(),
         storage_mode: None,
-        timestamp: Timestamp::now().to_string(),
+        timestamp: now.to_string(),
+        lake: lake.map(|report| lake_health_to_proto(&report.status())),
     }
 }
 
@@ -78,6 +84,7 @@ fn health_response_proto(storage_mode: grdr_model::StorageMode) -> GetHealthResp
         version: env!("CARGO_PKG_VERSION").into(),
         storage_mode,
         timestamp: Timestamp::now(),
+        lake: None,
     })
 }
 

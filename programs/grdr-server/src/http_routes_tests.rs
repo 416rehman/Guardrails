@@ -249,7 +249,7 @@ fn build_operator_router(state: &AppState, bff: Option<Arc<Bff>>) -> Router {
 #[test]
 fn boot_table_validates_against_all_owning_module_handlers() {
     let manifest = validate_boot_routes().expect("route table must validate");
-    assert_eq!(manifest.routes().len(), 53);
+    assert_eq!(manifest.routes().len(), 54);
 
     let mut owners_seen = BTreeSet::new();
     for entry in manifest.routes() {

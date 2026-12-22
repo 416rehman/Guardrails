@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (814 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (823 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -475,6 +475,7 @@ Generated automatically from `contracts/codes/registry.toml` (814 registered cod
 | `GRDR-LAKE-0006` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LAKE-0007` | `grdr` | `programs/grdr/src/server_lake.rs` |
 | `GRDR-LAKE-0008` | `grdr` | `programs/grdr/src/server_lake.rs` |
+| `GRDR-LAKE-0009` | `grdr-ports` | `crates/grdr-ports/src/events.rs` |
 | `GRDR-LENS-0001` | `grdr-ui-model` | `crates/grdr-ui-model/src/lens_error.rs` |
 | `GRDR-LENS-0002` | `grdr-ui-model` | `crates/grdr-ui-model/src/lens_error.rs` |
 | `GRDR-LENS-0003` | `grdr-ui-model` | `crates/grdr-ui-model/src/lens_error.rs` |
@@ -716,6 +717,7 @@ Generated automatically from `contracts/codes/registry.toml` (814 registered cod
 | `GRDR-STORE-0007` | `grdr-server-config` | `crates/grdr-server-config/src/dir_lock.rs` |
 | `GRDR-STORE-0008` | `grdr-ports` | `crates/grdr-ports/src/transport.rs` |
 | `GRDR-STORE-0009` | `grdr-server` | `programs/grdr-server/src/store/lake_blobs.rs` |
+| `GRDR-STORE-0010` | `grdr-server` | `programs/grdr-server/src/store/lake_task.rs` |
 | `GRDR-STR-0001` | `grdr-strings` | `crates/grdr-strings/src/lib.rs` |
 | `GRDR-SUP-0001` | `grdr` | `programs/grdr/src/support_bundle.rs` |
 | `GRDR-SUP-0002` | `grdr` | `programs/grdr/src/support_bundle.rs` |
@@ -790,6 +792,7 @@ Generated automatically from `contracts/codes/registry.toml` (814 registered cod
 | `GRDR-UPLINK-0016` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0017` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-UPLINK-0018` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
+| `GRDR-UPLINK-0019` | `grdr-uplink` | `programs/grdr-uplink/src/error.rs` |
 | `GRDR-WIN-0001` | `grdr-agents` | `crates/grdr-agents/src/windows_discovery.rs` |
 | `GRDR-WIN-0002` | `grdr-agents` | `crates/grdr-agents/src/windows_process_parse.rs` |
 | `GRDR-WINSENS-0001` | `grdr-sensor-windows` | `crates/grdr-sensor-windows/src/lib.rs` |
