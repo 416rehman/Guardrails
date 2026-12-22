@@ -363,6 +363,7 @@ mod tests {
             consistency_valid: true,
             is_registered_stamp: false,
             heuristic_weight: 95,
+            session_id: None,
         };
         assert!(!provenance_floor_met(&user_exec_tag));
         let (g, _, _) = resolve_basis_grade(&[user_exec_tag]);
