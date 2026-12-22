@@ -448,6 +448,7 @@ impl AppState {
             vpa: Arc::new(VpaHooks::new(signed_essentials)),
             chat: Arc::new(ChatCallbacks::default()),
             device_endpoint: super::DeviceEndpoint::default(),
+            org_policy_signers: Arc::from([]),
         };
         app.operator_plane.register_ceiling_target(&app);
         #[cfg(any(test, feature = "demo-seed"))]
