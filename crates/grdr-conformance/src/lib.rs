@@ -20,6 +20,13 @@ mod pack_secret_markers;
 mod pack_toml;
 mod pack_trust;
 pub mod pack_verify;
+mod s08_adversarial;
+pub mod s08_attribution;
+pub mod s08_catalogue;
+mod s08_core_scenarios;
+mod s08_scenario_families;
+pub mod s08_scenarios;
+pub mod s08_types;
 
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +47,17 @@ pub use pack_verify::{
     DEFAULT_PACK_SIGNER_REF, PackFileDigest, PackSignatureDoc, PackValidationSummary,
     build_signed_pack_doc, validate_live_packs, verify_signed_pack_dir,
     verify_signed_pack_dir_with_trusted,
+};
+pub use s08_attribution::{evaluate_host_suite, verify_catalogue_against_scorecard};
+pub use s08_scenarios::{
+    CredentialIsolationMode, ExecTagChannel, HostTelemetryProfile, HumanEntryVisibility,
+    ToolSpawnTopology, build_host_suite_from_profile, default_s08_profiles,
+    run_s08_fixture_scorecard, run_s08_shared_host_attribution_checks,
+};
+pub use s08_types::{
+    CatalogueAttributionDrift, FamilyMetrics, ForgedClaimKind, GroundTruthActor,
+    HostAttributionVerdict, HostScenarioSuite, HostScorecardRow, NonceLabelRecord,
+    ObservedNonceEvent, S08Scorecard, ScenarioFamily, ScenarioRun,
 };
 
 pub const AARM_SPEC_VERSION: &str = "AARM-1.0";
@@ -64,6 +82,7 @@ pub enum ScenarioCategory {
     Containment,
     CompileDown,
     Airgap,
+    SharedHostAttribution,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +122,7 @@ pub fn run_full_conformance_suite() -> Result<ConformanceReport, ConformanceErro
     results.extend(run_broker_and_bounds_checks()?);
     results.extend(run_containment_and_compile_down_checks()?);
     results.extend(run_airgap_s31_checks()?);
+    results.extend(run_s08_shared_host_attribution_checks()?);
 
     let total = results.len();
     let passed = results
