@@ -102,12 +102,16 @@ pub enum UplinkError {
     Unauthenticated,
 
     /// The server is applying flow control: the batch stays queued and is sent again later.
-    #[error("[GRDR-UPLINK-0018] server deferred the request with HTTP {status} ({hint})")]
+    #[error("[GRDR-UPLINK-0019] server deferred the request with HTTP {status} ({hint})")]
     RetryLater {
         status: u16,
         retry_after_ms: Option<u64>,
         hint: String,
     },
+
+    /// The pinned fleet key could not be verified against the pinned deployment root.
+    #[error("[GRDR-UPLINK-0018] pinned fleet key failed deployment root verification: {reason}")]
+    DeploymentRootUnverified { reason: String },
 }
 
 impl UplinkError {
@@ -158,6 +162,7 @@ impl UplinkError {
                 | Self::AckUnverified { .. }
                 | Self::CertificateInvalid { .. }
                 | Self::PinnedKeyRefused { .. }
+                | Self::DeploymentRootUnverified { .. }
         )
     }
 
@@ -183,7 +188,8 @@ impl UplinkError {
             Self::PinnedKeyRefused { .. } => "GRDR-UPLINK-0015",
             Self::Refused { .. } => "GRDR-UPLINK-0016",
             Self::Unauthenticated => "GRDR-UPLINK-0017",
-            Self::RetryLater { .. } => "GRDR-UPLINK-0018",
+            Self::DeploymentRootUnverified { .. } => "GRDR-UPLINK-0018",
+            Self::RetryLater { .. } => "GRDR-UPLINK-0019",
         }
     }
 
@@ -194,7 +200,9 @@ impl UplinkError {
             Self::EgressUnlisted { .. } => Some(UplinkHealthCondition::UplinkOffline(
                 OfflineReason::EgressUnlisted,
             )),
-            Self::AckUnverified { .. } => Some(UplinkHealthCondition::AckUnverified),
+            Self::AckUnverified { .. } | Self::DeploymentRootUnverified { .. } => {
+                Some(UplinkHealthCondition::AckUnverified)
+            }
             Self::ProxyAuthUserOnly { .. } => Some(UplinkHealthCondition::UplinkOffline(
                 OfflineReason::ProxyAuthUserOnly,
             )),
@@ -274,7 +282,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(busy.code(), "GRDR-UPLINK-0018");
+        assert_eq!(busy.code(), "GRDR-UPLINK-0019");
         assert!(!busy.is_final());
         let undated = UplinkError::from_response(StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new());
         assert!(matches!(

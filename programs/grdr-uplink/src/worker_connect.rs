@@ -622,6 +622,7 @@ mod tests {
         let anchor = FleetTrustAnchor {
             deployment_id: "dep-live".to_owned(),
             fleet_public_keys: keys,
+            deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
         };
         let dev_kp = SigningKeypair::generate().expect("dev kp");
         let tr_kp = SigningKeypair::generate().expect("tr kp");
@@ -994,6 +995,7 @@ mod tests {
                 pinned_anchor: Some(FleetTrustAnchor {
                     deployment_id: "dep-reenrol".to_owned(),
                     fleet_public_keys: keys,
+                    deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
                 }),
                 transport_signer: Some(signer),
                 tls_pins: crate::tls_pin::TlsPinPolicy {
@@ -1316,6 +1318,7 @@ mod tests {
                 pinned_anchor: Some(FleetTrustAnchor {
                     deployment_id: "dep-routine".to_owned(),
                     fleet_public_keys: keys,
+                    deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
                 }),
                 transport_signer: Some(signer),
                 tls_pins: crate::tls_pin::TlsPinPolicy {
@@ -1454,6 +1457,7 @@ mod tests {
         let anchor = FleetTrustAnchor {
             deployment_id: "dep-retry".to_owned(),
             fleet_public_keys: keys,
+            deployment_root: crate::deployment_root::DeploymentRootPin::Unpinned,
         };
         let dev_kp = SigningKeypair::generate().expect("dev kp");
         let tr_kp = SigningKeypair::generate().expect("tr kp");
@@ -1552,7 +1556,7 @@ mod tests {
 
         let deferred = st.handle_command(&frame("fl-1"), &clock);
         assert!(
-            deferred.degraded_reason.starts_with("[GRDR-UPLINK-0018]"),
+            deferred.degraded_reason.starts_with("[GRDR-UPLINK-0019]"),
             "{deferred:?}"
         );
         assert!(deferred.degraded_reason.contains("retry after 5000 ms"));
@@ -1563,7 +1567,7 @@ mod tests {
             .expect("advance clock");
         let waiting = st.handle_command(&frame("fl-2"), &clock);
         assert!(
-            waiting.degraded_reason.starts_with("[GRDR-UPLINK-0018]"),
+            waiting.degraded_reason.starts_with("[GRDR-UPLINK-0019]"),
             "{waiting:?}"
         );
         assert_eq!(
@@ -1577,7 +1581,7 @@ mod tests {
             .expect("advance clock");
         let resent = st.handle_command(&frame("fl-3"), &clock);
         assert!(
-            resent.degraded_reason.starts_with("[GRDR-UPLINK-0018]"),
+            resent.degraded_reason.starts_with("[GRDR-UPLINK-0019]"),
             "{resent:?}"
         );
         assert!(resent.degraded_reason.contains("HTTP 503"));
