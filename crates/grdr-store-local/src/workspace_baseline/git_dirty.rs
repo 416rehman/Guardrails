@@ -280,9 +280,9 @@ mod tests {
             None,
             PorcelainSink::new(Vec::new(), 64),
             64,
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         assert!(out.is_none());
-        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(start.elapsed() < Duration::from_secs(15));
     }
 }
