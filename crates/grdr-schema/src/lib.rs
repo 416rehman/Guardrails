@@ -319,8 +319,8 @@ pub fn ocsf_event_schema() -> SchemaDocument {
             SchemaProperty::req("time", JsonType::Integer, false, "Epoch milliseconds"),
             SchemaProperty::req("severity_id", JsonType::Integer, false, "OCSF severity ID"),
             SchemaProperty::req("metadata", JsonType::Object, false, "OCSF metadata object"),
-            SchemaProperty::req("device", JsonType::Object, false, "OCSF device object"),
-            SchemaProperty::req("resources", JsonType::Array, false, "Affected resources"),
+            SchemaProperty::opt("device", JsonType::Object, "OCSF device object"),
+            SchemaProperty::opt("resources", JsonType::Array, "Affected resources"),
         ],
     }
 }
