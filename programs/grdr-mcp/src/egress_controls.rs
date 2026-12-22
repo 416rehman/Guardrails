@@ -13,6 +13,7 @@ use grdr_llm_proto::egress_controls::{
 };
 use grdr_model::eval::ObligationKind;
 use grdr_model::{ControlPointCaps, ObligationSupport, Verdict};
+use grdr_ports::WorkspaceCapturePort;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -20,6 +21,8 @@ use crate::McpBrokerError;
 
 const HONEYTOKEN_HMAC_DOMAIN: &str = "grdr.mcp.decoy.honeytoken.v1";
 const CLIPBOARD_HMAC_DOMAIN: &str = "grdr.mcp.clipboard.ui_act.v1";
+const SNAPSHOT_UNMET_REASON: &str =
+    "GRDR-MCP-0007: policy requires CoW snapshot obligation that MCP broker cannot enforce";
 
 #[derive(Clone)]
 struct ZeroizedHmacKey(Zeroizing<[u8; 32]>);
@@ -29,6 +32,7 @@ pub struct McpRuntimeControls {
     honeytokens: DecoyRegistry,
     clipboard_hmac_key: ZeroizedHmacKey,
     egress: EgressControls,
+    snapshot_capture: Option<Arc<dyn WorkspaceCapturePort>>,
     pub control_point_caps: ControlPointCaps,
 }
 
@@ -52,7 +56,7 @@ fn new_decoy_registry() -> Result<DecoyRegistry, McpBrokerError> {
 }
 
 impl McpRuntimeControls {
-    pub fn try_new(control_point_caps: ControlPointCaps) -> Result<Self, McpBrokerError> {
+    pub fn try_new(mut control_point_caps: ControlPointCaps) -> Result<Self, McpBrokerError> {
         let egress = EgressControls::try_new()
             .map_err(|error| McpBrokerError::Transport(error.to_string()))?;
         let mut raw_key = Zeroizing::new([0u8; 32]);
@@ -60,10 +64,12 @@ impl McpRuntimeControls {
             McpBrokerError::Transport(format!("CSPRNG MCP hmac key init failed: {e}"))
         })?;
         let honeytokens = new_decoy_registry()?;
+        control_point_caps.snapshot = ObligationSupport::Unsupported;
         Ok(Self {
             honeytokens,
             clipboard_hmac_key: ZeroizedHmacKey(raw_key),
             egress,
+            snapshot_capture: None,
             control_point_caps,
         })
     }
@@ -120,20 +126,57 @@ impl McpRuntimeControls {
             })
     }
 
+    /// Sets snapshot obligation support. `Supported` requires an attached capture port; without
+    /// one the capability stays `Unsupported` so the obligation fails closed.
     pub fn set_snapshot_support(&mut self, support: ObligationSupport) {
-        self.control_point_caps.snapshot = support;
+        self.control_point_caps.snapshot = match support {
+            ObligationSupport::Supported if self.snapshot_capture.is_none() => {
+                ObligationSupport::Unsupported
+            }
+            other => other,
+        };
+    }
+
+    /// Makes the `snapshot` obligation satisfiable: from now on it is met only after `capture`
+    /// has copied every concrete workspace file target the action is about to change.
+    pub fn attach_snapshot_capture(&mut self, capture: Arc<dyn WorkspaceCapturePort>) {
+        self.control_point_caps.snapshot = ObligationSupport::Supported;
+        self.snapshot_capture = Some(capture);
     }
 
     pub fn enforce_cow_snapshot_obligation(
         &self,
         obligations: &[ObligationKind],
         verdict: Verdict,
+        session_id: &str,
+        targets: &[String],
     ) -> Result<Verdict, (&'static str, String)> {
-        enforce_snapshot_obligation(
+        let verdict = enforce_snapshot_obligation(
             self.control_point_caps.snapshot,
             obligations,
             verdict,
-            "GRDR-MCP-0007: policy requires CoW snapshot obligation that MCP broker cannot enforce",
-        )
+            SNAPSHOT_UNMET_REASON,
+        )?;
+        if !obligations.contains(&ObligationKind::Snapshot) {
+            return Ok(verdict);
+        }
+        let Some(capture) = &self.snapshot_capture else {
+            return Err(("policy.obligation-unmet", SNAPSHOT_UNMET_REASON.to_owned()));
+        };
+        if targets.is_empty() {
+            return Err((
+                "policy.obligation-unmet",
+                format!("{SNAPSHOT_UNMET_REASON} (no concrete file targets)"),
+            ));
+        }
+        capture
+            .capture_before_write(session_id, targets)
+            .map_err(|err| {
+                (
+                    "policy.obligation-unmet",
+                    format!("{SNAPSHOT_UNMET_REASON} ({})", err.code),
+                )
+            })?;
+        Ok(verdict)
     }
 }

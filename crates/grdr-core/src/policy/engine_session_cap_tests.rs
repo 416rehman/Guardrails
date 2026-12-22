@@ -67,7 +67,17 @@ fn attempt(session: &str, class: ActionClass, target: &str) -> ActionAttempt {
 
 fn record(engine: &mut Engine, session: &str, class: ActionClass, target: &str) {
     let call = attempt(session, class, target);
-    engine.record_session_outcome(session, None, None, &call, None, Verdict::Allow, 0, now());
+    engine.record_session_outcome(
+        session,
+        None,
+        None,
+        &call,
+        None,
+        None,
+        Verdict::Allow,
+        0,
+        now(),
+    );
 }
 
 fn holds_credential_label(engine: &Engine, session: &str) -> bool {
