@@ -194,6 +194,7 @@ pub struct DaemonData {
     pub(crate) enrolment_auth_epoch: u64,
     pub(crate) peer_reader: Arc<dyn grdr_peer_os::PeerReader>,
     pub(crate) process_sessions: crate::session_lineage::ProcessSessionTracker,
+    pub(crate) reconciler: crate::reconcile::SessionReconciler,
     pub update_authority: grdr_model::UpdateAuthority,
     pub update_status: Option<grdr_wire::update_ipc::UpdateStatusSnapshot>,
     pub update_missing_root_reason: Option<String>,
