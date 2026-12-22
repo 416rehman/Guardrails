@@ -17,7 +17,6 @@ use axum::response::{IntoResponse, Response};
 use grdr_llm_proto::compression::{decompress_bounded, parse_content_encoding_header};
 use grdr_llm_proto::providers::{SigV4Metadata, resolve_sigv4_verdict};
 use grdr_mcp_proto::{McpMethod, McpRequest};
-use grdr_model::eval::ObligationKind;
 use grdr_model::{ActionClass, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
@@ -213,16 +212,16 @@ async fn handle_mcp_relay<C: ProxyDecisionClient + 'static>(
         )));
     }
     if final_verdict == Verdict::Allow
-        && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
-            || receipt.reason.contains("obligation:snapshot"))
-        && let Err((rule_code, detail)) = state
-            .controls
-            .lock()
-            .await
-            .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
+        && let Err(reason) = crate::egress_controls::enforce_relay_snapshot_obligation(
+            &state,
+            &reg.session_id,
+            &receipt,
+            parsed_req.as_ref(),
+        )
+        .await
     {
         final_verdict = Verdict::Deny;
-        denial_reason = format!("{rule_code}: {detail}");
+        denial_reason = reason;
     }
     if final_verdict != Verdict::Allow {
         return (

@@ -49,6 +49,7 @@ pub struct LimitsConfig {
     pub filter: FilterLimits,
     pub model: ModelLimits,
     pub docs: crate::limits_docs::DocsLimits,
+    pub workspace_baseline: crate::limits_workspace_baseline::WorkspaceBaselineLimits,
     pub release_tuf: crate::limits_release_tuf::ReleaseTufLimits,
 }
 

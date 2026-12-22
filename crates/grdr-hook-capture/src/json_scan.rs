@@ -156,21 +156,28 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
         prompt.to_owned()
     };
     let event = event_name.as_str();
+    let is_non_tool = rules.non_tool_events.contains(&event)
+        || rules.prompt_events.contains(&event)
+        || rules.session_start_events.contains(&event)
+        || rules.session_end_events.contains(&event);
     let is_tool_event = event.trim().is_empty()
-        || dialect.hook_events().contains(&event)
-        || dialect.default_event() == event
-        || rules.exec_events.contains(&event)
-        || rules.write_events.contains(&event)
-        || rules.read_events.contains(&event)
-        || rules.mcp_events.contains(&event)
-        || rules
-            .post_event_prefixes
-            .iter()
-            .any(|prefix| event.starts_with(*prefix));
+        || (!is_non_tool
+            && (dialect.hook_events().contains(&event)
+                || dialect.default_event() == event
+                || rules.exec_events.contains(&event)
+                || rules.write_events.contains(&event)
+                || rules.read_events.contains(&event)
+                || rules.mcp_events.contains(&event)
+                || rules
+                    .post_event_prefixes
+                    .iter()
+                    .any(|prefix| event.starts_with(*prefix))));
     let carries_target = [resolved_target.as_str(), &carried_prompt, &tool_name]
         .iter()
         .any(|text| !text.trim().is_empty());
-    let is_declared_event = dialect.events().contains(&event);
+    let is_declared_event = !is_non_tool && dialect.events().contains(&event);
+    let search_rules = fields.search_rules();
+    let search_hidden = fields.search_hidden();
     if !is_tool_event && !(is_declared_event && carries_target) {
         return Ok(HookObservation::Other {
             dialect,
@@ -185,6 +192,8 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
             payload_sha256,
             raw_payload,
             action_class,
+            search_rules,
+            search_hidden,
         });
     }
     if !carries_target {
@@ -205,6 +214,8 @@ pub fn capture_hook(raw: &[u8], agent: AgentSelection) -> Result<HookObservation
         payload_sha256,
         raw_payload,
         action_class,
+        search_rules,
+        search_hidden,
     })
 }
 
@@ -329,8 +340,34 @@ fn scan_value(
             Ok(())
         }
         Some(b'{') => scan_object(scanner, depth.saturating_add(1), child_scope, state),
-        Some(b'[') => scan_array(scanner, depth.saturating_add(1), state),
-        Some(b't' | b'f' | b'n') => scanner.skip_keyword(),
+        Some(b'[') => {
+            let capture_array = matches!(scope, ExtractScope::ToolInput | ExtractScope::ToolParams)
+                && crate::json_fields::field_slot(scope, key).is_some_and(FieldSlot::is_repeatable);
+            let elem_scope = if capture_array {
+                scope
+            } else {
+                ExtractScope::Ignored
+            };
+            let elem_key = if capture_array { key } else { "" };
+            scan_array(
+                scanner,
+                elem_key,
+                depth.saturating_add(1),
+                elem_scope,
+                state,
+            )
+        }
+        Some(b't' | b'f' | b'n') => {
+            let start = scanner.pos();
+            scanner.skip_keyword()?;
+            if matches!(scope, ExtractScope::ToolInput | ExtractScope::ToolParams)
+                && crate::json_fields::field_slot(scope, key) == Some(FieldSlot::SearchHidden)
+                && scanner.slice_bytes(start, scanner.pos()) == Some(b"true")
+            {
+                state.fields.record_search_hidden(true);
+            }
+            Ok(())
+        }
         Some(b'-' | b'0'..=b'9') => scanner.skip_number(),
         _ => Err(HookCodecError::MalformedJson {
             detail: "unexpected JSON token".to_string(),
@@ -340,7 +377,9 @@ fn scan_value(
 
 fn scan_array(
     scanner: &mut JsonScanner<'_>,
+    key: &str,
     depth: usize,
+    elem_scope: ExtractScope,
     state: &mut ScanState,
 ) -> Result<(), HookCodecError> {
     check_depth(depth, state)?;
@@ -353,9 +392,9 @@ fn scan_array(
     loop {
         scan_value(
             scanner,
-            "",
+            key,
             depth,
-            ExtractScope::Ignored,
+            elem_scope,
             ExtractScope::Ignored,
             state,
         )?;
