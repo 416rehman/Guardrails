@@ -8,8 +8,8 @@ use zeroize::Zeroizing;
 
 use grdr_model::{
     CREDENTIAL_EXPIRY_WARNING_DAYS, CodedError, ConnectConfigResponse, CreateDeploymentKeyRequest,
-    CreateDeploymentKeyResponse, DeploymentKey, DeploymentKeyStatus, IntegrationEntry,
-    IntegrationHealthState, MdmRenderRequest, MdmRenderResponse,
+    CreateDeploymentKeyResponse, DeploymentKey, DeploymentKeyStatus, InstallProfile,
+    IntegrationEntry, IntegrationHealthState, MdmRenderRequest, MdmRenderResponse,
 };
 use grdr_model::{KeyPurpose, SigningKeypairExt as _};
 use grdr_wire::enrolment_file::{ENROLMENT_FILE_VERSION, EnrolmentFile, ServerIdentity};
@@ -21,6 +21,18 @@ use super::{AppState, AuditActor};
 
 pub(crate) const CODE_CONNECT_NOT_FOUND: &str = "GRDR-CONNECT-0002";
 const SECONDS_PER_DAY: i64 = 86_400;
+
+pub(super) fn require_non_empty_actor(actor: &str, action: &str) -> Result<String, CodedError> {
+    let trimmed = actor.trim();
+    if trimmed.is_empty() {
+        return Err(CodedError::new(
+            grdr_model::error::CODE_INVALID_INPUT,
+            format!("{action} requires a non-empty actor identity."),
+            "Run the action as an authenticated principal.",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
 
 /// The readers a key names, trimmed and deduplicated, within the bounds an enrolment record
 /// accepts, so every machine that joins with the key can record them.
@@ -45,6 +57,18 @@ fn normalized_readers(readers: &[String]) -> Result<Vec<String>, CodedError> {
 }
 
 impl AppState {
+    /// The profile a new key takes when its request names none.
+    pub(super) fn default_install_profile(&self) -> Result<InstallProfile, CodedError> {
+        let name = &self.defaults.config.deployment_key.default_profile;
+        name.parse().map_err(|_| {
+            CodedError::new(
+                CODE_CONNECT_INVALID,
+                format!("The default deployment key profile `{name}` is not an install profile."),
+                "Set deployment_key.default_profile to user or protected.",
+            )
+        })
+    }
+
     pub async fn connect_config(&self, org_id: &str) -> Result<ConnectConfigResponse, CodedError> {
         let deployment_keys = self.deployment_keys(org_id)?;
         let guard = self.inner.read().await;
@@ -72,12 +96,7 @@ impl AppState {
                 otlp
             },
             integrations,
-            deployment_key_profile_options: self
-                .defaults
-                .config
-                .options
-                .deployment_key_profiles
-                .clone(),
+            deployment_key_profile_options: self.defaults.config.options.install_profiles.clone(),
             default_key_profile: self.defaults.config.deployment_key.default_profile.clone(),
             default_key_wave: self.defaults.config.deployment_key.default_wave.clone(),
             default_key_max_uses: self.defaults.config.deployment_key.default_max_uses,
@@ -85,13 +104,23 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
+    pub async fn create_deployment_key(
+        &self,
+        org_id: &str,
+        req: CreateDeploymentKeyRequest,
+    ) -> Result<CreateDeploymentKeyResponse, CodedError> {
+        self.create_deployment_key_as(&test_administrator(org_id), req)
+            .await
+    }
     pub(crate) async fn create_deployment_key_as(
         &self,
         auth: &AuthContext,
         req: CreateDeploymentKeyRequest,
     ) -> Result<CreateDeploymentKeyResponse, CodedError> {
-        let actor = AuditActor::from_auth(auth)?;
         let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = AuditActor::from_auth(auth)?;
         let key_defaults = &self.defaults.config.deployment_key;
         let label = req.label.trim();
         let readers = normalized_readers(&req.readers)?;
@@ -144,15 +173,15 @@ impl AppState {
         let mut plaintext_token = Zeroizing::new(format!("grdr_wk_{}", suffix.as_str()));
         let key_id = format!("key-{}", Uuid::now_v7().simple());
 
+        let install_profile = match req.install_profile {
+            Some(profile) => profile,
+            None => self.default_install_profile()?,
+        };
         let key = DeploymentKey {
             id: key_id,
             label: label.to_string(),
             token_preview: format!("grdr_wk_{preview_part}"),
-            install_profile: if req.install_profile.trim().is_empty() {
-                key_defaults.default_profile.clone()
-            } else {
-                req.install_profile.trim().to_string()
-            },
+            install_profile,
             wave: if req.wave.trim().is_empty() {
                 key_defaults.default_wave.clone()
             } else {
@@ -183,7 +212,9 @@ impl AppState {
             Some(org_id.to_owned()),
         );
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
-            let _ = self.remove_deployment_credential(&key.id);
+            if let Err(undo) = self.remove_deployment_credential(org_id, &key.id) {
+                return Err(super::device_admission::unaudited_change(&err, &undo));
+            }
             return Err(err);
         }
         auth.mark_confirm_audit_recorded();
@@ -194,13 +225,23 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
+    pub async fn revoke_deployment_key(
+        &self,
+        org_id: &str,
+        id: &str,
+    ) -> Result<DeploymentKey, CodedError> {
+        self.revoke_deployment_key_as(&test_administrator(org_id), id)
+            .await
+    }
     pub(crate) async fn revoke_deployment_key_as(
         &self,
         auth: &AuthContext,
         id: &str,
     ) -> Result<DeploymentKey, CodedError> {
-        let actor = AuditActor::from_auth(auth)?;
         let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = AuditActor::from_auth(auth)?;
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let (updated, previous_status) = self.revoke_deployment_credential(org_id, id)?;
@@ -215,7 +256,10 @@ impl AppState {
             Some(org_id.to_owned()),
         );
         if let Err(err) = self.append_endpoint_audit(&mut guard, &[entry]) {
-            let _ = self.restore_deployment_status(&updated.id, previous_status);
+            if let Err(undo) = self.restore_deployment_status(org_id, &updated.id, previous_status)
+            {
+                return Err(super::device_admission::unaudited_change(&err, &undo));
+            }
             return Err(err);
         }
         auth.mark_confirm_audit_recorded();
@@ -346,8 +390,9 @@ impl AppState {
         auth: &AuthContext,
         id: &str,
     ) -> Result<IntegrationEntry, CodedError> {
-        let actor = AuditActor::from_auth(auth)?;
         let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = AuditActor::from_auth(auth)?;
         let now = Timestamp::now();
         let mut guard = self.inner.write().await;
         let idx = guard
@@ -395,5 +440,19 @@ impl AppState {
         );
         self.persist_store(&guard)?;
         Ok(updated)
+    }
+}
+
+#[cfg(test)]
+fn test_administrator(org_id: &str) -> AuthContext {
+    AuthContext {
+        principal_id: "acc_test_administrator".into(),
+        tenant_id: org_id.into(),
+        plane: crate::auth::AuthPlane::Console,
+        kind: crate::auth::PrincipalKind::Person,
+        roles: Vec::new(),
+        token_scopes: None,
+        sponsor: None,
+        confirmation: crate::auth::ConfirmAssertion::None,
     }
 }

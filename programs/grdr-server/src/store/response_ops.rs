@@ -147,8 +147,9 @@ impl AppState {
         input: UpdateFindingInput,
         auth: &AuthContext,
     ) -> Result<Finding, CodedError> {
-        let actor = AuditActor::from_auth(auth)?;
         let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = AuditActor::from_auth(auth)?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {
