@@ -394,7 +394,9 @@ async fn a_browser_event_reaches_the_event_api_with_control_point_browser() {
     use grdr_proto::api::verdict::IngestBatchResponse;
     use serde_json::json;
 
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = routes::build_router(state.clone(), None);
     let endpoint = crate::device_auth_tests::TestEndpoint::named(&state, "browser-origin");
     endpoint.enrol(&app, &state, "browser-endpoint").await;
