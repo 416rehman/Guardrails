@@ -115,6 +115,17 @@ The operator console's upgrade check lists no target until you choose a release 
 
 For containers and Kubernetes see [`deploy/`](../../deploy/).
 
+## Move an organisation's policy to another server
+
+An organisation's policy can cross a network gap as one signed folder, with no connection between the two servers.
+
+1. On the server that holds the policy, call `GET /v1/policy-bundle`. The response lists every file of the policy repository (`grdr.toml`, `layers/organisation.settings.toml`, `packs/<pack>/pack.toml` and `packs/<pack>/rules/<rule>.cedar`), a signed manifest of their hashes, the policy's `effectiveHash` and a `revision`. The revision rises only when the policy changed since the last export, and the reserved `grdr.base` pack is left out. Check that the importing server will pin the exporter's key: `signerPin` is the value to give it.
+2. Carry the files across the gap. `grdr airgap build --policy-bundle <export.json> --org-trust-key <signerPin>` puts them in a signed air-gap bundle, and `grdr airgap verify --extract <dir> --org-trust-key <signerPin>` writes the folder back out, with `org-policy.import.json`, the body for step 3. The folder is ordinary files, so any Git server on your site can hold it.
+3. Start the importing server with `--trusted-org-signer <signerPin>` (`GRDR_TRUSTED_ORG_SIGNERS`, `;` between keys). Call `POST /v1/policy-bundle:import` with the `files`. The server checks the signature against the pinned keys, then every file against the manifest, then the effective hash, and refuses a revision that is not newer than the last one imported from that organisation.
+4. A verified bundle becomes a policy change, so the same rules as any other change apply. A change that only narrows what agents may do is applied. A change that widens it, promotes a rule to Ask or Block, or removes an active rule or pack waits in `AWAITING_APPROVAL` until a different person approves it. Once applied, the importing server holds the same `effectiveHash`.
+
+The import is refused with `NO_TRUSTED_ORG_SIGNER` when no key is pinned, `UNTRUSTED_BUNDLE_SIGNATURE` when the signer is not pinned or the signature fails, `BUNDLE_INTEGRITY_FAILED` when a file differs from the manifest, and `BUNDLE_REVISION_STALE` for an old or repeated revision. Agent sessions can neither export nor import.
+
 ## Token issuer and workload trust
 
 Set `server.public_url` in `server.toml`, `--public-url`, or `GRDR_PUBLIC_URL` to the externally visible HTTPS origin of the Console, such as `https://grdr.example.internal`. Setup writes this setting from `--server-origin`. Discovery, the signing-key URL, and the default token audience use this address. An embedded server with loopback HTTP uses its bound HTTP address when the setting is absent. HTTPS listeners and the `ha` and `distributed` profiles require an explicit address.
