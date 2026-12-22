@@ -419,9 +419,53 @@ impl TestLocalDaemon {
 
         #[cfg(unix)]
         let (endpoint, handle) = {
+            use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
             use grdr_ipc_os::transport::{FixedTimestampSource, IpcDeadline};
             use grdr_os_clock::{Clock, SystemClock};
-            let sock_path = dir.join("local.sock");
+            use grdr_wire::endpoint::{PlatformKind, validate_unix_endpoint_path};
+
+            struct UnixSocketDirGuard(PathBuf);
+
+            impl Drop for UnixSocketDirGuard {
+                fn drop(&mut self) {
+                    let _ = fs::remove_dir_all(&self.0);
+                }
+            }
+
+            let platform = if cfg!(target_os = "macos") {
+                PlatformKind::MacOs
+            } else {
+                PlatformKind::Linux
+            };
+            let dir_name = format!(".gp-{}", std::process::id());
+            let (sock_dir, sock_path) = ["XDG_RUNTIME_DIR", "HOME"]
+                .into_iter()
+                .find_map(|key| {
+                    let raw = std::env::var_os(key)?;
+                    if raw.is_empty() {
+                        return None;
+                    }
+                    let candidate = PathBuf::from(raw);
+                    if !candidate.is_absolute() {
+                        return None;
+                    }
+                    let base = fs::canonicalize(&candidate).ok()?;
+                    grdr_peer_os::fs_open::check_no_ancestor_symlinks(&base).ok()?;
+                    let sock_dir = base.join(&dir_name);
+                    let sock = sock_dir.join("l.sock");
+                    validate_unix_endpoint_path(&sock, platform).ok()?;
+                    Some((sock_dir, sock))
+                })
+                .ok_or("missing safe non-/tmp XDG_RUNTIME_DIR or HOME within sun_path limit")?;
+            let _ = fs::remove_dir_all(&sock_dir);
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&sock_dir)?;
+            let dir_guard = UnixSocketDirGuard(sock_dir.clone());
+            fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))?;
+            grdr_peer_os::fs_open::check_no_ancestor_symlinks(&sock_dir)?;
             let mut acceptor = grdr_ipc_os::unix_domain::UnixDomainAcceptor::bind_with_mode(
                 grdr_ipc_os::LocalEndpointAddress::UnixSocket {
                     path: sock_path.clone(),
@@ -442,8 +486,9 @@ impl TestLocalDaemon {
             };
             let stop_c = Arc::clone(&stop);
             let state_c = Arc::clone(&state);
-            let ep = sock_path.display().to_string();
+            let ep = sock_path.to_string_lossy().into_owned();
             let handle = thread::spawn(move || {
+                let _dir_guard = dir_guard;
                 let clock = SystemClock::new();
                 while !stop_c.load(Ordering::Acquire) {
                     let Ok(now) = clock.now_wall() else {
