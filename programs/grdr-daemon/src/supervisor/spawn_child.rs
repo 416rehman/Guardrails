@@ -16,6 +16,21 @@ pub(super) struct SpawnedPlatformChild {
 }
 
 #[cfg(windows)]
+fn build_engine_sandbox_spec(
+    spec: &RestartSpec,
+    memory_limit: u64,
+) -> Result<grdr_sandbox_engine::policy::OsContainmentSpec, SupervisorError> {
+    let mut s = grdr_sandbox_engine::worker::engine_worker_spec(
+        spec.work_dir.clone(),
+        crate::child_loop::install_dirs(spec),
+        spec.helper_bins.len(),
+    )
+    .map_err(|err| SupervisorError::ChildError(format!("engine sandbox spec: {err}")))?;
+    s.memory_limit_bytes = memory_limit;
+    Ok(s)
+}
+
+#[cfg(windows)]
 pub(super) fn spawn_platform_child(
     spec: &RestartSpec,
 ) -> Result<SpawnedPlatformChild, SupervisorError> {
@@ -33,15 +48,7 @@ pub(super) fn spawn_platform_child(
                     grdr_store_local::fs_hardening::redact_path_label(&spec.work_dir)
                 ))
             })?;
-            let mut s = grdr_sandbox_engine::worker::engine_worker_spec(
-                spec.work_dir.clone(),
-                crate::child_loop::install_dirs(spec),
-                spec.helper_bins.len(),
-            )
-            .map_err(|err| SupervisorError::ChildError(format!("engine sandbox spec: {err}")))?;
-            s.memory_limit_bytes = memory_limit;
-            s.active_process_limit = active_limit;
-            s
+            build_engine_sandbox_spec(spec, memory_limit)?
         }
         ChildRole::Uplink => crate::win_egress::daemon_worker_sandbox_spec(
             "daemon-uplink",
@@ -134,4 +141,43 @@ pub(super) fn spawn_platform_child(
         process,
         sandbox_partial_reason,
     })
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::supervisor::ChildRole;
+
+    fn engine_spec(helper_bins: Vec<PathBuf>) -> RestartSpec {
+        let dir = std::env::temp_dir();
+        RestartSpec {
+            role: ChildRole::Engine,
+            bin_path: dir.join("grdr-engine.exe"),
+            extra_args: Vec::new(),
+            work_dir: dir.clone(),
+            ladder_path: dir.join("ladder.json"),
+            protected_profile: false,
+            helper_bins,
+            uplink_origin: None,
+            windows_egress: None,
+        }
+    }
+
+    #[test]
+    fn engine_sandbox_spec_preserves_process_cap_with_helpers() {
+        let no_helpers = build_engine_sandbox_spec(&engine_spec(Vec::new()), 1 << 20).unwrap();
+        assert_eq!(no_helpers.active_process_limit, 1);
+
+        let two_helpers = build_engine_sandbox_spec(
+            &engine_spec(vec![
+                PathBuf::from(r"C:\Program Files\Guardrails\a.exe"),
+                PathBuf::from(r"C:\Program Files\Guardrails\b.exe"),
+            ]),
+            1 << 20,
+        )
+        .unwrap();
+        assert_eq!(two_helpers.active_process_limit, 3);
+    }
 }

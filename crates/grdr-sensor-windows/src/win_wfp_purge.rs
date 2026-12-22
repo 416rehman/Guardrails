@@ -10,8 +10,9 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{FWP_E_PROVIDER_NOT_FOUND, FWP_E_SUBLAYER_NOT_FOUND, HANDLE};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
-    FWPM_FILTER0, FwpmFilterCreateEnumHandle0, FwpmFilterDeleteById0, FwpmFilterDestroyEnumHandle0,
-    FwpmFilterEnum0, FwpmFreeMemory0, FwpmProviderDeleteByKey0, FwpmSubLayerDeleteByKey0,
+    FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0, FwpmFilterCreateEnumHandle0, FwpmFilterDeleteById0,
+    FwpmFilterDestroyEnumHandle0, FwpmFilterEnum0, FwpmFreeMemory0, FwpmProviderDeleteByKey0,
+    FwpmSubLayerDeleteByKey0,
 };
 use windows_sys::core::GUID;
 
@@ -49,10 +50,7 @@ fn remove_persistent_wfp_inner() -> Result<usize, WfpCallError> {
         WfpEngineGuard::open().map_err(|rc| WfpCallError::from_status("FwpmEngineOpen0", rc))?;
     let tx = WfpTxGuard::begin(&engine)
         .map_err(|rc| WfpCallError::from_status("FwpmTransactionBegin0", rc))?;
-    let ids: Vec<u64> = provider_filters(&engine, &provider)?
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
+    let ids = provider_filters(&engine, &provider)?;
     for id in &ids {
         #[allow(unsafe_code, reason = "Delete a persistent WFP filter by id.")]
         // SAFETY: engine is open and the id was enumerated under the persistent provider.
@@ -88,11 +86,8 @@ fn same_guid(a: &GUID, b: &GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
 }
 
-/// Id and key of every filter BFE holds under `provider`, read page by page.
-fn provider_filters(
-    engine: &WfpEngineGuard,
-    provider: &GUID,
-) -> Result<Vec<(u64, GUID)>, WfpCallError> {
+/// Id of every persistent filter BFE holds under `provider`, read page by page.
+fn provider_filters(engine: &WfpEngineGuard, provider: &GUID) -> Result<Vec<u64>, WfpCallError> {
     let mut raw: HANDLE = null_mut();
     #[allow(unsafe_code, reason = "Open a WFP filter enumeration cursor.")]
     // SAFETY: engine.handle is open; a null template enumerates every filter.
@@ -119,18 +114,31 @@ fn provider_filters(
                 &mut count,
             )
         };
+        let mut count_err: Option<WfpCallError> = None;
         if rc == 0 && !entries.is_null() {
-            let len = usize::try_from(count).unwrap_or(0);
-            #[allow(unsafe_code, reason = "Read the provider key and id of each filter.")]
-            // SAFETY: BFE returned `count` filter pointers in `entries`, read before they are freed.
-            unsafe {
-                for &filter in std::slice::from_raw_parts(entries, len) {
-                    if !filter.is_null()
-                        && !(*filter).providerKey.is_null()
-                        && same_guid(&*(*filter).providerKey, provider)
-                    {
-                        ids.push(((*filter).filterId, (*filter).filterKey));
+            match usize::try_from(count) {
+                Ok(len) => {
+                    #[allow(
+                        unsafe_code,
+                        reason = "Read the provider key, flags, and id of each filter."
+                    )]
+                    // SAFETY: BFE returned `count` filter pointers in `entries`, read before they are freed.
+                    unsafe {
+                        for &filter in std::slice::from_raw_parts(entries, len) {
+                            if !filter.is_null()
+                                && !(*filter).providerKey.is_null()
+                                && ((*filter).flags & FWPM_FILTER_FLAG_PERSISTENT) != 0
+                                && same_guid(&*(*filter).providerKey, provider)
+                            {
+                                ids.push((*filter).filterId);
+                            }
+                        }
                     }
+                }
+                Err(_) => {
+                    count_err = Some(WfpCallError::InvalidInput(
+                        "WFP filter count exceeds usize".to_string(),
+                    ));
                 }
             }
         }
@@ -141,6 +149,9 @@ fn provider_filters(
                 let mut target = entries.cast::<core::ffi::c_void>();
                 FwpmFreeMemory0(&mut target);
             }
+        }
+        if let Some(err) = count_err {
+            return Err(err);
         }
         if rc != 0 {
             return Err(WfpCallError::from_status("FwpmFilterEnum0", rc));
