@@ -139,8 +139,11 @@ impl AppState {
         &self,
         org_id: &str,
         finding_id: &str,
+        actor: &str,
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = super::connect::require_non_empty_actor(actor, "Finding update")?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {
@@ -172,7 +175,7 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
-                    actor: "console-operator".into(),
+                    actor: actor.to_owned(),
                     summary: format!(
                         "Updated finding `{}` to {:?}{}",
                         updated.title,

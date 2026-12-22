@@ -24,6 +24,10 @@ mod layers;
 mod lint;
 mod lint_scan;
 mod matrix;
+mod org_bundle;
+mod org_bundle_delta;
+mod org_bundle_docs;
+mod org_bundle_toml;
 mod pack_meta;
 mod render;
 mod replay;
@@ -84,6 +88,15 @@ pub(crate) use lint_scan::{
     strip_comments_and_strings as strip_comments_for_compile,
 };
 pub use matrix::{degrade_verdict, derive_verdict, effective_timelock_allowance};
+pub use org_bundle::{
+    BundleManifest, BundleSignature, ManifestFile, OrgBundleError, OrgBundleSource,
+    PATH_LAYER_SETTINGS, PATH_MANIFEST, PATH_REPO_CONFIG, PATH_SIGNATURE, PolicyTree,
+    REPO_SCHEMA_VERSION, VerifiedOrgBundle, bundle_signer, effective_policy_hash,
+    export_org_bundle, verify_org_bundle,
+};
+pub use org_bundle_delta::{
+    ChangeEffect, PolicyDelta, RuleDelta, classify_policy_change, classify_rule_delta, mode_rank,
+};
 pub use pack_meta::{
     load_cedar_policy_pack_from_dir, load_signed_cedar_policy_pack_from_dir,
     validate_declared_read_path,
@@ -507,6 +520,8 @@ fn build_receipt(
 
 #[cfg(test)]
 mod engine_session_cap_tests;
+#[cfg(test)]
+mod org_bundle_tests;
 #[cfg(test)]
 mod schedule_tests;
 #[cfg(test)]

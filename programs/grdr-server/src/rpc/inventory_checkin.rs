@@ -12,10 +12,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_model::proto_conv::{
-    capped_collect, proto_to_agent, proto_to_artifact, proto_to_containment_ack,
-    proto_to_install_profile, proto_to_key, proto_to_mcp, proto_to_refusal, proto_to_spki_pins,
+    capped_collect, proto_to_agent, proto_to_artifact, proto_to_containment_ack, proto_to_key,
+    proto_to_mcp, proto_to_refusal, proto_to_requested_install_profile, proto_to_spki_pins,
 };
-use grdr_model::{DeviceCheckinRequest as ModelCheckinReq, ServerTlsReport};
+use grdr_model::{DeviceCheckinRequest as ModelCheckinReq, InstallProfile, ServerTlsReport};
 use grdr_proto::api::inventory::{
     DeviceCheckinRequest, DeviceCheckinResponse, EnrolDeviceRequest, EnrolDeviceResponse,
 };
@@ -192,12 +192,21 @@ pub(crate) fn decode_checkin_request(
             "Provide bounded record ids with RFC 3339 enforced_at timestamps.",
         )
     })?;
+    let install_profile = proto_to_requested_install_profile(req.install_profile)
+        .map_err(|err| {
+            bad_checkin_field(
+                "INVALID_INSTALL_PROFILE",
+                err.message,
+                "Use user or protected.",
+            )
+        })?
+        .unwrap_or(InstallProfile::User);
     Ok(ModelCheckinReq {
         device_id: req.device_id,
         hostname: req.hostname,
         os: req.os,
         arch: req.arch,
-        install_profile: proto_to_install_profile(req.install_profile),
+        install_profile,
         daemon_version: req.daemon_version,
         hook_effective: req.hook_effective,
         agents,

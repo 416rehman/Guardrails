@@ -62,6 +62,7 @@ OPERATIONS: dict[str, Operation] = {
     "delete_rule": Operation("delete_rule", "DELETE", "/rules/{id}", "Delete a policy rule", True, False, None),
     "delete_webhook_endpoint": Operation("delete_webhook_endpoint", "DELETE", "/webhook-endpoints/{id}", "Delete webhook endpoint", True, False, None),
     "deny_policy_change": Operation("deny_policy_change", "POST", "/policy-changes/{id}:deny", "Deny a PolicyChange", True, False, None),
+    "export_policy_bundle": Operation("export_policy_bundle", "GET", "/policy-bundle", "Export the organisation's policy as a signed repository for another server", False, False, None),
     "get_deployment_key": Operation("get_deployment_key", "GET", "/deployment-keys/{id}", "Get one deployment key without its secret", False, False, None),
     "get_gitops_binding": Operation("get_gitops_binding", "GET", "/gitops-binding", "Get active GitOps repository binding and drift state", False, False, None),
     "get_gitops_bundle": Operation("get_gitops_bundle", "GET", "/gitops-bundle", "Export the signed policy bundle for Git or Terraform", False, False, None),
@@ -74,6 +75,7 @@ OPERATIONS: dict[str, Operation] = {
     "get_session": Operation("get_session", "GET", "/sessions/{id}", "Get single session timeline and receipts", False, False, None),
     "get_webhook_endpoint": Operation("get_webhook_endpoint", "GET", "/webhook-endpoints/{id}", "Get webhook endpoint details", False, False, None),
     "guard": Operation("guard", "POST", "/guard", "Gateway Guardrail decision evaluation", False, False, None),
+    "import_policy_bundle": Operation("import_policy_bundle", "POST", "/policy-bundle:import", "Verify a signed organisation policy repository and propose it as a PolicyChange", True, False, None),
     "ingest": Operation("ingest", "POST", "/ingest", "Ingest authenticated device telemetry", False, False, None),
     "issue_step_up_challenge": Operation("issue_step_up_challenge", "POST", "/step-up:challenge", "Issue the calling principal a single-use step-up challenge to sign with its approval key", False, False, None),
     "list_agents": Operation("list_agents", "GET", "/agents", "List discovered agents", False, True, "items"),
@@ -192,6 +194,10 @@ class GeneratedOperations:
         """Deny a PolicyChange"""
         return self._invoke(OPERATIONS["deny_policy_change"], (policy_change_id,), body=body, idempotency_key=idempotency_key)
 
+    def export_policy_bundle(self) -> JsonObject:
+        """Export the organisation's policy as a signed repository for another server"""
+        return self._invoke(OPERATIONS["export_policy_bundle"], ())
+
     def get_deployment_key(self, deployment_key_id: str) -> JsonObject:
         """Get one deployment key without its secret"""
         return self._invoke(OPERATIONS["get_deployment_key"], (deployment_key_id,))
@@ -239,6 +245,10 @@ class GeneratedOperations:
     def guard(self, body: JsonObject | None = None) -> JsonObject:
         """Gateway Guardrail decision evaluation"""
         return self._invoke(OPERATIONS["guard"], (), body=body)
+
+    def import_policy_bundle(self, body: JsonObject | None = None, *, idempotency_key: str | None = None) -> JsonObject:
+        """Verify a signed organisation policy repository and propose it as a PolicyChange"""
+        return self._invoke(OPERATIONS["import_policy_bundle"], (), body=body, idempotency_key=idempotency_key)
 
     def ingest(self, body: JsonObject | None = None) -> JsonObject:
         """Ingest authenticated device telemetry"""

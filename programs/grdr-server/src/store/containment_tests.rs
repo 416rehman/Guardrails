@@ -27,7 +27,9 @@ struct Fleet {
 
 impl Fleet {
     fn new() -> Self {
-        let state = AppState::init(StorageBackend::Memory, false).unwrap();
+        let state = AppState::init(StorageBackend::Memory, false)
+            .unwrap()
+            .with_placed_fleet_key();
         let app = routes::build_router(state.clone(), None);
         Self { state, app }
     }

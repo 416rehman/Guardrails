@@ -262,7 +262,7 @@ describe("Server-checked confirmations web client and UI", () => {
             label: "Finance Pilot",
             token_preview: "grdr_wk_abc123",
             wave: "wave-1",
-            install_profile: "standard",
+            install_profile: "protected",
             max_uses: 50,
             used_count: 1,
             status: "active",
@@ -578,7 +578,6 @@ describe("Server-checked confirmations web client and UI", () => {
         retention_presets: [{ value: "strict-gdpr", label: "Strict GDPR" }],
         release_channels: [],
         residency_zones: [],
-        deployment_key_profiles: [],
       },
     };
 
