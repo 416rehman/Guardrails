@@ -11,7 +11,7 @@ import {
   type Finding,
   type FindingLifecycle,
 } from "@grdr/api";
-import { capitalizeLabel, presentFindingTitle } from "@grdr/i18n";
+import { capitalizeLabel, presentFindingTitle, presentHealthFinding } from "@grdr/i18n";
 import { EntityLink, type EntityTarget, Quoted } from "@grdr/kit";
 import {
   Banner,
@@ -24,6 +24,7 @@ import {
   StatusInline,
   Text,
   VStack,
+  useGrdrLocale,
 } from "@grdr/ui";
 import { CursorPagerBar } from "../components/PagerBar";
 import { aipQuote, useServerPage } from "../components/useServerPage";
@@ -55,6 +56,7 @@ export function FindingsSection({
   onExplainReceipt?: (reference: string) => void;
   onSuppressed?: () => void;
 }) {
+  const { locale } = useGrdrLocale();
   const [fallbackSeverity, setFallbackSeverity] = useState("all");
   const [fallbackLifecycle, setFallbackLifecycle] = useState("all");
   const [suppressing, setSuppressing] = useState<Finding | null>(null);
@@ -181,15 +183,20 @@ export function FindingsSection({
               </thead>
               <tbody>
                 {findings.map((f) => {
-                  const titleText = presentFindingTitle(f.title, f.agent_name);
+                  const health = presentHealthFinding(f, locale);
+                  const titleText = health?.title ?? presentFindingTitle(f.title, f.agent_name);
                   return (
                     <tr key={f.id}>
                       <td data-label="Finding">
                         <VStack gap={1}>
                           <strong>{titleText}</strong>
                           <HStack gap={1} align="center" style={{ flexWrap: "wrap", columnGap: 6, rowGap: 2 }}>
-                            <EntityLink kind="agent" label={f.agent_name} compact onSelect={onOpenEntity} />
-                            <span style={{ color: "var(--ink-muted)" }}>on</span>
+                            {!health && (
+                              <>
+                                <EntityLink kind="agent" label={f.agent_name} compact onSelect={onOpenEntity} />
+                                <span style={{ color: "var(--ink-muted)" }}>on</span>
+                              </>
+                            )}
                             <EntityLink
                               kind="device"
                               id={f.device_id}
@@ -211,6 +218,12 @@ export function FindingsSection({
                               </>
                             )}
                           </HStack>
+                          {health && (
+                            <>
+                              <Text size="sm" color="secondary">{health.reason}</Text>
+                              <Text size="sm">{health.fix}</Text>
+                            </>
+                          )}
                           <Quoted text={f.target} />
                         </VStack>
                       </td>
@@ -230,7 +243,7 @@ export function FindingsSection({
                       </td>
                       <td data-label="Transition">
                         <HStack gap={1} style={{ flexWrap: "wrap" }}>
-                          {onExplainReceipt && (
+                          {!health && onExplainReceipt && (
                             <Button
                               size="sm"
                               variant="ghost"
@@ -239,7 +252,7 @@ export function FindingsSection({
                               onClick={() => onExplainReceipt(f.id)}
                             />
                           )}
-                          {onOpenSessionTurn && (
+                          {!health && onOpenSessionTurn && (
                             <Button
                               size="sm"
                               variant="ghost"

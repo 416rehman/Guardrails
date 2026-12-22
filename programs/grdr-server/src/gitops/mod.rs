@@ -6,6 +6,7 @@ pub mod binding;
 pub mod binding_verify;
 pub mod diff;
 mod diff_classify;
+mod draft;
 pub mod lifecycle;
 mod lock_apply;
 pub mod lock_ops;
@@ -17,6 +18,8 @@ pub mod simulate;
 pub mod store;
 pub mod types;
 
+#[cfg(test)]
+mod draft_tests;
 #[cfg(test)]
 mod lock_tests;
 #[cfg(test)]

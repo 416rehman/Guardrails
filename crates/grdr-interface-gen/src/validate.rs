@@ -8,6 +8,7 @@ use crate::validate_extra::{
     validate_contrast, validate_css_safety, validate_messages_and_translations,
     validate_registry_uniqueness,
 };
+use crate::validate_health::validate_health_tokens;
 
 pub fn validate_bundle(bundle: &InterfaceBundle) -> Result<(), GenError> {
     validate_css_safety(bundle)?;
@@ -15,6 +16,7 @@ pub fn validate_bundle(bundle: &InterfaceBundle) -> Result<(), GenError> {
     validate_contrast(bundle)?;
     validate_messages_and_translations(bundle)?;
     validate_registry_uniqueness(bundle)?;
+    validate_health_tokens(bundle)?;
 
     let icon_keys: BTreeSet<&str> = bundle.icons.iter().map(|i| i.key.as_str()).collect();
     let msg_keys: BTreeSet<&str> = bundle.messages.iter().map(|m| m.id.as_str()).collect();
