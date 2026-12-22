@@ -507,8 +507,26 @@ mod tests {
     use super::*;
     use grdr_model::{Finding, InstallProfile};
 
-    // Windows PowerShell cold start under parallel CI test load can exceed 15s.
-    const TEST_WORKER_TIMEOUT: Duration = Duration::from_secs(60);
+    const TEST_WORKER_TIMEOUT: Duration = Duration::from_secs(15);
+
+    // Avoid powershell.exe here: under env_clear() it hangs past 60s on Windows Server 2025 CI.
+    #[cfg(windows)]
+    fn windows_cmd_worker(root: &Path, script_body: &str) -> (PathBuf, Vec<String>) {
+        let cmd_exe =
+            PathBuf::from(grdr_peer_os::windows_system_directory().expect("system32 directory"))
+                .join("cmd.exe");
+        let script_path = root.join("worker.cmd");
+        std::fs::write(&script_path, format!("@echo off\r\n{script_body}\r\n"))
+            .expect("write worker script");
+        (
+            cmd_exe,
+            vec![
+                "/D".to_owned(),
+                "/C".to_owned(),
+                script_path.display().to_string(),
+            ],
+        )
+    }
 
     fn test_daemon_state(tag: &str) -> (PathBuf, DaemonState) {
         let base = crate::dir_guard::private_ephemeral_base_dir()
@@ -542,20 +560,26 @@ mod tests {
 
         #[cfg(windows)]
         let (exe, args) = {
-            let ps = grdr_peer_os::trusted_windows_powershell().expect("trusted powershell");
-            let script = format!(
-                "$p = '{}'; [System.IO.File]::WriteAllText($p, ('{{\"allowManagedHooksOnly\":true}}' + [char]10)); \
-                 Write-Output (@{{agents=@(@{{agent='claude-code';path=$p;status='reconciled';detail=$null}})}} | ConvertTo-Json -Compress -Depth 4)",
-                target_file.display().to_string().replace('\'', "''")
-            );
-            (
-                ps,
-                vec![
-                    "-NoProfile".to_owned(),
-                    "-NonInteractive".to_owned(),
-                    "-Command".to_owned(),
-                    script,
-                ],
+            let expected_file = root.join("expected.json");
+            let reply_file = root.join("reply.json");
+            std::fs::write(&expected_file, expected).unwrap();
+            let reply = serde_json::json!({
+                "agents": [{
+                    "agent": "claude-code",
+                    "path": target_file.display().to_string(),
+                    "status": "reconciled",
+                    "detail": serde_json::Value::Null,
+                }]
+            });
+            std::fs::write(&reply_file, format!("{reply}\n")).unwrap();
+            windows_cmd_worker(
+                &root,
+                &format!(
+                    "copy /Y \"{}\" \"{}\" >NUL || exit /b 1\r\ntype \"{}\"",
+                    expected_file.display(),
+                    target_file.display(),
+                    reply_file.display()
+                ),
             )
         };
         #[cfg(not(windows))]
@@ -672,16 +696,17 @@ mod tests {
         let (root, state) = test_daemon_state("large-stderr");
         #[cfg(windows)]
         let (exe, args) = {
-            let ps = grdr_peer_os::trusted_windows_powershell().expect("trusted powershell");
-            let script = "[Console]::Error.Write(('x' * 131072)); Write-Output '{\"agents\":[]}'";
-            (
-                ps,
-                vec![
-                    "-NoProfile".to_owned(),
-                    "-NonInteractive".to_owned(),
-                    "-Command".to_owned(),
-                    script.to_owned(),
-                ],
+            let stderr_file = root.join("stderr.txt");
+            let reply_file = root.join("reply.json");
+            std::fs::write(&stderr_file, vec![b'x'; 131_072]).unwrap();
+            std::fs::write(&reply_file, "{\"agents\":[]}\n").unwrap();
+            windows_cmd_worker(
+                &root,
+                &format!(
+                    "type \"{}\" 1>&2 || exit /b 1\r\ntype \"{}\"",
+                    stderr_file.display(),
+                    reply_file.display()
+                ),
             )
         };
         #[cfg(not(windows))]
