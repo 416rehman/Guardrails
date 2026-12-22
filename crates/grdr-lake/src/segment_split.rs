@@ -7,8 +7,10 @@ use grdr_ports::{CODE_LAKE_IO, LakeRecord, OrgId, RetentionClass};
 use uuid::Uuid;
 
 use crate::crypto::{derive_segment_dek, sha256_hex};
-use crate::parquet_modular::seal_modular_parquet;
 use crate::segment_bounds::SegmentBounds;
+use crate::segment_crypto::ObjectKeys;
+use crate::segment_file::encode_segment;
+use crate::segment_filter::ColumnFilter;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SegmentOrigin {
@@ -33,6 +35,8 @@ pub(crate) struct SealedSegment {
     pub(crate) data_key_id: String,
     pub(crate) digest: String,
     pub(crate) size_bytes: u64,
+    pub(crate) footer_len: u64,
+    pub(crate) filters: Vec<ColumnFilter>,
     pub(crate) bytes: Vec<u8>,
     pub(crate) records: Vec<LakeRecord>,
 }
@@ -78,8 +82,10 @@ impl PendingRecords {
     }
 }
 
-pub(crate) fn sort_segment_records(records: &mut [LakeRecord]) {
+/// Sorts records into segment order and drops a record redelivered with identical order key.
+pub(crate) fn order_segment_records(records: &mut Vec<LakeRecord>) {
     records.sort_by(|a, b| segment_order(a).cmp(&segment_order(b)));
+    records.dedup_by(|a, b| segment_order(a) == segment_order(b));
 }
 
 fn segment_order(rec: &LakeRecord) -> (&str, &str, u64, u64, &str, u64) {
@@ -121,15 +127,16 @@ pub(crate) fn seal_bounded_segments(
             class.as_str(),
             sealer.day
         );
-        let bytes = seal_modular_parquet(
-            sealer.org_id,
-            class,
-            sealer.day,
-            &object_key,
-            &data_key_id,
-            &day_dek,
-            &slice,
-        )?;
+        let keys = ObjectKeys {
+            org_id: sealer.org_id,
+            class_label: class.as_str(),
+            day: sealer.day,
+            data_key_id: &data_key_id,
+            rel_key: &object_key,
+            day_dek: &day_dek,
+        };
+        let encoded = encode_segment(&keys, bounds, &slice)?;
+        let bytes = encoded.bytes;
         if bounds.segment_fits(bytes.len()) {
             sealed.push(SealedSegment {
                 segment_id,
@@ -139,6 +146,8 @@ pub(crate) fn seal_bounded_segments(
                 data_key_id: data_key_id.clone(),
                 digest: sha256_hex(&bytes),
                 size_bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                footer_len: encoded.footer_len,
+                filters: encoded.filters,
                 bytes,
                 records: slice,
             });

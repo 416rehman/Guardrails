@@ -16,6 +16,7 @@ import { roleApi } from "./client-roles";
 import { suppressionApi } from "./client-suppressions";
 import { surfaceApi } from "./client-surfaces";
 import { supportApi } from "./client-support";
+import { testerApi } from "./client-tester";
 import {
   normAgent,
   normApproval,
@@ -448,27 +449,6 @@ export const api = {
     return recArr(res.keys).map(normTrustedKey);
   },
 
-  decideAction: async (body: {
-    session_id: string;
-    device_id: string;
-    device_name: string;
-    agent_name: string;
-    action_class: ActionClass;
-    target: string;
-    summary: string;
-  }): Promise<DecisionReceipt> => {
-    const res = await connectPost<Raw>(CONNECT_PATHS.evaluate, {
-      sessionId: body.session_id,
-      deviceId: body.device_id,
-      deviceName: body.device_name,
-      agentName: body.agent_name,
-      actionClass: body.action_class,
-      target: body.target,
-      summary: body.summary,
-    });
-    return normReceipt(rec(res.receipt ?? res));
-  },
-
   exportOcsf: async (): Promise<void> => {
     const res = await connectGet<Raw>(CONNECT_PATHS.exportOcsf);
     triggerDownload(
@@ -593,6 +573,7 @@ export const api = {
   ...suppressionApi,
   ...admissionApi,
   ...inventoryApi,
+  ...testerApi,
   ...roleApi,
   ...supportApi,
 };
