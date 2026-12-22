@@ -39,6 +39,7 @@ fn timeline_ids(storage: &EmbeddedStorage, session: &str) -> Vec<String> {
     storage
         .query_lake(&LakeQueryIr::Timeline {
             root_session_id: session.into(),
+            time_window: None,
             include_content: false,
             limit: 10_000,
         })
@@ -320,6 +321,7 @@ fn erasing_a_session_covers_events_the_lake_had_not_read_yet() {
         storage
             .query_lake(&LakeQueryIr::Timeline {
                 root_session_id: session.into(),
+                time_window: None,
                 include_content: true,
                 limit: 100,
             })
@@ -339,6 +341,7 @@ fn content_count(storage: &EmbeddedStorage, session: &str) -> usize {
     storage
         .query_lake(&LakeQueryIr::Timeline {
             root_session_id: session.into(),
+            time_window: None,
             include_content: true,
             limit: 1_000,
         })

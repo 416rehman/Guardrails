@@ -84,6 +84,14 @@ pub fn child_process_rss_bytes(child: &mut std::process::Child) -> Option<u64> {
     }
 }
 
+/// Return the resident set size in bytes for an open Windows process handle, or `None` if unavailable.
+#[cfg(windows)]
+#[must_use]
+pub fn process_handle_rss_bytes(handle: std::os::windows::io::BorrowedHandle<'_>) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle as _;
+    win_handle_rss_bytes(handle.as_raw_handle())
+}
+
 #[cfg(windows)]
 #[allow(
     unsafe_code,

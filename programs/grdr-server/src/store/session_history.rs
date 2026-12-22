@@ -28,6 +28,7 @@ impl AppState {
         let timeout = storage.schedule().session_history_timeout;
         let query = LakeQueryIr::Timeline {
             root_session_id: session_id.to_string(),
+            time_window: None,
             include_content: true,
             limit: storage.schedule().session_history_max_rows,
         };
