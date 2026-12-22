@@ -32,13 +32,94 @@ pub fn strip_control_and_bidi(raw: &str, max_chars: usize) -> String {
         .to_owned()
 }
 
-fn strip_control_and_bidi_full(raw: &str) -> String {
-    raw.chars()
+/// Strips ANSI escapes, bidi, invisible, and control characters except newlines and tabs, bounded
+/// to `max_chars` for multi-line source text such as policy rules.
+#[must_use]
+pub fn strip_control_and_bidi_multiline(raw: &str, max_chars: usize) -> String {
+    strip_control_and_bidi_multiline_full(raw)
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+/// Strips ANSI escapes, bidi, invisible, and control characters except newlines and tabs without
+/// truncating, so callers can scrub secrets before bounding length.
+#[must_use]
+pub fn strip_control_and_bidi_multiline_full(raw: &str) -> String {
+    strip_ansi_escapes(raw)
+        .chars()
+        .filter(|c| !is_bidi_or_invisible(*c) && (!c.is_control() || matches!(*c, '\n' | '\t')))
+        .collect()
+}
+
+/// Character cap for a single Cedar rule from `contracts/limits.toml`.
+pub fn cedar_rule_max_chars() -> Result<usize, String> {
+    let raw = grdr_schema::limits::load_embedded_limits()
+        .map_err(|e| e.to_string())?
+        .model
+        .max_repeated_items
+        .cedar_rule_max_chars;
+    usize::try_from(raw).map_err(|_| format!("cedar_rule_max_chars exceeds usize: {raw}"))
+}
+
+/// Length-only placeholder emitted when content is withheld under `MetadataOnly` or fail-closed.
+#[must_use]
+pub fn metadata_redaction_placeholder(raw: &str) -> String {
+    redact_untrusted_text_metadata(raw)
+}
+
+/// Strips ANSI escapes, bidi, invisible, and control characters without truncating, so callers
+/// can scrub secrets before bounding length.
+#[must_use]
+pub fn strip_control_and_bidi_full(raw: &str) -> String {
+    strip_ansi_escapes(raw)
+        .chars()
         .filter(|c| !is_bidi_or_invisible(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+fn strip_ansi_escapes(raw: &str) -> String {
+    if !raw.contains(['\x1b', '\u{009b}', '\u{009d}']) {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{009b}' => skip_csi(&mut chars),
+            '\u{009d}' => skip_osc(&mut chars),
+            '\x1b' => match chars.next() {
+                Some('[') => skip_csi(&mut chars),
+                Some(']') => skip_osc(&mut chars),
+                Some('\x40'..='\x5f') | Some(_) | None => {}
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn skip_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    for c in chars.by_ref() {
+        if matches!(c, '\x40'..='\x7e') {
+            break;
+        }
+    }
+}
+
+fn skip_osc(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(c) = chars.next() {
+        if matches!(c, '\x07' | '\u{009c}') {
+            break;
+        }
+        if c == '\x1b' && chars.peek() == Some(&'\\') {
+            let _ = chars.next();
+            break;
+        }
+    }
 }
 
 /// Bounds a field for export with the shipped marker list's limit.
@@ -138,4 +219,19 @@ pub fn is_bidi_or_invisible(c: char) -> bool {
             | '\u{E0000}'..='\u{E007F}'
             | '\u{E0100}'..='\u{E01EF}'
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_ansi_removes_8bit_c1_csi_and_osc_sequences() {
+        let input = "\u{009b}31mred\u{009b}0m \u{009d}0;spoof\u{009c}ok \u{009d}0;spoof\x07end";
+        assert_eq!(strip_control_and_bidi_full(input), "red ok end");
+        assert_eq!(
+            strip_control_and_bidi_multiline_full(&format!("line1\n{input}")),
+            "line1\nred ok end"
+        );
+    }
 }
