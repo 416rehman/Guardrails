@@ -241,10 +241,7 @@ impl AppState {
         tenant_id: &str,
     ) -> Result<Vec<AuditEntry>, CodedError> {
         let mut entries = self.raw_audit_snapshot(data)?;
-        entries.retain(|entry| match entry.org_id.as_deref() {
-            Some(org) => org == tenant_id,
-            None => tenant_id == crate::auth::DEFAULT_TENANT && !is_anonymous_server_wide(entry),
-        });
+        entries.retain(|entry| audit_belongs_to_org(entry, tenant_id));
         Ok(entries)
     }
 
@@ -436,5 +433,12 @@ impl AppState {
                 )
             }
         }
+    }
+}
+
+pub(crate) fn audit_belongs_to_org(entry: &AuditEntry, tenant_id: &str) -> bool {
+    match entry.org_id.as_deref() {
+        Some(org) => org == tenant_id,
+        None => tenant_id == crate::auth::DEFAULT_TENANT && !is_anonymous_server_wide(entry),
     }
 }

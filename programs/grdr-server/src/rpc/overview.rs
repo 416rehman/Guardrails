@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 
-use grdr_model::error::CODE_INVALID_INPUT;
+use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_CORRUPT};
 use grdr_model::proto_conv::{
     health_to_proto, key_to_proto, live_event_to_proto, overview_to_proto, server_health_to_proto,
 };
@@ -126,7 +126,13 @@ pub async fn export_ocsf(State(state): State<AppState>, request: Request<Body>) 
             require_tenant_console(&auth)?;
             let tenant = tenant_ctx(&auth)?;
             let events = state.org_ocsf_events(&tenant, &auth.tenant_id).await?;
-            let payload = serde_json::to_string_pretty(&events).unwrap_or_else(|_| "[]".into());
+            let payload = serde_json::to_string_pretty(&events).map_err(|e| {
+                CodedError::new(
+                    CODE_STORE_CORRUPT,
+                    format!("The OCSF export could not be encoded: {e}"),
+                    "Retry the export.",
+                )
+            })?;
             Ok((
                 ExportOcsfResponse {
                     filename: "guardrails-ocsf-1.9.json".into(),

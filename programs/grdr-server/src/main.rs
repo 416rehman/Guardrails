@@ -42,7 +42,6 @@ mod device_auth_tests;
 mod enrolment_verify;
 #[cfg(test)]
 mod enum_filter_tests;
-mod exports;
 #[deny(clippy::arithmetic_side_effects)]
 mod federation;
 mod feed;

@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (820 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (822 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -150,6 +150,7 @@ Generated automatically from `contracts/codes/registry.toml` (820 registered cod
 | `GRDR-BRK-0005` | `grdr-broker` | `crates/grdr-broker/src/providers.rs` |
 | `GRDR-BRK-0006` | `grdr-broker` | `crates/grdr-broker/src/providers.rs` |
 | `GRDR-BRK-0007` | `grdr-broker` | `crates/grdr-broker/src/fanout.rs` |
+| `GRDR-BRK-0008` | `grdr-broker` | `crates/grdr-broker/src/providers_sig.rs` |
 | `GRDR-BROWSER-0001` | `grdr-model` | `crates/grdr-model/src/browser.rs` |
 | `GRDR-BUS-0001` | `grdr-ports` | `crates/grdr-ports/src/bus.rs` |
 | `GRDR-BUS-0002` | `grdr-ports` | `crates/grdr-ports/src/bus.rs` |
@@ -334,6 +335,7 @@ Generated automatically from `contracts/codes/registry.toml` (820 registered cod
 | `GRDR-EXP-0004` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0005` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0006` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXP-0007` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXT-0001` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0002` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0003` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |

@@ -114,6 +114,7 @@ async fn two_thousand_audited_actions_are_all_listed_and_exported() {
 async fn a_period_export_returns_only_its_entries_and_resumes_from_a_cursor() {
     let state = state();
     let first = hours_ago(100);
+    let mut ids = Vec::new();
     for hour in 0..10 {
         let at = first
             .checked_add(SignedDuration::from_hours(hour))
@@ -125,6 +126,7 @@ async fn a_period_export_returns_only_its_entries_and_resumes_from_a_cursor() {
             "Changed a rule",
             Some(DEFAULT_TENANT.to_owned()),
         );
+        ids.push(entry.id.clone());
         state.record_audit(entry).await.expect("record");
     }
     let from = first
@@ -149,7 +151,7 @@ async fn a_period_export_returns_only_its_entries_and_resumes_from_a_cursor() {
     let resumed = ExportCursor::decode(&cursor.encode()).expect("cursor round trip");
     assert_eq!(resumed, cursor);
 
-    let targets: Vec<String> = exported_entries(
+    let exported_ids: Vec<String> = exported_entries(
         &state,
         ExportWindow {
             from: Some(from),
@@ -160,18 +162,9 @@ async fn a_period_export_returns_only_its_entries_and_resumes_from_a_cursor() {
     )
     .await
     .iter()
-    .map(|line| {
-        line["entry"]["target"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
-    })
+    .map(|line| line["entry"]["id"].as_str().unwrap_or_default().to_owned())
     .collect();
-    assert_eq!(
-        targets,
-        ["rule-3", "rule-4", "rule-5", "rule-6", "rule-7"],
-        "only the period, oldest first"
-    );
+    assert_eq!(exported_ids, ids[3..8], "only the period, oldest first");
 
     let rest = export_page(
         &state,

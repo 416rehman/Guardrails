@@ -15,10 +15,10 @@ use grdr_model::{
 };
 use grdr_ports::SingleCtx;
 
+use super::export_download::{audit_jsonl, export_redaction, ocsf_events};
 use super::setup_progress::{OrgSetupInputs, organisation_steps};
 use super::{AppState, OutboxMode, surfaces_exports::tenant_evidence};
-use crate::audit_export::{ExportPage, ExportWindow, build_audit_jsonl};
-use crate::exports::{OcsfEvent, build_ocsf_events};
+use crate::audit_export::{ExportPage, ExportWindow};
 
 fn coverage_tile(devices: &[Device], coverage: &FleetCoverageSummary) -> InsightTile {
     if devices.is_empty() {
@@ -225,12 +225,13 @@ impl AppState {
         &self,
         tenant: &SingleCtx,
         tenant_id: &str,
-    ) -> Result<Vec<OcsfEvent>, CodedError> {
+    ) -> Result<Vec<serde_json::Value>, CodedError> {
         let local = self.outbox_mode() != OutboxMode::Shared;
         let guard = self.inner.read().await;
         let owned = tenant_evidence(&guard, tenant, local);
         let audit = self.audit_snapshot_for(&guard, tenant_id)?;
-        Ok(build_ocsf_events(&owned, &audit))
+        let redaction = export_redaction(&guard, tenant_id);
+        ocsf_events(&owned, &audit, tenant_id, redaction)
     }
 
     pub(crate) async fn org_audit_jsonl(
@@ -245,6 +246,7 @@ impl AppState {
         let audit = self.audit_snapshot_for(&guard, tenant_id)?;
         let states = session::replay_session_states(&owned.attempts, &owned.receipts);
         let incidents = detect::correlate_incidents(&owned.findings, &states);
-        Ok(build_audit_jsonl(&owned, &incidents, &audit, window))
+        let redaction = export_redaction(&guard, tenant_id);
+        audit_jsonl(&owned, &incidents, &audit, tenant_id, redaction, window)
     }
 }

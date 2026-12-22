@@ -130,6 +130,7 @@ GRDR-BRK-0004 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.
 GRDR-BRK-0005 = { owner = "grdr-broker", file = "crates/grdr-broker/src/providers.rs" }
 GRDR-BRK-0006 = { owner = "grdr-broker", file = "crates/grdr-broker/src/providers.rs" }
 GRDR-BRK-0007 = { owner = "grdr-broker", file = "crates/grdr-broker/src/fanout.rs" }
+GRDR-BRK-0008 = { owner = "grdr-broker", file = "crates/grdr-broker/src/providers_sig.rs" }
 GRDR-BROWSER-0001 = { owner = "grdr-model", file = "crates/grdr-model/src/browser.rs" }
 GRDR-BUS-0001 = { owner = "grdr-ports", file = "crates/grdr-ports/src/bus.rs" }
 GRDR-BUS-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/bus.rs" }
@@ -344,6 +345,7 @@ GRDR-EXP-0003 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" 
 GRDR-EXP-0004 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0005 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EXP-0006 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
+GRDR-EXP-0007 = { owner = "grdr-export", file = "crates/grdr-export/src/lib.rs" }
 GRDR-EGRESS-0001 = { owner = "grdr-egress", file = "crates/grdr-egress/src/error.rs" }
 GRDR-EGRESS-0002 = { owner = "grdr-egress", file = "crates/grdr-egress/src/error.rs" }
 GRDR-EGRESS-0003 = { owner = "grdr-egress", file = "crates/grdr-egress/src/error.rs" }
