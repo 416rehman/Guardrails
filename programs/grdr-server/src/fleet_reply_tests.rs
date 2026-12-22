@@ -106,6 +106,7 @@ impl Fleet {
                 .iter()
                 .map(|k| (k.key_id.clone(), k.public_key_b64.clone()))
                 .collect::<BTreeMap<_, _>>(),
+            deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
         }
     }
 
