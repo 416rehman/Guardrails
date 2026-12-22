@@ -6,6 +6,7 @@ import {
   OS_CATALOG_ICONS,
   PRESENTATION_REGISTRY,
   getLocale,
+  isMessageKey,
   t,
   type LocaleCode,
   type MessageKey,
@@ -29,6 +30,12 @@ export interface CatalogOsPresentation {
   simpleIcon: string;
   lucide: string;
   tone: string;
+}
+
+export interface HealthFindingText {
+  title: string;
+  reason: string;
+  fix: string;
 }
 
 const HARNESS_SLUGS: readonly string[] = Array.from(
@@ -233,6 +240,34 @@ export function formatActionLabel(actionClass: string, locale?: LocaleCode): str
     return t(key, undefined, locale ?? getLocale());
   }
   return actionClass;
+}
+
+function healthMessage(code: string, part: "meaning" | "cause" | "fix"): MessageKey | undefined {
+  const key = `health.${code}.${part}`;
+  return isMessageKey(key) ? key : undefined;
+}
+
+/**
+ * Words for a sensor coverage gap Finding: the registered condition as the title, then the reason
+ * and what to do about it. The Finding summary starts with the reason code. Undefined for a
+ * Finding that is not a registered coverage gap, so the caller shows it as any other Finding.
+ */
+export function presentHealthFinding(
+  finding: { class: string; title: string; summary: string },
+  locale?: LocaleCode,
+): HealthFindingText | undefined {
+  if (finding.class !== "coverage_gap") return undefined;
+  const title = healthMessage(finding.title, "meaning");
+  const conditionCause = healthMessage(finding.title, "cause");
+  const conditionFix = healthMessage(finding.title, "fix");
+  if (!title || !conditionCause || !conditionFix) return undefined;
+  const reasonCode = finding.summary.split(":", 1)[0] ?? "";
+  const active = locale ?? getLocale();
+  return {
+    title: t(title, undefined, active),
+    reason: t(healthMessage(reasonCode, "cause") ?? conditionCause, undefined, active),
+    fix: t(healthMessage(reasonCode, "fix") ?? conditionFix, undefined, active),
+  };
 }
 
 export function presentFindingTitle(
