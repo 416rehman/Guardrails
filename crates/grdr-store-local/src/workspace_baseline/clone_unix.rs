@@ -31,7 +31,10 @@ const MAX_XATTR_COUNT: usize = 256;
 const ALLOW_UNREMOVABLE_XATTRS: &[&[u8]] = &[b"com.apple.provenance"];
 
 enum CloneAttempt {
-    Cloned { already_existed: bool },
+    Cloned {
+        already_existed: bool,
+    },
+    #[cfg(target_os = "macos")]
     FallbackFile,
     FsUnsupported,
     SourceChanged,
@@ -119,7 +122,9 @@ pub(super) fn try_clone_workspace(
                 break;
             }
             CloneAttempt::FsUnsupported => return Ok(false),
-            CloneAttempt::FallbackFile | CloneAttempt::SourceChanged => continue,
+            #[cfg(target_os = "macos")]
+            CloneAttempt::FallbackFile => continue,
+            CloneAttempt::SourceChanged => continue,
         }
     }
     if !probed {
@@ -151,7 +156,7 @@ pub(super) fn try_clone_workspace(
         let Some(&expected_id) = identities.get(&rel) else {
             continue;
         };
-        match try_clone_into_blobs(
+        let should_eager = match try_clone_into_blobs(
             blobs,
             &abs,
             &record.sha256,
@@ -166,20 +171,24 @@ pub(super) fn try_clone_workspace(
                 }
                 written_digests.insert(record.sha256.clone());
                 record.baseline_copy = Some(BaselineCopy::Cloned);
+                false
             }
-            CloneAttempt::FsUnsupported | CloneAttempt::FallbackFile => {
-                copy_one_eager(
-                    root,
-                    blobs,
-                    limits.file_max_bytes,
-                    baseline_budget,
-                    &rel,
-                    record,
-                    written_digests,
-                    used_bytes,
-                )?;
-            }
-            CloneAttempt::SourceChanged => {}
+            CloneAttempt::FsUnsupported => true,
+            #[cfg(target_os = "macos")]
+            CloneAttempt::FallbackFile => true,
+            CloneAttempt::SourceChanged => false,
+        };
+        if should_eager {
+            copy_one_eager(
+                root,
+                blobs,
+                limits.file_max_bytes,
+                baseline_budget,
+                &rel,
+                record,
+                written_digests,
+                used_bytes,
+            )?;
         }
     }
     Ok(true)
