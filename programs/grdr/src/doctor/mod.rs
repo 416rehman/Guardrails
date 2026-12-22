@@ -752,7 +752,6 @@ mod tests {
             uplink_health: UplinkHealthKind::Connected,
             daemon_version: Some("0.1.0".into()),
             sensor_gaps: Vec::new(),
-            sensor_gaps_all_baseline: true,
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.airgap.test:8443".into(),
@@ -849,6 +848,47 @@ mod tests {
             "proxy password must never leak"
         );
         assert!(serialized.contains("http://proxy.corp.test:8080"));
+
+        let gaps = crate::sensor_coverage::gaps_from_details(&serde_json::json!({ "sensors": [{
+            "source": "linux-ebpf",
+            "coverage": { "state": "unavailable", "reason": {
+                "code": "ring_buffer_not_attached", "detail": "private detail"
+            } }
+        }] }));
+        let gapped = DaemonProbeResult::Reachable {
+            pid: 4242,
+            floor_digest: "abcd".into(),
+            degraded_reason: String::new(),
+            engine: SubsystemRunState::Running,
+            uplink: SubsystemRunState::Running,
+            updater: SubsystemRunState::Running,
+            uplink_health: UplinkHealthKind::Connected,
+            daemon_version: Some("0.1.0".into()),
+            sensor_gaps: gaps.clone(),
+        };
+        let gapped_ctx = DoctorProbeContext {
+            daemon_result: &gapped,
+            ..ctx
+        };
+        let section = crate::doctor::probes_core::probe_daemon(&gapped_ctx);
+        let locale = grdr_ui_model::detect_locale();
+        assert_eq!(section.state, DoctorSectionState::Fail);
+        assert!(section.summary.contains(&gaps[0].summary(locale)));
+        assert!(!section.summary.contains("private detail"));
+        assert!(
+            section
+                .fix
+                .is_some_and(|fix| fix.contains(&gaps[0].fix(locale)))
+        );
+        let json = serde_json::to_value(gapped_ctx.daemon_result).unwrap();
+        assert_eq!(
+            json["sensor_gaps"][0],
+            serde_json::json!({
+                "source": "linux-ebpf",
+                "condition": "sensor-unavailable",
+                "reason": "ring_buffer_not_attached"
+            })
+        );
     }
 
     #[test]
@@ -870,7 +910,6 @@ mod tests {
             uplink_health: UplinkHealthKind::Connected,
             daemon_version: Some("0.1.0".into()),
             sensor_gaps: Vec::new(),
-            sensor_gaps_all_baseline: true,
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolled {
             server_url: "https://server.outside.example:8443".into(),
@@ -956,10 +995,19 @@ mod tests {
             uplink_health: UplinkHealthKind::Standalone,
             daemon_version: Some("0.1.0".into()),
             sensor_gaps: vec![
-                "linux-ebpf:unavailable:ring_buffer_not_attached".into(),
-                "linux-procfs:reduced:procfs_poll_only".into(),
+                crate::sensor_coverage::SensorGap {
+                    source: "linux-ebpf".into(),
+                    condition: grdr_schema::health::SENSOR_UNAVAILABLE,
+                    reason: "ring_buffer_not_attached".into(),
+                    baseline: true,
+                },
+                crate::sensor_coverage::SensorGap {
+                    source: "linux-procfs".into(),
+                    condition: grdr_schema::health::SENSOR_REDUCED,
+                    reason: "procfs_poll_only".into(),
+                    baseline: true,
+                },
             ],
-            sensor_gaps_all_baseline: true,
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Standalone {
             profile: InstallProfile::Protected,
@@ -1017,8 +1065,12 @@ mod tests {
             updater: SubsystemRunState::Stopped,
             uplink_health: UplinkHealthKind::Standalone,
             daemon_version: Some("0.1.0".into()),
-            sensor_gaps: vec!["macos-tier1:reduced:endpoint_security_not_attached".into()],
-            sensor_gaps_all_baseline: true,
+            sensor_gaps: vec![crate::sensor_coverage::SensorGap {
+                source: "macos-tier1".into(),
+                condition: grdr_schema::health::SENSOR_REDUCED,
+                reason: "endpoint_security_not_attached".into(),
+                baseline: true,
+            }],
         };
         let stopped_ctx = DoctorProbeContext {
             daemon_result: &stopped_engine,
@@ -1042,8 +1094,12 @@ mod tests {
             updater: SubsystemRunState::Stopped,
             uplink_health: UplinkHealthKind::Standalone,
             daemon_version: Some("0.1.0".into()),
-            sensor_gaps: vec!["linux-ebpf:unavailable:kernel_object_failed".into()],
-            sensor_gaps_all_baseline: false,
+            sensor_gaps: vec![crate::sensor_coverage::SensorGap {
+                source: "linux-ebpf".into(),
+                condition: grdr_schema::health::SENSOR_UNAVAILABLE,
+                reason: "kernel_object_failed".into(),
+                baseline: false,
+            }],
         };
         let fault_ctx = DoctorProbeContext {
             daemon_result: &kernel_fail,
@@ -1135,7 +1191,6 @@ mod tests {
             uplink_health: UplinkHealthKind::Standalone,
             daemon_version: Some("0.1.0".into()),
             sensor_gaps: Vec::new(),
-            sensor_gaps_all_baseline: true,
         };
         let enrolment = EnrolmentLoadResult::Loaded(DeviceLifecycleState::Enrolling {
             server_url: "https://127.0.0.1:8443".into(),

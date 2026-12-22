@@ -6,74 +6,9 @@
 
 use grdr_model::FindingSeverity;
 use grdr_model::log_safe::sanitize_log_fragment;
+pub use grdr_schema::health::SensorReasonCode;
+use grdr_schema::health::{HealthCode, SENSOR_REDUCED, SENSOR_UNAVAILABLE};
 use serde::Serialize;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SensorReasonCode {
-    #[cfg(target_os = "linux")]
-    RingBufferNotAttached,
-    #[cfg(target_os = "linux")]
-    ProcfsPollOnly,
-    #[cfg(target_os = "linux")]
-    LimitsUnavailable,
-    #[cfg(target_os = "linux")]
-    KernelObjectFailed,
-    #[cfg(target_os = "linux")]
-    KernelProgramsSkipped,
-    #[cfg(target_os = "linux")]
-    BpfLsmInactive,
-    #[cfg(target_os = "linux")]
-    RingBufferDrops,
-    #[cfg(target_os = "linux")]
-    SelfProtectionUnavailable,
-    #[cfg(target_os = "linux")]
-    FanotifyFailed,
-    #[cfg(target_os = "linux")]
-    FanotifyPidsUnmapped,
-    #[cfg(target_os = "linux")]
-    DnsFrontFailed,
-    #[cfg(target_os = "linux")]
-    CriListingFailed,
-    #[cfg(target_os = "linux")]
-    SessionCgroupMarkFailed,
-    #[cfg(target_os = "linux")]
-    SeccheckFrontFailed,
-    #[cfg(target_os = "linux")]
-    SeccheckDrops,
-    #[cfg(target_os = "linux")]
-    SeccheckUnattributed,
-    #[cfg(target_os = "linux")]
-    SeccheckUnconnected,
-    #[cfg(target_os = "linux")]
-    NotStartedObserveMode,
-    #[cfg(any(target_os = "macos", test))]
-    EndpointSecurityNotAttached,
-    #[cfg(any(target_os = "macos", test))]
-    EndpointSecurityAbiMismatch,
-    #[cfg(any(target_os = "macos", test))]
-    EndpointSecurityDegraded,
-    #[cfg(target_os = "windows")]
-    EtwProvidersFailed,
-    #[cfg(target_os = "windows")]
-    EtwSessionDegraded,
-    #[cfg(target_os = "windows")]
-    EtwSessionNotRunning,
-    #[cfg(target_os = "windows")]
-    EtwStartFailed,
-    #[cfg(target_os = "windows")]
-    WslHostStartFailed,
-    #[cfg(target_os = "windows")]
-    WslGuestMissing,
-    #[cfg(target_os = "windows")]
-    WslGuestEventsDropped,
-    #[cfg(target_os = "windows")]
-    WslGuestRefused,
-    PollFailed,
-    DispatchFailed,
-    #[cfg(unix)]
-    AdoptedListenerPathMismatch,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SensorReason {
@@ -89,7 +24,7 @@ impl Serialize for SensorReason {
         let mut out = serializer.serialize_struct("SensorReason", 3)?;
         out.serialize_field("code", &self.code)?;
         out.serialize_field("detail", &self.detail)?;
-        out.serialize_field("baseline", &self.code.is_baseline_gap())?;
+        out.serialize_field("baseline", &is_baseline_gap(self.code))?;
         out.end()
     }
 }
@@ -108,121 +43,46 @@ pub struct SensorReport {
     pub coverage: SensorCoverage,
 }
 
-impl SensorReasonCode {
-    /// Whether this gap is expected on a healthy machine without the optional tier-1 sensor
-    /// path, so `grdr doctor` reports it as an advisory instead of a failure. Every code is
-    /// classified here, so adding one is a compile error until it is.
-    #[must_use]
-    pub const fn is_baseline_gap(self) -> bool {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::RingBufferNotAttached | Self::ProcfsPollOnly => true,
-            #[cfg(any(target_os = "macos", test))]
-            Self::EndpointSecurityNotAttached => true,
-            #[cfg(any(target_os = "macos", test))]
-            Self::EndpointSecurityAbiMismatch | Self::EndpointSecurityDegraded => false,
-            #[cfg(target_os = "windows")]
-            Self::EtwSessionDegraded => true,
-            #[cfg(target_os = "linux")]
-            Self::LimitsUnavailable
-            | Self::KernelObjectFailed
-            | Self::KernelProgramsSkipped
-            | Self::BpfLsmInactive
-            | Self::RingBufferDrops
-            | Self::SelfProtectionUnavailable
-            | Self::FanotifyFailed
-            | Self::FanotifyPidsUnmapped
-            | Self::DnsFrontFailed
-            | Self::CriListingFailed
-            | Self::SessionCgroupMarkFailed
-            | Self::SeccheckFrontFailed
-            | Self::SeccheckDrops
-            | Self::SeccheckUnattributed
-            | Self::SeccheckUnconnected
-            | Self::NotStartedObserveMode => false,
-            #[cfg(target_os = "windows")]
-            Self::EtwProvidersFailed
-            | Self::EtwSessionNotRunning
-            | Self::EtwStartFailed
-            | Self::WslHostStartFailed
-            | Self::WslGuestMissing
-            | Self::WslGuestEventsDropped
-            | Self::WslGuestRefused => false,
-            Self::PollFailed | Self::DispatchFailed => false,
-            #[cfg(unix)]
-            Self::AdoptedListenerPathMismatch => false,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::RingBufferNotAttached => "ring_buffer_not_attached",
-            #[cfg(target_os = "linux")]
-            Self::ProcfsPollOnly => "procfs_poll_only",
-            #[cfg(target_os = "linux")]
-            Self::LimitsUnavailable => "limits_unavailable",
-            #[cfg(target_os = "linux")]
-            Self::KernelObjectFailed => "kernel_object_failed",
-            #[cfg(target_os = "linux")]
-            Self::KernelProgramsSkipped => "kernel_programs_skipped",
-            #[cfg(target_os = "linux")]
-            Self::BpfLsmInactive => "bpf_lsm_inactive",
-            #[cfg(target_os = "linux")]
-            Self::RingBufferDrops => "ring_buffer_drops",
-            #[cfg(target_os = "linux")]
-            Self::SelfProtectionUnavailable => "self_protection_unavailable",
-            #[cfg(target_os = "linux")]
-            Self::FanotifyFailed => "fanotify_failed",
-            #[cfg(target_os = "linux")]
-            Self::FanotifyPidsUnmapped => "fanotify_pids_unmapped",
-            #[cfg(target_os = "linux")]
-            Self::DnsFrontFailed => "dns_front_failed",
-            #[cfg(target_os = "linux")]
-            Self::CriListingFailed => "cri_listing_failed",
-            #[cfg(target_os = "linux")]
-            Self::SessionCgroupMarkFailed => "session_cgroup_mark_failed",
-            #[cfg(target_os = "linux")]
-            Self::SeccheckFrontFailed => "seccheck_front_failed",
-            #[cfg(target_os = "linux")]
-            Self::SeccheckDrops => "seccheck_drops",
-            #[cfg(target_os = "linux")]
-            Self::SeccheckUnattributed => "seccheck_unattributed",
-            #[cfg(target_os = "linux")]
-            Self::SeccheckUnconnected => "seccheck_unconnected",
-            #[cfg(target_os = "linux")]
-            Self::NotStartedObserveMode => "not_started_observe_mode",
-            #[cfg(any(target_os = "macos", test))]
-            Self::EndpointSecurityNotAttached => "endpoint_security_not_attached",
-            #[cfg(any(target_os = "macos", test))]
-            Self::EndpointSecurityAbiMismatch => "endpoint_security_abi_mismatch",
-            #[cfg(any(target_os = "macos", test))]
-            Self::EndpointSecurityDegraded => "endpoint_security_degraded",
-            #[cfg(target_os = "windows")]
-            Self::EtwProvidersFailed => "etw_providers_failed",
-            #[cfg(target_os = "windows")]
-            Self::EtwSessionDegraded => "etw_session_degraded",
-            #[cfg(target_os = "windows")]
-            Self::EtwSessionNotRunning => "etw_session_not_running",
-            #[cfg(target_os = "windows")]
-            Self::EtwStartFailed => "etw_start_failed",
-            #[cfg(target_os = "windows")]
-            Self::WslHostStartFailed => "wsl_host_start_failed",
-            #[cfg(target_os = "windows")]
-            Self::WslGuestMissing => "wsl_guest_missing",
-            #[cfg(target_os = "windows")]
-            Self::WslGuestEventsDropped => "wsl_guest_events_dropped",
-            #[cfg(target_os = "windows")]
-            Self::WslGuestRefused => "wsl_guest_refused",
-            Self::PollFailed => "poll_failed",
-            Self::DispatchFailed => "dispatch_failed",
-            #[cfg(unix)]
-            Self::AdoptedListenerPathMismatch => "adopted_listener_path_mismatch",
-        }
+/// Whether this gap is expected on a healthy machine without the optional tier-1 sensor
+/// path, so `grdr doctor` reports it as an advisory instead of a failure. Every code is
+/// classified here, so adding one is a compile error until it is.
+#[must_use]
+pub const fn is_baseline_gap(code: SensorReasonCode) -> bool {
+    match code {
+        SensorReasonCode::RingBufferNotAttached
+        | SensorReasonCode::ProcfsPollOnly
+        | SensorReasonCode::EndpointSecurityNotAttached
+        | SensorReasonCode::EtwSessionDegraded => true,
+        SensorReasonCode::AdoptedListenerPathMismatch
+        | SensorReasonCode::BpfLsmInactive
+        | SensorReasonCode::CriListingFailed
+        | SensorReasonCode::DispatchFailed
+        | SensorReasonCode::DnsFrontFailed
+        | SensorReasonCode::EndpointSecurityAbiMismatch
+        | SensorReasonCode::EndpointSecurityDegraded
+        | SensorReasonCode::EtwProvidersFailed
+        | SensorReasonCode::EtwSessionNotRunning
+        | SensorReasonCode::EtwStartFailed
+        | SensorReasonCode::FanotifyFailed
+        | SensorReasonCode::FanotifyPidsUnmapped
+        | SensorReasonCode::KernelObjectFailed
+        | SensorReasonCode::KernelProgramsSkipped
+        | SensorReasonCode::LimitsUnavailable
+        | SensorReasonCode::NotStartedObserveMode
+        | SensorReasonCode::PollFailed
+        | SensorReasonCode::RingBufferDrops
+        | SensorReasonCode::SeccheckDrops
+        | SensorReasonCode::SeccheckFrontFailed
+        | SensorReasonCode::SeccheckUnattributed
+        | SensorReasonCode::SeccheckUnconnected
+        | SensorReasonCode::SelfProtectionUnavailable
+        | SensorReasonCode::SessionCgroupMarkFailed
+        | SensorReasonCode::WslGuestEventsDropped
+        | SensorReasonCode::WslGuestMissing
+        | SensorReasonCode::WslGuestRefused
+        | SensorReasonCode::WslHostStartFailed => false,
     }
 }
-
 impl SensorReason {
     #[must_use]
     pub fn new(code: SensorReasonCode) -> Self {
@@ -253,12 +113,13 @@ impl SensorCoverage {
         }
     }
 
+    /// The registered health condition for coverage below full, `None` at full coverage.
     #[must_use]
-    pub const fn label(&self) -> &'static str {
+    pub const fn health_code(&self) -> Option<HealthCode> {
         match self {
-            Self::Full => "full",
-            Self::Reduced(_) => "reduced",
-            Self::Unavailable(_) => "unavailable",
+            Self::Full => None,
+            Self::Reduced(_) => Some(SENSOR_REDUCED),
+            Self::Unavailable(_) => Some(SENSOR_UNAVAILABLE),
         }
     }
 
@@ -285,14 +146,8 @@ impl SensorReport {
     #[must_use]
     pub fn same_condition(&self, other: &Self) -> bool {
         self.source == other.source
-            && self.coverage.label() == other.coverage.label()
+            && self.coverage.health_code() == other.coverage.health_code()
             && self.coverage.reason().map(|r| r.code) == other.coverage.reason().map(|r| r.code)
-    }
-
-    /// Stable health code for this report, for example `sensor-unavailable`.
-    #[must_use]
-    pub fn health_code(&self) -> String {
-        format!("sensor-{}", self.coverage.label())
     }
 }
 
@@ -300,14 +155,14 @@ impl SensorReport {
 #[must_use]
 pub fn degraded_reason(reports: &[SensorReport]) -> Option<String> {
     reports.iter().find_map(|report| {
-        report.coverage.reason().map(|reason| {
-            format!(
-                "{}:{}:{}",
-                report.health_code(),
-                report.source,
-                reason.code.as_str()
-            )
-        })
+        let code = report.coverage.health_code()?;
+        let reason = report.coverage.reason()?;
+        Some(format!(
+            "{}:{}:{}",
+            code.as_str(),
+            report.source,
+            reason.code.as_str()
+        ))
     })
 }
 
@@ -390,13 +245,16 @@ mod tests {
         let reason = SensorReason::new(SensorReasonCode::PollFailed);
         let json = serde_json::to_value(&reason).expect("serialize");
         assert_eq!(json["baseline"], false);
-        assert!(!SensorReasonCode::DispatchFailed.is_baseline_gap());
-        #[cfg(target_os = "linux")]
-        assert!(SensorReasonCode::RingBufferNotAttached.is_baseline_gap());
-        assert!(SensorReasonCode::EndpointSecurityNotAttached.is_baseline_gap());
-        assert!(!SensorReasonCode::EndpointSecurityAbiMismatch.is_baseline_gap());
-        assert!(!SensorReasonCode::EndpointSecurityDegraded.is_baseline_gap());
-        #[cfg(target_os = "windows")]
-        assert!(SensorReasonCode::EtwSessionDegraded.is_baseline_gap());
+        assert!(!is_baseline_gap(SensorReasonCode::DispatchFailed));
+        assert!(is_baseline_gap(SensorReasonCode::RingBufferNotAttached));
+        assert!(is_baseline_gap(SensorReasonCode::ProcfsPollOnly));
+        assert!(is_baseline_gap(
+            SensorReasonCode::EndpointSecurityNotAttached
+        ));
+        assert!(!is_baseline_gap(
+            SensorReasonCode::EndpointSecurityAbiMismatch
+        ));
+        assert!(!is_baseline_gap(SensorReasonCode::EndpointSecurityDegraded));
+        assert!(is_baseline_gap(SensorReasonCode::EtwSessionDegraded));
     }
 }

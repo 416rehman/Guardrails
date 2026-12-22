@@ -17,6 +17,7 @@ use serde::Serialize;
 
 use crate::egress::{EgressDestination, NetworkMode};
 use crate::enrol_install_status::InstallApplyRecord;
+use crate::sensor_coverage::SensorGap;
 use crate::version::{
     ComponentVersionEntry, LocalInstallConfig, PackDigestSummary, UpdateAuthorityKind,
     VersionReport,
@@ -120,9 +121,7 @@ pub enum DaemonProbeResult {
         uplink_health: UplinkHealthKind,
         #[serde(skip_serializing_if = "Option::is_none")]
         daemon_version: Option<String>,
-        sensor_gaps: Vec<String>,
-        /// Every gap in `sensor_gaps` is marked baseline in the daemon's status.
-        sensor_gaps_all_baseline: bool,
+        sensor_gaps: Vec<SensorGap>,
     },
     Unreachable {
         detail: String,

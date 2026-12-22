@@ -726,6 +726,7 @@ fn run_rfc9421_and_response_key_cert_tests() -> TestResult {
         FleetTrustAnchor {
             deployment_id: "dep-alpha".to_string(),
             fleet_public_keys: fleet_keys,
+            deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
         },
         now_s,
         0,

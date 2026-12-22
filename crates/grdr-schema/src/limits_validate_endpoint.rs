@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use crate::limits_attribution::validate_attribution;
 use crate::limits_mcp::validate_mcp;
 use crate::limits_proxy_mitm::validate_proxy_mitm;
 use crate::limits_types::{EndpointLimits, LimitsError};
@@ -9,6 +10,7 @@ use crate::limits_validate_enrolment::validate_enrolment;
 use crate::limits_validate_windows::validate_windows_sensor;
 
 pub(crate) fn validate_endpoint(ep: &EndpointLimits) -> Result<(), LimitsError> {
+    validate_attribution(&ep.attribution)?;
     validate_mcp(&ep.mcp)?;
     crate::limits_session::validate_session(&ep.session)?;
     validate_proxy_mitm(&ep.proxy_mitm)?;

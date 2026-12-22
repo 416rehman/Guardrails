@@ -18,6 +18,7 @@ use crate::brand::{
 use crate::doctor::model::{
     DaemonProbePort, DaemonProbeResult, SubsystemRunState, UplinkHealthKind,
 };
+use crate::sensor_coverage::gaps_from_details;
 use crate::status::{compute_deadlines, connect_and_open, query_local_command};
 
 pub struct SystemDaemonProbe;
@@ -78,7 +79,7 @@ fn probe_daemon_ipc(
                 .map(str::trim)
                 .filter(|version| !version.is_empty())
                 .map(str::to_owned);
-            let (sensor_gaps, sensor_gaps_all_baseline) = extract_sensor_gaps(&details);
+            let sensor_gaps = gaps_from_details(&details);
 
             if endpoint_override.is_none()
                 && let Err(err) = probe_decide_listener(wire_profile, timeout_ms)
@@ -105,7 +106,6 @@ fn probe_daemon_ipc(
                 uplink_health,
                 daemon_version,
                 sensor_gaps,
-                sensor_gaps_all_baseline,
             }
         }
         Ok(resp) => DaemonProbeResult::Refused {
@@ -168,77 +168,5 @@ fn parse_uplink_health(details: &serde_json::Value) -> UplinkHealthKind {
         Some("degraded" | "stale" | "retrying" | "spooling") => UplinkHealthKind::Degraded,
         Some("disconnected" | "offline" | "error") => UplinkHealthKind::Disconnected,
         _ => UplinkHealthKind::Unknown,
-    }
-}
-
-/// The sensors below full coverage as `<source>:<state>[:<code>]`, and whether the daemon marked
-/// every one of them a baseline gap.
-fn extract_sensor_gaps(details: &serde_json::Value) -> (Vec<String>, bool) {
-    let Some(sensors) = details.get("sensors").and_then(|v| v.as_array()) else {
-        return (Vec::new(), true);
-    };
-    let mut gaps = Vec::new();
-    let mut all_baseline = true;
-    for sensor in sensors {
-        let state = sensor
-            .pointer("/coverage/state")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if matches!(state, "unavailable" | "reduced") {
-            let name = sensor
-                .get("source")
-                .or_else(|| sensor.get("name"))
-                .or_else(|| sensor.get("sensor"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("sensor");
-            all_baseline &= sensor
-                .pointer("/coverage/reason/baseline")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            let code = sensor
-                .pointer("/coverage/reason/code")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty());
-            match code {
-                Some(reason_code) => gaps.push(format!("{name}:{state}:{reason_code}")),
-                None => gaps.push(format!("{name}:{state}")),
-            }
-        }
-    }
-    (gaps, all_baseline)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::extract_sensor_gaps;
-
-    fn sensor(source: &str, state: &str, code: &str, baseline: bool) -> serde_json::Value {
-        serde_json::json!({
-            "source": source,
-            "coverage": {"state": state, "reason": {"code": code, "detail": "", "baseline": baseline}},
-        })
-    }
-
-    #[test]
-    fn a_gap_is_baseline_only_when_the_daemon_marks_it_so() {
-        let marked = serde_json::json!({"sensors": [
-            sensor("linux-ebpf", "unavailable", "ring_buffer_not_attached", true),
-        ]});
-        assert_eq!(
-            extract_sensor_gaps(&marked),
-            (
-                vec!["linux-ebpf:unavailable:ring_buffer_not_attached".to_owned()],
-                true
-            )
-        );
-        let unmarked = serde_json::json!({"sensors": [
-            sensor("linux-ebpf", "unavailable", "ring_buffer_not_attached", true),
-            sensor("linux-ebpf", "reduced", "a_future_code", false),
-        ]});
-        assert!(!extract_sensor_gaps(&unmarked).1);
-        let old_daemon = serde_json::json!({"sensors": [
-            {"source": "s", "coverage": {"state": "reduced", "reason": {"code": "procfs_poll_only"}}},
-        ]});
-        assert!(!extract_sensor_gaps(&old_daemon).1);
     }
 }

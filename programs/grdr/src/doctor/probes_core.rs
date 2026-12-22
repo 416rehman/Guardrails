@@ -7,6 +7,7 @@
 
 use grdr_agents::{AgentCatalogue, HookDialectTable, HookFormatState, HookHealthState};
 use grdr_model::InstallProfile;
+use grdr_ui_model::detect_locale;
 use grdr_wire::install_descriptor::InstallMethod;
 
 use crate::doctor::codes::{
@@ -22,6 +23,8 @@ use crate::doctor::model::{
     DoctorSectionDetails, DoctorSectionReport, DoctorSectionState, ServiceManagerKind,
     ServiceProbeResult, SubsystemRunState, tamper_grade_for_profile, tamper_grade_label,
 };
+
+use crate::sensor_coverage::SensorGap;
 
 pub fn probe_service(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
     let requirement = match ctx.requested_profile {
@@ -163,22 +166,22 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
             uplink,
             updater,
             sensor_gaps,
-            sensor_gaps_all_baseline,
             ..
         } => {
             let has_degraded = !degraded_reason.trim().is_empty()
                 || *engine == SubsystemRunState::Stopped
                 || !sensor_gaps.is_empty();
             if has_degraded {
+                let locale = detect_locale();
                 if *engine == SubsystemRunState::Running
-                    && is_baseline_tier1_sensor_only(
-                        degraded_reason,
-                        sensor_gaps,
-                        *sensor_gaps_all_baseline,
-                    )
+                    && is_baseline_tier1_sensor_only(degraded_reason, sensor_gaps)
                 {
                     let detail = if !sensor_gaps.is_empty() {
-                        sensor_gaps.join(", ")
+                        sensor_gaps
+                            .iter()
+                            .map(|gap| gap.summary(locale))
+                            .collect::<Vec<_>>()
+                            .join("; ")
                     } else {
                         degraded_reason.trim().to_owned()
                     };
@@ -202,8 +205,13 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                     if !degraded_reason.trim().is_empty() {
                         problems.push(format!("degraded: {}", degraded_reason.trim()));
                     }
-                    if !sensor_gaps.is_empty() {
-                        problems.push(format!("sensor coverage gaps ({})", sensor_gaps.len()));
+                    let mut fix = vec![
+                        "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
+                            .to_owned(),
+                    ];
+                    for gap in sensor_gaps {
+                        problems.push(gap.summary(locale));
+                        fix.push(gap.fix(locale));
                     }
                     (
                         DoctorSectionState::Fail,
@@ -212,10 +220,7 @@ pub fn probe_daemon(ctx: &DoctorProbeContext<'_>) -> DoctorSectionReport {
                             "Daemon (pid {pid}) is reachable over {profile_label} IPC but degraded: {}.",
                             problems.join("; ")
                         ),
-                        Some(
-                            "Run `grdr status` and inspect daemon logs to resolve the degraded subsystem."
-                                .to_owned(),
-                        ),
+                        Some(fix.join(" ")),
                     )
                 }
             } else {
@@ -487,13 +492,9 @@ const SENSOR_REASON_PREFIX: &str = "sensor-";
 
 /// Whether the daemon's degradation is nothing but baseline sensor gaps. The daemon marks each
 /// gap `baseline` in its status; a reason that did not come from a sensor is always a fault.
-fn is_baseline_tier1_sensor_only(
-    degraded_reason: &str,
-    sensor_gaps: &[String],
-    gaps_all_baseline: bool,
-) -> bool {
+fn is_baseline_tier1_sensor_only(degraded_reason: &str, sensor_gaps: &[SensorGap]) -> bool {
     let reason = degraded_reason.trim();
     let from_sensors =
         reason.is_empty() || (reason.starts_with(SENSOR_REASON_PREFIX) && !sensor_gaps.is_empty());
-    from_sensors && gaps_all_baseline
+    from_sensors && sensor_gaps.iter().all(|gap| gap.baseline)
 }
