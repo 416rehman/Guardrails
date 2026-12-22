@@ -31,6 +31,7 @@ use super::runtime::{api_denied, tenant_for_trust_domain, tenant_trust_domain};
 use super::trust_anchors::WorkloadTrustAnchor;
 use super::types::{
     EnrolmentOrigin, FedError, FederationRuntime, FederationState, KeyProtectionGrade,
+    public_fleet_key_error,
 };
 
 const AUDIT_ADMITTED: &str = "connect.enrol.workload_oidc.admitted";
@@ -140,6 +141,9 @@ pub async fn enrol_workload_oidc(
             .await);
         }
     };
+    st.app
+        .fleet_signer()
+        .map_err(|_| public_fleet_key_error())?;
     let Some(rule) = rule else {
         return Err(refuse_join(
             &st,
