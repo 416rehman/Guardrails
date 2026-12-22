@@ -393,6 +393,7 @@ pub struct ServerLimits {
     pub live_stream: ServerLiveStreamLimits,
     pub outbox: ServerOutboxLimits,
     pub integrations: ServerIntegrationsLimits,
+    pub judge: crate::limits_judge::ServerJudgeLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

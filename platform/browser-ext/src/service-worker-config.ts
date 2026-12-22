@@ -13,6 +13,7 @@ import type {
   DecisionLedgerEntry,
   ManagedExtensionConfig,
   ProfileCoverage,
+  SyncedOrgPolicy,
   WebMcpToolEntry,
 } from "./types.js";
 
@@ -59,6 +60,11 @@ export interface ExtensionApiSurface {
         ) => boolean | void,
       ) => void;
     };
+  };
+  alarms?: {
+    create: (name: string, info: { when: number }) => void | Promise<void>;
+    clear: (name: string) => void | Promise<boolean>;
+    onAlarm?: { addListener: (listener: (alarm: { name: string }) => void) => void };
   };
   identity?: {
     getProfileUserInfo?: (details: { accountStatus: "ANY" }) => Promise<{ email?: string }>;
@@ -142,7 +148,10 @@ export function sanitizeTenantRestrictions(raw: unknown): Record<string, string[
   return clean;
 }
 
-export function parseManagedConfig(raw: Record<string, unknown>): ManagedExtensionConfig {
+export function parseManagedConfig(
+  raw: Record<string, unknown>,
+  organisationPolicy: SyncedOrgPolicy | null = null,
+): ManagedExtensionConfig {
   const organizationId = typeof raw.organizationId === "string" ? raw.organizationId.trim() : "";
   const serverOrigin = typeof raw.serverOrigin === "string" ? raw.serverOrigin.trim() : "";
   const identity = organizationId && serverOrigin
@@ -154,7 +163,7 @@ export function parseManagedConfig(raw: Record<string, unknown>): ManagedExtensi
     organizationDomain: typeof raw.organizationDomain === "string"
       ? raw.organizationDomain.trim().toLowerCase()
       : "",
-    failClosedOnDegraded: raw.failClosedOnDegraded === true,
+    ...resolveFailClosed(raw.failClosedOnDegraded, organisationPolicy),
     blockAnonymousSessions: typeof raw.blockAnonymousSessions === "boolean"
       ? raw.blockAnonymousSessions
       : identity.kind === "configured",
@@ -163,13 +172,41 @@ export function parseManagedConfig(raw: Record<string, unknown>): ManagedExtensi
   };
 }
 
-export async function readManagedConfig(api: ExtensionApiSurface | null): Promise<ManagedExtensionConfig> {
+/** An explicit managed setting wins; otherwise the policy the host last reported; otherwise off. */
+function resolveFailClosed(
+  managed: unknown,
+  organisationPolicy: SyncedOrgPolicy | null,
+): Pick<ManagedExtensionConfig, "failClosedOnDegraded" | "failClosedSource"> {
+  if (typeof managed === "boolean") {
+    return { failClosedOnDegraded: managed, failClosedSource: "managed" };
+  }
+  if (typeof organisationPolicy?.failClosedOnDegraded === "boolean") {
+    return {
+      failClosedOnDegraded: organisationPolicy.failClosedOnDegraded,
+      failClosedSource: "organisation-policy",
+    };
+  }
+  return { failClosedOnDegraded: false, failClosedSource: "default" };
+}
+
+export function applyOrganisationPolicy(
+  config: ManagedExtensionConfig,
+  organisationPolicy: SyncedOrgPolicy,
+): ManagedExtensionConfig {
+  if (config.failClosedSource === "managed") return config;
+  return { ...config, ...resolveFailClosed(undefined, organisationPolicy) };
+}
+
+export async function readManagedConfig(
+  api: ExtensionApiSurface | null,
+  organisationPolicy: SyncedOrgPolicy | null = null,
+): Promise<ManagedExtensionConfig> {
   try {
-    return parseManagedConfig(await api?.storage?.managed?.get(null) ?? {});
+    return parseManagedConfig(await api?.storage?.managed?.get(null) ?? {}, organisationPolicy);
   } catch (error) {
     // Firefox signals the absence of provisioning with a rejected read.
     if (error instanceof Error && error.message === "Managed storage manifest not found") {
-      return parseManagedConfig({});
+      return parseManagedConfig({}, organisationPolicy);
     }
     throw error;
   }

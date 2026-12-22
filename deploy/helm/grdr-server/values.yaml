@@ -1,5 +1,6 @@
 # Default values for grdr-server (docs/design/24 section 6, D-70).
-# Supply a non-zero immutable image.digest from release-manifest.json at install/render time.
+# The release stamps image.digest from release-manifest.json into the packaged chart. A chart
+# taken from the source tree has none: set image.digest to the digest of the release you install.
 
 global:
   imageRegistry: "ghcr.io/416rehman"
@@ -13,8 +14,15 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
-# Deployment profile: embedded | ha | distributed
-profile: "ha"
+# Deployment profile: embedded | ha | distributed. embedded keeps its state on a volume of its own
+# and needs no database; ha and distributed need PostgreSQL (storage.database.existingSecret).
+profile: "embedded"
+
+# Secret holding the server's credentials, one key each:
+#   api-token       Console sign-in
+#   enroll-token    the secret machines use to join
+#   operator-token  Operator plane sign-in (needed while operator.enabled is true)
+existingSecret: ""
 
 # Public Console origin. A configured Console ingress supplies its HTTPS origin when empty.
 publicUrl: ""
@@ -87,10 +95,8 @@ operator:
     enabled: false
     className: ""
     host: ""
-    allowCidrs:
-      - "10.0.0.0/8"
-      - "172.16.0.0/12"
-      - "192.168.0.0/16"
+    # Required when the Operator ingress is enabled: name the source networks or namespaces.
+    allowCidrs: []
     allowNamespaces: []
     proxyTlsExistingSecret: ""
     annotations: {}
@@ -100,7 +106,6 @@ operator:
   clientCA:
     existingSecret: ""
   tlsExistingSecret: ""
-  existingSecret: ""
 
 metrics:
   # Keep disabled until grdr-server exposes the --metrics-bind :9090 listener.
@@ -140,7 +145,6 @@ storage:
     existingSecret: ""
 
 secrets:
-  bootstrapExistingSecret: ""
   tlsExistingSecret: ""
   privateCAConfigMap: ""
   outboxExistingSecret: ""
@@ -159,11 +163,10 @@ autoscaling:
 networkPolicy:
   enabled: true
   allowIngressFromNamespaces: []
+  # Where the server may connect (PostgreSQL, NATS, the object store). Required for the ha and
+  # distributed profiles while the policy is enabled.
   allowEgressNamespaces: []
-  allowEgressCidrs:
-    - "10.0.0.0/8"
-    - "172.16.0.0/12"
-    - "192.168.0.0/16"
+  allowEgressCidrs: []
 
 resources:
   requests:

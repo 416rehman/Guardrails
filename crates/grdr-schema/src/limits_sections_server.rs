@@ -214,4 +214,8 @@ pub(crate) const SERVER_SECTIONS: &[(&str, &[&str])] = &[
             "identifier_max_chars",
         ],
     ),
+    (
+        crate::limits_judge::JUDGE_SECTION,
+        crate::limits_judge::JUDGE_KEYS,
+    ),
 ];

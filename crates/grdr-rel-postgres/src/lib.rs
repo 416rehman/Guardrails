@@ -21,6 +21,8 @@ mod outbox_suppression;
 pub mod pool;
 mod repos;
 mod repos_core;
+mod repos_judge_cache;
+mod repos_judge_cache_wire;
 mod repos_kv;
 mod repos_token_use;
 mod role_checks;
@@ -858,7 +860,7 @@ mod tests {
             .apply_schema(grdr_ports::SchemaApply::Additive)
             .unwrap();
         assert!(report.applied_now.is_empty());
-        assert_eq!(report.status.database_version, 8);
+        assert_eq!(report.status.database_version, 9);
         drop(store);
         let seen = srv.join().unwrap();
         assert!(seen.iter().any(|q| q.contains("pg_try_advisory_lock")));
@@ -946,7 +948,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(status.database_version, 8);
+        assert_eq!(status.database_version, 9);
 
         let err = inspect_postgres_runtime_schema(|sql| {
             if sql.contains("to_regclass('schema_migrations')") {
@@ -975,7 +977,7 @@ mod tests {
         })
         .unwrap();
         assert!(!checked_role_before_expand);
-        assert_eq!(empty.pending.len(), 8);
+        assert_eq!(empty.pending.len(), 9);
     }
 
     #[test]
@@ -1035,5 +1037,192 @@ mod tests {
         assert_eq!(store.trusted_clock_ms().unwrap(), Some(1_796_563_200_123));
         drop(store);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn judge_verdict_cache_passes_contract_and_enforces_strict_rls() {
+        let store = PostgresRelationalStore::connect(PostgresConfig::offline()).unwrap();
+        grdr_ports_testkit::assert_judge_cache_contract(&store).unwrap();
+
+        let sql = POSTGRES_MIGRATIONS
+            .iter()
+            .find(|m| m.step.version == grdr_ports::STEP_JUDGE_VERDICT_CACHE.version)
+            .expect("judge cache migration")
+            .sql;
+        assert!(sql.contains("ALTER TABLE judge_verdict_cache ENABLE ROW LEVEL SECURITY;"));
+        assert!(sql.contains("ALTER TABLE judge_verdict_cache FORCE ROW LEVEL SECURITY;"));
+        assert!(sql.contains("CHECK (status IN ('pending', 'resolved'))"));
+        assert!(sql.contains(
+            "CHECK (verdict IS NULL OR verdict IN ('benign', 'suspicious', 'malicious'))"
+        ));
+        assert!(sql.contains("CHECK (could_not_look_cause IS NULL)"));
+        assert!(sql.contains("content_digest ~ '^[0-9a-f]{64}$'"));
+        assert!(sql.contains("(organisation_id, status, last_used_at_ms DESC)"));
+        assert!(sql.contains("judge_verdict_cache_select_rls"));
+        assert!(sql.contains("judge_verdict_cache_insert_rls"));
+        assert!(sql.contains("judge_verdict_cache_update_rls"));
+        assert!(sql.contains("judge_verdict_cache_delete_rls"));
+        assert!(!sql.contains("grdr.orgs"));
+        assert!(!sql.contains("delegation_snapshot"));
+    }
+
+    #[test]
+    fn judge_verdict_cache_wire_tcp_sets_rls_and_exercises_all_seven_statements() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut len_buf = [0u8; 4];
+            sock.read_exact(&mut len_buf).unwrap();
+            let len = u32::from_be_bytes(len_buf) as usize;
+            let mut rest = vec![0u8; len.saturating_sub(4)];
+            sock.read_exact(&mut rest).unwrap();
+            send_auth_ok(&mut sock);
+            let mut rls_stmts = Vec::new();
+            let mut parse_sqls = Vec::new();
+            loop {
+                let (tag, body) = read_pg_frame(&mut sock);
+                match tag {
+                    b'Q' => {
+                        let sql = String::from_utf8_lossy(&body).into_owned();
+                        if sql.contains("SET LOCAL") {
+                            rls_stmts.push(sql.clone());
+                            send_cmd_complete(&mut sock, b"SET\0");
+                        } else if sql.contains("SELECT 1") {
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("COMMIT") {
+                            send_cmd_complete(&mut sock, b"COMMIT\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"OK\0");
+                        }
+                    }
+                    b'P' => {
+                        let sql = String::from_utf8_lossy(&body).into_owned();
+                        let (b_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(b_tag, b'B');
+                        let (e_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(e_tag, b'E');
+                        let (s_tag, _) = read_pg_frame(&mut sock);
+                        assert_eq!(s_tag, b'S');
+                        sock.write_all(&[b'1', 0, 0, 0, 4]).unwrap();
+                        sock.write_all(&[b'2', 0, 0, 0, 4]).unwrap();
+                        if sql.contains("RETURNING 1")
+                            && sql.contains("INSERT INTO judge_verdict_cache")
+                        {
+                            send_single_row(&mut sock, "1");
+                            send_cmd_complete(&mut sock, b"INSERT 0 1\0");
+                        } else if sql.contains("RETURNING 1")
+                            && sql.contains("DELETE FROM judge_verdict_cache")
+                        {
+                            send_single_row(&mut sock, "1");
+                            send_cmd_complete(&mut sock, b"DELETE 1\0");
+                        } else if sql.contains("count(*)::bigint::text") {
+                            send_single_row(&mut sock, "1");
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else if sql.contains("SELECT status, verdict, could_not_look_cause") {
+                            send_row(
+                                &mut sock,
+                                &[
+                                    "resolved",
+                                    "suspicious",
+                                    "",
+                                    "judge.suspicious",
+                                    "100",
+                                    "110",
+                                    "120",
+                                ],
+                            );
+                            send_cmd_complete(&mut sock, b"SELECT 1\0");
+                        } else {
+                            send_cmd_complete(&mut sock, b"OK\0");
+                        }
+                        parse_sqls.push(sql);
+                    }
+                    b'X' => break,
+                    other => panic!("unexpected frame tag {other}"),
+                }
+            }
+            (rls_stmts, parse_sqls)
+        });
+
+        let cfg = PostgresConfig::parse_dsn(&format!(
+            "postgres://grdr@{addr}/guardrails?sslmode=disable"
+        ))
+        .unwrap()
+        .with_transport_policy(grdr_ports::transport::BackendTransportPolicy::AdapterDefault);
+        let store = PostgresRelationalStore::connect(cfg).unwrap();
+        let ctx = grdr_ports::SingleCtx::new(grdr_ports::OrgId::new("org-wire-judge").unwrap());
+        let key = grdr_ports::JudgeCacheKey {
+            org_id: ctx.organisation_id().clone(),
+            purpose: grdr_ports::JudgePurpose::SkillVet,
+            content_digest: std::iter::repeat_n('a', 64).collect(),
+            prompt_pack_version: "1.0.0".into(),
+            model_id: "gpt-4o-2024-08-06".into(),
+        };
+        use grdr_ports::JudgeVerdictCacheRepo;
+        assert_eq!(
+            store.claim_pending(&ctx, &key, 100, 500, 10).unwrap(),
+            grdr_ports::JudgeCacheClaim::Acquired
+        );
+        store
+            .store_verdict(
+                &ctx,
+                &key,
+                &grdr_ports::JudgeVerdict::Suspicious,
+                "judge.suspicious",
+                110,
+                10,
+            )
+            .unwrap();
+        assert!(matches!(
+            store.get_verdict(&ctx, &key, 120).unwrap(),
+            grdr_ports::JudgeCacheLookup::Hit(_)
+        ));
+        assert_eq!(store.count_entries(&ctx).unwrap(), 1);
+        assert!(store.release_pending(&ctx, &key, 100).unwrap());
+        drop(store);
+
+        let (rls_stmts, parse_sqls) = server.join().unwrap();
+        assert!(
+            rls_stmts
+                .iter()
+                .any(|q| q.contains("SET LOCAL app.org_id = 'org-wire-judge'"))
+        );
+        assert!(
+            parse_sqls
+                .iter()
+                .any(|q| q.contains("DELETE FROM judge_verdict_cache")
+                    && q.contains("OFFSET $3::bigint"))
+        );
+        assert!(parse_sqls.iter().any(|q| {
+            q.contains("INSERT INTO judge_verdict_cache")
+                && q.contains("NULL::text, NULL::text, 'pending', $6::bigint, NULL::bigint")
+                && q.contains("RETURNING 1")
+        }));
+        assert!(
+            parse_sqls
+                .iter()
+                .any(|q| q.contains("SET last_used_at_ms = GREATEST"))
+        );
+        assert!(
+            parse_sqls
+                .iter()
+                .any(|q| q.contains("SELECT status, verdict, could_not_look_cause"))
+        );
+        assert!(
+            parse_sqls
+                .iter()
+                .any(|q| q.contains("count(*)::bigint::text"))
+        );
+        assert!(
+            parse_sqls.iter().any(
+                |q| q.contains("EXCLUDED.recorded_at_ms >= judge_verdict_cache.recorded_at_ms")
+            )
+        );
+        assert!(parse_sqls.iter().any(|q| {
+            q.contains("AND status = 'pending'")
+                && q.contains("AND started_at_ms = $6::bigint")
+                && q.contains("RETURNING 1")
+        }));
     }
 }

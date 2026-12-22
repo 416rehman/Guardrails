@@ -15,7 +15,7 @@
     "@grdr/kit": "workspace:*",
     "@grdr/tokens": "workspace:*",
     "@grdr/ui": "workspace:*",
-    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-query": "^5.108.8",
     "@tanstack/react-router": "^1.171.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
