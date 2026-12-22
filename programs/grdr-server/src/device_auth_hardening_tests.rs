@@ -432,6 +432,7 @@ async fn unenrolled_signed_checkin_returns_signed_404_that_verifies_for_enrolmen
     let anchor = FleetTrustAnchor {
         deployment_id: state.fleet_replies.deployment_id().to_owned(),
         fleet_public_keys,
+        deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
     };
     let now_s = Timestamp::now().as_second();
     let mut verifier = ResponseVerifier::new(anchor, now_s, 1_000);
