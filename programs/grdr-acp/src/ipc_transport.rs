@@ -30,8 +30,8 @@ pub(crate) type UnixPreFacts = Option<Vec<grdr_wire::endpoint::PathComponentFact
 pub(crate) struct UnixPreFacts;
 
 pub(crate) enum RoundError {
-    Unreachable(String),
-    FailClosed(String),
+    Unreachable(#[expect(dead_code, reason = "detail omitted from agent-facing receipts")] String),
+    FailClosed(#[expect(dead_code, reason = "detail omitted from agent-facing receipts")] String),
 }
 
 pub(crate) trait TimeoutConfigurableStream {

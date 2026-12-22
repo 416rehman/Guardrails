@@ -1130,7 +1130,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             json!({ "reference": "rcpt-alpha-neg-1" }),
         ),
     ] {
-        let tok = if rpc.ends_with("SetKillSwitch") {
+        let tok = if rpc.ends_with("SetKillSwitch") || rpc.ends_with("UpdateFinding") {
             BETA_RESPONDER_TOK
         } else {
             BETA_TOK
@@ -1190,7 +1190,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     .into_iter()
     .enumerate()
     {
-        let tok = if path == "/v1/kill-switch" {
+        let tok = if path == "/v1/kill-switch" || path.starts_with("/v1/findings/") {
             BETA_RESPONDER_TOK
         } else {
             BETA_TOK
@@ -1377,7 +1377,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
 
     let finding_updated = call(
         &app,
-        ALPHA_TOK,
+        ALPHA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
         serde_json::to_value(UpdateFindingRequest {
             id: "fnd-alpha-neg-1".into(),
@@ -1713,7 +1713,9 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
 
     use crate::device_auth_tests::{TestEndpoint, post, test_key};
 
-    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let state = AppState::init(StorageBackend::Memory, true)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = app_with(state.clone(), 1024 * 1024);
 
     let ep = TestEndpoint::named(&state, "alpha-owned-device");

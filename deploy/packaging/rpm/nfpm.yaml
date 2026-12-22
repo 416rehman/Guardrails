@@ -102,8 +102,23 @@ contents:
     dst: "/usr/lib/sysusers.d/grdr.conf"
     file_info:
       mode: 0644
+  - src: "deploy/packaging/browser-native-hosts/linux/grdr.browser.firefox.json"
+    dst: "/usr/lib/mozilla/native-messaging-hosts/grdr.browser.json"
+    file_info:
+      mode: 0644
+  - src: "deploy/packaging/browser-native-hosts/linux/grdr.browser.firefox.json"
+    dst: "/usr/lib64/mozilla/native-messaging-hosts/grdr.browser.json"
+    file_info:
+      mode: 0644
   - src: "deploy/release/tuf/1.root.json"
     dst: "/etc/grdr/project-root.json"
+    file_info:
+      owner: root
+      group: root
+      mode: 0644
+  - src: "deploy/packaging/install.toml"
+    dst: "/etc/grdr/install.toml"
+    type: config|noreplace
     file_info:
       owner: root
       group: root
