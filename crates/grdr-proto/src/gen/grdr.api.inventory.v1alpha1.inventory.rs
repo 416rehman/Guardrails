@@ -310,16 +310,6 @@ pub struct DeploymentKey {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub token_preview: ::buffa::alloc::string::String,
-    /// Assigned daemon install profile.
-    ///
-    /// Field 4: `install_profile`
-    #[serde(
-        rename = "installProfile",
-        alias = "install_profile",
-        with = "::buffa::json_helpers::proto_string",
-        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
-    )]
-    pub install_profile: ::buffa::alloc::string::String,
     /// Rollout wave name.
     ///
     /// Field 5: `wave`
@@ -409,6 +399,18 @@ pub struct DeploymentKey {
         deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
     pub readers: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    /// Install profile given to machines that join with this key.
+    ///
+    /// Field 14: `install_profile`
+    #[serde(
+        rename = "installProfile",
+        alias = "install_profile",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub install_profile: ::buffa::EnumValue<
+        super::super::super::common::v1alpha1::InstallProfile,
+    >,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -419,7 +421,6 @@ impl ::core::fmt::Debug for DeploymentKey {
             .field("id", &self.id)
             .field("label", &self.label)
             .field("token_preview", &self.token_preview)
-            .field("install_profile", &self.install_profile)
             .field("wave", &self.wave)
             .field("max_uses", &self.max_uses)
             .field("used_count", &self.used_count)
@@ -429,6 +430,7 @@ impl ::core::fmt::Debug for DeploymentKey {
             .field("created_by", &self.created_by)
             .field("requires_approval", &self.requires_approval)
             .field("readers", &self.readers)
+            .field("install_profile", &self.install_profile)
             .finish()
     }
 }
@@ -469,11 +471,6 @@ impl ::buffa::Message for DeploymentKey {
             size
                 += 1u64 + ::buffa::types::string_encoded_len(&self.token_preview) as u64;
         }
-        if !self.install_profile.is_empty() {
-            size
-                += 1u64
-                    + ::buffa::types::string_encoded_len(&self.install_profile) as u64;
-        }
         if !self.wave.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.wave) as u64;
         }
@@ -504,6 +501,12 @@ impl ::buffa::Message for DeploymentKey {
         for v in &self.readers {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        {
+            let val = self.install_profile.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -522,9 +525,6 @@ impl ::buffa::Message for DeploymentKey {
         }
         if !self.token_preview.is_empty() {
             ::buffa::types::put_string_field(3u32, &self.token_preview, buf);
-        }
-        if !self.install_profile.is_empty() {
-            ::buffa::types::put_string_field(4u32, &self.install_profile, buf);
         }
         if !self.wave.is_empty() {
             ::buffa::types::put_string_field(5u32, &self.wave, buf);
@@ -555,6 +555,12 @@ impl ::buffa::Message for DeploymentKey {
         }
         for v in &self.readers {
             ::buffa::types::put_string_field(13u32, v, buf);
+        }
+        {
+            let val = self.install_profile.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(14u32, val, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -589,13 +595,6 @@ impl ::buffa::Message for DeploymentKey {
                     ::buffa::encoding::WireType::LengthDelimited,
                 )?;
                 ::buffa::types::merge_string(&mut self.token_preview, buf)?;
-            }
-            4u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(&mut self.install_profile, buf)?;
             }
             5u32 => {
                 ::buffa::encoding::check_wire_type(
@@ -666,6 +665,15 @@ impl ::buffa::Message for DeploymentKey {
                 )?;
                 self.readers.push(__elem);
             }
+            14u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.install_profile = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -677,7 +685,6 @@ impl ::buffa::Message for DeploymentKey {
         self.id.clear();
         self.label.clear();
         self.token_preview.clear();
-        self.install_profile.clear();
         self.wave.clear();
         self.max_uses = 0u32;
         self.used_count = 0u32;
@@ -687,6 +694,7 @@ impl ::buffa::Message for DeploymentKey {
         self.created_by.clear();
         self.requires_approval = false;
         self.readers.clear();
+        self.install_profile = ::buffa::EnumValue::from(0);
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -8409,16 +8417,6 @@ pub struct CreateDeploymentKeyRequest {
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub wave: ::buffa::alloc::string::String,
-    /// Assigned install profile.
-    ///
-    /// Field 3: `install_profile`
-    #[serde(
-        rename = "installProfile",
-        alias = "install_profile",
-        with = "::buffa::json_helpers::proto_string",
-        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
-    )]
-    pub install_profile: ::buffa::alloc::string::String,
     /// Maximum permitted uses.
     ///
     /// Field 4: `max_uses`
@@ -8458,6 +8456,18 @@ pub struct CreateDeploymentKeyRequest {
         deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
     pub readers: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    /// Install profile for machines that join with this key; the server default applies when unspecified.
+    ///
+    /// Field 8: `install_profile`
+    #[serde(
+        rename = "installProfile",
+        alias = "install_profile",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub install_profile: ::buffa::EnumValue<
+        super::super::super::common::v1alpha1::InstallProfile,
+    >,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -8467,11 +8477,11 @@ impl ::core::fmt::Debug for CreateDeploymentKeyRequest {
         f.debug_struct("CreateDeploymentKeyRequest")
             .field("label", &self.label)
             .field("wave", &self.wave)
-            .field("install_profile", &self.install_profile)
             .field("max_uses", &self.max_uses)
             .field("ttl_days", &self.ttl_days)
             .field("requires_approval", &self.requires_approval)
             .field("readers", &self.readers)
+            .field("install_profile", &self.install_profile)
             .finish()
     }
 }
@@ -8508,11 +8518,6 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
         if !self.wave.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.wave) as u64;
         }
-        if !self.install_profile.is_empty() {
-            size
-                += 1u64
-                    + ::buffa::types::string_encoded_len(&self.install_profile) as u64;
-        }
         if self.max_uses != 0u32 {
             size += 1u64 + ::buffa::types::uint32_encoded_len(self.max_uses) as u64;
         }
@@ -8524,6 +8529,12 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
         }
         for v in &self.readers {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        {
+            let val = self.install_profile.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
@@ -8541,9 +8552,6 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
         if !self.wave.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.wave, buf);
         }
-        if !self.install_profile.is_empty() {
-            ::buffa::types::put_string_field(3u32, &self.install_profile, buf);
-        }
         if self.max_uses != 0u32 {
             ::buffa::types::put_uint32_field(4u32, self.max_uses, buf);
         }
@@ -8555,6 +8563,12 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
         }
         for v in &self.readers {
             ::buffa::types::put_string_field(7u32, v, buf);
+        }
+        {
+            let val = self.install_profile.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(8u32, val, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8582,13 +8596,6 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
                     ::buffa::encoding::WireType::LengthDelimited,
                 )?;
                 ::buffa::types::merge_string(&mut self.wave, buf)?;
-            }
-            3u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(&mut self.install_profile, buf)?;
             }
             4u32 => {
                 ::buffa::encoding::check_wire_type(
@@ -8622,6 +8629,15 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
                 )?;
                 self.readers.push(__elem);
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.install_profile = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8632,11 +8648,11 @@ impl ::buffa::Message for CreateDeploymentKeyRequest {
     fn clear(&mut self) {
         self.label.clear();
         self.wave.clear();
-        self.install_profile.clear();
         self.max_uses = 0u32;
         self.ttl_days = 0u32;
         self.requires_approval = false;
         self.readers.clear();
+        self.install_profile = ::buffa::EnumValue::from(0);
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -8672,12 +8688,12 @@ pub const __CREATE_DEPLOYMENT_KEY_REQUEST_JSON_ANY: ::buffa::type_registry::Json
 /// Response for CreateDeploymentKey.
 #[derive(Clone, PartialEq, Default)]
 #[derive(::serde::Serialize, ::serde::Deserialize)]
-#[serde(default)]
 pub struct CreateDeploymentKeyResponse {
     /// Created deployment key metadata.
     ///
     /// Field 1: `key`
     #[serde(
+        default,
         rename = "key",
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_unset_message_field"
     )]
@@ -8686,13 +8702,14 @@ pub struct CreateDeploymentKeyResponse {
     ///
     /// Field 2: `plaintext_token`
     #[serde(
+        default,
         rename = "plaintextToken",
         alias = "plaintext_token",
         with = "::buffa::json_helpers::proto_string",
         skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
     )]
     pub plaintext_token: ::buffa::alloc::string::String,
-    #[serde(skip)]
+    #[serde(default, skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8700,8 +8717,13 @@ impl ::core::fmt::Debug for CreateDeploymentKeyResponse {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("CreateDeploymentKeyResponse")
             .field("key", &self.key)
-            .field("plaintext_token", &self.plaintext_token)
+            .field("plaintext_token", &::core::format_args!("[REDACTED]"))
             .finish()
+    }
+}
+impl ::core::ops::Drop for CreateDeploymentKeyResponse {
+    fn drop(&mut self) {
+        ::zeroize::Zeroize::zeroize(&mut self.plaintext_token);
     }
 }
 impl CreateDeploymentKeyResponse {

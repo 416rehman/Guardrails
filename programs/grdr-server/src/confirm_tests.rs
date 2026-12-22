@@ -411,7 +411,7 @@ async fn bare_confirm_header_is_refused_for_every_non_none_class_with_specific_g
             serde_json::to_value(CreateDeploymentKeyRequest {
                 label: "bare".into(),
                 wave: "w1".into(),
-                install_profile: "standard".into(),
+                install_profile: grdr_proto::common::InstallProfile::Protected.into(),
                 max_uses: 5,
                 ttl_days: 7,
                 requires_approval: false,
@@ -500,7 +500,7 @@ async fn consequence_and_propose_nonces_enforce_single_use_digest_principal_and_
     let key_req = CreateDeploymentKeyRequest {
         label: "Pilot SingleUse".into(),
         wave: "wave-1".into(),
-        install_profile: "standard".into(),
+        install_profile: grdr_proto::common::InstallProfile::Protected.into(),
         max_uses: 5,
         ttl_days: 7,
         requires_approval: false,
@@ -705,7 +705,7 @@ async fn typed_confirmation_enforces_server_expected_phrase_and_records_evidence
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Typed key".into(),
                 wave: String::new(),
-                install_profile: "standard".into(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
                 max_uses: 1,
                 ttl_days: 1,
                 requires_approval: false,
@@ -1632,7 +1632,7 @@ async fn quorum_preview_cross_plane_and_cross_tenant_nonces_enforce_isolation() 
     let create_key_bytes = serde_json::to_vec(&CreateDeploymentKeyRequest {
         label: "iso-test".into(),
         wave: "w1".into(),
-        install_profile: "standard".into(),
+        install_profile: grdr_proto::common::InstallProfile::Protected.into(),
         max_uses: 2,
         ttl_days: 7,
         requires_approval: false,
@@ -1711,7 +1711,7 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
     let key_bytes = serde_json::to_vec(&CreateDeploymentKeyRequest {
         label: "idem-key-abort".into(),
         wave: "w1".into(),
-        install_profile: "standard".into(),
+        install_profile: grdr_proto::common::InstallProfile::Protected.into(),
         max_uses: 3,
         ttl_days: 7,
         requires_approval: false,
@@ -1754,8 +1754,8 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
     .await;
     assert_eq!(st_ok, StatusCode::OK, "{body_ok}");
 
-    // Retrying with the same consumed nonce + same Idempotency-Key replays stored result.
-    let (st_replay, hdr_replay, body_replay) = send_raw(
+    // Retrying CreateDeploymentKey with the same Idempotency-Key refuses to replay its secret.
+    let (st_no_replay, hdr_no_replay, body_no_replay) = send_raw(
         &console,
         Method::POST,
         CREATE_KEY,
@@ -1767,6 +1767,54 @@ async fn connect_idempotency_aborts_confirmation_failures_and_replays_success() 
             (NONCE_HEADER, &key_nonce),
         ],
         key_bytes,
+    )
+    .await;
+    assert_eq!(
+        st_no_replay,
+        StatusCode::PRECONDITION_FAILED,
+        "{body_no_replay}"
+    );
+    assert_eq!(error_reason(&body_no_replay), "IDEMPOTENCY_REPLAY_REDACTED");
+    assert_eq!(hdr_no_replay.get("cache-control").unwrap(), "no-store");
+
+    // Retrying a replayable confirmation-gated RPC with the same consumed nonce + Idempotency-Key
+    // replays the stored result.
+    let hold_bytes = serde_json::to_vec(&CreateLegalHoldRequest {
+        matter_ref: "MATTER-IDEM-REPLAY".into(),
+        reason: "Idempotent replay check".into(),
+        pseudonym_or_session: "prn_replay_01".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let hold_preview = rpc_preview(&console, ADMIN_TOK, CREATE_HOLD, &hold_bytes).await;
+    let hold_nonce = hold_preview.nonce.unwrap();
+    let (st_hold_ok, _, body_hold_ok) = send_raw(
+        &console,
+        Method::POST,
+        CREATE_HOLD,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            ("idempotency-key", "connect-replay-consequence"),
+            (NONCE_HEADER, &hold_nonce),
+        ],
+        hold_bytes.clone(),
+    )
+    .await;
+    assert_eq!(st_hold_ok, StatusCode::OK, "{body_hold_ok}");
+    let (st_replay, hdr_replay, body_replay) = send_raw(
+        &console,
+        Method::POST,
+        CREATE_HOLD,
+        &[
+            ("authorization", &auth),
+            ("content-type", "application/json"),
+            ("connect-protocol-version", "1"),
+            ("idempotency-key", "connect-replay-consequence"),
+            (NONCE_HEADER, &hold_nonce),
+        ],
+        hold_bytes,
     )
     .await;
     assert_eq!(st_replay, StatusCode::OK, "{body_replay}");

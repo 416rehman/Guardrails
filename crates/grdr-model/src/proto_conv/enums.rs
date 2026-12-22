@@ -4,6 +4,7 @@
 use buffa::EnumValue;
 use grdr_proto::common as pb;
 
+use crate::error::CodedError;
 use crate::{
     ActionClass, ApprovalGrade, AssuranceLevel, BrowserDlpClass, ControlPoint, ControlStrength,
     DeploymentKeyStatus, GrantScope, IdentityMode, InstallProfile, IntegrationCategory,
@@ -225,6 +226,26 @@ pub fn proto_to_install_profile(val: EnumValue<pb::InstallProfile>) -> InstallPr
     match val.as_known() {
         Some(pb::InstallProfile::INSTALL_PROFILE_PROTECTED) => InstallProfile::Protected,
         _ => InstallProfile::User,
+    }
+}
+
+/// The profile a request names; `None` when it names none, so the server default applies.
+pub fn proto_to_requested_install_profile(
+    val: EnumValue<pb::InstallProfile>,
+) -> Result<Option<InstallProfile>, CodedError> {
+    match val {
+        EnumValue::Known(pb::InstallProfile::INSTALL_PROFILE_UNSPECIFIED) => Ok(None),
+        EnumValue::Known(pb::InstallProfile::INSTALL_PROFILE_USER) => {
+            Ok(Some(InstallProfile::User))
+        }
+        EnumValue::Known(pb::InstallProfile::INSTALL_PROFILE_PROTECTED) => {
+            Ok(Some(InstallProfile::Protected))
+        }
+        EnumValue::Unknown(raw) => Err(CodedError::new(
+            crate::error::CODE_INVALID_INPUT,
+            format!("Unknown install profile value {raw}."),
+            "Use user or protected.",
+        )),
     }
 }
 

@@ -857,6 +857,7 @@ jobs:
           ln -sf "$OPENAPI_FOLDER/protoc-gen-connect-openapi" target/tools/bin/protoc-gen-connect-openapi
           ln -sf "$BUFFA_FOLDER/protoc-gen-buffa" target/tools/bin/protoc-gen-buffa
           ln -sf "$BUFFA_PACKAGING_FOLDER/protoc-gen-buffa-packaging" target/tools/bin/protoc-gen-buffa-packaging
+          node --test scripts/dev/buffa-redact.test.mjs
           node --test scripts/dev/proto-gate.test.mjs
           node scripts/dev/proto-gate.mjs
 

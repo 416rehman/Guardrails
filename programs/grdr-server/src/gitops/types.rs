@@ -5,6 +5,8 @@ use grdr_model::eval::FourBucketSummary;
 use grdr_model::{ApprovalGrade, Mode, PolicyPack, RuleMatch, TrustedKeyInfo};
 use serde::{Deserialize, Serialize};
 
+pub use grdr_core::policy::ChangeEffect as DiffEffect;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PolicyChangeState {
@@ -46,14 +48,6 @@ pub enum ProposerKind {
     AgentSession,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiffEffect {
-    Narrowing,
-    Neutral,
-    Widening,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PolicyChangeOp {
@@ -78,6 +72,10 @@ pub enum PolicyChangeOp {
     },
     ReplacePackRules {
         pack_id: String,
+        packs: Vec<PolicyPack>,
+    },
+    /// Makes `packs` the organisation's packs: a pack missing from the list is removed.
+    ReplaceAllPacks {
         packs: Vec<PolicyPack>,
     },
 }

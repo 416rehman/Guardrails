@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { applyBuffaRedactions } from "./buffa-redact.mjs";
+
 // Switch `kind` to "tag" once the first release tag exists (docs/design/23 line 52).
 export const BREAKING_BASE = {
   kind: "branch",
@@ -101,6 +103,19 @@ export function runProtoGate(root = process.cwd(), deps = {}) {
     io,
   );
   if (genCode !== 0) return genCode;
+
+  if (genCfg.toolNames.includes("protoc-gen-buffa")) {
+    try {
+      applyBuffaRedactions(root, { check: false });
+    } catch (err) {
+      return failGate(
+        io,
+        CODES.generate,
+        `buffa-redact failed after buf generate: ${err.message}`,
+        "run `node scripts/dev/buffa-redact.mjs`",
+      );
+    }
+  }
 
   return checkGeneratedDrift(root, [...genCfg.outDirs, DESCRIPTOR_DIR_REL], deps, io);
 }

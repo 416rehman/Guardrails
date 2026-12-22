@@ -1051,7 +1051,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         &CreateDeploymentKeyRequest {
             label: "Finance Pilot".into(),
             wave: "wave-3".into(),
-            install_profile: "enforced".into(),
+            install_profile: grdr_proto::common::InstallProfile::Protected.into(),
             max_uses: 25,
             ttl_days: 30,
             requires_approval: false,
@@ -1061,7 +1061,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let key = created.key.into_option().unwrap();
+    let key = created.key.clone().into_option().unwrap();
     let (st, mdm): (_, RenderMdmConfigResponse) = rpc_post_json(
         &app,
         "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",

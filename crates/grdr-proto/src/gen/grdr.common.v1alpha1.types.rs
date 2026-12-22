@@ -1515,16 +1515,6 @@ pub struct ConfigSchemaOptions {
         deserialize_with = "::buffa::json_helpers::null_as_default"
     )]
     pub residency_zones: ::buffa::alloc::vec::Vec<ConfigOption>,
-    /// Deployment key profile options.
-    ///
-    /// Field 8: `deployment_key_profiles`
-    #[serde(
-        rename = "deploymentKeyProfiles",
-        alias = "deployment_key_profiles",
-        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_vec",
-        deserialize_with = "::buffa::json_helpers::null_as_default"
-    )]
-    pub deployment_key_profiles: ::buffa::alloc::vec::Vec<ConfigOption>,
     #[serde(skip)]
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
@@ -1539,7 +1529,6 @@ impl ::core::fmt::Debug for ConfigSchemaOptions {
             .field("retention_presets", &self.retention_presets)
             .field("release_channels", &self.release_channels)
             .field("residency_zones", &self.residency_zones)
-            .field("deployment_key_profiles", &self.deployment_key_profiles)
             .finish()
     }
 }
@@ -1626,14 +1615,6 @@ impl ::buffa::Message for ConfigSchemaOptions {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
-        for v in &self.deployment_key_profiles {
-            let __slot = __cache.reserve();
-            let inner_size = v.compute_size(__cache);
-            __cache.set(__slot, inner_size);
-            size
-                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
-                    + inner_size as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -1695,14 +1676,6 @@ impl ::buffa::Message for ConfigSchemaOptions {
         for v in &self.residency_zones {
             ::buffa::types::put_len_delimited_header(
                 7u32,
-                u64::from(__cache.consume_next()),
-                buf,
-            );
-            v.write_to(__cache, buf);
-        }
-        for v in &self.deployment_key_profiles {
-            ::buffa::types::put_len_delimited_header(
-                8u32,
                 u64::from(__cache.consume_next()),
                 buf,
             );
@@ -1805,18 +1778,6 @@ impl ::buffa::Message for ConfigSchemaOptions {
                 ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
                 self.residency_zones.push(elem);
             }
-            8u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                let mut elem = ::core::default::Default::default();
-                ctx.register_element_memory(
-                    ::buffa::__private::element_footprint(&elem),
-                )?;
-                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
-                self.deployment_key_profiles.push(elem);
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -1832,7 +1793,6 @@ impl ::buffa::Message for ConfigSchemaOptions {
         self.retention_presets.clear();
         self.release_channels.clear();
         self.residency_zones.clear();
-        self.deployment_key_profiles.clear();
         self.__buffa_unknown_fields.clear();
     }
 }

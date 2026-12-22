@@ -7,9 +7,9 @@ use grdr_proto::operator as operator_pb;
 
 use super::enums::{
     action_class_to_proto, browser_dlp_to_proto, deployment_key_status_to_proto,
-    identity_mode_to_proto, integration_category_to_proto, integration_health_to_proto,
-    mdm_format_to_proto, mode_to_proto, schema_data_class_to_proto, server_health_to_proto,
-    verdict_to_proto,
+    identity_mode_to_proto, install_profile_to_proto, integration_category_to_proto,
+    integration_health_to_proto, mdm_format_to_proto, mode_to_proto, schema_data_class_to_proto,
+    server_health_to_proto, verdict_to_proto,
 };
 use super::resources::{
     artifact_to_proto, attempt_to_proto, device_to_proto, receipt_to_proto, session_to_proto,
@@ -188,7 +188,7 @@ pub fn deployment_key_to_proto(k: &DeploymentKey) -> api_pb::inventory::Deployme
         id: k.id.clone(),
         label: k.label.clone(),
         token_preview: k.token_preview.clone(),
-        install_profile: k.install_profile.clone(),
+        install_profile: install_profile_to_proto(k.install_profile),
         wave: k.wave.clone(),
         max_uses: k.max_uses,
         used_count: k.used_count,
