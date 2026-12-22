@@ -46,6 +46,10 @@ lists:
     - ".pem"
     - ".p12"
     - ".pfx"
+  extension_suffixes:
+    - ".pem"
+    - ".p12"
+    - ".pfx"
   agent_store_contains:
     - ".claude/history.jsonl"
     - ".cursor/user/"
