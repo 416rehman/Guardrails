@@ -273,16 +273,16 @@ pub(crate) fn verify_binary_ancestors_and_file(
 }
 
 #[cfg(all(test, unix))]
-pub(super) fn copy_executable(src: &Path, dst: &Path) {
+pub(super) fn copy_executable(src: &Path, dst: &Path) -> std::io::Result<()> {
     // Copy in a child process so parallel test forks cannot inherit a write fd
     // and trigger ETXTBSY when execing the copy on Linux.
-    let status = Command::new("cp")
-        .arg("--")
-        .arg(src)
-        .arg(dst)
-        .status()
-        .expect("cp test exe");
-    assert!(status.success(), "cp test exe failed: {status}");
+    let status = Command::new("cp").arg("--").arg(src).arg(dst).status()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!(
+            "cp test exe failed: {status}"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -314,7 +314,7 @@ mod tests {
     fn unix_child_runs_the_checked_file() {
         let dir = private_dir("unix");
         let copy = dir.join("grdr-pinned-copy");
-        copy_executable(&std::env::current_exe().expect("test exe"), &copy);
+        copy_executable(&std::env::current_exe().expect("test exe"), &copy).expect("copy test exe");
         let verified = verify_binary_ancestors_and_file(&copy, false).expect("trusted copy");
         let program = verified.launch_program().expect("launch program");
         #[cfg(target_os = "linux")]

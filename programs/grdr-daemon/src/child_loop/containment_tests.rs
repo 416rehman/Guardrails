@@ -30,7 +30,7 @@ fn engine_spec(dir: &std::path::Path) -> RestartSpec {
     let exe = std::env::current_exe().expect("test exe");
     let bin = dir.join(exe.file_name().expect("exe name"));
     #[cfg(unix)]
-    super::pinned_binary::copy_executable(&exe, &bin);
+    super::pinned_binary::copy_executable(&exe, &bin).expect("copy test exe");
     #[cfg(not(unix))]
     std::fs::copy(&exe, &bin).expect("copy test exe");
     RestartSpec {
