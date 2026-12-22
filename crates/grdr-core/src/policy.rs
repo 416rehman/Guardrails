@@ -130,7 +130,7 @@ pub use views::{
 use compiler::compile_packs;
 use request::build_cedar_request;
 
-use crate::analyze::{classify_target, normalize_attempt_target};
+use crate::analyze::classify_attempt_with_cwd;
 use crate::session::SessionRuleState;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -223,9 +223,9 @@ pub fn evaluate_with_session(
     session_state: &mut SessionRuleState,
     now: Timestamp,
 ) -> DecisionReceipt {
-    let (_normalized_target, command_status) =
-        normalize_attempt_target(attempt.action_class, &attempt.target);
-    let analysis = classify_target(attempt.action_class, &attempt.target);
+    let analysis =
+        classify_attempt_with_cwd(attempt, attempt.attributes.get("cwd").map(String::as_str));
+    let command_status = analysis.command_status;
 
     if command_status == CommandParseStatus::Malformed {
         let receipt = build_receipt(

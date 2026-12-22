@@ -6,6 +6,7 @@
 mod arg_roles;
 pub mod cmd;
 mod cmd_budget;
+mod cmd_cwd;
 pub mod cmd_dialects;
 pub mod cmd_posix;
 mod cmd_posix_ansi;
@@ -29,6 +30,7 @@ pub mod decode;
 mod decode_pipe;
 mod decode_pipe_filters;
 pub mod effects;
+mod effects_tool;
 pub use grdr_model::deflate;
 pub(crate) mod exec_tokenize;
 mod limits_schema;
@@ -45,6 +47,9 @@ pub mod path;
 mod path_rules;
 mod risk;
 mod risk_destructive;
+pub mod search_glob;
+mod search_profiles;
+pub mod search_scope;
 pub mod types;
 
 use std::borrow::Cow;
@@ -128,7 +133,88 @@ impl TargetAnalysis {
 }
 
 pub fn classify_attempt(attempt: &ActionAttempt) -> TargetAnalysis {
-    classify_target(attempt.action_class, &attempt.target)
+    classify_attempt_with_cwd(attempt, attempt.attributes.get("cwd").map(String::as_str))
+}
+
+#[must_use]
+pub fn classify_attempt_with_cwd(attempt: &ActionAttempt, cwd: Option<&str>) -> TargetAnalysis {
+    let mut analysis = classify_target_with_cwd(attempt.action_class, &attempt.target, cwd);
+    if attempt.action_class == ActionClass::FileRead
+        && attempt
+            .attributes
+            .get("search.tool")
+            .is_some_and(|v| v == "true")
+    {
+        let tool_name = attempt
+            .attributes
+            .get("tool.name")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("search");
+        let root = if attempt.target.trim() == "unknown-path" {
+            ""
+        } else {
+            attempt.target.trim()
+        };
+        let raw_rules: Vec<String> = attempt
+            .attributes
+            .get("search.rules")
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let include_hidden = attempt
+            .attributes
+            .get("search.hidden")
+            .is_some_and(|v| v == "true");
+        let (probes, unresolved) = if !raw_rules.is_empty() {
+            let decoded = search_scope::decode_ordered_search_rules(&raw_rules);
+            search_scope::analyze_search_tool_scope_with_rules(
+                tool_name,
+                root,
+                &decoded,
+                include_hidden,
+                cwd,
+            )
+        } else {
+            let globs: Vec<String> = attempt
+                .attributes
+                .get("search.globs")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            let excludes: Vec<String> = attempt
+                .attributes
+                .get("search.excludes")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            search_scope::analyze_search_tool_scope(
+                tool_name,
+                root,
+                &globs,
+                &excludes,
+                include_hidden,
+                cwd,
+            )
+        };
+        if unresolved {
+            analysis.command_status =
+                worse_parse_status(analysis.command_status, CommandParseStatus::Unresolved);
+            add_risk(
+                &mut analysis.risk_tags,
+                &mut analysis.risk_score,
+                "exec.opaque",
+                55,
+            );
+        }
+        if !probes.is_empty() {
+            apply_effect_risk(&probes, &mut analysis.risk_tags, &mut analysis.risk_score);
+            for probe in probes {
+                if !analysis.secondary_actions.contains(&probe) {
+                    analysis.secondary_actions.push(probe);
+                }
+            }
+            analysis.risk_score = analysis.risk_score.min(100);
+        }
+    }
+    analysis
 }
 
 pub fn normalize_attempt_target(
@@ -261,6 +347,15 @@ pub fn normalize_command(raw: &str) -> NormalizedCommand {
 
 #[must_use]
 pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysis {
+    classify_target_with_cwd(action_class, target, None)
+}
+
+#[must_use]
+pub fn classify_target_with_cwd(
+    action_class: ActionClass,
+    target: &str,
+    cwd: Option<&str>,
+) -> TargetAnalysis {
     let input_max = usize::try_from(ShellLimits::from_schema().input_max).unwrap_or(usize::MAX);
     if target.len() > input_max {
         let mut risk_tags = vec!["exec.opaque".into()];
@@ -314,12 +409,13 @@ pub fn classify_target(action_class: ActionClass, target: &str) -> TargetAnalysi
                 case_corpus.push_str(payload);
             }
         }
-        let effects = effects::analyze_command_with_status(
+        let effects = effects::analyze_command_with_cwd_and_status(
             exec_tree.as_ref(),
             target,
+            cwd,
             command_status == CommandParseStatus::Resolved,
         );
-        if effects.overflow {
+        if effects.overflow || effects.unresolved {
             command_status = worse_parse_status(command_status, CommandParseStatus::Unresolved);
         }
         apply_effect_risk(&effects.actions, &mut risk_tags, &mut risk_score);

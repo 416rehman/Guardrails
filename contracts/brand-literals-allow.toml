@@ -125,13 +125,6 @@ values = ["Guardrails"]
 count = 1
 
 [[allow]]
-path = "crates/grdr-lake/src/parquet_schema.rs"
-owner = "#484"
-reason = "export, compliance, packaging and MDM payload names"
-values = ["Guardrails ADR"]
-count = 1
-
-[[allow]]
 path = "crates/grdr-llm-proto/src/lib.rs"
 owner = "#876"
 reason = "CLI, server, path and wire text not yet read from the brand file"
@@ -150,7 +143,7 @@ path = "crates/grdr-sensor-windows/src/win_wfp_sys.rs"
 owner = "#288"
 reason = "Windows sensor WFP display names"
 values = ["Guardrails"]
-count = 5
+count = 1
 
 [[allow]]
 path = "crates/grdr-ui-model/src/demo.rs"
