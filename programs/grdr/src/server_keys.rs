@@ -9,7 +9,6 @@
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
-use grdr_crypto::{KeyFileScope, read_verified_key_bytes};
 use grdr_keys::{KeyBackendConfig, OnlineKeySet, open_existing_key_port, open_key_port};
 use grdr_ports::ProfileKind;
 use grdr_schema::limits::{ServerKeysLimits, load_embedded_limits};
@@ -285,16 +284,10 @@ pub(crate) fn load_key_set(
     dir: &Path,
     limits: &ServerKeysLimits,
 ) -> Result<Option<OnlineKeySet>, AirgapCliError> {
-    let path = dir.join(DEPLOYMENT_KEYS_FILE);
-    let max = usize::try_from(limits.max_deployment_key_set_bytes).unwrap_or(usize::MAX);
-    let Some(raw) = read_verified_key_bytes(&path, max, KeyFileScope::User)
-        .map_err(|e| io_err(&path, &e.to_string()))?
-    else {
-        return Ok(None);
-    };
-    serde_json::from_slice(&raw)
-        .map(Some)
-        .map_err(|e| refused(format!("`{}` is unreadable: {e}", path.display())))
+    let max = usize::try_from(limits.max_deployment_key_set_bytes).map_err(|_| {
+        refused("`server.keys.max_deployment_key_set_bytes` does not fit on this platform".into())
+    })?;
+    Ok(OnlineKeySet::read(&dir.join(DEPLOYMENT_KEYS_FILE), max)?)
 }
 
 pub(crate) fn load_key_set_if_present(
