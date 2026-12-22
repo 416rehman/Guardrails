@@ -6,6 +6,8 @@
 global:
   imageRegistry: "registry.site.internal:5000/416rehman"
 
+profile: "ha"
+
 image:
   repository: "grdr-server"
   digest: ""

@@ -14,7 +14,7 @@
     <PropertyGroup>
       <GeneratedWxiDir>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'generated'))).TrimEnd('\'))</GeneratedWxiDir>
       <WslGuestStageDirTrimmed Condition="'$(WslGuestStageDir)' != ''">$([System.String]::Copy('$(WslGuestStageDir)').TrimEnd('\'))</WslGuestStageDirTrimmed>
-      <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);WslGuestStageDir=$(WslGuestStageDirTrimmed);GeneratedWxiDir=$(GeneratedWxiDir);TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json</DefineConstants>
+      <DefineConstants>ProductVersion=$(ProductVersion);BinDir=$(BinDir);WslGuestStageDir=$(WslGuestStageDirTrimmed);GeneratedWxiDir=$(GeneratedWxiDir);TufProjectRoot=$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json;DefaultInstallConfig=$(MSBuildThisFileDirectory)..\install.toml</DefineConstants>
     </PropertyGroup>
     <MakeDir Directories="$(GeneratedWxiDir)" />
     <Exec Command="node &quot;$(MSBuildThisFileDirectory)generate-services-wxi.mjs&quot; --platform &quot;$(InstallerPlatform)&quot; --out-dir &quot;$(GeneratedWxiDir)&quot;" />
@@ -22,5 +22,6 @@
     <Error Condition="'$(WslGuestStageDirTrimmed)' == '' OR !Exists('$(WslGuestStageDirTrimmed)')" Text="WslGuestStageDir must name the folder that build-wsl-guest.mjs wrote the WSL2 guest helper to." />
     <Exec Command="node &quot;$(MSBuildThisFileDirectory)build-wsl-guest.mjs&quot; --verify-stage &quot;$(WslGuestStageDirTrimmed)&quot; --platform &quot;$(InstallerPlatform)&quot;" />
     <Error Condition="!Exists('$(MSBuildThisFileDirectory)..\..\release\tuf\1.root.json')" Text="The release TUF root deploy\release\tuf\1.root.json is missing." />
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)..\install.toml')" Text="The default install configuration deploy\packaging\install.toml is missing." />
   </Target>
 </Project>

@@ -28,6 +28,7 @@ pub fn validate_limits(cfg: &LimitsConfig) -> Result<(), LimitsError> {
     validate_airgap(&cfg.airgap)?;
     validate_updater(&cfg.updater)?;
     validate_egress(&cfg.egress)?;
+    crate::limits_detect::validate_detect(&cfg.detect)?;
     crate::limits_cli::validate_cli(&cfg.cli)?;
     crate::limits_activity::validate_activity(&cfg.activity)?;
     crate::limits_filter::validate_filter_limits(&cfg.filter)?;
@@ -151,6 +152,7 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
     crate::limits_types_ops::validate_detect(&s.detect)?;
     crate::limits_tls::validate_tls(&s.tls)?;
     crate::limits_keys::validate_keys(&s.keys)?;
+    crate::limits_judge::validate_judge(&s.judge)?;
     crate::limits_validate_enrolment::validate_server_enrolment(&s.enrolment)?;
     for (k, v) in [
         (

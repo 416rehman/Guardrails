@@ -461,7 +461,7 @@ async fn verify_enrolment_through_proxy_skips_local_dns_and_rejects_empty_direct
     // Through an HTTP CONNECT tunnel, empty addrs succeeds without resolving the domain locally.
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let proxy_port = listener.local_addr().expect("addr").port();
-    let acceptor = TlsAcceptor::from(tls_cfg);
+    let acceptor = TlsAcceptor::from(Arc::clone(&tls_cfg));
     let srv = tokio::spawn(async move {
         let (mut tcp, _) = listener.accept().await.expect("accept");
         let mut connect_buf = vec![0u8; 2048];
@@ -502,6 +502,47 @@ async fn verify_enrolment_through_proxy_skips_local_dns_and_rejects_empty_direct
     .expect("proxied request completes");
     assert_eq!(verdict, EnrolmentVerdict::Refused(403));
     srv.await.expect("server join");
+
+    let unavailable_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let unavailable_port = unavailable_listener.local_addr().expect("addr").port();
+    let unavailable_acceptor = TlsAcceptor::from(tls_cfg);
+    let unavailable_srv = tokio::spawn(async move {
+        let (tcp, _) = unavailable_listener.accept().await.expect("accept");
+        let mut tls_stream = unavailable_acceptor.accept(tcp).await.expect("tls accept");
+        let mut req_buf = vec![0u8; 2048];
+        let m = tls_stream.read(&mut req_buf).await.expect("read req");
+        assert!(m > 0);
+        tls_stream
+            .write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            )
+            .await
+            .expect("write 503");
+        tls_stream.shutdown().await.expect("shutdown");
+    });
+    let direct_target = PinnedTarget {
+        host: "no-local-dns.invalid".to_owned(),
+        url: format!("https://no-local-dns.invalid:{unavailable_port}")
+            .parse()
+            .expect("url"),
+        port: unavailable_port,
+        addrs: vec![SocketAddr::from(([127, 0, 0, 1], unavailable_port))],
+    };
+    let unavailable = crate::enrol_verify::verify_enrolment_with_proxy(
+        direct_target,
+        "enrol-tok",
+        EnrolmentTlsTrust {
+            anchors: Some(&ca_pem),
+            spki_pins: &[],
+        },
+        Duration::from_secs(5),
+        64 * 1024,
+        None,
+    )
+    .await
+    .expect("503 request completes");
+    assert_eq!(unavailable, EnrolmentVerdict::Unavailable(503));
+    unavailable_srv.await.expect("503 server join");
 }
 
 #[test]

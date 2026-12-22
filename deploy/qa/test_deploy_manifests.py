@@ -25,12 +25,13 @@ TEST_DIGEST = "sha256:1111111111111111111111111111111111111111111111111111111111
 CONSOLE_ORIGIN = "https://grdr.example.invalid"
 SERVER_PUBLIC_URL = f"publicUrl={CONSOLE_ORIGIN}"
 SERVER_HELM_VALUES = [
+    "--set", "profile=ha",
     "--set", SERVER_PUBLIC_URL,
-    "--set", "secrets.bootstrapExistingSecret=api-sec",
+    "--set", "existingSecret=server-sec",
     "--set", "secrets.tlsExistingSecret=api-tls",
-    "--set", "operator.existingSecret=op-sec",
     "--set", "operator.tlsExistingSecret=ops-tls",
     "--set", "storage.database.existingSecret=db-sec",
+    "--set", "networkPolicy.allowEgressNamespaces[0]=postgres",
 ]
 BOOT_DEFAULTS = ROOT / "contracts/server-boot.toml"
 
@@ -1047,7 +1048,7 @@ amsi_display_name = "Acme AMSI Provider"
         self.assertEqual(srv_rendered.count("mountPath: /etc/grdr/secrets/outbox-key"), 2)
         self.assertNotIn("GRDR_OUTBOX_KEY_FILE", srv_rendered)
         self.assertEqual(boot["server"]["operator"]["web_dir"], "/usr/share/grdr/operator-web")
-        self.assertEqual(boot["storage"]["object_store"]["dir"], "/var/lib/grdr-objects")
+        self.assertNotIn("dir", boot["storage"]["object_store"])
         self.assertEqual(boot["storage"]["object_store"]["bucket"], "grdr-data")
         self.assertEqual(boot["storage"]["object_store"]["region"], "eu-central-1")
         self.assertIs(boot["storage"]["object_store"]["path_style"], True)
@@ -1058,12 +1059,23 @@ amsi_display_name = "Acme AMSI Provider"
         self.assertIn("checksum/boot-config:", srv_rendered)
         self.assertIn("--strict", srv_rendered)
         self.assertIn("--check-pg-clock", srv_rendered)
-        self.assertIn('dir = "/var/lib/grdr-objects"', srv_rendered)
+        self.assertNotIn('dir = "/var/lib/grdr-objects"', srv_rendered)
         self.assertIn("memory: 256Mi", srv_rendered)
         self.assertIn("cpu: 250m", srv_rendered)
         self.assertIn("GRDR_OPERATOR_TOKEN", srv_rendered)
         self.assertEqual(boot["tls"]["cert_file"], "/etc/grdr/tls/console/tls.crt")
         self.assertEqual(boot["tls"]["operator_cert_file"], "/etc/grdr/tls/operator/tls.crt")
+        for mount in (
+            "/etc/grdr/tls/console/tls.crt",
+            "/etc/grdr/tls/console/tls.key",
+            "/etc/grdr/tls/operator/tls.crt",
+            "/etc/grdr/tls/operator/tls.key",
+        ):
+            self.assertEqual(srv_rendered.count(f"mountPath: {mount}\n"), 2)
+        self.assertEqual(srv_rendered.count("subPath: tls.crt\n"), 4)
+        self.assertEqual(srv_rendered.count("subPath: tls.key\n"), 4)
+        self.assertNotIn("mountPath: /etc/grdr/tls/console\n", srv_rendered)
+        self.assertNotIn("mountPath: /etc/grdr/tls/operator\n", srv_rendered)
         self.assertEqual(boot["server"]["operator"]["host"], "w5-grdr-server-operator")
         self.assertIn("appProtocol: https", srv_rendered)
         self.assertNotIn("name: w5-grdr-server-metrics", srv_rendered)
@@ -1129,7 +1141,7 @@ amsi_display_name = "Acme AMSI Provider"
                 "--set",
                 "operator.enabled=false",
                 "--set",
-                "secrets.bootstrapExistingSecret=api-sec",
+                "existingSecret=server-sec",
                 "--set",
                 "secrets.tlsExistingSecret=api-tls",
                 "--set",
@@ -1153,18 +1165,18 @@ amsi_display_name = "Acme AMSI Provider"
             helm_bin, "template", "w5-invalid", "deploy/helm/grdr-server",
             "--set", f"image.digest={TEST_DIGEST}",
             "--set", "profile=embedded",
-            "--set", "secrets.bootstrapExistingSecret=api-sec",
+            "--set", "existingSecret=server-sec",
             "--set", "secrets.tlsExistingSecret=api-tls",
             "--set", f"publicUrl={CONSOLE_ORIGIN}",
         ]
         for settings, detail in [
             (["operator.enabled=false", "probes.port=44444"], "probes.port must be distinct"),
             (["operator.enabled=false", "service.targetPort=44444"], "service.targetPort must be distinct"),
-            (["operator.existingSecret=op-sec", "operator.tlsExistingSecret=ops-tls", "metrics.enabled=true", "metrics.port=44444"], "metrics.port must be distinct"),
+            (["operator.tlsExistingSecret=ops-tls", "metrics.enabled=true", "metrics.port=44444"], "metrics.port must be distinct"),
             (["operator.enabled=false", "metrics.enabled=true", "metrics.port=8443"], "metrics.port must be distinct"),
             (["profile=distributed", "operator.enabled=false", "storage.database.existingSecret=db-sec", "storage.nats.url=tls://name:secret@nats:4222"], "storage.nats.url must be a tls://host:port address"),
             (["operator.enabled=false", "storage.objectStore.endpoint=https://storage.example.invalid/?token=secret"], "storage.objectStore.endpoint must omit credentials"),
-            (["operator.existingSecret=op-sec", "operator.ingress.enabled=true", "operator.ingress.host=app.example.invalid", "operator.ingress.tls.secretName=ops-tls", "operator.ingress.proxyTlsExistingSecret=ops-proxy-ca", "publicUrl=https://APP.example.invalid.:443"], "publicUrl must use a hostname distinct"),
+            (["operator.tlsExistingSecret=ops-tls", "operator.ingress.enabled=true", "operator.ingress.host=app.example.invalid", "operator.ingress.tls.secretName=ops-tls", "operator.ingress.proxyTlsExistingSecret=ops-proxy-ca", "publicUrl=https://APP.example.invalid.:443"], "publicUrl must use a hostname distinct"),
         ]:
             with self.subTest(settings=settings):
                 flags = [arg for setting in settings for arg in ("--set", setting)]
@@ -1178,7 +1190,7 @@ amsi_display_name = "Acme AMSI Provider"
                 "--set", f"image.digest={TEST_DIGEST}",
                 "--set", "profile=embedded",
                 "--set", "operator.enabled=false",
-                "--set", "secrets.bootstrapExistingSecret=api-sec",
+                "--set", "existingSecret=server-sec",
                 "--set", f"publicUrl={CONSOLE_ORIGIN}",
             ],
             cwd=ROOT,
@@ -1194,6 +1206,7 @@ amsi_display_name = "Acme AMSI Provider"
                 "--set", "profile=distributed",
                 "--set", "operator.enabled=false",
                 "--set", "storage.database.existingSecret=db-sec",
+                "--set", "networkPolicy.allowEgressNamespaces[0]=postgres",
                 "--set", "storage.nats.url=tls://nats.example.invalid:4222",
                 "--set", "storage.nats.existingSecret=bus-auth",
             ],
@@ -1248,9 +1261,8 @@ amsi_display_name = "Acme AMSI Provider"
                 "--values", "deploy/airgap/values-airgap.yaml",
                 "--set", f"image.digest={TEST_DIGEST}",
                 "--set", SERVER_PUBLIC_URL,
-                "--set", "secrets.bootstrapExistingSecret=site-console",
+                "--set", "existingSecret=site-server",
                 "--set", "secrets.tlsExistingSecret=site-tls",
-                "--set", "operator.existingSecret=site-operator",
                 "--set", "operator.tlsExistingSecret=site-ops-tls",
                 "--set", "storage.database.existingSecret=site-db",
             ],
@@ -1264,6 +1276,22 @@ amsi_display_name = "Acme AMSI Provider"
         self.assertIn("name: grdr-airgap-ca", rendered)
 
     def test_terraform_modules_enforce_d70_wif_and_tls(self) -> None:
+        srv_main = (ROOT / "deploy/terraform/modules/server/main.tf").read_text("utf-8")
+        srv_helm = (ROOT / "deploy/terraform/modules/server/helm.tf").read_text("utf-8")
+        srv_vars = (ROOT / "deploy/terraform/modules/server/variables.tf").read_text("utf-8")
+        srv_test = (ROOT / "deploy/terraform/modules/server/tests/server.tftest.hcl").read_text("utf-8")
+        for txt in (srv_main, srv_helm, srv_vars, srv_test):
+            self.assertEqual(txt.count("{"), txt.count("}"))
+        self.assertIn("server_existing_secret", srv_vars)
+        self.assertIn("egress_allow_cidrs", srv_vars)
+        self.assertIn("existingSecret = local.server_secret_name", srv_helm)
+        self.assertIn("allowEgressCidrs           = var.egress_allow_cidrs", srv_helm)
+        self.assertNotIn("bootstrapExistingSecret", srv_helm)
+        self.assertIn('dir            = "/var/lib/grdr-objects"', srv_helm)
+        self.assertIn("trimsuffix(lower(trimspace(", srv_main)
+        self.assertIn("precondition", srv_helm)
+        self.assertIn("reject_same_operator_host_precondition", srv_test)
+
         for cloud in ("aws", "azure", "gcp"):
             main_txt = (ROOT / f"deploy/terraform/{cloud}/main.tf").read_text("utf-8")
             vars_txt = (ROOT / f"deploy/terraform/{cloud}/variables.tf").read_text("utf-8")
@@ -1271,13 +1299,14 @@ amsi_display_name = "Acme AMSI Provider"
             self.assertEqual(main_txt.count("{"), main_txt.count("}"))
             self.assertEqual(vars_txt.count("{"), vars_txt.count("}"))
             self.assertEqual(test_txt.count("{"), test_txt.count("}"))
-            self.assertIn("operator_existing_secret", vars_txt)
-            self.assertIn("existingSecret = var.operator_existing_secret", main_txt)
-            self.assertIn('dir            = "/var/lib/grdr-objects"', main_txt)
-            self.assertIn("trimsuffix(lower(trimspace(", main_txt)
-            self.assertIn("precondition", main_txt)
+            self.assertIn("server_existing_secret", vars_txt)
+            self.assertIn("egress_allow_cidrs", vars_txt)
+            self.assertIn('source = "../modules/server"', main_txt)
+            self.assertIn("server_existing_secret", main_txt)
+            self.assertIn("egress_allow_cidrs", main_txt)
             self.assertIn("reject_same_operator_host_d70", test_txt)
             self.assertIn("reject_case_normalized_operator_host_d70", test_txt)
+            self.assertIn("reject_empty_server_secret", test_txt)
 
         aws_main = (ROOT / "deploy/terraform/aws/main.tf").read_text("utf-8")
         self.assertIn("aws:SourceAccount", aws_main)
@@ -2401,6 +2430,72 @@ amsi_display_name = "Acme AMSI Provider"
             lui._dist_repository_uri(dist_cfg, {**oidc, "repository": "https://git.example.invalid/acme/shield"}),
             "https://git.example.invalid/acme/shield",
         )
+
+    def test_browser_native_host_manifests_match_single_declaration(self) -> None:
+        decl = json.loads(
+            (ROOT / "contracts/browser/native-messaging-host.json").read_text("utf-8")
+        )
+        host_name = decl["host_name"]
+        expected = {
+            "chrome": ("allowed_origins", [f"chrome-extension://{i}/" for i in decl["allowed_extensions"]["chrome"]]),
+            "edge": ("allowed_origins", [f"chrome-extension://{i}/" for i in decl["allowed_extensions"]["edge"]]),
+            "firefox": ("allowed_extensions", list(decl["allowed_extensions"]["firefox"])),
+        }
+        chromium_id_re = re.compile(r"^[a-p]{32}$")
+        for browser in ("chrome", "edge"):
+            for ext_id in decl["allowed_extensions"][browser]:
+                self.assertRegex(ext_id, chromium_id_re, f"invalid {browser} extension ID: {ext_id}")
+        active_browsers = {browser: spec for browser, spec in expected.items() if spec[1]}
+        self.assertIn("firefox", active_browsers)
+
+        wxs_text = (ROOT / "deploy/packaging/wix/Package.wxs").read_text("utf-8")
+        macos_post = (ROOT / "deploy/packaging/macos-pkg/scripts/postinstall").read_text("utf-8")
+        nfpm_texts = {
+            pkg: (ROOT / f"deploy/packaging/{pkg}/nfpm.yaml").read_text("utf-8")
+            for pkg in ("deb", "rpm")
+        }
+        for platform_name in ("windows", "macos", "linux"):
+            expected_path = decl["install_targets"][platform_name]["binary_path"]
+            for browser, (field, allowed) in expected.items():
+                manifest_file = (
+                    ROOT
+                    / "deploy/packaging/browser-native-hosts"
+                    / platform_name
+                    / f"{host_name}.{browser}.json"
+                )
+                if browser not in active_browsers:
+                    self.assertFalse(manifest_file.exists(), f"Unexpected manifest {manifest_file}")
+                    continue
+                self.assertTrue(manifest_file.is_file(), f"Missing manifest {manifest_file}")
+                manifest = json.loads(manifest_file.read_text("utf-8"))
+                self.assertEqual(manifest["name"], host_name)
+                self.assertEqual(manifest["description"], decl["description"])
+                self.assertEqual(manifest["path"], expected_path)
+                self.assertEqual(manifest["type"], "stdio")
+                self.assertEqual(manifest[field], allowed)
+
+        for browser, cfg in decl["install_targets"]["windows"]["browsers"].items():
+            if browser in active_browsers:
+                self.assertIn(cfg["registry_key"].removeprefix("HKLM\\"), wxs_text)
+                self.assertIn(cfg["manifest_filename"], wxs_text)
+                self.assertEqual(cfg["manifest_filename"], f"{host_name}.{browser}.json")
+            else:
+                self.assertNotIn(cfg["manifest_filename"], wxs_text)
+
+        for pkg, nfpm_text in nfpm_texts.items():
+            for browser, cfg in decl["install_targets"]["linux"]["browsers"].items():
+                if browser in active_browsers:
+                    self.assertIn(f"browser-native-hosts/linux/{host_name}.{browser}.json", nfpm_text)
+                    self.assertIn(cfg["manifest_path"], nfpm_text)
+                else:
+                    self.assertNotIn(f"browser-native-hosts/linux/{host_name}.{browser}.json", nfpm_text)
+
+        for browser, cfg in decl["install_targets"]["macos"]["browsers"].items():
+            if browser in active_browsers:
+                self.assertIn(f"{host_name}.{browser}.json", macos_post)
+                self.assertIn(str(pathlib.PurePosixPath(cfg["manifest_path"]).parent), macos_post)
+            else:
+                self.assertNotIn(f"{host_name}.{browser}.json", macos_post)
 
     def test_smoke_cell_choose_command_and_reply_denial_contract(self) -> None:
         qa_dir = str(ROOT / "deploy" / "qa")
