@@ -49,7 +49,7 @@ hook:
   root_key: hooks
   entry_style: matcher-hooks
   entry_name: guardrails-adr
-  events: [BeforeTool]
+  events: [BeforeTool, AfterTool]
   all_events: [BeforeTool, AfterTool, SessionStart, SessionEnd]
   payload_session_keys: [session_id]
   response_format: decision-reason

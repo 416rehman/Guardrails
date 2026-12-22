@@ -199,7 +199,14 @@ pub(super) fn handle_posix_dollar_into(
             detail: format!("dynamic shell variable `{safe_name}` unset"),
         }));
     }
-    let val = env.get(&name).ok_or_else(|| {
+    let cred_default = if env.get(&name).is_none() {
+        crate::analyze::arg_roles::default_argument_role_catalog()
+            .ok()
+            .and_then(|cat| cat.credential_env_default(&name))
+    } else {
+        None
+    };
+    let val = env.get(&name).or(cred_default).ok_or_else(|| {
         DollarErr::Unresolved(UnresolvedReason {
             kind: UnresolvedKind::UnknownVariable,
             span: Span::from_usize(start_pos, start_pos.saturating_add(name.len())),
@@ -487,6 +494,7 @@ pub(super) fn finalize_posix_clause(
         assignments,
         redirects: Vec::new(),
         separator: sep,
+        subshell_depth: 0,
     })
 }
 
