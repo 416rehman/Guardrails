@@ -18,7 +18,6 @@ use grdr_gateway::{
     normalize_gateway_payload,
 };
 use grdr_llm_proto::providers::{SigV4Metadata, parse_sigv4_request, resolve_sigv4_verdict};
-use grdr_model::eval::ObligationKind;
 use grdr_model::{ActionAttempt, ActionClass, ControlPoint, ProvenanceSource, Verdict};
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_strings::sanitize_untrusted_text;
@@ -276,21 +275,6 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
                 "offline-a2a-taint",
             );
         }
-        if req.requires_cow_snapshot
-            && let Err((rule_code, detail)) =
-                ctrl.enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
-        {
-            drop(ctrl);
-            record_assurance(&state, &adapter_id, on_failure, true, false).await;
-            return block_or_protocol_response(
-                &adapter_id,
-                Verdict::Deny,
-                on_failure,
-                false,
-                &format!("{rule_code}: {detail}"),
-                "offline-cow-unmet",
-            );
-        }
         if ctrl.is_production_target(&req.target) {
             req.action_class = ActionClass::DataFlow;
             req.target = format!("production-target:{}", req.target);
@@ -380,17 +364,25 @@ async fn evaluate_normalized_gateway_request<C: ProxyDecisionClient + 'static>(
                 final_verdict = Verdict::Deny;
                 reason = rule.to_owned();
             }
-            if final_verdict == Verdict::Allow
-                && (receipt.rule_id.as_deref() == Some("obligation.snapshot")
-                    || receipt.reason.contains("obligation:snapshot"))
-                && let Err((rule_code, detail)) = state
-                    .controls
-                    .lock()
-                    .await
-                    .enforce_cow_snapshot_obligation(&[ObligationKind::Snapshot], Verdict::Allow)
-            {
-                final_verdict = Verdict::Deny;
-                reason = format!("{rule_code}: {detail}");
+            let needs_snapshot = req.requires_cow_snapshot
+                || receipt.rule_id.as_deref() == Some("obligation.snapshot")
+                || receipt.reason.contains("obligation:snapshot");
+            if final_verdict == Verdict::Allow && needs_snapshot {
+                let res = match &req.snapshot_targets {
+                    Ok(targets) => {
+                        crate::egress_controls::enforce_snapshot_for_state(
+                            &state,
+                            &attempt.session_id,
+                            targets,
+                        )
+                        .await
+                    }
+                    Err(msg) => Err(("policy.obligation-unmet", format!("GRDR-PROXY-0003: {msg}"))),
+                };
+                if let Err((rule_code, detail)) = res {
+                    final_verdict = Verdict::Deny;
+                    reason = format!("{rule_code}: {detail}");
+                }
             }
             let blocked = final_verdict != Verdict::Allow;
             record_assurance(&state, &adapter_id, on_failure, blocked, false).await;

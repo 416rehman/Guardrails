@@ -16,6 +16,7 @@ pub mod blocks_scan;
 pub mod canary;
 mod canary_exec;
 pub mod catalogue;
+mod catalogue_attribution;
 mod catalogue_hook;
 mod catalogue_keys;
 mod catalogue_parse;
@@ -31,6 +32,7 @@ mod fs_safe;
 pub mod hook_codec;
 mod hook_codec_fields;
 pub mod hook_dialects;
+mod hook_search;
 pub mod importers;
 mod inspection_engine;
 #[cfg(feature = "content-scan")]
@@ -40,6 +42,7 @@ pub mod inspection_pack;
 #[cfg(feature = "content-scan")]
 mod inspection_tests;
 pub mod install;
+mod install_audit;
 mod install_entries;
 mod install_journal;
 mod install_layout;
@@ -78,10 +81,11 @@ pub use canary::{
     verify_hook_canary_exec, verify_hook_canary_with_passive,
 };
 pub use catalogue::{
-    AdminConfigPaths, AgentArtifactRoutes, AgentCatalogue, AgentIcon, AgentManifest, AgentRoutes,
-    AgentSupportTier, ArtifactRoute, ArtifactRouteMode, BuildingBlockCatalogue,
-    BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat, HookInstallLayout,
-    HookSpec, MacosSandbox, MdmIds, NativeSandbox, ObserveResponse, SandboxDelegation, TimeoutUnit,
+    AdminConfigPaths, AgentArtifactRoutes, AgentAttributionSpec, AgentCatalogue, AgentIcon,
+    AgentManifest, AgentRoutes, AgentSupportTier, ArtifactRoute, ArtifactRouteMode,
+    BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages, HookEntryStyle, HookFormat,
+    HookInstallLayout, HookSpec, HostPlatform, MacosSandbox, MdmIds, NativeSandbox,
+    ObserveResponse, SandboxDelegation, SharedHostSurfaceSpec, TimeoutUnit,
 };
 pub use catalogue_parse_hook::FORBIDDEN_OBSERVE_TOKENS;
 pub use discover::{

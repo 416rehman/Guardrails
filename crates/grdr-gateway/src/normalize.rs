@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
+use grdr_llm_proto::egress_controls::{extract_file_targets_from_json, is_synthetic_or_url_target};
 use grdr_llm_proto::strict_json::parse_strict_json_bytes;
 use grdr_model::ActionClass;
 use serde_json::{Map, Value};
@@ -40,6 +41,7 @@ pub struct NormalizedGatewayRequest {
     pub agent_name: String,
     pub action_class: ActionClass,
     pub target: String,
+    pub snapshot_targets: Result<Vec<String>, &'static str>,
     pub inspect_texts: Vec<String>,
     pub command_hint: Option<String>,
     pub a2a_method: Option<String>,
@@ -146,6 +148,20 @@ fn bind_session(
     Ok(())
 }
 
+fn explicit_snapshot_targets(
+    obj: &Map<String, Value>,
+    direct_target: Option<&str>,
+) -> Result<Vec<String>, &'static str> {
+    let mut targets = extract_file_targets_from_json(&Value::Object(obj.clone()))?;
+    if let Some(raw) = direct_target {
+        let trimmed = raw.trim();
+        if !is_synthetic_or_url_target(trimmed) && !targets.iter().any(|t| t == trimmed) {
+            targets.push(trimmed.to_owned());
+        }
+    }
+    Ok(targets)
+}
+
 fn normalize_guard_v1(
     obj: &Map<String, Value>,
     on_failure: GatewayOnFailure,
@@ -153,7 +169,12 @@ fn normalize_guard_v1(
 ) -> Result<NormalizedGatewayRequest, GatewayError> {
     let session_id = pick_str(obj, &["session_id"]).unwrap_or_default();
     let agent_name = pick_str(obj, &["agent_name"]).unwrap_or_else(|| "gateway-agent".into());
-    let target = pick_str(obj, &["target", "url", "resource"]).unwrap_or_else(|| "gateway".into());
+    let explicit_target = pick_str(obj, &["target"]);
+    let target = explicit_target
+        .clone()
+        .or_else(|| pick_str(obj, &["url", "resource"]))
+        .unwrap_or_else(|| "gateway".into());
+    let snapshot_targets = explicit_snapshot_targets(obj, explicit_target.as_deref());
     let action_class = parse_action_class(pick_str(obj, &["action_class", "action"]).as_deref());
     let command_hint = pick_str(obj, &["command", "shell_command"]);
     let a2a_method = pick_str(obj, &["a2a_method"]);
@@ -167,6 +188,7 @@ fn normalize_guard_v1(
         agent_name,
         action_class,
         target,
+        snapshot_targets,
         inspect_texts: texts,
         command_hint,
         a2a_method,
@@ -204,11 +226,12 @@ fn normalize_authzen(
         .and_then(Value::as_str)
         .unwrap_or("authzen-subject")
         .to_owned();
-    let target = resource
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("authzen-resource")
-        .to_owned();
+    let explicit_resource = resource.get("id").and_then(Value::as_str);
+    let target = explicit_resource.unwrap_or("authzen-resource").to_owned();
+    let snapshot_targets = ctx.map_or_else(
+        || Ok(Vec::new()),
+        |c| explicit_snapshot_targets(c, explicit_resource),
+    );
     let a2a_method = ctx
         .and_then(|c| c.get("a2a_method").and_then(Value::as_str))
         .or_else(|| {
@@ -230,6 +253,7 @@ fn normalize_authzen(
         agent_name,
         action_class: parse_action_class(Some(action_name)),
         target,
+        snapshot_targets,
         inspect_texts: texts,
         command_hint,
         a2a_method,
@@ -256,6 +280,7 @@ fn normalize_litellm(
         agent_name: "litellm-proxy".into(),
         action_class: ActionClass::LlmRequest,
         target,
+        snapshot_targets: Ok(Vec::new()),
         inspect_texts: texts,
         command_hint: pick_str(obj, &["command"]),
         a2a_method: None,
@@ -277,6 +302,23 @@ fn normalize_agentgateway(
         .and_then(|p| p.get("name"))
         .and_then(Value::as_str)
         .map(|n| format!("mcp://{n}"));
+    let explicit_target = pick_str(obj, &["target"]);
+    let snapshot_targets = obj
+        .get("mcp")
+        .and_then(|m| m.get("params"))
+        .and_then(|p| p.get("arguments"))
+        .and_then(Value::as_object)
+        .map_or_else(
+            || {
+                Ok(explicit_target
+                    .iter()
+                    .map(|t| t.trim())
+                    .filter(|t| !is_synthetic_or_url_target(t))
+                    .map(str::to_owned)
+                    .collect())
+            },
+            |args| explicit_snapshot_targets(args, explicit_target.as_deref()),
+        );
     Ok(NormalizedGatewayRequest {
         adapter_id: "agentgateway_ext_mcp".into(),
         session_id,
@@ -286,8 +328,8 @@ fn normalize_agentgateway(
         } else {
             ActionClass::LlmRequest
         },
-        target: tool
-            .unwrap_or_else(|| pick_str(obj, &["target"]).unwrap_or_else(|| "agentgateway".into())),
+        target: tool.unwrap_or_else(|| explicit_target.unwrap_or_else(|| "agentgateway".into())),
+        snapshot_targets,
         inspect_texts: texts,
         command_hint: pick_str(obj, &["command"]),
         a2a_method: pick_str(obj, &["a2a_method"]),
@@ -319,6 +361,7 @@ fn normalize_agent_router(
         agent_name: "agent-router".into(),
         action_class: parse_action_class(pick_str(obj, &["action"]).as_deref()),
         target: path,
+        snapshot_targets: Ok(Vec::new()),
         inspect_texts: texts,
         command_hint: pick_str(obj, &["command"]),
         a2a_method: pick_str(obj, &["a2a_method"]),
@@ -345,6 +388,7 @@ fn normalize_kong(
         agent_name: "kong-ai-proxy".into(),
         action_class: ActionClass::LlmRequest,
         target: host,
+        snapshot_targets: Ok(Vec::new()),
         inspect_texts: texts,
         command_hint: pick_str(obj, &["command"]),
         a2a_method: pick_str(obj, &["a2a_method"]),

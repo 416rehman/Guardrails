@@ -120,6 +120,7 @@ impl Fixture {
             &TenantCtx::Single(self.ctx.clone()),
             &LakeQueryIr::Timeline {
                 root_session_id: SESSION.into(),
+                time_window: None,
                 include_content: false,
                 limit: 100_000,
             },
@@ -172,8 +173,9 @@ impl Fixture {
             .unwrap()
             .unwrap()
             .bytes;
-        let middle = bytes.len() / 2;
-        bytes[middle] ^= 0x01;
+        // Flip inside the encrypted footer tag so both whole-blob digest and range-read footer auth fail.
+        let pos = bytes.len() - 16;
+        bytes[pos] ^= 0x01;
         self.lake.blobs().put(&self.ctx, &path, &bytes).unwrap();
     }
 

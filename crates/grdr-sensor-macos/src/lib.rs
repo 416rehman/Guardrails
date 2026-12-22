@@ -261,7 +261,7 @@ impl<S: MacOsEventSource> MacOsSensor<S> {
         target: String,
         summary: String,
         timestamp: Timestamp,
-    ) -> ActionAttempt {
+    ) -> Result<ActionAttempt, CodedError> {
         DecideInput {
             session_id: Some(session_id),
             device_id: Some(self.device_id.clone()),
@@ -272,13 +272,7 @@ impl<S: MacOsEventSource> MacOsSensor<S> {
             target,
             summary: Some(summary),
         }
-        .into_attempt(
-            "sess-macos",
-            &self.device_id,
-            &self.device_name,
-            "macOS sensor event",
-            timestamp,
-        )
+        .into_attempt("macOS sensor event", timestamp)
     }
 }
 
@@ -328,7 +322,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                             target,
                             outcome.summary,
                             timestamp,
-                        ));
+                        )?);
                     }
                 }
                 MacOsRawEvent::DeniedExecSynthesized { audit, agent_name } => {
@@ -340,7 +334,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         audit.executable_path,
                         format!("Denied exec (synthesized from EXIT): {}", audit.reason),
                         audit.occurred_at,
-                    ));
+                    )?);
                 }
                 MacOsRawEvent::FseventsConfigWatch {
                     session_id,
@@ -356,7 +350,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         target,
                         "Tier 1 macOS FSEvents config integrity watch change".into(),
                         timestamp,
-                    ));
+                    )?);
                 }
                 MacOsRawEvent::FseventsGap {
                     lost_events,
@@ -385,7 +379,7 @@ impl<S: MacOsEventSource> SensorPort for MacOsSensor<S> {
                         target,
                         "Tier 1 macOS claimed transcript/hook event".into(),
                         timestamp,
-                    ));
+                    )?);
                 }
             }
         }
