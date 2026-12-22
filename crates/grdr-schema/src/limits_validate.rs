@@ -197,9 +197,57 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             u64::from(s.lake.row_group_max_rows),
         ),
         ("server.lake.segment_max_bytes", s.lake.segment_max_bytes),
+        (
+            "server.lake.segment_max_rows",
+            u64::from(s.lake.segment_max_rows),
+        ),
+        ("server.lake.zstd_level", u64::from(s.lake.zstd_level)),
+        (
+            "server.lake.bloom_filter_min_rows",
+            u64::from(s.lake.bloom_filter_min_rows),
+        ),
+        ("server.lake.query_memory_bytes", s.lake.query_memory_bytes),
+        (
+            "server.lake.query_prefetch_batches",
+            u64::from(s.lake.query_prefetch_batches),
+        ),
+        (
+            "server.lake.query_batch_rows",
+            u64::from(s.lake.query_batch_rows),
+        ),
+        (
+            "server.lake.read_merge_gap_bytes",
+            u64::from(s.lake.read_merge_gap_bytes),
+        ),
+        (
+            "server.lake.query_default_rows",
+            u64::from(s.lake.query_default_rows),
+        ),
+        (
+            "server.lake.query_max_rows",
+            u64::from(s.lake.query_max_rows),
+        ),
+        (
+            "server.lake.query_max_group_by_keys",
+            u64::from(s.lake.query_max_group_by_keys),
+        ),
+        (
+            "server.lake.compaction_merge_buffer_rows",
+            u64::from(s.lake.compaction_merge_buffer_rows),
+        ),
     ] {
         ensure_positive_u64(k, v)?;
     }
+    ensure_le(
+        "server.lake.query_default_rows",
+        u64::from(s.lake.query_default_rows),
+        u64::from(s.lake.query_max_rows),
+    )?;
+    ensure_le(
+        "server.lake.row_group_max_rows",
+        u64::from(s.lake.row_group_max_rows),
+        u64::from(s.lake.segment_max_rows),
+    )?;
     ensure_le(
         "server.tenancy.service_account_token_default_days",
         u64::from(s.tenancy.service_account_token_default_days),
@@ -216,6 +264,21 @@ fn validate_server(s: &ServerLimits) -> Result<(), LimitsError> {
             "must be >= 1.0",
         ));
     }
+    if !(s.lake.bloom_filter_fpp.is_finite()
+        && s.lake.bloom_filter_fpp > 0.0
+        && s.lake.bloom_filter_fpp < 1.0)
+    {
+        return Err(bound_err(
+            "server.lake.bloom_filter_fpp",
+            "must be in (0.0, 1.0)",
+        ));
+    }
+    ensure_range(
+        "server.lake.zstd_level",
+        u64::from(s.lake.zstd_level),
+        1,
+        22,
+    )?;
     for (k, v, min, max) in [
         (
             "server.tenancy.deletion_approvers",

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -37,10 +37,22 @@ use crate::segment_bounds::SegmentBounds;
 
 const DEFAULT_PITR_LAG_MS: i64 = 7 * 86_400_000;
 
+/// Unflushed batch plus erasure metadata captured before raw archive bytes are cleared.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingTailBatch {
+    pub(crate) batch: Arc<LakeBatch>,
+    pub(crate) archive_reduced: bool,
+    pub(crate) archive_digest: Option<[u8; 32]>,
+    pub(crate) erased_sessions: BTreeSet<String>,
+}
+
+/// Appended batches not yet flushed, per organisation. Queries share them by reference count.
+pub(crate) type TailBatches = BTreeMap<String, Vec<PendingTailBatch>>;
+
 pub struct LakeStore<B: BlobPort> {
     blobs: B,
     catalogue: Mutex<Connection>,
-    memtable: Mutex<BTreeMap<String, Vec<LakeBatch>>>,
+    memtable: Mutex<TailBatches>,
     pub(crate) org_kek: RwLock<Option<AeadKey>>,
     bounds: SegmentBounds,
     pitr_lag_ms: i64,
@@ -66,21 +78,7 @@ impl<B: BlobPort + std::fmt::Debug> std::fmt::Debug for LakeStore<B> {
     }
 }
 
-impl<B: BlobPort> LakeStore<B> {
-    pub fn open_with_local_key(
-        catalogue_path: &Path,
-        blobs: B,
-        key: &LocalLakeKek,
-    ) -> Result<Self, CodedError> {
-        let (key, lease) = key.load()?;
-        let store = Self::open(catalogue_path, blobs, key)?;
-        if let Ok(mut guard) = store.key_lease.lock() {
-            *guard = Some(lease);
-        }
-        Ok(store)
-    }
-
-    /// Drops any held local KEK lease so the organisation key can be permanently shredded.
+impl<B: BlobPort + Sync> LakeStore<B> {
     /// Pages through committed metadata for a single organisation. A cursor disambiguates
     /// sequences reused by different devices, epochs or lanes.
     pub fn scan_export_range(
@@ -98,6 +96,21 @@ impl<B: BlobPort> LakeStore<B> {
             bounds: &self.bounds,
         }
         .scan(ctx, range)
+    }
+}
+
+impl<B: BlobPort> LakeStore<B> {
+    pub fn open_with_local_key(
+        catalogue_path: &Path,
+        blobs: B,
+        key: &LocalLakeKek,
+    ) -> Result<Self, CodedError> {
+        let (key, lease) = key.load()?;
+        let store = Self::open(catalogue_path, blobs, key)?;
+        if let Ok(mut guard) = store.key_lease.lock() {
+            *guard = Some(lease);
+        }
+        Ok(store)
     }
 
     pub fn open(catalogue_path: &Path, blobs: B, org_kek: AeadKey) -> Result<Self, CodedError> {
@@ -241,10 +254,12 @@ impl<B: BlobPort> LakeStore<B> {
         verify_manifest_chain_conn(&conn, ctx, trusted_pubkeys)
     }
 
-    #[cfg(test)]
-    pub(crate) fn org_kek(&self) -> AeadKey {
-        let slot = self.kek_slot().unwrap();
-        live_kek(&slot).unwrap().clone()
+    pub(crate) fn bounds(&self) -> &SegmentBounds {
+        &self.bounds
+    }
+
+    pub(crate) fn catalogue(&self) -> &Mutex<Connection> {
+        &self.catalogue
     }
 
     pub(crate) fn lock_cat(&self) -> Result<MutexGuard<'_, Connection>, CodedError> {
@@ -257,7 +272,7 @@ impl<B: BlobPort> LakeStore<B> {
         })
     }
 
-    fn lock_mem(&self) -> Result<MutexGuard<'_, BTreeMap<String, Vec<LakeBatch>>>, CodedError> {
+    pub(crate) fn lock_mem(&self) -> Result<MutexGuard<'_, TailBatches>, CodedError> {
         self.memtable.lock().map_err(|_| {
             CodedError::new(
                 CODE_LAKE_IO,
@@ -268,7 +283,7 @@ impl<B: BlobPort> LakeStore<B> {
     }
 }
 
-impl<B: BlobPort> EventsPort for LakeStore<B> {
+impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
     fn append(
         &self,
         ctx: &SingleCtx,
@@ -312,7 +327,12 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
         let mut mem = self.lock_mem()?;
         mem.entry(org_id.as_str().to_string())
             .or_default()
-            .push(sealed_batch);
+            .push(PendingTailBatch {
+                batch: Arc::new(sealed_batch),
+                archive_reduced: false,
+                archive_digest: None,
+                erased_sessions: BTreeSet::new(),
+            });
         Ok(count)
     }
 
@@ -335,8 +355,9 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
                 .map(|batches| {
                     batches
                         .iter()
-                        .filter(|b| {
-                            b.records
+                        .filter(|p| {
+                            p.batch
+                                .records
                                 .iter()
                                 .map(|r| r.received_at_ms)
                                 .max()
@@ -367,7 +388,7 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
 
         let flushed_keys: BTreeSet<(u32, u64, String)> = due_batches
             .iter()
-            .map(|b| (b.partition, b.bus_offset, b.lane.clone()))
+            .map(|p| (p.batch.partition, p.batch.bus_offset, p.batch.lane.clone()))
             .collect();
 
         let res = flush_org_batches(
@@ -383,13 +404,18 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
                 signing_key: self.signing_key.as_ref(),
                 bounds: &self.bounds,
             },
-            due_batches,
+            &due_batches,
         )?;
 
         let mut mem = self.lock_mem()?;
         if let Some(org_batches) = mem.get_mut(org_id.as_str()) {
-            org_batches
-                .retain(|b| !flushed_keys.contains(&(b.partition, b.bus_offset, b.lane.clone())));
+            org_batches.retain(|p| {
+                !flushed_keys.contains(&(
+                    p.batch.partition,
+                    p.batch.bus_offset,
+                    p.batch.lane.clone(),
+                ))
+            });
         }
         Ok(res)
     }
@@ -399,11 +425,7 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
         ctx: &TenantCtx,
         query: &LakeQueryIr,
     ) -> Result<LakeQueryResult, CodedError> {
-        let conn = self.lock_cat()?;
-        let kek_slot = self.kek_slot()?;
-        let org_kek = live_kek(&kek_slot)?;
-        let mem = self.lock_mem()?;
-        run_lake_query(&conn, &self.blobs, org_kek, &self.bounds, ctx, &mem, query)
+        run_lake_query(self, ctx, query)
     }
 
     fn place_hold(
@@ -441,6 +463,7 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
             &mut conn,
             &self.blobs,
             org_kek,
+            &self.bounds,
             org_mem,
             ErasureRequest {
                 ctx,

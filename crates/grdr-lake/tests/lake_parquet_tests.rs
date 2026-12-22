@@ -323,6 +323,7 @@ fn lake_parquet_modular_encryption_per_session_erasure_and_cross_org_isolation()
             &read_a,
             &LakeQueryIr::Timeline {
                 root_session_id: "sess-erase-me".into(),
+                time_window: None,
                 include_content: true,
                 limit: 10,
             },
@@ -341,6 +342,7 @@ fn lake_parquet_modular_encryption_per_session_erasure_and_cross_org_isolation()
             &read_a,
             &LakeQueryIr::Timeline {
                 root_session_id: "sess-keep-me".into(),
+                time_window: None,
                 include_content: true,
                 limit: 10,
             },
@@ -358,7 +360,7 @@ fn lake_parquet_modular_encryption_per_session_erasure_and_cross_org_isolation()
 }
 
 #[test]
-fn lake_fuse_filter_projection_range_read_and_compaction_put_budgets() {
+fn lake_observable_index_projection_range_read_and_compaction_put_budgets() {
     let kek = AeadKey::generate().unwrap();
     let signer = SigningKeypair::generate().unwrap();
     let lake = LakeStore::open_in_memory(CountingBlobStore::default(), kek)
@@ -372,7 +374,7 @@ fn lake_fuse_filter_projection_range_read_and_compaction_put_budgets() {
     let base_ms = 1_700_000_000_000i64;
     let big_prompt = "large-confidential-prompt-payload-".repeat(80);
 
-    // Flush 3 separate batches on same day -> 3 .parquet objects with Fuse Filters.
+    // Flush 3 separate batches on same day -> 3 .parquet objects, each indexed by its observables.
     for (idx, obs) in [
         Some("alpha.safe.test"),
         Some("needle.evil.test"),
@@ -406,7 +408,7 @@ fn lake_fuse_filter_projection_range_read_and_compaction_put_budgets() {
             .unwrap();
     }
 
-    // Verify zero segment reads for absent observable via Fuse Filter pruning!
+    // Verify zero segment reads for an absent observable: the observable index rules every segment out.
     lake.blobs().reset_counters();
     let absent = lake
         .execute_query_ir(
@@ -458,6 +460,7 @@ fn lake_fuse_filter_projection_range_read_and_compaction_put_budgets() {
             &LakeQueryIr::Scan {
                 retention_class: RetentionClass::Content,
                 category: Some("tool".into()),
+                time_window: None,
                 predicates: vec![],
                 projection: vec!["event_id".into(), "category".into()],
                 include_content: false,
@@ -477,6 +480,7 @@ fn lake_fuse_filter_projection_range_read_and_compaction_put_budgets() {
             &LakeQueryIr::Scan {
                 retention_class: RetentionClass::Content,
                 category: None,
+                time_window: None,
                 predicates: vec![LakePredicate {
                     field: "content.prompt_body".into(),
                     equals: None,
@@ -683,6 +687,7 @@ fn lake_erasure_respects_device_holds_across_classes_and_purges_memtable() {
             &read_ctx,
             &LakeQueryIr::Timeline {
                 root_session_id: "sess-held".into(),
+                time_window: None,
                 include_content: true,
                 limit: 10,
             },
@@ -813,6 +818,7 @@ fn lake_content_field_policy_rejects_unauthorized_scan_aggregate_and_bad_hunt() 
         LakeQueryIr::Scan {
             retention_class: RetentionClass::Content,
             category: None,
+            time_window: None,
             predicates: vec![LakePredicate {
                 field: "content.prompt_body".into(),
                 equals: None,
@@ -825,6 +831,7 @@ fn lake_content_field_policy_rejects_unauthorized_scan_aggregate_and_bad_hunt() 
         LakeQueryIr::Scan {
             retention_class: RetentionClass::Content,
             category: None,
+            time_window: None,
             predicates: vec![],
             projection: vec!["content.prompt_body".into()],
             include_content: false,
@@ -832,6 +839,7 @@ fn lake_content_field_policy_rejects_unauthorized_scan_aggregate_and_bad_hunt() 
         },
         LakeQueryIr::Aggregate {
             retention_class: RetentionClass::Content,
+            time_window: None,
             group_by: vec!["content.prompt_body".into()],
             aggregations: vec![LakeAggSpec {
                 alias: "c".into(),
@@ -842,6 +850,7 @@ fn lake_content_field_policy_rejects_unauthorized_scan_aggregate_and_bad_hunt() 
         },
         LakeQueryIr::Aggregate {
             retention_class: RetentionClass::Content,
+            time_window: None,
             group_by: vec!["category".into()],
             aggregations: vec![LakeAggSpec {
                 alias: "c".into(),
@@ -852,6 +861,7 @@ fn lake_content_field_policy_rejects_unauthorized_scan_aggregate_and_bad_hunt() 
         },
         LakeQueryIr::Aggregate {
             retention_class: RetentionClass::Content,
+            time_window: None,
             group_by: vec!["category".into()],
             aggregations: vec![LakeAggSpec {
                 alias: "c".into(),
@@ -866,6 +876,7 @@ fn lake_content_field_policy_rejects_unauthorized_scan_aggregate_and_bad_hunt() 
         },
         LakeQueryIr::Hunt {
             sql_select: "SELECT event_id FROM nonexistent_table".into(),
+            time_window: None,
             include_content: false,
             limit: 10,
         },

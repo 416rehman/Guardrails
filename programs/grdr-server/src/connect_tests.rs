@@ -1427,6 +1427,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     let timeline = state
         .query_lake(&LakeQueryIr::Timeline {
             root_session_id: "sess-lake-e2e".into(),
+            time_window: None,
             include_content: false,
             limit: 10,
         })
@@ -1436,6 +1437,7 @@ async fn profile_validation_and_embedded_lake_pipeline_work() {
     let agg = state
         .query_lake(&LakeQueryIr::Aggregate {
             retention_class: RetentionClass::Decision,
+            time_window: None,
             group_by: vec!["device_id".into()],
             aggregations: vec![LakeAggSpec {
                 alias: "total".into(),
