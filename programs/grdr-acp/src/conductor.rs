@@ -419,6 +419,7 @@ async fn handle_request_permission<C: DecisionClient>(
                         action_class,
                         &target,
                         format!("ACP session/request_permission {title}"),
+                        Some(&cfg.workspace_root),
                     );
                     let attempt = build_attempt(&call, now);
                     match client.decide(&attempt).await {
@@ -469,6 +470,7 @@ async fn handle_acs_signed_payload<C: DecisionClient>(
         classify_action_kind(kind, tool),
         target,
         format!("OWASP ACS {tool} ({target})"),
+        Some(&cfg.workspace_root),
     );
     evaluate_or_jsonrpc(
         client,
