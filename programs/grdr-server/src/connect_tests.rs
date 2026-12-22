@@ -1023,7 +1023,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
         &CreateDeploymentKeyRequest {
             label: "Finance Pilot".into(),
             wave: "wave-3".into(),
-            install_profile: "enforced".into(),
+            install_profile: grdr_proto::common::InstallProfile::Protected as i32,
             max_uses: 25,
             ttl_days: 30,
             requires_approval: false,
@@ -1032,7 +1032,7 @@ async fn connect_inventory_query_browser_policy_and_sqlite_persistence() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let key = created.key.unwrap();
+    let key = created.key.clone().unwrap();
     let (st, mdm): (_, RenderMdmConfigResponse) = rpc_post_json(
         &app,
         "/grdr.api.inventory.v1alpha1.InventoryService/RenderMdmConfig",
@@ -2084,7 +2084,8 @@ async fn org_intel_cross_tenant_isolation_operator_rejection_and_audit() {
         ]),
         ..Default::default()
     };
-    let state_b = crate::store::organisation_tests::tenant_with_id("Tenant B", "acc_bob", org_b);
+    let state_b = crate::store::organisation_tests::tenant_with_id("Tenant B", "acc_bob", org_b)
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, security.clone());
     let app_b = routes::build_router_with_security(state_b.clone(), None, security.clone());
     let operator = routes::build_operator_router_with_security(state.clone(), None, security);

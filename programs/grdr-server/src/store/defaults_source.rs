@@ -55,7 +55,6 @@ pub(crate) fn config_options_to_proto(options: &OptionsCatalog) -> ConfigSchemaO
         retention_presets: option_list_to_proto(&options.retention_presets),
         release_channels: option_list_to_proto(&options.release_channels),
         residency_zones: option_list_to_proto(&options.residency_zones),
-        deployment_key_profiles: option_list_to_proto(&options.deployment_key_profiles),
     }
 }
 
@@ -423,7 +422,7 @@ mod tests {
                 "[install]\ndefault_residency_zone = \"uk-london\"\n",
                 "[capture]\nlevel = \"metadata-only\"\noperator_ceiling = \"metadata-and-signals\"\n",
                 "[baseline]\nrelease_channel = \"canary\"\n",
-                "[deployment_key]\ndefault_profile = \"enforced\"\ndefault_wave = \"wave-canary\"\ndefault_max_uses = 25\ndefault_ttl_days = 14\n",
+                "[deployment_key]\ndefault_profile = \"user\"\ndefault_wave = \"wave-canary\"\ndefault_max_uses = 25\ndefault_ttl_days = 14\n",
             ),
         )
         .expect("write org override");
@@ -478,7 +477,7 @@ mod tests {
         assert!(ws.config_options.is_some());
 
         let connect = state.connect_config(&org_id).await.expect("connect config");
-        assert_eq!(connect.default_key_profile, "enforced");
+        assert_eq!(connect.default_key_profile, "user");
         assert_eq!(connect.default_key_wave, "wave-canary");
         assert_eq!(connect.default_key_max_uses, 25);
         assert_eq!(connect.default_key_ttl_days, 14);

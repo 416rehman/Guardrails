@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::device_credentials::{
-    DeploymentCredential, DeviceCredential, check_enrol_slot, ensure_tenant_realm, forbidden,
-    invalid_proof, valid_key,
+    CredentialIssuer, DeploymentCredential, DeviceCredential, check_enrol_slot,
+    ensure_tenant_realm, forbidden, invalid_proof, valid_key,
 };
 
 /// The domain of the keyed digest a deployment key is stored as.
@@ -117,6 +117,16 @@ impl AppState {
         key: &DeploymentKey,
         token: &str,
     ) -> Result<(), CodedError> {
+        self.insert_deployment_credential(org_id, key, token, false)
+    }
+
+    fn insert_deployment_credential(
+        &self,
+        org_id: &str,
+        key: &DeploymentKey,
+        token: &str,
+        allow_existing_digest: bool,
+    ) -> Result<(), CodedError> {
         ensure_tenant_realm(org_id)?;
         if org_id != self.org_id().as_str() {
             return Err(CodedError::new(
@@ -127,12 +137,26 @@ impl AppState {
         }
         let token_digest = self.enrolment_key_digest(token);
         let inserted = self.update_credentials(|credentials| {
-            if credentials
+            let digest_exists = credentials
                 .deployment_keys
                 .values()
-                .any(|entry| crate::auth::constant_time_eq(&entry.token_digest, &token_digest))
-            {
-                return Ok(false);
+                .any(|entry| crate::auth::constant_time_eq(&entry.token_digest, &token_digest));
+            if digest_exists {
+                if allow_existing_digest {
+                    return Ok(false);
+                }
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_CONFLICT,
+                    "A deployment key with that secret already exists.",
+                    "Retry key creation.",
+                ));
+            }
+            if credentials.deployment_keys.contains_key(&key.id) {
+                return Err(CodedError::new(
+                    grdr_model::error::CODE_CONFLICT,
+                    "A deployment key with that identifier already exists.",
+                    "Retry key creation.",
+                ));
             }
             credentials.deployment_keys.insert(
                 key.id.clone(),
@@ -165,9 +189,23 @@ impl AppState {
         Ok(())
     }
 
-    pub(crate) fn remove_deployment_credential(&self, id: &str) -> Result<(), CodedError> {
-        let removed =
-            self.update_credentials(|credentials| Ok(credentials.deployment_keys.remove(id)))?;
+    pub(crate) fn remove_deployment_credential(
+        &self,
+        org_id: &str,
+        id: &str,
+    ) -> Result<(), CodedError> {
+        ensure_tenant_realm(org_id)?;
+        let removed = self.update_credentials(|credentials| {
+            if credentials
+                .deployment_keys
+                .get(id)
+                .is_some_and(|entry| entry.org_id == org_id)
+            {
+                Ok(credentials.deployment_keys.remove(id))
+            } else {
+                Ok(None)
+            }
+        })?;
         if removed.is_some() {
             self.operator_plane
                 .remove_enrolment_token(self.org_id(), id)?;
@@ -186,13 +224,13 @@ impl AppState {
         let seconds = i64::from(self.limits.server.enrolment.token_ttl_hours).saturating_mul(3600);
         let expires = Timestamp::from_second(now.as_second().saturating_add(seconds))
             .map_err(|_| invalid_proof())?;
-        self.issue_deployment_credential(
+        self.insert_deployment_credential(
             self.org_id().as_str(),
             &DeploymentKey {
                 id: format!("key-bootstrap-{}", Uuid::now_v7().simple()),
                 label: "Server enrollment".into(),
                 token_preview: String::new(),
-                install_profile: self.defaults.config.deployment_key.default_profile.clone(),
+                install_profile: self.default_install_profile()?,
                 wave: String::new(),
                 max_uses: 1,
                 used_count: 0,
@@ -204,6 +242,7 @@ impl AppState {
                 readers: Vec::new(),
             },
             token,
+            true,
         )
     }
 
@@ -270,11 +309,17 @@ impl AppState {
 
     pub(crate) fn restore_deployment_status(
         &self,
+        org_id: &str,
         id: &str,
         status: DeploymentKeyStatus,
     ) -> Result<(), CodedError> {
+        ensure_tenant_realm(org_id)?;
         let found = self.update_credentials(|credentials| {
-            let Some(entry) = credentials.deployment_keys.get_mut(id) else {
+            let Some(entry) = credentials
+                .deployment_keys
+                .get_mut(id)
+                .filter(|entry| entry.org_id == org_id)
+            else {
                 return Ok(false);
             };
             entry.key.status = status;
@@ -290,6 +335,23 @@ impl AppState {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn enrolled_device_profile(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<grdr_model::InstallProfile>, CodedError> {
+        let credentials = self.credentials()?;
+        let Some(device) = credentials.devices.get(device_id) else {
+            return Ok(None);
+        };
+        Ok(match &device.issuer {
+            CredentialIssuer::DeploymentKey(id) => credentials
+                .deployment_keys
+                .get(id)
+                .map(|entry| entry.key.install_profile),
+            CredentialIssuer::EnrolmentRule(_) => Some(grdr_model::InstallProfile::Protected),
+        })
     }
 
     pub(crate) fn verify_active_deployment_token(

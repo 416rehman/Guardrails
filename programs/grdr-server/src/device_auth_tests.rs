@@ -193,7 +193,7 @@ pub(crate) async fn deployment_key(state: &AppState, max_uses: u32) -> CreateDep
             CreateDeploymentKeyRequest {
                 label: "Fleet".into(),
                 wave: String::new(),
-                install_profile: "user".into(),
+                install_profile: Some(grdr_model::InstallProfile::User),
                 max_uses,
                 ttl_days: 1,
                 requires_approval: false,

@@ -57,7 +57,7 @@ use endpoints::{
 };
 use etag::source_collection;
 use idempotency::{
-    IdempotencyCache, IdempotencyLookup, idempotency_error_response, replay_response,
+    IdempotencyCache, IdempotencyLookup, idempotency_error_response, replay_response, set_no_store,
 };
 use rate_limit::{TenantRateLimiter, attach_rate_limit_headers, rate_limited_response};
 
@@ -377,10 +377,15 @@ async fn idempotency_middleware(
 ) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
+    let no_store = find_endpoint(&method, &path).is_some_and(endpoints::EndpointSpec::is_no_store);
     if !requires_idempotency_key(&method, &path)
         || crate::confirm::is_preview_request(request.headers())
     {
-        return next.run(request).await;
+        let mut response = next.run(request).await;
+        if no_store {
+            set_no_store(response.headers_mut());
+        }
+        return response;
     }
 
     let Some(idem_key) = request
@@ -461,10 +466,7 @@ async fn idempotency_middleware(
                 StatusCode::PRECONDITION_FAILED,
                 "This request already succeeded with this Idempotency-Key, and its one-time secret response cannot be shown again.",
             );
-            response.headers_mut().insert(
-                axum::http::header::CACHE_CONTROL,
-                axum::http::HeaderValue::from_static("no-store"),
-            );
+            set_no_store(response.headers_mut());
             return response;
         }
         IdempotencyLookup::Miss => {}
@@ -485,18 +487,27 @@ async fn idempotency_middleware(
         }
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let too_large = resp_bytes.len() > limits.server.rpc.idempotency_body_max_bytes;
+    let too_large = !no_store && resp_bytes.len() > limits.server.rpc.idempotency_body_max_bytes;
     let pre_execution_rejected = resp_parts
         .extensions
         .get::<authz::PreExecutionRejection>()
         .is_some();
-    let recorded = if status.is_server_error() || pre_execution_rejected || too_large {
+    let abort = status.is_server_error()
+        || pre_execution_rejected
+        || too_large
+        || (no_store && !status.is_success());
+    let recorded = if abort {
         let freed = cache.abort(&auth.tenant_id, &composite).await;
         if too_large {
             Err(())
         } else {
             freed.map_err(|_| ())
         }
+    } else if no_store {
+        cache
+            .finish_no_store(&auth.tenant_id, &composite, &bytes, status.as_u16())
+            .await
+            .map_err(|_| ())
     } else {
         cache
             .finish(
@@ -511,6 +522,9 @@ async fn idempotency_middleware(
             .map_err(|_| ())
     };
     let mut response = Response::from_parts(resp_parts, Body::from(resp_bytes));
+    if no_store {
+        set_no_store(response.headers_mut());
+    }
     if recorded.is_err() {
         response.headers_mut().insert(
             "idempotency-record-failed",

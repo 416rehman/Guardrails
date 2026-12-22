@@ -345,17 +345,47 @@ async fn rate_class_quota_refuses_one_organisation_with_retry_metadata() {
 }
 
 #[tokio::test]
-async fn idempotency_key_replays_the_first_response_and_refuses_a_different_payload() {
-    let (_state, app) = app();
-    let create = json!({"label": "Pilot", "wave": "wave-1", "installProfile": "enforced", "maxUses": 5, "ttlDays": 7});
+async fn idempotency_key_deduplicates_secret_creation_without_storing_or_replaying_token() {
+    let (state, app) = app();
+    let create = json!({"label": "Pilot", "wave": "wave-1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7});
     let keyed = [("idempotency-key", "create-pilot-key")];
 
     let first = call(&app, CONSOLE_TOK, CREATE_KEY, create.clone(), &keyed).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(
+        first.headers.get(header::CACHE_CONTROL),
+        Some(&axum::http::HeaderValue::from_static("no-store"))
+    );
+    let token = first.body["plaintextToken"]
+        .as_str()
+        .expect("plaintext token")
+        .to_owned();
+    assert!(!token.is_empty());
+
+    let records = state
+        .kv
+        .list::<serde_json::Value>(crate::routes::rest::idempotency::NAMESPACE, "")
+        .expect("idempotency records");
+    assert!(!records.is_empty());
+    for (_, entry) in records {
+        let serialized = serde_json::to_string(&entry.value).expect("serialize");
+        assert!(
+            !serialized.contains(&token),
+            "idempotency store must never persist plaintext token"
+        );
+        assert!(!serialized.contains("plaintextToken"));
+        assert!(!serialized.contains("plaintext_token"));
+        assert!(!serialized.contains("body_b64"));
+    }
+
     let replay = call(&app, CONSOLE_TOK, CREATE_KEY, create.clone(), &keyed).await;
-    assert_eq!(replay.status, StatusCode::OK);
-    assert_eq!(replay.body, first.body, "the replay is the first response");
-    assert_eq!(replay.headers["idempotent-replay"], "true");
+    assert_eq!(replay.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(reason(&replay), "IDEMPOTENCY_REPLAY_REDACTED");
+    assert_eq!(
+        replay.headers.get(header::CACHE_CONTROL),
+        Some(&axum::http::HeaderValue::from_static("no-store"))
+    );
+    assert!(!replay.body.to_string().contains(&token));
 
     let config = call(&app, CONSOLE_TOK, CONNECT_CONFIG, json!({}), &[]).await;
     let created_id = first.body["key"]["id"].as_str().unwrap().to_owned();
@@ -367,7 +397,7 @@ async fn idempotency_key_replays_the_first_response_and_refuses_a_different_payl
         .count();
     assert_eq!(copies, 1, "the retry created no second key ({created_id})");
 
-    let changed = json!({"label": "Other", "wave": "wave-1", "installProfile": "enforced", "maxUses": 5, "ttlDays": 7});
+    let changed = json!({"label": "Other", "wave": "wave-1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7});
     let reused = call(&app, CONSOLE_TOK, CREATE_KEY, changed, &keyed).await;
     assert_eq!(reused.status, StatusCode::BAD_REQUEST);
     assert_eq!(reason(&reused), "IDEMPOTENCY_KEY_REUSED");

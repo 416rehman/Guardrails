@@ -122,14 +122,14 @@ impl AppState {
                 .find(|device| device.id == device_id)
                 .cloned(),
         };
-        let (key, rollback) = if let Some(token) = &endpoint.enrol_token {
-            let (key, rollback) = self.enrol_endpoint(
+        let (key, authoritative_profile, rollback) = if let Some(token) = &endpoint.enrol_token {
+            let (key, profile, rollback) = self.enrol_endpoint(
                 &endpoint.proof,
                 req.device_public_key.as_ref().ok_or_else(invalid_proof)?,
                 token,
                 previous.is_some(),
             )?;
-            (key, Some(rollback))
+            (key, profile, Some(rollback))
         } else {
             let (enrolled_key, _) = self.verify_enrolled_endpoint_no_nonce(&endpoint.proof)?;
             if req.device_public_key.as_ref().is_some_and(|reported| {
@@ -140,15 +140,21 @@ impl AppState {
                     "Reported key does not match the enrolled device key.",
                 ));
             }
-            (enrolled_key, None)
+            let profile = self
+                .enrolled_device_profile(&device_id)?
+                .or_else(|| previous.as_ref().map(|d| d.install_profile))
+                .unwrap_or(req.install_profile);
+            (enrolled_key, profile, None)
         };
+        let reported_profile = req.install_profile;
+        let profile_mismatch = reported_profile != authoritative_profile;
 
         let device = Device {
             id: device_id.clone(),
             hostname: req.hostname,
             os: req.os,
             arch: req.arch,
-            install_profile: req.install_profile,
+            install_profile: authoritative_profile,
             daemon_version: req.daemon_version,
             online: true,
             hook_effective: req.hook_effective,
@@ -231,6 +237,54 @@ impl AppState {
                     kind: "device.left".into(),
                     actor: device.id.clone(),
                     summary: format!("Endpoint {} left the organisation", device.id),
+                    target: device.id.clone(),
+                    organisation: Some(device_org.clone()),
+                    policy_change: None,
+                });
+            }
+            let mismatch_summary = format!(
+                "Endpoint {} reported install_profile `{}` but server enforces `{}`; kept server value",
+                device.id,
+                reported_profile.as_str(),
+                authoritative_profile.as_str()
+            );
+            let prior_profile_event = guard.audit.iter().find(|entry| {
+                entry.target == device.id
+                    && matches!(
+                        entry.kind.as_str(),
+                        "device.install_profile_mismatch" | "device.install_profile_restored"
+                    )
+            });
+            if profile_mismatch {
+                let already_reported = prior_profile_event.is_some_and(|entry| {
+                    entry.kind == "device.install_profile_mismatch"
+                        && entry.summary == mismatch_summary
+                });
+                if !already_reported {
+                    audit.push(AuditEntry {
+                        id: format!("aud_{}", Uuid::now_v7().simple()),
+                        timestamp: now,
+                        kind: "device.install_profile_mismatch".into(),
+                        actor: device.id.clone(),
+                        summary: mismatch_summary,
+                        target: device.id.clone(),
+                        organisation: Some(device_org.clone()),
+                        policy_change: None,
+                    });
+                }
+            } else if prior_profile_event
+                .is_some_and(|entry| entry.kind == "device.install_profile_mismatch")
+            {
+                audit.push(AuditEntry {
+                    id: format!("aud_{}", Uuid::now_v7().simple()),
+                    timestamp: now,
+                    kind: "device.install_profile_restored".into(),
+                    actor: device.id.clone(),
+                    summary: format!(
+                        "Endpoint {} now reports install_profile `{}` matching server value",
+                        device.id,
+                        authoritative_profile.as_str()
+                    ),
                     target: device.id.clone(),
                     organisation: Some(device_org.clone()),
                     policy_change: None,

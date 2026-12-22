@@ -3,6 +3,8 @@
 
 mod attestation;
 mod authzen_resources;
+#[cfg(test)]
+mod deployment_key_tests;
 mod enrol;
 mod enrol_claims;
 mod enrol_commit;

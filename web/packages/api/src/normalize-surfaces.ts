@@ -91,9 +91,6 @@ export function normConfigSchemaOptions(raw: unknown): ConfigSchemaOptions | und
     retention_presets: normConfigOptionsList(r.retentionPresets ?? r.retention_presets),
     release_channels: normConfigOptionsList(r.releaseChannels ?? r.release_channels),
     residency_zones: normConfigOptionsList(r.residencyZones ?? r.residency_zones),
-    deployment_key_profiles: normConfigOptionsList(
-      r.deploymentKeyProfiles ?? r.deployment_key_profiles,
-    ),
   };
 }
 
