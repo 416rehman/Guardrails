@@ -40,6 +40,7 @@ pub(crate) struct UplinkLauncher {
     isolated: bool,
     overrides: UplinkOverrides,
     applied: Option<FleetLink>,
+    applied_root_digest: Option<String>,
     last_pins: Option<ServerPinState>,
     last_degraded_reason: Option<String>,
 }
@@ -64,6 +65,7 @@ impl UplinkLauncher {
             isolated,
             overrides,
             applied: None,
+            applied_root_digest: None,
             last_pins: None,
             last_degraded_reason: None,
         })
@@ -145,7 +147,8 @@ impl UplinkLauncher {
                     record_server_pins(state, pins.clone());
                     self.last_pins = Some(pins);
                 }
-                if self.applied.as_ref() != Some(&link) {
+                let root_digest = root_digest_for_link(paths.dir_trust, &paths.data_dir, &link);
+                if self.applied.as_ref() != Some(&link) || self.applied_root_digest != root_digest {
                     self.apply(state, &paths, link, &[], TrustSyncMode::QueueAsync);
                 }
             }
@@ -203,6 +206,8 @@ impl UplinkLauncher {
                     fleet.server_org_id.clone(),
                 ),
             }
+            self.applied_root_digest =
+                root_digest_for_link(paths.dir_trust, &paths.data_dir, &link);
             self.applied = Some(link);
             return;
         }
@@ -259,6 +264,7 @@ impl UplinkLauncher {
             }
             FleetLink::Enrolled(fleet) => self.launch(state, paths, fleet),
         }
+        self.applied_root_digest = root_digest_for_link(paths.dir_trust, &paths.data_dir, &link);
         self.applied = Some(link);
         if reconcile_outcome == TrustReconcileOutcome::QueuedEngineSync {
             state.resend_bundle_in_background();
@@ -291,14 +297,35 @@ impl UplinkLauncher {
                 return;
             }
         };
+        let server_time_floor_s = {
+            let last = state
+                .inner
+                .lock()
+                .ok()
+                .and_then(|guard| guard.last_checkin_server_s);
+            let record_floor = current_record(state)
+                .ok()
+                .flatten()
+                .as_ref()
+                .and_then(crate::fleet_root::record_floor_timestamp)
+                .or(link.joined_at)
+                .map(jiff::Timestamp::as_second);
+            match (last, record_floor) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            }
+        };
         let spec = uplink_spec(
             bin,
             paths,
             link,
             &paired_pinned_keys(state, link),
-            self.isolated,
-            self.profile == Profile::Protected,
-            tls_ca_file.as_deref(),
+            SpecOptions {
+                isolated: self.isolated,
+                protected: self.profile == Profile::Protected,
+                tls_ca_file: tls_ca_file.as_deref(),
+                server_time_floor_s,
+            },
         );
         publish(
             state,
@@ -375,15 +402,32 @@ fn remove_stale_tls_anchors(state_dir: &Path) -> Result<(), String> {
     }
 }
 
+struct SpecOptions<'a> {
+    isolated: bool,
+    protected: bool,
+    tls_ca_file: Option<&'a Path>,
+    server_time_floor_s: Option<i64>,
+}
+
 fn uplink_spec(
     bin: &Path,
     paths: &LaunchPaths,
     link: &EnrolledLink,
     pinned_keys: &[String],
-    isolated: bool,
-    protected: bool,
-    tls_ca_file: Option<&Path>,
+    opts: SpecOptions<'_>,
 ) -> RestartSpec {
+    let SpecOptions {
+        isolated,
+        protected,
+        tls_ca_file,
+        server_time_floor_s,
+    } = opts;
+    let dep_root_json = link.deployment_root_fingerprint.as_deref().and_then(|_| {
+        let candidate = grdr_wire::install_settings::deployment_root_path(&paths.data_dir);
+        std::fs::symlink_metadata(&candidate)
+            .is_ok_and(|meta| !is_symlink_or_reparse(&meta) && meta.is_file())
+            .then_some(candidate)
+    });
     RestartSpec {
         role: ChildRole::Uplink,
         uplink_origin: link.trust.deployment_id.as_ref().map(|id| UplinkOrigin {
@@ -399,6 +443,9 @@ fn uplink_spec(
             protected,
             deployment_id: link.trust.deployment_id.as_deref(),
             pinned_keys,
+            deployment_root_fingerprint: link.deployment_root_fingerprint.as_deref(),
+            deployment_root_json: dep_root_json.as_deref(),
+            server_time_floor_s,
             spki_pins: &link.trust.spki_pins,
             tls_ca_file,
         }),
@@ -406,6 +453,18 @@ fn uplink_spec(
         ladder_path: paths.data_dir.join("uplink-ladder.bin"),
         protected_profile: protected,
         helper_bins: Vec::new(),
+    }
+}
+
+fn root_digest_for_link(dir_trust: DirTrust, data_dir: &Path, link: &FleetLink) -> Option<String> {
+    match link {
+        FleetLink::Enrolled(fleet) if fleet.deployment_root_fingerprint.is_some() => {
+            crate::fleet_root::deployment_root_digest(
+                data_dir,
+                dir_trust == DirTrust::PrivilegedOwned,
+            )
+        }
+        _ => None,
     }
 }
 
