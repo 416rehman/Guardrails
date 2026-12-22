@@ -296,7 +296,10 @@ impl GitopsStore {
         authorize_change_proposer(&self.kv, &rec, auth)?;
         if matches!(
             rec.state,
-            PolicyChangeState::Applied | PolicyChangeState::Denied | PolicyChangeState::Superseded
+            PolicyChangeState::Applied
+                | PolicyChangeState::Denied
+                | PolicyChangeState::Superseded
+                | PolicyChangeState::Failed
         ) {
             return Err(failed_precondition(
                 "INVALID_CHANGE_STATE",

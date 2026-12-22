@@ -311,6 +311,10 @@ fn classify(record: &IdempotencyRecord, request_hash: &str) -> IdempotencyLookup
     }
 }
 
+pub(crate) fn set_no_store(headers: &mut axum::http::HeaderMap) {
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+
 /// Doc 23 section 3: a missing key or a reused key is `INVALID_ARGUMENT` (HTTP 400 and 422),
 /// a request still running is `ABORTED` (HTTP 409).
 pub fn idempotency_error_response(reason: &str, status: StatusCode, message: &str) -> Response {
