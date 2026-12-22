@@ -217,6 +217,7 @@ impl DaemonState {
             &signing_key,
         )
         .map_err(|e| e.to_string())?;
+        crate::browser_host::write_signed_browser_allowlist(&state_dir, &signing_key)?;
 
         // Startup integrity check: refuses a rolled-back or tampered snapshot before serving.
         if recovery.is_none() {
@@ -332,6 +333,7 @@ impl DaemonState {
             update_missing_root_reason: update_env.missing_project_root_reason,
             pending_update_reports: VecDeque::new(),
             executed_command_ids,
+            seen_browser_events: crate::browser_host::BrowserEventDedup::default(),
             handover_consumed: false,
         };
         let grants = std::mem::take(&mut data.grants);
