@@ -49,6 +49,7 @@ function isAuthor(author) {
 function isExemption(entry) {
   const given = ["prefix", "name"].filter((key) => typeof entry?.[key] === "string" && entry[key]);
   if (given.length !== 1 || ("prefix" in entry && "name" in entry)) return false;
+  if ("allow_no_pull_request" in entry && typeof entry.allow_no_pull_request !== "boolean") return false;
   return Array.isArray(entry.authors) && entry.authors.length > 0 && entry.authors.every(isAuthor);
 }
 
@@ -94,9 +95,10 @@ export function loadRules(text, { isTrustCore } = {}) {
     devMetaPaths,
     trustCoreExclusions: new Set(exclusions),
     isTrustCore: typeof isTrustCore === "function" ? isTrustCore : undefined,
-    exemptions: exempt.map(({ prefix, name, authors }) => ({
+    exemptions: exempt.map(({ prefix, name, authors, allow_no_pull_request }) => ({
       ...(prefix === undefined ? { match: "name", value: name } : { match: "prefix", value: prefix }),
       authors: authors.map(({ login, type }) => ({ login, type })),
+      ...(allow_no_pull_request === true ? { allowNoPullRequest: true } : {}),
     })),
     pageSize: positiveInteger(raw, "graphql_page_size"),
     forkInfoLineLimit: positiveInteger(raw, "fork_info_line_limit"),
@@ -257,6 +259,10 @@ export function coversBranch(exemption, branch) {
   return exemption.match === "prefix" ? branch.startsWith(exemption.value) : branch === exemption.value;
 }
 
+function allowsNoPullRequest(branch, rules) {
+  return rules.exemptions.some((exemption) => exemption.allowNoPullRequest === true && coversBranch(exemption, branch));
+}
+
 function isExempt(branch, pulls, rules) {
   return rules.exemptions.some(
     (exemption) => coversBranch(exemption, branch) && pulls.every((pull) => isByAuthor(pull, exemption.authors)),
@@ -287,7 +293,7 @@ export function findings(state, rules) {
         message: `${printable(branch)}: head of multiple open pull requests (${pullNumbers(pulls)}).`,
       });
     }
-    if (pulls.length === 0) {
+    if (pulls.length === 0 && !allowsNoPullRequest(branch, rules)) {
       found.push({
         kind: "no-pull-request",
         subject: branch,
