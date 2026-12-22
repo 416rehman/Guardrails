@@ -4,6 +4,12 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 pub mod ai;
+pub mod ai_conformance;
+pub mod ai_setting;
+#[cfg(test)]
+mod ai_tests;
+pub mod ai_verdict;
+pub mod ai_wire;
 pub mod blob;
 pub mod bus;
 pub mod clock;
@@ -16,6 +22,7 @@ pub mod events;
 pub mod fs;
 pub mod hunt_sql;
 pub mod jobs;
+pub mod judge_cache;
 pub mod keys;
 pub mod operator_namespaces;
 pub mod outbox;
@@ -30,12 +37,28 @@ pub mod transport;
 use serde::{Deserialize, Serialize};
 
 pub use ai::{
-    ANTHROPIC_API_VERSION, AnthropicMessagesWire, BackendProtocol, CODE_AI_BACKEND_UNAVAILABLE,
-    CODE_AI_COMMITMENT_FAILED, CODE_AI_MALFORMED_RESPONSE, CODE_AI_PERMISSIVE_REJECTED,
-    CODE_AI_TOKEN_BUDGET_EXCEEDED, ConformanceReport, JudgeAvailability, JudgeBackend,
-    JudgeRawResponse, JudgeRequestSpec, OpenAiCompatibleWire, TokenUsageLedger,
-    verify_backend_conformance,
+    ANTHROPIC_API_VERSION, BackendInfo, BackendProtocol, BatchHandle, BatchState,
+    CODE_AI_BACKEND_UNAVAILABLE, CODE_AI_COMMITMENT_FAILED, CODE_AI_CONFORMANCE_FAILED,
+    CODE_AI_MALFORMED_RESPONSE, CODE_AI_PERMISSIVE_REJECTED, CODE_AI_POLICY_DENIED,
+    CODE_AI_SETTING_INVALID, CODE_AI_TIMEOUT, CODE_AI_TOKEN_BUDGET_EXCEEDED, CouldNotLookCause,
+    JudgeAvailability, JudgeBackend, JudgeError, JudgeErrorKind, JudgeFuture, JudgePurpose,
+    JudgeRequest, JudgeResponse, ResidencyClass, TokenUsageLedger,
 };
+pub use ai_conformance::{
+    ConformanceReport, ConformanceThresholds, RESTRICT_ONLY_ACTIONS, is_floating_model_alias,
+    verify_backend_certification, verify_backend_conformance, verify_backend_conformance_with,
+};
+pub use ai_setting::{
+    JudgePayer, JudgeSecretRef, OrgJudgeSetting, save_org_judge_setting_checked,
+    validate_org_judge_setting, validate_org_judge_setting_with_limits, validate_secret_ref,
+};
+pub use ai_verdict::{
+    CorroborationProof, EscalationOrigin, FieldRepresentation, FinalVerdictOutcome,
+    JudgeEscalationFact, JudgeInputField, JudgeReceiptRecord, JudgeVerdict, ObservedSignal,
+    TokenOffsetMap, TokenReplacement, UsageLedgerRecord, apply_judge_verdict, filter_judge_fields,
+    tokenise_for_remote, verdict_strictness, verify_corroboration,
+};
+pub use ai_wire::{AnthropicMessagesWire, OpenAiCompatibleWire};
 pub use blob::{
     BlobMetadata, BlobObject, BlobPort, BlobVersionCondition, ByteRange, CODE_BLOB_ALREADY_EXISTS,
     CODE_BLOB_INVALID_RANGE, CODE_BLOB_IO, CODE_BLOB_VERSION_CONFLICT,
@@ -78,6 +101,15 @@ pub use jobs::{
     JobState, JobStepRecord, JobStepState, LeaseAcquireOutcome, LeaseRecord, LeaseState,
     cancellation_refusal,
 };
+pub use judge_cache::{
+    JudgeCacheClaim, JudgeCacheEntry, JudgeCacheKey, JudgeCacheLookup, JudgeCacheStatus,
+    JudgeVerdictCacheRepo, RawJudgeCacheRow, SQLITE_JUDGE_CACHE_CLAIM_SQL,
+    SQLITE_JUDGE_CACHE_COUNT_SQL, SQLITE_JUDGE_CACHE_EVICT_SQL, SQLITE_JUDGE_CACHE_GET_SQL,
+    SQLITE_JUDGE_CACHE_RELEASE_PENDING_SQL, SQLITE_JUDGE_CACHE_STORE_SQL,
+    SQLITE_JUDGE_CACHE_TOUCH_SQL, decode_cache_entry, default_judge_expired_before_ms,
+    judge_cache_limits, validate_judge_cache_key, validate_judge_cache_max_entries,
+    validate_judge_pending_lease_ms, validate_judge_reason_code, validate_storable_judge_verdict,
+};
 mod token_use;
 
 pub use keys::{
@@ -103,10 +135,11 @@ pub use schema_migration::{
     SchemaApply, SchemaLedger, SchemaReport, SchemaStatus, run_schema, validate_catalogue,
 };
 pub use schema_steps::{
-    DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL, SQLITE_NO_OP_SQL,
-    SQLITE_OPERATOR_KV_SQL, SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES,
-    STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH, STEP_JOBS_AND_OUTBOX, STEP_OPERATOR_KV,
-    STEP_OPERATOR_KV_REALM, STEP_OPERATOR_KV_ROLE, STEP_TOKEN_USE_LEDGER,
+    DEVICE_LAST_SEEN_INDEX_SQL, RELATIONAL_SCHEMA_STEPS, SQLITE_CORE_TABLES_SQL,
+    SQLITE_JUDGE_VERDICT_CACHE_SQL, SQLITE_NO_OP_SQL, SQLITE_OPERATOR_KV_SQL,
+    SQLITE_TOKEN_USE_LEDGER_SQL, STEP_CORE_TABLES, STEP_DEVICE_LAST_SEEN_INDEX, STEP_ENTITY_SEARCH,
+    STEP_JOBS_AND_OUTBOX, STEP_JUDGE_VERDICT_CACHE, STEP_OPERATOR_KV, STEP_OPERATOR_KV_REALM,
+    STEP_OPERATOR_KV_ROLE, STEP_TOKEN_USE_LEDGER,
 };
 pub use seal::{HpkeSuite, SealKeyBroker, SealRecipient, SealedField};
 pub use tenant::{
