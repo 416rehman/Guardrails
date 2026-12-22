@@ -3,27 +3,39 @@
 
 //! Planning: refusals before any data is read, sampling, roll-up routing and Coverage.
 
+#[cfg(feature = "runtime")]
 use grdr_proto::common::{
     CouldNotLookReason, Coverage, CoverageComplete, CoverageCouldNotLook, CoverageGap,
-    CoverageLaggingAfter, CoveragePartial, CoverageSampled, CoverageSource, FacetVisibility,
-    Grouping, RevisionMeta, RollupGrain, coverage,
+    CoverageLaggingAfter, CoveragePartial, CoverageSampled, CoverageSource, RevisionMeta,
+    RollupGrain, coverage,
 };
+use grdr_proto::common::{FacetVisibility, Grouping};
+#[cfg(feature = "runtime")]
 use jiff::Timestamp;
 
 use super::error::{
-    ActivityError, ActivityErrorKind, CODE_ACTIVITY_CONTENT_REFUSED, CODE_ACTIVITY_INVALID_FIELD,
-    CODE_ACTIVITY_PERSON_REFUSED, CODE_ACTIVITY_TOO_LARGE,
+    ActivityError, CODE_ACTIVITY_CONTENT_REFUSED, CODE_ACTIVITY_INVALID_FIELD,
+    CODE_ACTIVITY_PERSON_REFUSED,
 };
+#[cfg(feature = "runtime")]
+use super::error::{ActivityErrorKind, CODE_ACTIVITY_TOO_LARGE};
+#[cfg(feature = "runtime")]
 use super::lens::{ResolvedLens, TimeWindow};
 use super::registry::{FieldCapability, RegistryField, registry};
+#[cfg(feature = "runtime")]
 use super::source::{ActivityContext, ReadAudience};
+#[cfg(feature = "runtime")]
 use crate::aip_filter::FilterExpr;
 
+#[cfg(feature = "runtime")]
 const SECS_PER_HOUR: u64 = 3_600;
+#[cfg(feature = "runtime")]
 const SECS_PER_DAY: u64 = 86_400;
 /// A partial answer read one of the two stretches a window splits into: the part the source
 /// holds, and the part it reports as a gap.
+#[cfg(feature = "runtime")]
 const PARTIAL_ANSWERED: u32 = 1;
+#[cfg(feature = "runtime")]
 const PARTIAL_TOTAL: u32 = 2;
 
 /// What a read does with a field; each use has its own allowlist in the registry.
@@ -38,6 +50,7 @@ pub enum FieldUse {
 
 /// One count a read may return. `raw` is the events actually read, never the sampled weight,
 /// so a single sampled event can never pass the threshold by weight alone.
+#[cfg(feature = "runtime")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Cell {
     pub raw: u64,
@@ -67,6 +80,7 @@ impl FieldUse {
     }
 }
 
+#[cfg(feature = "runtime")]
 impl Cell {
     pub(super) fn shown(&self) -> bool {
         !self.withheld && !self.suppressed
@@ -119,11 +133,13 @@ pub fn check_field_use(
 
 /// Refuses an exact read, which loads and orders every matching event, above the interactive
 /// scan budget: it cannot sample its way under it (P10).
+#[cfg(feature = "runtime")]
 pub(super) fn check_exact(ctx: &ActivityContext<'_>, estimate: u64) -> Result<(), ActivityError> {
     refuse_above(estimate, ctx.limits.interactive_scan_rows)
 }
 
 /// Refuses a read whose estimated size is above `limit`, before it scans.
+#[cfg(feature = "runtime")]
 fn refuse_above(estimate: u64, limit: u64) -> Result<(), ActivityError> {
     if estimate > limit {
         return Err(ActivityError::new(
@@ -140,6 +156,7 @@ fn refuse_above(estimate: u64, limit: u64) -> Result<(), ActivityError> {
 
 /// One Allow event in N to read so the scan fits the interactive budget; refuses reads
 /// above the background threshold with their estimated size.
+#[cfg(feature = "runtime")]
 pub(super) fn sample_rate(ctx: &ActivityContext<'_>, estimate: u64) -> Result<u32, ActivityError> {
     let limits = ctx.limits;
     refuse_above(estimate, limits.background_threshold_rows)?;
@@ -152,6 +169,7 @@ pub(super) fn sample_rate(ctx: &ActivityContext<'_>, estimate: u64) -> Result<u3
         .min(limits.sample_rate_max))
 }
 
+#[cfg(feature = "runtime")]
 fn grain_secs(grain: RollupGrain) -> u64 {
     match grain {
         RollupGrain::Day => SECS_PER_DAY,
@@ -159,6 +177,7 @@ fn grain_secs(grain: RollupGrain) -> u64 {
     }
 }
 
+#[cfg(feature = "runtime")]
 fn served_at(field: &RegistryField, grain: RollupGrain) -> bool {
     matches!(
         (field.rollup, grain),
@@ -167,6 +186,7 @@ fn served_at(field: &RegistryField, grain: RollupGrain) -> bool {
     )
 }
 
+#[cfg(feature = "runtime")]
 fn filter_fields(expr: &FilterExpr, out: &mut Vec<String>) {
     match expr {
         FilterExpr::And(a, b) | FilterExpr::Or(a, b) => {
@@ -180,6 +200,7 @@ fn filter_fields(expr: &FilterExpr, out: &mut Vec<String>) {
 
 /// The coarsest roll-up the source keeps that every filter term and group key can use,
 /// with the window and buckets aligned to it; `None` reads raw rows.
+#[cfg(feature = "runtime")]
 pub(super) fn rollup_grain(
     ctx: &ActivityContext<'_>,
     lens: &ResolvedLens,
@@ -208,18 +229,21 @@ pub(super) fn rollup_grain(
     })
 }
 
+#[cfg(feature = "runtime")]
 fn rfc3339(ms: i64) -> String {
     Timestamp::from_millisecond(ms)
         .map(|t| t.to_string())
         .unwrap_or_default()
 }
 
+#[cfg(feature = "runtime")]
 fn gap_span(gap: &CoverageGap) -> Option<(i64, i64)> {
     let ms = |raw: &str| raw.parse::<Timestamp>().ok().map(|t| t.as_millisecond());
     Some((ms(&gap.start_time)?, ms(&gap.end_time)?))
 }
 
 /// True when the gaps leave no part of `window` readable.
+#[cfg(feature = "runtime")]
 fn gaps_cover(gaps: &[CoverageGap], window: &TimeWindow) -> bool {
     let mut spans: Vec<(i64, i64)> = gaps.iter().filter_map(gap_span).collect();
     spans.sort_unstable();
@@ -234,6 +258,7 @@ fn gaps_cover(gaps: &[CoverageGap], window: &TimeWindow) -> bool {
 }
 
 /// Coverage of a read over `lens` at `sample_rate` from `source`.
+#[cfg(feature = "runtime")]
 pub(super) fn coverage(
     ctx: &ActivityContext<'_>,
     lens: &ResolvedLens,
@@ -300,6 +325,7 @@ pub(super) fn coverage(
 }
 
 /// The Coverage source a roll-up grain reports.
+#[cfg(feature = "runtime")]
 pub(super) fn grain_source(grain: Option<RollupGrain>) -> CoverageSource {
     match grain {
         Some(RollupGrain::Hour) => CoverageSource::RollupHour,
@@ -309,6 +335,7 @@ pub(super) fn grain_source(grain: Option<RollupGrain>) -> CoverageSource {
 }
 
 /// Revision of a read: the source revision, keyed by the request so caches never mix reads.
+#[cfg(feature = "runtime")]
 pub(super) fn revision(ctx: &ActivityContext<'_>, method: &str, seed: &[u8]) -> RevisionMeta {
     let hwm = ctx.source.revision();
     let mut material = format!("{method}\0{hwm}\0").into_bytes();
@@ -321,6 +348,7 @@ pub(super) fn revision(ctx: &ActivityContext<'_>, method: &str, seed: &[u8]) -> 
 }
 
 /// A requested size bounded by the operator's default and maximum.
+#[cfg(feature = "runtime")]
 pub(super) fn bounded(requested: u32, default: u32, max: u32) -> usize {
     let n = if requested == 0 {
         default
@@ -335,6 +363,7 @@ pub(super) fn bounded(requested: u32, default: u32, max: u32) -> usize {
 /// at least the threshold, so no hidden count can be recovered by subtracting the shown ones
 /// from a total another read returns. Returns whether it hid anything. Nothing is hidden from a
 /// person reading their own activity.
+#[cfg(feature = "runtime")]
 pub(super) fn suppress_cells(
     ctx: &ActivityContext<'_>,
     person_linked: bool,
