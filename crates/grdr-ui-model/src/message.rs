@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 use std::sync::{OnceLock, RwLock};
 
-use grdr_strings::{BRAND_SHORT_NAME, Locale, MessageKey, lookup};
+use grdr_schema::health::{HealthText, token_id};
+use grdr_strings::{BRAND_SHORT_NAME, Locale, MessageKey, lookup, lookup_by_id};
 use serde::{Deserialize, Serialize};
 
 static OS_LOCALE_TAG: OnceLock<String> = OnceLock::new();
@@ -131,6 +132,13 @@ impl MessageRef {
 #[must_use]
 pub fn say(locale: Locale, key: MessageKey, args: &[(&str, &str)]) -> String {
     fill(lookup(locale, key), args)
+}
+
+/// One part of the text of a registered health condition or sensor reason code. `None` for a code
+/// the registry does not list, so the caller shows the code itself.
+#[must_use]
+pub fn health_text(locale: Locale, code: &str, part: HealthText) -> Option<String> {
+    lookup_by_id(locale, &token_id(code, part))
 }
 
 fn counted(locale: Locale, count: u64, one: MessageKey, other: MessageKey) -> String {
@@ -270,6 +278,33 @@ mod tests {
 
     const DECLARED: &str =
         ".input {$agent :string}\n.input {$target :string}\n{{{$agent} on {$target}}}";
+
+    #[test]
+    fn every_registered_health_code_has_text_in_every_shipped_language() {
+        let conditions = grdr_schema::health::ALL
+            .iter()
+            .map(|entry| entry.code().as_str());
+        let reasons = grdr_schema::health::SensorReasonCode::ALL
+            .iter()
+            .map(|reason| reason.as_str());
+        for code in conditions.chain(reasons) {
+            for part in HealthText::ALL {
+                let english = health_text(Locale::EnUs, code, part).expect("english text");
+                assert!(!english.is_empty());
+                for locale in Locale::SHIPPED {
+                    let text = health_text(*locale, code, part).expect("shipped text");
+                    assert!(
+                        *locale == Locale::EnUs || text != english,
+                        "{code} {part:?} is untranslated in {locale:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            health_text(Locale::DeDe, "no-such-code", HealthText::Fix),
+            None
+        );
+    }
 
     #[test]
     fn a_value_that_looks_like_a_placeholder_stays_literal() {

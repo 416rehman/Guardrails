@@ -207,6 +207,16 @@ pub struct LakePredicate {
     pub contains: Option<String>,
 }
 
+/// Inclusive observation-time bounds, in UTC milliseconds, that narrow a query before any
+/// segment is read. A missing side is unbounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LakeTimeWindow {
+    #[serde(default)]
+    pub start_ms: Option<i64>,
+    #[serde(default)]
+    pub end_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LakeCoverage {
@@ -219,12 +229,16 @@ pub enum LakeCoverage {
 pub enum LakeQueryIr {
     Timeline {
         root_session_id: String,
+        #[serde(default)]
+        time_window: Option<LakeTimeWindow>,
         include_content: bool,
         limit: usize,
     },
     Scan {
         retention_class: RetentionClass,
         category: Option<String>,
+        #[serde(default)]
+        time_window: Option<LakeTimeWindow>,
         predicates: Vec<LakePredicate>,
         projection: Vec<String>,
         include_content: bool,
@@ -232,6 +246,8 @@ pub enum LakeQueryIr {
     },
     Aggregate {
         retention_class: RetentionClass,
+        #[serde(default)]
+        time_window: Option<LakeTimeWindow>,
         group_by: Vec<String>,
         aggregations: Vec<LakeAggSpec>,
         predicates: Vec<LakePredicate>,
@@ -243,6 +259,8 @@ pub enum LakeQueryIr {
     },
     Hunt {
         sql_select: String,
+        #[serde(default)]
+        time_window: Option<LakeTimeWindow>,
         include_content: bool,
         limit: usize,
     },
@@ -271,6 +289,8 @@ pub struct LakeQueryResult {
     pub coverage: LakeCoverage,
     pub next_cursor: Option<String>,
     pub scanned_segments: usize,
+    #[serde(default)]
+    pub scanned_row_groups: usize,
     pub tail_rows_merged: usize,
 }
 
@@ -322,6 +342,42 @@ pub trait EventsPort {
     ) -> Result<LakeCompactionResult, CodedError>;
 
     fn manifest(&self, ctx: &TenantCtx) -> Result<Option<LakeManifest>, CodedError>;
+}
+
+impl LakeTimeWindow {
+    pub fn validate(&self) -> Result<(), CodedError> {
+        match (self.start_ms, self.end_ms) {
+            (Some(start), Some(end)) if start > end => Err(CodedError::new(
+                CODE_LAKE_INVALID_QUERY,
+                format!("Lake time window starts at {start} ms after it ends at {end} ms."),
+                "Set start_ms at or before end_ms.",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn contains(&self, observed_time_ms: i64) -> bool {
+        self.start_ms.is_none_or(|start| observed_time_ms >= start)
+            && self.end_ms.is_none_or(|end| observed_time_ms <= end)
+    }
+
+    /// Whether any instant of the closed range `min_ms..=max_ms` can fall in the window.
+    pub fn overlaps(&self, min_ms: i64, max_ms: i64) -> bool {
+        self.start_ms.is_none_or(|start| max_ms >= start)
+            && self.end_ms.is_none_or(|end| min_ms <= end)
+    }
+}
+
+impl LakeQueryIr {
+    pub fn time_window(&self) -> Option<LakeTimeWindow> {
+        match self {
+            Self::Timeline { time_window, .. }
+            | Self::Scan { time_window, .. }
+            | Self::Aggregate { time_window, .. }
+            | Self::Hunt { time_window, .. } => *time_window,
+            Self::Lookup { .. } | Self::Export { .. } => None,
+        }
+    }
 }
 
 impl RetentionClass {
