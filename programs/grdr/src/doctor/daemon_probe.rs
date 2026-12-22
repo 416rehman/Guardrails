@@ -18,6 +18,7 @@ use crate::brand::{
 use crate::doctor::model::{
     DaemonProbePort, DaemonProbeResult, SubsystemRunState, UplinkHealthKind,
 };
+use crate::sensor_coverage::gaps_from_details;
 use crate::status::{compute_deadlines, connect_and_open, query_local_command};
 
 pub struct SystemDaemonProbe;
@@ -78,7 +79,7 @@ fn probe_daemon_ipc(
                 .map(str::trim)
                 .filter(|version| !version.is_empty())
                 .map(str::to_owned);
-            let sensor_gaps = extract_sensor_gaps(&details);
+            let sensor_gaps = gaps_from_details(&details);
 
             if endpoint_override.is_none()
                 && let Err(err) = probe_decide_listener(wire_profile, timeout_ms)
@@ -167,26 +168,4 @@ fn parse_uplink_health(details: &serde_json::Value) -> UplinkHealthKind {
         Some("disconnected" | "offline" | "error") => UplinkHealthKind::Disconnected,
         _ => UplinkHealthKind::Unknown,
     }
-}
-
-fn extract_sensor_gaps(details: &serde_json::Value) -> Vec<String> {
-    let Some(sensors) = details.get("sensors").and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
-    let mut gaps = Vec::new();
-    for sensor in sensors {
-        let state = sensor
-            .pointer("/coverage/state")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if matches!(state, "unavailable" | "reduced") {
-            let name = sensor
-                .get("name")
-                .or_else(|| sensor.get("sensor"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("sensor");
-            gaps.push(format!("{name}:{state}"));
-        }
-    }
-    gaps
 }
