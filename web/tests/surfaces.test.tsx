@@ -287,11 +287,6 @@ function installSurfacesMock(opts?: {
             { value: "uk-london", label: "UK London" },
             { value: "on-prem-airgap", label: "Self-hosted isolated" },
           ],
-          deployment_key_profiles: [
-            { value: "standard", label: "Standard" },
-            { value: "enforced", label: "Enforced boundary" },
-            { value: "watch", label: "Watch baseline" },
-          ],
         },
         setting_sources: [
           { key: "privacy.profile", value: "standard", source: "distribution" },
@@ -357,7 +352,6 @@ function installSurfacesMock(opts?: {
             { value: "eu-central", label: "EU Central" },
             { value: "uk-london", label: "UK London" },
           ],
-          deployment_key_profiles: [{ value: "standard", label: "Standard" }],
         },
         setting_sources: [
           { key: "privacy.profile", value: "standard", source: "shipped" },

@@ -146,8 +146,11 @@ impl AppState {
         &self,
         org_id: &str,
         finding_id: &str,
+        actor: &str,
         input: UpdateFindingInput,
     ) -> Result<Finding, CodedError> {
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = super::connect::require_non_empty_actor(actor, "Finding update")?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let finding = {
@@ -179,7 +182,7 @@ impl AppState {
                     id: format!("aud_{}", Uuid::now_v7().simple()),
                     timestamp: now,
                     kind: "finding.lifecycle_updated".into(),
-                    actor: "console-operator".into(),
+                    actor: actor.to_owned(),
                     summary: format!(
                         "Updated finding `{}` to {:?}{}",
                         updated.title,
@@ -209,37 +212,17 @@ impl AppState {
         Ok(finding)
     }
 
-    #[allow(dead_code)]
-    pub async fn set_kill_switch(
-        &self,
-        org_id: &str,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
-        self.set_kill_switch_with_auth(org_id, None, input).await
-    }
-
     pub(crate) async fn set_kill_switch_as(
         &self,
         auth: &AuthContext,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
-        self.set_kill_switch_with_auth(&auth.tenant_id, Some(auth), input)
-            .await
-    }
-
-    async fn set_kill_switch_with_auth(
-        &self,
-        org_id: &str,
-        auth: Option<&AuthContext>,
-        input: KillSwitchInput,
-    ) -> Result<KillSwitchState, CodedError> {
+        let org_id = auth.tenant_id.as_str();
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let target_id = input.target_id.clone();
         let scope = input.scope;
-        let actor = auth
-            .map(|a| a.principal_id.clone())
-            .unwrap_or_else(|| "console-operator".into());
+        let actor = auth.principal_id.clone();
         let next = match input.action {
             KillAction::Release => KillSwitchState::Inactive,
             KillAction::Freeze => {
@@ -261,10 +244,7 @@ impl AppState {
             },
         };
         let base_summary = format!("Updated kill switch state: {next:?}");
-        let summary = match auth {
-            Some(ctx) => ctx.with_confirm_note(base_summary),
-            None => base_summary,
-        };
+        let summary = auth.with_confirm_note(base_summary);
 
         {
             let mut guard = self.inner.write().await;
@@ -303,9 +283,7 @@ impl AppState {
                 },
             );
             self.persist_store(&guard)?;
-            if let Some(ctx) = auth {
-                ctx.mark_confirm_audit_recorded();
-            }
+            auth.mark_confirm_audit_recorded();
         }
 
         self.emit_live(

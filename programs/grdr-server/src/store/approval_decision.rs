@@ -3,7 +3,7 @@
 
 //! Approval decision handlers using rollback-safe staged persistence (#581).
 
-use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND, CODE_POLICY_DENIED};
+use grdr_model::error::{CODE_CONFLICT, CODE_NOT_FOUND};
 use grdr_model::eval::add_seconds;
 use grdr_model::{
     ApprovalGrade, ApprovalRequest, ApprovalState, AuditEntry, CodedError, DecideApprovalInput,
@@ -81,14 +81,8 @@ impl AppState {
         auth: Option<&AuthContext>,
         sign_fn: impl FnOnce(&mut Grant) -> Result<(), grdr_crypto::CryptoError>,
     ) -> Result<ApprovalRequest, CodedError> {
-        let actor = actor.trim();
-        if actor.is_empty() {
-            return Err(CodedError::new(
-                CODE_POLICY_DENIED,
-                "An authenticated approver principal is required.",
-                "Sign in and retry.",
-            ));
-        }
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = super::connect::require_non_empty_actor(actor, "Approval decision")?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let note = input.note.unwrap_or_default();
@@ -159,7 +153,7 @@ impl AppState {
                         check_self_approval(
                             &staged,
                             &req,
-                            actor,
+                            &actor,
                             requester_person.as_deref(),
                             required_grade,
                             &rule_policy,
@@ -171,7 +165,7 @@ impl AppState {
                                 &staged,
                                 org_id,
                                 &req.id,
-                                actor,
+                                &actor,
                                 required_grade,
                                 meta,
                             )?;
@@ -269,7 +263,7 @@ impl AppState {
                         id: format!("aud_{}", Uuid::now_v7().simple()),
                         timestamp: now,
                         kind: audit_kind.into(),
-                        actor: actor.to_owned(),
+                        actor,
                         summary,
                         target: decided.id.clone(),
                         org_id: Some(org_id.to_owned()),
