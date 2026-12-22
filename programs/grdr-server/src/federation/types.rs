@@ -182,6 +182,14 @@ pub struct OutwardReceiptRecord {
     pub recorded_at: Timestamp,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyProtectionGrade {
+    #[default]
+    File,
+    Hardware,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnrolledDeviceRecord {
     pub device_id: String,
@@ -192,6 +200,14 @@ pub struct EnrolledDeviceRecord {
     #[serde(flatten)]
     pub origin: EnrolmentOrigin,
     pub key_id: Option<String>,
+    #[serde(default)]
+    pub key_protection: KeyProtectionGrade,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_key_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_serial_hmac: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_udid_hmac: Option<String>,
     pub enrolled_at: Timestamp,
 }
 
@@ -277,6 +293,16 @@ impl IntoResponse for FedError {
     fn into_response(self) -> Response {
         encode_connect_error(WireEncoding::Json, "", &self.0)
     }
+}
+
+pub(super) fn fleet_key_error(err: CodedError) -> FedError {
+    FedError(ApiError::from_coded(err))
+}
+
+pub(super) fn public_fleet_key_error() -> FedError {
+    FedError(crate::fleet_key::public_fleet_key_error(
+        crate::connect_error::ConnectCode::FailedPrecondition,
+    ))
 }
 
 pub(crate) fn default_status_list() -> TokenStatusList {

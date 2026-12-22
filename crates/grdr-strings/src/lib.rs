@@ -7,8 +7,8 @@ use thiserror::Error;
 
 pub use generated::{
     BRAND_NAME, BRAND_SHORT_NAME, ICONS, IconRegistryEntry, Locale, MessageKey, PRESENTATIONS,
-    PresentationRegistryEntry, english_by_id, format_for_locale, lookup, resolve_mf2_template,
-    translated_by_id,
+    PresentationRegistryEntry, english_by_id, format_for_locale, lookup, lookup_by_id,
+    resolve_mf2_template, translated_by_id,
 };
 
 /// Errors returned by the localized string catalog (`GRDR-STR-*`).
@@ -25,17 +25,6 @@ impl Locale {
             locale: raw.to_owned(),
         })
     }
-}
-
-/// Renders the token `id` for `locale`, or `None` when no such token exists. For a token named
-/// by data (a declared setup step) rather than by a [`MessageKey`].
-#[must_use]
-pub fn lookup_by_id(locale: Locale, id: &str) -> Option<String> {
-    if let Some(translated) = translated_by_id(locale, id) {
-        return Some(resolve_mf2_template(translated, None, locale));
-    }
-    english_by_id(id)
-        .map(|english| format_for_locale(locale, &resolve_mf2_template(english, None, locale)))
 }
 
 /// True for zero-width, direction-changing and control characters that can make text look like something else.

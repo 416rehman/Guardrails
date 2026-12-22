@@ -81,7 +81,9 @@ impl Reply {
 
 impl Fleet {
     fn start() -> Self {
-        let state = AppState::init(StorageBackend::Memory, false).expect("server state");
+        let state = AppState::init(StorageBackend::Memory, false)
+            .expect("server state")
+            .with_placed_fleet_key();
         let app = routes::build_router(state.clone(), None);
         let pinned = state.trusted_keys();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -104,6 +106,7 @@ impl Fleet {
                 .iter()
                 .map(|k| (k.key_id.clone(), k.public_key_b64.clone()))
                 .collect::<BTreeMap<_, _>>(),
+            deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
         }
     }
 

@@ -348,7 +348,7 @@ async fn surfaces_and_operator_rpcs_exercise_live_domains() {
         true,
         &DecideReviewClusterRequest {
             id: first_cluster.id.clone(),
-            decision: "suppress".into(),
+            decision: "dismiss".into(),
             target_mode: None,
             note: Some("Expected dev test read".into()),
             actor: None,
@@ -1309,7 +1309,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         true,
         &DecideReviewClusterRequest {
             id: locked_cluster.id.clone(),
-            decision: "suppress".into(),
+            decision: "dismiss".into(),
             target_mode: None,
             note: Some("Tenant A note".into()),
             actor: None,
@@ -1339,7 +1339,7 @@ async fn security_planes_fail_closed_and_block_downgrades() {
         true,
         &DecideReviewClusterRequest {
             id: locked_cluster.id.clone(),
-            decision: "suppress".into(),
+            decision: "dismiss".into(),
             target_mode: None,
             note: Some("Cross-tenant override attempt".into()),
             actor: None,
@@ -3673,14 +3673,22 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
     };
     use grdr_proto::api::surfaces::UpdateCompliancePolicyResponse;
 
+    const DPO_A2_TOK: &str = "dpo-a2-stepup-tok";
     const REP_A_TOK: &str = "rep-a-stepup-tok";
     const DPO_B_TOK: &str = "dpo-b-stepup-tok";
+    const DPO_B2_TOK: &str = "dpo-b2-stepup-tok";
     const REP_B_TOK: &str = "rep-b-stepup-tok";
     const SHARED_A_TOK: &str = "shared-principal-org-a-tok";
     const SHARED_B_TOK: &str = "shared-principal-org-b-tok";
 
     let mut sec = test_security();
     for (tok, id, tenant_id, assurance) in [
+        (
+            DPO_A2_TOK,
+            "dpo-a2@acme.example",
+            "org-default",
+            ConfirmAssertion::StepUpVerified,
+        ),
         (
             REP_A_TOK,
             "rep-a@acme.example",
@@ -3690,6 +3698,12 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         (
             DPO_B_TOK,
             "dpo-b@beta.example",
+            "org-tenant-b",
+            ConfirmAssertion::StepUpVerified,
+        ),
+        (
+            DPO_B2_TOK,
+            "dpo-b2@beta.example",
             "org-tenant-b",
             ConfirmAssertion::StepUpVerified,
         ),
@@ -3925,6 +3939,25 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         "works-council"
     );
 
+    let (st, a_two_of_three): (_, UpdateCompliancePolicyResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
+        DPO_A2_TOK,
+        true,
+        &UpdateCompliancePolicyRequest {
+            privacy_profile: "standard".into(),
+            presets: vec!["default".into()],
+            override_legal_basis: Some("Legal basis A".into()),
+            capture_level: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        a_two_of_three.retention.unwrap().privacy_profile,
+        "works-council"
+    );
+
     let (st, a_completed): (_, UpdateCompliancePolicyResponse) = post_json(
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/UpdateCompliancePolicy",
@@ -4113,6 +4146,18 @@ async fn surface_service_compliance_first_run_holds_reid_exports_and_provider_ar
         &console_app,
         "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
         DPO_B_TOK,
+        true,
+        &ApproveReidentificationRequest {
+            request_id: reid_b_id.clone(),
+            note: None,
+        },
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _): (_, ApproveReidentificationResponse) = post_json(
+        &console_app,
+        "/grdr.api.surfaces.v1alpha1.SurfaceService/ApproveReidentification",
+        DPO_B2_TOK,
         true,
         &ApproveReidentificationRequest {
             request_id: reid_b_id.clone(),

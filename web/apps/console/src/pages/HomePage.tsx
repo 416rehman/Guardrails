@@ -8,8 +8,9 @@ import type {
   GrantScope,
   OverviewResponse,
   PolicyPack,
+  StepUpMutationOptions,
 } from "@grdr/api";
-import { pluralize, presentFindingTitle, type ConsoleRouteId } from "@grdr/i18n";
+import { pluralize, presentFindingTitle, presentHealthFinding, type ConsoleRouteId } from "@grdr/i18n";
 import { EntityLink, type EntityTarget, Quoted, VerdictBadge } from "@grdr/kit";
 import {
   Banner,
@@ -21,9 +22,15 @@ import {
   StatusInline,
   Text,
   VStack,
+  useGrdrLocale,
 } from "@grdr/ui";
 import { ConsoleWorkspaceContext } from "../ConsoleContext";
 import { useWeeklyDecisionVelocity } from "../queries";
+import {
+  ApprovalStepUpDialog,
+  consoleHomeApprovalNote,
+  type PendingApprovalAction,
+} from "./ApprovalStepUpDialog";
 import { EnrolledEndpointsCard, SetupReadinessCard } from "./HomeSections";
 
 export function HomePage({
@@ -44,10 +51,17 @@ export function HomePage({
   findings: Finding[];
   onNavigate: (route: ConsoleRouteId) => void;
   onOpenEntity: (target: EntityTarget) => void;
-  onDecideApproval: (id: string, approve: boolean, scope: GrantScope) => Promise<void>;
+  onDecideApproval: (
+    id: string,
+    approve: boolean,
+    scope: GrantScope,
+    opts?: StepUpMutationOptions,
+  ) => Promise<void>;
   onExplainReceipt?: (reference: string) => void;
 }) {
+  const { locale } = useGrdrLocale();
   const [expandedApprovalId, setExpandedApprovalId] = useState<string | null>(null);
+  const [pendingApproval, setPendingApproval] = useState<PendingApprovalAction | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const workspace = useContext(ConsoleWorkspaceContext);
   const velocity = useWeeklyDecisionVelocity(
@@ -85,10 +99,23 @@ export function HomePage({
           ? "Ready to protect your first endpoint"
           : `${boundaryAgents} of ${allAgents.length} agents guarded at boundary`;
 
-  async function decide(id: string, approve: boolean, scope: GrantScope) {
+  async function deny(id: string) {
     setBusyId(id);
     try {
-      await onDecideApproval(id, approve, scope);
+      await onDecideApproval(id, false, "once");
+      setExpandedApprovalId(null);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function submitApproval(
+    action: PendingApprovalAction,
+    opts: StepUpMutationOptions,
+  ) {
+    setBusyId(action.approval.id);
+    try {
+      await onDecideApproval(action.approval.id, true, action.scope, opts);
       setExpandedApprovalId(null);
     } finally {
       setBusyId(null);
@@ -315,21 +342,33 @@ export function HomePage({
                           variant="primary"
                           isDisabled={busyId === item.id}
                           label="Approve once"
-                          onClick={() => void decide(item.id, true, "once")}
+                          onClick={() =>
+                            setPendingApproval({
+                              approval: item,
+                              scope: "once",
+                              note: consoleHomeApprovalNote("once"),
+                            })
+                          }
                         />
                         <Button
                           size="sm"
                           variant="secondary"
                           isDisabled={busyId === item.id}
                           label="Allow for session"
-                          onClick={() => void decide(item.id, true, "session")}
+                          onClick={() =>
+                            setPendingApproval({
+                              approval: item,
+                              scope: "session",
+                              note: consoleHomeApprovalNote("session"),
+                            })
+                          }
                         />
                         <Button
                           size="sm"
                           variant="destructive"
                           isDisabled={busyId === item.id}
                           label="Deny"
-                          onClick={() => void decide(item.id, false, "once")}
+                          onClick={() => void deny(item.id)}
                         />
                         {onExplainReceipt && (
                           <Button
@@ -348,7 +387,8 @@ export function HomePage({
             })}
 
             {openFindings.slice(0, 2).map((finding) => {
-              const displayTitle = presentFindingTitle(finding.title, finding.agent_name);
+              const health = presentHealthFinding(finding, locale);
+              const displayTitle = health?.title ?? presentFindingTitle(finding.title, finding.agent_name);
               const lowerTitle = finding.title.toLowerCase();
               const isWatchFinding =
                 finding.severity === "low" || lowerTitle.startsWith("watch");
@@ -357,7 +397,13 @@ export function HomePage({
                 (finding.severity === "medium" ||
                   lowerTitle.includes("approval") ||
                   finding.class.includes("approval"));
-              const findingIcon = isWatchFinding ? "eye" : isAskFinding ? "hand" : "ban";
+              const findingIcon = health
+                ? "radar"
+                : isWatchFinding
+                  ? "eye"
+                  : isAskFinding
+                    ? "hand"
+                    : "ban";
               const findingColor = isWatchFinding
                 ? "var(--tone-watch)"
                 : isAskFinding
@@ -374,16 +420,20 @@ export function HomePage({
                           color={findingColor}
                         />
                         <strong>{displayTitle}</strong>
-                        <span style={{ color: "var(--ink-muted)" }} aria-hidden="true">·</span>
-                        <EntityLink
-                          kind="agent"
-                          label={finding.agent_name}
-                          compact
-                          onSelect={onOpenEntity}
-                        />
-                        <Text size="sm" color="secondary">
-                          on
-                        </Text>
+                        {!health && (
+                          <>
+                            <span style={{ color: "var(--ink-muted)" }} aria-hidden="true">·</span>
+                            <EntityLink
+                              kind="agent"
+                              label={finding.agent_name}
+                              compact
+                              onSelect={onOpenEntity}
+                            />
+                            <Text size="sm" color="secondary">
+                              on
+                            </Text>
+                          </>
+                        )}
                         <EntityLink
                           kind="device"
                           id={finding.device_id}
@@ -405,11 +455,17 @@ export function HomePage({
                           </>
                         )}
                       </HStack>
+                      {health && (
+                        <>
+                          <Text size="sm" color="secondary">{health.reason}</Text>
+                          <Text size="sm">{health.fix}</Text>
+                        </>
+                      )}
                       <Quoted text={finding.target} />
                     </VStack>
 
                     <HStack gap={1} align="center">
-                      {onExplainReceipt && (
+                      {!health && onExplainReceipt && (
                         <Button
                           size="sm"
                           variant="ghost"
@@ -444,6 +500,12 @@ export function HomePage({
           onOpenEntity={onOpenEntity}
         />
       </section>
+
+      <ApprovalStepUpDialog
+        action={pendingApproval}
+        onClose={() => setPendingApproval(null)}
+        onSubmit={submitApproval}
+      />
     </VStack>
   );
 }

@@ -31,7 +31,9 @@ routes:
   artifacts:
     skills: [.pi/agent/skills, $WORKSPACE/.pi/skills]
     plugins: [.pi/agent/extensions]
-    rules: [AGENTS.md, $WORKSPACE/AGENTS.md]
+    rules:
+      - {path: AGENTS.md, mode: file}
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: []
     subagents: []
     transcripts: [.pi/agent/sessions]
@@ -47,3 +49,14 @@ hook:
   timeout_ms: 250
   fail_mode: open
   mdm_ids: {}
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use grdr_model::error::{CODE_STORE_CORRUPT, CODE_STORE_IO};
+use grdr_model::error::CODE_STORE_IO;
 use grdr_model::{AuditEntry, CodedError, Device, Finding, PolicyPack, summarize_sessions};
 use grdr_ports::{OrgId, SingleCtx, TenantCtx, TenantUserRecord};
 
+use super::tuning::{load_kv_json_in, put_kv_json_in};
 use super::{
     EmbeddedStorage, KV_KEY_PACKS_BY_ORG, KV_KEY_RECEIPTS, KV_KEY_RETAINED, KV_KEY_RULE_AUTHORS,
     KV_KEY_RULE_HITS, KV_NAMESPACE_STATE,
@@ -96,6 +97,9 @@ impl EmbeddedStorage {
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "approvals")? {
             data.approvals = v;
+        }
+        if let Some(v) = load_kv_json(&self.relational, &read_ctx, "approval_quorum")? {
+            data.approval_quorum_by_org = v;
         }
         if let Some(v) = load_kv_json(&self.relational, &read_ctx, "grants")? {
             data.grants = v;
@@ -271,6 +275,12 @@ impl EmbeddedStorage {
             "approvals",
             &data.approvals,
         )?;
+        put_kv_json(
+            &self.relational,
+            &self.org_ctx,
+            "approval_quorum",
+            &data.approval_quorum_by_org,
+        )?;
         put_kv_json(&self.relational, &self.org_ctx, "grants", &data.grants)?;
         put_kv_json(
             &self.relational,
@@ -313,7 +323,7 @@ impl EmbeddedStorage {
             "detections",
             &data.detections,
         )?;
-        Ok(())
+        self.persist_org_tuning(data)
     }
 
     pub(in crate::store) fn persist_detect_state(
@@ -454,25 +464,6 @@ fn load_kv_json<T: DeserializeOwned>(
     load_kv_json_in(store, ctx, KV_NAMESPACE_STATE, key)
 }
 
-fn load_kv_json_in<T: DeserializeOwned>(
-    store: &ServerRelational,
-    ctx: &TenantCtx,
-    namespace: &str,
-    key: &str,
-) -> Result<Option<T>, CodedError> {
-    let Some(raw) = store.get_kv(ctx, namespace, key)? else {
-        return Ok(None);
-    };
-    let parsed = serde_json::from_str(&raw).map_err(|e| {
-        CodedError::new(
-            CODE_STORE_CORRUPT,
-            format!("Corrupt relational KV payload for `{namespace}/{key}`: {e}"),
-            "Inspect relational database state.",
-        )
-    })?;
-    Ok(Some(parsed))
-}
-
 fn put_kv_json<T: Serialize + ?Sized>(
     store: &ServerRelational,
     ctx: &SingleCtx,
@@ -480,21 +471,4 @@ fn put_kv_json<T: Serialize + ?Sized>(
     value: &T,
 ) -> Result<(), CodedError> {
     put_kv_json_in(store, ctx, KV_NAMESPACE_STATE, key, value)
-}
-
-fn put_kv_json_in<T: Serialize + ?Sized>(
-    store: &ServerRelational,
-    ctx: &SingleCtx,
-    namespace: &str,
-    key: &str,
-    value: &T,
-) -> Result<(), CodedError> {
-    let json = serde_json::to_string(value).map_err(|e| {
-        CodedError::new(
-            CODE_STORE_IO,
-            format!("Failed encoding relational KV payload for `{namespace}/{key}`: {e}"),
-            "Check server state serialization.",
-        )
-    })?;
-    store.put_kv(ctx, namespace, key, &json)
 }

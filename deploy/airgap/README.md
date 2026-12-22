@@ -10,7 +10,7 @@ This directory contains offline air-gap distribution and site-mirror configurati
 - `k3s-import-images.sh`: Offline `k3s`/`RKE2` containerd archive staging script requiring a signed `images.sha256` manifest (`.sigstore.json` via `grdr verify-artefact` or `.asc`/`.gpg` via `gpgv`), strict filename allowlisting (`.tar`, `.tar.gz`, `.tgz`, `.oci.tar`, `.tar.zst`), zero extra unmanifested archives, and symlink rejection.
 - `terraform-mirror.tfrc`: Filesystem provider mirror configuration forbidding outbound registry lookups (`direct { exclude = ["*/*"] }`).
 
-Before deploying with Zarf, set the site's HTTPS Console origin with `GRDR_CONSOLE_ORIGIN`. Provide existing Secrets in the `guardrails` namespace through `GRDR_CONSOLE_SECRET` (`api-token` and `enroll-token`), `GRDR_OPERATOR_SECRET` (`operator-token`), and `GRDR_DATABASE_SECRET` (`database-url` with `sslmode=verify-full`). Put the site's private CA bundle in the `grdr-airgap-ca` ConfigMap under the `ca.crt` key.
+Before deploying with Zarf, set the site's HTTPS Console origin with `GRDR_CONSOLE_ORIGIN`. Provide existing Secrets in the `guardrails` namespace through `GRDR_SERVER_SECRET` (`api-token`, `enroll-token` and `operator-token`) and `GRDR_DATABASE_SECRET` (`database-url` with `sslmode=verify-full`). Never reuse `GRDR_SERVER_SECRET` for `grdr-node-sensor`'s `server.enrollExistingSecret`; give node sensors a separate Secret containing only `enroll-token`. Put the site's private CA bundle in the `grdr-airgap-ca` ConfigMap under the `ca.crt` key.
 
 ## CLI Workflow Summary
 
@@ -78,6 +78,30 @@ tree needs `--mirror-dir`, and a first import needs `--root` with `--expected-fi
 `--mirror-dir` when you import a bundle: a signed `rollout.json` in that mirror that halts or withdraws
 `<bundle_id>@<bundle_version>` refuses the bundle, including after a metadata export carried the halt
 across the gap.
+
+## Carrying an organisation's policy
+
+The rules an organisation writes live in its server, not in the release. To move them to a disconnected
+server, export them as a signed policy repository, carry that, and import it there.
+
+1. On the server that holds the policy, call `GET /v1/policy-bundle`, and keep the JSON as `export.json`. It
+   carries `signerPin`, the organisation key that signed it. Give that pin to the importing site over a
+   channel other than the one that carries the files.
+2. Add the policy to the bundle you build for the other site:
+   `grdr airgap build ... --policy-bundle export.json --org-trust-key <signerPin>`. A policy that a different
+   key signed, or that has one changed file, stops the build. (`--policy-dir <folder>` takes the same
+   repository from a directory, for example a checkout from your site's Git server.)
+3. At the other site, `grdr airgap verify ... --org-trust-key <signerPin> --extract <dir>` verifies the policy
+   before anything is written (add `--org-baseline <folder>`, the policy the other site runs now, to see whether it
+   widens or narrows that policy) and extracts it to `<dir>/org-policy/`: `grdr.toml`, `layers/`, `packs/` and a
+   signed manifest, and writes `<dir>/org-policy.import.json`, the request body for the import. Commit the folder
+   to your own Git server if you want its history.
+4. Start the importing server with `--trusted-org-signer <signerPin>` and send `org-policy.import.json` to
+   `POST /v1/policy-bundle:import` with that file as the body. The import is a policy change. One that only narrows what agents may
+   do is applied; one that widens it, or removes an active rule or pack, waits for a second person to approve
+   it. The server then reports the same `effectiveHash` as the exporting server.
+
+Nothing in this path calls out of either site.
 
 ## Which root a site trusts
 

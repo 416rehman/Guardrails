@@ -1,0 +1,307 @@
+# Arabic (ar) health messages (D-69).
+
+["health.sensor-reduced.meaning"]
+msg = "تغطية المستشعر محدودة"
+
+["health.sensor-reduced.cause"]
+msg = "لا يستطيع المستشعر جمع سوى بعض الأحداث."
+
+["health.sensor-reduced.fix"]
+msg = "شغّل grdr doctor على الجهاز المتأثر لتحديد فجوة التغطية."
+
+["health.sensor-unavailable.meaning"]
+msg = "المستشعر غير متاح"
+
+["health.sensor-unavailable.cause"]
+msg = "يتعذر على المستشعر جمع الأحداث."
+
+["health.sensor-unavailable.fix"]
+msg = "شغّل grdr doctor على الجهاز المتأثر وراجع نتائج فحص المستشعر."
+
+["health.adopted_listener_path_mismatch.meaning"]
+msg = "مقبس موروث في مسار غير متوقع"
+
+["health.adopted_listener_path_mismatch.cause"]
+msg = "تسلّمت الخدمة المحلية مقبسًا ليس في المسار المُعدّ لها."
+
+["health.adopted_listener_path_mismatch.fix"]
+msg = "أعد تشغيل الخدمة لتنشئ مقبسها الخاص، وراجع إعدادات المقابس في مدير الخدمات."
+
+["health.bpf_lsm_inactive.meaning"]
+msg = "فحوصات ملفات النواة غير مفعّلة"
+
+["health.bpf_lsm_inactive.cause"]
+msg = "لم تُفعِّل نواة Linux وحدة الأمان BPF، لذا لا يستطيع المستشعر فحص الوصول إلى الملفات داخل النواة."
+
+["health.bpf_lsm_inactive.fix"]
+msg = "أضف bpf إلى وحدات الأمان المفعّلة في النواة ثم أعد تشغيل الجهاز."
+
+["health.cri_listing_failed.meaning"]
+msg = "تعذّر سرد الحاويات"
+
+["health.cri_listing_failed.cause"]
+msg = "تعذّر على المستشعر سرد الحاويات من بيئة تشغيل الحاويات، فقد لا يُربط نشاط الحاويات بوكيله."
+
+["health.cri_listing_failed.fix"]
+msg = "تحقق من أن الخدمة تستطيع الوصول إلى مقبس بيئة تشغيل الحاويات."
+
+["health.dispatch_failed.meaning"]
+msg = "فشلت معالجة أحداث المستشعر"
+
+["health.dispatch_failed.cause"]
+msg = "تعذّر على الخدمة إرسال ملاحظات المستشعر للمعالجة."
+
+["health.dispatch_failed.fix"]
+msg = "راجع تشخيصات الخدمة لمعرفة أخطاء تمرير ملاحظات المستشعر."
+
+["health.dns_front_failed.meaning"]
+msg = "تعذّر بدء مراقبة DNS"
+
+["health.dns_front_failed.cause"]
+msg = "تعذّر على المستشعر بدء مراقبة استعلامات DNS على هذا الجهاز."
+
+["health.dns_front_failed.fix"]
+msg = "راجع تشخيصات الخدمة لمعرفة خطأ بدء مراقبة DNS."
+
+["health.endpoint_security_abi_mismatch.meaning"]
+msg = "عدم تطابق إصدار Endpoint Security"
+
+["health.endpoint_security_abi_mismatch.cause"]
+msg = "أبلغ امتداد نظام Endpoint Security على macOS عن إصدار بروتوكول غير متوافق."
+
+["health.endpoint_security_abi_mismatch.fix"]
+msg = "أعد تثبيت Guardrails أو حدّثه لتطابق الخدمة مع امتداد نظام Endpoint Security."
+
+["health.endpoint_security_degraded.meaning"]
+msg = "أداء Endpoint Security منخفض"
+
+["health.endpoint_security_degraded.cause"]
+msg = "امتداد Endpoint Security على macOS متصل، لكن أحد عملاء الأحداث أبلغ عن خطأ."
+
+["health.endpoint_security_degraded.fix"]
+msg = "راجع تشخيصات الخدمة لمعرفة حالة عميل Endpoint Security المتعثر وأعد تشغيل الامتداد إذا استمر الخطأ."
+
+["health.endpoint_security_not_attached.meaning"]
+msg = "خدمة Endpoint Security غير متصلة"
+
+["health.endpoint_security_not_attached.cause"]
+msg = "مستشعر macOS غير متصل بخدمة Endpoint Security."
+
+["health.endpoint_security_not_attached.fix"]
+msg = "تحقق من تمكين امتداد نظام Endpoint Security ومن منحه حق الوصول الكامل إلى القرص."
+
+["health.etw_providers_failed.meaning"]
+msg = "تعطّل بعض موفّري أحداث Windows"
+
+["health.etw_providers_failed.cause"]
+msg = "تعذّر تفعيل مصدر واحد أو أكثر من مصادر أحداث Windows."
+
+["health.etw_providers_failed.fix"]
+msg = "راجع تشخيصات خدمة Windows لمعرفة موفري ETW (Event Tracing for Windows) الذين تعذّر بدؤهم."
+
+["health.etw_session_degraded.meaning"]
+msg = "أذونات محدودة لتتبّع Windows"
+
+["health.etw_session_degraded.cause"]
+msg = "يسجل تتبّع أحداث Windows نشاطًا أقل لأن الخدمة تفتقر إلى الصلاحيات المطلوبة."
+
+["health.etw_session_degraded.fix"]
+msg = "تحقق من أن حساب خدمة Windows يملك الصلاحيات اللازمة لتغطية ETW (Event Tracing for Windows) الكاملة."
+
+["health.etw_session_not_running.meaning"]
+msg = "تتبّع Windows غير نشط"
+
+["health.etw_session_not_running.cause"]
+msg = "جلسة تتبّع أحداث Windows لا تعمل."
+
+["health.etw_session_not_running.fix"]
+msg = "تحقق من حالة خدمة Windows ومن تشخيصات ETW (Event Tracing for Windows)."
+
+["health.etw_start_failed.meaning"]
+msg = "تعذّر بدء تتبّع Windows"
+
+["health.etw_start_failed.cause"]
+msg = "تعذّر بدء جلسة تتبّع أحداث Windows."
+
+["health.etw_start_failed.fix"]
+msg = "راجع تشخيصات خدمة Windows لمعرفة خطأ بدء ETW (Event Tracing for Windows)."
+
+["health.fanotify_failed.meaning"]
+msg = "تعذّر بدء مراقبة الملفات"
+
+["health.fanotify_failed.cause"]
+msg = "تعذّر على المستشعر بدء مراقبة الوصول إلى الملفات عبر fanotify."
+
+["health.fanotify_failed.fix"]
+msg = "تحقق من أن الخدمة تملك الصلاحيات التي يحتاجها fanotify، وراجع تشخيصات الخدمة."
+
+["health.fanotify_pids_unmapped.meaning"]
+msg = "تعذّر ربط أحداث الملفات بعمليات المضيف"
+
+["health.fanotify_pids_unmapped.cause"]
+msg = "تعمل الخدمة خارج فضاء أسماء العمليات الخاص بالمضيف، لذا لا يمكن مطابقة أحداث الملفات مع عملياته."
+
+["health.fanotify_pids_unmapped.fix"]
+msg = "شغّل الخدمة داخل فضاء أسماء العمليات الخاص بالمضيف."
+
+["health.kernel_object_failed.meaning"]
+msg = "تعذّر تحميل مستشعر النواة"
+
+["health.kernel_object_failed.cause"]
+msg = "تعذّر تحميل مستشعر نواة Linux، لذا لا يُجمع النشاط المباشر."
+
+["health.kernel_object_failed.fix"]
+msg = "تحقق من إصدار النواة ومفتاح توقيع المستشعر وصلاحيات الخدمة، ثم راجع تشخيصات الخدمة."
+
+["health.kernel_programs_skipped.meaning"]
+msg = "تم تخطي بعض خطافات النواة"
+
+["health.kernel_programs_skipped.cause"]
+msg = "تفتقر النواة إلى خطاف واحد أو أكثر يستخدمه مستشعر Linux، لذا لا يُرى جزء من النشاط."
+
+["health.kernel_programs_skipped.fix"]
+msg = "حدّث النواة، أو راجع الخطافات التي تعرضها تشخيصات الخدمة على أنها متخطاة."
+
+["health.limits_unavailable.meaning"]
+msg = "حدود المستشعر غير متاحة"
+
+["health.limits_unavailable.cause"]
+msg = "تعذّر على الخدمة تحميل الحدود اللازمة لاستطلاع عمليات Linux."
+
+["health.limits_unavailable.fix"]
+msg = "تحقق من صلاحية إعدادات الحدود لهذا التثبيت وإمكانية قراءتها."
+
+["health.not_started_observe_mode.meaning"]
+msg = "لم تبدأ المراقبة في وضع المراقبة فقط"
+
+["health.not_started_observe_mode.cause"]
+msg = "لا تبدأ هذه المراقبة إلا حين تتوسط الخدمة في إجراءات الوكلاء، والخدمة تراقب فقط."
+
+["health.not_started_observe_mode.fix"]
+msg = "شغّل الخدمة في وضع التوسّط إذا كنت بحاجة إلى هذه المراقبة."
+
+["health.poll_failed.meaning"]
+msg = "فشل استطلاع المستشعر"
+
+["health.poll_failed.cause"]
+msg = "تعذّر قراءة الأحداث الجديدة من المستشعر."
+
+["health.poll_failed.fix"]
+msg = "راجع تشخيصات المستشعر لمعرفة أخطاء قراءة الأحداث."
+
+["health.procfs_poll_only.meaning"]
+msg = "فحوصات دورية للعمليات فقط"
+
+["health.procfs_poll_only.cause"]
+msg = "يفحص مستشعر Linux العمليات على فترات فقط، وقد تفوته الأنشطة قصيرة الأمد."
+
+["health.procfs_poll_only.fix"]
+msg = "أعِد تشغيل مُجمِّع eBPF في Linux. وحتى ذلك الحين يستطلع المستشعر procfs وتبقى التغطية محدودة."
+
+["health.ring_buffer_drops.meaning"]
+msg = "فُقدت أحداث المستشعر"
+
+["health.ring_buffer_drops.cause"]
+msg = "فقد مستشعر النواة أحداثًا لأن مخزنه امتلأ أسرع مما تقرأه الخدمة."
+
+["health.ring_buffer_drops.fix"]
+msg = "تحقق من حِمل الجهاز ومن أعداد الأحداث المفقودة في تشخيصات المستشعر."
+
+["health.ring_buffer_not_attached.meaning"]
+msg = "مصدر النشاط المباشر غير متصل"
+
+["health.ring_buffer_not_attached.cause"]
+msg = "لا يتلقى مستشعر Linux النشاط المباشر من نظام التشغيل."
+
+["health.ring_buffer_not_attached.fix"]
+msg = "تحقق من تثبيت مُجمِّع eBPF في Linux ومن أنه مسموح له بالاتصال بالمخزن الحلقي للنواة."
+
+["health.seccheck_drops.meaning"]
+msg = "فُقدت أحداث gVisor"
+
+["health.seccheck_drops.cause"]
+msg = "فقدت بيئة gVisor المعزولة نقاط تتبّع قبل أن تقرأها الخدمة."
+
+["health.seccheck_drops.fix"]
+msg = "تحقق من حِمل حاويات gVisor (Pods) ومن تشخيصات الخدمة."
+
+["health.seccheck_front_failed.meaning"]
+msg = "تعذّر بدء مراقبة gVisor"
+
+["health.seccheck_front_failed.cause"]
+msg = "تعذّر على المستشعر بدء مراقبة بيئات gVisor المعزولة."
+
+["health.seccheck_front_failed.fix"]
+msg = "تحقق من إعداد جلسة تتبّع gVisor ومن قدرة الخدمة على الوصول إليها."
+
+["health.seccheck_unattributed.meaning"]
+msg = "أحداث gVisor غير مطابقة لحاوية"
+
+["health.seccheck_unattributed.cause"]
+msg = "لم تُسمِّ بعض أحداث gVisor أي حاوية من حاويات الـ Pod، لذا لا يمكن ربطها بوكيل."
+
+["health.seccheck_unattributed.fix"]
+msg = "راجع أسماء الـ Pod والحاويات وتشخيصات الخدمة."
+
+["health.seccheck_unconnected.meaning"]
+msg = "حاويات gVisor لا تبث بيانات"
+
+["health.seccheck_unconnected.cause"]
+msg = "بعض حاويات gVisor (Pods) لا تبث نقاط التتبّع إلى المستشعر."
+
+["health.seccheck_unconnected.fix"]
+msg = "تحقق من إعداد جلسة التتبّع لكل Pod في gVisor."
+
+["health.self_protection_unavailable.meaning"]
+msg = "الحماية الذاتية غير متاحة"
+
+["health.self_protection_unavailable.cause"]
+msg = "تعمل الخدمة خارج فضاء أسماء العمليات الخاص بالمضيف، لذا لا تستطيع حماية نفسها من الإيقاف أو التعديل."
+
+["health.self_protection_unavailable.fix"]
+msg = "شغّل الخدمة على المضيف داخل فضاء أسماء العمليات الأولي."
+
+["health.session_cgroup_mark_failed.meaning"]
+msg = "تعذّر وسم الجلسة"
+
+["health.session_cgroup_mark_failed.cause"]
+msg = "تعذّر على المستشعر وسم مجموعة التحكم الخاصة بجلسة وكيل، فقد لا تُربط بها بعض أحداث النواة."
+
+["health.session_cgroup_mark_failed.fix"]
+msg = "تحقق من إعدادات مجموعات التحكم في النواة ومن تشخيصات الخدمة."
+
+["health.wsl_guest_events_dropped.meaning"]
+msg = "فُقدت أحداث من ضيف WSL2"
+
+["health.wsl_guest_events_dropped.cause"]
+msg = "أسقط مستشعر ضيف WSL2 أو مستقبِل المضيف بعض الأحداث، فقد يكون جزء من النشاط داخل توزيعة Linux مفقودًا."
+
+["health.wsl_guest_events_dropped.fix"]
+msg = "تحقق من عدد الأحداث المسقطة في تشخيصات الخدمة وخفف حمل المضيف أو أعد تشغيل توزيعة WSL2."
+
+["health.wsl_guest_missing.meaning"]
+msg = "مستشعر ضيف WSL2 مفقود"
+
+["health.wsl_guest_missing.cause"]
+msg = "لا ترسل توزيعة WSL2 قيد التشغيل نبضات سليمة من مستشعر الضيف، لذا لا يُغطى النشاط بداخلها."
+
+["health.wsl_guest_missing.fix"]
+msg = "تحقق من تثبيت مساعد ضيف WSL2 وتشغيله في تلك التوزيعة، ثم راجع تشخيصات الخدمة."
+
+["health.wsl_guest_refused.meaning"]
+msg = "رُفض اتصال ضيف WSL2"
+
+["health.wsl_guest_refused.cause"]
+msg = "رفض المضيف اتصالًا واحدًا أو أكثر من مستشعر ضيف WSL2 لأن الاتصال لم يجتز التحقق."
+
+["health.wsl_guest_refused.fix"]
+msg = "تحقق من سبب الرفض في تشخيصات الخدمة وتأكد من تطابق إصدار مساعد الضيف مع إصدار المضيف المثبت."
+
+["health.wsl_host_start_failed.meaning"]
+msg = "تعذّر بدء مستمع ضيف WSL2"
+
+["health.wsl_host_start_failed.cause"]
+msg = "تعذّر على خدمة Windows بدء مستمع ضيوف WSL2، لذا لا يُراقَب النشاط داخل توزيعات WSL2."
+
+["health.wsl_host_start_failed.fix"]
+msg = "تحقق من خطأ البدء في تشخيصات الخدمة وتأكد من إعداد WSL2 بشكل صحيح على هذا الجهاز."

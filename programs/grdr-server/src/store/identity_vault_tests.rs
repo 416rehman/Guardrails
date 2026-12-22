@@ -9,13 +9,13 @@ use grdr_model::{
 use grdr_proto::api::surfaces::{ApproveReidentificationRequest, RequestReidentificationRequest};
 use jiff::{SignedDuration, Timestamp};
 
+use super::export_download::{audit_jsonl, export_redaction, ocsf_events};
 use super::identity_vault::{
     MASKED_EMAIL, open_directory_user_identity, org_vault_keys, seal_directory_user,
 };
 use super::users::{DirectoryUserRecord, UserDetailScope, build_user_profiles_for, mask_devices};
 use super::{AppState, SERVER_ACTOR, StorageBackend};
 use crate::auth::{AuthContext, AuthPlane, ConfirmAssertion, DEFAULT_TENANT, PrincipalKind};
-use crate::exports::{build_audit_jsonl, build_ocsf_events};
 
 fn auth_as(principal: &str, roles: &[&str]) -> AuthContext {
     AuthContext {
@@ -182,16 +182,13 @@ async fn pseudonymous_mode_uses_vault_pseudonyms_across_users_devices_sessions_a
         Some(expected_pseudo.as_str())
     );
 
-    let ocsf = build_ocsf_events(&guard, &guard.audit, DEFAULT_TENANT).expect("ocsf");
+    let redaction = export_redaction(&guard, DEFAULT_TENANT);
+    let ocsf = ocsf_events(&guard, &guard.audit, DEFAULT_TENANT, redaction).expect("ocsf");
     assert_eq!(
-        ocsf[0]
-            .actor
-            .as_ref()
-            .and_then(|a| a.user.as_ref())
-            .map(|u| u.uid.as_str()),
+        ocsf[0]["actor"]["user"]["uid"].as_str(),
         Some(expected_pseudo.as_str())
     );
-    let jsonl = build_audit_jsonl(&guard, &[], &guard.audit, DEFAULT_TENANT).expect("jsonl");
+    let jsonl = audit_jsonl(&guard, &[], &guard.audit, DEFAULT_TENANT, redaction).expect("jsonl");
     assert!(jsonl.contains(&expected_pseudo), "{jsonl}");
     assert!(!jsonl.contains("usr_observed_9"), "{jsonl}");
     assert!(!jsonl.contains("Observed Human"), "{jsonl}");
@@ -338,7 +335,7 @@ async fn vault_seals_directory_identity_and_unseals_only_in_named_mode_or_scoped
         )
         .await
         .expect("first approval");
-    let approved = state
+    let second = state
         .approve_reidentification(
             ApproveReidentificationRequest {
                 request_id: req.request_id.clone(),
@@ -348,6 +345,17 @@ async fn vault_seals_directory_identity_and_unseals_only_in_named_mode_or_scoped
         )
         .await
         .expect("second approval");
+    assert_eq!(second.resolved_identity, None);
+    let approved = state
+        .approve_reidentification(
+            ApproveReidentificationRequest {
+                request_id: req.request_id.clone(),
+                note: None,
+            },
+            &auth_as("owner-3", &["owner"]),
+        )
+        .await
+        .expect("third approval");
     assert_eq!(
         approved.resolved_identity.as_deref(),
         Some("Ada Lovelace <ada@example.org>")
@@ -499,14 +507,11 @@ async fn exports_mask_non_system_actors_emails_and_policy_approvers() {
             policy_change: None,
         },
     ];
-    let ocsf = build_ocsf_events(&guard, &audit, DEFAULT_TENANT).expect("ocsf");
-    let jsonl = build_audit_jsonl(&guard, &[], &audit, DEFAULT_TENANT).expect("jsonl");
+    let redaction = export_redaction(&guard, DEFAULT_TENANT);
+    let ocsf = ocsf_events(&guard, &audit, DEFAULT_TENANT, redaction).expect("ocsf");
+    let jsonl = audit_jsonl(&guard, &[], &audit, DEFAULT_TENANT, redaction).expect("jsonl");
     assert_eq!(
-        ocsf[0]
-            .actor
-            .as_ref()
-            .and_then(|a| a.user.as_ref())
-            .map(|u| u.uid.as_str()),
+        ocsf[0]["actor"]["user"]["uid"].as_str(),
         Some(dir_pseudo.as_str())
     );
     assert!(jsonl.contains(&dir_pseudo), "{jsonl}");

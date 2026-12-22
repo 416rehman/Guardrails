@@ -51,6 +51,8 @@ pub struct CanonicalClause {
     pub argv: Vec<String>,
     pub assignments: Vec<(String, String)>,
     pub separator: String,
+    pub subshell_depth: u32,
+    pub from_wrapper: bool,
 }
 
 impl fmt::Debug for ShellInput {

@@ -32,7 +32,9 @@ routes:
   artifacts:
     skills: []
     plugins: []
-    rules: [.rules, $WORKSPACE/.rules]
+    rules:
+      - {path: .rules, mode: file}
+      - {path: $WORKSPACE/.rules, mode: file}
     commands: []
     subagents: []
     transcripts: []
@@ -48,3 +50,14 @@ hook:
   timeout_ms: 250
   fail_mode: open
   mdm_ids: {}
+attribution:
+  default_scope: instance-level
+  min_attribution_grade: 2
+  exec_tags: []
+  hosts:
+    - surface: ide
+      shared_host: zed
+      exclusivity: shared-host
+      min_attribution_grade: 2
+      attribution_scope: instance-level
+      binding_mode: strict-k5-and-direct-child

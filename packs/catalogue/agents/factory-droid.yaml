@@ -31,7 +31,8 @@ routes:
   artifacts:
     skills: [.factory/skills, $WORKSPACE/.factory/skills]
     plugins: []
-    rules: [$WORKSPACE/AGENTS.md]
+    rules:
+      - {path: $WORKSPACE/AGENTS.md, mode: file}
     commands: [.factory/commands, $WORKSPACE/.factory/commands]
     subagents: [.factory/droids, $WORKSPACE/.factory/droids]
     transcripts: [.factory/sessions]
@@ -58,3 +59,14 @@ hook:
   mdm_ids:
     plist_domain: ai.factory.droid
     registry_subkey: 'Software\Policies\Factory\Droid'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

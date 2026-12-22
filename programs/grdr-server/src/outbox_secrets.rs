@@ -16,15 +16,17 @@ use grdr_model::error::{CODE_INVALID_INPUT, CODE_STORE_IO};
 use grdr_ports::OrgId;
 
 use super::dispatch::OutboxDestinationSpec;
+use super::env_grants::{EnvSecretGrants, EnvSecretSource};
 use crate::store::StorageBackend;
 
 pub(crate) use grdr_server_config::outbox_keystore::{
     DEFAULT_OPENBAO_KV_MOUNT, ENV_REF_STORE, KEYSTORE_ENTROPY, KEYSTORE_NAMESPACE,
     KEYSTORE_REF_STORE, OPENBAO_KV_MOUNT_ENV, OPENBAO_REF_STORE, OPENBAO_TOKEN_ENV,
-    OPENBAO_URL_ENV, env_secret_name, keystore_key,
+    OPENBAO_URL_ENV, keystore_key,
 };
 const KEYSTORE_SUBDIR: &str = grdr_server_config::state_layout::OUTBOX_SECRETS_DIR;
-const MAX_SECRET_KEY_CHARS: usize = 64;
+pub(super) const MAX_SECRET_KEY_CHARS: usize = 64;
+pub(crate) const CODE_OUTBOX_ENV_SECRET_DENIED: &str = "GRDR-OUTBOX-0001";
 const PROBE_KEY_PREFIX: &str = "outbox-probe-";
 const PROBE_SUFFIX_BYTES: usize = 8;
 const PROBE_VALUE: &[u8] = b"probe";
@@ -154,6 +156,30 @@ pub(crate) async fn probe_keystore(store: &OsKeystore) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Refuses a destination whose `env` references name a shared variable the operator has not
+/// granted to `org`.
+pub(crate) fn check_env_refs(
+    org: &OrgId,
+    spec: &OutboxDestinationSpec,
+    grants: &EnvSecretGrants,
+) -> Result<(), CodedError> {
+    let denied = secret_refs(spec).into_iter().any(|secret_ref| {
+        secret_ref.store == ENV_REF_STORE
+            && grants.source(org, &secret_ref.key) == EnvSecretSource::NotGranted
+    });
+    if !denied {
+        return Ok(());
+    }
+    Err(CodedError::new(
+        CODE_OUTBOX_ENV_SECRET_DENIED,
+        format!(
+            "Destination `{}` names an environment secret this organisation may not use.",
+            spec.destination_id
+        ),
+        "Use a keystore or openbao secret, or ask the operator to grant the variable to this organisation.",
+    ))
+}
+
 pub(crate) fn secret_refs(spec: &OutboxDestinationSpec) -> Vec<&SecretRef> {
     spec.sink_kind.secret_refs()
 }
@@ -172,6 +198,7 @@ pub(crate) async fn resolve_destination_secrets(
 pub(crate) struct SecretStores<'a> {
     pub(crate) keystore: Option<&'a OsKeystore>,
     pub(crate) openbao: Option<&'a OpenBaoSecretStore>,
+    pub(crate) env_grants: &'a EnvSecretGrants,
 }
 
 pub(crate) async fn resolve_refs(
@@ -186,7 +213,17 @@ pub(crate) async fn resolve_refs(
             continue;
         }
         let value = match secret_ref.store.as_str() {
-            ENV_REF_STORE => std::env::var(env_secret_name(org, &secret_ref.key)).ok(),
+            ENV_REF_STORE => match stores.env_grants.source(org, &secret_ref.key) {
+                EnvSecretSource::Variable(name) => std::env::var(name).ok(),
+                EnvSecretSource::NotGranted => {
+                    tracing::error!(
+                        code = CODE_OUTBOX_ENV_SECRET_DENIED,
+                        organisation = org.as_str(),
+                        "environment secret reference is not granted to this organisation"
+                    );
+                    None
+                }
+            },
             KEYSTORE_REF_STORE => match stores.keystore {
                 Some(store) => load_utf8(store, &keystore_key(org, &secret_ref.key)).await,
                 None => None,
@@ -258,6 +295,8 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as B64;
 
+    use grdr_server_config::outbox_keystore::env_secret_name;
+
     use super::*;
 
     #[tokio::test]
@@ -303,9 +342,11 @@ mod tests {
             key: "hec".to_owned(),
             store: OPENBAO_REF_STORE.to_owned(),
         };
+        let grants = EnvSecretGrants::default();
         let stores = SecretStores {
             keystore: None,
             openbao: Some(&store),
+            env_grants: &grants,
         };
         let resolved = resolve_refs(stores, &org, &[&by_ref], &BTreeMap::new()).await;
         assert_eq!(resolved.get("hec").map(String::as_str), Some("hec-secret"));
@@ -318,6 +359,7 @@ mod tests {
         let without = SecretStores {
             keystore: None,
             openbao: None,
+            env_grants: &grants,
         };
         assert!(
             resolve_refs(without, &org, &[&by_ref], &BTreeMap::new())

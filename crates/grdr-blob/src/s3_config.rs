@@ -141,10 +141,10 @@ impl S3BlobConfig {
     }
 
     pub fn validate(&self) -> Result<(), CodedError> {
-        let parsed = Url::parse(self.endpoint.trim()).map_err(|e| {
+        let parsed = Url::parse(self.endpoint.trim()).map_err(|_| {
             CodedError::new(
                 CODE_BLOB_INVALID_PATH,
-                format!("Invalid S3 endpoint URL `{}`: {e}", self.endpoint),
+                "Invalid S3 endpoint URL.",
                 "Provide a valid https:// S3 endpoint URL.",
             )
         })?;
@@ -162,9 +162,7 @@ impl S3BlobConfig {
                 if !is_loopback_host(host) {
                     return Err(CodedError::new(
                         CODE_BLOB_IO,
-                        format!(
-                            "Refusing unencrypted http:// S3 endpoint on non-loopback host `{host}`."
-                        ),
+                        "Refusing unencrypted http:// S3 endpoint on a non-loopback host.",
                         "Plaintext S3 HTTP is permitted only on loopback addresses for local tests.",
                     ));
                 }
@@ -177,11 +175,36 @@ impl S3BlobConfig {
                 ));
             }
         }
+        let Some(host_kind) = parsed.host() else {
+            return Err(CodedError::new(
+                CODE_BLOB_INVALID_PATH,
+                "S3 endpoint URL must include a hostname.",
+                "Specify a valid S3 hostname.",
+            ));
+        };
         if parsed.host_str().is_none_or(str::is_empty) {
             return Err(CodedError::new(
                 CODE_BLOB_INVALID_PATH,
                 "S3 endpoint URL must include a hostname.",
                 "Specify a valid S3 hostname.",
+            ));
+        }
+        if matches!(host_kind, url::Host::Ipv4(ip) if is_forbidden_ipv4(ip))
+            || matches!(host_kind, url::Host::Ipv6(ip) if is_forbidden_ipv6(ip))
+        {
+            return Err(CodedError::new(
+                CODE_BLOB_IO,
+                "S3 endpoint cannot target a link-local, metadata, or unspecified IP address.",
+                "Configure a routable private (RFC 1918) or public S3 endpoint address.",
+            ));
+        }
+        if self.addressing == S3AddressingStyle::VirtualHosted
+            && matches!(host_kind, url::Host::Ipv4(_) | url::Host::Ipv6(_))
+        {
+            return Err(CodedError::new(
+                CODE_BLOB_INVALID_PATH,
+                "Virtual-hosted S3 addressing requires a DNS hostname, not an IP literal.",
+                "Set path_style = true for IP-addressed S3 endpoints.",
             ));
         }
         if !parsed.username().is_empty()
@@ -300,15 +323,52 @@ fn validate_bucket_name(bucket: &str) -> Result<(), CodedError> {
 }
 
 fn validate_key_prefix(prefix: &str) -> Result<(), CodedError> {
-    let trimmed = prefix.trim().trim_matches('/');
-    if trimmed.contains('\0') || trimmed.split('/').any(|seg| seg == ".." || seg == ".") {
+    if prefix != prefix.trim() {
         return Err(CodedError::new(
             CODE_BLOB_INVALID_PATH,
-            "S3 key_prefix contains forbidden traversal or NUL segments.",
+            "S3 key_prefix must not have leading or trailing whitespace.",
             "Provide a clean relative S3 key prefix.",
         ));
     }
+    let trimmed = prefix.trim_matches('/');
+    if trimmed.is_empty() {
+        return Err(CodedError::new(
+            CODE_BLOB_INVALID_PATH,
+            "S3 key_prefix must not be empty or contain only slashes.",
+            "Omit key_prefix or provide a non-empty relative S3 key prefix.",
+        ));
+    }
+    if trimmed.split('/').any(|seg| {
+        seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'='))
+    }) {
+        return Err(CodedError::new(
+            CODE_BLOB_INVALID_PATH,
+            "S3 key_prefix contains empty, traversal, or unsafe characters.",
+            "Use ASCII letters, digits, '-', '_', '.', '=', and single '/' separators.",
+        ));
+    }
     Ok(())
+}
+
+fn is_forbidden_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let [first, ..] = ip.octets();
+    first == 0 || ip.is_link_local()
+}
+
+fn is_forbidden_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return is_forbidden_ipv4(mapped);
+    }
+    let [s0, s1, s2, s3, s4, s5, s6, s7] = ip.segments();
+    let is_unicast_link_local = (s0 & 0xffc0) == 0xfe80;
+    let is_aws_imds_v6 =
+        (s0, s1, s2, s3, s4, s5, s6, s7) == (0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+    ip.is_unspecified() || is_unicast_link_local || is_aws_imds_v6
 }
 
 fn validate_sigv4_scope_token(field: &str, value: &str) -> Result<(), CodedError> {
@@ -332,4 +392,63 @@ fn is_loopback_host(host: &str) -> bool {
         return true;
     }
     trimmed.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(endpoint: &str) -> S3BlobConfig {
+        S3BlobConfig::new(
+            endpoint,
+            "grdr-lake",
+            "eu-west-1",
+            S3Credentials::new("AKID", "SECRET"),
+        )
+    }
+
+    #[test]
+    fn validates_ip_policy_addressing_prefixes_and_redacts_invalid_urls() {
+        for bad in [
+            "https://169.254.169.254",
+            "https://[fe80::1]",
+            "https://[fd00:ec2::254]",
+            "https://[::ffff:169.254.169.254]",
+            "https://0.0.0.0:9000",
+            "https://0.1.2.3:9000",
+            "https://[::]:9000",
+        ] {
+            assert!(cfg(bad).validate().is_err(), "{bad} must be refused");
+        }
+        assert!(cfg("https://10.0.0.5:9000").validate().is_ok());
+        assert!(
+            cfg("https://10.0.0.5:9000")
+                .with_addressing(S3AddressingStyle::VirtualHosted)
+                .validate()
+                .is_err()
+        );
+        let err = cfg("not-a-url user:topsecret").validate().unwrap_err();
+        assert!(
+            !err.message.contains("topsecret"),
+            "invalid URL error leaked secret"
+        );
+        for bad_prefix in [
+            "", "   ", "/", "///", "a//b", " lead", "a/./b", "a/../b", "a/b?c", "a/b#c", "a\\b",
+            "a b",
+        ] {
+            assert!(
+                cfg("https://s3.example.invalid")
+                    .with_key_prefix(bad_prefix)
+                    .validate()
+                    .is_err(),
+                "prefix {bad_prefix:?} must be refused"
+            );
+        }
+        assert!(
+            cfg("https://s3.example.invalid")
+                .with_key_prefix("prod/env=1/lake-01")
+                .validate()
+                .is_ok()
+        );
+    }
 }

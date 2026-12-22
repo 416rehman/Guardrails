@@ -17,16 +17,22 @@ use grdr_identity::jwt_keys::MAX_FEDERATION_TOKEN_TTL_SECS;
 use jiff::Timestamp;
 use serde::Deserialize;
 
+use super::attestation::{verify_device_pop, workload_pop_binding};
 use super::enrol::EnrolmentDecisionResponse;
 use super::enrol_claims::WorkloadOidcClaims;
 use super::enrol_commit::{
     RuleJoinRequest, audit_text, commit_rule_join, refuse_join, validate_join_fields,
 };
-use super::enrol_gate::{RATE_BUCKET_WORKLOAD_OIDC, admit_peer, no_rule_matched};
+use super::enrol_gate::{
+    RATE_BUCKET_WORKLOAD_OIDC, admit_peer, attestation_refused, no_rule_matched,
+};
 use super::enrol_rules::matching_oidc_rule;
 use super::runtime::{api_denied, tenant_for_trust_domain, tenant_trust_domain};
 use super::trust_anchors::WorkloadTrustAnchor;
-use super::types::{EnrolmentOrigin, FedError, FederationRuntime, FederationState};
+use super::types::{
+    EnrolmentOrigin, FedError, FederationRuntime, FederationState, KeyProtectionGrade,
+    public_fleet_key_error,
+};
 
 const AUDIT_ADMITTED: &str = "connect.enrol.workload_oidc.admitted";
 const AUDIT_REFUSED: &str = "connect.enrol.workload_oidc.refused";
@@ -41,6 +47,8 @@ pub struct WorkloadOidcEnrolRequest {
     pub hostname: String,
     pub boot_id: String,
     pub public_key_b64: String,
+    #[serde(default)]
+    pub device_pop_signature_b64: Option<String>,
 }
 
 /// What the request names that the organisation's registration answers for.
@@ -71,6 +79,20 @@ pub async fn enrol_workload_oidc(
         &req.boot_id,
         &req.public_key_b64,
     )?;
+    if req.id_token_jwt.trim().is_empty() {
+        return Err(api_denied("OIDC JWT is required"));
+    }
+    let pop_binding = workload_pop_binding(
+        &req.id_token_jwt,
+        &req.claim.trust_domain,
+        &req.public_key_b64,
+    );
+    verify_device_pop(
+        &req.public_key_b64,
+        &pop_binding,
+        req.device_pop_signature_b64.as_deref(),
+    )
+    .map_err(|error| attestation_refused(error.reason()))?;
     let trust = organisation_trust(&st, &req.claim).await?;
     let keys = trust.anchor.keys(&req.claim.issuer, trust.jwks_ttl).await?;
     let oidc_claims: WorkloadOidcClaims = keys
@@ -119,6 +141,9 @@ pub async fn enrol_workload_oidc(
             .await);
         }
     };
+    st.app
+        .fleet_signer()
+        .map_err(|_| public_fleet_key_error())?;
     let Some(rule) = rule else {
         return Err(refuse_join(
             &st,
@@ -159,6 +184,10 @@ pub async fn enrol_workload_oidc(
             hostname: req.hostname.trim(),
             boot_id: &req.boot_id,
             public_key_b64: &req.public_key_b64,
+            key_protection: KeyProtectionGrade::File,
+            hardware_key_b64: None,
+            hardware_serial_hmac: None,
+            hardware_udid_hmac: None,
             identity_summary: &oidc_claims.iss,
             subject: Some(&oidc_claims.sub),
             audit_kind: AUDIT_ADMITTED,

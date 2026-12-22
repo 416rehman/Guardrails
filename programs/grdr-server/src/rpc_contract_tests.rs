@@ -25,6 +25,10 @@ use crate::store::{AppState, StorageBackend};
 
 #[path = "rpc_contract_hardening_tests.rs"]
 mod hardening;
+#[path = "rpc_service_account_tests.rs"]
+mod service_accounts;
+#[path = "rpc_suppressed_addresses_tests.rs"]
+mod suppressed_addresses;
 
 const ALPHA_TOK: &str = "alpha-admin-token";
 const ALPHA_RESPONDER_TOK: &str = "alpha-responder-token";
@@ -320,17 +324,47 @@ async fn rate_class_quota_refuses_one_organisation_with_retry_metadata() {
 }
 
 #[tokio::test]
-async fn idempotency_key_replays_the_first_response_and_refuses_a_different_payload() {
-    let (_state, app) = app();
-    let create = json!({"label": "Pilot", "wave": "wave-1", "installProfile": "enforced", "maxUses": 5, "ttlDays": 7});
+async fn idempotency_key_deduplicates_secret_creation_without_storing_or_replaying_token() {
+    let (state, app) = app();
+    let create = json!({"label": "Pilot", "wave": "wave-1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7});
     let keyed = [("idempotency-key", "create-pilot-key")];
 
     let first = call(&app, CONSOLE_TOK, CREATE_KEY, create.clone(), &keyed).await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(
+        first.headers.get(header::CACHE_CONTROL),
+        Some(&axum::http::HeaderValue::from_static("no-store"))
+    );
+    let token = first.body["plaintextToken"]
+        .as_str()
+        .expect("plaintext token")
+        .to_owned();
+    assert!(!token.is_empty());
+
+    let records = state
+        .kv
+        .list::<serde_json::Value>(crate::routes::rest::idempotency::NAMESPACE, "")
+        .expect("idempotency records");
+    assert!(!records.is_empty());
+    for (_, entry) in records {
+        let serialized = serde_json::to_string(&entry.value).expect("serialize");
+        assert!(
+            !serialized.contains(&token),
+            "idempotency store must never persist plaintext token"
+        );
+        assert!(!serialized.contains("plaintextToken"));
+        assert!(!serialized.contains("plaintext_token"));
+        assert!(!serialized.contains("body_b64"));
+    }
+
     let replay = call(&app, CONSOLE_TOK, CREATE_KEY, create.clone(), &keyed).await;
-    assert_eq!(replay.status, StatusCode::OK);
-    assert_eq!(replay.body, first.body, "the replay is the first response");
-    assert_eq!(replay.headers["idempotent-replay"], "true");
+    assert_eq!(replay.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(reason(&replay), "IDEMPOTENCY_REPLAY_REDACTED");
+    assert_eq!(
+        replay.headers.get(header::CACHE_CONTROL),
+        Some(&axum::http::HeaderValue::from_static("no-store"))
+    );
+    assert!(!replay.body.to_string().contains(&token));
 
     let config = call(&app, CONSOLE_TOK, CONNECT_CONFIG, json!({}), &[]).await;
     let created_id = first.body["key"]["id"].as_str().unwrap().to_owned();
@@ -342,7 +376,7 @@ async fn idempotency_key_replays_the_first_response_and_refuses_a_different_payl
         .count();
     assert_eq!(copies, 1, "the retry created no second key ({created_id})");
 
-    let changed = json!({"label": "Other", "wave": "wave-1", "installProfile": "enforced", "maxUses": 5, "ttlDays": 7});
+    let changed = json!({"label": "Other", "wave": "wave-1", "installProfile": "protected", "maxUses": 5, "ttlDays": 7});
     let reused = call(&app, CONSOLE_TOK, CREATE_KEY, changed, &keyed).await;
     assert_eq!(reused.status, StatusCode::BAD_REQUEST);
     assert_eq!(reason(&reused), "IDEMPOTENCY_KEY_REUSED");
@@ -837,7 +871,12 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     use grdr_proto::common::{KillAction, KillScope, RuleMatch};
 
     let state = AppState::init(StorageBackend::Memory, true).unwrap();
-    let app = app_with(state.clone(), 1024 * 1024);
+    let alpha_key =
+        grdr_crypto::SigningKeypair::from_seed(grdr_crypto::sha256_digest(b"alpha-581"));
+    let mut sec = security(1024 * 1024);
+    sec.step_up_public_keys
+        .insert(ALPHA_PRINCIPAL.to_owned(), alpha_key.public_key_b64());
+    let app = routes::build_router_with_security(state.clone(), None, sec);
     let mut rx = state.live_tx.subscribe();
 
     let now = jiff::Timestamp::now();
@@ -897,6 +936,38 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             claimed_session_id: None,
             root_session_id: None,
         });
+        let mut alpha_packs = data.packs.clone();
+        alpha_packs.push(grdr_model::PolicyPack {
+            id: "pack-alpha-neg".into(),
+            name: "Alpha Test Pack".into(),
+            description: "Seeded rule for isolation test".into(),
+            version: "1.0.0".into(),
+            channel: "stable".into(),
+            rules: vec![grdr_model::PolicyRule {
+                id: "rule-alpha-neg".into(),
+                title: "Alpha SSH Guard".into(),
+                description: "Guard SSH reads".into(),
+                mode: Mode::Ask,
+                min_grade: ApprovalGrade::G1,
+                enabled: true,
+                locked: false,
+                matcher: grdr_model::RuleMatch {
+                    action_classes: vec![ActionClass::FileRead],
+                    target_prefixes: Vec::new(),
+                    target_contains: vec![".ssh".into()],
+                    agents: Vec::new(),
+                },
+                hits: 0,
+                would_ask_hits: 0,
+                would_block_hits: 0,
+                reason_template: "secret path read".into(),
+                cedar: None,
+            }],
+            declared_reads: Default::default(),
+            key_id: None,
+            signature: None,
+        });
+        data.packs_by_org.insert(ALPHA_TENANT.into(), alpha_packs);
         data.approvals.push(ApprovalRequest {
             id: "apr-alpha-neg-1".into(),
             receipt_id: "rcpt-alpha-neg-1".into(),
@@ -908,7 +979,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             target: "/Users/alpha/.ssh/id_rsa".into(),
             rule_id: "rule-alpha-neg".into(),
             rule_title: "Alpha SSH Guard".into(),
-            required_grade: ApprovalGrade::G2,
+            required_grade: ApprovalGrade::G1,
             reason: "secret path read".into(),
             requested_at: now,
             state: ApprovalState::Pending { expires_at: future },
@@ -1089,7 +1160,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             json!({ "reference": "rcpt-alpha-neg-1" }),
         ),
     ] {
-        let tok = if rpc.ends_with("SetKillSwitch") {
+        let tok = if rpc.ends_with("SetKillSwitch") || rpc.ends_with("UpdateFinding") {
             BETA_RESPONDER_TOK
         } else {
             BETA_TOK
@@ -1149,7 +1220,7 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
     .into_iter()
     .enumerate()
     {
-        let tok = if path == "/v1/kill-switch" {
+        let tok = if path == "/v1/kill-switch" || path.starts_with("/v1/findings/") {
             BETA_RESPONDER_TOK
         } else {
             BETA_TOK
@@ -1293,26 +1364,50 @@ async fn response_inventory_and_policy_rpcs_scope_audits_and_live_events_to_call
             .contains("apr-alpha-neg-1")
     );
 
+    let decide_path = "/grdr.api.response.v1alpha1.ResponseService/DecideApproval";
+    let decide_body = serde_json::to_value(DecideApprovalRequest {
+        id: "apr-alpha-neg-1".into(),
+        approve: true,
+        scope: Some(grant_scope_to_proto(GrantScope::Once)),
+        note: Some("alpha approved".into()),
+        actor: None,
+    })
+    .unwrap();
+    let chal = call(&app, ALPHA_TOK, "/v1/step-up:challenge", json!({}), &[]).await;
+    assert_eq!(chal.status, StatusCode::OK, "{}", chal.body);
+    let challenge = chal.body["challenge"]["challenge"]
+        .as_str()
+        .expect("step-up challenge")
+        .to_owned();
+    let sig = alpha_key.sign_bytes(
+        crate::step_up::STEP_UP_DOMAIN,
+        &crate::step_up::proof_payload(
+            ALPHA_PRINCIPAL,
+            &challenge,
+            crate::step_up::ProofScope {
+                method: "POST",
+                path: decide_path,
+                if_match: "",
+                body_sha256: &grdr_crypto::sha256_hex(decide_body.to_string().as_bytes()),
+            },
+        ),
+    );
     let decided = call(
         &app,
         ALPHA_TOK,
-        "/grdr.api.response.v1alpha1.ResponseService/DecideApproval",
-        serde_json::to_value(DecideApprovalRequest {
-            id: "apr-alpha-neg-1".into(),
-            approve: true,
-            scope: Some(grant_scope_to_proto(GrantScope::Once)),
-            note: Some("alpha approved".into()),
-            actor: None,
-        })
-        .unwrap(),
-        &[],
+        decide_path,
+        decide_body,
+        &[
+            (crate::step_up::CHALLENGE_HEADER, &challenge),
+            (crate::step_up::PROOF_HEADER, &sig),
+        ],
     )
     .await;
     assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
 
     let finding_updated = call(
         &app,
-        ALPHA_TOK,
+        ALPHA_RESPONDER_TOK,
         "/grdr.api.response.v1alpha1.ResponseService/UpdateFinding",
         serde_json::to_value(UpdateFindingRequest {
             id: "fnd-alpha-neg-1".into(),
@@ -1648,7 +1743,9 @@ async fn multi_org_device_admin_checkin_rotation_denials_and_ingest_scope_to_own
 
     use crate::device_auth_tests::{TestEndpoint, post, test_key};
 
-    let state = AppState::init(StorageBackend::Memory, true).unwrap();
+    let state = AppState::init(StorageBackend::Memory, true)
+        .unwrap()
+        .with_placed_fleet_key();
     let app = app_with(state.clone(), 1024 * 1024);
 
     let ep = TestEndpoint::named(&state, "alpha-owned-device");

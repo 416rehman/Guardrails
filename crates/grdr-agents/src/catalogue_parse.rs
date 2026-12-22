@@ -14,9 +14,11 @@ use crate::catalogue::{
     AdminConfigPaths, AgentArtifactRoutes, AgentIcon, AgentManifest, AgentRoutes, AgentSupportTier,
     HookEntryStyle, HookSpec, MacosSandbox, MdmIds, NativeSandbox, SandboxDelegation, TimeoutUnit,
 };
+use crate::catalogue_attribution::parse_attribution_spec;
 use crate::catalogue_hook::{all_registered_events, parse_hook_script, parse_install_layout};
 use crate::catalogue_keys::check_entry_keys;
 use crate::catalogue_parse_hook::parse_hook_format;
+use crate::catalogue_routes::{SectionDefault, parse_route_list};
 use crate::fs_safe;
 
 const MAX_MANIFEST_BYTES: u64 = 1_048_576;
@@ -277,6 +279,9 @@ pub(crate) fn parse_agent_map(
         ));
     }
 
+    let surfaces = str_list(m, "surfaces");
+    let attribution = parse_attribution_spec(m, &id, &surfaces)?;
+
     Ok(AgentManifest {
         support_tier: parse_support_tier(m, &id)?,
         icon: parse_icon(m)?,
@@ -287,7 +292,7 @@ pub(crate) fn parse_agent_map(
         vendor: opt_str(m, "vendor"),
         kind: opt_str(m, "kind"),
         catalogue_tier: opt_str(m, "catalogue_tier"),
-        surfaces: str_list(m, "surfaces"),
+        surfaces,
         declared_action_classes: str_list(m, "declared_action_classes"),
         containment_default: opt_str(m, "containment_default"),
         adapter: opt_str(m, "adapter"),
@@ -319,6 +324,7 @@ pub(crate) fn parse_agent_map(
                 registry_subkey,
             },
         },
+        attribution,
     })
 }
 
@@ -335,22 +341,15 @@ fn parse_routes_map(
     validate_rel_list(&mcp_config_paths, true, true)?;
 
     let artifacts = AgentArtifactRoutes {
-        skills: art_map.map(|a| str_list(a, "skills")).unwrap_or_default(),
-        plugins: art_map.map(|a| str_list(a, "plugins")).unwrap_or_default(),
-        rules: art_map.map(|a| str_list(a, "rules")).unwrap_or_default(),
-        commands: art_map.map(|a| str_list(a, "commands")).unwrap_or_default(),
-        subagents: art_map
-            .map(|a| str_list(a, "subagents"))
-            .unwrap_or_default(),
+        skills: parse_route_list(art_map, "skills", SectionDefault::SkillDirs)?,
+        plugins: parse_route_list(art_map, "plugins", SectionDefault::PluginDirs)?,
+        rules: parse_route_list(art_map, "rules", SectionDefault::Explicit)?,
+        commands: parse_route_list(art_map, "commands", SectionDefault::MarkdownFiles)?,
+        subagents: parse_route_list(art_map, "subagents", SectionDefault::MarkdownFiles)?,
         transcripts: art_map
             .map(|a| str_list(a, "transcripts"))
             .unwrap_or_default(),
     };
-    validate_rel_list(&artifacts.skills, true, false)?;
-    validate_rel_list(&artifacts.plugins, true, false)?;
-    validate_rel_list(&artifacts.rules, true, false)?;
-    validate_rel_list(&artifacts.commands, true, false)?;
-    validate_rel_list(&artifacts.subagents, true, false)?;
     validate_rel_list(&artifacts.transcripts, true, false)?;
 
     let admin_config_paths = AdminConfigPaths {

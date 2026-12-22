@@ -18,22 +18,54 @@ use crate::store::outbox::dispatch::OutboxDispatchPayload;
 use crate::store::outbox::sink_spec::{SinkSettings, SinkSpec};
 
 fn events_of(data: &StoreData) -> Vec<FeedEvent> {
-    changes_since(data, &Default::default()).0
+    changes_since(data, DEFAULT_TENANT, true, &Default::default())
+        .expect("changes")
+        .0
 }
 
 #[test]
 fn an_exported_record_keeps_its_ids_and_title_but_not_the_raw_target() {
     let mut data = StoreData::default();
+    let ceiling = crate::store::operator_ceiling::OperatorCeiling::from_snapshot(
+        &crate::store::OperatorConfigSnapshot {
+            revision_id: "rev-1".to_owned(),
+            version: 1,
+            capture_level: "metadata-and-signals".to_owned(),
+            privacy_profile: "standard".to_owned(),
+            retention_preset: "default".to_owned(),
+            hot_days: 30,
+            activity_days: 90,
+            decision_days: 396,
+            audit_days: 396,
+            otlp_enabled: false,
+            release_channel: "stable".to_owned(),
+            summary: String::new(),
+        },
+    );
+    data.held_ceiling = crate::store::operator_ceiling::HeldCeiling::Current {
+        version: 1,
+        ceiling,
+        digest: [0; 32],
+    };
+    crate::store::surfaces_comply_seed::ensure_compliance_seeded_for(
+        &mut data,
+        DEFAULT_TENANT,
+        jiff::Timestamp::UNIX_EPOCH,
+    );
+    if let Some(c) = data.surfaces.compliance_by_org.get_mut(DEFAULT_TENANT) {
+        c.capture_level = "metadata-and-signals".to_owned();
+    }
     data.findings.push(finding("fnd_1", FindingSeverity::High));
     let events = events_of(&data);
     let envelope = envelope(DEFAULT_TENANT, &events[0]).expect("envelope");
     let text = serde_json::to_string(&envelope).expect("json");
     assert!(text.contains("fnd_1") && text.contains("Credential read"));
     assert!(!text.contains(".aws/credentials"), "{text}");
+    assert_eq!(envelope.record["class_uid"], 2004);
     assert!(
-        envelope.record["target"]
+        envelope.record["resources"][0]["name"]
             .as_str()
-            .is_some_and(|t| t.starts_with("[redacted p8"))
+            .is_some_and(|t| t.starts_with("[redacted"))
     );
     assert_eq!(envelope.dedup_key, "finding:fnd_1:1");
 }

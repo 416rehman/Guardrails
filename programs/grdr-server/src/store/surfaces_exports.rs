@@ -15,7 +15,7 @@ use grdr_comply::{
 use grdr_crypto::sha256_hex;
 use grdr_integrations::{GrcEvidenceInput, GrcTarget, build_grc_evidence_push};
 use grdr_model::error::{CODE_INVALID_INPUT, CODE_POLICY_DENIED};
-use grdr_model::{AssuranceLevel, CodedError, Verdict};
+use grdr_model::{AssuranceLevel, CodedError, Finding, Verdict};
 use grdr_ports::SingleCtx;
 use grdr_proto::api::surfaces::{ExportComplianceArtifactResponse, PushGrcEvidenceResponse};
 
@@ -91,9 +91,20 @@ pub(crate) fn org_owns_record(
         && !data.respond.device_orgs.contains_key(device_id))
 }
 
+pub(crate) fn org_owns_finding(
+    data: &StoreData,
+    org: &str,
+    finding: &Finding,
+    local: bool,
+) -> bool {
+    match data.respond.finding_orgs.get(&finding.id) {
+        Some(owner) => owner == org,
+        None => org_owns_record(data, org, &finding.session_id, &finding.device_id, local),
+    }
+}
+
 pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) -> StoreData {
     let org = ctx.organisation_id().as_str();
-    let owns_unassigned = owns_unassigned(org, local);
     let owns = |session: &str, device: &str| org_owns_record(data, org, session, device, local);
     let mut scoped = StoreData {
         packs: data.packs_for(org).to_vec(),
@@ -153,36 +164,10 @@ pub(super) fn tenant_evidence(data: &StoreData, ctx: &SingleCtx, local: bool) ->
     scoped.findings.extend(
         data.findings
             .iter()
-            .filter(|r| owns(&r.session_id, &r.device_id))
+            .filter(|r| org_owns_finding(data, org, r, local))
             .cloned(),
     );
-    let owned_users: std::collections::BTreeSet<&str> = scoped
-        .devices
-        .iter()
-        .filter_map(|d| d.user_id.as_deref())
-        .chain(scoped.attempts.iter().filter_map(|a| a.user_id.as_deref()))
-        .collect();
-    let foreign_users: std::collections::BTreeSet<&str> = data
-        .devices
-        .iter()
-        .filter(|d| !org_owns_device(data, org, &d.id, local))
-        .filter_map(|d| d.user_id.as_deref())
-        .chain(
-            data.attempts
-                .iter()
-                .filter(|r| !owns(&r.session_id, &r.device_id))
-                .filter_map(|a| a.user_id.as_deref()),
-        )
-        .collect();
-    scoped.user_directory.extend(
-        data.user_directory
-            .iter()
-            .filter(|u| {
-                let id = u.id.as_str();
-                owned_users.contains(id) || (owns_unassigned && !foreign_users.contains(id))
-            })
-            .cloned(),
-    );
+    scoped.user_directory = super::export_download::scope_user_directory(data, org, local);
     if let Some(org_subjects) = data.identity_vault_subjects.get(org) {
         let mut scoped_subjects = std::collections::BTreeMap::new();
         for user in &scoped.user_directory {
@@ -246,8 +231,9 @@ impl AppState {
 
     /// Records the store as it is now, so only records written after startup reach destinations.
     pub async fn start_event_feed(&self) -> Result<(), CodedError> {
+        let local = self.outbox_mode() != OutboxMode::Shared;
         let data = self.inner.read().await;
-        self.feed.baseline(&data)
+        self.feed.baseline(&data, local)
     }
 
     pub async fn export_compliance_artifact(

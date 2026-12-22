@@ -173,7 +173,7 @@ pub fn build_unicode_env_block_utf16(env: &[(String, String)]) -> Result<Vec<u16
 }
 
 #[cfg(windows)]
-fn resolve_windows_app_utf16(program: &str) -> Result<Vec<u16>, SandboxError> {
+pub(crate) fn resolve_windows_app_utf16(program: &str) -> Result<Vec<u16>, SandboxError> {
     let trimmed = program.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err(SandboxError::EmptyProgram);

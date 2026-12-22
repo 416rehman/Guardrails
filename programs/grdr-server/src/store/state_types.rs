@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, LazyLock};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -21,17 +21,19 @@ use super::operator_ceiling::{HeldCeiling, OperatorCeiling};
 use super::persistence::EmbeddedStorage;
 use super::{AppState, surfaces_respond, surfaces_types, users};
 
-static BASELINE_RULE_IDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
-    let mut ids: BTreeSet<String> = grdr_model::eval::essentials_rules()
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
-    if let Ok(pack) = grdr_core::policy::canonical_essentials_pack() {
-        ids.extend(pack.rules.into_iter().map(|r| r.id));
-    }
-    ids
-});
+fn default_backup_eligible() -> bool {
+    true
+}
 
+/// One verified approver vote recorded while a multi-approver request awaits quorum.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalQuorumVote {
+    pub principal_id: String,
+    pub proven_grade: grdr_model::ApprovalGrade,
+    // Fail closed if a stored vote predates backup-eligibility tracking.
+    #[serde(default = "default_backup_eligible")]
+    pub backup_eligible: bool,
+}
 /// Who created or last updated a policy rule, for Review Queue promotion separation (D-55).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleAuthor {
@@ -102,6 +104,8 @@ pub struct StoreData {
     pub attempts: Vec<ActionAttempt>,
     pub receipts: Vec<DecisionReceipt>,
     pub approvals: Vec<ApprovalRequest>,
+    #[serde(default)]
+    pub approval_quorum_by_org: BTreeMap<String, BTreeMap<String, Vec<ApprovalQuorumVote>>>,
     pub grants: Vec<Grant>,
     pub findings: Vec<Finding>,
     #[serde(default)]
@@ -385,6 +389,7 @@ impl Default for StoreData {
             attempts: Vec::new(),
             receipts: Vec::new(),
             approvals: Vec::new(),
+            approval_quorum_by_org: BTreeMap::new(),
             grants: Vec::new(),
             findings: Vec::new(),
             update_reports: Vec::new(),
@@ -447,7 +452,10 @@ impl RetainedHorizons {
 }
 
 impl AppState {
-    fn disk_storage(&self, op: &str) -> Result<&EmbeddedStorage, grdr_model::CodedError> {
+    pub(super) fn disk_storage(
+        &self,
+        op: &str,
+    ) -> Result<&EmbeddedStorage, grdr_model::CodedError> {
         self.storage.as_deref().ok_or_else(|| coded_store_io(op))
     }
 
@@ -514,6 +522,4 @@ pub(crate) fn resolve_rule_author(data: &StoreData, rule_id: &str) -> (String, O
     (actor, None)
 }
 
-pub(crate) fn is_baseline_rule(rule_id: &str) -> bool {
-    BASELINE_RULE_IDS.contains(rule_id)
-}
+pub(crate) use super::rule_tunables::is_baseline_rule;

@@ -277,6 +277,16 @@ msg = '''
 {{Approval waiting for {$rule}}}
 '''
 
+["ui.notice.approval_waiting_sandboxed"]
+rust_variant = "UiNoticeApprovalWaitingSandboxed"
+desc = "Notification title: an approval queued by a sandboxed process is waiting; {rule} is the rule title"
+max = 140
+risk = "safety"
+msg = '''
+.input {$rule :string}
+{{Sandboxed approval waiting for {$rule}}}
+'''
+
 ["ui.notice.action_blocked"]
 rust_variant = "UiNoticeActionBlocked"
 desc = "Notification title: an action was blocked; {rule} is the rule title"
@@ -1019,3 +1029,153 @@ desc = "View-model text shared by the desktop console: refuse locked rule"
 max = 48
 risk = "safety"
 msg = "Locked rules cannot be changed locally."
+
+# Activity Lens: why a filter or a link value was refused, shown as you type (design/27 section 14.4).
+
+["ui.lens.issue.unknown_field"]
+rust_variant = "UiLensIssueUnknownField"
+desc = "The filter names a field that does not exist"
+max = 48
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{Unknown field `{$field}`.}}
+'''
+
+["ui.lens.issue.unknown_field_suggest"]
+rust_variant = "UiLensIssueUnknownFieldSuggest"
+desc = "The filter names a field that does not exist, with the closest real field"
+max = 96
+risk = "normal"
+msg = '''
+.input {$field :string}
+.input {$suggestion :string}
+{{Unknown field `{$field}`. Did you mean `{$suggestion}`?}}
+'''
+
+["ui.lens.issue.content_field"]
+rust_variant = "UiLensIssueContentField"
+desc = "The filter names a field that holds captured content, which Activity never filters"
+max = 140
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` holds captured content and cannot be filtered here. Search content in Hunt, under a content grant.}}
+'''
+
+["ui.lens.issue.syntax"]
+rust_variant = "UiLensIssueSyntax"
+desc = "The filter is incomplete or has a stray symbol"
+max = 112
+risk = "normal"
+msg = "This filter is not finished. Check the quotes, brackets and operators."
+
+["ui.lens.issue.bare_literal"]
+rust_variant = "UiLensIssueBareLiteral"
+desc = "The filter has a word with no field and no value"
+max = 112
+risk = "normal"
+msg = '''
+.input {$literal :string}
+{{`{$literal}` is not a filter. Write a field, an operator and a value.}}
+'''
+
+["ui.lens.issue.too_long"]
+rust_variant = "UiLensIssueTooLong"
+desc = "The filter is longer than the limit"
+max = 80
+risk = "normal"
+msg = '''
+.input {$max :string}
+{{A filter can hold at most {$max} characters.}}
+'''
+
+["ui.lens.issue.too_deep"]
+rust_variant = "UiLensIssueTooDeep"
+desc = "The filter nests brackets and NOT deeper than the limit"
+max = 80
+risk = "normal"
+msg = '''
+.input {$max :string}
+{{Brackets and NOT can nest at most {$max} levels.}}
+'''
+
+["ui.lens.issue.too_many_terms"]
+rust_variant = "UiLensIssueTooManyTerms"
+desc = "The filter has more comparisons than the limit"
+max = 80
+risk = "normal"
+msg = '''
+.input {$max :string}
+{{A filter can hold at most {$max} comparisons.}}
+'''
+
+["ui.lens.issue.expects_number"]
+rust_variant = "UiLensIssueExpectsNumber"
+desc = "The filter compares a number field with something else"
+max = 48
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` takes a whole number.}}
+'''
+
+["ui.lens.issue.expects_bool"]
+rust_variant = "UiLensIssueExpectsBool"
+desc = "The filter compares a yes or no field with something else"
+max = 80
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` takes true or false, with = or !=.}}
+'''
+
+["ui.lens.issue.expects_time"]
+rust_variant = "UiLensIssueExpectsTime"
+desc = "The filter compares a time field with something that is not a time"
+max = 96
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` takes a UTC time such as 2026-12-05T09:00:00Z.}}
+'''
+
+["ui.lens.issue.expects_choice"]
+rust_variant = "UiLensIssueExpectsChoice"
+desc = "The filter compares a choice field with an operator other than equals"
+max = 96
+risk = "normal"
+msg = '''
+.input {$field :string}
+{{`{$field}` takes one of its listed values, with = or !=.}}
+'''
+
+["ui.lens.issue.invalid_choice"]
+rust_variant = "UiLensIssueInvalidChoice"
+desc = "The filter gives a value a choice field does not have"
+max = 200
+risk = "normal"
+msg = '''
+.input {$field :string}
+.input {$value :string}
+.input {$accepted :string}
+{{`{$value}` is not a value of `{$field}`. Use one of: {$accepted}.}}
+'''
+
+["ui.lens.issue.bad_link_value"]
+rust_variant = "UiLensIssueBadLinkValue"
+desc = "A link carries a value for the view that cannot be used"
+max = 80
+risk = "normal"
+msg = '''
+.input {$key :string}
+.input {$value :string}
+{{This link has an invalid `{$key}` value: `{$value}`.}}
+'''
+
+["ui.lens.issue.unavailable"]
+rust_variant = "UiLensIssueUnavailable"
+desc = "The filter checker could not start"
+max = 112
+risk = "normal"
+msg = "The filter checker could not start, so this filter was not checked."

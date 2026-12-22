@@ -11,12 +11,14 @@ use serde::{Deserialize, Serialize};
 use grdr_discover::yaml::parse_yaml;
 use grdr_model::CodedError;
 use grdr_ports::{LocalFsPort, RegularEntryKind};
+use grdr_session_join::HostExclusivity;
 
 use crate::hook_dialects::{BlockSignal, HookResponseFormat};
 
 pub use crate::blocks_catalogue::{
     BuildingBlockCatalogue, BuildingBlockManifest, EcosystemPackages,
 };
+pub use crate::catalogue_attribution::{AgentAttributionSpec, HostPlatform, SharedHostSurfaceSpec};
 pub(crate) use crate::catalogue_parse::{
     cat_err, opt_str, parse_agent_map, read_bounded_regular_yaml, req_str, str_list,
     validate_slug_id,
@@ -43,13 +45,34 @@ pub struct AdminConfigPaths {
     pub windows: Option<String>,
 }
 
+/// How the scanner reads the path of an artifact route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum ArtifactRouteMode {
+    /// Each child folder holding a `SKILL.md` is one artifact.
+    SkillDirs,
+    /// Each child folder is one artifact.
+    PluginDirs,
+    /// Each child file with this extension is one artifact.
+    Files { extension: String },
+    /// The path itself is one artifact file.
+    File,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactRoute {
+    pub path: String,
+    #[serde(flatten)]
+    pub mode: ArtifactRouteMode,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentArtifactRoutes {
-    pub skills: Vec<String>,
-    pub plugins: Vec<String>,
-    pub rules: Vec<String>,
-    pub commands: Vec<String>,
-    pub subagents: Vec<String>,
+    pub skills: Vec<ArtifactRoute>,
+    pub plugins: Vec<ArtifactRoute>,
+    pub rules: Vec<ArtifactRoute>,
+    pub commands: Vec<ArtifactRoute>,
+    pub subagents: Vec<ArtifactRoute>,
     pub transcripts: Vec<String>,
 }
 
@@ -213,6 +236,7 @@ pub struct AgentManifest {
     pub adapter: String,
     pub routes: AgentRoutes,
     pub hook: HookSpec,
+    pub attribution: AgentAttributionSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,5 +439,20 @@ impl AgentCatalogue {
     #[must_use]
     pub fn hook_targets(&self) -> Vec<&AgentManifest> {
         self.agents.iter().filter(|a| a.hook.supported).collect()
+    }
+
+    #[must_use]
+    pub fn shared_host_entries(&self) -> Vec<(&AgentManifest, &SharedHostSurfaceSpec)> {
+        self.agents
+            .iter()
+            .flat_map(|agent| {
+                agent
+                    .attribution
+                    .hosts
+                    .iter()
+                    .filter(|host| host.exclusivity == HostExclusivity::SharedHost)
+                    .map(move |host| (agent, host))
+            })
+            .collect()
     }
 }

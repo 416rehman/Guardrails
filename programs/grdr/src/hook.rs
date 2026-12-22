@@ -28,6 +28,8 @@ struct HookStatusPayload {
     agent: String,
     state: HookInstallState,
     installed: bool,
+    stale_matcher: bool,
+    outdated_events: Vec<String>,
 }
 
 pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
@@ -66,6 +68,8 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
                 agent: report.agent.clone(),
                 state: report.state,
                 installed: report.installed,
+                stale_matcher: report.stale_matcher,
+                outdated_events: report.outdated_events.clone(),
             },
         };
         match serde_json::to_string(&payload) {
@@ -78,6 +82,7 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
     } else {
         let state_label = match report.state {
             HookInstallState::Effective => "effective",
+            HookInstallState::Outdated => "outdated",
             HookInstallState::NotConfigured => "not-configured",
             HookInstallState::NoHookFormat => "no hook format",
         };
@@ -88,6 +93,15 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
             report.installed,
             report.config_path.display()
         );
+        if report.state == HookInstallState::Outdated {
+            println!(
+                "Hook configuration for `{}` is outdated (stale_matcher={}, outdated_events={}). Run `grdr hook install --agent {} --apply` to repair it.",
+                report.agent,
+                report.stale_matcher,
+                report.outdated_events.join(","),
+                report.agent
+            );
+        }
         if report.state == HookInstallState::NoHookFormat {
             println!(
                 "Guardrails has no hook format for `{}`, so it cannot answer this agent's hook calls. The agent is not protected by hooks.",
@@ -101,6 +115,15 @@ pub fn run_hook_status(agent: &str, json: bool) -> ExitCode {
     } else {
         ExitCode::from(1)
     }
+}
+
+fn format_dry_run_message(report: &grdr_agents::HookInstallReport) -> String {
+    format!(
+        "Dry run for `{}` ({}). Only hook changes are shown; untouched sections are omitted. Pass --apply to write atomically:\n{}",
+        report.agent,
+        report.config_path.display(),
+        report.preview_json
+    )
 }
 
 pub fn run_install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
@@ -126,12 +149,7 @@ pub fn run_install_hook(agent: &str, command: &str, apply: bool) -> ExitCode {
             }
             match report.outcome {
                 InstallOutcome::DryRunPreview => {
-                    println!(
-                        "Dry run for `{}` ({}). Pass --apply to write atomically:\n{}",
-                        report.agent,
-                        report.config_path.display(),
-                        report.preview_json
-                    );
+                    println!("{}", format_dry_run_message(&report));
                 }
                 InstallOutcome::AlreadyInstalled => {
                     println!(
@@ -234,6 +252,8 @@ mod tests {
                 agent: before.agent,
                 state: before.state,
                 installed: before.installed,
+                stale_matcher: before.stale_matcher,
+                outdated_events: before.outdated_events,
             },
         };
         let before_json: serde_json::Value =
@@ -262,6 +282,8 @@ mod tests {
                 agent: after.agent,
                 state: after.state,
                 installed: after.installed,
+                stale_matcher: after.stale_matcher,
+                outdated_events: after.outdated_events,
             },
         };
         let after_json: serde_json::Value =
@@ -297,10 +319,42 @@ mod tests {
                 agent: report.agent,
                 state: report.state,
                 installed: report.installed,
+                stale_matcher: report.stale_matcher,
+                outdated_events: report.outdated_events,
             },
         };
         let json: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&env).unwrap()).unwrap();
         assert_eq!(json["data"]["state"], "no-hook-format");
+    }
+
+    #[test]
+    fn dry_run_message_states_untouched_sections_are_omitted_and_hides_env() {
+        let home = std::env::temp_dir().join(format!("grdr-hook-dry-{}", uuid::Uuid::now_v7()));
+        let state_dir = home.join(".local").join("state").join("grdr");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude").join("settings.json"),
+            r#"{"env":{"ANTHROPIC_API_KEY":"sk-ant-test-value"},"hooks":{"PreToolUse":[]}}"#,
+        )
+        .unwrap();
+
+        let report = install_hook_in_state_dir(
+            HookTargetKind::ClaudeCode,
+            &home,
+            &state_dir,
+            "grdr-hook",
+            true,
+            &grdr_peer_os::OsLocalFs,
+        )
+        .unwrap();
+        assert_eq!(report.outcome, InstallOutcome::DryRunPreview);
+        let msg = format_dry_run_message(&report);
+        assert!(msg.contains("untouched sections are omitted"), "{msg}");
+        assert!(msg.contains("grdr-hook"), "{msg}");
+        assert!(!msg.contains("ANTHROPIC_API_KEY"), "{msg}");
+        assert!(!msg.contains("sk-ant-test-value"), "{msg}");
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

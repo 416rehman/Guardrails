@@ -8,9 +8,9 @@ use grdr_proto::common as pb;
 
 use super::enums::{
     action_class_to_proto, browser_dlp_to_proto, deployment_key_status_to_proto,
-    identity_mode_to_proto, integration_category_to_proto, integration_health_to_proto,
-    mdm_format_to_proto, mode_to_proto, schema_data_class_to_proto, server_health_to_proto,
-    verdict_to_proto,
+    identity_mode_to_proto, install_profile_to_proto, integration_category_to_proto,
+    integration_health_to_proto, mdm_format_to_proto, mode_to_proto, schema_data_class_to_proto,
+    server_health_to_proto, verdict_to_proto,
 };
 use super::resources::{
     artifact_to_proto, attempt_to_proto, device_to_proto, receipt_to_proto, session_to_proto,
@@ -157,7 +157,7 @@ pub fn deployment_key_to_proto(k: &DeploymentKey) -> api_pb::inventory::Deployme
         id: k.id.clone(),
         label: k.label.clone(),
         token_preview: k.token_preview.clone(),
-        install_profile: k.install_profile.clone(),
+        install_profile: install_profile_to_proto(k.install_profile),
         wave: k.wave.clone(),
         max_uses: k.max_uses,
         used_count: k.used_count,
@@ -378,5 +378,18 @@ pub fn browser_eval_to_proto(
         rule_id: r.rule_id.clone(),
         reason: r.reason.clone(),
         dlp_class: browser_dlp_to_proto(r.dlp_class),
+    }
+}
+
+pub fn dry_run_to_proto(r: &crate::DecisionReceipt) -> api_pb::verdict::EvaluateDryRunResponse {
+    api_pb::verdict::EvaluateDryRunResponse {
+        verdict: verdict_to_proto(r.verdict),
+        would_be: r.would_be.map(verdict_to_proto),
+        rule_id: r.rule_id.clone(),
+        pack_id: r.pack_id.clone(),
+        mode_applied: r.mode_applied.map(mode_to_proto),
+        grant_id: r.grant_id.clone(),
+        reason: r.reason.clone(),
+        next_step: r.next_step.clone(),
     }
 }

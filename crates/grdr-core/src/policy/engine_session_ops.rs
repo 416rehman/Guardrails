@@ -96,10 +96,7 @@ impl Engine {
             let _ = self.allocate_session_slot(&child_session_id, now);
         }
         let sub = {
-            let parent = self
-                .sessions
-                .entry(parent_session_id.clone())
-                .or_insert_with(|| SessionRuleState::new(parent_session_id.clone()));
+            let parent = self.session_entry(parent_session_id.clone());
             parent
                 .taint
                 .spawn_quarantined_child(
@@ -118,10 +115,7 @@ impl Engine {
                 detail: "session table saturated before registering child session".into(),
             });
         }
-        let child_state = self
-            .sessions
-            .entry(child_session_id.clone())
-            .or_insert_with(|| SessionRuleState::new(child_session_id.clone()));
+        let child_state = self.session_entry(child_session_id.clone());
         child_state
             .taint
             .quarantined_children
@@ -167,10 +161,7 @@ impl Engine {
                 detail: "session table saturated before binding baseline".into(),
             });
         }
-        let entry = self
-            .sessions
-            .entry(session_id.clone())
-            .or_insert_with(|| SessionRuleState::new(session_id.clone()));
+        let entry = self.session_entry(session_id.clone());
         entry.bind_workspace_baseline(tracker);
         if entry.breaker_state == MassChangeBreakerState::TrippedPausedForRestore {
             self.bump_session_epoch(&session_id, now);
@@ -194,10 +185,7 @@ impl Engine {
                 detail: "invalid session or capacity exhausted for declassification grant".into(),
             });
         }
-        let entry = self
-            .sessions
-            .entry(sid.clone())
-            .or_insert_with(|| SessionRuleState::new(sid));
+        let entry = self.session_entry(sid.clone());
         entry
             .taint
             .issue_declassification_grant(grant)
@@ -374,7 +362,8 @@ impl Engine {
         if !self.shared_written_files.paths.is_empty()
             || !self.shared_written_files.digests.is_empty()
         {
-            let analysis = crate::analyze::classify_target(attempt.action_class, &attempt.target);
+            let analysis =
+                crate::analyze::classify_attempt_with_cwd(attempt, options.cwd.as_deref());
             let baseline_ref = self
                 .sessions
                 .get(state_key.as_ref())
@@ -486,11 +475,19 @@ impl Engine {
             }
         }
         self.cache_lru_counter = self.cache_lru_counter.saturating_add(1);
-        let expires_at = add_seconds(now, CACHE_TTL_SECONDS);
+        let ttl_end = add_seconds(now, CACHE_TTL_SECONDS);
+        let expires_at = if self.compiled.reads_schedule {
+            self.schedule_windows
+                .first_change_in(now, ttl_end)
+                .unwrap_or(ttl_end)
+        } else {
+            ttl_end
+        };
         self.verdict_cache.insert(
             cache_key,
             CachedVerdictEntry {
                 scope: CacheScope::Session,
+                valid_from: now,
                 expires_at,
                 last_used_seq: self.cache_lru_counter,
                 verdict: receipt.verdict,
@@ -532,6 +529,7 @@ impl Engine {
             lineage.immediate_parent_scoped.as_deref(),
             lineage.root_scoped.as_deref(),
             &attempt,
+            options.cwd.as_deref(),
             options.content_sha256.as_deref(),
             Verdict::Deny,
             label_epoch,

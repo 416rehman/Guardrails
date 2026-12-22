@@ -35,7 +35,9 @@ routes:
   artifacts:
     skills: [.gemini/skills, .gemini/config/skills, $WORKSPACE/.gemini/skills]
     plugins: [.gemini/extensions, .gemini/config/plugins]
-    rules: [.gemini/GEMINI.md, $WORKSPACE/GEMINI.md]
+    rules:
+      - {path: .gemini/GEMINI.md, mode: file}
+      - {path: $WORKSPACE/GEMINI.md, mode: file}
     commands: [.gemini/commands]
     subagents: []
     transcripts: [.gemini/tmp]
@@ -47,7 +49,7 @@ hook:
   root_key: hooks
   entry_style: matcher-hooks
   entry_name: guardrails-adr
-  events: [BeforeTool]
+  events: [BeforeTool, AfterTool]
   all_events: [BeforeTool, AfterTool, SessionStart, SessionEnd]
   payload_session_keys: [session_id]
   response_format: decision-reason
@@ -62,3 +64,14 @@ hook:
   mdm_ids:
     plist_domain: com.google.gemini-cli
     registry_subkey: 'Software\Policies\Google\GeminiCli'
+attribution:
+  default_scope: per-action
+  min_attribution_grade: 1
+  exec_tags: []
+  hosts:
+    - surface: cli
+      shared_host: cli
+      exclusivity: session-exclusive
+      min_attribution_grade: 1
+      attribution_scope: per-action
+      binding_mode: strict-k5-and-direct-child

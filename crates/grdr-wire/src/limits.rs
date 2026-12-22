@@ -51,6 +51,7 @@ pub struct EmbeddedLimits {
     pub engine_memory_mb: u32,
     pub uplink_memory_mb: u32,
     pub updater_memory_mb: u32,
+    pub proxy_memory_mb: u32,
     pub essentials_max_bytes: usize,
     pub detections_max_bytes: usize,
     pub max_pack_bundle_bytes: usize,
@@ -59,6 +60,7 @@ pub struct EmbeddedLimits {
     pub max_batch_bytes: usize,
     pub max_batch_events: usize,
     pub tuf_timestamp_stale_s: u64,
+    pub max_root_metadata_bytes: u64,
     pub stale_after_days: u32,
     pub fleet_response_key_hours: u32,
     pub fleet_response_signature_ttl_s: u64,
@@ -123,6 +125,10 @@ pub struct EmbeddedLimits {
     pub hook_offline_write_max_attempts: usize,
     pub hook_offline_lock_timeout_ms: u64,
     pub hook_offline_lock_poll_ms: u64,
+    pub browser_field_max_bytes: usize,
+    pub browser_url_path_max_bytes: usize,
+    pub browser_list_max_items: usize,
+    pub browser_event_dedup_max: usize,
 }
 
 static CACHED_LIMITS: OnceLock<Result<EmbeddedLimits, String>> = OnceLock::new();
@@ -212,6 +218,7 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         engine_memory_mb: cfg.endpoint.memory_mb.engine,
         uplink_memory_mb: cfg.endpoint.memory_mb.uplink,
         updater_memory_mb: cfg.endpoint.memory_mb.updater,
+        proxy_memory_mb: cfg.endpoint.memory_mb.proxy,
         essentials_max_bytes,
         detections_max_bytes,
         max_pack_bundle_bytes,
@@ -220,6 +227,7 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         max_batch_bytes,
         max_batch_events,
         tuf_timestamp_stale_s: cfg.uplink.schedule.tuf_timestamp_stale_s,
+        max_root_metadata_bytes: cfg.airgap.max_root_metadata_bytes,
         stale_after_days: cfg.uplink.schedule.stale_after_days,
         fleet_response_key_hours: cfg.uplink.schedule.fleet_response_key_hours,
         fleet_response_signature_ttl_s: signature_ttl_s,
@@ -293,6 +301,10 @@ fn load_from_schema() -> Result<EmbeddedLimits, String> {
         hook_offline_write_max_attempts: cfg.endpoint.hook.offline_write_max_attempts,
         hook_offline_lock_timeout_ms: cfg.endpoint.hook.offline_lock_timeout_ms,
         hook_offline_lock_poll_ms: cfg.endpoint.hook.offline_lock_poll_ms,
+        browser_field_max_bytes: cfg.endpoint.hook.browser_field_max_bytes,
+        browser_url_path_max_bytes: cfg.endpoint.hook.browser_url_path_max_bytes,
+        browser_list_max_items: cfg.endpoint.hook.browser_list_max_items,
+        browser_event_dedup_max: cfg.endpoint.hook.browser_event_dedup_max,
     })
 }
 
@@ -352,6 +364,22 @@ mod tests {
         assert_eq!(
             limits.hook_offline_lock_poll_ms,
             contract.endpoint.hook.offline_lock_poll_ms
+        );
+        assert_eq!(
+            limits.browser_field_max_bytes,
+            contract.endpoint.hook.browser_field_max_bytes
+        );
+        assert_eq!(
+            limits.browser_url_path_max_bytes,
+            contract.endpoint.hook.browser_url_path_max_bytes
+        );
+        assert_eq!(
+            limits.browser_list_max_items,
+            contract.endpoint.hook.browser_list_max_items
+        );
+        assert_eq!(
+            limits.browser_event_dedup_max,
+            contract.endpoint.hook.browser_event_dedup_max
         );
     }
 }
