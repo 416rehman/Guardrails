@@ -3,6 +3,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use parquet::file::metadata::KeyValue;
 use rusqlite::{Connection, OptionalExtension};
 
 use grdr_crypto::{AeadKey, verify_ed25519_raw};
@@ -14,9 +15,12 @@ use grdr_ports::{
 
 use crate::crypto::{derive_segment_dek, sha256_hex};
 use crate::flush::json_io_err;
-use crate::parquet_modular::{ParquetSliceDecryptCtx, export_decrypted_par1};
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
+use crate::segment_check::verify_blob_digest;
+use crate::segment_crypto::ObjectKeys;
+use crate::segment_file::encode_plain_export;
+use crate::segment_read::decode_segment;
 
 const MANIFEST_SIG_DOMAIN: &[u8] = b"grdr:lake:manifest:v1\0";
 
@@ -72,16 +76,16 @@ pub(crate) fn export_segment_as_par1_conn<B: BlobPort>(
             "Provide a TenantCtx authorized for the segment's organisation.",
         ));
     }
-    let row: Option<(String, String)> = conn
+    let row: Option<(String, String, i64, String)> = conn
         .query_row(
-            "SELECT retention_class, day FROM lake_segments
+            "SELECT retention_class, day, row_count, digest_sha256 FROM lake_segments
              WHERE organisation_id = ?1 AND object_key = ?2",
             rusqlite::params![org_id.as_str(), object_key],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(lake_sql_err)?;
-    let Some((class_str, day)) = row else {
+    let Some((class_str, day, row_count, digest_sha256)) = row else {
         return Err(CodedError::new(
             CODE_LAKE_NOT_FOUND,
             format!("Lake segment `{object_key}` not found."),
@@ -103,16 +107,30 @@ pub(crate) fn export_segment_as_par1_conn<B: BlobPort>(
             "Restore missing object from backup or rebuild manifest.",
         ));
     };
-    let (_, day_dek) = derive_segment_dek(org_kek, org_id, &class_str, &day);
-    let decrypt = ParquetSliceDecryptCtx {
+    verify_blob_digest(&blob.bytes, &digest_sha256, object_key)?;
+    let (data_key_id, day_dek) = derive_segment_dek(org_kek, org_id, &class_str, &day);
+    let keys = ObjectKeys {
         org_id,
-        class,
+        class_label: class.as_str(),
         day: &day,
+        data_key_id: &data_key_id,
         rel_key: object_key,
         day_dek: &day_dek,
-        bounds,
     };
-    export_decrypted_par1(&decrypt, &blob.bytes)
+    let rows = u64::try_from(row_count).unwrap_or(0);
+    let records = decode_segment(&keys, blob.bytes, rows)?;
+    encode_plain_export(
+        bounds,
+        vec![
+            KeyValue::new("grdr.org_id".to_string(), org_id.as_str().to_string()),
+            KeyValue::new(
+                "grdr.retention_class".to_string(),
+                class.as_str().to_string(),
+            ),
+            KeyValue::new("grdr.day".to_string(), day),
+        ],
+        &records,
+    )
 }
 
 pub(crate) fn verify_manifest_chain_conn(

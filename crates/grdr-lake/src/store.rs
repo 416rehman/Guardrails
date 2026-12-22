@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::Connection;
 
@@ -41,6 +41,15 @@ use crate::segment_bounds::SegmentBounds;
 
 const DEFAULT_PITR_LAG_MS: i64 = 7 * 86_400_000;
 
+/// Unflushed batch plus erasure metadata captured before raw archive bytes are cleared.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingTailBatch {
+    pub(crate) batch: Arc<LakeBatch>,
+    pub(crate) archive_reduced: bool,
+    pub(crate) archive_digest: Option<[u8; 32]>,
+    pub(crate) erased_sessions: BTreeSet<String>,
+}
+
 pub struct LakeStore<B: BlobPort> {
     blobs: B,
     catalogue: Mutex<Connection>,
@@ -70,7 +79,7 @@ impl<B: BlobPort + std::fmt::Debug> std::fmt::Debug for LakeStore<B> {
     }
 }
 
-impl<B: BlobPort> LakeStore<B> {
+impl<B: BlobPort + Sync> LakeStore<B> {
     /// Pages through committed metadata for a single organisation. A cursor disambiguates
     /// sequences reused by different devices, epochs or lanes.
     pub fn scan_export_range(
@@ -258,9 +267,16 @@ impl<B: BlobPort> LakeStore<B> {
         verify_manifest_chain_conn(&conn, ctx, trusted_pubkeys)
     }
 
-    #[cfg(test)]
     pub(crate) fn org_kek(&self) -> &AeadKey {
         &self.org_kek
+    }
+
+    pub(crate) fn bounds(&self) -> &SegmentBounds {
+        &self.bounds
+    }
+
+    pub(crate) fn catalogue(&self) -> &Mutex<Connection> {
+        &self.catalogue
     }
 
     pub(crate) fn lock_cat(&self) -> Result<MutexGuard<'_, Connection>, CodedError> {
@@ -273,7 +289,7 @@ impl<B: BlobPort> LakeStore<B> {
         })
     }
 
-    fn lock_mem(&self) -> Result<MutexGuard<'_, Memtable>, CodedError> {
+    pub(crate) fn lock_mem(&self) -> Result<MutexGuard<'_, Memtable>, CodedError> {
         self.memtable.lock().map_err(|_| {
             CodedError::new(
                 CODE_LAKE_IO,
@@ -284,7 +300,7 @@ impl<B: BlobPort> LakeStore<B> {
     }
 }
 
-impl<B: BlobPort> EventsPort for LakeStore<B> {
+impl<B: BlobPort + Sync> EventsPort for LakeStore<B> {
     fn append(
         &self,
         ctx: &SingleCtx,
@@ -379,7 +395,11 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
             });
         }
 
-        let flushed_keys: BTreeSet<_> = selection.batches.iter().map(batch_key).collect();
+        let flushed_keys: BTreeSet<_> = selection
+            .batches
+            .iter()
+            .map(|p| batch_key(&p.batch))
+            .collect();
 
         let res = flush_org_batches(
             &mut conn,
@@ -395,7 +415,7 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
                 bounds: &self.bounds,
                 checkpoints: &selection.checkpoints,
             },
-            selection.batches,
+            &selection.batches,
         )?;
 
         self.lock_mem()?
@@ -408,17 +428,7 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
         ctx: &TenantCtx,
         query: &LakeQueryIr,
     ) -> Result<LakeQueryResult, CodedError> {
-        let conn = self.lock_cat()?;
-        let mem = self.lock_mem()?;
-        run_lake_query(
-            &conn,
-            &self.blobs,
-            &self.org_kek,
-            &self.bounds,
-            ctx,
-            mem.batches(),
-            query,
-        )
+        run_lake_query(self, ctx, query)
     }
 
     fn place_hold(
@@ -454,6 +464,7 @@ impl<B: BlobPort> EventsPort for LakeStore<B> {
             &mut conn,
             &self.blobs,
             &self.org_kek,
+            &self.bounds,
             mem.org_batches_mut(org),
             ErasureRequest {
                 ctx,

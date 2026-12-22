@@ -2,17 +2,20 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use grdr_model::CodedError;
 use grdr_ports::{CODE_LAKE_IO, CODE_LAKE_MEMTABLE_FULL, LakeBatch};
 use grdr_schema::limits::load_embedded_limits;
+
+use crate::store::PendingTailBatch;
 
 const RECORD_OVERHEAD_BYTES: u64 = 256;
 
 /// Rows appended to the lake but not yet flushed. Nothing here is durable: the bus is.
 #[derive(Debug, Default)]
 pub(crate) struct Memtable {
-    batches: BTreeMap<String, Vec<LakeBatch>>,
+    batches: BTreeMap<String, Vec<PendingTailBatch>>,
     bytes: BTreeMap<String, u64>,
     appended_heads: BTreeMap<(String, u32), (u64, String)>,
     total_bytes: u64,
@@ -27,7 +30,7 @@ pub struct MemtableStats {
 
 /// The batches a flush takes and the bus offset per partition they make durable.
 pub(crate) struct FlushSelection {
-    pub(crate) batches: Vec<LakeBatch>,
+    pub(crate) batches: Vec<PendingTailBatch>,
     pub(crate) checkpoints: BTreeMap<u32, u64>,
 }
 
@@ -39,8 +42,8 @@ pub(crate) enum AppendDisposition {
 }
 
 impl Memtable {
-    pub(crate) fn batches(&self) -> &BTreeMap<String, Vec<LakeBatch>> {
-        &self.batches
+    pub(crate) fn get(&self, org: &str) -> Option<&[PendingTailBatch]> {
+        self.batches.get(org).map(Vec::as_slice)
     }
 
     pub(crate) fn total_bytes(&self) -> u64 {
@@ -88,7 +91,15 @@ impl Memtable {
         let org_bytes = self.bytes.entry(org.to_string()).or_insert(0);
         *org_bytes = org_bytes.saturating_add(size);
         self.appended_heads.insert(head_key, position);
-        self.batches.entry(org.to_string()).or_default().push(batch);
+        self.batches
+            .entry(org.to_string())
+            .or_default()
+            .push(PendingTailBatch {
+                batch: Arc::new(batch),
+                archive_reduced: false,
+                archive_digest: None,
+                erased_sessions: BTreeSet::new(),
+            });
         Ok(AppendDisposition::Buffered)
     }
 
@@ -97,7 +108,10 @@ impl Memtable {
         MemtableStats {
             bytes: self.bytes.get(org).copied().unwrap_or(0),
             batches: batches.len(),
-            oldest_received_ms: batches.iter().filter_map(batch_received_ms).min(),
+            oldest_received_ms: batches
+                .iter()
+                .filter_map(|p| batch_received_ms(&p.batch))
+                .min(),
         }
     }
 
@@ -107,18 +121,19 @@ impl Memtable {
     pub(crate) fn select_due(&self, org: &str, due_before_ms: i64, now_ms: i64) -> FlushSelection {
         let mut selected = Vec::new();
         let mut first_left: BTreeMap<u32, u64> = BTreeMap::new();
-        for batch in self.batches.get(org).map_or(&[][..], Vec::as_slice) {
-            if batch_received_ms(batch).unwrap_or(now_ms) <= due_before_ms {
-                selected.push(batch.clone());
+        for pending in self.batches.get(org).map_or(&[][..], Vec::as_slice) {
+            if batch_received_ms(&pending.batch).unwrap_or(now_ms) <= due_before_ms {
+                selected.push(pending.clone());
             } else {
                 let left = first_left
-                    .entry(batch.partition)
-                    .or_insert(batch.bus_offset);
-                *left = (*left).min(batch.bus_offset);
+                    .entry(pending.batch.partition)
+                    .or_insert(pending.batch.bus_offset);
+                *left = (*left).min(pending.batch.bus_offset);
             }
         }
         let mut checkpoints: BTreeMap<u32, u64> = BTreeMap::new();
-        for batch in &selected {
+        for pending in &selected {
+            let batch = &pending.batch;
             if first_left
                 .get(&batch.partition)
                 .is_some_and(|left| batch.bus_offset >= *left)
@@ -138,19 +153,22 @@ impl Memtable {
 
     pub(crate) fn drop_flushed(&mut self, org: &str, flushed: &BTreeSet<BatchKey>) {
         if let Some(batches) = self.batches.get_mut(org) {
-            batches.retain(|b| !flushed.contains(&batch_key(b)));
+            batches.retain(|p| !flushed.contains(&batch_key(&p.batch)));
         }
         self.recount(org);
     }
 
-    pub(crate) fn org_batches_mut(&mut self, org: &str) -> Option<&mut Vec<LakeBatch>> {
+    pub(crate) fn org_batches_mut(&mut self, org: &str) -> Option<&mut Vec<PendingTailBatch>> {
         self.batches.get_mut(org)
     }
 
     /// Recomputes an organisation's byte count after its batches were rewritten in place.
     pub(crate) fn recount(&mut self, org: &str) {
         let new_bytes = self.batches.get(org).map_or(0, |batches| {
-            batches.iter().map(batch_bytes).fold(0, u64::saturating_add)
+            batches
+                .iter()
+                .map(|p| batch_bytes(&p.batch))
+                .fold(0, u64::saturating_add)
         });
         let old_bytes = self.bytes.insert(org.to_string(), new_bytes).unwrap_or(0);
         self.total_bytes = self
@@ -287,7 +305,7 @@ mod tests {
             .select_due("org", 10, 10)
             .batches
             .iter()
-            .map(batch_key)
+            .map(|p| batch_key(&p.batch))
             .collect();
         mem.drop_flushed("org", &flushed);
         assert_eq!(mem.total_bytes(), 0);

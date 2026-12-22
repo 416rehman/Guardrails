@@ -281,6 +281,18 @@ ingest_retry_after_s = 5
 # A session's detail view reads back rows the in-memory working set no longer holds.
 session_history_max_rows = 10000
 session_history_timeout_ms = 2000
+segment_max_rows = 4194304
+zstd_level = 3
+bloom_filter_fpp = 0.01
+bloom_filter_min_rows = 10000
+query_memory_bytes = 268435456
+query_prefetch_batches = 2
+query_batch_rows = 8192
+read_merge_gap_bytes = 65536
+query_default_rows = 1000
+query_max_rows = 100000
+query_max_group_by_keys = 8
+compaction_merge_buffer_rows = 262144
 
 [server.relational]
 transaction_life_ms = 5000

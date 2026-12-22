@@ -3,28 +3,40 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod archive;
 mod compaction;
 mod crypto;
 mod erasure;
+mod erasure_archive;
+mod errors;
 mod export_scan;
 mod fence;
 mod flush;
-mod fuse_filter;
+mod lake_columns;
 mod manifest_verify;
 mod memtable;
-mod parquet_codec;
-mod parquet_modular;
-mod parquet_schema;
 mod query;
-mod query_eval;
+mod query_build;
+mod query_content;
+mod query_engine;
+mod query_policy;
+mod query_rows;
+mod query_scan;
+mod query_segments;
+mod query_shape;
 mod rebuild;
+mod record_batch;
 mod retention;
 mod schema;
 mod segment_bounds;
 mod segment_catalogue;
+mod segment_check;
+mod segment_crypto;
+mod segment_file;
+mod segment_filter;
+mod segment_read;
 mod segment_split;
 mod store;
-mod thrift_compact;
 
 pub use export_scan::{ExportScanCursor, ExportScanPage, ExportScanRange};
 pub use memtable::MemtableStats;
@@ -33,6 +45,10 @@ pub use store::LakeStore;
 
 #[cfg(test)]
 mod erasure_replay_tests;
+#[cfg(test)]
+mod query_tests;
+#[cfg(test)]
+mod segment_hostile_tests;
 #[cfg(test)]
 mod segment_tests;
 
@@ -232,6 +248,34 @@ mod tests {
             .path();
         let raw_arch_before = std::fs::read(&arch_seg_file).unwrap();
         assert!(!String::from_utf8_lossy(&raw_arch_before).contains("raw-secret-archive-bytes"));
+        let rel_arch_key = format!(
+            "class=archive/lane=evidence/{}/{}",
+            arch_path.file_name().unwrap().to_string_lossy(),
+            arch_seg_file.file_name().unwrap().to_string_lossy()
+        );
+        let day_dir = arch_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .strip_prefix("day=")
+            .unwrap()
+            .to_string();
+        let (arch_key_id, arch_dek) =
+            crate::crypto::derive_segment_dek(&kek, &org, "archive", &day_dir);
+        let arch_keys = crate::segment_crypto::ObjectKeys {
+            org_id: &org,
+            class_label: "archive",
+            day: &day_dir,
+            data_key_id: &arch_key_id,
+            rel_key: &rel_arch_key,
+            day_dek: &arch_dek,
+        };
+        let before = crate::archive::decode_archive(&arch_keys, raw_arch_before.clone()).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(
+            before[0].payload.as_deref(),
+            Some(&b"raw-secret-archive-bytes"[..])
+        );
 
         let reopened_blobs = FilesystemBlobStore::open(&dir.join("blobs")).unwrap();
         let reopened =
@@ -241,6 +285,7 @@ mod tests {
                 &read_ctx,
                 &LakeQueryIr::Timeline {
                     root_session_id: "sess-seal".into(),
+                    time_window: None,
                     include_content: true,
                     limit: 10,
                 },
@@ -265,6 +310,7 @@ mod tests {
                     &read_ctx,
                     &LakeQueryIr::Timeline {
                         root_session_id: "sess-seal".into(),
+                        time_window: None,
                         include_content: true,
                         limit: 10,
                     },
@@ -279,31 +325,11 @@ mod tests {
 
         let arch_after = std::fs::read(&arch_seg_file).unwrap();
         assert_ne!(raw_arch_before, arch_after);
-        let rel_arch_key = format!(
-            "class=archive/lane=evidence/{}/{}",
-            arch_path.file_name().unwrap().to_string_lossy(),
-            arch_seg_file.file_name().unwrap().to_string_lossy()
-        );
-        let day_dir = arch_path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .strip_prefix("day=")
-            .unwrap()
-            .to_string();
-        let (_, arch_dek) =
-            crate::crypto::derive_segment_dek(reopened.org_kek(), &org, "archive", &day_dir);
-        let decrypted_arch = crate::crypto::open_envelope(
-            &arch_dek,
-            crate::crypto::archive_seal_domain(),
-            &[org.as_str(), "archive", &day_dir, &rel_arch_key],
-            &arch_after,
-        )
-        .unwrap();
-        let parsed_arch: crate::crypto::ArchivePayload =
-            serde_json::from_slice(&decrypted_arch).unwrap();
-        assert!(parsed_arch.batches.iter().all(|b| b.raw_b64.is_none()));
-        assert!(parsed_arch.records[0].content_fields.is_empty());
+        let after = crate::archive::decode_archive(&arch_keys, arch_after).unwrap();
+        assert_eq!(after.len(), 1);
+        assert!(after[0].payload.is_none());
+        assert_eq!(after[0].payload_sha256, before[0].payload_sha256);
+        assert!(after[0].records_json.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -372,6 +398,7 @@ mod tests {
                     &read_ctx,
                     &LakeQueryIr::Hunt {
                         sql_select: bad_sql.into(),
+                        time_window: None,
                         include_content: false,
                         limit: 10,
                     },
@@ -429,6 +456,7 @@ mod tests {
                 &both,
                 &LakeQueryIr::Aggregate {
                     retention_class: RetentionClass::Content,
+                    time_window: None,
                     group_by: vec!["action_class".into()],
                     aggregations: vec![grdr_ports::LakeAggSpec {
                         alias: "cnt".into(),
@@ -523,160 +551,12 @@ mod tests {
                 &TenantCtx::Single(ctx),
                 &LakeQueryIr::Timeline {
                     root_session_id: "sess-fail".into(),
+                    time_window: None,
                     include_content: true,
                     limit: 10,
                 },
             )
             .unwrap();
         assert_eq!(res.rows.len(), 1);
-    }
-
-    #[test]
-    fn lake_parquet_par1_codec_and_thrift_metadata_roundtrip() {
-        let now_ms = 1_700_000_000_000i64;
-        let mut r1 = test_record("evt-par1-1", "sess-par1", now_ms, now_ms);
-        r1.tool_call_id = Some("tc-1".into());
-        let r2 = test_record("evt-par1-2", "sess-par1", now_ms + 500, now_ms + 500);
-
-        let mut kv = BTreeMap::new();
-        kv.insert("grdr.org_id".into(), "org-par1".into());
-        let par1 = parquet_codec::encode_standard_par1(&[r1.clone(), r2.clone()], &kv).unwrap();
-        assert_eq!(&par1[..4], b"PAR1");
-        assert_eq!(&par1[par1.len() - 4..], b"PAR1");
-
-        let bounds = segment_bounds::SegmentBounds::from_embedded_limits().unwrap();
-        let meta = parquet_codec::decode_par1_footer(&par1, &bounds).unwrap();
-        assert_eq!(meta.num_rows, 2);
-        assert_eq!(meta.columns.len(), parquet_codec::LAKE_COLUMNS.len());
-        assert_eq!(
-            meta.key_value_metadata
-                .get("grdr.org_id")
-                .map(String::as_str),
-            Some("org-par1")
-        );
-
-        let kek = AeadKey::generate().unwrap();
-        let org = OrgId::new("org-par1").unwrap();
-        let (key_id, day_dek) =
-            crypto::derive_segment_dek(&kek, &org, RetentionClass::Content.as_str(), "2023-11-14");
-        let rel_key = "class=content/day=2023-11-14/seg-test.parquet";
-        let sealed = parquet_modular::seal_modular_parquet(
-            &org,
-            RetentionClass::Content,
-            "2023-11-14",
-            rel_key,
-            &key_id,
-            &day_dek,
-            &[r1.clone(), r2.clone()],
-        )
-        .unwrap();
-        let opened = parquet_modular::open_modular_parquet(
-            &parquet_modular::ParquetSliceDecryptCtx {
-                org_id: &org,
-                class: RetentionClass::Content,
-                day: "2023-11-14",
-                rel_key,
-                day_dek: &day_dek,
-                bounds: &bounds,
-            },
-            &sealed,
-            None,
-        )
-        .unwrap();
-        assert_eq!(opened, vec![r1, r2]);
-    }
-
-    #[test]
-    fn lake_thrift_dos_bool_list_varint_overflow_pare_bounds_and_fuse_filter() {
-        use grdr_ports::{CODE_LAKE_IO, RetentionClass};
-
-        let bounds = segment_bounds::SegmentBounds::from_embedded_limits().unwrap();
-
-        // 11-byte Thrift bool-list DoS payload claiming massive list len over zero-byte booleans.
-        let mut r_bool = thrift_compact::CompactReader::new(&[
-            0x19, 0xF1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x00,
-        ]);
-        let err_skip = r_bool.skip_field(thrift_compact::CT_STRUCT).unwrap_err();
-        assert_eq!(err_skip.code, CODE_LAKE_IO);
-
-        // Standalone bool list with 2^64-1 elements must fail in O(1) against remaining_bytes().
-        let err_meta = parquet_schema::decode_file_metadata(
-            &[
-                0x19, 0xF1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x00,
-            ],
-            &bounds,
-        )
-        .unwrap_err();
-        assert_eq!(err_meta.code, CODE_LAKE_IO);
-
-        // 10th byte > 1 overflows u64 varint cleanly.
-        let err_varint = parquet_schema::decode_file_metadata(
-            &[
-                0x36, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02, 0x00,
-            ],
-            &bounds,
-        )
-        .unwrap_err();
-        assert_eq!(err_varint.code, CODE_LAKE_IO);
-
-        // Oversized Parquet row count is rejected before allocation.
-        let mut w_huge_rows = thrift_compact::CompactWriter::new();
-        w_huge_rows.begin_struct();
-        w_huge_rows.write_i64_field(3, 2_000_000_000);
-        w_huge_rows.end_struct();
-        assert_eq!(
-            parquet_schema::decode_file_metadata(&w_huge_rows.into_bytes(), &bounds)
-                .unwrap_err()
-                .code,
-            CODE_LAKE_IO
-        );
-
-        // Fuse filter rejects segment_len mismatches and non-empty zero-segment payloads.
-        let bad_seg = [0u8; 8]
-            .into_iter()
-            .chain(100u64.to_le_bytes())
-            .chain([1u8, 2u8])
-            .collect::<Vec<_>>();
-        assert!(fuse_filter::ObservableFuseFilter::decode(&bad_seg).is_none());
-        let bad_zero = [0u8; 8]
-            .into_iter()
-            .chain(0u64.to_le_bytes())
-            .chain([1u8, 2u8])
-            .collect::<Vec<_>>();
-        assert!(fuse_filter::ObservableFuseFilter::decode(&bad_zero).is_none());
-        let empty = fuse_filter::ObservableFuseFilter::build(&[]);
-        assert!(fuse_filter::ObservableFuseFilter::decode(&empty.encode()).is_some());
-
-        // Oversized PARE header length in tail fails closed before calling get_range for header.
-        let blobs = MemoryBlobStore::default();
-        let org = OrgId::new("org-pare-bounds").unwrap();
-        let sctx = SingleCtx::new(org.clone());
-        let tctx = TenantCtx::Single(sctx.clone());
-        let path = TenantPath::parse(&sctx, "class=content/day=2023-11-14/bad.parquet").unwrap();
-        let mut forged = vec![0u8; 32];
-        forged.extend_from_slice(&(64_000_000u32).to_le_bytes());
-        forged.extend_from_slice(parquet_modular::PARQUET_MAGIC_PARE);
-        let size_hint = u64::try_from(forged.len()).unwrap();
-        blobs.put(&sctx, &path, &forged).unwrap();
-        let kek = AeadKey::generate().unwrap();
-        let (_, dek) =
-            crypto::derive_segment_dek(&kek, &org, RetentionClass::Content.as_str(), "2023-11-14");
-        let err_pare = parquet_modular::read_modular_parquet_projected(
-            &blobs,
-            &tctx,
-            &path,
-            size_hint,
-            &parquet_modular::ParquetSliceDecryptCtx {
-                org_id: &org,
-                class: RetentionClass::Content,
-                day: "2023-11-14",
-                rel_key: "class=content/day=2023-11-14/bad.parquet",
-                day_dek: &dek,
-                bounds: &bounds,
-            },
-            None,
-        )
-        .unwrap_err();
-        assert_eq!(err_pare.code, CODE_LAKE_IO);
     }
 }

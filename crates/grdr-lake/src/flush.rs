@@ -4,29 +4,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL};
+use base64::engine::general_purpose::STANDARD as B64;
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 use grdr_crypto::{AeadKey, SigningKeypair};
 use grdr_model::CodedError;
 use grdr_ports::{
-    BlobPort, CODE_LAKE_IO, FencingToken, LakeBatch, LakeFlushResult, LakeManifest,
-    LakeManifestEntry, LakeRecord, OrgId, RetentionClass, SingleCtx, TenantPath,
+    BlobPort, CODE_LAKE_IO, FencingToken, LakeFlushResult, LakeManifest, LakeManifestEntry,
+    LakeRecord, OrgId, RetentionClass, SingleCtx, TenantPath,
 };
 
+use crate::archive::{ArchiveEntry, encode_archive};
 use crate::compaction::{record_daily_data_objects, reserve_daily_puts};
-use crate::crypto::{
-    ArchiveBatch, ArchivePayload, archive_seal_domain, day_from_ms, derive_segment_dek,
-    seal_envelope, sha256_hex,
-};
+use crate::crypto::{day_from_ms, derive_segment_dek, sha256_hex};
 use crate::manifest_verify::manifest_sig_message;
 use crate::schema::lake_sql_err;
 use crate::segment_bounds::SegmentBounds;
 use crate::segment_catalogue::insert_segment_rows;
+use crate::segment_crypto::ObjectKeys;
 use crate::segment_split::{
-    SealedSegment, SegmentOrigin, SegmentSealer, seal_bounded_segments, sort_segment_records,
+    SealedSegment, SegmentOrigin, SegmentSealer, order_segment_records, seal_bounded_segments,
 };
+use crate::store::PendingTailBatch;
 
 const MS_PER_DAY: i64 = 86_400_000;
 const MAX_BACKDATE_MS: i64 = 30 * MS_PER_DAY;
@@ -50,11 +50,11 @@ struct ManifestMeta<'a> {
     signer_pubkey_b64: Option<&'a str>,
 }
 
+/// The batches of one lane and day that share an archive object.
 #[derive(Default)]
 struct ArchiveGroup {
-    records: Vec<LakeRecord>,
     sessions: BTreeSet<String>,
-    batches: Vec<ArchiveBatch>,
+    entries: Vec<ArchiveEntry>,
 }
 
 struct ArchiveInsert {
@@ -77,7 +77,7 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     org_kek: &AeadKey,
     ctx: &SingleCtx,
     mut flush_ctx: FlushContext<'_>,
-    due_batches: Vec<LakeBatch>,
+    due_batches: &[PendingTailBatch],
 ) -> Result<LakeFlushResult, CodedError> {
     let org_id = ctx.organisation_id();
     let committed_through = flush_ctx.checkpoints.values().copied().max();
@@ -86,47 +86,102 @@ pub(crate) fn flush_org_batches<B: BlobPort>(
     let mut planned_puts: BTreeMap<String, u64> = BTreeMap::new();
     let mut rows_flushed = 0usize;
 
-    for batch in due_batches {
-        let mut session_ids = BTreeSet::new();
-        let mut archive_day = day_from_ms(flush_ctx.now_ms)?;
-        let mut batch_records = Vec::with_capacity(batch.records.len());
-        for mut rec in batch.records {
+    for pending in due_batches {
+        let batch = &pending.batch;
+        let mut archive_sessions = BTreeSet::new();
+        let mut archive_day: Option<String> = None;
+        let keep_archive = !batch.archive_bytes.is_empty() || pending.archive_reduced;
+        let mut batch_records = if keep_archive {
+            Vec::with_capacity(batch.records.len())
+        } else {
+            Vec::new()
+        };
+        for source in &batch.records {
+            let mut rec = source.clone();
             rec.observed_time_ms = clamp_observed_ms(rec.observed_time_ms, rec.received_at_ms);
             let day = day_from_ms(rec.observed_time_ms)?;
-            archive_day = day.clone();
-            session_ids.insert(rec.root_session_id.clone());
+            let keep_record =
+                keep_archive && !pending.erased_sessions.contains(&rec.root_session_id);
+            if keep_record {
+                archive_day = Some(match archive_day {
+                    Some(cur) if cur >= day => cur,
+                    _ => day.clone(),
+                });
+                archive_sessions.insert(rec.root_session_id.clone());
+                batch_records.push(rec.clone());
+            }
             rows_flushed = rows_flushed.saturating_add(1);
-            batch_records.push(rec.clone());
             grouped
                 .entry((rec.retention_class, day))
                 .or_default()
                 .push(rec);
         }
-        if !batch.archive_bytes.is_empty() {
-            let group = archive_groups.entry((batch.lane, archive_day)).or_default();
-            group.records.extend(batch_records);
-            group.sessions.extend(session_ids.iter().cloned());
-            group.batches.push(ArchiveBatch {
-                partition: batch.partition,
-                bus_offset: batch.bus_offset,
-                root_session_ids: session_ids.into_iter().collect(),
-                raw_b64: Some(B64_URL.encode(&batch.archive_bytes)),
-            });
+        if keep_archive && (!pending.archive_reduced || !batch_records.is_empty()) {
+            let archive_day = match archive_day {
+                Some(day) => day,
+                None => day_from_ms(flush_ctx.now_ms)?,
+            };
+            // Store both raw batch bytes (unless reduced pre-flush) and clamped records so lost
+            // segments can be rebuilt without resurrecting erased sessions.
+            let records_json = serde_json::to_vec(&batch_records).map_err(json_io_err)?;
+            let entry = if pending.archive_reduced {
+                let digest = pending
+                    .archive_digest
+                    .unwrap_or_else(|| grdr_crypto::sha256_digest(&batch.archive_bytes));
+                ArchiveEntry::reduced_received(
+                    batch.bus_offset,
+                    archive_sessions.iter().cloned().collect(),
+                    digest,
+                    records_json,
+                )
+            } else {
+                ArchiveEntry::received(
+                    batch.bus_offset,
+                    archive_sessions.iter().cloned().collect(),
+                    batch.archive_bytes.clone(),
+                    records_json,
+                )
+            };
+            let group = archive_groups
+                .entry((batch.lane.clone(), archive_day))
+                .or_default();
+            group.sessions.extend(archive_sessions);
+            group.entries.push(entry);
         }
     }
 
     let mut archive_uploads = Vec::with_capacity(archive_groups.len());
     for ((lane, archive_day), group) in archive_groups {
-        let upload = seal_archive_group(org_kek, org_id, lane, archive_day, group)?;
-        let count = planned_puts.entry(upload.0.day.clone()).or_insert(0);
+        let arch_key = format!(
+            "class=archive/lane={lane}/day={archive_day}/{}.seg",
+            Uuid::now_v7().simple()
+        );
+        let (key_id, arch_dek) = derive_segment_dek(org_kek, org_id, "archive", &archive_day);
+        let keys = ObjectKeys {
+            org_id,
+            class_label: "archive",
+            day: &archive_day,
+            data_key_id: &key_id,
+            rel_key: &arch_key,
+            day_dek: &arch_dek,
+        };
+        let sealed_bytes = encode_archive(&keys, flush_ctx.bounds, &group.entries)?;
+        let count = planned_puts.entry(archive_day.clone()).or_insert(0);
         *count = count.saturating_add(1);
-        archive_uploads.push(upload);
+        let row = ArchiveInsert {
+            arch_key,
+            lane,
+            day: archive_day,
+            sessions: group.sessions.into_iter().collect(),
+            digest: sha256_hex(&sealed_bytes),
+        };
+        archive_uploads.push((row, sealed_bytes));
     }
 
     let mut manifest_entries = Vec::new();
     let mut segment_uploads: Vec<SealedSegment> = Vec::new();
     for ((class, day), mut records) in grouped {
-        sort_segment_records(&mut records);
+        order_segment_records(&mut records);
         let sealer = SegmentSealer {
             org_id,
             org_kek,
@@ -356,43 +411,6 @@ fn commit_flush_tx(
     }
     tx.commit().map_err(lake_sql_err)?;
     Ok(())
-}
-
-fn seal_archive_group(
-    org_kek: &AeadKey,
-    org_id: &OrgId,
-    lane: String,
-    day: String,
-    group: ArchiveGroup,
-) -> Result<(ArchiveInsert, Vec<u8>), CodedError> {
-    let arch_key = format!(
-        "class=archive/lane={lane}/day={day}/{}.seg",
-        Uuid::now_v7().simple()
-    );
-    let payload = ArchivePayload {
-        lane: lane.clone(),
-        day: day.clone(),
-        records: group.records,
-        batches: group.batches,
-        reduced_sessions: Vec::new(),
-    };
-    let plain_bytes = serde_json::to_vec(&payload).map_err(json_io_err)?;
-    let (arch_key_id, arch_dek) = derive_segment_dek(org_kek, org_id, "archive", &day);
-    let sealed_bytes = seal_envelope(
-        &arch_dek,
-        &arch_key_id,
-        archive_seal_domain(),
-        &[org_id.as_str(), "archive", &day, &arch_key],
-        &plain_bytes,
-    )?;
-    let row = ArchiveInsert {
-        arch_key,
-        lane,
-        day,
-        sessions: group.sessions.into_iter().collect(),
-        digest: sha256_hex(&sealed_bytes),
-    };
-    Ok((row, sealed_bytes))
 }
 
 /// The bus offset per partition whose rows the lake has committed for the organisation.

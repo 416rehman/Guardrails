@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS lake_segments (
     digest_sha256 TEXT NOT NULL,
     schema_rev INTEGER NOT NULL,
     data_key_id TEXT NOT NULL,
+    footer_len INTEGER NOT NULL,
     device_ids_json TEXT NOT NULL,
     root_session_ids_json TEXT NOT NULL,
     min_observed_ms INTEGER NOT NULL,
@@ -102,16 +103,18 @@ CREATE TABLE IF NOT EXISTS lake_observables (
     observable_type TEXT NOT NULL,
     value TEXT NOT NULL,
     segment_id TEXT NOT NULL,
-    event_id TEXT NOT NULL,
-    PRIMARY KEY (organisation_id, observable_type, value, segment_id, event_id)
+    PRIMARY KEY (organisation_id, observable_type, value, segment_id)
 );
 
-CREATE TABLE IF NOT EXISTS lake_segment_filters (
+CREATE INDEX IF NOT EXISTS idx_lake_observables_segment
+    ON lake_observables (organisation_id, segment_id);
+
+CREATE TABLE IF NOT EXISTS lake_segment_blooms (
     organisation_id TEXT NOT NULL,
     segment_id TEXT NOT NULL,
-    filter_blob BLOB NOT NULL,
-    observable_count INTEGER NOT NULL,
-    PRIMARY KEY (organisation_id, segment_id)
+    column_name TEXT NOT NULL,
+    bitset BLOB NOT NULL,
+    PRIMARY KEY (organisation_id, segment_id, column_name)
 );
 
 CREATE TABLE IF NOT EXISTS lake_put_ledger (

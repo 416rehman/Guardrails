@@ -83,6 +83,7 @@ fn timeline(lake: &LakeStore<FilesystemBlobStore>) -> Result<Vec<String>, CodedE
         &TenantCtx::Single(ctx()),
         &LakeQueryIr::Timeline {
             root_session_id: SESSION.into(),
+            time_window: None,
             include_content: false,
             limit: 1_000,
         },

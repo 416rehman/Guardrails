@@ -5,18 +5,16 @@ use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use grdr_crypto::{AeadKey, SigningKeypair, open_token, seal_token};
 use grdr_model::CodedError;
-use grdr_ports::{CODE_LAKE_IO, LakeRecord, OrgId, RetentionClass};
+use grdr_ports::{CODE_LAKE_IO, OrgId, RetentionClass};
 
 use crate::schema::lake_sql_err;
 
 const SESSION_KEY_DOMAIN: &str = "lake.session_key.v1";
 const CONTENT_SEAL_DOMAIN: &str = "lake.content.v1";
-const ARCHIVE_SEAL_DOMAIN: &str = "lake.archive.v1";
 const MIN_LAKE_YEAR: i16 = 1970;
 const MAX_LAKE_YEAR: i16 = 9999;
 
@@ -25,31 +23,6 @@ pub(crate) enum SessionKeyLookup {
     Active(AeadKey),
     Destroyed,
     Missing,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SealedBlobEnvelope {
-    pub(crate) schema_rev: u32,
-    pub(crate) data_key_id: String,
-    pub(crate) ciphertext: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ArchivePayload {
-    pub(crate) lane: String,
-    pub(crate) day: String,
-    pub(crate) records: Vec<LakeRecord>,
-    pub(crate) batches: Vec<ArchiveBatch>,
-    pub(crate) reduced_sessions: Vec<String>,
-}
-
-/// One received batch inside an archive segment; `raw_b64` is gone once reduced.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ArchiveBatch {
-    pub(crate) partition: u32,
-    pub(crate) bus_offset: u64,
-    pub(crate) root_session_ids: Vec<String>,
-    pub(crate) raw_b64: Option<String>,
 }
 
 pub(crate) fn ensure_session_key(
@@ -229,62 +202,6 @@ pub(crate) fn derive_segment_dek(
         day
     );
     (key_id, org_kek.derive_subkey(&domain))
-}
-
-pub(crate) fn seal_envelope(
-    dek: &AeadKey,
-    data_key_id: &str,
-    domain: &str,
-    aad_parts: &[&str],
-    plaintext: &[u8],
-) -> Result<Vec<u8>, CodedError> {
-    let aad = build_aad(aad_parts);
-    let ciphertext = seal_token(dek, domain, &aad, plaintext).map_err(|e| {
-        CodedError::new(
-            CODE_LAKE_IO,
-            format!("Failed encrypting lake object: {e}"),
-            "Check organisation KEK configuration.",
-        )
-    })?;
-    let envelope = SealedBlobEnvelope {
-        schema_rev: 1,
-        data_key_id: data_key_id.to_string(),
-        ciphertext,
-    };
-    serde_json::to_vec(&envelope).map_err(|e| {
-        CodedError::new(
-            CODE_LAKE_IO,
-            format!("Failed serializing lake envelope: {e}"),
-            "Inspect lake object serializer.",
-        )
-    })
-}
-
-pub(crate) fn open_envelope(
-    dek: &AeadKey,
-    domain: &str,
-    aad_parts: &[&str],
-    envelope_bytes: &[u8],
-) -> Result<Vec<u8>, CodedError> {
-    let envelope: SealedBlobEnvelope = serde_json::from_slice(envelope_bytes).map_err(|e| {
-        CodedError::new(
-            CODE_LAKE_IO,
-            format!("Corrupt sealed lake envelope: {e}"),
-            "Verify lake segment object integrity.",
-        )
-    })?;
-    let aad = build_aad(aad_parts);
-    open_token(dek, domain, &aad, &envelope.ciphertext).map_err(|e| {
-        CodedError::new(
-            CODE_LAKE_IO,
-            format!("Failed decrypting lake object: {e}"),
-            "Verify organisation KEK and object integrity.",
-        )
-    })
-}
-
-pub(crate) fn archive_seal_domain() -> &'static str {
-    ARCHIVE_SEAL_DOMAIN
 }
 
 pub(crate) use grdr_crypto::sha256_hex;
