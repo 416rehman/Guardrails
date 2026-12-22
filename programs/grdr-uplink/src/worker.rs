@@ -27,12 +27,13 @@ use crate::watermark::WatermarkTracker;
 use crate::worker_connect::{configure_auth, configure_transport};
 use crate::worker_http::{FlushRequest, LiveEnv, execute_live_flush_batch, validate_worker_config};
 use crate::worker_pool::WorkerHttpPool;
-use crate::worker_stage::{boot_mono_ms, handle_stage_artifact_command, parse_lane, wall_unix_s};
+pub(crate) use crate::worker_updates::read_clocks;
 use crate::worker_verify::{
     degraded_event, parse_and_validate_flush_directive, verify_flush_ack_and_advance,
 };
 
 pub use crate::worker_ipc::{run_stdio_daemon_worker, run_stdio_daemon_worker_with_config};
+use crate::worker_stage::{handle_stage_artifact_command, parse_lane};
 
 const MAX_TRACKED_WAL_HASHES: usize = 32_768;
 
@@ -48,6 +49,7 @@ pub struct UplinkWorkerConfig {
     pub tls_options: TlsTransportOptions,
     pub transport_signer: Option<EphemeralTransportSigner>,
     pub outbound_auth: OutboundAuth,
+    pub server_time_floor_s: Option<i64>,
     pub protected: bool,
 }
 
@@ -69,7 +71,7 @@ pub(crate) struct WorkerPolicy {
 pub struct UplinkWorkerState {
     pub(crate) policy: WorkerPolicy,
     pub(crate) server_url: Option<String>,
-    schedule: ScheduleManager,
+    pub(crate) schedule: ScheduleManager,
     batcher: LaneBatcher,
     pub(crate) channel: ControlChannel,
     stager: OpaqueArtifactStager,
@@ -77,9 +79,9 @@ pub struct UplinkWorkerState {
     pub(crate) http_pool: WorkerHttpPool,
     pub(crate) watermarks: WatermarkTracker,
     pub(crate) seen_request_digests: VecDeque<String>,
-    record_hashes: BTreeMap<(Lane, u64), String>,
-    last_acked_hashes: BTreeMap<Lane, String>,
-    last_hash_hex: String,
+    pub(crate) record_hashes: BTreeMap<(Lane, u64), String>,
+    pub(crate) last_acked_hashes: BTreeMap<Lane, String>,
+    pub(crate) last_hash_hex: String,
 }
 
 impl WorkerPolicy {
@@ -112,6 +114,7 @@ impl Default for UplinkWorkerConfig {
             tls_options: TlsTransportOptions::default(),
             transport_signer: None,
             outbound_auth: OutboundAuth::default(),
+            server_time_floor_s: None,
             protected: false,
         }
     }
@@ -178,9 +181,12 @@ impl UplinkWorkerState {
         validate_worker_config(&config, now_wall_s)?;
         let verifier = if let Some(ref anchor) = config.pinned_anchor {
             anchor.validate()?;
+            let initial_server_time_s = config
+                .server_time_floor_s
+                .map_or(now_wall_s, |floor| floor.max(now_wall_s));
             Some(ResponseVerifier::new(
                 anchor.clone(),
-                now_wall_s,
+                initial_server_time_s,
                 now_mono_ms,
             ))
         } else {
@@ -299,30 +305,6 @@ impl UplinkWorkerState {
     #[must_use]
     pub fn durable_through_for(&self, lane: Lane) -> u64 {
         self.watermarks.durable_through_for(lane)
-    }
-
-    fn query_event(&self, command_id: &str, lane_raw: &str) -> UplinkEventFrame {
-        let lane = parse_lane(lane_raw).unwrap_or(Lane::Decision);
-        let state_label = format!(
-            "{:?};phase_ms={}",
-            self.channel.state(),
-            self.schedule.phase_heartbeat_ms()
-        );
-        let hash = self
-            .last_acked_hashes
-            .get(&lane)
-            .cloned()
-            .unwrap_or_else(|| self.last_hash_hex.clone());
-        UplinkEventFrame {
-            command_id: command_id.to_string(),
-            ack_lane: state_label,
-            durable_through_seq: self.watermarks.durable_through_for(lane),
-            durable_through_hash: hash,
-            checkin_blob: Vec::new(),
-            staged_manifest_path: String::new(),
-            degraded_reason: String::new(),
-            ..UplinkEventFrame::default()
-        }
     }
 
     fn handle_flush_spool(
@@ -484,19 +466,4 @@ impl UplinkWorkerState {
             }
         }
     }
-
-    fn prune_record_hashes_through(&mut self, lane: Lane, durable: u64) {
-        let keys: Vec<(Lane, u64)> = self
-            .record_hashes
-            .range((lane, 0)..=(lane, durable))
-            .map(|(k, _)| *k)
-            .collect();
-        for key in keys {
-            let _ = self.record_hashes.remove(&key);
-        }
-    }
-}
-
-pub(crate) fn read_clocks(clock: &dyn Clock) -> Result<(u64, i64), UplinkError> {
-    Ok((boot_mono_ms(clock)?, wall_unix_s(clock)?))
 }

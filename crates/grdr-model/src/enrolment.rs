@@ -14,9 +14,12 @@ use crate::{InstallProfile, TrustedKeyInfo};
 pub const ENROLMENT_RECORD_FILE: &str = "enrolment-state.json";
 /// The organisation a machine belongs to before it joins a server.
 pub const LOCAL_ORG_ID: &str = "org_local_standalone";
+/// Prefix of a TUF root metadata fingerprint, the SHA-256 of its canonical root JSON.
+pub const ROOT_FINGERPRINT_PREFIX: &str = "fp_";
 
 const HTTPS_SCHEME: &str = "https://";
 const SPKI_PIN_HEX_LEN: usize = 64;
+const ROOT_FINGERPRINT_HEX_LEN: usize = 64;
 const MIN_PUBLIC_KEY_B64_LEN: usize = 32;
 
 /// Where the server stands on one machine, as its signed check-in reply says.
@@ -107,6 +110,10 @@ pub enum EnrolmentRecordError {
     DeploymentId,
     #[error("spki_pins entries must be {SPKI_PIN_HEX_LEN} hex characters")]
     SpkiPin,
+    #[error(
+        "deployment_root_fingerprint must be {ROOT_FINGERPRINT_PREFIX} followed by {ROOT_FINGERPRINT_HEX_LEN} lowercase hex characters"
+    )]
+    DeploymentRootFingerprint,
     #[error("pinned_keys entries need a key_id and an encoded public key")]
     PinnedKey,
     #[error("pinned_keys require a deployment_id")]
@@ -145,6 +152,7 @@ impl DeviceLifecycleState {
             Self::Enrolling {
                 server_url,
                 local_org_alias,
+                deployment_root_fingerprint,
                 previous,
                 fleet_trust,
                 ..
@@ -156,6 +164,7 @@ impl DeviceLifecycleState {
                     local_org_alias,
                     bounds.server_text_max_chars,
                 )?;
+                validate_deployment_root_fingerprint(deployment_root_fingerprint.as_deref())?;
                 if let Some(previous) = previous {
                     if matches!(**previous, Self::Enrolling { .. }) {
                         return Err(EnrolmentRecordError::Previous);
@@ -171,6 +180,7 @@ impl DeviceLifecycleState {
                 readers,
                 locked_rules,
                 admission,
+                deployment_root_fingerprint,
                 fleet_trust,
                 ..
             } => {
@@ -181,6 +191,7 @@ impl DeviceLifecycleState {
                     local_org_alias,
                     bounds.server_text_max_chars,
                 )?;
+                validate_deployment_root_fingerprint(deployment_root_fingerprint.as_deref())?;
                 validate_server_fields(server_org_id, readers, locked_rules)?;
                 if *admission == DeviceAdmission::Released {
                     return Err(EnrolmentRecordError::Admission);
@@ -305,6 +316,26 @@ pub use grdr_schema::is_valid_deployment_id;
 /// Whether `pin` is the hex SHA-256 of a certificate's public key (SPKI).
 pub fn is_spki_pin(pin: &str) -> bool {
     pin.len() == SPKI_PIN_HEX_LEN && pin.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// True when `value` is `fp_` followed by 64 lowercase hexadecimal digits.
+#[must_use]
+pub fn is_root_fingerprint(value: &str) -> bool {
+    value
+        .strip_prefix(ROOT_FINGERPRINT_PREFIX)
+        .is_some_and(|hex| {
+            hex.len() == ROOT_FINGERPRINT_HEX_LEN
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        })
+}
+
+fn validate_deployment_root_fingerprint(fp: Option<&str>) -> Result<(), EnrolmentRecordError> {
+    if fp.is_some_and(|value| !is_root_fingerprint(value)) {
+        return Err(EnrolmentRecordError::DeploymentRootFingerprint);
+    }
+    Ok(())
 }
 
 fn validate_server_url(url: &str) -> Result<(), EnrolmentRecordError> {
@@ -546,6 +577,64 @@ mod tests {
             *admission = DeviceAdmission::Released;
         }
         assert_eq!(released.validate(), Err(EnrolmentRecordError::Admission));
+    }
+
+    #[test]
+    fn enrolling_and_enrolled_reject_malformed_deployment_root_fingerprints() {
+        let valid_fp = format!("{ROOT_FINGERPRINT_PREFIX}{}", "0a".repeat(32));
+        for bad in [
+            "",
+            "   ",
+            "fp_",
+            &format!(" {valid_fp}"),
+            &format!("{valid_fp} "),
+            &format!(" {valid_fp} "),
+            &format!("{ROOT_FINGERPRINT_PREFIX}{}", "0A".repeat(32)),
+            &format!("{ROOT_FINGERPRINT_PREFIX}{}", "0a".repeat(31)),
+            "sha256:00",
+        ] {
+            let mut record = base_enrolled();
+            if let DeviceLifecycleState::Enrolled {
+                deployment_root_fingerprint,
+                ..
+            } = &mut record
+            {
+                *deployment_root_fingerprint = Some(bad.to_owned());
+            }
+            assert_eq!(
+                record.validate(),
+                Err(EnrolmentRecordError::DeploymentRootFingerprint),
+                "enrolled {bad:?}"
+            );
+            let enrolling = DeviceLifecycleState::Enrolling {
+                server_url: "https://fleet.example.test".to_owned(),
+                profile: InstallProfile::User,
+                capture_level: CaptureLevel::Metadata,
+                local_org_alias: LOCAL_ORG_ID.to_owned(),
+                backfill_audit: false,
+                history_preserved_entries: 0,
+                started_at: Timestamp::UNIX_EPOCH,
+                deadline: Timestamp::UNIX_EPOCH,
+                project_root_fingerprint: None,
+                deployment_root_fingerprint: Some(bad.to_owned()),
+                previous: None,
+                fleet_trust: Box::new(trusted()),
+            };
+            assert_eq!(
+                enrolling.validate(),
+                Err(EnrolmentRecordError::DeploymentRootFingerprint),
+                "enrolling {bad:?}"
+            );
+        }
+        let mut valid = base_enrolled();
+        if let DeviceLifecycleState::Enrolled {
+            deployment_root_fingerprint,
+            ..
+        } = &mut valid
+        {
+            *deployment_root_fingerprint = Some(valid_fp);
+        }
+        assert_eq!(valid.validate(), Ok(()));
     }
 
     fn base_enrolled() -> DeviceLifecycleState {
