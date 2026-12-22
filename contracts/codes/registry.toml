@@ -504,6 +504,18 @@ GRDR-LSTORE-0017 = { owner = "grdr-store-local", file = "crates/grdr-store-local
 GRDR-LSTORE-0018 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
 GRDR-LSTORE-0019 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/snapshot_seal.rs", shared_with = ["grdr-daemon"] }
 GRDR-LSTORE-0020 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/session_spill.rs" }
+GRDR-LSTORE-0021 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0022 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0023 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0024 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0025 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0026 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0027 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0028 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0029 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0030 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0031 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
+GRDR-LSTORE-0032 = { owner = "grdr-store-local", file = "crates/grdr-store-local/src/workspace_baseline/error.rs" }
 GRDR-MACSENS-0001 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0002 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }
 GRDR-MACSENS-0003 = { owner = "grdr-sensor-macos", file = "crates/grdr-sensor-macos/src/lib.rs" }

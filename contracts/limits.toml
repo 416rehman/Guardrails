@@ -980,6 +980,13 @@ min_key_bytes = 32
 kit_hook_send_timeout_ms = 50
 mcp_dedupe_window_ms = 5000
 
+# Local workspace snapshot store: copy-on-first-write prior content, freeze and restore (docs/design/16 section 9).
+[workspace_baseline]
+file_max_bytes = 33554432
+files_max = 262144
+snapshot_max_bytes = 1073741824
+manifest_max_bytes = 134217728
+
 # The project TUF metadata a release signs and publishes (docs/design/22-transport-fleet-and-updates.md
 # sections 6.1 and 6.4).
 [release_tuf]
