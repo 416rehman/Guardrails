@@ -478,6 +478,22 @@
       "permission": "policy.read"
     },
     {
+      "operation_id": "export_policy_bundle",
+      "method": "get",
+      "path": "/policy-bundle",
+      "summary": "Export the organisation's policy as a signed repository for another server",
+      "permission": "policy.read"
+    },
+    {
+      "operation_id": "import_policy_bundle",
+      "method": "post",
+      "path": "/policy-bundle:import",
+      "summary": "Verify a signed organisation policy repository and propose it as a PolicyChange",
+      "permission": "policy.change.propose",
+      "idempotent": true,
+      "confirm": "consequence"
+    },
+    {
       "operation_id": "list_webhook_endpoints",
       "method": "get",
       "path": "/webhook-endpoints",

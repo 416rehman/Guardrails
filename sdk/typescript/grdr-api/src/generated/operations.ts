@@ -54,6 +54,7 @@ export const OPERATIONS = {
   deleteRule: { id: "delete_rule", method: "DELETE", path: "/rules/{id}", summary: "Delete a policy rule", idempotent: true, paginated: false, itemsField: null },
   deleteWebhookEndpoint: { id: "delete_webhook_endpoint", method: "DELETE", path: "/webhook-endpoints/{id}", summary: "Delete webhook endpoint", idempotent: true, paginated: false, itemsField: null },
   denyPolicyChange: { id: "deny_policy_change", method: "POST", path: "/policy-changes/{id}:deny", summary: "Deny a PolicyChange", idempotent: true, paginated: false, itemsField: null },
+  exportPolicyBundle: { id: "export_policy_bundle", method: "GET", path: "/policy-bundle", summary: "Export the organisation's policy as a signed repository for another server", idempotent: false, paginated: false, itemsField: null },
   getDeploymentKey: { id: "get_deployment_key", method: "GET", path: "/deployment-keys/{id}", summary: "Get one deployment key without its secret", idempotent: false, paginated: false, itemsField: null },
   getGitopsBinding: { id: "get_gitops_binding", method: "GET", path: "/gitops-binding", summary: "Get active GitOps repository binding and drift state", idempotent: false, paginated: false, itemsField: null },
   getGitopsBundle: { id: "get_gitops_bundle", method: "GET", path: "/gitops-bundle", summary: "Export the signed policy bundle for Git or Terraform", idempotent: false, paginated: false, itemsField: null },
@@ -67,6 +68,7 @@ export const OPERATIONS = {
   getSession: { id: "get_session", method: "GET", path: "/sessions/{id}", summary: "Get single session timeline and receipts", idempotent: false, paginated: false, itemsField: null },
   getWebhookEndpoint: { id: "get_webhook_endpoint", method: "GET", path: "/webhook-endpoints/{id}", summary: "Get webhook endpoint details", idempotent: false, paginated: false, itemsField: null },
   guard: { id: "guard", method: "POST", path: "/guard", summary: "Gateway Guardrail decision evaluation", idempotent: false, paginated: false, itemsField: null },
+  importPolicyBundle: { id: "import_policy_bundle", method: "POST", path: "/policy-bundle:import", summary: "Verify a signed organisation policy repository and propose it as a PolicyChange", idempotent: true, paginated: false, itemsField: null },
   issueStepUpChallenge: { id: "issue_step_up_challenge", method: "POST", path: "/step-up:challenge", summary: "Issue the calling principal a single-use step-up challenge to sign with its approval key", idempotent: false, paginated: false, itemsField: null },
   listAgents: { id: "list_agents", method: "GET", path: "/agents", summary: "List discovered agents", idempotent: false, paginated: true, itemsField: "items" },
   listApprovals: { id: "list_approvals", method: "GET", path: "/approvals", summary: "List pending and decided approval requests", idempotent: false, paginated: true, itemsField: "approvals" },
@@ -185,6 +187,11 @@ export abstract class GeneratedOperations {
     return this.invoke(OPERATIONS.denyPolicyChange, { pathParams: [policyChangeId], body, idempotencyKey: options?.idempotencyKey });
   }
 
+  /** Export the organisation's policy as a signed repository for another server */
+  exportPolicyBundle(): Promise<JsonObject> {
+    return this.invoke(OPERATIONS.exportPolicyBundle, { pathParams: [] });
+  }
+
   /** Get one deployment key without its secret */
   getDeploymentKey(deploymentKeyId: string): Promise<JsonObject> {
     return this.invoke(OPERATIONS.getDeploymentKey, { pathParams: [deploymentKeyId] });
@@ -248,6 +255,11 @@ export abstract class GeneratedOperations {
   /** Gateway Guardrail decision evaluation */
   guard(body?: JsonObject): Promise<JsonObject> {
     return this.invoke(OPERATIONS.guard, { pathParams: [], body });
+  }
+
+  /** Verify a signed organisation policy repository and propose it as a PolicyChange */
+  importPolicyBundle(body?: JsonObject, options?: CallOptions): Promise<JsonObject> {
+    return this.invoke(OPERATIONS.importPolicyBundle, { pathParams: [], body, idempotencyKey: options?.idempotencyKey });
   }
 
   /** Issue the calling principal a single-use step-up challenge to sign with its approval key */
