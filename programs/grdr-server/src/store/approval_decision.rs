@@ -81,7 +81,17 @@ impl AppState {
         sign_fn: impl FnOnce(&mut Grant) -> Result<(), grdr_crypto::CryptoError>,
     ) -> Result<ApprovalRequest, CodedError> {
         super::device_credentials::ensure_tenant_realm(org_id)?;
-        let actor = super::connect::require_non_empty_actor(actor, "Approval decision")?;
+        let (audit_actor, actor) = match auth {
+            Some(ctx) => {
+                let resolved = AuditActor::from_auth(ctx)?;
+                let id = resolved.id.trim().to_owned();
+                (resolved, id)
+            }
+            None => {
+                let id = super::connect::require_non_empty_actor(actor, "Approval decision")?;
+                (AuditActor::person(&id), id)
+            }
+        };
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let note = input.note.unwrap_or_default();
@@ -254,10 +264,6 @@ impl AppState {
                 let summary = match auth {
                     Some(ctx) => ctx.with_confirm_note(base_summary),
                     None => base_summary,
-                };
-                let audit_actor = match auth {
-                    Some(ctx) => AuditActor::from_auth(ctx)?,
-                    None => AuditActor::person(actor),
                 };
                 staged.audit.insert(
                     0,

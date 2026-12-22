@@ -613,3 +613,51 @@ fn proto_create_deployment_key_response_redacts_debug() {
     let formatted = format!("{resp:?}");
     assert!(!formatted.contains(secret));
 }
+
+#[tokio::test]
+async fn kill_switch_and_confirmed_audit_reject_operator_and_invalid_realms() {
+    let state = new_state();
+    let invalid_realms = [
+        AuthContext {
+            principal_id: "   ".into(),
+            tenant_id: crate::bff::OPERATOR_TENANT.into(),
+            plane: AuthPlane::Operator,
+            ..administrator("opr_test")
+        },
+        AuthContext {
+            principal_id: "   ".into(),
+            tenant_id: String::new(),
+            ..administrator("acc_empty_tenant")
+        },
+        AuthContext {
+            principal_id: "   ".into(),
+            tenant_id: "   ".into(),
+            ..administrator("acc_blank_tenant")
+        },
+    ];
+
+    for auth in &invalid_realms {
+        let kill_err = state
+            .set_kill_switch(
+                auth,
+                grdr_model::KillSwitchInput {
+                    action: grdr_model::KillAction::Freeze,
+                    scope: grdr_model::KillScope::Organisation,
+                    target_id: "*".into(),
+                    reason: "test".into(),
+                    duration_minutes: Some(5),
+                },
+            )
+            .await
+            .expect_err("invalid realm kill switch must fail before actor check");
+        assert_eq!(kill_err.code, CODE_DEVICE_FORBIDDEN);
+
+        let audit_err = state
+            .record_confirmed_action_audit(auth, "test.method", "note")
+            .await
+            .expect_err("invalid realm confirmed audit must fail before actor check");
+        assert_eq!(audit_err.code, CODE_DEVICE_FORBIDDEN);
+    }
+
+    assert!(state.inner.read().await.audit.is_empty());
+}

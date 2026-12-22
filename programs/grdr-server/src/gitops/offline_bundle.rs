@@ -121,6 +121,7 @@ impl GitopsStore {
         auth: &AuthContext,
     ) -> Result<ExportedPolicyBundle, ApiError> {
         refuse_agent(auth, "export")?;
+        let actor = AuditActor::from_auth(auth).map_err(ApiError::from_coded)?;
         let packs: Vec<_> = app_state
             .inner
             .read()
@@ -154,6 +155,7 @@ impl GitopsStore {
         record_bundle_audit(
             app_state,
             auth,
+            &actor,
             "policy.bundle.exported",
             format!("Exported organisation policy bundle revision {revision}"),
         )
@@ -179,6 +181,7 @@ impl GitopsStore {
         req: ImportPolicyBundleRequest,
     ) -> Result<ImportedPolicyBundle, ApiError> {
         refuse_agent(auth, "import")?;
+        let actor = AuditActor::from_auth(auth).map_err(ApiError::from_coded)?;
         self.ensure_unlocked().await?;
         if app_state.org_policy_signers.is_empty() {
             return Err(failed_precondition(
@@ -265,7 +268,7 @@ impl GitopsStore {
             "{audit_verb} organisation policy bundle {} revision {} as change {}",
             verified.manifest.organisation_id, verified.manifest.revision, change.id
         );
-        record_bundle_audit(app_state, auth, audit_kind, summary).await?;
+        record_bundle_audit(app_state, auth, &actor, audit_kind, summary).await?;
         Ok(ImportedPolicyBundle {
             change,
             organisation_id: verified.manifest.organisation_id,
@@ -430,10 +433,10 @@ fn refuse_agent(auth: &AuthContext, verb: &str) -> Result<(), ApiError> {
 async fn record_bundle_audit(
     app_state: &AppState,
     auth: &AuthContext,
+    actor: &AuditActor,
     kind: &str,
     summary: String,
 ) -> Result<(), ApiError> {
-    let actor = AuditActor::from_auth(auth).map_err(ApiError::from_coded)?;
     app_state
         .record_audit(actor.entry(
             Timestamp::now(),

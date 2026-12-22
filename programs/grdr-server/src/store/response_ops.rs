@@ -219,8 +219,9 @@ impl AppState {
         auth: &AuthContext,
         input: KillSwitchInput,
     ) -> Result<KillSwitchState, CodedError> {
-        let actor = AuditActor::from_auth(auth)?;
         let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = AuditActor::from_auth(auth)?;
         let now = Timestamp::now();
         let local = self.outbox_mode() != OutboxMode::Shared;
         let target_id = input.target_id.clone();
@@ -308,8 +309,9 @@ impl AppState {
         method: &str,
         evidence_note: &str,
     ) -> Result<(), CodedError> {
-        let actor = AuditActor::from_auth(auth)?;
         let org_id = auth.tenant_id.as_str();
+        super::device_credentials::ensure_tenant_realm(org_id)?;
+        let actor = AuditActor::from_auth(auth)?;
         let now = Timestamp::now();
         let entry = AuditEntry {
             policy_change: None,

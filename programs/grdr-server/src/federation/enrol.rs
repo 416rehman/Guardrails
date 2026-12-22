@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::AuthContext;
 use crate::device_auth::require_device_administrator;
-use crate::store::AuditActor;
 use crate::store::device_credentials::initial_admission;
 
 use super::runtime::{
-    api_bad_request, api_conflict, api_denied, api_internal, api_not_found, console_caller,
+    api_bad_request, api_conflict, api_denied, api_internal, api_not_found, audit_actor,
+    console_caller,
 };
 use super::types::{
     EnrolledDeviceRecord, EnrolmentOrigin, FedError, FederationState, KeyProtectionGrade,
@@ -56,6 +56,7 @@ pub async fn admit_deployment_key(
     st.ensure_healthy()?;
     let ctx = console_caller(auth.as_deref())?;
     require_device_administrator(ctx).map_err(|err| api_denied(&err.message))?;
+    let actor = audit_actor(Some(ctx))?;
     st.app.fleet_signer().map_err(fleet_key_error)?;
     if req.device_id.trim().is_empty()
         || req.device_id.trim() != req.device_id
@@ -208,7 +209,7 @@ pub async fn admit_deployment_key(
         }
         return Err(err);
     }
-    let entry = AuditActor::device(dev.device_id.clone()).entry(
+    let entry = actor.entry(
         now,
         "connect.enrol.deployment_key",
         dev.device_id.clone(),

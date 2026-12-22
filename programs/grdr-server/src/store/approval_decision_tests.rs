@@ -6,7 +6,7 @@
 
 use grdr_crypto::CryptoError;
 use grdr_model::error::{
-    CODE_INVALID_INPUT, CODE_POLICY_DENIED, CODE_POLICY_STEP_UP, CODE_STORE_IO,
+    CODE_INVALID_INPUT, CODE_POLICY_DENIED, CODE_POLICY_STEP_UP, CODE_STORE_IO, CODE_UNAUTHORIZED,
 };
 use grdr_model::{
     ActionClass, ApprovalGrade, ApprovalRequest, ApprovalState, DecideApprovalInput, Device,
@@ -14,7 +14,7 @@ use grdr_model::{
 };
 use jiff::Timestamp;
 
-use crate::auth::{ApprovalProofMeta, DEFAULT_TENANT};
+use crate::auth::{ApprovalProofMeta, AuthContext, DEFAULT_TENANT};
 
 use super::decision_state::find_rule_metadata;
 use super::state_types::DeviceOwner;
@@ -734,4 +734,40 @@ forbid (principal, action == Grdr::Action::"file.read", resource) when { resourc
     )
     .unwrap_err();
     assert_eq!(err.code, CODE_POLICY_DENIED);
+}
+
+#[tokio::test]
+async fn decide_approval_as_rejects_blank_principal_with_unauthorized() {
+    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    state
+        .inner
+        .write()
+        .await
+        .packs
+        .push(pack_with_rule("rule.blank", ApprovalGrade::G1, None));
+    seed_approval(
+        &state,
+        "apr-blank",
+        "rule.blank",
+        ApprovalGrade::G1,
+        InstallProfile::User,
+        Some("alice@acme.test"),
+    )
+    .await;
+
+    for principal in ["   ", "\t"] {
+        let auth = AuthContext::test_console(DEFAULT_TENANT, principal);
+        let err = state
+            .decide_approval_as("apr-blank", decide_input(false), &auth)
+            .await
+            .expect_err("blank principal must be rejected");
+        assert_eq!(err.code, CODE_UNAUTHORIZED);
+    }
+
+    let guard = state.inner.read().await;
+    assert!(guard.audit.is_empty());
+    assert!(matches!(
+        guard.approvals[0].state,
+        ApprovalState::Pending { .. }
+    ));
 }
