@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
@@ -16,13 +17,30 @@ use crate::policy::EgressPolicy;
 use crate::retry_after::retry_after_from_headers;
 use crate::target::{PinnedTarget, pin_url};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpRequest {
     pub method: String,
     pub url: String,
     pub content_type: String,
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_headers: BTreeMap<&str, &str> = self
+            .headers
+            .keys()
+            .map(|name| (name.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("content_type", &self.content_type)
+            .field("headers", &redacted_headers)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,4 +304,31 @@ pub async fn read_bounded_body(mut resp: Response, cap: usize) -> Result<Vec<u8>
         buf.extend_from_slice(&chunk);
     }
     Ok(buf)
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn http_request_debug_redacts_header_values() {
+        let mut headers = BTreeMap::new();
+        let auth_val = ["Bearer SECRET_", "VALUE_958"].concat();
+        let api_key_val = ["API_KEY_", "VALUE_958"].concat();
+        headers.insert("authorization".to_owned(), auth_val);
+        headers.insert("x-api-key".to_owned(), api_key_val);
+        let req = HttpRequest {
+            method: "POST".to_owned(),
+            url: "https://example.test/v1".to_owned(),
+            content_type: "application/json".to_owned(),
+            headers,
+            body: b"{}".to_vec(),
+        };
+        let rendered = format!("{req:?}");
+        assert!(!rendered.contains("SECRET_VALUE_958"));
+        assert!(!rendered.contains("API_KEY_VALUE_958"));
+        assert!(rendered.contains("authorization"));
+        assert!(rendered.contains("x-api-key"));
+        assert!(rendered.contains("[REDACTED]"));
+    }
 }

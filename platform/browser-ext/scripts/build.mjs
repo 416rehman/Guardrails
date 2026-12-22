@@ -112,7 +112,7 @@ export function buildTargetManifest(target, destinationsCatalog, tenantCatalog) 
       open_in_tab: true,
     },
     permissions: [
-      "declarativeNetRequest", "nativeMessaging", "scripting", "storage",
+      "alarms", "declarativeNetRequest", "nativeMessaging", "scripting", "storage",
       ...(target === "firefox" ? [] : ["identity", "identity.email"]),
     ],
     host_permissions: hostPermissions,

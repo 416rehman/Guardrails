@@ -13,7 +13,7 @@
     },
     "failClosedOnDegraded": {
       "type": "boolean",
-      "title": "Block sensitive uploads when grdr.browser host is unreachable"
+      "title": "Block sensitive uploads when grdr.browser host is unreachable (when unset, follows the organisation policy the host last reported)"
     },
     "blockAnonymousSessions": {
       "type": "boolean",

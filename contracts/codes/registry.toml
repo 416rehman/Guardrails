@@ -53,6 +53,10 @@ GRDR-AI-0002 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0003 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0004 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-AI-0005 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
+GRDR-AI-0006 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
+GRDR-AI-0007 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
+GRDR-AI-0008 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
+GRDR-AI-0009 = { owner = "grdr-ports", file = "crates/grdr-ports/src/ai.rs" }
 GRDR-ANALYZE-0001 = { owner = "grdr-core", file = "crates/grdr-core/src/analyze/types.rs" }
 GRDR-ANALYZE-0002 = { owner = "grdr-core", file = "crates/grdr-core/src/analyze/types.rs" }
 GRDR-ANALYZE-0003 = { owner = "grdr-core", file = "crates/grdr-core/src/analyze/types.rs" }
@@ -216,6 +220,7 @@ GRDR-DAEM-0019 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/floor
 GRDR-DAEM-0020 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/main.rs" }
 GRDR-DAEM-0021 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/peer_transport.rs" }
 GRDR-DAEM-0022 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/decision.rs" }
+GRDR-DAEM-0023 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/browser_host.rs" }
 GRDR-DAEM-0025 = { owner = "grdr-daemon", file = "programs/grdr-daemon/src/cli_args.rs" }
 GRDR-DEC-0001 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
 GRDR-DEC-0002 = { owner = "grdr-broker", file = "crates/grdr-broker/src/mcp_llm.rs" }
@@ -304,7 +309,6 @@ GRDR-EXT-0103 = { owner = "browser-ext", file = "platform/browser-ext/src/native
 GRDR-EXT-0104 = { owner = "browser-ext", file = "platform/browser-ext/src/native-protocol.ts" }
 GRDR-EXT-0105 = { owner = "browser-ext", file = "platform/browser-ext/src/native-protocol.ts" }
 GRDR-EXT-0106 = { owner = "browser-ext", file = "platform/browser-ext/src/native-protocol.ts" }
-GRDR-EXT-0107 = { owner = "browser-ext", file = "platform/browser-ext/src/native-protocol.ts" }
 GRDR-EXT-0108 = { owner = "browser-ext", file = "platform/browser-ext/src/native-protocol.ts" }
 GRDR-EXT-0201 = { owner = "browser-ext", file = "platform/browser-ext/src/dnr-compiler.ts" }
 GRDR-EXT-0202 = { owner = "browser-ext", file = "platform/browser-ext/src/dnr-compiler.ts" }
@@ -423,6 +427,8 @@ GRDR-HOOK-0006 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture
 GRDR-HOOK-0007 = { owner = "grdr-hook-capture", file = "crates/grdr-hook-capture/src/json_scan.rs" }
 GRDR-HOOK-0008 = { owner = "grdr-hook", file = "programs/grdr-hook/src/ipc_client.rs" }
 GRDR-HOOK-0009 = { owner = "grdr-hook", file = "programs/grdr-hook/benches/hook_lookup.rs" }
+GRDR-HOOK-0010 = { owner = "grdr-hook", file = "programs/grdr-hook/src/native_allowlist.rs" }
+GRDR-HOOK-0011 = { owner = "grdr-hook", file = "programs/grdr-hook/src/native_messaging.rs" }
 GRDR-INTEL-0001 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
 GRDR-INTEL-0002 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs", shared_with = ["grdr"] }
 GRDR-INTEL-0003 = { owner = "grdr-intel", file = "crates/grdr-intel/src/lib.rs" }
@@ -807,3 +813,5 @@ GRDR-WIRE-0039 = { owner = "grdr-wire", file = "crates/grdr-wire/src/codes.rs" }
 GRDR-WIRE-0040 = { owner = "grdr-wire", file = "crates/grdr-wire/src/socket_units.rs" }
 GRDR-WIRE-0041 = { owner = "grdr-wire", file = "crates/grdr-wire/src/socket_units.rs" }
 GRDR-WIRE-0042 = { owner = "grdr-wire", file = "crates/grdr-wire/src/socket_units.rs" }
+GRDR-WIRE-0043 = { owner = "grdr-wire", file = "crates/grdr-wire/src/codes.rs" }
+GRDR-WIRE-0044 = { owner = "grdr-wire", file = "crates/grdr-wire/src/codes.rs" }

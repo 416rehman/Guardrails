@@ -290,6 +290,12 @@ impl ApiError {
                 "OPERATOR_AUDIT_TAMPERED",
                 ErrorClass::Internal,
             )
+        } else if crate::fleet_key::is_missing_fleet_key(&err) {
+            (
+                ConnectCode::FailedPrecondition,
+                "FLEET_KEY_MISSING",
+                ErrorClass::Internal,
+            )
         } else if err.code == CODE_CONFLICT {
             (
                 ConnectCode::FailedPrecondition,
