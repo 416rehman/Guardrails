@@ -11,7 +11,9 @@ IT teams who deploy it to managed browsers (Chrome, Edge and Firefox), and contr
 - Knows which sites are AI services (`data/ai-destinations.json`: for example ChatGPT, with the hosts, permissions and upload paths of each) and which file types are sensitive (such as `.env`, `.pem`, `.key` and database files).
 - Looks for sensitive content in what is about to be sent, using the patterns in `data/dlp-detectors.json`.
 - Builds browser network rules (declarativeNetRequest) for your organisation's own approved AI providers (`data/tenant-providers.json`).
-- Sends a redacted request to the local `grdr-hook` program over native messaging and applies the answer. The decision comes with a time budget; whether to block when the local program cannot be reached is a managed setting (`failClosedOnDegraded`).
+- Sends a redacted request to the local `grdr-hook` program over native messaging and applies the answer. The decision comes with a time budget; a decision that runs out of time is degraded for that request only, and the next request is asked as normal.
+- Queues browser events in `chrome.storage.local` (up to 256) while the local program is unreachable, and delivers them oldest first once it answers. It retries the connection with a growing delay (`chrome.alarms`: 30 seconds, doubling up to 5 minutes) instead of staying degraded until the browser restarts.
+- Whether to block when the local program cannot be reached follows the managed setting `failClosedOnDegraded` when an administrator sets it. Otherwise it follows the organisation policy the local program last reported, which the extension keeps across restarts, and is off until it has heard one.
 - Runs a small WebAssembly module, built from [`grdr-fastpath`](../../crates/grdr-fastpath/), for quick checks inside the browser.
 - Has a popup and an options page, with texts in English and Arabic (`_locales/`).
 - Reads its settings from the browser's managed storage: schema in `manifests/managed_schema.json` (organisation id, server origin, fail-closed behaviour and more).

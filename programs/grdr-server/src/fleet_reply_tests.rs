@@ -82,7 +82,9 @@ impl Reply {
 
 impl Fleet {
     fn start() -> Self {
-        let state = AppState::init(StorageBackend::Memory, false).expect("server state");
+        let state = AppState::init(StorageBackend::Memory, false)
+            .expect("server state")
+            .with_placed_fleet_key();
         let app = routes::build_router(state.clone(), None);
         let pinned = state.trusted_keys();
         let runtime = tokio::runtime::Builder::new_current_thread()

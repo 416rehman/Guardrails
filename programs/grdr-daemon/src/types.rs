@@ -197,6 +197,7 @@ pub struct DaemonData {
     pub update_missing_root_reason: Option<String>,
     pub pending_update_reports: VecDeque<grdr_model::UpdateReport>,
     pub executed_command_ids: BTreeMap<String, i64>,
+    pub(crate) seen_browser_events: crate::browser_host::BrowserEventDedup,
     pub handover_consumed: bool,
 }
 

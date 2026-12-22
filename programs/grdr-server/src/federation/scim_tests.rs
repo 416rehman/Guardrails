@@ -236,7 +236,9 @@ fn scim_contract_endpoints_match_the_http_route_table() {
 
 #[tokio::test]
 async fn okta_and_entra_conformance_sequences_work_end_to_end() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
     let tok = Some("console-secret");
 
@@ -617,7 +619,9 @@ async fn okta_and_entra_conformance_sequences_work_end_to_end() {
 
 #[tokio::test]
 async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
     let tok = Some("console-secret");
 
@@ -864,7 +868,9 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
 
 #[tokio::test]
 async fn discovery_contract_parity_and_scim_error_schemas_hold() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state, None, scim_security_config());
     let tok = Some("console-secret");
     let contract = scim_contract().expect("contract");
@@ -1034,7 +1040,9 @@ async fn discovery_contract_parity_and_scim_error_schemas_hold() {
 
 #[tokio::test]
 async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
-    let state = AppState::init(StorageBackend::Memory, true).expect("init");
+    let state = AppState::init(StorageBackend::Memory, true)
+        .expect("init")
+        .with_placed_fleet_key();
     let app = routes::build_router_with_security(state.clone(), None, scim_security_config());
     let tok = Some("console-secret");
     let contract = scim_contract().expect("contract");
