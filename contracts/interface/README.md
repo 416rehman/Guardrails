@@ -18,6 +18,7 @@ Contributors who change wording, add a screen or add a language. Customers can r
 | `tokens.json`, `tokens/` | Design tokens: the spacing scale, radii, icon sizes, control heights, fonts and colours |
 | `icons.toml`, `presentation.toml` | The icon set, and which label, description, icon and tone show for each Mode, Verdict and other value |
 | `routes.toml` | The route tree of the console and operator apps (schema 2): every area, page, object, tab, flow and settings page with its parent, path segment, template, title and purpose tokens, icon, scopes, requirement, permission, search keys, live topics and the surfaces that render it, plus the rail and settings groups |
+| `lens.toml` | The Activity Lens grammar: the relative ranges that keep their own spelling, the range a link leaves out for each scope, the typed id prefixes of a Focus and how close a mistyped filter field must be to be suggested |
 | `setup.toml` | The setup checklist of each persona (organisation, developer device): each step's id, title and detail tokens, the stored fact that completes it and the route its button opens. The server and the desktop view-model read it, so both show the same step ids |
 | `permissions.toml` | The permissions a route can require, by realm (console or operator) |
 | `shortcuts.toml`, `notifications.toml` | Keyboard shortcuts and notification templates |

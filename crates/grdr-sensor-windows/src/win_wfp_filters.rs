@@ -7,14 +7,16 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_BYTE_BLOB,
-    FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL,
-    FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_TYPE, FWP_SECURITY_DESCRIPTOR_TYPE, FWP_SID, FWP_UINT8,
-    FWP_UINT16, FWP_UINT32, FWP_UINT64, FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0,
+    FWP_BYTE_BLOB_TYPE, FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_CONDITION_VALUE0,
+    FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_TYPE,
+    FWP_SECURITY_DESCRIPTOR_TYPE, FWP_SID, FWP_UINT8, FWP_UINT16, FWP_UINT32, FWP_UINT64,
+    FWP_VALUE0, FWP_VALUE0_0, FWPM_ACTION0, FWPM_CONDITION_ALE_APP_ID,
     FWPM_CONDITION_ALE_PACKAGE_ID, FWPM_CONDITION_ALE_USER_ID, FWPM_CONDITION_FLAGS,
     FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT,
     FWPM_DISPLAY_DATA0, FWPM_FILTER_CONDITION0, FWPM_FILTER_FLAG_PERSISTENT, FWPM_FILTER0,
     FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
     FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FwpmFilterAdd0,
+    FwpmFreeMemory0, FwpmGetAppIdFromFileName0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -36,6 +38,53 @@ struct LocalAllocSid {
 struct LocalAllocSd {
     ptr: PSECURITY_DESCRIPTOR,
     size: u32,
+}
+
+struct FwpAppIdBlob {
+    ptr: *mut FWP_BYTE_BLOB,
+}
+
+impl Drop for FwpAppIdBlob {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            #[allow(
+                unsafe_code,
+                reason = "Release FWP_BYTE_BLOB allocated by FwpmGetAppIdFromFileName0."
+            )]
+            // SAFETY: self.ptr came from FwpmGetAppIdFromFileName0 and is freed once via FwpmFreeMemory0.
+            unsafe {
+                let mut target = self.ptr.cast::<core::ffi::c_void>();
+                FwpmFreeMemory0(&mut target);
+            }
+            self.ptr = null_mut();
+        }
+    }
+}
+
+impl FwpAppIdBlob {
+    fn from_path(app_path: &str) -> Result<Self, WfpCallError> {
+        crate::wfp::validate_wfp_app_path(std::path::Path::new(app_path))
+            .map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
+        let wide = encode_utf16_nul(app_path)?;
+        let mut raw_blob: *mut FWP_BYTE_BLOB = null_mut();
+        #[allow(
+            unsafe_code,
+            reason = "Resolve executable image path to WFP ALE_APP_ID blob."
+        )]
+        // SAFETY: wide is NUL-terminated UTF-16 and raw_blob receives BFE-allocated FWP_BYTE_BLOB.
+        let rc = unsafe { FwpmGetAppIdFromFileName0(wide.as_ptr(), &mut raw_blob) };
+        let guard = Self { ptr: raw_blob };
+        if rc != 0 {
+            return Err(WfpCallError::from_status("FwpmGetAppIdFromFileName0", rc));
+        }
+        if guard.ptr.is_null() {
+            return Err(WfpCallError::ConversionFailed {
+                op: "FwpmGetAppIdFromFileName0",
+                detail: format!("returned null blob for `{app_path}`"),
+            });
+        }
+        Ok(guard)
+    }
 }
 
 impl Drop for LocalAllocSid {
@@ -182,6 +231,7 @@ pub(crate) fn encode_utf16_nul(value: &str) -> Result<Vec<u16>, WfpCallError> {
 struct ConditionBuffers {
     sids: Vec<LocalAllocSid>,
     sds: Vec<LocalAllocSd>,
+    app_ids: Vec<FwpAppIdBlob>,
     blobs: Vec<Box<FWP_BYTE_BLOB>>,
     v6_addresses: Vec<Box<FWP_BYTE_ARRAY16>>,
 }
@@ -233,6 +283,21 @@ fn encode_conditions(
                     FWP_CONDITION_VALUE0 {
                         r#type: FWP_SECURITY_DESCRIPTOR_TYPE,
                         Anonymous: FWP_CONDITION_VALUE0_0 { sd },
+                    },
+                )
+            }
+            WfpConditionSpec::AppId { app_path } => {
+                let guard = FwpAppIdBlob::from_path(app_path)?;
+                let byte_blob = guard.ptr;
+                bufs.app_ids.push(guard);
+                condition(
+                    FWPM_CONDITION_ALE_APP_ID,
+                    FWP_MATCH_EQUAL,
+                    FWP_CONDITION_VALUE0 {
+                        r#type: FWP_BYTE_BLOB_TYPE,
+                        Anonymous: FWP_CONDITION_VALUE0_0 {
+                            byteBlob: byte_blob,
+                        },
                     },
                 )
             }
@@ -309,7 +374,9 @@ pub(crate) fn install_single_filter(
 
     let action_type = match rule.action {
         WfpFilterAction::HardBlock => FWP_ACTION_BLOCK,
-        WfpFilterAction::AllowLoopbackProxyOnly => FWP_ACTION_PERMIT,
+        WfpFilterAction::AllowLoopbackProxyOnly | WfpFilterAction::AllowServiceChildEgress => {
+            FWP_ACTION_PERMIT
+        }
     };
     let specs = rule_conditions(rule).map_err(|err| WfpCallError::InvalidInput(err.to_string()))?;
     let mut bufs = ConditionBuffers::default();
@@ -472,6 +539,47 @@ mod tests {
         let v6_bytes = unsafe { (*v6.conditionValue.Anonymous.byteArray16).byteArray16 };
         assert_eq!(v6_bytes.last(), Some(&1));
         assert_eq!(loopback.matchType, FWP_MATCH_FLAGS_ALL_SET);
+    }
+
+    #[test]
+    fn encodes_service_sid_and_app_id_conditions_for_live_executable() {
+        use crate::wfp::{WfpPrincipalKey, WfpTraffic};
+        let exe = std::env::current_exe().expect("test executable path");
+        let rule = WfpFilterRule {
+            rule_name: "grdr-child-egress-permit-uplink-test".into(),
+            layer: WfpLayer::AleAuthConnectV4,
+            principal: WfpPrincipalKey::ServiceSidAndAppId {
+                service_sid: "S-1-5-80-1234567890-1-2-3-4".into(),
+                app_path: exe.to_string_lossy().into_owned(),
+            },
+            action: WfpFilterAction::AllowServiceChildEgress,
+            weight: 200,
+            persistent: false,
+            remote_port: None,
+            traffic: WfpTraffic::Any,
+            protocol: None,
+            remote_address: None,
+        };
+        let specs = rule_conditions(&rule).expect("rule conditions");
+        let mut bufs = ConditionBuffers::default();
+        let encoded = encode_conditions(&specs, &mut bufs).expect("encode app id condition");
+        let [user, app_id] = encoded.as_slice() else {
+            panic!("expected ALE_USER_ID and ALE_APP_ID conditions");
+        };
+        assert_eq!(
+            guid_parts(user.fieldKey),
+            guid_parts(FWPM_CONDITION_ALE_USER_ID)
+        );
+        assert_eq!(
+            guid_parts(app_id.fieldKey),
+            guid_parts(FWPM_CONDITION_ALE_APP_ID)
+        );
+        assert_eq!(app_id.conditionValue.r#type, FWP_BYTE_BLOB_TYPE);
+        #[allow(unsafe_code, reason = "Verify returned ALE_APP_ID blob is non-empty.")]
+        // SAFETY: byteBlob is owned by bufs.app_ids, alive for this scope.
+        let blob = unsafe { &*app_id.conditionValue.Anonymous.byteBlob };
+        assert!(blob.size > 0 && !blob.data.is_null());
+        assert!(FwpAppIdBlob::from_path(r"relative\missing.exe").is_err());
     }
 
     #[test]
