@@ -5,7 +5,7 @@ use super::*;
 use crate::cli_args::CliProfile;
 
 const NODE_SENSOR_DAEMONSET: &str =
-    include_str!("../../../deploy/helm/grdr-node-sensor/templates/daemonset.yaml");
+    include_str!("../../../deploy/helm/grdr-node-sensor/templates/daemonset.yaml.in");
 
 const RELEASE_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
