@@ -446,7 +446,7 @@ async fn empty_actors_and_foreign_or_operator_realms_are_rejected() {
 async fn checkin_keeps_server_owned_install_profile_and_rejects_unknown_tag() {
     use grdr_wire::device_request::CHECKIN_PATH;
 
-    let state = new_state();
+    let state = new_state().with_placed_fleet_key();
     let issued = state
         .create_deployment_key(
             DEFAULT_TENANT,
