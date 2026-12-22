@@ -74,6 +74,26 @@ pub fn apply_wfp_sublayer_plan(
     }
 }
 
+/// Atomically replaces all persistent filters owned by the Guardrails persistent WFP provider
+/// with `plan`, keeping restarts idempotent and removing stale service-SID blocks.
+pub fn sync_persistent_service_wfp_plan(
+    plan: &WfpSublayerPlan,
+) -> Result<AppliedWfpRules, WindowsSensorError> {
+    #[cfg(windows)]
+    {
+        crate::win_wfp_sys::sync_persistent_win_wfp_plan(plan)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = plan;
+        Ok(AppliedWfpRules {
+            applied: false,
+            filter_ids: Vec::new(),
+            detail: "WFP persistent service sync unavailable on non-Windows host".to_string(),
+        })
+    }
+}
+
 pub fn remove_applied_wfp_filters(applied: &AppliedWfpRules) -> Result<usize, WindowsSensorError> {
     #[cfg(windows)]
     {
