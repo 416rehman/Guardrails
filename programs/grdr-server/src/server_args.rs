@@ -75,6 +75,16 @@ pub struct Args {
     #[arg(long, env = "GRDR_TRUSTED_PROXIES", value_delimiter = ',')]
     pub trusted_proxies: Vec<String>,
 
+    /// An organisation key this server trusts to sign offline policy bundles, as
+    /// `policy-bundle:<key id>=<base64 public key>`; repeat for more.
+    #[arg(
+        long = "trusted-org-signer",
+        env = "GRDR_TRUSTED_ORG_SIGNERS",
+        value_delimiter = ';',
+        value_name = "SPEC"
+    )]
+    pub(crate) trusted_org_signers: Vec<String>,
+
     /// Largest request body the API listeners read; `server.rest.max_body_bytes` in
     /// `contracts/limits.toml` when unset.
     #[arg(long, env = "GRDR_MAX_BODY_BYTES")]
@@ -102,6 +112,7 @@ impl From<Args> for ServerLaunchArgs {
             enroll_token: args.enroll_token,
             operator_cors_origins: args.operator_cors_origins,
             trusted_proxies: args.trusted_proxies,
+            trusted_org_signers: args.trusted_org_signers,
             max_body_bytes: args.max_body_bytes,
         }
     }

@@ -38,6 +38,7 @@ pub struct ServerLaunchArgs {
     pub enroll_token: Option<SecretToken>,
     pub operator_cors_origins: Vec<String>,
     pub trusted_proxies: Vec<String>,
+    pub trusted_org_signers: Vec<String>,
     pub max_body_bytes: Option<usize>,
 }
 
@@ -241,6 +242,15 @@ pub async fn run_server(args: ServerLaunchArgs, ready_banner: &str) -> ExitCode 
         installers,
     };
     state.outbox_key_file = boot.outbox_key_file.clone();
+    state.org_policy_signers = match crate::routes::gitops::offline_bundle::parse_org_policy_signers(
+        &args.trusted_org_signers,
+    ) {
+        Ok(signers) => signers,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid --trusted-org-signer");
+            return ExitCode::FAILURE;
+        }
+    };
     if args.apply_outbox_config {
         return match state.apply_shared_outbox_config().await {
             Ok(()) => ExitCode::SUCCESS,
