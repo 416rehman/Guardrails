@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
-//! Canonical wire codecs for `local`, `identity`, `ingest`, `fleet`, `bootstrap`, `embed`, and `operator`.
+//! Canonical wire codecs for `local`, `identity`, `ingest`, `fleet`, `bootstrap`, and `operator`.
 
 pub mod local {
     use serde::{Deserialize, Serialize};
@@ -58,7 +58,7 @@ pub mod local {
         pub assurance_records: Vec<AssuranceRecord>,
     }
 
-    pub use crate::canonical::embed_local::local_defs::*;
+    pub use crate::canonical::local_rpc::local_defs::*;
 }
 
 pub mod identity {
@@ -328,88 +328,6 @@ pub mod bootstrap {
     }
 }
 
-pub mod embed {
-    use serde::{Deserialize, Serialize};
-
-    use crate::canonical::common_types::ProtoTimestamp;
-    use crate::canonical::telemetry::event::Event;
-    use crate::proto_enum_codec;
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
-    #[repr(i32)]
-    pub enum DiagnosticSeverity {
-        Unspecified = 0,
-        Info = 1,
-        Warn = 2,
-        Error = 3,
-    }
-    proto_enum_codec!(DiagnosticSeverity, diagnostic_severity_serde, [
-        DiagnosticSeverity::Unspecified => "SEVERITY_UNSPECIFIED",
-        DiagnosticSeverity::Info => "SEVERITY_INFO" | "info",
-        DiagnosticSeverity::Warn => "SEVERITY_WARN" | "warn",
-        DiagnosticSeverity::Error => "SEVERITY_ERROR" | "error",
-    ]);
-
-    #[derive(Clone, Copy, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct Tick {
-        #[prost(message, optional, tag = "1")]
-        pub now: Option<ProtoTimestamp>,
-    }
-
-    // grdr:allow-s4 prost enum wire tags require i32 fields for DiagnosticSeverity
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct Diagnostic {
-        #[prost(string, tag = "1")]
-        pub code: String,
-        #[prost(enumeration = "DiagnosticSeverity", tag = "2")]
-        #[serde(with = "diagnostic_severity_serde")]
-        pub severity: i32,
-        #[prost(string, optional, tag = "3")]
-        pub rule_id: Option<String>,
-        #[prost(string, tag = "4")]
-        pub message: String,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct Effect {
-        #[prost(string, tag = "1")]
-        pub effect_kind: String,
-        #[prost(string, tag = "2")]
-        pub target_ref: String,
-        #[prost(string, tag = "3")]
-        pub rule_id: String,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct HostProfile {
-        #[prost(string, tag = "1")]
-        pub host_id: String,
-        #[prost(string, tag = "2")]
-        pub host_version: String,
-    }
-
-    #[derive(Clone, PartialEq, Eq, prost::Message, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct Output {
-        #[prost(uint64, tag = "1")]
-        pub step_seq: u64,
-        #[prost(string, tag = "2")]
-        pub step_id: String,
-        #[prost(message, repeated, tag = "3")]
-        pub events: Vec<Event>,
-        #[prost(message, repeated, tag = "4")]
-        pub effects: Vec<Effect>,
-        #[prost(message, repeated, tag = "5")]
-        pub diagnostics: Vec<Diagnostic>,
-    }
-
-    pub use crate::canonical::embed_local::embed_defs::*;
-}
-
 pub mod operator {
     use serde::{Deserialize, Serialize};
 
@@ -471,25 +389,5 @@ pub mod operator {
         pub author: String,
         #[prost(message, optional, tag = "6")]
         pub created_at: Option<ProtoTimestamp>,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::embed::Diagnostic;
-
-    #[test]
-    fn diagnostic_severity_serde_matches_proto() {
-        let diag: Diagnostic = serde_json::from_str(
-            r#"{"code":"E01","message":"bad","severity":"SEVERITY_ERROR","ruleId":"r1"}"#,
-        )
-        .unwrap();
-        assert_eq!(diag.severity, 3);
-        let j = serde_json::to_string(&diag).unwrap();
-        assert!(j.contains("SEVERITY_ERROR"));
-        let alias: Diagnostic =
-            serde_json::from_str(r#"{"code":"E01","message":"bad","severity":"warn"}"#).unwrap();
-        assert_eq!(alias.severity, 2);
-        assert!(serde_json::from_str::<Diagnostic>(r#"{"severity":"BOGUS"}"#).is_err());
     }
 }
