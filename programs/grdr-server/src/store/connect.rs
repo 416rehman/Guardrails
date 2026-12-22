@@ -307,12 +307,11 @@ impl AppState {
                 "Check the server signing key and public URL.",
             )
         };
+        let fleet_signer = self.fleet_signer()?;
         let server = ServerIdentity {
             server_origin: origin.to_owned(),
             deployment_id: self.fleet_replies.deployment_id().to_owned(),
-            fleet_key: self
-                .fleet_signer()
-                .public_info_for(&KeyPurpose::fleet_delegable()),
+            fleet_key: fleet_signer.public_info_for(&KeyPurpose::fleet_delegable()),
             server_tls_anchors: self.device_endpoint.tls_anchors.clone(),
             server_spki_pins: Vec::new(),
             project_root_fingerprint: None,
@@ -321,7 +320,7 @@ impl AppState {
         let file = EnrolmentFile {
             version: ENROLMENT_FILE_VERSION,
             token: token.to_owned(),
-            signature: server.sign(self.fleet_signer()).map_err(|_| failed())?,
+            signature: server.sign(fleet_signer).map_err(|_| failed())?,
             server,
         };
         toml::to_string(&file)

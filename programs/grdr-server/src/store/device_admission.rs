@@ -115,6 +115,7 @@ impl AppState {
         token: &str,
     ) -> Result<SignedEnrolmentOffer, CodedError> {
         let entry = self.active_deployment_key(token, Timestamp::now())?;
+        let fleet_signer = self.fleet_signer()?;
         let trusted = self.trusted_keys();
         let (capture_level, locked_rules) = {
             let guard = self.inner.read().await;
@@ -137,7 +138,7 @@ impl AppState {
             locked_rules,
             requires_approval: entry.key.requires_approval,
         }
-        .sign(self.fleet_signer())
+        .sign(fleet_signer)
         .map_err(|_| forbidden("The enrolment offer could not be signed."))
     }
 

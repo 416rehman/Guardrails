@@ -70,6 +70,14 @@ offline_write_max_attempts = 8
 offline_lock_timeout_ms = 50
 # Polling interval (milliseconds) while waiting for the offline hook spool file lock.
 offline_lock_poll_ms = 5
+# Maximum byte length of a browser native host string field (hostname, transport, tool_name, server_id, organization_id, list items).
+browser_field_max_bytes = 512
+# Maximum byte length of url_path sent by the browser native host on decide requests.
+browser_url_path_max_bytes = 4096
+# Maximum entries allowed in browser native host secret_rule_ids and file_extensions lists.
+browser_list_max_items = 64
+# Maximum recent (session_id, event_id) browser events retained by the daemon for replay deduplication.
+browser_event_dedup_max = 4096
 
 [endpoint.ipc]
 max_frame_bytes = 1048576
@@ -591,6 +599,35 @@ max_payload_bytes = 16777216
 max_core_instances = 16
 max_table_elements = 16384
 abort_threshold = 3
+
+# Organisation judge model budgets, bounds, cache cap and conformance floors (docs/design/19).
+[server.judge]
+request_timeout_ms = 15000
+max_timeout_ms = 120000
+max_output_tokens = 1024
+max_output_tokens_ceiling = 4096
+max_batch_size = 64
+monthly_token_budget = 5000000
+cache_max_entries_per_org = 10000
+conformance_min_schema_bps = 9900
+conformance_min_consistency_bps = 9500
+conformance_sample_requests = 500
+max_raw_json_bytes = 262144
+max_system_bytes = 65536
+max_schema_bytes = 65536
+max_id_bytes = 128
+max_model_id_bytes = 256
+max_stop_reason_bytes = 64
+max_endpoint_url_bytes = 2048
+max_secret_ref_bytes = 256
+max_reason_code_bytes = 64
+temperature_max_milli = 1000
+max_corroborating_signals = 64
+pending_lease_ms = 120000
+response_body_ceiling_factor = 4
+max_tracked_budget_orgs = 10000
+max_json_depth = 16
+max_json_items = 4096
 
 [endpoint.linux_sensor]
 catalogue_file_max_bytes = 1048576
