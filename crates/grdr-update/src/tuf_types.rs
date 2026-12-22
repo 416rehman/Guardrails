@@ -118,12 +118,14 @@ pub struct YankRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RootKeyRole {
     pub key_ids: Vec<String>,
     pub threshold: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RootMetadata {
     pub root_kind: TufRootKind,
     pub version: u64,
@@ -188,12 +190,14 @@ pub struct FreshnessStatement {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TufSignature {
     pub keyid: String,
     pub sig: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignedMetadata<T> {
     pub signed: T,
     pub signatures: Vec<TufSignature>,
