@@ -729,6 +729,7 @@ fn run_outbound_auth_file_test() -> TestResult {
             pinned_anchor: Some(FleetTrustAnchor {
                 deployment_id: "dep-prot-1".to_string(),
                 fleet_public_keys: keys,
+                deployment_root: grdr_uplink::deployment_root::DeploymentRootPin::Unpinned,
             }),
             tls_pins: TlsPinPolicy {
                 pinned_spki_sha256: vec!["11".repeat(32)],

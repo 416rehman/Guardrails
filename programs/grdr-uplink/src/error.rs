@@ -100,6 +100,10 @@ pub enum UplinkError {
         "[GRDR-UPLINK-0017] fleet endpoint could not authenticate the request (HTTP 401); check the device clock if this repeats"
     )]
     Unauthenticated,
+
+    /// The pinned fleet key could not be verified against the pinned deployment root.
+    #[error("[GRDR-UPLINK-0018] pinned fleet key failed deployment root verification: {reason}")]
+    DeploymentRootUnverified { reason: String },
 }
 
 impl UplinkError {
@@ -129,6 +133,7 @@ impl UplinkError {
                 | Self::AckUnverified { .. }
                 | Self::CertificateInvalid { .. }
                 | Self::PinnedKeyRefused { .. }
+                | Self::DeploymentRootUnverified { .. }
         )
     }
 
@@ -154,6 +159,7 @@ impl UplinkError {
             Self::PinnedKeyRefused { .. } => "GRDR-UPLINK-0015",
             Self::Refused { .. } => "GRDR-UPLINK-0016",
             Self::Unauthenticated => "GRDR-UPLINK-0017",
+            Self::DeploymentRootUnverified { .. } => "GRDR-UPLINK-0018",
         }
     }
 
@@ -164,7 +170,9 @@ impl UplinkError {
             Self::EgressUnlisted { .. } => Some(UplinkHealthCondition::UplinkOffline(
                 OfflineReason::EgressUnlisted,
             )),
-            Self::AckUnverified { .. } => Some(UplinkHealthCondition::AckUnverified),
+            Self::AckUnverified { .. } | Self::DeploymentRootUnverified { .. } => {
+                Some(UplinkHealthCondition::AckUnverified)
+            }
             Self::ProxyAuthUserOnly { .. } => Some(UplinkHealthCondition::UplinkOffline(
                 OfflineReason::ProxyAuthUserOnly,
             )),
