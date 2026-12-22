@@ -1,0 +1,18 @@
+schema: grdr.export-mapping.v1
+dialect: native
+version: "1"
+mapping_rev: native@r2
+
+# Fields of a native record that hold text an agent or a device wrote. They leave redacted under
+# the organisation's capture level; every other string leaves with ANSI/bidi/control characters
+# removed and secret material scrubbed.
+redacted_text_fields: "target, summary, reason, next_step, attempt_summary"
+
+# Free-text metadata fields that hold operator-authored or generated descriptions. Under
+# MetadataOnly they emit only a length; under StrictP8 they are cleaned and secret-scrubbed.
+free_text_fields: "source_ref, title, description, reason_template, target_prefixes, target_contains, rule_title, finding_class_other"
+
+# Exact JSON paths holding multi-line policy source. Under MetadataOnly they emit only a length;
+# under StrictP8 they scrub secret material, strip ANSI/bidi/control chars other than newlines
+# and tabs, and stay bounded by `cedar_rule_max_chars` in contracts/limits.toml.
+multiline_fields: "policy_change.before.cedar, policy_change.after.cedar, entry.policy_change.before.cedar, entry.policy_change.after.cedar"

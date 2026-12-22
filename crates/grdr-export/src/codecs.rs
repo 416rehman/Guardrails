@@ -111,7 +111,7 @@ pub fn format_elastic_bulk_ndjson(
     })?;
     let mut out = String::new();
     for receipt in receipts {
-        let doc = map_receipt_with_manifest(receipt, manifest, policy);
+        let doc = map_receipt_with_manifest(receipt, manifest, policy)?;
         let action = json!({
             "index": {
                 "_index": index_name,
@@ -199,7 +199,7 @@ pub fn format_chronicle_udm_batch(
     })?;
     let mut entries = Vec::with_capacity(receipts.len());
     for r in receipts {
-        entries.push(map_receipt_with_manifest(r, manifest, policy));
+        entries.push(map_receipt_with_manifest(r, manifest, policy)?);
     }
     Ok(json!({ "entries": entries }))
 }
@@ -213,7 +213,7 @@ pub fn format_sentinel_logs_ingestion(
     })?;
     let mut rows = Vec::with_capacity(receipts.len());
     for r in receipts {
-        rows.push(map_receipt_with_manifest(r, manifest, policy));
+        rows.push(map_receipt_with_manifest(r, manifest, policy)?);
     }
     Ok(Value::Array(rows))
 }
@@ -392,17 +392,14 @@ fn otlp_log_record_json(env: &StreamExportEnvelope, agent365_app_id: Option<&str
 }
 
 fn agent365_op_name(record: &Value) -> &'static str {
-    let raw = record
-        .get("resources")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|r| r.get("type"))
+    let action_class = record
+        .get("metadata")
+        .and_then(|metadata| metadata.get("event_code"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    match raw {
-        "NetRequest" | "Inference" => "chat",
-        "ToolCall" | "McpTool" => "execute_tool",
-        "Embeddings" => "embeddings",
+    match action_class {
+        "net.request" | "llm.request" => "chat",
+        "mcp.call" => "execute_tool",
         _ => "invoke_agent",
     }
 }

@@ -961,6 +961,7 @@ containment_records = 1024
 containment_acks = 1024
 containment_record_acks = 10000
 containment_id_bytes = 128
+cedar_rule_max_chars = 16384
 
 # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
 [docs]

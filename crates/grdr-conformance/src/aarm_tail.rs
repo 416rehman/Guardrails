@@ -220,7 +220,12 @@ pub(crate) fn check_r8_export_digest_integrity(
         });
     }
 
-    let ocsf = receipt_to_ocsf19(&receipt, RedactionPolicy::StrictP8);
+    let ocsf = receipt_to_ocsf19(&receipt, RedactionPolicy::StrictP8).map_err(|e| {
+        ConformanceError::ScenarioFailed {
+            scenario_id: "AARM-R8".into(),
+            detail: e.to_string(),
+        }
+    })?;
     if validate_json(&schema_for(SchemaKind::OcsfEvent), &ocsf).is_err() {
         return Err(ConformanceError::ScenarioFailed {
             scenario_id: "AARM-R8".into(),
