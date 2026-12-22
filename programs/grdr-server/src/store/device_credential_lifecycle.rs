@@ -23,6 +23,7 @@ impl AppState {
         old_sig: &str,
         new_sig: &str,
     ) -> Result<(), CodedError> {
+        self.fleet_signer()?;
         valid_key(new_key)?;
         // Check-in and ingest hold the same lock while using the current key.
         let _inventory = self.inner.write().await;

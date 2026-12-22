@@ -12,8 +12,9 @@ The hook shim: it forwards a hook call to the daemon and decides nothing beyond 
 - Dependency edges: none yet. Every edge goes to a lower layer or is a same-layer edge of `architecture.toml` (`cargo metadata`; ARCH-001 once #1580 lands).
 - No panic path in non-test code: the workspace clippy deny lints (`unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and the rest of the root table).
 - No `unsafe`: the workspace lints forbid it.
-- Its closure links no `grdr-core`, `serde_json`, `regex`, `grdr-strings` or `grdr-messages` (ARCH-004, ARCH-024); it writes its output by hand.
+- Its closure links no `grdr-core`, `regex`, `grdr-strings` or `grdr-messages` (ARCH-004, ARCH-024); it scans hook payloads and writes its output by hand. `serde_json` enters only through the `browser-native` feature of `grdr-wire`, for the length-prefixed JSON of the browser native host (`src/native_messaging.rs`); no hook path uses it.
 - The shim answers within 2 s (D-14).
+- The browser native host (`grdr-hook <extension origin>`) serves a browser session, not one hook call. It checks its caller against the daemon-signed `browser-extensions.allowlist` before any connection to the daemon, and decides nothing itself beyond the signed floor.
 - On Windows Claude Code calls it for `PowerShell` as well as `Bash` (#1560).
 
 ## Allowed dependencies
