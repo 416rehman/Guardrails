@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use grdr_ipc_os::transport::{Connector, FixedTimestampSource, IpcDeadline, SystemConnector};
 use grdr_model::{
-    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, KillSwitchState, Mode, PolicyPack,
-    PolicyRule, RuleMatch,
+    ActionAttempt, ActionClass, ApprovalGrade, ControlPoint, Mode, PolicyPack, PolicyRule,
+    RuleMatch,
 };
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_store_local::spool::{SegmentedSpool, SpoolPolicy};
@@ -259,7 +259,7 @@ fn organisation_snapshot(device_id: &str, degraded_mode: Mode) -> PersistedDaemo
         revoked_grant_ids: Vec::new(),
         trusted_keys: Vec::new(),
         operator_pins: Vec::new(),
-        kill_switch: KillSwitchState::Inactive,
+        containments: Vec::new(),
         attempts: Vec::new(),
         receipts: Vec::new(),
         pending_attempts: Vec::new(),

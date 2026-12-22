@@ -275,6 +275,7 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
         last_refusal: None,
         leaving: false,
         server_tls: None,
+        containment_acks: Vec::new(),
     };
     let join_endpoint = enrolled.endpoint_request_with_token(&placed_state, &token);
     placed_state
