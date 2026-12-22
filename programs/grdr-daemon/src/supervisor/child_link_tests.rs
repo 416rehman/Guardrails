@@ -375,6 +375,8 @@ fn child_spec(role: ChildRole, base: &std::path::Path) -> RestartSpec {
         protected_profile: false,
         helper_bins: Vec::new(),
         uplink_origin: None,
+        #[cfg(windows)]
+        windows_egress: None,
     }
 }
 
