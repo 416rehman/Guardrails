@@ -22,7 +22,7 @@ pub use super::request_mcp::McpRequestHints;
 use super::schedule::{ScheduleContext, ScheduleWindowCatalog, default_schedule_window_catalog};
 use super::signals::extract_cedar_signals;
 use crate::analyze::pack_lists::default_signal_pattern_catalog;
-use crate::analyze::{classify_target, normalize_attempt_target};
+use crate::analyze::{classify_attempt_with_cwd, normalize_attempt_target};
 use crate::session::SessionRuleState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -131,6 +131,8 @@ pub struct RequestBuildOptions {
     pub content_sha256: Option<String>,
     /// Additional deterministic enforcing labels resolved outside `session_state` (for example shared written files).
     pub extra_session_labels: BTreeSet<String>,
+    /// Starting working directory for resolving relative paths and shell `cd` commands.
+    pub cwd: Option<String>,
     /// Schedule windows the decision time is resolved against; the shipped catalogue when unset.
     pub schedule_windows: Option<Arc<ScheduleWindowCatalog>>,
     /// When true, evaluate without mutating session state, grants, lineage, or verdict cache.
@@ -228,6 +230,7 @@ impl Default for RequestBuildOptions {
             egress_payload: None,
             content_sha256: None,
             extra_session_labels: BTreeSet::new(),
+            cwd: None,
             schedule_windows: None,
             dry_run: false,
         }
@@ -313,7 +316,7 @@ pub fn build_cedar_request_with_options(
     now: Timestamp,
 ) -> Result<CedarRequest, PolicyError> {
     let schema = runtime_schema()?;
-    let analysis = classify_target(attempt.action_class, &attempt.target);
+    let analysis = classify_attempt_with_cwd(attempt, opts.cwd.as_deref());
     let signals = extract_cedar_signals(attempt, &analysis, packs, opts)?;
 
     let (granted_rule_ids, lifted_grant_by_rule_id) = collect_matching_grants(
