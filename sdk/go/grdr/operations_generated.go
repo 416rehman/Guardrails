@@ -38,6 +38,7 @@ var OpDeleteDeploymentKey = Operation{ID: "delete_deployment_key", Method: "DELE
 var OpDeleteRule = Operation{ID: "delete_rule", Method: "DELETE", Path: "/rules/{id}", Summary: "Delete a policy rule", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpDeleteWebhookEndpoint = Operation{ID: "delete_webhook_endpoint", Method: "DELETE", Path: "/webhook-endpoints/{id}", Summary: "Delete webhook endpoint", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpDenyPolicyChange = Operation{ID: "deny_policy_change", Method: "POST", Path: "/policy-changes/{id}:deny", Summary: "Deny a PolicyChange", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
+var OpExportPolicyBundle = Operation{ID: "export_policy_bundle", Method: "GET", Path: "/policy-bundle", Summary: "Export the organisation's policy as a signed repository for another server", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetDeploymentKey = Operation{ID: "get_deployment_key", Method: "GET", Path: "/deployment-keys/{id}", Summary: "Get one deployment key without its secret", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetGitopsBinding = Operation{ID: "get_gitops_binding", Method: "GET", Path: "/gitops-binding", Summary: "Get active GitOps repository binding and drift state", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetGitopsBundle = Operation{ID: "get_gitops_bundle", Method: "GET", Path: "/gitops-bundle", Summary: "Export the signed policy bundle for Git or Terraform", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
@@ -51,6 +52,7 @@ var OpGetPolicyChange = Operation{ID: "get_policy_change", Method: "GET", Path: 
 var OpGetSession = Operation{ID: "get_session", Method: "GET", Path: "/sessions/{id}", Summary: "Get single session timeline and receipts", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGetWebhookEndpoint = Operation{ID: "get_webhook_endpoint", Method: "GET", Path: "/webhook-endpoints/{id}", Summary: "Get webhook endpoint details", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpGuard = Operation{ID: "guard", Method: "POST", Path: "/guard", Summary: "Gateway Guardrail decision evaluation", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
+var OpImportPolicyBundle = Operation{ID: "import_policy_bundle", Method: "POST", Path: "/policy-bundle:import", Summary: "Verify a signed organisation policy repository and propose it as a PolicyChange", Idempotent: true, Paginated: false, ItemsField: "", Plane: "console"}
 var OpIngest = Operation{ID: "ingest", Method: "POST", Path: "/ingest", Summary: "Ingest authenticated device telemetry", Idempotent: false, Paginated: false, ItemsField: "", Plane: "device"}
 var OpIssueStepUpChallenge = Operation{ID: "issue_step_up_challenge", Method: "POST", Path: "/step-up:challenge", Summary: "Issue the calling principal a single-use step-up challenge to sign with its approval key", Idempotent: false, Paginated: false, ItemsField: "", Plane: "console"}
 var OpListAgents = Operation{ID: "list_agents", Method: "GET", Path: "/agents", Summary: "List discovered agents", Idempotent: false, Paginated: true, ItemsField: "items", Plane: "console"}
@@ -104,6 +106,7 @@ var Operations = []Operation{
 	OpDeleteRule,
 	OpDeleteWebhookEndpoint,
 	OpDenyPolicyChange,
+	OpExportPolicyBundle,
 	OpGetDeploymentKey,
 	OpGetGitopsBinding,
 	OpGetGitopsBundle,
@@ -117,6 +120,7 @@ var Operations = []Operation{
 	OpGetSession,
 	OpGetWebhookEndpoint,
 	OpGuard,
+	OpImportPolicyBundle,
 	OpIngest,
 	OpIssueStepUpChallenge,
 	OpListAgents,
@@ -233,6 +237,11 @@ func (c *Client) DenyPolicyChange(ctx context.Context, policyChangeID string, bo
 	return c.Invoke(ctx, OpDenyPolicyChange, []string{policyChangeID}, body, opts...)
 }
 
+// ExportPolicyBundle: Export the organisation's policy as a signed repository for another server.
+func (c *Client) ExportPolicyBundle(ctx context.Context, opts ...CallOption) (map[string]any, error) {
+	return c.Invoke(ctx, OpExportPolicyBundle, nil, nil, opts...)
+}
+
 // GetDeploymentKey: Get one deployment key without its secret.
 func (c *Client) GetDeploymentKey(ctx context.Context, deploymentKeyID string, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpGetDeploymentKey, []string{deploymentKeyID}, nil, opts...)
@@ -296,6 +305,11 @@ func (c *Client) GetWebhookEndpoint(ctx context.Context, webhookEndpointID strin
 // Guard: Gateway Guardrail decision evaluation.
 func (c *Client) Guard(ctx context.Context, body map[string]any, opts ...CallOption) (map[string]any, error) {
 	return c.Invoke(ctx, OpGuard, nil, body, opts...)
+}
+
+// ImportPolicyBundle: Verify a signed organisation policy repository and propose it as a PolicyChange.
+func (c *Client) ImportPolicyBundle(ctx context.Context, body map[string]any, opts ...CallOption) (map[string]any, error) {
+	return c.Invoke(ctx, OpImportPolicyBundle, nil, body, opts...)
 }
 
 // Ingest: Ingest authenticated device telemetry.

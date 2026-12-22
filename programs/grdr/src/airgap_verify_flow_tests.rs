@@ -53,6 +53,7 @@ pub(crate) fn request<'a>(
         csaf_dir: None,
         oci_layout_dir: None,
         sources_dir: None,
+        org_policy: None,
         sbom_path: None,
         vex_path: None,
         dependencies_lock_path: None,
