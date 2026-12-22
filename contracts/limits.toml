@@ -767,6 +767,16 @@ min_attribution_grade_session_exclusive = 1
 min_attribution_grade_shared_host = 2
 min_attribution_grade_multiplexer = 3
 
+[endpoint.attribution]
+min_precision_bp = 9900
+max_undetermined_bp = 500
+min_agent_recall_bp = 9500
+min_tool_binding_bp = 9800
+min_influenced_recall_bp = 9000
+max_bind_latency_p99_ms = 2500
+min_runs_per_family = 20
+max_candidate_sessions = 3
+
 [endpoint.sandbox]
 floor_pubkey_max_bytes = 512
 seccomp_denied_rules_max = 64

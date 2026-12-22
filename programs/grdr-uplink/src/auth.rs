@@ -14,8 +14,10 @@ use grdr_wire::fleet_response::{
     compute_rfc9530_sha256_digest, max_response_cert_lifetime_s, max_response_signature_ttl_s,
     response_signature_base, sign_response,
 };
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::deployment_root::DeploymentRootPin;
 use crate::error::UplinkError;
 use crate::rfc9421::{int_param, parse_rfc9421_params, quoted_param, validate_rfc9421_token};
 
@@ -37,6 +39,7 @@ const MAX_CLOCK_SKEW_U64: u64 = 300;
 pub struct FleetTrustAnchor {
     pub deployment_id: String,
     pub fleet_public_keys: BTreeMap<String, String>,
+    pub deployment_root: DeploymentRootPin,
 }
 
 /// Server response headers + body verified against a cached or attached `ResponseKeyCertificate`.
@@ -81,6 +84,7 @@ impl FleetTrustAnchor {
         let anchor = Self {
             deployment_id,
             fleet_public_keys,
+            deployment_root: DeploymentRootPin::Unpinned,
         };
         anchor.validate()?;
         Ok(anchor)
@@ -122,6 +126,44 @@ impl ResponseVerifier {
             cached_certs: BTreeMap::new(),
             server_time_anchor_s: initial_server_time_s,
             server_anchor_mono_ms: initial_mono_ms,
+        }
+    }
+
+    /// Checks that any pinned deployment root is present, valid, and delegates at least one pinned
+    /// fleet key before sending outbound requests.
+    pub fn ensure_deployment_root_ready(
+        &self,
+        now_mono_ms: u64,
+        client_wall_unix_s: i64,
+    ) -> Result<(), UplinkError> {
+        if self.anchor.deployment_root.is_unpinned() {
+            return Ok(());
+        }
+        let now = unix_timestamp(
+            self.estimated_server_time_s(now_mono_ms)
+                .max(client_wall_unix_s),
+        )?;
+        self.anchor
+            .deployment_root
+            .verify_anchor_ready(&self.anchor, now)
+    }
+
+    fn verify_cert_fleet_key_under_root(
+        &self,
+        cert: &ResponseKeyCertificate,
+        effective_now_s: i64,
+    ) -> Result<(), UplinkError> {
+        if self.anchor.deployment_root.is_unpinned() {
+            return Ok(());
+        }
+        let now = unix_timestamp(effective_now_s)?;
+        match self.anchor.fleet_public_keys.get(&cert.fleet_key_id) {
+            Some(fleet_pub) => {
+                self.anchor
+                    .deployment_root
+                    .verify_fleet_key(&cert.fleet_key_id, fleet_pub, now)
+            }
+            None => self.anchor.deployment_root.verify_root_only(now),
         }
     }
 
@@ -214,9 +256,10 @@ impl ResponseVerifier {
             });
         }
 
+        let pre_sig_root_now_s = monotonic_now_s.max(client_wall_unix_s);
         let validated_new_cert = match response.response_cert {
             Some(cert) => {
-                let checked = self.validate_cert_without_mutating(cert)?;
+                let checked = self.validate_cert_without_mutating(cert, pre_sig_root_now_s)?;
                 let effective_now_s = monotonic_now_s.max(created_s);
                 if effective_now_s < checked.not_before_unix_s
                     || effective_now_s > checked.not_after_unix_s
@@ -243,12 +286,16 @@ impl ResponseVerifier {
 
         let signing_cert = match validated_new_cert.as_ref() {
             Some(cert) => cert,
-            None => self
-                .cached_certs
-                .get(&keyid)
-                .ok_or_else(|| UplinkError::AckUnverified {
-                    reason: format!("unknown response signing key_id '{keyid}'"),
-                })?,
+            None => {
+                let cached =
+                    self.cached_certs
+                        .get(&keyid)
+                        .ok_or_else(|| UplinkError::AckUnverified {
+                            reason: format!("unknown response signing key_id '{keyid}'"),
+                        })?;
+                self.verify_cert_fleet_key_under_root(cached, pre_sig_root_now_s)?;
+                cached
+            }
         };
 
         if monotonic_now_s
@@ -283,9 +330,19 @@ impl ResponseVerifier {
         })?;
 
         let authenticated_now_s = monotonic_now_s.max(created_s);
-        if authenticated_now_s < signing_cert.not_before_unix_s
-            || authenticated_now_s > signing_cert.not_after_unix_s
-        {
+        let cert_not_before = signing_cert.not_before_unix_s;
+        let cert_not_after = signing_cert.not_after_unix_s;
+        let root_check = self.verify_cert_fleet_key_under_root(
+            signing_cert,
+            authenticated_now_s.max(client_wall_unix_s),
+        );
+        if let Err(err) = root_check {
+            if validated_new_cert.is_none() {
+                self.cached_certs.remove(&keyid);
+            }
+            return Err(err);
+        }
+        if authenticated_now_s < cert_not_before || authenticated_now_s > cert_not_after {
             if validated_new_cert.is_none() {
                 self.cached_certs.remove(&keyid);
             }
@@ -312,6 +369,7 @@ impl ResponseVerifier {
     fn validate_cert_without_mutating(
         &self,
         cert: &ResponseKeyCertificate,
+        effective_now_s: i64,
     ) -> Result<ResponseKeyCertificate, UplinkError> {
         if cert.cert_version != 1 {
             return Err(UplinkError::AckUnverified {
@@ -351,6 +409,7 @@ impl ResponseVerifier {
             });
         }
 
+        self.verify_cert_fleet_key_under_root(cert, effective_now_s)?;
         let fleet_pub = self
             .anchor
             .fleet_public_keys
@@ -400,6 +459,12 @@ impl ResponseVerifier {
         }
         self.cached_certs.insert(cert.response_key_id.clone(), cert);
     }
+}
+
+fn unix_timestamp(unix_s: i64) -> Result<Timestamp, UplinkError> {
+    Timestamp::from_second(unix_s).map_err(|err| UplinkError::DeploymentRootUnverified {
+        reason: format!("invalid server timestamp for deployment root check: {err}"),
+    })
 }
 
 fn limits_unavailable(err: grdr_wire::WireError) -> UplinkError {

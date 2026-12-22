@@ -68,7 +68,9 @@ use grdr_proto::api::tenancy::{
     ListUsersRequest, RotateServiceAccountTokenRequest, UpdatePrivacyConfigRequest,
     UpdateRoleRequest, UpdateServiceAccountRequest,
 };
-use grdr_proto::api::verdict::{EvaluateBrowserRequest, EvaluateRequest, IngestBatchRequest};
+use grdr_proto::api::verdict::{
+    EvaluateBrowserRequest, EvaluateDryRunRequest, EvaluateRequest, IngestBatchRequest,
+};
 use grdr_proto::canonical::fleet::{PendingCommandsRequest, ReportUpdateRequest};
 use grdr_proto::canonical::operator::ListOperatorAuditRequest;
 use grdr_proto::common::{KillAction, MethodDescriptor};
@@ -270,6 +272,7 @@ impl_non_typed_confirm_target!(
     DeleteServiceAccountRequest,
     // Verdict
     EvaluateRequest,
+    EvaluateDryRunRequest,
     EvaluateBrowserRequest,
     IngestBatchRequest,
 );

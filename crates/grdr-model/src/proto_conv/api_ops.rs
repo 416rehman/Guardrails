@@ -382,3 +382,16 @@ pub fn browser_eval_to_proto(
         dlp_class: browser_dlp_to_proto(r.dlp_class),
     }
 }
+
+pub fn dry_run_to_proto(r: &crate::DecisionReceipt) -> api_pb::verdict::EvaluateDryRunResponse {
+    api_pb::verdict::EvaluateDryRunResponse {
+        verdict: verdict_to_proto(r.verdict),
+        would_be: r.would_be.map(verdict_to_proto),
+        rule_id: r.rule_id.clone(),
+        pack_id: r.pack_id.clone(),
+        mode_applied: r.mode_applied.map(mode_to_proto),
+        grant_id: r.grant_id.clone(),
+        reason: r.reason.clone(),
+        next_step: r.next_step.clone(),
+    }
+}

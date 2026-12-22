@@ -42,7 +42,7 @@ export const test = baseTest.extend<{ consoleAuthRole: "admin" | "approver" }>({
         if (consoleOrigin && consoleTok && url.origin === consoleOrigin) {
           return (
             (url.pathname.startsWith("/grdr.api.") && !isLiveStreamPath(url.pathname)) ||
-            url.pathname === "/v1/step-up:challenge"
+            url.pathname.startsWith("/v1/")
           );
         }
         if (operatorOrigin && operatorTok && url.origin === operatorOrigin) {
