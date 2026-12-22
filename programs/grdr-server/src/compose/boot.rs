@@ -271,6 +271,15 @@ pub(super) async fn prepare(args: Args) -> Result<Prepared, ExitCode> {
         tls_anchors: ca_pem.as_deref().map(str::to_owned),
         installers,
     };
+    state.org_policy_signers = match crate::routes::gitops::offline_bundle::parse_org_policy_signers(
+        &args.trusted_org_signers,
+    ) {
+        Ok(signers) => signers,
+        Err(err) => {
+            error!(code = %err.code, message = %err.message, "Invalid --trusted-org-signer");
+            return Err(ExitCode::FAILURE);
+        }
+    };
     if args.apply_outbox_config {
         return Err(match state.apply_shared_outbox_config().await {
             Ok(()) => ExitCode::SUCCESS,

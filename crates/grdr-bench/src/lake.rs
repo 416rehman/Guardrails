@@ -157,6 +157,7 @@ fn timeline(
         &TenantCtx::Single(ctx.clone()),
         &LakeQueryIr::Timeline {
             root_session_id: session.to_owned(),
+            time_window: None,
             include_content: false,
             limit: usize::MAX,
         },
@@ -187,6 +188,7 @@ fn read_organisation(
         &TenantCtx::Single(ctx.clone()),
         &LakeQueryIr::Aggregate {
             retention_class: RetentionClass::Activity,
+            time_window: None,
             group_by: vec!["category".into()],
             aggregations: vec![LakeAggSpec {
                 alias: "events".into(),
