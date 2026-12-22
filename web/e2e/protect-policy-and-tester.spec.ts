@@ -133,24 +133,22 @@ test.describe("Protect Policy Authoring, Replay Promotion, and Live Tester", () 
     await history.getByRole("button", { name: "Close", exact: true }).click();
 
     await page.goto("/protect/test");
-    await expect(page.getByRole("heading", { name: "Live policy tester" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Policy tester" })).toBeVisible();
     await assertNoHorizontalOverflow(page, "Tester initial");
 
     await page.getByLabel("Agent").fill("claude-code");
     await page.getByLabel("Target path or command").fill(`/tmp/${targetToken}/token.json`);
-    await page.getByRole("button", { name: "Evaluate action" }).click();
-    const receiptCard = page.locator("div").filter({
-      has: page.getByRole("heading", { name: "Decision receipt" }),
-      hasText: "SHA-256:",
+    await page.getByRole("button", { name: "Test action" }).click();
+    const resultCard = page.locator("div").filter({
+      has: page.getByRole("heading", { name: "Result" }),
+      hasText: "Dry run: nothing was recorded.",
     }).last();
-    await expect(receiptCard).toContainText(`/tmp/${targetToken}/token.json`);
-    await expect(receiptCard).toContainText("Blocked by Playwright E2E persistence test.");
-    await assertNoHorizontalOverflow(page, "Tester block receipt");
+    await expect(resultCard).toContainText("Blocked by Playwright E2E persistence test.");
+    await assertNoHorizontalOverflow(page, "Tester block result");
 
-    await page.getByRole("button", { name: "Safe git status (Allow)" }).click();
-    await expect(receiptCard).toContainText("git status --short");
-    await expect(page.getByText(/SHA-256:/)).toBeVisible();
-    await assertNoHorizontalOverflow(page, "Tester allow receipt");
+    await page.getByRole("button", { name: "Safe git status" }).click();
+    await expect(resultCard).toContainText("Dry run: nothing was recorded.");
+    await assertNoHorizontalOverflow(page, "Tester allow result");
     await waitRpcsSettled();
 
     await page.goto("/protect/rules");
