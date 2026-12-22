@@ -5,11 +5,15 @@
 
 use std::path::{Path, PathBuf};
 
+use grdr_model::TrustedKeyInfo;
 use grdr_update::{
     AirgapBundlePayload, AirgapStateJournal, AirgapVerificationOutcome, BundleApprovalState,
     RolloutHaltEntry, UpdateError, UpdateTrust, verify_airgap_bundle,
 };
 
+use crate::airgap::airgap_org_policy::{
+    EmbeddedOrgPolicy, build_embedded_org_policy, verify_embedded_org_policy,
+};
 use crate::airgap::airgap_state::{
     ResolvedTrustAnchor, checked_now, commit_airgap_state, load_airgap_journal,
     read_installed_channel_manifest_sha, read_installed_channel_version, resolve_trust_anchor,
@@ -36,6 +40,8 @@ pub struct AirgapVerifyRequest<'a> {
     pub external_halts: &'a [RolloutHaltEntry],
     pub yanks_file: Option<&'a Path>,
     pub extract_dir: Option<&'a Path>,
+    /// Organisation keys the policy repository a bundle carries must be signed by.
+    pub org_trust_keys: &'a [TrustedKeyInfo],
 }
 
 #[derive(Debug)]
@@ -62,6 +68,7 @@ impl<'a> AirgapVerifyRequest<'a> {
             external_halts: &[],
             yanks_file: None,
             extract_dir: None,
+            org_trust_keys: &[],
         }
     }
 }
@@ -119,11 +126,29 @@ pub fn inspect_bundle_root(
     })
 }
 
+struct VerifiedAirgapTar {
+    outcome: AirgapVerificationOutcome,
+    manifest_sha256: String,
+    pending: Option<PendingAirgapState>,
+    embedded_policy: Option<EmbeddedOrgPolicy>,
+}
+
 pub fn verify_airgap_tar(
     req: &AirgapVerifyRequest<'_>,
 ) -> Result<(AirgapVerificationOutcome, String), AirgapCliError> {
-    let (outcome, manifest_sha, _pending) = verify_airgap_tar_core(req, true)?;
-    Ok((outcome, manifest_sha))
+    let verified = verify_airgap_tar_core(req, true)?;
+    Ok((verified.outcome, verified.manifest_sha256))
+}
+
+pub fn verify_airgap_tar_with_policy(
+    req: &AirgapVerifyRequest<'_>,
+) -> Result<(AirgapVerificationOutcome, String, Option<EmbeddedOrgPolicy>), AirgapCliError> {
+    let verified = verify_airgap_tar_core(req, true)?;
+    Ok((
+        verified.outcome,
+        verified.manifest_sha256,
+        verified.embedded_policy,
+    ))
 }
 
 pub fn verify_airgap_tar_deferred(
@@ -136,20 +161,14 @@ pub fn verify_airgap_tar_deferred(
     ),
     AirgapCliError,
 > {
-    verify_airgap_tar_core(req, false)
+    let verified = verify_airgap_tar_core(req, false)?;
+    Ok((verified.outcome, verified.manifest_sha256, verified.pending))
 }
 
 fn verify_airgap_tar_core(
     req: &AirgapVerifyRequest<'_>,
     commit_now: bool,
-) -> Result<
-    (
-        AirgapVerificationOutcome,
-        String,
-        Option<PendingAirgapState>,
-    ),
-    AirgapCliError,
-> {
+) -> Result<VerifiedAirgapTar, AirgapCliError> {
     let _state_lock = if commit_now {
         req.state_dir
             .map(|dir| {
@@ -243,6 +262,9 @@ fn verify_airgap_tar_core(
     )?;
     let security_floor = extended.as_ref().and_then(|e| e.security_floor.as_deref());
     validate_incoming_security_floor(&outcome.bundle_id, &outcome.bundle_version, security_floor)?;
+    let embedded_policy = verify_embedded_org_policy(&parsed.artifacts, req.org_trust_keys)?
+        .map(|verified| build_embedded_org_policy(&parsed.artifacts, verified))
+        .transpose()?;
     if let Some(dest) = req.extract_dir {
         extract_verified_artifacts(dest, &parsed.artifacts)?;
     }
@@ -265,7 +287,12 @@ fn verify_airgap_tar_core(
     } else {
         None
     };
-    Ok((outcome, parsed.manifest_sha256, pending))
+    Ok(VerifiedAirgapTar {
+        outcome,
+        manifest_sha256: parsed.manifest_sha256,
+        pending,
+        embedded_policy,
+    })
 }
 
 #[cfg(test)]
