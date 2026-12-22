@@ -238,6 +238,8 @@ pub(crate) fn build_updater_spec(
         ladder_path: cfg.data_dir.join("updater-ladder.bin"),
         protected_profile: cfg.is_protected,
         helper_bins: Vec::new(),
+        #[cfg(windows)]
+        windows_egress: None,
     })
 }
 
@@ -252,7 +254,8 @@ pub(crate) fn reconcile_updater_child(
         crate::runtime_loops::retire_updater_status(state);
         return;
     };
-    let new_spec = match build_updater_spec(bin_path, cfg) {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut new_spec = match build_updater_spec(bin_path, cfg) {
         Ok(spec) => spec,
         Err(err) => {
             tracing::warn!(error = %err, "refusing invalid deployment_id on updater reconcile");
@@ -271,6 +274,10 @@ pub(crate) fn reconcile_updater_child(
             .is_some_and(|existing| existing.extra_args == new_spec.extra_args)
         {
             return;
+        }
+        #[cfg(windows)]
+        {
+            new_spec.windows_egress = slot.spec.as_ref().and_then(|s| s.windows_egress.clone());
         }
         if let Some(mut old) = slot.child.take() {
             old.kill_and_wait();
