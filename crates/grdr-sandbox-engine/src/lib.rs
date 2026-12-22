@@ -23,6 +23,8 @@ pub mod spawn;
 mod spawn_os;
 pub mod windows;
 #[cfg(windows)]
+mod windows_spawn;
+#[cfg(windows)]
 mod windows_sys_rt;
 pub mod worker;
 pub mod worker_profiles;

@@ -22,13 +22,6 @@ use grdr_store_local::fs_hardening::redact_path_label;
 #[derive(Debug)]
 pub(crate) struct VerifiedBinary {
     path: PathBuf,
-    #[cfg_attr(
-        not(unix),
-        expect(
-            dead_code,
-            reason = "held open so writers stay locked out until the start"
-        )
-    )]
     file: File,
 }
 
@@ -160,6 +153,32 @@ impl VerifiedBinary {
     )]
     fn confirm_running_image(&self, _child: &mut Child) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Computes the SHA-256 digest of the pinned binary handle and rewinds to offset 0.
+    #[cfg(windows)]
+    pub(crate) fn sha256_digest(&self) -> Result<[u8; 32], String> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut reader = &self.file;
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| format!("seek pinned binary {}: {e}", redact_path_label(&self.path)))?;
+        let mut hasher = grdr_crypto::Sha256Hasher::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            let read = reader.read(&mut buf).map_err(|e| {
+                format!("read pinned binary {}: {e}", redact_path_label(&self.path))
+            })?;
+            if read == 0 {
+                break;
+            }
+            if let Some(chunk) = buf.get(..read) {
+                hasher.update(chunk);
+            }
+        }
+        let _ = reader.seek(SeekFrom::Start(0));
+        Ok(hasher.finalize_digest())
     }
 
     #[cfg(unix)]
