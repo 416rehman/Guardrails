@@ -19,6 +19,7 @@ import {
   presentAgentName,
   presentAssurance,
   presentFindingTitle,
+  presentHealthFinding,
   presentIncidentSummary,
   presentIncidentTitle,
   presentSessionLabel,
@@ -85,6 +86,32 @@ describe("@grdr/i18n unified interface contracts & runtime MF2", () => {
     expect(presentAssurance("AL2", "request").label).toBe("AL2 Guided");
     expect(presentAssurance("AL3", "boundary").label).toBe("AL3 Contained");
     expect(presentAssurance("AL4", "boundary").label).toBe("AL4 Enforced");
+  });
+
+  it("words a sensor coverage gap in the active language and falls back from reason to condition", () => {
+    const finding = {
+      class: "coverage_gap",
+      title: "sensor-unavailable",
+      summary: "ring_buffer_not_attached:diagnostic detail",
+    };
+    expect(presentHealthFinding(finding)).toEqual({
+      title: "Sensor unavailable",
+      reason: "The Linux sensor is not receiving live activity from the operating system.",
+      fix: "Check that the Linux eBPF collector is installed and allowed to attach to the kernel ring buffer.",
+    });
+
+    setLocale("de-DE");
+    const german = presentHealthFinding(finding);
+    expect(german?.title).toBe(lookupMessage("de-DE", "health.sensor-unavailable.meaning"));
+    expect(german?.reason).toBe(lookupMessage("de-DE", "health.ring_buffer_not_attached.cause"));
+    expect(german?.reason).not.toBe(presentHealthFinding(finding, "en-US")?.reason);
+
+    const newerReason = presentHealthFinding({ ...finding, summary: "from_a_newer_daemon:x" });
+    expect(newerReason?.reason).toBe(lookupMessage("de-DE", "health.sensor-unavailable.cause"));
+    expect(newerReason?.fix).toBe(lookupMessage("de-DE", "health.sensor-unavailable.fix"));
+    expect(presentHealthFinding({ ...finding, title: "stale hook" })).toBeUndefined();
+    expect(presentHealthFinding({ ...finding, class: "policy_violation" })).toBeUndefined();
+    expect(presentHealthFinding({ ...finding, title: "constructor" })).toBeUndefined();
   });
 
   it("switches runtime locale, updates <html lang dir data-script>, and resolves MF2 plurals", () => {
