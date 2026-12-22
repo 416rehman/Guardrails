@@ -114,6 +114,8 @@ fn run_proto_frame_bounds() -> Result<(), Box<dyn Error>> {
             session_owner_uid: Some(1000),
             session_owner_windows_sid: None,
             dry_run: false,
+            search_rules: Vec::new(),
+            search_hidden: false,
         }),
     );
 
