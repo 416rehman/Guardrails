@@ -433,6 +433,110 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListPacksResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/ListRuleTunables:
+    get:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: ListRuleTunables
+      description: Lists declared detection and session rule tunables with pack default diffs.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.ListRuleTunables.get
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+        - name: message
+          in: query
+          description: The URL-encoded message query parameter contains the JSON or binary serialized request message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListRuleTunablesRequest'
+        - name: encoding
+          in: query
+          description: Define which encoding or 'Message-Codec' to use
+          required: true
+          schema:
+            $ref: '#/components/schemas/encoding'
+          example: json
+        - name: base64
+          in: query
+          description: Specifies if the message query param is base64 encoded, which may be required for binary data
+          schema:
+            $ref: '#/components/schemas/base64'
+          example: false
+        - name: compression
+          in: query
+          description: Which compression algorithm to use for this request
+          schema:
+            $ref: '#/components/schemas/compression'
+          example: gzip
+        - name: connect
+          in: query
+          description: Define the version of the Connect protocol
+          required: true
+          schema:
+            $ref: '#/components/schemas/connect'
+          example: v1
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListRuleTunablesResponse'
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: ListRuleTunables
+      description: Lists declared detection and session rule tunables with pack default diffs.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.ListRuleTunables
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListRuleTunablesRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ListRuleTunablesResponse'
   /grdr.api.policy.v1alpha1.PolicyService/RegisterOrgIntelKey:
     post:
       tags:
@@ -576,6 +680,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/grdr.api.policy.v1alpha1.ReplayRuleResponse'
+  /grdr.api.policy.v1alpha1.PolicyService/SetRuleTunable:
+    post:
+      tags:
+        - grdr.api.policy.v1alpha1.PolicyService
+      summary: SetRuleTunable
+      description: Sets or resets a typed rule tunable override at a policy layer.
+      operationId: grdr.api.policy.v1alpha1.PolicyService.SetRuleTunable
+      parameters:
+        - name: Connect-Protocol-Version
+          in: header
+          description: Define the version of the Connect protocol
+          schema:
+            $ref: '#/components/schemas/connect-protocol-version'
+          example: 1
+        - name: Connect-Timeout-Ms
+          in: header
+          description: Define the timeout, in ms
+          schema:
+            $ref: '#/components/schemas/connect-timeout-header'
+          example: 1000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/grdr.api.policy.v1alpha1.SetRuleTunableRequest'
+        required: true
+      responses:
+        default:
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/connect.error'
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/grdr.api.policy.v1alpha1.SetRuleTunableResponse'
   /grdr.api.policy.v1alpha1.PolicyService/UpdateBrowserPolicy:
     post:
       tags:
@@ -1026,6 +1169,46 @@ components:
       title: ListPacksResponse
       additionalProperties: false
       description: Response for ListPacks.
+    grdr.api.policy.v1alpha1.ListRuleTunablesRequest:
+      type: object
+      properties:
+        ruleId:
+          type:
+            - string
+            - "null"
+          title: rule_id
+          description: Optional rule identifier filter.
+        groupId:
+          type:
+            - string
+            - "null"
+          title: group_id
+          description: Optional device group identifier to preview resolved values for that group.
+        deviceId:
+          type:
+            - string
+            - "null"
+          title: device_id
+          description: Optional device identifier to preview resolved values for that device.
+      title: ListRuleTunablesRequest
+      additionalProperties: false
+      description: Request for ListRuleTunables.
+    grdr.api.policy.v1alpha1.ListRuleTunablesResponse:
+      type: object
+      properties:
+        tunables:
+          type: array
+          items:
+            $ref: '#/components/schemas/grdr.api.policy.v1alpha1.RuleTunableView'
+          title: tunables
+          description: Effective rule tunables and diffs against pack defaults.
+        revision:
+          title: revision
+          description: Revision and ETag metadata.
+          $ref: '#/components/schemas/grdr.common.v1alpha1.RevisionMeta'
+      title: ListRuleTunablesResponse
+      additionalProperties: false
+      description: Response for ListRuleTunables.
     grdr.api.policy.v1alpha1.RegisterOrgIntelKeyRequest:
       type: object
       properties:
@@ -1157,6 +1340,156 @@ components:
       title: ReplaySummary
       additionalProperties: false
       description: Counterfactual replay impact summary returned before promoting a rule mode.
+    grdr.api.policy.v1alpha1.RuleTunableValue:
+      type: object
+      properties:
+        valueKind:
+          type: string
+          title: value_kind
+          description: 'Value kind: integer, duration_secs, or list.'
+        integerValue:
+          type:
+            - string
+            - "null"
+          title: integer_value
+          format: int64
+          description: Bounded integer value when value_kind is integer.
+        durationSecs:
+          type:
+            - string
+            - "null"
+          title: duration_secs
+          format: int64
+          description: Bounded duration in seconds when value_kind is duration_secs.
+        listValues:
+          type: array
+          items:
+            type: string
+          title: list_values
+          description: Bounded list entries when value_kind is list.
+      title: RuleTunableValue
+      additionalProperties: false
+      description: Typed tunable value carried in rule tunable views and override requests.
+    grdr.api.policy.v1alpha1.RuleTunableView:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Detection or session rule identifier.
+        ruleTitle:
+          type: string
+          title: rule_title
+          description: Rule display title.
+        name:
+          type: string
+          title: name
+          description: Tunable parameter name.
+        description:
+          type: string
+          title: description
+          description: Concise description of what the tunable controls.
+        defaultValue:
+          title: default_value
+          description: Pack default value.
+          $ref: '#/components/schemas/grdr.api.policy.v1alpha1.RuleTunableValue'
+        effectiveValue:
+          title: effective_value
+          description: Effective resolved value for the requested scope.
+          $ref: '#/components/schemas/grdr.api.policy.v1alpha1.RuleTunableValue'
+        overridden:
+          type: boolean
+          title: overridden
+          description: True when effective_value differs from default_value.
+        sourceLayer:
+          type: string
+          title: source_layer
+          description: Layer that supplied effective_value (pack_default, provider, org, group, device, user).
+        scopeId:
+          type:
+            - string
+            - "null"
+          title: scope_id
+          description: Optional scope identifier (group_id or device_id) for the active override.
+        locked:
+          type: boolean
+          title: locked
+          description: True when an upper layer locked this tunable against loosening below.
+        minBound:
+          type:
+            - string
+            - "null"
+          title: min_bound
+          format: int64
+          description: Lower bound for integer or duration tunables.
+        maxBound:
+          type:
+            - string
+            - "null"
+          title: max_bound
+          format: int64
+          description: Upper bound for integer, duration, or list item count tunables.
+        polarity:
+          type: string
+          title: polarity
+          description: Polarity of effective_value relative to default (unchanged, tighter, looser).
+      title: RuleTunableView
+      additionalProperties: false
+      description: Effective rule tunable together with its pack default, bounds, layer source, and lock state.
+    grdr.api.policy.v1alpha1.SetRuleTunableRequest:
+      type: object
+      properties:
+        ruleId:
+          type: string
+          title: rule_id
+          description: Detection or session rule identifier.
+        name:
+          type: string
+          title: name
+          description: Tunable parameter name.
+        layer:
+          type: string
+          title: layer
+          description: Policy layer to set (provider, org, group, device, user).
+        scopeId:
+          type:
+            - string
+            - "null"
+          title: scope_id
+          description: Scope identifier when layer is group or device.
+        value:
+          title: value
+          description: Desired typed tunable value.
+          $ref: '#/components/schemas/grdr.api.policy.v1alpha1.RuleTunableValue'
+        locked:
+          type: boolean
+          title: locked
+          description: When true, prevents lower layers from loosening this tunable.
+        reset:
+          type:
+            - boolean
+            - "null"
+          title: reset
+          description: When true, removes the layer override and restores inherited or pack default.
+        reason:
+          type:
+            - string
+            - "null"
+          title: reason
+          description: Operator rationale recorded in audit logs.
+      title: SetRuleTunableRequest
+      additionalProperties: false
+      description: Request for SetRuleTunable.
+    grdr.api.policy.v1alpha1.SetRuleTunableResponse:
+      type: object
+      properties:
+        tunable:
+          title: tunable
+          description: Resolved tunable view after applying the layer override.
+          $ref: '#/components/schemas/grdr.api.policy.v1alpha1.RuleTunableView'
+      title: SetRuleTunableResponse
+      additionalProperties: false
+      description: Response for SetRuleTunable.
     grdr.api.policy.v1alpha1.UpdateBrowserPolicyRequest:
       type: object
       properties:

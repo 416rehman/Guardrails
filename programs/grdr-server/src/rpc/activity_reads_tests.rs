@@ -57,7 +57,9 @@ pub(super) fn grdr_code(body: &Value) -> &str {
 }
 
 async fn seeded() -> (AppState, Router) {
-    let state = AppState::init(StorageBackend::Memory, false).unwrap();
+    let state = AppState::init(StorageBackend::Memory, false)
+        .unwrap()
+        .with_placed_fleet_key();
     seed(&state).await;
     let app = routes::build_router(state.clone(), None);
     (state, app)

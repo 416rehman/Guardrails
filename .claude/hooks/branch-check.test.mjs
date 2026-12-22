@@ -76,6 +76,31 @@ test("allows exempt dependabot and release-please branches with open PRs", () =>
   assert.deepEqual(findings(state, rules), []);
 });
 
+test("allows release-please notes branch without a PR while flagging other orphan branches", () => {
+  const rules = loadRules(RULES_TEXT);
+  const notesOnly = checkState({
+    ...STATE,
+    branches: ["main", "feat/sample-change", "release-please--branches--main--release-notes"],
+  });
+  assert.deepEqual(findings(notesOnly, rules), []);
+
+  const releaseWithoutPr = checkState({
+    ...STATE,
+    branches: ["main", "feat/sample-change", "release-please--branches--main"],
+  });
+  assert.deepEqual(findings(releaseWithoutPr, rules).map((f) => f.kind), ["no-pull-request"]);
+
+  const arbitraryWithoutPr = checkState({
+    ...STATE,
+    branches: ["main", "feat/sample-change", "other-orphan"],
+  });
+  assert.deepEqual(findings(arbitraryWithoutPr, rules).map((f) => f.kind), ["no-pull-request", "bad-name"]);
+
+  const raw = JSON.parse(RULES_TEXT);
+  raw.exempt_from_name[0].allow_no_pull_request = "yes";
+  assert.throws(() => loadRules(JSON.stringify(raw)), /exempt_from_name/);
+});
+
 test("CLI --state exits 0 when clean and 1 on findings", (t) => {
   const scratch = mkdtempSync(join(tmpdir(), "branch-check-"));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));

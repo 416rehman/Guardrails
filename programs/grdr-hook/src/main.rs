@@ -25,6 +25,9 @@ use grdr_hook::dialect::{
 use grdr_hook::floor_fallback::HookVerdictOutcome;
 use grdr_hook::ipc_client::{evaluate_against_daemon_or_floor, is_protected_profile_active};
 use grdr_hook::max_hook_stdin_bytes;
+use grdr_hook::native_messaging::{
+    HookLaunchMode, NativeHostOptions, classify_launch_mode, run_browser_native_host,
+};
 use grdr_hook::offline_spool::{
     OfflineSpoolEntry, enqueue_offline_entry_within, resolve_offline_spool_dir,
     resolve_protected_state_dir, shim_deadline_from,
@@ -58,6 +61,16 @@ struct Args {
     strict: bool,
     #[arg(long)]
     native_messaging: bool,
+    /// Passed by Chromium on Windows after the extension origin; the host does not use it.
+    #[arg(long = "parent-window")]
+    parent_window: Option<String>,
+    /// The extension origin or ID, when a launcher cannot pass it as a positional argument.
+    #[arg(long)]
+    extension_origin: Option<String>,
+    /// The extension origin (Chromium) or the manifest path and extension ID (Firefox) a browser
+    /// appends when it launches a native messaging host.
+    #[arg(value_name = "BROWSER_ARG")]
+    browser_args: Vec<String>,
 }
 
 type HeldVerdict = (Box<ScannedHookInput>, Box<HookVerdictOutcome>);
@@ -106,6 +119,28 @@ fn main() -> ExitCode {
             .map_or_else(|| resolve_protected_state_dir(false), PathBuf::from)
     };
     let sock_override = (!protected).then(|| args.socket.clone()).flatten();
+    let has_cli_action = args.action.is_some() && args.target.is_some();
+
+    match classify_launch_mode(
+        protected,
+        args.parent_window.as_deref(),
+        args.extension_origin.as_deref(),
+        &args.browser_args,
+    ) {
+        HookLaunchMode::BrowserNativeHost { caller } => {
+            return run_browser_native_host(NativeHostOptions {
+                state_dir: &state_dir,
+                socket_override: sock_override.as_deref(),
+                protected,
+                caller,
+            });
+        }
+        HookLaunchMode::RefusedBrowserCaller { detail } => {
+            eprintln!("{detail}");
+            return ExitCode::from(2);
+        }
+        HookLaunchMode::SingleShotHook => {}
+    }
 
     if selection == AgentSelection::Unknown {
         return fail_no_hook_format_within(
@@ -118,7 +153,6 @@ fn main() -> ExitCode {
         );
     }
 
-    let has_cli_action = args.action.is_some() && args.target.is_some();
     if !has_cli_action && !args.native_messaging && std::io::stdin().is_terminal() {
         if !emit_response(
             false,

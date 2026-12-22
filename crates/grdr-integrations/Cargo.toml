@@ -33,6 +33,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 grdr-model = { workspace = true, features = ["testkit"] }
+grdr-ports-testkit = { workspace = true }
 axum = { workspace = true }
 reqwest = { workspace = true }
 wat = "1.264.0"

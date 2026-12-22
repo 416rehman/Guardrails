@@ -2900,6 +2900,7 @@ dependencies = [
  "grdr-export",
  "grdr-model",
  "grdr-ports",
+ "grdr-ports-testkit",
  "grdr-schema",
  "jiff 1.1.0",
  "reqwest",
@@ -3237,6 +3238,8 @@ dependencies = [
  "jiff 1.1.0",
  "serde",
  "serde_json",
+ "toml",
+ "url",
  "zeroize",
 ]
 
@@ -3802,6 +3805,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
  "zeroize",
 ]
 

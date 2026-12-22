@@ -700,8 +700,8 @@ class ReleaseToolsTests(unittest.TestCase):
                 ct.load_dist_contract(root=fake_root)
 
             custom_dist = orig_dist.replace(
-                'release_origin = "https://github.com/416rehman/Guardrails/releases/download"',
-                'release_origin = "https://downloads.shield.example/releases"',
+                'uri = "https://github.com/416rehman/Guardrails/releases/download"',
+                'uri = "https://downloads.shield.example/releases"',
                 1,
             ).replace(
                 'workflow_repository = "416rehman/Guardrails"',
@@ -1110,10 +1110,14 @@ class ReleaseToolsTests(unittest.TestCase):
             alt_dist.write_text(
                 "\n".join(
                     [
-                        "[endpoints]",
-                        'release_origin = "https://downloads.acme-shield.example/releases"',
                         "[registries]",
                         'homebrew_tap = "acme/tools"',
+                        "[[updates.sources]]",
+                        'id = "acme-releases"',
+                        'role = "targets"',
+                        'uri = "https://downloads.acme-shield.example/releases"',
+                        "priority = 10",
+                        "immutable_cache = true",
                     ]
                 )
                 + "\n",
@@ -1238,8 +1242,8 @@ class ReleaseToolsTests(unittest.TestCase):
             dist_copy = tmp_path / "dist.toml"
             dist_text = (rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8")
             dist_text = dist_text.replace(
-                'release_origin = "https://github.com/416rehman/Guardrails/releases/download"',
-                'release_origin = "https://downloads.shield.example/releases"',
+                'uri = "https://github.com/416rehman/Guardrails/releases/download"',
+                'uri = "https://downloads.shield.example/releases"',
                 1,
             )
             dist_text = dist_text.replace('workflow_repository = "416rehman/Guardrails"', 'workflow_repository = "acme/Shield"', 1)
@@ -1272,6 +1276,261 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertNotIn("grdr-daemon.service", script_text)
             self.assertIn("Description=Shield ADR User-Profile Endpoint Daemon", unit_text)
             self.assertIn("ExecStart=/usr/bin/env %h/.local/share/shield/bin/shield-daemon --profile user", unit_text)
+
+    def test_default_install_config_matches_shipped_and_partner_dist(self) -> None:
+        shipped_rendered = rt.render_default_install_config(rt.ROOT / "deploy" / "release" / "dist.toml")
+        committed = (rt.ROOT / "deploy" / "packaging" / "install.toml").read_text("utf-8").replace("\r\n", "\n")
+        self.assertEqual(committed, shipped_rendered)
+        shipped_doc = tomllib.loads(shipped_rendered)
+        self.assertEqual(shipped_doc["schema"], "grdr.install.v1alpha1")
+        self.assertEqual(shipped_doc["updates"]["channel"], "stable")
+        self.assertEqual(len(shipped_doc["updates"]["sources"]), 3)
+        self.assertEqual(shipped_doc["updates"]["project_root"], "project-root.json")
+        self.assertNotIn("trust", shipped_doc)
+
+        partner_dist = rt.ROOT / "tests" / "fixtures" / "partner-dist.toml"
+        partner_rendered = rt.render_default_install_config(partner_dist)
+        partner_doc = tomllib.loads(partner_rendered)
+        self.assertEqual(partner_doc["schema"], "grdr.install.v1alpha1")
+        self.assertEqual(partner_doc["updates"]["channel"], "beta")
+        self.assertEqual(
+            partner_doc["updates"]["sources"],
+            [
+                "https://updates.partner.example/tuf",
+                "https://downloads.partner.example/releases/download",
+                "https://mirror.partner.example/updates",
+            ],
+        )
+        self.assertEqual(partner_doc["endpoints"]["docs_origin"], "https://docs.partner.example")
+        self.assertEqual(partner_doc["endpoints"]["status_origin"], "https://status.partner.example")
+        self.assertEqual(partner_doc["endpoints"]["enrol_origin"], "https://enrol.partner.example")
+        self.assertEqual(partner_doc["endpoints"]["telemetry_origin"], "https://telemetry.partner.example")
+        self.assertEqual(partner_doc["updates"]["project_root"], "project-root.json")
+        self.assertEqual(
+            partner_doc["updates"]["pgp_keyring"],
+            "/etc/partner-shield/release-signing.asc",
+        )
+        for forbidden in ("416rehman", "guardrailshq", "jsdelivr.net", "github.com"):
+            self.assertNotIn(forbidden, partner_rendered)
+
+        base_dist = (rt.ROOT / "deploy" / "release" / "dist.toml").read_text("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, mutated, pattern in [
+                (
+                    "dup-key",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'release_origin = "https://dup.example"\ndocs_origin = "https://416rehman.github.io/Guardrails"',
+                        1,
+                    ),
+                    "must not duplicate update origin",
+                ),
+                (
+                    "http-source",
+                    base_dist.replace(
+                        'uri = "https://416rehman.github.io/Guardrails/tuf"',
+                        'uri = "http://416rehman.github.io/Guardrails/tuf"',
+                        1,
+                    ),
+                    "https://",
+                ),
+                (
+                    "userinfo",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://u:p@docs.example"',
+                        1,
+                    ),
+                    "userinfo",
+                ),
+                (
+                    "canonical-dup",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://416REHMAN.github.io.:443/Guardrails/tuf/"',
+                        1,
+                    ),
+                    "appears twice",
+                ),
+                (
+                    "dup-id",
+                    base_dist.replace(
+                        'id = "project-github-releases"',
+                        'id = "project-github-pages"',
+                        1,
+                    ),
+                    "duplicate",
+                ),
+                (
+                    "bool-priority",
+                    base_dist.replace("priority = 10", "priority = true", 1),
+                    "u32 integer",
+                ),
+                (
+                    "negative-priority",
+                    base_dist.replace("priority = 10", "priority = -1", 1),
+                    "u32 integer",
+                ),
+                (
+                    "traversal-trust",
+                    base_dist.replace(
+                        'initial_root_path = "deploy/release/tuf/1.root.json"',
+                        'initial_root_path = "../1.root.json"',
+                        1,
+                    ),
+                    "dot segments",
+                ),
+                (
+                    "missing-targets",
+                    base_dist.replace('role = "targets"', 'role = "mirror"'),
+                    "role = 'targets'",
+                ),
+                (
+                    "dot-segment-dup",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://416rehman.github.io/Guardrails/a/../tuf"',
+                        1,
+                    ),
+                    "appears twice",
+                ),
+                (
+                    "bad-ipv6",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[2001:db8::zzzz]/docs"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "c1-control",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/\u0085x"',
+                        1,
+                    ),
+                    "valid https://",
+                ),
+                (
+                    "double-slash-keyring",
+                    base_dist.replace(
+                        'linux_pgp_keyring_path = ""',
+                        'linux_pgp_keyring_path = "//server/share/key.asc"',
+                        1,
+                    ),
+                    "must not start with '//'",
+                ),
+                (
+                    "percent-host",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs%2eexample/x"',
+                        1,
+                    ),
+                    "percent-encoded host",
+                ),
+                (
+                    "query-string",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x?token=1"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "bare-query",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x?"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "fragment",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x#top"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "bare-fragment",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://docs.example/x#"',
+                        1,
+                    ),
+                    "query or fragment",
+                ),
+                (
+                    "bracketed-ipv4",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[127.0.0.1]/x"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "bracketed-hostname",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[docs.example]/x"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "bracketed-ipv6-trailing",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://[::1]junk:443/x"',
+                        1,
+                    ),
+                    "invalid IP host",
+                ),
+                (
+                    "unbracketed-ipv6",
+                    base_dist.replace(
+                        'docs_origin = "https://416rehman.github.io/Guardrails"',
+                        'docs_origin = "https://::1/x"',
+                        1,
+                    ),
+                    "https:// URL without userinfo",
+                ),
+            ]:
+                bad_dist = Path(tmp) / f"{label}.toml"
+                bad_dist.write_text(mutated, "utf-8")
+                with self.assertRaisesRegex(ValueError, pattern):
+                    rt.render_default_install_config(bad_dist)
+
+            ipv6_dist = Path(tmp) / "ipv6.toml"
+            ipv6_dist.write_text(
+                base_dist.replace(
+                    'docs_origin = "https://416rehman.github.io/Guardrails"',
+                    'docs_origin = "https://[2001:db8::1]:8443/docs"',
+                    1,
+                ),
+                "utf-8",
+            )
+            ipv6_rendered = rt.render_default_install_config(ipv6_dist)
+            self.assertEqual(
+                tomllib.loads(ipv6_rendered)["endpoints"]["docs_origin"],
+                "https://[2001:db8::1]:8443/docs",
+            )
+
+            unicode_dist = Path(tmp) / "unicode.toml"
+            unicode_dist.write_text(
+                base_dist.replace('channel_default = "stable"', 'channel_default = "café🔒"', 1),
+                "utf-8",
+            )
+            unicode_rendered = rt.render_default_install_config(unicode_dist)
+            self.assertNotIn("\\ud", unicode_rendered.lower())
+            self.assertEqual(tomllib.loads(unicode_rendered)["updates"]["channel"], "café🔒")
 
     def test_user_install_bundle_completeness_requires_install_script_and_sig(self) -> None:
         fixture = rt.ROOT / "deploy" / "release" / "testdata" / "user-install-manifest.json"
@@ -1440,7 +1699,7 @@ class ReleaseToolsTests(unittest.TestCase):
                 (["check-config"], "release config PASS"),
                 (["bundle-tag", "--version", "0.4.0"], "grdr-v0.4.0"),
                 (["dist-value", "--key", "trust.initial_root_path"], "deploy/release/tuf/1.root.json"),
-                (["dist-value", "--key", "endpoints.tuf_metadata_origin"], "https://"),
+                (["dist-source-origin", "--role", "metadata"], "https://"),
                 (["list-packages", "--os", "linux", "--archive", "server"], "grdr-server"),
                 (["list-manifests", "--os", "windows", "--archive", "user"], "desktop/grdr-desktop/Cargo.toml"),
                 (
@@ -1489,6 +1748,55 @@ class ReleaseToolsTests(unittest.TestCase):
             upgrade_doc = json.loads(upgrade_out.read_text("utf-8"))
             self.assertEqual(upgrade_doc["version"], "0.4.0")
             self.assertEqual(upgrade_doc["tested"]["postgresql_major"], 18)
+
+    def test_build_manifest_rejects_bad_and_colliding_component_digests(self) -> None:
+        digest = "sha256:" + "1" * 64
+        artefacts = [
+            {
+                "name": "grdr-server-1.0.0-linux-x86_64",
+                "kind": "server-binary",
+                "os": "linux",
+                "arch": "x86_64",
+                "uri": "https://example.invalid/grdr-server",
+                "sha256": "2" * 64,
+                "size_bytes": 1,
+                "platform_signature_present": False,
+            }
+        ]
+        for bad_name, pattern in (
+            ("", "invalid component name"),
+            (" grdr-server", "invalid component name"),
+            ("grdr-server ", "invalid component name"),
+            ("grdr-bundle", "cannot overwrite existing component"),
+        ):
+            with self.subTest(component=bad_name), self.assertRaisesRegex(ValueError, pattern):
+                mt.build_release_manifest(
+                    "1.0.0",
+                    "a" * 40,
+                    "stable",
+                    artefacts,
+                    component_digests={bad_name: digest},
+                )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            artefacts_path = tmp_path / "artefacts.json"
+            artefacts_path.write_text(json.dumps(artefacts), "utf-8")
+            for raw, pattern in (
+                (f" grdr-server={digest}", "whitespace-padded"),
+                (f"grdr-server ={digest}", "whitespace-padded"),
+                (f"grdr-bundle={digest}", "cannot overwrite existing component"),
+            ):
+                args = rt._build_parser().parse_args([
+                    "build-manifest",
+                    "--version", "1.0.0",
+                    "--commit", "a" * 40,
+                    "--artefacts-json", str(artefacts_path),
+                    "--out-manifest", str(tmp_path / "m.json"),
+                    "--out-upgrade-path", str(tmp_path / "u.json"),
+                    "--component-digest", raw,
+                ])
+                with self.subTest(cli=raw), self.assertRaisesRegex(ValueError, pattern):
+                    rt._cmd_build_manifest(args)
 
 
 class MsixToolsTests(unittest.TestCase):
