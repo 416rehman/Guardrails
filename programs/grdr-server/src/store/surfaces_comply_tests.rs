@@ -553,6 +553,7 @@ async fn server_dsar_hold_deferral_release_and_parquet_lake_erasure_cascade() {
     let timeline = state
         .query_lake(&LakeQueryIr::Timeline {
             root_session_id: "sess-eva-01".into(),
+            time_window: None,
             include_content: true,
             limit: 10,
         })
