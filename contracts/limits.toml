@@ -982,6 +982,7 @@ artifact_risk_signals = 64
 key_purposes = 32
 server_tls_pins = 4
 attempt_workload_field_bytes = 512
+cedar_rule_max_chars = 16384
 
 # Documentation site build limits (docs/design/34-documentation-support-and-lifecycle.md).
 [docs]
