@@ -382,7 +382,7 @@ pub(crate) fn ensure_not_symlink_if_exists(path: &Path) -> Result<(), UplinkErro
     }
 }
 
-fn is_symlink_or_reparse(meta: &Metadata) -> bool {
+pub(crate) fn is_symlink_or_reparse(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt as _;

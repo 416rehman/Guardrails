@@ -24,6 +24,9 @@ mod containment_ops;
 #[cfg(test)]
 mod containment_tests;
 mod decision_state;
+mod dry_run;
+#[cfg(test)]
+mod dry_run_tests;
 #[cfg(test)]
 pub(crate) use decision_state::record_attempt_and_receipt;
 pub(crate) mod defaults_source;

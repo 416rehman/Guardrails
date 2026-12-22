@@ -12,6 +12,7 @@ Contributors and CI. It is not part of any shipped program.
 - Broker limits and the fail-safe path (`run_broker_and_bounds_checks`): deadlines, merge order and the hook's exit time.
 - Containment and rule compile-down checks.
 - Air-gap bundle checks (`run_airgap_s31_checks`).
+- Shared-host attribution checks (`run_s08_shared_host_attribution_checks` and example `s08_scorecard`).
 - Content packs: the manifest, signatures and trust roots, the policy test vectors, the detection fixtures, the credential locator and the compliance pack.
 - `run_full_conformance_suite` runs the scenarios and returns a `ConformanceReport`.
 

@@ -19,6 +19,7 @@ export const CONNECT_PATHS = {
   exportAuditJsonl: "/grdr.api.overview.v1alpha1.OverviewService/ExportAuditJsonl",
   liveEvents: "/grdr.api.overview.v1alpha1.OverviewService/LiveEvents",
   evaluate: "/grdr.api.verdict.v1alpha1.VerdictService/Evaluate",
+  evaluateDryRun: "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateDryRun",
   evaluateBrowser: "/grdr.api.verdict.v1alpha1.VerdictService/EvaluateBrowser",
   listPacks: "/grdr.api.policy.v1alpha1.PolicyService/ListPacks",
   createRule: "/grdr.api.policy.v1alpha1.PolicyService/CreateRule",

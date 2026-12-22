@@ -179,9 +179,10 @@ test.describe("W4-2 Live Telemetry, Dynamic Matrices, Responsive Tables, Cedar F
     await captureVerifiedScreenshot(page, testInfo.project.name, "w4-protect-cedar");
 
     await page.goto("/protect/test");
-    await page.getByRole("button", { name: "Safe git status (Allow)" }).click();
-    await expect(page.getByRole("heading", { name: "Decision receipt" })).toBeVisible();
-    await assertDesktopTabletMobileClean("Live tester receipt");
+    await page.getByRole("button", { name: "Safe git status" }).click();
+    await expect(page.getByRole("heading", { name: "Result" })).toBeVisible();
+    await expect(page.getByText("Dry run: nothing was recorded.")).toBeVisible();
+    await assertDesktopTabletMobileClean("Dry-run policy tester result");
     await captureVerifiedScreenshot(page, testInfo.project.name, "w4-tester");
 
     await page.goto("/respond/kill-switch");
