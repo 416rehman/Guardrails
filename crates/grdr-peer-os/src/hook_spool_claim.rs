@@ -21,6 +21,12 @@ use crate::fs_open::open_nofollow_dir;
 #[cfg(windows)]
 use crate::fs_open::{OpenNofollowAccess, open_nofollow_file};
 use crate::fs_open::{check_no_ancestor_symlinks, is_reparse_or_symlink};
+use crate::hook_spool_claim_owner::ClaimOwnerExpectation;
+#[cfg(unix)]
+use crate::hook_spool_claim_owner::{
+    unlink_unix_lock_if_same_inode, verify_and_prepare_unix_entries,
+    verify_unix_dir_for_expectation,
+};
 #[cfg(windows)]
 use crate::hook_spool_claim_win::{claim_spool_pinned, windows_lock_file_id_and_pending};
 
@@ -41,8 +47,8 @@ enum UnixLockOrigin {
 
 #[cfg(unix)]
 enum UnixClaimExit {
-    Keep(bool),
-    ReapBucket(bool),
+    Keep(Option<String>),
+    ReapBucket(Option<String>),
 }
 
 /// Claims `hook-offline-spool.jsonl` (and optional `hook-offline-drops.count`) from `source_dir`
@@ -82,6 +88,37 @@ pub fn claim_spool_dir_entries_for_bucket(
     protected: bool,
     remove_empty_after_claim: bool,
 ) -> Result<bool, PeerError> {
+    let expectation = if protected {
+        ClaimOwnerExpectation::ClaimFileOwner
+    } else {
+        ClaimOwnerExpectation::Any
+    };
+    claim_spool_dir_entries_verified(
+        source_dir,
+        state_dir,
+        lock_wait,
+        pending_spool_name,
+        pending_drops_name,
+        protected,
+        remove_empty_after_claim,
+        &expectation,
+    )
+    .map(|claimed| claimed.is_some())
+}
+
+/// Claims offline spool entries from `source_dir` into `state_dir`, enforcing `owner_expectation`
+/// on the pinned directory and opened claim handles and returning the verified OS owner key.
+#[allow(clippy::too_many_arguments)]
+pub fn claim_spool_dir_entries_verified(
+    source_dir: &Path,
+    state_dir: &Path,
+    lock_wait: Duration,
+    pending_spool_name: &str,
+    pending_drops_name: &str,
+    protected: bool,
+    remove_empty_after_claim: bool,
+    owner_expectation: &ClaimOwnerExpectation<'_>,
+) -> Result<Option<String>, PeerError> {
     check_no_ancestor_symlinks(source_dir)?;
     check_no_ancestor_symlinks(state_dir)?;
     match fs::symlink_metadata(source_dir) {
@@ -93,7 +130,7 @@ pub fn claim_spool_dir_entries_for_bucket(
                 )));
             }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             return Err(PeerError::PathUnsafe(format!(
                 "stat spool source {} failed: {err}",
@@ -109,6 +146,7 @@ pub fn claim_spool_dir_entries_for_bucket(
         pending_drops_name,
         protected,
         remove_empty_after_claim,
+        owner_expectation,
     )
 }
 
@@ -263,22 +301,8 @@ fn open_unix_claim_lock(
 }
 
 #[cfg(unix)]
-fn unlink_unix_lock_if_same_inode(src_dir: &File, lock_c: &std::ffi::CStr, lock: &File) {
-    use std::os::unix::io::AsFd as _;
-
-    let Ok(lock_st) = crate::unix_at_sys::fstat_fd(lock.as_fd()) else {
-        return;
-    };
-    let Ok(st) = crate::unix_at_sys::fstatat_nofollow(src_dir.as_fd(), lock_c) else {
-        return;
-    };
-    if st.st_dev == lock_st.st_dev && st.st_ino == lock_st.st_ino {
-        let _ = crate::unix_at_sys::unlinkat_entry(src_dir.as_fd(), lock_c, 0);
-    }
-}
-
-#[cfg(unix)]
 #[allow(
+    clippy::too_many_arguments,
     unsafe_code,
     reason = "Unix directory-fd pinned openat/fstatat/renameat prevent directory swap races on shared spool buckets"
 )]
@@ -290,15 +314,19 @@ fn claim_spool_pinned(
     pending_drops_name: &str,
     protected: bool,
     remove_empty_after_claim: bool,
-) -> Result<bool, PeerError> {
+    owner_expectation: &ClaimOwnerExpectation<'_>,
+) -> Result<Option<String>, PeerError> {
     use std::os::unix::fs::MetadataExt as _;
     use std::os::unix::io::{AsFd as _, AsRawFd as _};
 
     let src_dir = match open_nofollow_dir(source_dir) {
         Ok(dir) => dir,
-        Err(PeerError::PathNotFound(_)) => return Ok(false),
+        Err(PeerError::PathNotFound(_)) => return Ok(None),
         Err(err) => return Err(err),
     };
+    if protected {
+        let _ = verify_unix_dir_for_expectation(&src_dir, source_dir, owner_expectation)?;
+    }
     let dst_dir = open_nofollow_dir(state_dir)?;
     let (src_fd, dst_fd) = (src_dir.as_raw_fd(), dst_dir.as_raw_fd());
 
@@ -317,27 +345,18 @@ fn claim_spool_pinned(
     let same_dir = source_dir == state_dir
         || (src_meta.dev() == dst_meta.dev() && src_meta.ino() == dst_meta.ino());
     let can_reap = remove_empty_after_claim && !same_dir;
-    let mut st: libc::stat = {
-        // SAFETY: `libc::stat` is plain C POD data safe to zero-initialize before `fstatat`.
-        unsafe { std::mem::zeroed() }
-    };
-    let pre_rc = {
-        // SAFETY: `src_fd` is an open directory fd and `spool_c` is NUL-terminated.
-        unsafe { libc::fstatat(src_fd, spool_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
-    };
-    let spool_preexists = if pre_rc == 0 {
-        true
-    } else {
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ENOENT) {
+    let spool_preexists = match crate::unix_at_sys::fstatat_nofollow(src_dir.as_fd(), &spool_c) {
+        Ok(_) => true,
+        Err(err) if err.raw_os_error() == Some(libc::ENOENT) => {
             let can_reap_empty = can_reap && bucket_has_only_lock_or_empty(source_dir);
             let has_protected_lock =
                 protected && crate::unix_at_sys::fstatat_nofollow(src_dir.as_fd(), &lock_c).is_ok();
             if !can_reap_empty && !has_protected_lock {
-                return Ok(false);
+                return Ok(None);
             }
             false
-        } else {
+        }
+        Err(err) => {
             return Err(PeerError::PathUnsafe(format!(
                 "inspect spool entry failed: {err}"
             )));
@@ -357,7 +376,7 @@ fn claim_spool_pinned(
             drop(src_dir);
             let _ = fs::remove_dir(source_dir);
         }
-        return Ok(false);
+        return Ok(None);
     };
 
     let my_uid = crate::unix_path::current_effective_ids().map(|(uid, _)| uid);
@@ -376,58 +395,33 @@ fn claim_spool_pinned(
         foreign_daemon_lock =
             protected && my_uid.is_some_and(|uid| lock_meta.uid() == uid && src_meta.uid() != uid);
         if !spool_preexists && !can_reap && !foreign_daemon_lock {
-            return Ok(UnixClaimExit::Keep(false));
+            return Ok(UnixClaimExit::Keep(None));
         }
         if !lock_spool_within(&lock, lock_wait)
             .map_err(|e| PeerError::PathUnsafe(format!("lock offline hook spool: {e}")))?
         {
-            return Ok(UnixClaimExit::Keep(false));
+            return Ok(UnixClaimExit::Keep(None));
         }
         lock_acquired = true;
 
-        let post_rc = {
-            // SAFETY: `src_fd` and `spool_c` remain valid while `src_dir` is open.
-            unsafe { libc::fstatat(src_fd, spool_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
-        };
-        if post_rc != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::ENOENT) {
-                if can_reap && bucket_has_only_lock_or_empty(source_dir) {
-                    return Ok(UnixClaimExit::ReapBucket(false));
-                }
-                return Ok(UnixClaimExit::Keep(false));
-            }
-            return Err(PeerError::PathUnsafe(format!(
-                "re-stat spool entry failed: {err}"
-            )));
-        }
-
-        if protected && !crate::unix_at_sys::is_regular_non_symlink(&st) {
-            return Err(PeerError::PathUnsafe(
-                "spool entry is a symlink or non-regular file".to_string(),
-            ));
-        }
-
-        let drops_rc = {
-            // SAFETY: `src_fd` and `drops_c` remain valid while `src_dir` is open.
-            unsafe { libc::fstatat(src_fd, drops_c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
-        };
-        let has_drops = if drops_rc == 0 {
-            if protected && !crate::unix_at_sys::is_regular_non_symlink(&st) {
-                return Err(PeerError::PathUnsafe(
-                    "spool drops entry is a symlink or non-regular file".to_string(),
-                ));
-            }
-            true
+        let dir_uid = if protected {
+            verify_unix_dir_for_expectation(&src_dir, source_dir, owner_expectation)?
         } else {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::ENOENT) {
-                false
-            } else {
-                return Err(PeerError::PathUnsafe(format!(
-                    "inspect spool drop count failed: {err}"
-                )));
+            None
+        };
+        let Some((verified_owner, has_drops)) = verify_and_prepare_unix_entries(
+            &src_dir,
+            &spool_c,
+            &drops_c,
+            dir_uid,
+            protected,
+            owner_expectation,
+        )?
+        else {
+            if can_reap && bucket_has_only_lock_or_empty(source_dir) {
+                return Ok(UnixClaimExit::ReapBucket(None));
             }
+            return Ok(UnixClaimExit::Keep(None));
         };
 
         // Clear any stale drop counter left without a spool so a drop-less claim cannot inherit it.
@@ -460,9 +454,9 @@ fn claim_spool_pinned(
             PeerError::PathUnsafe(format!("fsync dir {} failed: {e}", state_dir.display()))
         })?;
         if can_reap && bucket_has_only_lock_or_empty(source_dir) {
-            return Ok(UnixClaimExit::ReapBucket(true));
+            return Ok(UnixClaimExit::ReapBucket(Some(verified_owner)));
         }
-        Ok(UnixClaimExit::Keep(true))
+        Ok(UnixClaimExit::Keep(Some(verified_owner)))
     })();
 
     let should_unlink = protected
@@ -481,6 +475,7 @@ fn claim_spool_pinned(
 }
 
 #[cfg(not(any(unix, windows)))]
+#[allow(clippy::too_many_arguments)]
 fn claim_spool_pinned(
     _source_dir: &Path,
     _state_dir: &Path,
@@ -489,7 +484,8 @@ fn claim_spool_pinned(
     _pending_drops_name: &str,
     _protected: bool,
     _remove_empty_after_claim: bool,
-) -> Result<bool, PeerError> {
+    _owner_expectation: &ClaimOwnerExpectation<'_>,
+) -> Result<Option<String>, PeerError> {
     Err(PeerError::Unverifiable(
         "pinned spool claim unsupported on this platform".to_string(),
     ))
@@ -626,8 +622,10 @@ mod tests {
         let state_dir = root.join("state");
         fs::create_dir_all(&state_dir).expect("create state dir");
 
+        use crate::hook_spool_fs::ensure_protected_spool_dropbox_dir;
+
         let empty_fb = root.join("empty-fb");
-        fs::create_dir_all(&empty_fb).expect("create empty fb");
+        ensure_protected_spool_dropbox_dir(&empty_fb).expect("create empty fb");
         assert!(
             !claim_spool_dir_entries_for_bucket(
                 &empty_fb,
@@ -650,7 +648,7 @@ mod tests {
         };
 
         let canon = root.join("canonical");
-        fs::create_dir_all(&canon).expect("create canonical");
+        ensure_protected_spool_dropbox_dir(&canon).expect("create canonical");
         write_protected(&canon.join(HOOK_OFFLINE_SPOOL_FILE), "{\"ts_ms\":1}\n");
         assert!(
             claim_spool_dir_entries_for_bucket(
@@ -670,7 +668,7 @@ mod tests {
         );
 
         let blocked_fb = root.join("blocked-fb");
-        fs::create_dir_all(&blocked_fb).expect("create blocked fb");
+        ensure_protected_spool_dropbox_dir(&blocked_fb).expect("create blocked fb");
         write_protected(&blocked_fb.join(HOOK_OFFLINE_SPOOL_FILE), "{\"ts_ms\":2}\n");
         write_protected(&blocked_fb.join("hook-offline-spool.jsonl.tmp.1"), "tmp");
         assert!(
@@ -695,7 +693,7 @@ mod tests {
         );
 
         let user_locked_canon = root.join("user-locked-canon");
-        fs::create_dir_all(&user_locked_canon).expect("create user-locked canon");
+        ensure_protected_spool_dropbox_dir(&user_locked_canon).expect("create user-locked canon");
         write_protected(&user_locked_canon.join(HOOK_OFFLINE_SPOOL_LOCK_FILE), "");
         write_protected(
             &user_locked_canon.join(HOOK_OFFLINE_SPOOL_FILE),
@@ -739,7 +737,8 @@ mod tests {
         );
 
         let err_fb = root.join("error-fb");
-        fs::create_dir_all(err_fb.join(HOOK_OFFLINE_SPOOL_FILE)).expect("plant dir at spool");
+        ensure_protected_spool_dropbox_dir(&err_fb).expect("create err_fb");
+        fs::create_dir(err_fb.join(HOOK_OFFLINE_SPOOL_FILE)).expect("plant dir at spool");
         assert!(
             claim_spool_dir_entries_for_bucket(
                 &err_fb,

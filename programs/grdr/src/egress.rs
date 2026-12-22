@@ -2,16 +2,20 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Configuration-driven egress allow-list inspection (`grdr egress` and `grdr server egress`, `D-48`, `P16`).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
+use grdr_wire::install_settings::InstallEndpoints;
 use serde::{Deserialize, Serialize};
 
+use crate::egress_config::resolve_cli_egress_options;
+use crate::egress_host::host_matches_allow_patterns;
+pub use crate::egress_host::{parse_endpoint_host_port, unwrap_embedded_ipv4};
 use crate::enrol::load_enrolment_summary;
 
 pub const CODE_CFG_ISOLATED_EGRESS_REJECTED: &str = "GRDR-CFG-0020";
+pub const CODE_CFG_MALFORMED_DESTINATION: &str = "GRDR-CFG-0021";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +40,10 @@ pub enum EgressPurpose {
     ExportSink,
     Idp,
     Notify,
+    Docs,
+    Status,
+    Enrol,
+    Telemetry,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +76,7 @@ pub struct EgressEvalOptions {
     pub allow_patterns: Vec<String>,
     pub mirrors: Vec<String>,
     pub update_sources: Vec<String>,
+    pub endpoints: InstallEndpoints,
     pub server_origin: Option<String>,
     pub export_sinks: Vec<String>,
     pub updates_enabled: bool,
@@ -81,8 +90,8 @@ pub enum UpdatesPolicyArg {
 
 #[derive(Debug, Clone, Args)]
 pub struct EgressCliArgs {
-    #[arg(long, value_enum, default_value_t = NetworkMode::Standard)]
-    pub network_mode: NetworkMode,
+    #[arg(long, value_enum)]
+    pub network_mode: Option<NetworkMode>,
     #[arg(long, default_value_t = false)]
     pub isolated: bool,
     #[arg(long)]
@@ -97,8 +106,8 @@ pub struct EgressCliArgs {
     pub server: Option<String>,
     #[arg(long = "sink")]
     pub sinks: Vec<String>,
-    #[arg(long, value_enum, default_value_t = UpdatesPolicyArg::Enabled)]
-    pub updates: UpdatesPolicyArg,
+    #[arg(long, value_enum)]
+    pub updates: Option<UpdatesPolicyArg>,
     #[arg(long, default_value_t = false)]
     pub json: bool,
 }
@@ -112,30 +121,26 @@ pub enum EgressError {
         destination: String,
         config_key: String,
     },
-    #[error("GRDR-CFG-0021: malformed destination `{0}`")]
+    #[error("{CODE_CFG_MALFORMED_DESTINATION}: malformed destination `{0}`")]
     MalformedDestination(String),
 }
 
+impl EgressError {
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::OutsideIsolatedAllowList { .. } => CODE_CFG_ISOLATED_EGRESS_REJECTED,
+            Self::MalformedDestination(_) => CODE_CFG_MALFORMED_DESTINATION,
+        }
+    }
+}
+
 pub fn handle_egress_args(args: EgressCliArgs) -> ExitCode {
-    let network_mode = if args.isolated {
-        NetworkMode::Isolated
-    } else {
-        args.network_mode
-    };
-    run_egress_command(
-        &EgressEvalOptions {
-            component: EgressComponent::Endpoint,
-            network_mode,
-            state_dir: args.state_dir,
-            allow_patterns: args.allow,
-            mirrors: args.mirrors,
-            update_sources: args.update_sources,
-            server_origin: args.server,
-            export_sinks: args.sinks,
-            updates_enabled: args.updates == UpdatesPolicyArg::Enabled,
-        },
-        args.json,
-    )
+    let json = args.json;
+    match resolve_cli_egress_options(args) {
+        Ok(opts) => run_egress_command(&opts, json),
+        Err(err) => print_egress_error(&err, json),
+    }
 }
 
 pub fn run_egress_command(opts: &EgressEvalOptions, json: bool) -> ExitCode {
@@ -174,21 +179,23 @@ pub fn run_egress_command(opts: &EgressEvalOptions, json: bool) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(err) => {
-            if json {
-                let err_doc = serde_json::json!({
-                    "apiVersion": "grdr.cli.v1alpha1",
-                    "type": "egress.error",
-                    "error_code": CODE_CFG_ISOLATED_EGRESS_REJECTED,
-                    "message": err.to_string(),
-                });
-                println!("{err_doc}");
-            } else {
-                eprintln!("{err}");
-            }
-            ExitCode::FAILURE
-        }
+        Err(err) => print_egress_error(&err, json),
     }
+}
+
+fn print_egress_error(err: &EgressError, json: bool) -> ExitCode {
+    if json {
+        let err_doc = serde_json::json!({
+            "apiVersion": "grdr.cli.v1alpha1",
+            "type": "egress.error",
+            "error_code": err.code(),
+            "message": err.to_string(),
+        });
+        println!("{err_doc}");
+    } else {
+        eprintln!("{err}");
+    }
+    ExitCode::FAILURE
 }
 
 pub fn evaluate_egress(opts: &EgressEvalOptions) -> Result<EgressReport, EgressError> {
@@ -254,6 +261,41 @@ pub fn evaluate_egress(opts: &EgressEvalOptions) -> Result<EgressReport, EgressE
         }
     }
 
+    for (purpose, config_key, maybe_origin) in [
+        (
+            EgressPurpose::Docs,
+            "endpoints.docs_origin",
+            opts.endpoints.docs_origin.as_deref(),
+        ),
+        (
+            EgressPurpose::Status,
+            "endpoints.status_origin",
+            opts.endpoints.status_origin.as_deref(),
+        ),
+        (
+            EgressPurpose::Enrol,
+            "endpoints.enrol_origin",
+            opts.endpoints.enrol_origin.as_deref(),
+        ),
+        (
+            EgressPurpose::Telemetry,
+            "endpoints.telemetry_origin",
+            opts.endpoints.telemetry_origin.as_deref(),
+        ),
+    ] {
+        if let Some(origin) = maybe_origin {
+            let (host, port) = parse_endpoint_host_port(origin)?;
+            check_destination_allowed(opts.network_mode, &allow_patterns, &host, config_key)?;
+            destinations.push(EgressDestination {
+                destination: host,
+                port,
+                purpose,
+                config_key: config_key.into(),
+                component: opts.component,
+            });
+        }
+    }
+
     for mirror in &opts.mirrors {
         let (host, port) = parse_endpoint_host_port(mirror)?;
         check_destination_allowed(opts.network_mode, &allow_patterns, &host, "updates.mirrors")?;
@@ -312,271 +354,6 @@ pub fn check_destination_allowed(
     })
 }
 
-pub fn parse_endpoint_host_port(raw: &str) -> Result<(String, u16), EgressError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c.is_ascii_control() || c.is_ascii_whitespace())
-        || trimmed.contains('\\')
-    {
-        return Err(EgressError::MalformedDestination(raw.to_owned()));
-    }
-
-    let (default_port, after_scheme) = if let Some(rest) = trimmed.strip_prefix("https://") {
-        (443_u16, rest)
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        (80_u16, rest)
-    } else if trimmed.contains("://") {
-        return Err(EgressError::MalformedDestination(raw.to_owned()));
-    } else {
-        (443_u16, trimmed)
-    };
-
-    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') || authority.contains('%') {
-        return Err(EgressError::MalformedDestination(raw.to_owned()));
-    }
-
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((ip_part, rest)) = after_open.split_once(']') else {
-            return Err(EgressError::MalformedDestination(raw.to_owned()));
-        };
-        let ip: Ipv6Addr = ip_part
-            .parse()
-            .map_err(|_| EgressError::MalformedDestination(raw.to_owned()))?;
-        let port = parse_optional_port(rest, default_port)?;
-        return Ok((ip.to_string(), port));
-    }
-
-    let (host, port) = if let Some((h, p_str)) = authority.rsplit_once(':') {
-        let p = p_str
-            .parse::<u16>()
-            .map_err(|_| EgressError::MalformedDestination(raw.to_owned()))?;
-        (h, p)
-    } else {
-        (authority, default_port)
-    };
-
-    let normalized = normalize_and_validate_host(host)
-        .ok_or_else(|| EgressError::MalformedDestination(raw.to_owned()))?;
-    Ok((normalized, port))
-}
-
-pub fn unwrap_embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
-    if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
-        return Some(v4);
-    }
-    let [s0, s1, s2, s3, s4, s5, s6, s7] = v6.segments();
-    // NAT64 well-known prefix 64:ff9b::/96 -> embedded IPv4 in low 32 bits.
-    if s0 == 0x0064 && s1 == 0xff9b && [s2, s3, s4, s5] == [0, 0, 0, 0] {
-        let [a, b] = s6.to_be_bytes();
-        let [c, d] = s7.to_be_bytes();
-        return Some(Ipv4Addr::new(a, b, c, d));
-    }
-    // 6to4 2002::/16 -> embedded IPv4 in segments 1..=2.
-    if s0 == 0x2002 {
-        let [a, b] = s1.to_be_bytes();
-        let [c, d] = s2.to_be_bytes();
-        return Some(Ipv4Addr::new(a, b, c, d));
-    }
-    None
-}
-
-fn normalize_and_validate_host(raw_host: &str) -> Option<String> {
-    let trimmed = raw_host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if trimmed.is_empty() || trimmed.contains(':') || trimmed.len() > 253 {
-        return None;
-    }
-    if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
-        return Some(ip.to_string());
-    }
-    if looks_like_non_canonical_ip_literal(&trimmed) {
-        return None;
-    }
-    for label in trimmed.split('.') {
-        if label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return None;
-        }
-    }
-    Some(trimmed)
-}
-
-fn looks_like_non_canonical_ip_literal(host: &str) -> bool {
-    let labels: Vec<&str> = host.split('.').collect();
-    if labels.is_empty() || labels.len() > 4 {
-        return false;
-    }
-    let all_numeric_forms = labels.iter().all(|seg| {
-        if let Some(hex) = seg.strip_prefix("0x") {
-            !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
-        } else {
-            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit())
-        }
-    });
-    if all_numeric_forms {
-        return true;
-    }
-    labels
-        .last()
-        .is_some_and(|tld| !tld.is_empty() && tld.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn parse_optional_port(rest: &str, default_port: u16) -> Result<u16, EgressError> {
-    if rest.is_empty() {
-        return Ok(default_port);
-    }
-    let Some(p_str) = rest.strip_prefix(':') else {
-        return Err(EgressError::MalformedDestination(rest.to_owned()));
-    };
-    p_str
-        .parse::<u16>()
-        .map_err(|_| EgressError::MalformedDestination(rest.to_owned()))
-}
-
-fn host_matches_allow_patterns(host: &str, patterns: &[String]) -> bool {
-    let norm_host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    let is_valid_ip = norm_host.parse::<IpAddr>().is_ok();
-    if !is_valid_ip && normalize_and_validate_host(&norm_host).is_none() {
-        return false;
-    }
-
-    for raw_pat in patterns {
-        let pat = raw_pat.trim().trim_end_matches('.').to_ascii_lowercase();
-        if pat.is_empty() {
-            continue;
-        }
-        if let Some((net_ip, prefix)) = parse_cidr(&pat)
-            && let Ok(host_ip) = norm_host.parse::<IpAddr>()
-            && ip_in_cidr(host_ip, net_ip, prefix)
-        {
-            return true;
-        }
-        if pat == norm_host {
-            return true;
-        }
-        if let Some(suffix_body) = pat.strip_prefix("*.") {
-            let dotted = format!(".{suffix_body}");
-            if norm_host.ends_with(&dotted) {
-                return true;
-            }
-        } else if pat.starts_with('.') && norm_host.ends_with(&pat) {
-            return true;
-        }
-    }
-    false
-}
-
-fn parse_cidr(raw: &str) -> Option<(IpAddr, u8)> {
-    let (ip_str, mask_str) = raw.split_once('/')?;
-    let ip: IpAddr = ip_str.parse().ok()?;
-    let prefix: u8 = mask_str.parse().ok()?;
-    let max_bits = match ip {
-        IpAddr::V4(_) => 32,
-        IpAddr::V6(_) => 128,
-    };
-    if prefix > max_bits {
-        return None;
-    }
-    Some((ip, prefix))
-}
-
-fn ip_in_cidr(host: IpAddr, network: IpAddr, prefix: u8) -> bool {
-    match (host, network) {
-        (IpAddr::V4(h), IpAddr::V4(n)) => v4_in_cidr(h, n, prefix),
-        (IpAddr::V6(h), IpAddr::V4(n)) => {
-            unwrap_embedded_ipv4(h).is_some_and(|v4| v4_in_cidr(v4, n, prefix))
-        }
-        (IpAddr::V6(h), IpAddr::V6(n)) => {
-            if prefix == 0 {
-                return true;
-            }
-            let mask = u128::MAX
-                .checked_shl(u32::from(128_u8.saturating_sub(prefix)))
-                .unwrap_or(0);
-            (ipv6_to_u128(h) & mask) == (ipv6_to_u128(n) & mask)
-        }
-        _ => false,
-    }
-}
-
-fn v4_in_cidr(h: Ipv4Addr, n: Ipv4Addr, prefix: u8) -> bool {
-    if prefix == 0 {
-        return true;
-    }
-    let mask = u32::MAX
-        .checked_shl(u32::from(32_u8.saturating_sub(prefix)))
-        .unwrap_or(0);
-    (ipv4_to_u32(h) & mask) == (ipv4_to_u32(n) & mask)
-}
-
-fn ipv4_to_u32(ip: Ipv4Addr) -> u32 {
-    u32::from_be_bytes(ip.octets())
-}
-
-fn ipv6_to_u128(ip: Ipv6Addr) -> u128 {
-    u128::from_be_bytes(ip.octets())
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn isolated_mode_drops_defaults_and_enforces_allow_list() {
-        let missing_base = std::env::temp_dir().join(format!(
-            "grdr-egress-test-{}-nonexistent",
-            std::process::id()
-        ));
-        let isolated_empty = evaluate_egress(&EgressEvalOptions {
-            component: EgressComponent::Endpoint,
-            network_mode: NetworkMode::Isolated,
-            state_dir: Some(missing_base.join("case-empty")),
-            allow_patterns: vec![],
-            mirrors: vec![],
-            update_sources: vec![],
-            server_origin: None,
-            export_sinks: vec![],
-            updates_enabled: true,
-        })
-        .unwrap();
-        assert!(isolated_empty.destinations.is_empty());
-
-        let rejected = evaluate_egress(&EgressEvalOptions {
-            component: EgressComponent::Server,
-            network_mode: NetworkMode::Isolated,
-            state_dir: Some(missing_base.join("case-rejected")),
-            allow_patterns: vec![".airgap.test".into()],
-            mirrors: vec![],
-            update_sources: vec![],
-            server_origin: None,
-            export_sinks: vec!["https://siem.outside.example/ingest".into()],
-            updates_enabled: false,
-        });
-        assert!(matches!(
-            rejected,
-            Err(EgressError::OutsideIsolatedAllowList { .. })
-        ));
-
-        let allowed = evaluate_egress(&EgressEvalOptions {
-            component: EgressComponent::Server,
-            network_mode: NetworkMode::Isolated,
-            state_dir: Some(missing_base.join("case-allowed")),
-            allow_patterns: vec![".airgap.test".into(), "10.77.0.0/16".into()],
-            mirrors: vec!["https://mirror.airgap.test:8443".into()],
-            update_sources: vec![],
-            server_origin: None,
-            export_sinks: vec!["https://10.77.2.15:9000".into()],
-            updates_enabled: false,
-        })
-        .unwrap();
-        assert_eq!(allowed.destinations.len(), 2);
-    }
-}
+#[path = "egress_tests.rs"]
+mod tests;
