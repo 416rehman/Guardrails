@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use super::blobs::{BlobDir, io_error};
 use super::clone::populate_session_start_blobs;
 use super::error::{BaselineError, redact_id};
-use super::fs_safety::{open_store_lock, verify_dir_nofollow, verify_root_dir};
+use super::fs_safety::{open_staging_lock, open_store_lock, verify_dir_nofollow, verify_root_dir};
 use super::git_dirty::git_unrecoverable_keys;
 use super::paths::path_key;
 use super::records::{BaselineCopyStrategy, Header, Lifecycle, Manifest, PruneReport};
@@ -150,6 +150,13 @@ impl WorkspaceBaselineStore {
         let snapshot_dir = self.snapshot_path(&snapshot_id)?;
         let staging_dir = self.dir.join(format!("{STAGING_PREFIX}{snapshot_id}"));
         ensure_private_dir_all(&staging_dir).map_err(BaselineError::Io)?;
+        let staging_lock = match open_staging_lock(&staging_dir) {
+            Ok(lock) => lock,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err);
+            }
+        };
         let init_res = (|| -> Result<(Header, u64), BaselineError> {
             for sub in [CAPTURES_DIR, BLOBS_DIR, RESTORES_DIR] {
                 let sub_path = staging_dir.join(sub);
@@ -197,11 +204,19 @@ impl WorkspaceBaselineStore {
         let (header, initial_bytes) = match init_res {
             Ok(done) => done,
             Err(err) => {
+                drop(staging_lock);
                 let _ = fs::remove_dir_all(&staging_dir);
                 return Err(err);
             }
         };
-        let mut guard = self.lock_store()?;
+        let mut guard = match self.lock_store() {
+            Ok(guard) => guard,
+            Err(err) => {
+                drop(staging_lock);
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err);
+            }
+        };
         let publish_res = (|| -> Result<(), BaselineError> {
             self.adopt_recording(&mut guard.index, session_id)?;
             if let Some(existing) = guard.index.recording_id(session_id) {
@@ -211,6 +226,13 @@ impl WorkspaceBaselineStore {
                 let report = self.prune_locked(&mut guard.index, super::freeze::now_ms())?;
                 guard.index.record_prune(report);
                 self.ensure_snapshot_dir_capacity()?;
+            }
+            drop(staging_lock);
+            let lock_path = staging_dir.join(super::fs_safety::STAGING_LOCK_FILE);
+            match fs::remove_file(&lock_path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(io_error("remove staging lock", &lock_path, &err)),
             }
             fs::rename(&staging_dir, &snapshot_dir)
                 .map_err(|err| io_error("publish", &snapshot_dir, &err))?;

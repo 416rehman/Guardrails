@@ -223,28 +223,32 @@ fn drive_root_of(path: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-pub(super) fn resolve_trusted_git() -> Option<PathBuf> {
+pub(super) fn is_trusted_root_binary(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let (Ok(parent_meta), Ok(meta)) = (fs::symlink_metadata(parent), fs::symlink_metadata(path))
+    else {
+        return false;
+    };
+    let parent_safe = !is_symlink_or_reparse(&parent_meta)
+        && parent_meta.is_dir()
+        && parent_meta.uid() == 0
+        && (parent_meta.mode() & 0o022) == 0;
+    let bin_safe = !is_symlink_or_reparse(&meta)
+        && meta.is_file()
+        && meta.uid() == 0
+        && (meta.mode() & 0o022) == 0
+        && (meta.mode() & 0o111) != 0;
+    parent_safe && bin_safe
+}
+
+#[cfg(unix)]
+pub(super) fn resolve_trusted_git() -> Option<PathBuf> {
     for candidate in ["/usr/bin/git", "/bin/git"] {
         let path = Path::new(candidate);
-        let Some(parent) = path.parent() else {
-            continue;
-        };
-        let (Ok(parent_meta), Ok(meta)) =
-            (fs::symlink_metadata(parent), fs::symlink_metadata(path))
-        else {
-            continue;
-        };
-        let parent_safe = !is_symlink_or_reparse(&parent_meta)
-            && parent_meta.is_dir()
-            && parent_meta.uid() == 0
-            && (parent_meta.mode() & 0o022) == 0;
-        let bin_safe = !is_symlink_or_reparse(&meta)
-            && meta.is_file()
-            && meta.uid() == 0
-            && (meta.mode() & 0o022) == 0
-            && (meta.mode() & 0o111) != 0;
-        if parent_safe && bin_safe {
+        if is_trusted_root_binary(path) {
             return Some(path.to_path_buf());
         }
     }
@@ -281,6 +285,14 @@ pub(super) fn resolve_trusted_git() -> Option<PathBuf> {
 }
 
 pub(super) fn inspect_git_marker(root: &Path, git_bin: Option<&Path>) -> GitMarker {
+    #[cfg(unix)]
+    let root_uid = {
+        use std::os::unix::fs::MetadataExt;
+        match fs::symlink_metadata(root) {
+            Ok(meta) => meta.uid(),
+            Err(_) => return GitMarker::Unsafe,
+        }
+    };
     let mut current = Some(root);
     let mut steps: usize = 0;
     while let Some(dir) = current {
@@ -288,12 +300,31 @@ pub(super) fn inspect_git_marker(root: &Path, git_bin: Option<&Path>) -> GitMark
         if steps > MAX_SCAN_DEPTH {
             return GitMarker::Unsafe;
         }
+        let is_ancestor = dir != root;
+        #[cfg(unix)]
+        if is_ancestor {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(dir_meta) = fs::symlink_metadata(dir) else {
+                return GitMarker::Unsafe;
+            };
+            if should_stop_ancestor_walk(dir_meta.mode()) {
+                return GitMarker::None;
+            }
+        }
         let candidate = dir.join(".git");
         match fs::symlink_metadata(&candidate) {
             Ok(meta) => {
                 if is_symlink_or_reparse(&meta) || !meta.is_dir() {
                     return GitMarker::Unsafe;
                 }
+                #[cfg(unix)]
+                if is_ancestor {
+                    use std::os::unix::fs::MetadataExt;
+                    if !is_trusted_ancestor_owner(meta.uid(), root_uid) {
+                        return GitMarker::Unsafe;
+                    }
+                }
+                let _ = is_ancestor;
                 return match inspect_git_dir(&candidate, git_bin) {
                     GitMarker::Repo { .. } => GitMarker::Repo {
                         top_level: dir.to_path_buf(),
@@ -308,6 +339,16 @@ pub(super) fn inspect_git_marker(root: &Path, git_bin: Option<&Path>) -> GitMark
         }
     }
     GitMarker::None
+}
+
+#[cfg(any(unix, test))]
+fn should_stop_ancestor_walk(mode: u32) -> bool {
+    (mode & 0o002) != 0
+}
+
+#[cfg(any(unix, test))]
+fn is_trusted_ancestor_owner(git_uid: u32, root_uid: u32) -> bool {
+    git_uid == 0 || git_uid == root_uid
 }
 
 fn inspect_git_dir(git_dir: &Path, git_bin: Option<&Path>) -> GitMarker {
@@ -484,5 +525,35 @@ mod tests {
                 .any(|(k, v)| *k == "GIT_NO_LAZY_FETCH" && *v == Some("1".as_ref()))
         );
         assert!(!envs.iter().any(|(k, _)| *k == "PATH"));
+    }
+
+    #[test]
+    fn ancestor_walk_stops_at_world_writable_dir_and_checks_owner() {
+        assert!(should_stop_ancestor_walk(0o1777));
+        assert!(should_stop_ancestor_walk(0o0777));
+        assert!(!should_stop_ancestor_walk(0o0755));
+        assert!(!should_stop_ancestor_walk(0o0700));
+        assert!(is_trusted_ancestor_owner(0, 1000));
+        assert!(is_trusted_ancestor_owner(1000, 1000));
+        assert!(!is_trusted_ancestor_owner(1001, 1000));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspect_git_marker_stops_before_world_writable_parent() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("grdr-wb-anc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let ws = base.join("ws");
+        assert!(fs::create_dir_all(base.join(".git").join("objects")).is_ok());
+        assert!(fs::write(base.join(".git").join("HEAD"), b"ref: refs/heads/main\n").is_ok());
+        assert!(fs::create_dir_all(&ws).is_ok());
+        assert!(fs::set_permissions(&base, fs::Permissions::from_mode(0o1777)).is_ok());
+        let git_bin = resolve_trusted_git();
+        assert!(matches!(
+            inspect_git_marker(&ws, git_bin.as_deref()),
+            GitMarker::None
+        ));
+        let _ = fs::remove_dir_all(&base);
     }
 }

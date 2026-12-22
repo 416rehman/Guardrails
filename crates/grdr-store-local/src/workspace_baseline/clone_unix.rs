@@ -27,6 +27,8 @@ const DISALLOWED_BSD_FLAGS: u32 =
 const MAX_XATTR_LIST_BYTES: usize = 65_536;
 #[cfg(target_os = "macos")]
 const MAX_XATTR_COUNT: usize = 256;
+#[cfg(target_os = "macos")]
+const ALLOW_UNREMOVABLE_XATTRS: &[&[u8]] = &[b"com.apple.provenance"];
 
 enum CloneAttempt {
     Cloned { already_existed: bool },
@@ -184,14 +186,18 @@ pub(super) fn try_clone_workspace(
 }
 
 fn is_clone_unsupported_errno(err: rustix::io::Errno) -> bool {
-    matches!(
-        err,
-        rustix::io::Errno::OPNOTSUPP
-            | rustix::io::Errno::NOTSUP
-            | rustix::io::Errno::XDEV
-            | rustix::io::Errno::INVAL
-            | rustix::io::Errno::NOSYS
-    )
+    if err == rustix::io::Errno::OPNOTSUPP
+        || err == rustix::io::Errno::XDEV
+        || err == rustix::io::Errno::INVAL
+        || err == rustix::io::Errno::NOSYS
+    {
+        return true;
+    }
+    #[cfg(not(target_os = "linux"))]
+    if err == rustix::io::Errno::NOTSUP {
+        return true;
+    }
+    false
 }
 
 fn verify_cloned_digest(
@@ -385,6 +391,7 @@ fn strip_xattrs(file: &fs::File) -> bool {
         }
         match rustix::fs::fremovexattr(file, name) {
             Ok(()) | Err(rustix::io::Errno::NOATTR) => {}
+            Err(rustix::io::Errno::PERM) if ALLOW_UNREMOVABLE_XATTRS.contains(&name) => {}
             Err(_) => return false,
         }
     }

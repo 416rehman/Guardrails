@@ -155,16 +155,7 @@ fn terminate_child(child: &mut Child) {
     let pid = child.id();
     #[cfg(windows)]
     {
-        use std::path::PathBuf;
-
-        use crate::fs_hardening::ensure_ancestors_safe;
-        let taskkill = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .map(|root| root.join("System32").join("taskkill.exe"))
-            .filter(|path| ensure_ancestors_safe(path).is_ok())
-            .and_then(|candidate| fs::canonicalize(candidate).ok());
-        if let Some(exe) = taskkill {
+        if let Some(exe) = resolve_trusted_taskkill() {
             let _ = Command::new(exe)
                 .env_clear()
                 .args(["/F", "/T", "/PID", &pid.to_string()])
@@ -176,16 +167,63 @@ fn terminate_child(child: &mut Child) {
     }
     #[cfg(unix)]
     {
-        let _ = Command::new("/bin/kill")
-            .env_clear()
-            .args(["-KILL", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let kill_bin = std::path::Path::new("/bin/kill");
+        if super::git_safety::is_trusted_root_binary(kill_bin) {
+            let _ = Command::new(kill_bin)
+                .env_clear()
+                .args(["-KILL", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn resolve_trusted_taskkill() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+
+    use crate::fs_hardening::{ensure_ancestors_safe, is_symlink_or_reparse};
+
+    let mut candidates = vec![PathBuf::from(r"C:\Windows\System32\taskkill.exe")];
+    if let Some(root) = std::env::var_os("SystemRoot").map(PathBuf::from)
+        && is_trusted_windows_root(&root)
+    {
+        let candidate = root.join("System32").join("taskkill.exe");
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+        }
+    }
+    for candidate in candidates {
+        if ensure_ancestors_safe(&candidate).is_err() {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if !is_symlink_or_reparse(&meta) && meta.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+fn is_trusted_windows_root(root: &std::path::Path) -> bool {
+    let Some(text) = root.to_str() else {
+        return false;
+    };
+    let trimmed = text.trim_end_matches(['\\', '/']);
+    let bytes = trimmed.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && bytes.get(2) == Some(&b'\\')
+        && trimmed
+            .get(3..)
+            .is_some_and(|leaf| leaf.eq_ignore_ascii_case("Windows"))
 }
 
 fn read_stream_bounded<R: Read, S: FieldSink>(
@@ -235,5 +273,15 @@ mod tests {
     fn stream_reader_rejects_oversized_field_without_nul() {
         let mut reader = StreamReader::new(CountSink(0), 1_024, 16);
         assert!(!reader.push_chunk(&[b'a'; 17]));
+    }
+
+    #[test]
+    fn trusted_windows_root_rejects_untrusted_system_root() {
+        use std::path::Path;
+        assert!(is_trusted_windows_root(Path::new(r"C:\Windows")));
+        assert!(is_trusted_windows_root(Path::new(r"D:\windows\")));
+        assert!(!is_trusted_windows_root(Path::new(r"C:\Temp\Windows")));
+        assert!(!is_trusted_windows_root(Path::new(r"\\evil\Windows")));
+        assert!(!is_trusted_windows_root(Path::new(r"C:\")));
     }
 }

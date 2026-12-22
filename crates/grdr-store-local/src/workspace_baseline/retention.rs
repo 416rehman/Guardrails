@@ -12,6 +12,7 @@ use std::time::UNIX_EPOCH;
 
 use super::blobs::io_error;
 use super::error::BaselineError;
+use super::fs_safety::{STAGING_LOCK_FILE, is_staging_dir_locked};
 use super::records::{Lifecycle, PruneReport};
 use super::scan::MAX_SCAN_DEPTH;
 use super::session_index::{MAX_SNAPSHOT_DIRS_SCAN, SessionIndex};
@@ -209,6 +210,9 @@ impl WorkspaceBaselineStore {
         if i128::from(now_ms).saturating_sub(i128::from(modified_ms)) < i128::from(max_age_ms) {
             return Ok(false);
         }
+        if is_staging_dir_locked(path)? {
+            return Ok(false);
+        }
         fs::remove_dir_all(path).map_err(|err| io_error("remove staging", path, &err))?;
         sync_parent_dir(path).map_err(BaselineError::Io)?;
         Ok(true)
@@ -277,6 +281,9 @@ pub(super) fn dir_size_nofollow(root: &Path, remaining_entries: &mut u64) -> (u6
                 had_error = true;
                 continue;
             };
+            if entry.file_name() == STAGING_LOCK_FILE {
+                continue;
+            }
             let path = entry.path();
             let meta = match fs::symlink_metadata(&path) {
                 Ok(meta) => meta,

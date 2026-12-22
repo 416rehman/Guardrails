@@ -608,3 +608,36 @@ fn capture_fails_closed_when_baseline_blob_missing_for_modified_or_deleted_file(
     ));
     Ok(())
 }
+
+#[test]
+fn prune_skips_locked_stale_staging_dir_and_removes_when_unlocked() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut cfg = limits()?;
+    cfg.staging_max_age_secs = 60;
+    let store = sandbox.store_with(cfg)?;
+    let staging = sandbox
+        .store_dir()
+        .join(".staging-wb_00000000000000000000000000000003");
+    fs::create_dir_all(&staging)?;
+    let lock_path = staging.join(".staging.lock");
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    lock_file.lock()?;
+
+    let future_ms = jiff::Timestamp::now()
+        .as_millisecond()
+        .saturating_add(120_000);
+    let skipped = store.prune(future_ms)?;
+    assert_eq!(skipped.removed_staging, 0);
+    assert!(staging.exists());
+
+    drop(lock_file);
+    let swept = store.prune(future_ms)?;
+    assert_eq!(swept.removed_staging, 1);
+    assert!(!staging.exists());
+    Ok(())
+}
