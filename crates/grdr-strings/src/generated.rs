@@ -396,6 +396,21 @@ pub enum MessageKey {
     UiGrantScoped,
     UiGrantSession,
     UiGrantUntilSessionEnd,
+    UiLensIssueBadLinkValue,
+    UiLensIssueBareLiteral,
+    UiLensIssueContentField,
+    UiLensIssueExpectsBool,
+    UiLensIssueExpectsChoice,
+    UiLensIssueExpectsNumber,
+    UiLensIssueExpectsTime,
+    UiLensIssueInvalidChoice,
+    UiLensIssueSyntax,
+    UiLensIssueTooDeep,
+    UiLensIssueTooLong,
+    UiLensIssueTooManyTerms,
+    UiLensIssueUnavailable,
+    UiLensIssueUnknownField,
+    UiLensIssueUnknownFieldSuggest,
     UiModelBannerDegraded,
     UiModelBannerEmpty,
     UiModelBannerError,
@@ -2041,6 +2056,21 @@ impl MessageKey {
             Self::UiGrantScoped => "ui.grant.scoped",
             Self::UiGrantSession => "ui.grant.session",
             Self::UiGrantUntilSessionEnd => "ui.grant.until_session_end",
+            Self::UiLensIssueBadLinkValue => "ui.lens.issue.bad_link_value",
+            Self::UiLensIssueBareLiteral => "ui.lens.issue.bare_literal",
+            Self::UiLensIssueContentField => "ui.lens.issue.content_field",
+            Self::UiLensIssueExpectsBool => "ui.lens.issue.expects_bool",
+            Self::UiLensIssueExpectsChoice => "ui.lens.issue.expects_choice",
+            Self::UiLensIssueExpectsNumber => "ui.lens.issue.expects_number",
+            Self::UiLensIssueExpectsTime => "ui.lens.issue.expects_time",
+            Self::UiLensIssueInvalidChoice => "ui.lens.issue.invalid_choice",
+            Self::UiLensIssueSyntax => "ui.lens.issue.syntax",
+            Self::UiLensIssueTooDeep => "ui.lens.issue.too_deep",
+            Self::UiLensIssueTooLong => "ui.lens.issue.too_long",
+            Self::UiLensIssueTooManyTerms => "ui.lens.issue.too_many_terms",
+            Self::UiLensIssueUnavailable => "ui.lens.issue.unavailable",
+            Self::UiLensIssueUnknownField => "ui.lens.issue.unknown_field",
+            Self::UiLensIssueUnknownFieldSuggest => "ui.lens.issue.unknown_field_suggest",
             Self::UiModelBannerDegraded => "ui.model.banner_degraded",
             Self::UiModelBannerEmpty => "ui.model.banner_empty",
             Self::UiModelBannerError => "ui.model.banner_error",
@@ -2650,6 +2680,51 @@ impl MessageKey {
             Self::UiGrantScoped => "Scoped",
             Self::UiGrantSession => "Session",
             Self::UiGrantUntilSessionEnd => "Until the session ends",
+            Self::UiLensIssueBadLinkValue => {
+                ".input {$key :string}\n.input {$value :string}\n{{This link has an invalid `{$key}` value: `{$value}`.}}"
+            }
+            Self::UiLensIssueBareLiteral => {
+                ".input {$literal :string}\n{{`{$literal}` is not a filter. Write a field, an operator and a value.}}"
+            }
+            Self::UiLensIssueContentField => {
+                ".input {$field :string}\n{{`{$field}` holds captured content and cannot be filtered here. Search content in Hunt, under a content grant.}}"
+            }
+            Self::UiLensIssueExpectsBool => {
+                ".input {$field :string}\n{{`{$field}` takes true or false, with = or !=.}}"
+            }
+            Self::UiLensIssueExpectsChoice => {
+                ".input {$field :string}\n{{`{$field}` takes one of its listed values, with = or !=.}}"
+            }
+            Self::UiLensIssueExpectsNumber => {
+                ".input {$field :string}\n{{`{$field}` takes a whole number.}}"
+            }
+            Self::UiLensIssueExpectsTime => {
+                ".input {$field :string}\n{{`{$field}` takes a UTC time such as 2026-12-05T09:00:00Z.}}"
+            }
+            Self::UiLensIssueInvalidChoice => {
+                ".input {$field :string}\n.input {$value :string}\n.input {$accepted :string}\n{{`{$value}` is not a value of `{$field}`. Use one of: {$accepted}.}}"
+            }
+            Self::UiLensIssueSyntax => {
+                "This filter is not finished. Check the quotes, brackets and operators."
+            }
+            Self::UiLensIssueTooDeep => {
+                ".input {$max :string}\n{{Brackets and NOT can nest at most {$max} levels.}}"
+            }
+            Self::UiLensIssueTooLong => {
+                ".input {$max :string}\n{{A filter can hold at most {$max} characters.}}"
+            }
+            Self::UiLensIssueTooManyTerms => {
+                ".input {$max :string}\n{{A filter can hold at most {$max} comparisons.}}"
+            }
+            Self::UiLensIssueUnavailable => {
+                "The filter checker could not start, so this filter was not checked."
+            }
+            Self::UiLensIssueUnknownField => {
+                ".input {$field :string}\n{{Unknown field `{$field}`.}}"
+            }
+            Self::UiLensIssueUnknownFieldSuggest => {
+                ".input {$field :string}\n.input {$suggestion :string}\n{{Unknown field `{$field}`. Did you mean `{$suggestion}`?}}"
+            }
             Self::UiModelBannerDegraded => "Protection is degraded. Check health conditions.",
             Self::UiModelBannerEmpty => "Connected. No agent actions recorded yet.",
             Self::UiModelBannerError => "Could not read the service status. Run diagnostics.",
@@ -4500,6 +4575,51 @@ pub fn english_by_id(token_id: &str) -> Option<&'static str> {
         "ui.grant.scoped" => Some("Scoped"),
         "ui.grant.session" => Some("Session"),
         "ui.grant.until_session_end" => Some("Until the session ends"),
+        "ui.lens.issue.bad_link_value" => Some(
+            ".input {$key :string}\n.input {$value :string}\n{{This link has an invalid `{$key}` value: `{$value}`.}}",
+        ),
+        "ui.lens.issue.bare_literal" => Some(
+            ".input {$literal :string}\n{{`{$literal}` is not a filter. Write a field, an operator and a value.}}",
+        ),
+        "ui.lens.issue.content_field" => Some(
+            ".input {$field :string}\n{{`{$field}` holds captured content and cannot be filtered here. Search content in Hunt, under a content grant.}}",
+        ),
+        "ui.lens.issue.expects_bool" => {
+            Some(".input {$field :string}\n{{`{$field}` takes true or false, with = or !=.}}")
+        }
+        "ui.lens.issue.expects_choice" => Some(
+            ".input {$field :string}\n{{`{$field}` takes one of its listed values, with = or !=.}}",
+        ),
+        "ui.lens.issue.expects_number" => {
+            Some(".input {$field :string}\n{{`{$field}` takes a whole number.}}")
+        }
+        "ui.lens.issue.expects_time" => Some(
+            ".input {$field :string}\n{{`{$field}` takes a UTC time such as 2026-12-05T09:00:00Z.}}",
+        ),
+        "ui.lens.issue.invalid_choice" => Some(
+            ".input {$field :string}\n.input {$value :string}\n.input {$accepted :string}\n{{`{$value}` is not a value of `{$field}`. Use one of: {$accepted}.}}",
+        ),
+        "ui.lens.issue.syntax" => {
+            Some("This filter is not finished. Check the quotes, brackets and operators.")
+        }
+        "ui.lens.issue.too_deep" => {
+            Some(".input {$max :string}\n{{Brackets and NOT can nest at most {$max} levels.}}")
+        }
+        "ui.lens.issue.too_long" => {
+            Some(".input {$max :string}\n{{A filter can hold at most {$max} characters.}}")
+        }
+        "ui.lens.issue.too_many_terms" => {
+            Some(".input {$max :string}\n{{A filter can hold at most {$max} comparisons.}}")
+        }
+        "ui.lens.issue.unavailable" => {
+            Some("The filter checker could not start, so this filter was not checked.")
+        }
+        "ui.lens.issue.unknown_field" => {
+            Some(".input {$field :string}\n{{Unknown field `{$field}`.}}")
+        }
+        "ui.lens.issue.unknown_field_suggest" => Some(
+            ".input {$field :string}\n.input {$suggestion :string}\n{{Unknown field `{$field}`. Did you mean `{$suggestion}`?}}",
+        ),
         "ui.model.banner_degraded" => Some("Protection is degraded. Check health conditions."),
         "ui.model.banner_empty" => Some("Connected. No agent actions recorded yet."),
         "ui.model.banner_error" => Some("Could not read the service status. Run diagnostics."),
