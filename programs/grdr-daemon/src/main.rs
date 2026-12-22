@@ -37,6 +37,7 @@ mod enrol_join;
 mod enrol_settle;
 mod enrol_shed;
 mod enrolment_record;
+mod fleet_root;
 mod fleet_trust;
 mod floor_compiler;
 #[cfg(test)]
