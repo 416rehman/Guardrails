@@ -56,10 +56,15 @@ pub(crate) fn merge_cedar_with_session(
         content_sha256,
     );
 
-    if matches!(
+    let is_search_tool = attempt
+        .attributes
+        .get("search.tool")
+        .is_some_and(|v| v == "true");
+    if (matches!(
         attempt.action_class,
         ActionClass::Exec | ActionClass::Elevate
-    ) && command_status == CommandParseStatus::Unresolved
+    ) || (attempt.action_class == ActionClass::FileRead && is_search_tool))
+        && command_status == CommandParseStatus::Unresolved
     {
         let opaque = opaque_command_escalation();
         let take_opaque = sess_esc

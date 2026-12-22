@@ -5,9 +5,10 @@
 
 use crate::analyze::cmd_wrappers_cmd::{has_cmd_caret_outside_quotes, has_win_backslash_path};
 use crate::analyze::cmd_wrappers_extract::{
-    extract_attached_cmd_c, extract_cmd_c_script, extract_env_split_string, extract_head_cmd,
-    extract_posix_c_script, extract_ps_c_script, has_cmd_c_invocation, is_assign_token,
-    join_quoted_tokens, skip_options,
+    extract_attached_cmd_c, extract_cmd_c_script, extract_env_split_string,
+    extract_fd_exec_invocations, extract_head_cmd, extract_posix_c_script, extract_ps_c_script,
+    has_cmd_c_invocation, is_assign_token, is_find_one_arg_predicate, join_quoted_tokens,
+    skip_options,
 };
 use crate::analyze::types::{LimitKind, ShellDialect, Span, UnresolvedKind, UnresolvedReason};
 
@@ -193,6 +194,7 @@ pub(crate) fn extract_wrapper_invocations(argv: &[String]) -> Vec<(ShellDialect,
             }
         }
         "find" => extract_find_exec_invocations(unwrapped),
+        "fd" | "fdfind" => extract_fd_exec_invocations(unwrapped),
         _ => Vec::new(),
     }
 }
@@ -236,57 +238,6 @@ fn extract_find_exec_invocations(unwrapped: &[String]) -> Vec<(ShellDialect, Str
         idx = idx.saturating_add(1);
     }
     out
-}
-
-fn is_find_one_arg_predicate(tok: &str) -> bool {
-    matches!(
-        tok,
-        "-D" | "-f"
-            | "-maxdepth"
-            | "-mindepth"
-            | "-name"
-            | "-iname"
-            | "-lname"
-            | "-ilname"
-            | "-path"
-            | "-ipath"
-            | "-wholename"
-            | "-iwholename"
-            | "-regex"
-            | "-iregex"
-            | "-regextype"
-            | "-type"
-            | "-xtype"
-            | "-perm"
-            | "-user"
-            | "-group"
-            | "-uid"
-            | "-gid"
-            | "-size"
-            | "-links"
-            | "-inum"
-            | "-samefile"
-            | "-fstype"
-            | "-atime"
-            | "-amin"
-            | "-anewer"
-            | "-ctime"
-            | "-cmin"
-            | "-cnewer"
-            | "-mtime"
-            | "-mmin"
-            | "-Btime"
-            | "-Bmin"
-            | "-Bnewer"
-            | "-used"
-            | "-context"
-            | "-flags"
-            | "-printf"
-            | "-fprint"
-            | "-fprint0"
-            | "-fls"
-            | "-files0-from"
-    ) || tok.starts_with("-newer")
 }
 
 fn unwrap_prefix_inner(

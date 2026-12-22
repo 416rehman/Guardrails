@@ -490,9 +490,11 @@ fn parse_invocation(
                 } else {
                     String::new()
                 },
-                cwd: String::new(),
+                cwd: process_cwd(),
                 payload_sha256: sha256_hex(&raw_bytes),
                 raw_payload: String::new(),
+                search_rules: Vec::new(),
+                search_hidden: false,
                 action_class: classify_action(action, &event_name, ""),
                 control_point: PRE_ACTION_POINT,
             },
@@ -520,12 +522,28 @@ fn parse_invocation(
         other => InvocationError::Rejected(other.to_string()),
     })?;
     scanned.control_point = bound_control_point(event_override, &scanned.event_name);
+    fill_missing_cwd(&mut scanned);
     if scanned.event_name.is_empty()
         && let Some(ev) = event_override
     {
         scanned.event_name = ev.to_string();
     }
     Ok((scanned, raw))
+}
+
+// Payload `cwd` is an untrusted agent hint; process_cwd() is only a fallback when omitted.
+// When both are empty, downstream policy marks relative search-tool FileRead scopes as unresolved.
+fn fill_missing_cwd(scanned: &mut ScannedHookInput) {
+    if scanned.cwd.trim().is_empty() {
+        scanned.cwd = process_cwd();
+    }
+}
+
+fn process_cwd() -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -542,6 +560,34 @@ mod tests {
                 "{blocked} must be refused in Protected mode"
             );
         }
+    }
+
+    #[test]
+    fn payload_without_cwd_uses_process_working_directory() {
+        let expected = process_cwd();
+        assert!(!expected.is_empty());
+
+        let Ok((cli_scanned, _)) = parse_invocation(
+            "claude",
+            Some("PreToolUse"),
+            Some("Bash"),
+            Some("rg token"),
+            Some("s-1"),
+            false,
+            Duration::from_secs(1),
+        ) else {
+            panic!("cli invocation failed");
+        };
+        assert_eq!(cli_scanned.cwd, expected);
+
+        let mut payload_scanned = cli_scanned;
+        payload_scanned.cwd = "   ".to_owned();
+        fill_missing_cwd(&mut payload_scanned);
+        assert_eq!(payload_scanned.cwd, expected);
+
+        payload_scanned.cwd = "/explicit/dir".to_owned();
+        fill_missing_cwd(&mut payload_scanned);
+        assert_eq!(payload_scanned.cwd, "/explicit/dir");
     }
 
     #[test]
