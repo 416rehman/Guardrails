@@ -1036,7 +1036,7 @@ async fn unplaced_server_checks_auth_first_and_preserves_tokens_challenges_and_k
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Wave".into(),
                 wave: String::new(),
-                install_profile: "protected".into(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
                 max_uses: 5,
                 ttl_days: 1,
                 requires_approval: false,

@@ -84,7 +84,6 @@ fn build_config(sections: &DefaultsSections) -> Result<DefaultsConfig, DefaultsE
         retention_presets: parse_option_group(sections, "options.retention_presets")?,
         release_channels: parse_option_group(sections, "options.release_channels")?,
         residency_zones: parse_option_group(sections, "options.residency_zones")?,
-        deployment_key_profiles: parse_option_group(sections, "options.deployment_key_profiles")?,
     };
     Ok(DefaultsConfig {
         schema,
@@ -314,7 +313,7 @@ fn validate_deployment_key(cfg: &DefaultsConfig) -> Result<(), DefaultsError> {
     ensure_in_options(
         "deployment_key.default_profile",
         &dk.default_profile,
-        &cfg.options.deployment_key_profiles,
+        &cfg.options.install_profiles,
     )?;
     ensure_non_empty("deployment_key.default_wave", &dk.default_wave)?;
     if dk.max_uses_limit == 0 || dk.default_max_uses == 0 || dk.default_max_uses > dk.max_uses_limit

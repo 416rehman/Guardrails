@@ -44,7 +44,7 @@ release_channel = "stable"
 gap_finding_after_s = 900
 
 [deployment_key]
-default_profile = "standard"
+default_profile = "protected"
 default_wave = "wave-1"
 default_max_uses = 50
 default_ttl_days = 30
@@ -97,9 +97,3 @@ order = ["eu-central", "us-east", "uk-london", "on-prem-airgap"]
 "us-east" = "US East"
 "uk-london" = "UK London"
 "on-prem-airgap" = "Self-hosted isolated"
-
-[options.deployment_key_profiles]
-order = ["standard", "enforced", "watch"]
-standard = "Standard"
-enforced = "Enforced boundary"
-watch = "Watch baseline"
