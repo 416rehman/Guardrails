@@ -19,7 +19,7 @@ title: Registered Error Codes
 
 # Registered Error Codes (`contracts/codes/registry.toml`)
 
-Generated automatically from `contracts/codes/registry.toml` (815 registered codes).
+Generated automatically from `contracts/codes/registry.toml` (822 registered codes).
 
 | Code | Owner Crate | Source File |
 | --- | --- | --- |
@@ -334,6 +334,7 @@ Generated automatically from `contracts/codes/registry.toml` (815 registered cod
 | `GRDR-EXP-0004` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0005` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXP-0006` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
+| `GRDR-EXP-0007` | `grdr-export` | `crates/grdr-export/src/lib.rs` |
 | `GRDR-EXT-0001` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0002` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
 | `GRDR-EXT-0003` | `browser-ext` | `platform/browser-ext/src/wasm-host.ts` |
@@ -612,6 +613,12 @@ Generated automatically from `contracts/codes/registry.toml` (815 registered cod
 | `GRDR-POL-0011` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
 | `GRDR-POL-0012` | `grdr-server` | `programs/grdr-server/src/store/policy_ops.rs` |
 | `GRDR-POL-0013` | `grdr-core` | `crates/grdr-core/src/policy.rs` |
+| `GRDR-POLBUNDLE-0001` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0002` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0003` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0004` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0005` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
+| `GRDR-POLBUNDLE-0006` | `grdr-core` | `crates/grdr-core/src/policy/org_bundle.rs` |
 | `GRDR-POLICY-0001` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLICY-0002` | `grdr-model` | `crates/grdr-model/src/error.rs` |
 | `GRDR-POLREF-0001` | `grdr-policy-ref` | `crates/grdr-policy-ref/src/lib.rs` |
