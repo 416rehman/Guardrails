@@ -55,7 +55,6 @@ const WORKSPACE = {
     retention_presets: [{ value: "strict-gdpr", label: "Strict GDPR" }],
     release_channels: [],
     residency_zones: [],
-    deployment_key_profiles: [],
   },
 };
 

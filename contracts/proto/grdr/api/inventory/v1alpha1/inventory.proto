@@ -33,7 +33,7 @@ message InstallerSpec {
 
 // Endpoint enrolment deployment key metadata (never carries plaintext secret after creation).
 message DeploymentKey {
-  reserved 900 to 999;
+  reserved 4, 900 to 999;
 
   // Unique deployment key identifier.
   string id = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
@@ -41,8 +41,6 @@ message DeploymentKey {
   string label = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Redacted token preview prefix.
   string token_preview = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Assigned daemon install profile.
-  string install_profile = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Rollout wave name.
   string wave = 5 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Maximum permitted enrolments.
@@ -61,6 +59,8 @@ message DeploymentKey {
   bool requires_approval = 12 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Who can read the activity of machines that join with this key, shown to the person joining.
   repeated string readers = 13 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  // Install profile given to machines that join with this key.
+  grdr.common.v1alpha1.InstallProfile install_profile = 14 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
 }
 
 // Local OTLP telemetry fanout status and configuration.
@@ -509,8 +509,6 @@ message CreateDeploymentKeyRequest {
   string label = 1 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Target deployment wave name.
   string wave = 2 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  // Assigned install profile.
-  string install_profile = 3 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Maximum permitted uses.
   uint32 max_uses = 4 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Validity duration in days.
@@ -519,7 +517,9 @@ message CreateDeploymentKeyRequest {
   bool requires_approval = 6 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
   // Who can read the activity of machines that join with this key.
   repeated string readers = 7 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
-  reserved 900 to 999;
+  // Install profile for machines that join with this key; the server default applies when unspecified.
+  grdr.common.v1alpha1.InstallProfile install_profile = 8 [(grdr.common.v1alpha1.data_class) = DATA_CLASS_STRUCTURAL];
+  reserved 3, 900 to 999;
 }
 
 // Response for CreateDeploymentKey.
@@ -815,6 +815,7 @@ service InventoryService {
     option (grdr.common.v1alpha1.audit) = AUDIT_CLASS_CRITICAL_MUTATION;
     option (grdr.common.v1alpha1.rate_class) = RATE_CLASS_INTERACTIVE;
     option (grdr.common.v1alpha1.confirm) = CONFIRM_CLASS_CONSEQUENCE;
+    option (grdr.common.v1alpha1.no_store) = true;
   }
 
   // Revokes an active enrolment deployment key.

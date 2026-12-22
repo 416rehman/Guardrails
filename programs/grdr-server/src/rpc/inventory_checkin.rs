@@ -12,11 +12,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use grdr_model::proto_conv::{
-    capped_collect, proto_to_agent, proto_to_artifact, proto_to_install_profile, proto_to_key,
-    proto_to_mcp, proto_to_refusal, proto_to_spki_pins,
+    capped_collect, proto_to_agent, proto_to_artifact, proto_to_key, proto_to_mcp,
+    proto_to_refusal, proto_to_requested_install_profile, proto_to_spki_pins,
 };
 use grdr_model::{
-    DeviceCheckinRequest as ModelCheckinReq, InventoryDelta, ServerTlsReport, is_valid_sha256_hex,
+    DeviceCheckinRequest as ModelCheckinReq, InstallProfile, InventoryDelta, ServerTlsReport,
+    is_valid_sha256_hex,
 };
 use grdr_proto::api::inventory::{
     DeviceCheckinRequest, DeviceCheckinResponse, EnrolDeviceRequest, EnrolDeviceResponse,
@@ -199,12 +200,21 @@ pub(crate) fn decode_checkin_request(
                 "Report SHA-256 hex pins within the server_tls_pins limit.",
             )
         })?;
+    let install_profile = proto_to_requested_install_profile(req.install_profile)
+        .map_err(|err| {
+            bad_checkin_field(
+                "INVALID_INSTALL_PROFILE",
+                err.message,
+                "Use user or protected.",
+            )
+        })?
+        .unwrap_or(InstallProfile::User);
     Ok(ModelCheckinReq {
         device_id: req.device_id,
         hostname: req.hostname,
         os: req.os,
         arch: req.arch,
-        install_profile: proto_to_install_profile(req.install_profile),
+        install_profile,
         daemon_version: req.daemon_version,
         hook_effective: req.hook_effective,
         agents,

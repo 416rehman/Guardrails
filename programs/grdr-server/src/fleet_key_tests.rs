@@ -153,7 +153,7 @@ async fn a_server_with_no_placed_set_refuses_enrolment_and_check_in_replies() {
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Wave".into(),
                 wave: String::new(),
-                install_profile: "protected".into(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
                 max_uses: 5,
                 ttl_days: 1,
                 requires_approval: false,
@@ -241,7 +241,7 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
             grdr_model::CreateDeploymentKeyRequest {
                 label: "Wave".into(),
                 wave: String::new(),
-                install_profile: "protected".into(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
                 max_uses: 5,
                 ttl_days: 1,
                 requires_approval: false,
@@ -353,7 +353,7 @@ async fn unplaced_server_refuses_device_mutations_and_preserves_nonces_and_key_u
                 &key_id,
                 &newcomer.id,
                 &newcomer_key,
-                |_| Ok(DeviceAdmission::Admitted),
+                |_| DeviceAdmission::Admitted,
             )
             .err()
             .expect("admit refused")
