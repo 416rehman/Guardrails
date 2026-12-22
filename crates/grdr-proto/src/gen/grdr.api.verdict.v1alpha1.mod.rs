@@ -19,6 +19,8 @@ pub mod __buffa {
     pub fn register_types(reg: &mut ::buffa::type_registry::TypeRegistry) {
         reg.register_json_any(super::__EVALUATE_REQUEST_JSON_ANY);
         reg.register_json_any(super::__EVALUATE_RESPONSE_JSON_ANY);
+        reg.register_json_any(super::__EVALUATE_DRY_RUN_REQUEST_JSON_ANY);
+        reg.register_json_any(super::__EVALUATE_DRY_RUN_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__EVALUATE_BROWSER_REQUEST_JSON_ANY);
         reg.register_json_any(super::__EVALUATE_BROWSER_RESPONSE_JSON_ANY);
         reg.register_json_any(super::__INGEST_BATCH_REQUEST_JSON_ANY);

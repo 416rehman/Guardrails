@@ -6,7 +6,7 @@
 #[derive(::serde::Serialize, ::serde::Deserialize)]
 #[serde(default)]
 pub struct EvaluateRequest {
-    /// Optional existing session identifier.
+    /// Required existing session identifier for the real control point.
     ///
     /// Field 1: `session_id`
     #[serde(
@@ -15,7 +15,7 @@ pub struct EvaluateRequest {
         skip_serializing_if = "::core::option::Option::is_none"
     )]
     pub session_id: ::core::option::Option<::buffa::alloc::string::String>,
-    /// Optional enrolled device identifier.
+    /// Required enrolled device identifier for the real control point.
     ///
     /// Field 2: `device_id`
     #[serde(
@@ -524,6 +524,736 @@ pub const __EVALUATE_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = :
     type_url: "type.googleapis.com/grdr.api.verdict.v1alpha1.EvaluateResponse",
     to_json: ::buffa::type_registry::any_to_json::<EvaluateResponse>,
     from_json: ::buffa::type_registry::any_from_json::<EvaluateResponse>,
+    is_wkt: false,
+};
+/// Request for EvaluateDryRun.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct EvaluateDryRunRequest {
+    /// Optional existing session identifier whose rule state the test continues from on a copy.
+    ///
+    /// Field 1: `session_id`
+    #[serde(
+        rename = "sessionId",
+        alias = "session_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub session_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Optional enrolled device identifier, used to match grants issued for that device.
+    ///
+    /// Field 2: `device_id`
+    #[serde(
+        rename = "deviceId",
+        alias = "device_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub device_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Agent harness name the action is tested as.
+    ///
+    /// Field 3: `agent_name`
+    #[serde(
+        rename = "agentName",
+        alias = "agent_name",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub agent_name: ::buffa::alloc::string::String,
+    /// Classified action category.
+    ///
+    /// Field 4: `action_class`
+    #[serde(
+        rename = "actionClass",
+        alias = "action_class",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub action_class: ::buffa::EnumValue<
+        super::super::super::common::v1alpha1::ActionClass,
+    >,
+    /// Enforcement control point the action is tested at.
+    ///
+    /// Field 5: `control_point`
+    #[serde(
+        rename = "controlPoint",
+        alias = "control_point",
+        with = "::buffa::json_helpers::opt_enum",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub control_point: ::core::option::Option<
+        ::buffa::EnumValue<super::super::super::common::v1alpha1::ControlPoint>,
+    >,
+    /// Target path, host, URL, or MCP tool identifier.
+    ///
+    /// Field 6: `target`
+    #[serde(
+        rename = "target",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub target: ::buffa::alloc::string::String,
+    /// PolicyChange whose draft rules are tested on top of the live policy; absent or blank tests the live policy.
+    ///
+    /// Field 7: `policy_change_id`
+    #[serde(
+        rename = "policyChangeId",
+        alias = "policy_change_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub policy_change_id: ::core::option::Option<::buffa::alloc::string::String>,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for EvaluateDryRunRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("EvaluateDryRunRequest")
+            .field("session_id", &self.session_id)
+            .field("device_id", &self.device_id)
+            .field("agent_name", &self.agent_name)
+            .field("action_class", &self.action_class)
+            .field("control_point", &self.control_point)
+            .field("target", &self.target)
+            .field("policy_change_id", &self.policy_change_id)
+            .finish()
+    }
+}
+impl EvaluateDryRunRequest {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.verdict.v1alpha1.EvaluateDryRunRequest";
+}
+impl EvaluateDryRunRequest {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::session_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_session_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.session_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::device_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_device_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.device_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::control_point`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_control_point(
+        mut self,
+        value: impl Into<
+            ::buffa::EnumValue<super::super::super::common::v1alpha1::ControlPoint>,
+        >,
+    ) -> Self {
+        self.control_point = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::policy_change_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_policy_change_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.policy_change_id = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(EvaluateDryRunRequest);
+impl ::buffa::MessageName for EvaluateDryRunRequest {
+    const PACKAGE: &'static str = "grdr.api.verdict.v1alpha1";
+    const NAME: &'static str = "EvaluateDryRunRequest";
+    const FULL_NAME: &'static str = "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.verdict.v1alpha1.EvaluateDryRunRequest";
+}
+impl ::buffa::Message for EvaluateDryRunRequest {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if let Some(ref v) = self.session_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.device_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if !self.agent_name.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.agent_name) as u64;
+        }
+        {
+            let val = self.action_class.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if let Some(ref v) = self.control_point {
+            size += 1u64 + ::buffa::types::int32_encoded_len(v.to_i32()) as u64;
+        }
+        if !self.target.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.target) as u64;
+        }
+        if let Some(ref v) = self.policy_change_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if let Some(ref v) = self.session_id {
+            ::buffa::types::put_string_field(1u32, v, buf);
+        }
+        if let Some(ref v) = self.device_id {
+            ::buffa::types::put_string_field(2u32, v, buf);
+        }
+        if !self.agent_name.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.agent_name, buf);
+        }
+        {
+            let val = self.action_class.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(4u32, val, buf);
+            }
+        }
+        if let Some(ref v) = self.control_point {
+            ::buffa::types::put_int32_field(5u32, v.to_i32(), buf);
+        }
+        if !self.target.is_empty() {
+            ::buffa::types::put_string_field(6u32, &self.target, buf);
+        }
+        if let Some(ref v) = self.policy_change_id {
+            ::buffa::types::put_string_field(7u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .session_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .device_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.agent_name, buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.action_class = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.control_point = ::core::option::Option::Some(
+                    ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?),
+                );
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.target, buf)?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .policy_change_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.session_id = ::core::option::Option::None;
+        self.device_id = ::core::option::Option::None;
+        self.agent_name.clear();
+        self.action_class = ::buffa::EnumValue::from(0);
+        self.control_point = ::core::option::Option::None;
+        self.target.clear();
+        self.policy_change_id = ::core::option::Option::None;
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for EvaluateDryRunRequest {
+    const PROTO_FQN: &'static str = "grdr.api.verdict.v1alpha1.EvaluateDryRunRequest";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for EvaluateDryRunRequest {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __EVALUATE_DRY_RUN_REQUEST_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.verdict.v1alpha1.EvaluateDryRunRequest",
+    to_json: ::buffa::type_registry::any_to_json::<EvaluateDryRunRequest>,
+    from_json: ::buffa::type_registry::any_from_json::<EvaluateDryRunRequest>,
+    is_wkt: false,
+};
+/// Response for EvaluateDryRun.
+#[derive(Clone, PartialEq, Default)]
+#[derive(::serde::Serialize, ::serde::Deserialize)]
+#[serde(default)]
+pub struct EvaluateDryRunResponse {
+    /// Verdict the action would receive.
+    ///
+    /// Field 1: `verdict`
+    #[serde(
+        rename = "verdict",
+        with = "::buffa::json_helpers::proto_enum",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_default_enum_value"
+    )]
+    pub verdict: ::buffa::EnumValue<super::super::super::common::v1alpha1::Verdict>,
+    /// Counterfactual verdict if Watch mode were promoted.
+    ///
+    /// Field 2: `would_be`
+    #[serde(
+        rename = "wouldBe",
+        alias = "would_be",
+        with = "::buffa::json_helpers::opt_enum",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub would_be: ::core::option::Option<
+        ::buffa::EnumValue<super::super::super::common::v1alpha1::Verdict>,
+    >,
+    /// Rule that decided the verdict.
+    ///
+    /// Field 3: `rule_id`
+    #[serde(
+        rename = "ruleId",
+        alias = "rule_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub rule_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Pack that holds the deciding rule.
+    ///
+    /// Field 4: `pack_id`
+    #[serde(
+        rename = "packId",
+        alias = "pack_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub pack_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Mode the deciding rule applied.
+    ///
+    /// Field 5: `mode_applied`
+    #[serde(
+        rename = "modeApplied",
+        alias = "mode_applied",
+        with = "::buffa::json_helpers::opt_enum",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub mode_applied: ::core::option::Option<
+        ::buffa::EnumValue<super::super::super::common::v1alpha1::Mode>,
+    >,
+    /// Grant that would apply (omitted when the caller lacks session.metadata.read); the grant stays unspent.
+    ///
+    /// Field 6: `grant_id`
+    #[serde(
+        rename = "grantId",
+        alias = "grant_id",
+        skip_serializing_if = "::core::option::Option::is_none"
+    )]
+    pub grant_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Human-readable reason explaining the verdict.
+    ///
+    /// Field 7: `reason`
+    #[serde(
+        rename = "reason",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub reason: ::buffa::alloc::string::String,
+    /// Actionable next step for the operator or agent.
+    ///
+    /// Field 8: `next_step`
+    #[serde(
+        rename = "nextStep",
+        alias = "next_step",
+        with = "::buffa::json_helpers::proto_string",
+        skip_serializing_if = "::buffa::json_helpers::skip_if::is_empty_str"
+    )]
+    pub next_step: ::buffa::alloc::string::String,
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for EvaluateDryRunResponse {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("EvaluateDryRunResponse")
+            .field("verdict", &self.verdict)
+            .field("would_be", &self.would_be)
+            .field("rule_id", &self.rule_id)
+            .field("pack_id", &self.pack_id)
+            .field("mode_applied", &self.mode_applied)
+            .field("grant_id", &self.grant_id)
+            .field("reason", &self.reason)
+            .field("next_step", &self.next_step)
+            .finish()
+    }
+}
+impl EvaluateDryRunResponse {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.verdict.v1alpha1.EvaluateDryRunResponse";
+}
+impl EvaluateDryRunResponse {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::would_be`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_would_be(
+        mut self,
+        value: impl Into<
+            ::buffa::EnumValue<super::super::super::common::v1alpha1::Verdict>,
+        >,
+    ) -> Self {
+        self.would_be = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::rule_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_rule_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.rule_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::pack_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_pack_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.pack_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::mode_applied`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_mode_applied(
+        mut self,
+        value: impl Into<::buffa::EnumValue<super::super::super::common::v1alpha1::Mode>>,
+    ) -> Self {
+        self.mode_applied = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::grant_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_grant_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.grant_id = Some(value.into());
+        self
+    }
+}
+::buffa::impl_default_instance!(EvaluateDryRunResponse);
+impl ::buffa::MessageName for EvaluateDryRunResponse {
+    const PACKAGE: &'static str = "grdr.api.verdict.v1alpha1";
+    const NAME: &'static str = "EvaluateDryRunResponse";
+    const FULL_NAME: &'static str = "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse";
+    const TYPE_URL: &'static str = "type.googleapis.com/grdr.api.verdict.v1alpha1.EvaluateDryRunResponse";
+}
+impl ::buffa::Message for EvaluateDryRunResponse {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        {
+            let val = self.verdict.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
+        if let Some(ref v) = self.would_be {
+            size += 1u64 + ::buffa::types::int32_encoded_len(v.to_i32()) as u64;
+        }
+        if let Some(ref v) = self.rule_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.pack_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(ref v) = self.mode_applied {
+            size += 1u64 + ::buffa::types::int32_encoded_len(v.to_i32()) as u64;
+        }
+        if let Some(ref v) = self.grant_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if !self.reason.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.reason) as u64;
+        }
+        if !self.next_step.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.next_step) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        {
+            let val = self.verdict.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(1u32, val, buf);
+            }
+        }
+        if let Some(ref v) = self.would_be {
+            ::buffa::types::put_int32_field(2u32, v.to_i32(), buf);
+        }
+        if let Some(ref v) = self.rule_id {
+            ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        if let Some(ref v) = self.pack_id {
+            ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if let Some(ref v) = self.mode_applied {
+            ::buffa::types::put_int32_field(5u32, v.to_i32(), buf);
+        }
+        if let Some(ref v) = self.grant_id {
+            ::buffa::types::put_string_field(6u32, v, buf);
+        }
+        if !self.reason.is_empty() {
+            ::buffa::types::put_string_field(7u32, &self.reason, buf);
+        }
+        if !self.next_step.is_empty() {
+            ::buffa::types::put_string_field(8u32, &self.next_step, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.verdict = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.would_be = ::core::option::Option::Some(
+                    ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?),
+                );
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.rule_id.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self.pack_id.get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.mode_applied = ::core::option::Option::Some(
+                    ::buffa::EnumValue::from(::buffa::types::decode_int32(buf)?),
+                );
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .grant_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.reason, buf)?;
+            }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.next_step, buf)?;
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.verdict = ::buffa::EnumValue::from(0);
+        self.would_be = ::core::option::Option::None;
+        self.rule_id = ::core::option::Option::None;
+        self.pack_id = ::core::option::Option::None;
+        self.mode_applied = ::core::option::Option::None;
+        self.grant_id = ::core::option::Option::None;
+        self.reason.clear();
+        self.next_step.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for EvaluateDryRunResponse {
+    const PROTO_FQN: &'static str = "grdr.api.verdict.v1alpha1.EvaluateDryRunResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+impl ::buffa::json_helpers::ProtoElemJson for EvaluateDryRunResponse {
+    fn serialize_proto_json<S: ::serde::Serializer>(
+        v: &Self,
+        s: S,
+    ) -> ::core::result::Result<S::Ok, S::Error> {
+        ::serde::Serialize::serialize(v, s)
+    }
+    fn deserialize_proto_json<'de, D: ::serde::Deserializer<'de>>(
+        d: D,
+    ) -> ::core::result::Result<Self, D::Error> {
+        <Self as ::serde::Deserialize>::deserialize(d)
+    }
+}
+#[doc(hidden)]
+pub const __EVALUATE_DRY_RUN_RESPONSE_JSON_ANY: ::buffa::type_registry::JsonAnyEntry = ::buffa::type_registry::JsonAnyEntry {
+    type_url: "type.googleapis.com/grdr.api.verdict.v1alpha1.EvaluateDryRunResponse",
+    to_json: ::buffa::type_registry::any_to_json::<EvaluateDryRunResponse>,
+    from_json: ::buffa::type_registry::any_from_json::<EvaluateDryRunResponse>,
     is_wkt: false,
 };
 /// Request for EvaluateBrowser.
