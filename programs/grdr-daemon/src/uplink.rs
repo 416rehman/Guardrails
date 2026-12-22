@@ -11,7 +11,6 @@ use grdr_model::{
     CheckinRefusal, DeviceCheckinRequest, KeyPurpose, SignatureStatus, SigningKeypairExt as _,
     TrustedKeyInfo, verify_grant, verify_pack,
 };
-use grdr_wire::WireError;
 use grdr_wire::checkin_reply::{DecodedCheckinReply, open_checkin_reply};
 use grdr_wire::fleet_response::ResponseKeyCertificate;
 use grdr_wire::limits::embedded_limits;
@@ -23,62 +22,14 @@ use crate::key_rotation;
 use crate::receipt_audit::now_wall_checked;
 use crate::state::{DaemonData, DaemonState, UplinkState};
 
+#[path = "uplink_rejected.rs"]
+mod rejected;
+pub use rejected::CheckinRejected;
+
 const MAX_CHECKIN_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const CODE_DAEMON_CHECKIN: &str = "GRDR-DAEM-0002";
-const CODE_DAEMON_CHECKIN_KEY_PURPOSE: &str = "GRDR-DAEM-0009";
 /// Uplink codes for a reply that failed verification or carried an invalid certificate.
-const WORKER_REFUSAL_CODES: [&str; 2] = ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007"];
-
-/// A check-in reply the daemon refused, with the registered code that says why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckinRejected {
-    pub code: &'static str,
-    pub reason: String,
-    /// A retry cannot fix it: the reply failed the pinned fleet trust.
-    pub refusal_final: bool,
-}
-
-impl CheckinRejected {
-    fn local(detail: impl std::fmt::Display) -> Self {
-        Self {
-            code: CODE_DAEMON_CHECKIN,
-            reason: format!("{CODE_DAEMON_CHECKIN}: {detail}"),
-            refusal_final: false,
-        }
-    }
-
-    fn push_error(reason: String) -> Self {
-        if reason.starts_with(crate::engine_bundle::ENGINE_UPDATE_PENDING) {
-            Self {
-                code: crate::engine_bundle::ENGINE_UPDATE_PENDING,
-                reason,
-                refusal_final: false,
-            }
-        } else {
-            Self::local(reason)
-        }
-    }
-
-    fn key_purpose(signer: &str, purpose: KeyPurpose, what: &str, key_id_max_chars: usize) -> Self {
-        let signer: String = signer.chars().take(key_id_max_chars).collect();
-        Self {
-            code: CODE_DAEMON_CHECKIN_KEY_PURPOSE,
-            reason: format!(
-                "{CODE_DAEMON_CHECKIN_KEY_PURPOSE}: check-in {what} is signed by `{signer}`, which is not trusted for {name}; add {name} to the purposes of its --pinned-key",
-                name = purpose.name()
-            ),
-            refusal_final: true,
-        }
-    }
-
-    fn wire(err: &WireError) -> Self {
-        Self {
-            code: err.code(),
-            reason: err.to_string(),
-            refusal_final: true,
-        }
-    }
-}
+const WORKER_REFUSAL_CODES: [&str; 3] =
+    ["GRDR-UPLINK-0006", "GRDR-UPLINK-0007", "GRDR-UPLINK-0018"];
 
 pub fn build_checkin_payload(state: &DaemonState) -> Result<Vec<u8>, String> {
     build_checkin_payload_for(state, CheckinIntent::Routine)
@@ -124,6 +75,7 @@ pub(crate) fn apply_checkin_reply_coded(
 ) -> Result<(), CheckinRejected> {
     let order = state.bundle_order();
     let now = now_wall_checked().map_err(CheckinRejected::local)?;
+    let record_err = crate::enrol_files::current_record(state).err();
     let outcome = {
         let mut guard = state
             .inner
@@ -131,14 +83,17 @@ pub(crate) fn apply_checkin_reply_coded(
             .map_err(|_| CheckinRejected::local("daemon state lock poisoned"))?;
         let pinned = guard.trusted_keys.clone();
         let backup = crate::state::RuleStateBackup::capture(&guard);
-        let res = apply_verified_checkin(
-            &mut guard,
-            response_json,
-            &pinned,
-            signature_b64,
-            response_cert_b64,
-            now,
-        );
+        let res = match record_err {
+            Some(reason) => Err(CheckinRejected::enrolment_record(reason)),
+            None => apply_verified_checkin(
+                &mut guard,
+                response_json,
+                &pinned,
+                signature_b64,
+                response_cert_b64,
+                now,
+            ),
+        };
         match res {
             Ok(()) => {
                 if let Err(err) = state.prepare_engine_bundle_from_data(&mut guard) {
@@ -271,6 +226,8 @@ pub fn apply_verified_checkin(
     }
     let response_cert = ResponseKeyCertificate::from_header_b64(response_cert_b64)
         .map_err(|e| CheckinRejected::wire(&e))?;
+    crate::fleet_root::verify_fleet_key_for_data(data, pinned_keys, &response_cert, now)
+        .map_err(CheckinRejected::fleet_root)?;
     let decoded = open_checkin_reply(
         pinned_keys,
         raw_response_json,
@@ -278,6 +235,15 @@ pub fn apply_verified_checkin(
         &response_cert,
     )
     .map_err(|e| CheckinRejected::wire(&e))?;
+    if decoded.response.server_time > now {
+        crate::fleet_root::verify_fleet_key_for_data(
+            data,
+            pinned_keys,
+            &response_cert,
+            decoded.response.server_time,
+        )
+        .map_err(CheckinRejected::fleet_root)?;
+    }
     apply_validated_checkin_response(data, decoded, pinned_keys, &response_cert, now)
 }
 
@@ -383,7 +349,29 @@ fn apply_validated_checkin_response(
         pinned_keys,
         now,
         &limits,
-    );
+    )
+    .filter(|candidate| {
+        let checked = crate::fleet_root::verify_successor_for_data(data, candidate, now).and_then(
+            |()| {
+                if resp.server_time > now {
+                    crate::fleet_root::verify_successor_for_data(data, candidate, resp.server_time)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        match checked {
+            Ok(()) => true,
+            Err(reason) => {
+                tracing::warn!(
+                    code = crate::fleet_root::CODE_DAEMON_FLEET_ROOT,
+                    reason = %reason,
+                    "ignoring a fleet key rotation successor not delegated by the pinned deployment root"
+                );
+                false
+            }
+        }
+    });
     let resp = decoded.response;
     let pinned_keys = key_rotation::with_successor(pinned_keys, successor.as_ref());
     let adopted = (!resp.trusted_keys.is_empty()).then(|| {
@@ -1400,6 +1388,7 @@ mod tests {
                     spki_pins: vec!["a".repeat(64)],
                     ..Default::default()
                 },
+                deployment_root_fingerprint: None,
                 joined_at: None,
             });
         let state_dir = state.inner.lock().expect("lock").state_dir.clone();
