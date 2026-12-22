@@ -507,6 +507,9 @@ mod tests {
     use super::*;
     use grdr_model::{Finding, InstallProfile};
 
+    // Windows PowerShell cold start under parallel CI test load can exceed 15s.
+    const TEST_WORKER_TIMEOUT: Duration = Duration::from_secs(60);
+
     fn test_daemon_state(tag: &str) -> (PathBuf, DaemonState) {
         let base = crate::dir_guard::private_ephemeral_base_dir()
             .join(format!("grdr-daem-mh-{tag}-{}", uuid::Uuid::now_v7()));
@@ -573,12 +576,12 @@ mod tests {
                 verify_protected: false,
             }),
             worker: None,
-            timeout: Duration::from_secs(15),
+            timeout: TEST_WORKER_TIMEOUT,
         };
         hooks.reconcile(&state);
         assert!(hooks.worker.is_some(), "reconciler worker should spawn");
 
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + TEST_WORKER_TIMEOUT;
         while hooks.worker.is_some() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
             hooks.poll(&state);
@@ -697,10 +700,10 @@ mod tests {
                 verify_protected: false,
             }),
             worker: None,
-            timeout: Duration::from_secs(15),
+            timeout: TEST_WORKER_TIMEOUT,
         };
         hooks.reconcile(&state);
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + TEST_WORKER_TIMEOUT;
         while hooks.worker.is_some() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(25));
             hooks.poll(&state);
@@ -709,7 +712,11 @@ mod tests {
             hooks.worker.is_none(),
             "large stderr must not deadlock worker"
         );
-        assert!(state.health_summary().degraded_reason.is_empty());
+        assert!(
+            state.health_summary().degraded_reason.is_empty(),
+            "large stderr must not leave daemon degraded: {}",
+            state.health_summary().degraded_reason
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
