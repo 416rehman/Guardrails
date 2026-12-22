@@ -9,6 +9,7 @@ The tray, the approval helper, the desktop app and the server whenever they show
 ## What it offers
 
 - Message lookup by key (`lookup`, `lookup_with_count`) and formatting for a locale (`format_for_locale`), with plural handling.
+- Message lookup by token id (`lookup_by_id`), for text whose id is built at run time, such as `health.<code>.fix`.
 - The product name (`BRAND_NAME`, `BRAND_SHORT_NAME`).
 - The icon and presentation registries that map a Mode or Verdict to its words and icon (`ICONS`, `PRESENTATIONS`).
 - `sanitize_untrusted_text`, which strips direction-changing and control characters from text written by an agent before it is shown.
