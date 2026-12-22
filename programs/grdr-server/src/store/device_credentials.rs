@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grdr_crypto::validate_public_key_b64;
 use grdr_model::enrolment::DeviceAdmission;
-use grdr_model::{CodedError, DeploymentKey, TrustedKeyInfo, error::CODE_STORE_IO};
+use grdr_model::{CodedError, DeploymentKey, InstallProfile, TrustedKeyInfo, error::CODE_STORE_IO};
 use grdr_wire::device_request::{DEVICE_NOT_ENROLLED, DeviceRequestProof, device_id_for_key};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -70,6 +70,7 @@ pub(crate) struct EnrolRollback {
 }
 
 /// The admission a deployment key gives a machine that joins with it.
+/// `federation::enrol::boot_key_admission` further holds `User` keys pending for boot key certs.
 pub(crate) fn initial_admission(key: &DeploymentKey) -> DeviceAdmission {
     if key.requires_approval {
         DeviceAdmission::Pending
@@ -311,7 +312,7 @@ impl AppState {
         deployment_key_id: &str,
         device_id: &str,
         key: &TrustedKeyInfo,
-        admission_for: impl Fn(&DeploymentKey) -> Result<DeviceAdmission, CodedError>,
+        admission_for: impl Fn(&DeploymentKey) -> DeviceAdmission,
     ) -> Result<(DeploymentKey, EnrolRollback), CodedError> {
         ensure_tenant_realm(org_id)?;
         self.fleet_signer()?;
@@ -339,7 +340,7 @@ impl AppState {
                         "Refresh the deployment key list.",
                     )
                 })?;
-            let admission = admission_for(&entry.key)?;
+            let admission = admission_for(&entry.key);
             let org_id = entry.org_id.clone();
             let deployment_key = use_deployment_key(entry, Timestamp::now())?;
             let normalized =
@@ -413,7 +414,7 @@ impl AppState {
         key: &TrustedKeyInfo,
         token: &str,
         existing_inventory: bool,
-    ) -> Result<(TrustedKeyInfo, EnrolRollback), CodedError> {
+    ) -> Result<(TrustedKeyInfo, InstallProfile, EnrolRollback), CodedError> {
         self.fleet_signer()?;
         valid_key(key)?;
         proof
@@ -481,6 +482,7 @@ impl AppState {
             );
             Ok((
                 normalized,
+                deployment_key.install_profile,
                 EnrolRollback {
                     prior_device: previous,
                     used_deployment_key_id: Some(deployment_key.id),
