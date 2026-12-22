@@ -68,6 +68,7 @@ import type {
   HealthResponse,
   IdentityMode,
   Incident,
+  InstallProfile,
   KillAction,
   KillScope,
   KillSwitchState,
@@ -479,7 +480,8 @@ export const api = {
   createDeploymentKey: async (body: {
     label: string;
     wave: string;
-    install_profile: string;
+    /** Omitted, the server applies its default profile. */
+    install_profile?: InstallProfile;
     max_uses: number;
     ttl_days: number;
     requires_approval: boolean;

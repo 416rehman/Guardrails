@@ -17,7 +17,6 @@ pub(crate) const ALLOWED_OPTION_SECTIONS: &[&str] = &[
     "options.retention_presets",
     "options.release_channels",
     "options.residency_zones",
-    "options.deployment_key_profiles",
 ];
 
 pub(crate) const ALLOWED_SETTING_SECTIONS: &[(&str, &[&str])] = &[

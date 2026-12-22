@@ -460,8 +460,22 @@ async fn reconcile_trusts_only_the_signers_configured_on_the_binding() {
     .await;
     assert_eq!(st_repo, StatusCode::PRECONDITION_FAILED);
 
+    let mut unsigned_pack = ci_signed(&exported, 1);
+    unsigned_pack["packs"][0]["signature"] = json!(null);
+    let (st_unsigned, unsigned) = send_req(
+        &op_app,
+        "POST",
+        "/v1/gitops-binding:reconcile",
+        "op-alice",
+        Some("idem-r3-unsigned"),
+        Some(json!({ "bundle": unsigned_pack })),
+    )
+    .await;
+    assert_eq!(st_unsigned, StatusCode::FORBIDDEN);
+    assert_eq!(reason(&unsigned), "UNTRUSTED_BUNDLE_SIGNATURE");
+
     let mut tampered = ci_signed(&exported, 1);
-    tampered["packs"][0]["signature"] = json!(null);
+    tampered["effectiveHash"] = json!("0".repeat(64));
     let (st_hash, _) = send_req(
         &op_app,
         "POST",

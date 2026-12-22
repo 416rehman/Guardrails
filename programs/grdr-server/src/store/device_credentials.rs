@@ -86,20 +86,8 @@ pub(crate) struct EnrolRollback {
     used_deployment_key_id: Option<String>,
 }
 
-/// Maps a deployment key's `install_profile` string to its `InstallProfile`.
-pub(crate) fn deployment_profile_from_str(raw: &str) -> Result<InstallProfile, CodedError> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "user" | "watch" => Ok(InstallProfile::User),
-        "protected" | "enforced" | "standard" => Ok(InstallProfile::Protected),
-        other => Err(CodedError::new(
-            grdr_model::error::CODE_INVALID_INPUT,
-            format!("unsupported deployment key install_profile `{other}`"),
-            "Use user or protected in deployment key install_profile.",
-        )),
-    }
-}
-
 /// The admission a deployment key gives a machine that joins with it.
+/// `federation::enrol::boot_key_admission` further holds `User` keys pending for boot key certs.
 pub(crate) fn initial_admission(key: &DeploymentKey) -> DeviceAdmission {
     if key.requires_approval {
         DeviceAdmission::Pending
@@ -350,7 +338,7 @@ impl AppState {
         deployment_key_id: &str,
         device_id: &str,
         key: &TrustedKeyInfo,
-        admission_for: impl Fn(&DeploymentKey) -> Result<DeviceAdmission, CodedError>,
+        admission_for: impl Fn(&DeploymentKey) -> DeviceAdmission,
     ) -> Result<(DeploymentKey, EnrolRollback), CodedError> {
         ensure_tenant_realm(org_id)?;
         self.fleet_signer()?;
@@ -378,7 +366,7 @@ impl AppState {
                         "Refresh the deployment key list.",
                     )
                 })?;
-            let admission = admission_for(&entry.key)?;
+            let admission = admission_for(&entry.key);
             let org_id = entry.org_id.clone();
             let deployment_key = use_deployment_key(entry, Timestamp::now())?;
             let normalized =
@@ -452,7 +440,7 @@ impl AppState {
         key: &TrustedKeyInfo,
         token: &str,
         existing_inventory: bool,
-    ) -> Result<(TrustedKeyInfo, EnrolRollback), CodedError> {
+    ) -> Result<(TrustedKeyInfo, InstallProfile, EnrolRollback), CodedError> {
         self.fleet_signer()?;
         valid_key(key)?;
         proof
@@ -520,6 +508,7 @@ impl AppState {
             );
             Ok((
                 normalized,
+                deployment_key.install_profile,
                 EnrolRollback {
                     prior_device: previous,
                     used_deployment_key_id: Some(deployment_key.id),

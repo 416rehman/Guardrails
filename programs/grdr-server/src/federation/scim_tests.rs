@@ -647,7 +647,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
             CreateDeploymentKeyRequest {
                 label: "Prot".into(),
                 wave: "w1".into(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 2,
                 ttl_days: 7,
                 requires_approval: false,
@@ -662,7 +662,7 @@ async fn per_device_assurance_level_rejects_tenant_bleed_and_profile_spoofing() 
             CreateDeploymentKeyRequest {
                 label: "User".into(),
                 wave: "w1".into(),
-                install_profile: "user".into(),
+                install_profile: Some(InstallProfile::User),
                 max_uses: 1,
                 ttl_days: 7,
                 requires_approval: false,
@@ -1239,7 +1239,7 @@ async fn negative_atomicity_bounds_realm_isolation_and_reenrolment_hold() {
             CreateDeploymentKeyRequest {
                 label: "ProtSec".into(),
                 wave: "w1".into(),
-                install_profile: "protected".into(),
+                install_profile: Some(InstallProfile::Protected),
                 max_uses: 1,
                 ttl_days: 7,
                 requires_approval: false,
