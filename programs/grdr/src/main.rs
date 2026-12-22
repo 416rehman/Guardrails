@@ -41,6 +41,7 @@ mod mcp_proxy;
 mod policy_cmd;
 mod release_tuf;
 mod runner;
+mod sensor_coverage;
 mod server_cmd;
 mod server_init;
 mod server_lake;

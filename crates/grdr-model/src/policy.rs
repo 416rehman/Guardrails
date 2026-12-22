@@ -489,7 +489,8 @@ impl Grant {
             || self.session_id == attempt.session_id;
         self.is_active(now)
             && self.action_class == attempt.action_class
-            && (self.device_id == "*" || self.device_id == attempt.device_id)
+            && (self.device_id == "*"
+                || (!attempt.device_id.is_empty() && self.device_id == attempt.device_id))
             && session_ok
             && if self.target_pattern.starts_with("sha256:") {
                 self.target_pattern == crate::receipt_target_fingerprint(&attempt.target)
