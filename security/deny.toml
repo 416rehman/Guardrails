@@ -13,6 +13,7 @@ unsound = "all"
 unused-ignored-advisory = "deny"
 ignore = [
   { id = "RUSTSEC-2026-0543", reason = "transitive chrono via cedar-policy-core datetime feature; no upstream replacement yet" },
+  { id = "RUSTSEC-2026-0555", reason = "transitive chrono-tz via arrow and datafusion for time zone parsing; the lake stores UTC milliseconds only and upstream has no replacement yet" },
 ]
 
 [licenses]

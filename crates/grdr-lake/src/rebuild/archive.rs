@@ -9,10 +9,10 @@ use grdr_crypto::AeadKey;
 use grdr_model::CodedError;
 use grdr_ports::{BlobPort, LakeRecord, RetentionClass, SingleCtx, TenantCtx, TenantPath};
 
-use crate::crypto::{
-    ArchivePayload, archive_seal_domain, day_from_ms, derive_segment_dek, open_envelope, sha256_hex,
-};
+use crate::archive::decode_archive;
+use crate::crypto::{day_from_ms, derive_segment_dek, sha256_hex};
 use crate::schema::lake_sql_err;
+use crate::segment_crypto::ObjectKeys;
 
 pub(super) type PartitionKey = (RetentionClass, String);
 
@@ -51,11 +51,11 @@ pub(super) fn read_archive_records<B: BlobPort>(
         return Ok(found);
     }
     for row in load_archive_rows(conn, ctx.organisation_id().as_str())? {
-        let Some(payload) = read_payload(blobs, ctx, org_kek, &row)? else {
+        let Some(records) = read_records(blobs, ctx, org_kek, &row)? else {
             found.unreadable = found.unreadable.saturating_add(1);
             continue;
         };
-        for rec in payload.records {
+        for rec in records {
             let key = (rec.retention_class, day_from_ms(rec.observed_time_ms)?);
             if targets.contains(&key) {
                 found.by_partition.entry(key).or_default().push(rec);
@@ -87,12 +87,12 @@ fn load_archive_rows(conn: &Connection, org_id: &str) -> Result<Vec<ArchiveRow>,
 
 /// `None` when the archive segment is missing or fails its digest, seal or format check;
 /// the caller counts it. Object-store failures still return an error.
-fn read_payload<B: BlobPort>(
+fn read_records<B: BlobPort>(
     blobs: &B,
     ctx: &SingleCtx,
     org_kek: &AeadKey,
     row: &ArchiveRow,
-) -> Result<Option<ArchivePayload>, CodedError> {
+) -> Result<Option<Vec<LakeRecord>>, CodedError> {
     let path = TenantPath::parse(ctx, &row.object_key)?;
     let Some(blob) = blobs.get(&TenantCtx::Single(ctx.clone()), &path)? else {
         return Ok(None);
@@ -101,14 +101,27 @@ fn read_payload<B: BlobPort>(
         return Ok(None);
     }
     let org_id = ctx.organisation_id();
-    let (_, dek) = derive_segment_dek(org_kek, org_id, "archive", &row.day);
-    let Ok(plain) = open_envelope(
-        &dek,
-        archive_seal_domain(),
-        &[org_id.as_str(), "archive", &row.day, &row.object_key],
-        &blob.bytes,
-    ) else {
+    let (data_key_id, day_dek) = derive_segment_dek(org_kek, org_id, "archive", &row.day);
+    let keys = ObjectKeys {
+        org_id,
+        class_label: "archive",
+        day: &row.day,
+        data_key_id: &data_key_id,
+        rel_key: &row.object_key,
+        day_dek: &day_dek,
+    };
+    let Ok(entries) = decode_archive(&keys, blob.bytes) else {
         return Ok(None);
     };
-    Ok(serde_json::from_slice(&plain).ok())
+    let mut out = Vec::new();
+    for entry in entries {
+        let Some(raw) = entry.records_json else {
+            continue;
+        };
+        let Ok(records) = serde_json::from_slice::<Vec<LakeRecord>>(&raw) else {
+            return Ok(None);
+        };
+        out.extend(records);
+    }
+    Ok(Some(out))
 }
