@@ -5,6 +5,7 @@
 //! Child supervision loop (`grdr-engine`, `grdr-uplink`, `grdr-updater`) and CLI arg assembly.
 
 use std::path::{Path, PathBuf};
+#[cfg(any(not(windows), test))]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -12,12 +13,17 @@ use std::time::Instant;
 use grdr_model::InstallProfile;
 use grdr_os_clock::{Clock, SystemClock};
 use grdr_os_service::ladder::{LadderAction, LadderRung};
+#[cfg(any(not(windows), test))]
 use grdr_peer_os::fs_open::create_private_dir_all;
+#[cfg(any(not(windows), test))]
 use grdr_sandbox_engine::spawn::{ContainedLaunch, prepare_contained_spawn};
+#[cfg(any(not(windows), test))]
 use grdr_sandbox_engine::worker::engine_worker_spec;
+#[cfg(any(not(windows), test))]
 use grdr_store_local::fs_hardening::redact_path_label;
 use jiff::Timestamp;
 
+#[cfg(any(not(windows), test))]
 use self::pinned_binary::{VerifiedBinary, verify_binary_ancestors_and_file};
 use crate::DaemonError;
 use crate::state::{ChildSlot, DaemonState, now_wall};
@@ -46,6 +52,7 @@ const SAFE_ENV_ALLOWLIST: &[&str] = &[
 
 /// A child command ready to start, with the checked binary handle it must be started from and,
 /// for the engine, the containment that must be attached to it and outlive it.
+#[cfg(any(not(windows), test))]
 pub(crate) struct PreparedChild {
     pub(crate) command: Command,
     pub(crate) containment: Option<ContainedLaunch>,
@@ -64,6 +71,7 @@ pub(crate) fn minimal_child_env() -> Vec<(String, String)> {
         .collect()
 }
 
+#[cfg(any(not(windows), test))]
 pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, SupervisorError> {
     let binary = verify_binary_ancestors_and_file(&spec.bin_path, spec.protected_profile)
         .map_err(SupervisorError::ChildError)?;
@@ -110,7 +118,7 @@ pub(crate) fn build_child_command(spec: &RestartSpec) -> Result<PreparedChild, S
 }
 
 /// The folders of the child's binary and of every helper it starts, each once.
-fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
+pub(crate) fn install_dirs(spec: &RestartSpec) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for bin in std::iter::once(&spec.bin_path).chain(&spec.helper_bins) {
         if let Some(dir) = bin.parent()

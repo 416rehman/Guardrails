@@ -43,6 +43,8 @@ fn engine_spec(dir: &std::path::Path) -> RestartSpec {
         protected_profile: false,
         helper_bins: Vec::new(),
         uplink_origin: None,
+        #[cfg(windows)]
+        windows_egress: None,
     }
 }
 
