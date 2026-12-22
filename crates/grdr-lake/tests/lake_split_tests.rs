@@ -177,6 +177,7 @@ fn two_million_records_in_one_day_flush_compact_and_read_back() {
                 &read_ctx,
                 &LakeQueryIr::Timeline {
                     root_session_id: session_id(session),
+                    time_window: None,
                     include_content: false,
                     limit: usize::try_from(ROWS_PER_SESSION).unwrap(),
                 },
@@ -204,6 +205,7 @@ fn two_million_records_in_one_day_flush_compact_and_read_back() {
             &LakeQueryIr::Scan {
                 retention_class: RetentionClass::Activity,
                 category: None,
+                time_window: None,
                 predicates: Vec::new(),
                 projection: vec!["event_id".into()],
                 include_content: false,
@@ -211,14 +213,19 @@ fn two_million_records_in_one_day_flush_compact_and_read_back() {
             },
         )
         .unwrap();
-    assert_eq!(scan.scanned_segments, after_compaction.len());
     assert_eq!(scan.rows.len(), usize::try_from(ROWS_PER_SESSION).unwrap());
+    assert_eq!(
+        scan.scanned_segments, 1,
+        "a satisfied limit stops reading after the first segment"
+    );
+    assert_eq!(scan.scanned_row_groups, scan.scanned_segments);
 
     let per_session = lake
         .execute_query_ir(
             &read_ctx,
             &LakeQueryIr::Aggregate {
                 retention_class: RetentionClass::Activity,
+                time_window: None,
                 group_by: vec!["root_session_id".into()],
                 aggregations: vec![LakeAggSpec {
                     alias: "events".into(),
@@ -229,6 +236,7 @@ fn two_million_records_in_one_day_flush_compact_and_read_back() {
             },
         )
         .unwrap();
+    assert_eq!(per_session.scanned_segments, after_compaction.len());
     let counts: Vec<u64> = per_session
         .rows
         .iter()
