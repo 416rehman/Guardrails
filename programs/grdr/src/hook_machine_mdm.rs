@@ -3,7 +3,9 @@
 
 #[cfg(any(target_os = "macos", test))]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(any(windows, target_os = "macos", test))]
 use grdr_agents::catalogue::{AgentManifest, ManagedHookFormat};
+#[cfg(any(windows, target_os = "macos", test))]
 use serde_json::{Map, Value};
 
 #[cfg(any(target_os = "macos", test))]
@@ -57,6 +59,7 @@ pub(crate) fn plist_bytes_contain_hook(
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn hook_root_key(manifest: &AgentManifest) -> &str {
     if manifest.hook.root_key.is_empty() {
         "hooks"
@@ -65,6 +68,7 @@ fn hook_root_key(manifest: &AgentManifest) -> &str {
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn executable_matches(candidate: &str, executable: &str, case_insensitive: bool) -> bool {
     if executable.is_empty() || candidate.contains("://") {
         return false;
@@ -76,6 +80,7 @@ fn executable_matches(candidate: &str, executable: &str, case_insensitive: bool)
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn command_tail_is_safe(tail: &str) -> bool {
     (tail.is_empty() || tail.starts_with(|c: char| c.is_ascii_whitespace()))
         && !tail
@@ -84,6 +89,7 @@ fn command_tail_is_safe(tail: &str) -> bool {
         && !tail.contains("$(")
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn leading_command_token(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
@@ -139,6 +145,7 @@ fn leading_command_token(raw: &str) -> Option<String> {
     command_tail_is_safe(tail).then(|| token.to_owned())
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn json_is_disabled(obj: &Map<String, Value>) -> bool {
     if let Some(enabled) = obj.get("enabled")
         && enabled.as_bool() != Some(true)
@@ -153,6 +160,7 @@ fn json_is_disabled(obj: &Map<String, Value>) -> bool {
     false
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn json_is_command_type(obj: &Map<String, Value>) -> bool {
     match obj.get("type") {
         None => true,
@@ -160,6 +168,7 @@ fn json_is_command_type(obj: &Map<String, Value>) -> bool {
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn json_command_matches(value: &Value, executable: &str, case_insensitive: bool) -> bool {
     match value {
         Value::String(cmd) => leading_command_token(cmd)
@@ -172,6 +181,7 @@ fn json_command_matches(value: &Value, executable: &str, case_insensitive: bool)
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
 fn json_policy_contains_enabled_hook(
     root: &Value,
     manifest: &AgentManifest,
