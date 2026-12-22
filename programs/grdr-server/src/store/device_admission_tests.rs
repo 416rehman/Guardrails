@@ -89,7 +89,7 @@ impl Fleet {
                 CreateDeploymentKeyRequest {
                     label: "Wave".into(),
                     wave: String::new(),
-                    install_profile: "protected".into(),
+                    install_profile: Some(grdr_model::InstallProfile::Protected),
                     max_uses,
                     ttl_days: 1,
                     requires_approval,
@@ -706,7 +706,7 @@ async fn a_key_is_issued_only_in_the_default_organisation_until_packs_are_per_or
                 CreateDeploymentKeyRequest {
                     label: "Wave".into(),
                     wave: String::new(),
-                    install_profile: "protected".into(),
+                    install_profile: Some(grdr_model::InstallProfile::Protected),
                     max_uses: 5,
                     ttl_days: 1,
                     requires_approval: false,
@@ -962,7 +962,7 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
             CreateDeploymentKeyRequest {
                 label: "Default Wave".into(),
                 wave: String::new(),
-                install_profile: "protected".into(),
+                install_profile: Some(grdr_model::InstallProfile::Protected),
                 max_uses: 5,
                 ttl_days: 1,
                 requires_approval: false,
@@ -1064,7 +1064,7 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
                 &key_org_b_id,
                 "dev-cross-admit",
                 &admit_info,
-                |_| Ok(DeviceAdmission::Admitted)
+                |_| DeviceAdmission::Admitted
             )
             .is_err()
     );
@@ -1117,7 +1117,7 @@ async fn cross_tenant_and_operator_realm_fail_on_keys_connect_mdm_and_device_cre
                 &created_default.key.id,
                 "dev-op-admit",
                 &admit_info,
-                |_| Ok(DeviceAdmission::Admitted)
+                |_| DeviceAdmission::Admitted
             )
             .is_err()
     );
