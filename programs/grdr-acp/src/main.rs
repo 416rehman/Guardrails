@@ -161,6 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 action_class: ActionClass::Exec,
                 target: "oversized-stdin".into(),
                 summary: "GRDR-ACP-0001: hook stdin exceeded 512 KiB bound".into(),
+                cwd: None,
             };
             let attempt = build_attempt(&synth, now);
             let receipt = fail_closed_receipt(
@@ -182,6 +183,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         action_class: ActionClass::Exec,
                         target: "malformed-stdin".into(),
                         summary: reason.clone(),
+                        cwd: None,
                     };
                     let attempt = build_attempt(&synth, now);
                     let receipt = fail_closed_receipt(&attempt, &reason, now);

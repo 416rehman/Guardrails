@@ -620,6 +620,21 @@ pub(crate) fn build_engine_forward_frame_with_trust(
     } else {
         String::new()
     };
+    let (search_rules, search_hidden) =
+        if req.action_class == grdr_wire::messages::WireActionClass::FileRead as i32 {
+            let overflow = req.search_rules.len() > grdr_wire::messages::MAX_SEARCH_RULES
+                || req
+                    .search_rules
+                    .iter()
+                    .any(|r| r.len() > grdr_wire::messages::MAX_SEARCH_RULE_BYTES);
+            if overflow {
+                (Vec::new(), true)
+            } else {
+                (req.search_rules.clone(), req.search_hidden)
+            }
+        } else {
+            (Vec::new(), false)
+        };
     EngineForwardFrame {
         request_id,
         attempt_id,
@@ -668,6 +683,8 @@ pub(crate) fn build_engine_forward_frame_with_trust(
         peer_boot_id: resolved.map(|r| r.peer_boot_id.clone()).unwrap_or_default(),
         session_claim_mismatch: resolved.is_some_and(|r| r.claim_mismatch),
         dry_run,
+        search_rules,
+        search_hidden,
     }
 }
 
