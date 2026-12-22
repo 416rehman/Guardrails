@@ -398,3 +398,213 @@ fn git_unrecoverable_files_are_restorable_after_opaque_shell_edits() -> TestResu
     }
     Ok(())
 }
+
+#[test]
+fn git_submodule_and_nested_repo_filter_configs_never_execute() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    run_git(&sandbox.ws(), &["init", "-q"])?;
+    sandbox.write("a.txt", "alpha")?;
+    sandbox.write(".gitattributes", "* filter=evil\n")?;
+    let marker = sandbox.root.join("sub-filter-ran");
+
+    let mod_git = sandbox.ws().join(".git").join("modules").join("sub");
+    fs::create_dir_all(&mod_git)?;
+    fs::write(
+        mod_git.join("config"),
+        format!(
+            "[filter \"evil\"]\n\tclean = touch {}\n\tsmudge = touch {}\n",
+            marker.display(),
+            marker.display()
+        ),
+    )?;
+    let store = sandbox.store_with(limits()?)?;
+    let snap = store.create("sess-submod", &sandbox.ws(), 10)?;
+    let strategy = store.copy_strategy(&snap.snapshot_id)?;
+    assert!(!marker.exists());
+    if strategy != BaselineCopyStrategy::Clone {
+        assert_eq!(strategy, BaselineCopyStrategy::None);
+    }
+
+    let nested = sandbox.ws().join("nested");
+    fs::create_dir_all(&nested)?;
+    run_git(&nested, &["init", "-q"])?;
+    sandbox.write("nested/.gitattributes", "* filter=evil\n")?;
+    sandbox.write("nested/file.txt", "nested")?;
+    let nested_cfg = nested.join(".git").join("config");
+    let mut cfg_text = fs::read_to_string(&nested_cfg)?;
+    cfg_text.push_str(&format!(
+        "\n[filter \"evil\"]\n\tclean = touch {}\n\tsmudge = touch {}\n",
+        marker.display(),
+        marker.display()
+    ));
+    fs::write(&nested_cfg, cfg_text)?;
+    fs::remove_dir_all(sandbox.ws().join(".git").join("modules"))?;
+    let snap2 = store.create("sess-nested", &sandbox.ws(), 20)?;
+    assert!(!marker.exists());
+    assert!(
+        store.copy_strategy(&snap2.snapshot_id)? == BaselineCopyStrategy::Clone
+            || store.copy_strategy(&snap2.snapshot_id)?
+                == BaselineCopyStrategy::EagerGitUnrecoverable
+    );
+    Ok(())
+}
+
+#[test]
+fn subdirectory_git_workspace_restores_dirty_staged_and_untracked_files() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    run_git(&sandbox.ws(), &["init", "-q"])?;
+    run_git(
+        &sandbox.ws(),
+        &["config", "user.email", "test@example.invalid"],
+    )?;
+    run_git(&sandbox.ws(), &["config", "user.name", "Test"])?;
+
+    sandbox.write("sub/dir/clean.txt", "clean-base")?;
+    sandbox.write("sub/dir/modified.txt", "mod-base")?;
+    sandbox.write("sub/dir/staged.txt", "staged-base")?;
+    run_git(
+        &sandbox.ws(),
+        &[
+            "add",
+            "sub/dir/clean.txt",
+            "sub/dir/modified.txt",
+            "sub/dir/staged.txt",
+        ],
+    )?;
+    run_git(&sandbox.ws(), &["commit", "-q", "-m", "init"])?;
+
+    sandbox.write("sub/dir/modified.txt", "mod-session-start")?;
+    sandbox.write("sub/dir/staged.txt", "staged-session-start")?;
+    run_git(&sandbox.ws(), &["add", "sub/dir/staged.txt"])?;
+    sandbox.write("sub/dir/untracked.txt", "untracked-session-start")?;
+
+    let sub_root = sandbox.ws().join("sub").join("dir");
+    let store = sandbox.store_with(limits()?)?;
+    let snap = store.create("sess-subdir", &sub_root, 10)?;
+    let strategy = store.copy_strategy(&snap.snapshot_id)?;
+
+    sandbox.write("sub/dir/clean.txt", "clean-shell-edit")?;
+    sandbox.write("sub/dir/modified.txt", "mod-shell-edit")?;
+    sandbox.write("sub/dir/staged.txt", "staged-shell-edit")?;
+    sandbox.write("sub/dir/untracked.txt", "untracked-shell-edit")?;
+
+    store.freeze(&snap.snapshot_id)?;
+    let receipt = store.restore(&snap.snapshot_id, &[])?;
+
+    assert_eq!(
+        fs::read_to_string(sub_root.join("modified.txt"))?,
+        "mod-session-start"
+    );
+    assert_eq!(
+        fs::read_to_string(sub_root.join("staged.txt"))?,
+        "staged-session-start"
+    );
+    assert_eq!(
+        fs::read_to_string(sub_root.join("untracked.txt"))?,
+        "untracked-session-start"
+    );
+    if strategy != BaselineCopyStrategy::Clone {
+        assert_eq!(strategy, BaselineCopyStrategy::EagerGitUnrecoverable);
+        assert_eq!(receipt.not_restorable.len(), 1);
+        assert_eq!(
+            receipt.not_restorable.first().map(|e| e.path.as_str()),
+            Some("clean.txt")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn evicting_finished_snapshot_preserves_active_recording_for_same_session() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "alpha")?;
+    let mut cfg = limits()?;
+    cfg.max_sessions = 1;
+    let store = sandbox.store_with(cfg)?;
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+
+    let s1 = store.create("sess-same", &sandbox.ws(), now_ms)?;
+    store.freeze(&s1.snapshot_id)?;
+    let s2 = store.create("sess-same", &sandbox.ws(), now_ms.saturating_add(1))?;
+
+    let report = store.prune(now_ms.saturating_add(2))?;
+    if !report.evicted_snapshots.is_empty() {
+        assert_eq!(report.evicted_snapshots, vec![s1.snapshot_id.clone()]);
+    }
+    assert!(matches!(
+        store.snapshot_ref(&s1.snapshot_id).err(),
+        Some(BaselineError::Record(_))
+    ));
+    assert!(matches!(
+        store.create("sess-same", &sandbox.ws(), now_ms.saturating_add(3)).err(),
+        Some(BaselineError::SessionHasSnapshot(id)) if id == s2.snapshot_id
+    ));
+    store.capture("sess-same", &["a.txt".to_owned()])?;
+    store.freeze(&s2.snapshot_id)?;
+    Ok(())
+}
+
+#[test]
+fn fresh_staging_bytes_count_toward_device_cap_without_being_deleted() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("data.txt", &"x".repeat(512))?;
+    let mut cfg = limits()?;
+    cfg.file_max_bytes = 2_048;
+    cfg.snapshot_max_bytes = 2_048;
+    cfg.device_max_bytes = 4_096;
+    cfg.staging_max_age_secs = 3_600;
+    let store = sandbox.store_with(cfg)?;
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+
+    let s1 = store.create("sess-stage-cap", &sandbox.ws(), now_ms)?;
+    store.freeze(&s1.snapshot_id)?;
+
+    let staging = sandbox
+        .store_dir()
+        .join(".staging-wb_00000000000000000000000000000002");
+    fs::create_dir_all(&staging)?;
+    fs::write(staging.join("pad.bin"), vec![0u8; 3_900])?;
+
+    let report = store.prune(now_ms)?;
+    assert!(staging.exists());
+    assert_eq!(report.removed_staging, 0);
+    assert_eq!(report.evicted_snapshots, vec![s1.snapshot_id]);
+    Ok(())
+}
+
+#[test]
+fn capture_fails_closed_when_baseline_blob_missing_for_modified_or_deleted_file() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.write("a.txt", "hello")?;
+    let store = sandbox.store_with(limits()?)?;
+    let snap = store.create("sess-missing-blob", &sandbox.ws(), 10)?;
+    assert!(store.copy_strategy(&snap.snapshot_id)?.copies_clean_files());
+
+    let blobs_dir = sandbox.store_dir().join(&snap.snapshot_id).join("blobs");
+    for entry in fs::read_dir(&blobs_dir)? {
+        fs::remove_file(entry?.path())?;
+    }
+
+    sandbox.write("a.txt", "longer-body")?;
+    assert!(matches!(
+        store
+            .capture("sess-missing-blob", &["a.txt".to_owned()])
+            .err(),
+        Some(BaselineError::Record(_))
+    ));
+    sandbox.write("a.txt", "world")?;
+    assert!(matches!(
+        store
+            .capture("sess-missing-blob", &["a.txt".to_owned()])
+            .err(),
+        Some(BaselineError::Record(_))
+    ));
+    fs::remove_file(sandbox.ws().join("a.txt"))?;
+    assert!(matches!(
+        store
+            .capture("sess-missing-blob", &["a.txt".to_owned()])
+            .err(),
+        Some(BaselineError::Record(_))
+    ));
+    Ok(())
+}

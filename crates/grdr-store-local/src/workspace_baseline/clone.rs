@@ -36,6 +36,7 @@ pub(crate) fn populate_session_start_blobs(
 ) -> Result<BaselineCopyStrategy, BaselineError> {
     let baseline_budget = limits.snapshot_max_bytes / BASELINE_HEADROOM_DIVISOR;
     let mut used_bytes: u64 = 0;
+    let mut written_digests = BTreeSet::new();
     let dirty_keys = match git_outcome {
         GitStatusOutcome::GitWorkTree(keys) => Some(keys),
         GitStatusOutcome::NotAGitRepo | GitStatusOutcome::UnavailableOrUnsafe => None,
@@ -49,6 +50,7 @@ pub(crate) fn populate_session_start_blobs(
         files,
         identities,
         dirty_keys,
+        &mut written_digests,
         &mut used_bytes,
     )? {
         return Ok(BaselineCopyStrategy::Clone);
@@ -63,6 +65,7 @@ pub(crate) fn populate_session_start_blobs(
                 baseline_budget,
                 files,
                 Some(keys),
+                &mut written_digests,
                 &mut used_bytes,
             )?;
             Ok(BaselineCopyStrategy::EagerGitUnrecoverable)
@@ -75,6 +78,7 @@ pub(crate) fn populate_session_start_blobs(
                 baseline_budget,
                 files,
                 None,
+                &mut written_digests,
                 &mut used_bytes,
             )?;
             Ok(BaselineCopyStrategy::Eager)
@@ -83,6 +87,10 @@ pub(crate) fn populate_session_start_blobs(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper carries snapshot staging state"
+)]
 fn eager_copy_matching(
     root: &Path,
     blobs: &BlobDir,
@@ -90,6 +98,7 @@ fn eager_copy_matching(
     baseline_budget: u64,
     files: &mut BTreeMap<String, FileRecord>,
     only_keys: Option<&BTreeSet<String>>,
+    written_digests: &mut BTreeSet<String>,
     used_bytes: &mut u64,
 ) -> Result<(), BaselineError> {
     for (rel, record) in files.iter_mut() {
@@ -108,12 +117,17 @@ fn eager_copy_matching(
             baseline_budget,
             rel,
             record,
+            written_digests,
             used_bytes,
         )?;
     }
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper carries snapshot staging state"
+)]
 pub(super) fn copy_one_eager(
     root: &Path,
     blobs: &BlobDir,
@@ -121,11 +135,17 @@ pub(super) fn copy_one_eager(
     baseline_budget: u64,
     rel: &str,
     record: &mut FileRecord,
+    written_digests: &mut BTreeSet<String>,
     used_bytes: &mut u64,
 ) -> Result<(), BaselineError> {
     let abs = absolute_of(root, rel);
     verify_under_root_nofollow(root, &abs)?;
+    if written_digests.contains(&record.sha256) {
+        record.baseline_copy = Some(BaselineCopy::Eager);
+        return Ok(());
+    }
     if blobs.has_verified_blob(&record.sha256, file_max_bytes)? {
+        written_digests.insert(record.sha256.clone());
         record.baseline_copy = Some(BaselineCopy::Eager);
         return Ok(());
     }
@@ -139,6 +159,7 @@ pub(super) fn copy_one_eager(
             if !stored.already_existed {
                 *used_bytes = used_bytes.saturating_add(stored.size);
             }
+            written_digests.insert(stored.sha256);
             record.baseline_copy = Some(BaselineCopy::Eager);
         }
         Ok(PutOutcome::DigestMismatch) | Err(BaselineError::FileTooLarge { .. }) => {}
@@ -175,6 +196,7 @@ fn try_clone_workspace(
     _files: &mut BTreeMap<String, FileRecord>,
     _identities: &BTreeMap<String, FileIdentity>,
     _dirty_keys: Option<&BTreeSet<String>>,
+    _written_digests: &mut BTreeSet<String>,
     _used_bytes: &mut u64,
 ) -> Result<bool, BaselineError> {
     Ok(false)

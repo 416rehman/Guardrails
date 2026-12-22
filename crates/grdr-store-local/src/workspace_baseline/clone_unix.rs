@@ -20,9 +20,18 @@ use super::paths::{absolute_of, path_key};
 use super::records::{BaselineCopy, FileRecord};
 use crate::fs_hardening::{open_nofollow_read, sync_parent_dir};
 
+#[cfg(target_os = "macos")]
+const DISALLOWED_BSD_FLAGS: u32 =
+    libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND;
+#[cfg(target_os = "macos")]
+const MAX_XATTR_LIST_BYTES: usize = 65_536;
+#[cfg(target_os = "macos")]
+const MAX_XATTR_COUNT: usize = 256;
+
 enum CloneAttempt {
-    Cloned,
-    Unsupported,
+    Cloned { already_existed: bool },
+    FallbackFile,
+    FsUnsupported,
     SourceChanged,
 }
 
@@ -61,6 +70,7 @@ pub(super) fn try_clone_workspace(
     files: &mut BTreeMap<String, FileRecord>,
     identities: &BTreeMap<String, FileIdentity>,
     dirty_keys: Option<&BTreeSet<String>>,
+    written_digests: &mut BTreeSet<String>,
     used_bytes: &mut u64,
 ) -> Result<bool, BaselineError> {
     // Prioritize dirty/untracked files over clean tracked files and prefer non-empty files for
@@ -93,17 +103,21 @@ pub(super) fn try_clone_workspace(
             probe_size,
             probe_id,
             limits.file_max_bytes,
+            written_digests,
         )? {
-            CloneAttempt::Cloned => {
-                *used_bytes = used_bytes.saturating_add(probe_size);
+            CloneAttempt::Cloned { already_existed } => {
+                if !already_existed {
+                    *used_bytes = used_bytes.saturating_add(probe_size);
+                }
+                written_digests.insert(probe_sha);
                 if let Some(rec) = files.get_mut(probe_rel) {
                     rec.baseline_copy = Some(BaselineCopy::Cloned);
                 }
                 probed = true;
                 break;
             }
-            CloneAttempt::Unsupported => return Ok(false),
-            CloneAttempt::SourceChanged => continue,
+            CloneAttempt::FsUnsupported => return Ok(false),
+            CloneAttempt::FallbackFile | CloneAttempt::SourceChanged => continue,
         }
     }
     if !probed {
@@ -119,7 +133,12 @@ pub(super) fn try_clone_workspace(
         }
         let abs = absolute_of(root, &rel);
         verify_under_root_nofollow(root, &abs)?;
+        if written_digests.contains(&record.sha256) {
+            record.baseline_copy = Some(BaselineCopy::Cloned);
+            continue;
+        }
         if blobs.has_verified_blob(&record.sha256, limits.file_max_bytes)? {
+            written_digests.insert(record.sha256.clone());
             record.baseline_copy = Some(BaselineCopy::Cloned);
             continue;
         }
@@ -137,12 +156,16 @@ pub(super) fn try_clone_workspace(
             record.size,
             expected_id,
             limits.file_max_bytes,
+            written_digests,
         )? {
-            CloneAttempt::Cloned => {
-                *used_bytes = used_bytes.saturating_add(record.size);
+            CloneAttempt::Cloned { already_existed } => {
+                if !already_existed {
+                    *used_bytes = used_bytes.saturating_add(record.size);
+                }
+                written_digests.insert(record.sha256.clone());
                 record.baseline_copy = Some(BaselineCopy::Cloned);
             }
-            CloneAttempt::Unsupported => {
+            CloneAttempt::FsUnsupported | CloneAttempt::FallbackFile => {
                 copy_one_eager(
                     root,
                     blobs,
@@ -150,6 +173,7 @@ pub(super) fn try_clone_workspace(
                     baseline_budget,
                     &rel,
                     record,
+                    written_digests,
                     used_bytes,
                 )?;
             }
@@ -157,6 +181,17 @@ pub(super) fn try_clone_workspace(
         }
     }
     Ok(true)
+}
+
+fn is_clone_unsupported_errno(err: rustix::io::Errno) -> bool {
+    matches!(
+        err,
+        rustix::io::Errno::OPNOTSUPP
+            | rustix::io::Errno::NOTSUP
+            | rustix::io::Errno::XDEV
+            | rustix::io::Errno::INVAL
+            | rustix::io::Errno::NOSYS
+    )
 }
 
 fn verify_cloned_digest(
@@ -199,6 +234,7 @@ fn try_clone_into_blobs(
     expected_size: u64,
     expected_id: FileIdentity,
     max_bytes: u64,
+    written_digests: &BTreeSet<String>,
 ) -> Result<CloneAttempt, BaselineError> {
     let src = open_nofollow_read(src_path).map_err(|err| io_error("open", src_path, &err))?;
     let pre_meta = src
@@ -211,8 +247,11 @@ fn try_clone_into_blobs(
     let mut tmp = super::blobs::create_new_private_rw(&tmp_path)
         .map_err(|err| io_error("create", &tmp_path, &err))?;
     let mut guard = TempFileGuard::new(tmp_path.clone());
-    if rustix::fs::ioctl_ficlone(&tmp, &src).is_err() {
-        return Ok(CloneAttempt::Unsupported);
+    if let Err(err) = rustix::fs::ioctl_ficlone(&tmp, &src) {
+        if is_clone_unsupported_errno(err) {
+            return Ok(CloneAttempt::FsUnsupported);
+        }
+        return Err(io_error("clone", src_path, &io::Error::from(err)));
     }
     let post_src = src
         .metadata()
@@ -229,7 +268,7 @@ fn try_clone_into_blobs(
     tmp.sync_all()
         .map_err(|err| io_error("sync", &tmp_path, &err))?;
     drop(tmp);
-    publish_cloned_blob(blobs, &mut guard, sha256, max_bytes)
+    publish_cloned_blob(blobs, &mut guard, sha256, max_bytes, written_digests)
 }
 
 #[cfg(target_os = "macos")]
@@ -240,15 +279,23 @@ fn try_clone_into_blobs(
     expected_size: u64,
     expected_id: FileIdentity,
     max_bytes: u64,
+    written_digests: &BTreeSet<String>,
 ) -> Result<CloneAttempt, BaselineError> {
     use crate::fs_hardening::is_symlink_or_reparse;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
     let src = open_nofollow_read(src_path).map_err(|err| io_error("open", src_path, &err))?;
     let pre_meta = src
         .metadata()
         .map_err(|err| io_error("stat", src_path, &err))?;
     if file_identity(&pre_meta) != expected_id || pre_meta.len() != expected_size {
         return Ok(CloneAttempt::SourceChanged);
+    }
+    let src_stat = rustix::fs::fstat(&src)
+        .map_err(|err| io_error("fstat", src_path, &io::Error::from(err)))?;
+    if (src_stat.st_flags & DISALLOWED_BSD_FLAGS) != 0 {
+        return Ok(CloneAttempt::FallbackFile);
     }
     let mut dir_opts = fs::OpenOptions::new();
     dir_opts
@@ -261,22 +308,32 @@ fn try_clone_into_blobs(
     let tmp_path = blobs.dir().join(&tmp_leaf);
     let mut guard = TempFileGuard::new(tmp_path.clone());
     let flags = rustix::fs::CloneFlags::NOFOLLOW | rustix::fs::CloneFlags::NOOWNERCOPY;
-    if rustix::fs::fclonefileat(&src, &dst_dir, tmp_leaf.as_str(), flags).is_err() {
-        return Ok(CloneAttempt::Unsupported);
+    if let Err(err) = rustix::fs::fclonefileat(&src, &dst_dir, tmp_leaf.as_str(), flags) {
+        if is_clone_unsupported_errno(err) {
+            return Ok(CloneAttempt::FsUnsupported);
+        }
+        return Err(io_error("clone", src_path, &io::Error::from(err)));
     }
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true).custom_flags(libc::O_NOFOLLOW);
-    let mut tmp = opts
-        .open(&tmp_path)
-        .map_err(|err| io_error("open clone", &tmp_path, &err))?;
+    let tmp_fd = rustix::fs::openat(
+        &dst_dir,
+        tmp_leaf.as_str(),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| io_error("open clone", &tmp_path, &io::Error::from(err)))?;
+    let mut tmp = fs::File::from(tmp_fd);
     let post_src = src
         .metadata()
         .map_err(|err| io_error("stat", src_path, &err))?;
     let tmp_meta = tmp
         .metadata()
         .map_err(|err| io_error("stat", &tmp_path, &err))?;
+    let tmp_stat = rustix::fs::fstat(&tmp)
+        .map_err(|err| io_error("fstat clone", &tmp_path, &io::Error::from(err)))?;
     if is_symlink_or_reparse(&tmp_meta)
         || !tmp_meta.is_file()
+        || tmp_meta.nlink() != 1
+        || (tmp_stat.st_flags & DISALLOWED_BSD_FLAGS) != 0
         || file_identity(&post_src) != expected_id
         || tmp_meta.len() != expected_size
     {
@@ -285,16 +342,53 @@ fn try_clone_into_blobs(
     if !verify_cloned_digest(&mut tmp, &tmp_path, sha256, expected_size)? {
         return Ok(CloneAttempt::SourceChanged);
     }
+    // macOS extended ACLs (acl_delete_fd_np) are not exposed by rustix without unsafe or extra
+    // crates; 0o600 mode and the 0o700 store directory restrict access to the owner.
     if tmp
         .set_permissions(fs::Permissions::from_mode(0o600))
         .is_err()
     {
-        return Ok(CloneAttempt::Unsupported);
+        return Ok(CloneAttempt::FallbackFile);
+    }
+    if !strip_xattrs(&tmp) {
+        return Ok(CloneAttempt::FallbackFile);
     }
     tmp.sync_all()
         .map_err(|err| io_error("sync", &tmp_path, &err))?;
     drop(tmp);
-    publish_cloned_blob(blobs, &mut guard, sha256, max_bytes)
+    publish_cloned_blob(blobs, &mut guard, sha256, max_bytes, written_digests)
+}
+
+#[cfg(target_os = "macos")]
+fn strip_xattrs(file: &fs::File) -> bool {
+    let size = match rustix::fs::flistxattr_query(file) {
+        Ok(0) => return true,
+        Ok(size) if size <= MAX_XATTR_LIST_BYTES => size,
+        Ok(_) => return false,
+        Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOTSUP) => return true,
+        Err(_) => return false,
+    };
+    let mut buf = vec![0u8; size];
+    let len = match rustix::fs::flistxattr(file, buf.as_mut_slice()) {
+        Ok(len) => len,
+        Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOTSUP) => return true,
+        Err(_) => return false,
+    };
+    let Some(list) = buf.get(..len) else {
+        return false;
+    };
+    let mut count: usize = 0;
+    for name in list.split(|&b| b == 0).filter(|n| !n.is_empty()) {
+        count = count.saturating_add(1);
+        if count > MAX_XATTR_COUNT {
+            return false;
+        }
+        match rustix::fs::fremovexattr(file, name) {
+            Ok(()) | Err(rustix::io::Errno::NOATTR) => {}
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 fn publish_cloned_blob(
@@ -302,21 +396,26 @@ fn publish_cloned_blob(
     guard: &mut TempFileGuard,
     sha256: &str,
     max_bytes: u64,
+    written_digests: &BTreeSet<String>,
 ) -> Result<CloneAttempt, BaselineError> {
     let target = blobs.path_of(sha256)?;
     match fs::symlink_metadata(&target) {
         Ok(_) => {
-            if !blobs.has_verified_blob(sha256, max_bytes)? {
+            if !written_digests.contains(sha256) && !blobs.has_verified_blob(sha256, max_bytes)? {
                 return Ok(CloneAttempt::SourceChanged);
             }
-            Ok(CloneAttempt::Cloned)
+            Ok(CloneAttempt::Cloned {
+                already_existed: true,
+            })
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             fs::rename(&guard.path, &target)
                 .map_err(|err| io_error("store clone", &target, &err))?;
             guard.disarm();
             sync_parent_dir(&target).map_err(BaselineError::Io)?;
-            Ok(CloneAttempt::Cloned)
+            Ok(CloneAttempt::Cloned {
+                already_existed: false,
+            })
         }
         Err(err) => Err(io_error("inspect", &target, &err)),
     }

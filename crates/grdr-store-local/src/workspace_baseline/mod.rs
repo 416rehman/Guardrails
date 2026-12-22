@@ -13,6 +13,7 @@
 //! frozen state, so a change made by a person afterwards is never overwritten.
 
 mod blobs;
+mod bounded_cmd;
 mod capture;
 mod clone;
 #[cfg(any(
@@ -27,6 +28,7 @@ mod error;
 mod freeze;
 mod fs_safety;
 mod git_dirty;
+mod git_safety;
 mod paths;
 mod port;
 mod records;

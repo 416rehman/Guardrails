@@ -19,7 +19,7 @@ use super::error::{BaselineError, redact_id};
 use super::fs_safety::{open_store_lock, verify_dir_nofollow, verify_root_dir};
 use super::git_dirty::git_unrecoverable_keys;
 use super::paths::path_key;
-use super::records::{BaselineCopyStrategy, Header, Lifecycle, Manifest};
+use super::records::{BaselineCopyStrategy, Header, Lifecycle, Manifest, PruneReport};
 use super::scan::{ScanScope, root_digest, scan_workspace};
 use super::session_index::{RecordingSnapshot, SessionIndex};
 use crate::fs_hardening::{
@@ -117,10 +117,13 @@ impl WorkspaceBaselineStore {
         validate_session_id(session_id)?;
         let root = {
             let mut guard = self.lock_store()?;
+            let pre_report = self.prune_locked(&mut guard.index, super::freeze::now_ms())?;
+            guard.index.record_prune(pre_report);
             self.adopt_recording(&mut guard.index, session_id)?;
             if let Some(existing) = guard.index.recording_id(session_id) {
                 return Err(BaselineError::SessionHasSnapshot(existing.to_owned()));
             }
+            self.ensure_snapshot_dir_capacity()?;
             verify_root_dir(root_path)?;
             let root = fs::canonicalize(root_path)
                 .map_err(|_| BaselineError::Root(redact_path_label(root_path)))?;
@@ -129,13 +132,8 @@ impl WorkspaceBaselineStore {
             }
             root
         };
-        let git_outcome = git_unrecoverable_keys(&root, self.limits.manifest_max_bytes);
-        let mut guard = self.lock_store()?;
-        self.adopt_recording(&mut guard.index, session_id)?;
-        if let Some(existing) = guard.index.recording_id(session_id) {
-            return Err(BaselineError::SessionHasSnapshot(existing.to_owned()));
-        }
-        self.ensure_snapshot_dir_capacity()?;
+        let git_outcome =
+            git_unrecoverable_keys(&root, self.limits.manifest_max_bytes, self.limits.files_max);
         verify_root_dir(&root)?;
         let root_text = root
             .to_str()
@@ -194,9 +192,6 @@ impl WorkspaceBaselineStore {
                 self.limits.manifest_max_bytes,
             )?;
             sync_parent_dir(&staging_dir.join(LIFECYCLE_FILE)).map_err(BaselineError::Io)?;
-            fs::rename(&staging_dir, &snapshot_dir)
-                .map_err(|err| io_error("publish", &snapshot_dir, &err))?;
-            sync_parent_dir(&snapshot_dir).map_err(BaselineError::Io)?;
             Ok((header, initial_bytes))
         })();
         let (header, initial_bytes) = match init_res {
@@ -206,6 +201,26 @@ impl WorkspaceBaselineStore {
                 return Err(err);
             }
         };
+        let mut guard = self.lock_store()?;
+        let publish_res = (|| -> Result<(), BaselineError> {
+            self.adopt_recording(&mut guard.index, session_id)?;
+            if let Some(existing) = guard.index.recording_id(session_id) {
+                return Err(BaselineError::SessionHasSnapshot(existing.to_owned()));
+            }
+            if self.ensure_snapshot_dir_capacity().is_err() {
+                let report = self.prune_locked(&mut guard.index, super::freeze::now_ms())?;
+                guard.index.record_prune(report);
+                self.ensure_snapshot_dir_capacity()?;
+            }
+            fs::rename(&staging_dir, &snapshot_dir)
+                .map_err(|err| io_error("publish", &snapshot_dir, &err))?;
+            sync_parent_dir(&snapshot_dir).map_err(BaselineError::Io)?;
+            Ok(())
+        })();
+        if let Err(err) = publish_res {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
+        }
         guard.index.insert(
             session_id,
             RecordingSnapshot {
@@ -215,8 +230,29 @@ impl WorkspaceBaselineStore {
                 captured_bytes: initial_bytes,
             },
         );
-        let _ = self.prune_locked(&mut guard.index, super::freeze::now_ms());
+        match self.prune_locked(&mut guard.index, super::freeze::now_ms()) {
+            Ok(report) => guard.index.record_prune(report),
+            Err(err) => guard.index.record_prune_error(err.to_string()),
+        }
         Ok(header.snapshot_ref(&Lifecycle::Recording))
+    }
+
+    /// The latest retention report recorded by `create` or `freeze`, if any.
+    pub fn last_prune_report(&self) -> Result<Option<PruneReport>, BaselineError> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| BaselineError::Io("snapshot index lock poisoned".to_owned()))?;
+        Ok(index.last_prune_report())
+    }
+
+    /// The latest P8-safe retention error recorded by `create` or `freeze`, if any.
+    pub fn last_prune_error(&self) -> Result<Option<String>, BaselineError> {
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| BaselineError::Io("snapshot index lock poisoned".to_owned()))?;
+        Ok(index.last_prune_error())
     }
 
     /// How session-start copies were populated for `snapshot_id`.
