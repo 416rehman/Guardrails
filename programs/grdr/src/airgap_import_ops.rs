@@ -289,7 +289,8 @@ pub fn stage_bundle_blobs(
         imported_blobs: 0,
         resumed_skipped_blobs: 0,
     };
-    replay_members(source, artifacts, &mut sink)?;
+    let allowed_extra = crate::airgap_verify::allowed_non_artifact_paths(manifest_sha256);
+    replay_members(source, artifacts, &allowed_extra, &mut sink)?;
     Ok(StagedUploadSession {
         imported_blobs: sink.imported_blobs,
         resumed_skipped_blobs: sink.resumed_skipped_blobs,

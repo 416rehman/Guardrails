@@ -4,9 +4,8 @@
 //! or a server export, check it against the organisation keys the operator pins, and carry it
 //! under `org-policy/` so `grdr airgap verify --extract` writes the repository back out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use grdr_core::policy::{
@@ -17,16 +16,17 @@ use grdr_update::AirgapArtifact;
 use serde::{Deserialize, Serialize};
 
 use crate::airgap::AirgapCliError;
+use crate::airgap::airgap_org_policy_stream::PolicyReadLimits;
+pub use crate::airgap::airgap_org_policy_stream::read_embedded_org_policy;
 use crate::airgap::airgap_policy::validate_real_dir;
-use crate::airgap_limits::airgap_limits;
-use crate::airgap_stream::{MemberReader, MemberSink, replay_members};
-use crate::airgap_verify::ParsedTarBundle;
 #[cfg(test)]
 use crate::airgap_verify::load_parsed_tar_bundle;
-use crate::fs_safe::{atomic_write_bytes, read_bounded_regular};
+use crate::fs_safe::{atomic_write_bytes, is_symlink_or_reparse, read_bounded_regular};
+use crate::tar_archive::validate_archive_rel_path;
 
 pub const ORG_POLICY_PREFIX: &str = "org-policy/";
 const VCS_DIR: &str = ".git";
+const MAX_POLICY_WALK_DEPTH: usize = 12;
 pub const IMPORT_REQUEST_FILE: &str = "org-policy.import.json";
 
 /// Where the policy repository comes from.
@@ -129,75 +129,6 @@ pub fn bundle_org_policy(
     build_embedded_org_policy(tree, verified).map(Some)
 }
 
-/// Streams only `org-policy/` members from a parsed bundle, bounded by `airgap.max_pack_files`
-/// and `airgap.max_asset_file_bytes`, and verifies each member against its scanned digest.
-pub fn read_embedded_org_policy(parsed: &ParsedTarBundle) -> Result<PolicyTree, AirgapCliError> {
-    if !parsed
-        .artifacts
-        .iter()
-        .any(|artifact| artifact.path.starts_with(ORG_POLICY_PREFIX))
-    {
-        return Ok(PolicyTree::new());
-    }
-    let limits = airgap_limits()?;
-    let mut sink = OrgPolicySink {
-        tree: PolicyTree::new(),
-        max_files: limits.max_pack_files,
-        max_file_bytes: limits.max_asset_file_bytes,
-    };
-    replay_members(&parsed.source, &parsed.artifacts, &mut sink)?;
-    Ok(sink.tree)
-}
-
-struct OrgPolicySink {
-    tree: PolicyTree,
-    max_files: usize,
-    max_file_bytes: u64,
-}
-
-impl MemberSink for OrgPolicySink {
-    fn wants(&self, path: &str) -> bool {
-        path.starts_with(ORG_POLICY_PREFIX)
-    }
-
-    fn accept(&mut self, member: &mut MemberReader<'_>) -> Result<(), AirgapCliError> {
-        let member_path = member.path().to_owned();
-        let Some(rel) = member_path.strip_prefix(ORG_POLICY_PREFIX) else {
-            return Ok(());
-        };
-        if rel.is_empty() {
-            return Err(AirgapCliError::InvalidInput(
-                "empty path under org-policy/ in bundle".into(),
-            ));
-        }
-        if self.tree.len() >= self.max_files {
-            return Err(AirgapCliError::InvalidInput(format!(
-                "the policy repository has more than {} files",
-                self.max_files
-            )));
-        }
-        let mut bytes = Vec::new();
-        member
-            .take(self.max_file_bytes.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|e| io_err(Path::new(&member_path), &e.to_string()))?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > self.max_file_bytes {
-            return Err(AirgapCliError::InvalidInput(format!(
-                "`{member_path}` exceeds {} bytes",
-                self.max_file_bytes
-            )));
-        }
-        member.verify_complete()?;
-        if self.tree.contains_key(rel) {
-            return Err(AirgapCliError::InvalidInput(format!(
-                "duplicate policy repository entry `{rel}`"
-            )));
-        }
-        self.tree.insert(rel.to_owned(), bytes);
-        Ok(())
-    }
-}
-
 /// Converts an already-verified embedded policy tree into the summary and import request body.
 pub fn build_embedded_org_policy(
     tree: PolicyTree,
@@ -230,6 +161,16 @@ pub fn load_verified_org_policy(
         OrgPolicySource::Directory(dir) => read_policy_dir(dir)?,
         OrgPolicySource::ServerExport(file) => read_server_export(file)?,
     };
+    let mut seen_folded = BTreeSet::new();
+    for path in tree.keys() {
+        validate_archive_rel_path(&format!("{ORG_POLICY_PREFIX}{path}"))
+            .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
+        if !seen_folded.insert(path.to_ascii_lowercase()) {
+            return Err(AirgapCliError::InvalidInput(format!(
+                "case-colliding policy repository entry `{path}`"
+            )));
+        }
+    }
     let summary = OrgPolicySummary::from(verify_tree(&tree, input.trusted)?);
     let artifacts = tree
         .into_iter()
@@ -266,53 +207,110 @@ fn verify_tree(
 }
 
 fn read_server_export(file: &Path) -> Result<PolicyTree, AirgapCliError> {
-    let raw = read_bounded_regular(file, airgap_limits()?.max_asset_file_bytes)
+    let limits = PolicyReadLimits::from_embedded()?;
+    let raw = read_bounded_regular(file, limits.max_file_bytes)
         .map_err(|e| io_err(file, &e.to_string()))?;
     let export: ServerExport = serde_json::from_slice(&raw)
         .map_err(|e| AirgapCliError::InvalidInput(format!("{}: {e}", file.display())))?;
-    Ok(export
-        .files
-        .into_iter()
-        .map(|(path, text)| (path, text.into_bytes()))
-        .collect())
+    let mut tree = PolicyTree::new();
+    let mut remaining_bytes = limits.max_total_bytes;
+    for (path, text) in export.files {
+        if tree.len() >= limits.max_files {
+            return Err(AirgapCliError::InvalidInput(format!(
+                "the policy repository has more than {} files",
+                limits.max_files
+            )));
+        }
+        let bytes = text.into_bytes();
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if len > limits.max_file_bytes || len > remaining_bytes {
+            return Err(AirgapCliError::InvalidInput(format!(
+                "`{path}` exceeds policy repository byte limit"
+            )));
+        }
+        remaining_bytes = remaining_bytes.saturating_sub(len);
+        tree.insert(path, bytes);
+    }
+    Ok(tree)
 }
 
 fn read_policy_dir(root: &Path) -> Result<PolicyTree, AirgapCliError> {
     validate_real_dir(root, "--policy-dir")?;
-    let limits = airgap_limits()?;
+    let limits = PolicyReadLimits::from_embedded()?;
+    let mut remaining_bytes = limits.max_total_bytes;
     let mut tree = PolicyTree::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        let entries = fs::read_dir(&dir).map_err(|e| io_err(&dir, &e.to_string()))?;
+    let mut pending = vec![(root.to_path_buf(), 0_usize)];
+    while let Some((dir, depth)) = pending.pop() {
+        let mut entries = fs::read_dir(&dir)
+            .and_then(|iter| iter.collect::<Result<Vec<_>, _>>())
+            .map_err(|e| io_err(&dir, &e.to_string()))?;
+        entries.sort_by_key(fs::DirEntry::file_name);
         for entry in entries {
-            let path = entry.map_err(|e| io_err(&dir, &e.to_string()))?.path();
-            if path.file_name().is_some_and(|name| name == VCS_DIR) {
-                continue;
-            }
+            let path = entry.path();
             let meta = fs::symlink_metadata(&path).map_err(|e| io_err(&path, &e.to_string()))?;
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse(&meta) {
                 return Err(io_err(
                     &path,
-                    "symlinks are not allowed in a policy repository",
+                    "symlinks and reparse points are not allowed in a policy repository",
                 ));
             }
-            if meta.is_dir() {
-                pending.push(path);
+            if dir == root && meta.is_dir() && path.file_name().is_some_and(|name| name == VCS_DIR)
+            {
                 continue;
             }
-            if tree.len() >= limits.max_pack_files {
+            if meta.is_dir() {
+                if depth >= MAX_POLICY_WALK_DEPTH {
+                    return Err(AirgapCliError::InvalidInput(
+                        "policy repository directory nesting exceeds limit".into(),
+                    ));
+                }
+                pending.push((path, depth.saturating_add(1)));
+                continue;
+            }
+            if !meta.is_file() {
+                return Err(io_err(
+                    &path,
+                    "only regular files are allowed in a policy repository",
+                ));
+            }
+            if tree.len() >= limits.max_files {
                 return Err(AirgapCliError::InvalidInput(format!(
                     "the policy repository has more than {} files",
-                    limits.max_pack_files
+                    limits.max_files
                 )));
             }
-            let rel = path
+            let relative = path
                 .strip_prefix(root)
-                .map_err(|e| io_err(&path, &e.to_string()))?
-                .to_string_lossy()
-                .replace('\\', "/");
-            let bytes = read_bounded_regular(&path, limits.max_asset_file_bytes)
                 .map_err(|e| io_err(&path, &e.to_string()))?;
+            let rel_str = relative.to_str().ok_or_else(|| {
+                AirgapCliError::InvalidInput(format!(
+                    "policy repository path `{}` is not valid UTF-8",
+                    relative.display()
+                ))
+            })?;
+            let rel = if cfg!(windows) {
+                rel_str.replace('\\', "/")
+            } else {
+                rel_str.to_owned()
+            };
+            validate_archive_rel_path(&format!("{ORG_POLICY_PREFIX}{rel}"))
+                .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
+            let meta_len = meta.len();
+            if meta_len > limits.max_file_bytes || meta_len > remaining_bytes {
+                return Err(AirgapCliError::InvalidInput(format!(
+                    "`{rel}` exceeds policy repository byte limit"
+                )));
+            }
+            let bound = limits.max_file_bytes.min(remaining_bytes);
+            let bytes =
+                read_bounded_regular(&path, bound).map_err(|e| io_err(&path, &e.to_string()))?;
+            let actual_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            remaining_bytes = remaining_bytes.checked_sub(actual_len).ok_or_else(|| {
+                AirgapCliError::InvalidInput(format!(
+                    "the policy repository exceeds {} bytes",
+                    limits.max_total_bytes
+                ))
+            })?;
             tree.insert(rel, bytes);
         }
     }

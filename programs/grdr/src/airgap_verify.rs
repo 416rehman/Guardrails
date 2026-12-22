@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: The Guardrails ADR Authors
 //! Air-gap tar verification, OCI index validation, delta/split validation, and atomic extraction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use grdr_update::{
@@ -371,6 +371,24 @@ pub fn verify_extended_bundle_rules(
     Ok(Some(ext))
 }
 
+const META_PATHS: [&str; 7] = [
+    PATH_PROJECT_ROOT,
+    PATH_TUF_TIMESTAMP,
+    PATH_TUF_SNAPSHOT,
+    PATH_TUF_TARGETS,
+    PATH_MANIFEST_DSSE,
+    PATH_MANIFEST_JSON,
+    PATH_INDEX_JSON,
+];
+
+/// Non-artifact members expected in a verified archive during replay (meta files and the manifest
+/// blob removed from `artifacts` by `take_manifest_blob`).
+pub fn allowed_non_artifact_paths(manifest_sha256: &str) -> BTreeSet<String> {
+    let mut allowed: BTreeSet<String> = META_PATHS.iter().map(|path| (*path).to_owned()).collect();
+    allowed.insert(blob_path(manifest_sha256));
+    allowed
+}
+
 /// Streams the members `wants` selects under `dest`, committing them only after the whole replay
 /// passes verification.
 pub fn extract_verified_members(
@@ -388,7 +406,8 @@ pub fn stage_verified_members<'a>(
     wants: fn(&str) -> bool,
 ) -> Result<ExtractSink<'a>, AirgapCliError> {
     let mut sink = ExtractSink::new(dest, wants)?;
-    replay_members(&parsed.source, &parsed.artifacts, &mut sink)?;
+    let allowed_extra = allowed_non_artifact_paths(&parsed.manifest_sha256);
+    replay_members(&parsed.source, &parsed.artifacts, &allowed_extra, &mut sink)?;
     Ok(sink)
 }
 

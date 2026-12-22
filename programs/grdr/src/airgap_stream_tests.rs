@@ -700,7 +700,13 @@ fn extract_sink_commits_nothing_when_a_later_member_fails_verification() {
     digests[1].sha256 = "0".repeat(64);
     let dest = base.join("out");
     let mut sink = crate::airgap_stream::ExtractSink::new(&dest, |_| true).unwrap();
-    let err = crate::airgap_stream::replay_members(&source, &digests, &mut sink).unwrap_err();
+    let err = crate::airgap_stream::replay_members(
+        &source,
+        &digests,
+        &std::collections::BTreeSet::new(),
+        &mut sink,
+    )
+    .unwrap_err();
     assert!(matches!(
         err,
         AirgapCliError::Update(UpdateError::ArtifactIntegrity { .. })
@@ -805,7 +811,13 @@ fn extract_sink_stages_more_than_300_members_without_holding_dir_fds() {
     #[cfg(target_os = "linux")]
     let fds_before = fs::read_dir("/proc/self/fd").unwrap().count();
     let mut sink = crate::airgap_stream::ExtractSink::new(&dest, |_| true).unwrap();
-    crate::airgap_stream::replay_members(&source, &digests, &mut sink).unwrap();
+    crate::airgap_stream::replay_members(
+        &source,
+        &digests,
+        &std::collections::BTreeSet::new(),
+        &mut sink,
+    )
+    .unwrap();
     #[cfg(target_os = "linux")]
     {
         let fds_after = fs::read_dir("/proc/self/fd").unwrap().count();

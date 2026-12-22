@@ -4,9 +4,11 @@
 //! `.parts.json` parts, read through a fixed buffer, one member at a time. A scan hashes every
 //! member; a replay hands chosen members to a sink and re-checks each against the scan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use grdr_crypto::Sha256Hasher;
 use grdr_update::{AirgapArtifactDigest, UpdateError};
@@ -24,11 +26,36 @@ const PARTS_MANIFEST_SUFFIX: &str = ".parts.json";
 
 type BundleTar = TarStreamReader<Box<dyn Read>>;
 
-/// Where a bundle's bytes come from. Reopened for every pass.
+/// Where a bundle's bytes come from. Single-file archives keep the handle opened at resolve time
+/// pinned across scan, policy, and extract passes so a swapped path cannot serve different bytes.
 #[derive(Debug, Clone)]
 pub enum BundleSource {
-    Archive(PathBuf),
+    Archive { path: PathBuf, file: Arc<File> },
     Parts { manifest: PathBuf, plan: PartsPlan },
+}
+
+struct PinnedFileReader {
+    file: Arc<File>,
+    offset: u64,
+}
+
+impl Read for PinnedFileReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        let n = {
+            use std::os::unix::fs::FileExt as _;
+            self.file.read_at(buf, self.offset)?
+        };
+        #[cfg(windows)]
+        let n = {
+            use std::os::windows::fs::FileExt as _;
+            self.file.seek_read(buf, self.offset)?
+        };
+        self.offset = self
+            .offset
+            .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+        Ok(n)
+    }
 }
 
 impl BundleSource {
@@ -43,33 +70,39 @@ impl BundleSource {
                 plan: load_parts_plan(bundle_path)?,
             })
         } else {
-            Ok(Self::Archive(bundle_path.to_path_buf()))
+            let file = open_regular_read(bundle_path).map_err(|e| AirgapCliError::Io {
+                path: bundle_path.display().to_string(),
+                detail: e.to_string(),
+            })?;
+            Ok(Self::Archive {
+                path: bundle_path.to_path_buf(),
+                file: Arc::new(file),
+            })
         }
     }
 
     fn label(&self) -> String {
         match self {
-            Self::Archive(path) | Self::Parts { manifest: path, .. } => path.display().to_string(),
+            Self::Archive { path, .. } | Self::Parts { manifest: path, .. } => {
+                path.display().to_string()
+            }
         }
     }
 
     fn open(&self) -> Result<BundleTar, AirgapCliError> {
         let chunk = airgap_limits()?.stream_chunk_bytes;
         let raw: Box<dyn Read> = match self {
-            Self::Archive(path) => {
-                let file = open_regular_read(path).map_err(|e| AirgapCliError::Io {
-                    path: path.display().to_string(),
-                    detail: e.to_string(),
-                })?;
-                Box::new(file)
-            }
+            Self::Archive { file, .. } => Box::new(PinnedFileReader {
+                file: Arc::clone(file),
+                offset: 0,
+            }),
             Self::Parts { plan, .. } => Box::new(plan.clone().reader()),
         };
         let buffered: Box<dyn Read> = Box::new(BufReader::with_capacity(chunk, raw));
         open_tar_stream(buffered).map_err(|e| AirgapCliError::InvalidInput(e.to_string()))
     }
 
-    fn read_error(&self, err: io::Error) -> AirgapCliError {
+    pub(crate) fn read_error(&self, err: io::Error) -> AirgapCliError {
         match parts_integrity_error(err) {
             Ok(integrity) => integrity,
             Err(err) => match err.downcast::<TarStreamError>() {
@@ -178,22 +211,59 @@ where
     Ok(())
 }
 
-/// Streams the bundle again and gives `sink` each member it wants, once, after checking that the
+/// Streams the bundle again and gives `sink` each member it wants, once, after validating path
+/// safety, rejecting unexpected or duplicate entries, checking header length, and verifying the
 /// member still hashes to its scanned digest.
 pub fn replay_members(
     source: &BundleSource,
     scanned: &[AirgapArtifactDigest],
+    allowed_extra: &BTreeSet<String>,
     sink: &mut dyn MemberSink,
 ) -> Result<(), AirgapCliError> {
-    let by_path: BTreeMap<&str, &AirgapArtifactDigest> =
-        scanned.iter().map(|d| (d.path.as_str(), d)).collect();
+    let mut by_path: BTreeMap<&str, &AirgapArtifactDigest> = BTreeMap::new();
+    for digest in scanned {
+        if by_path.insert(digest.path.as_str(), digest).is_some() {
+            return Err(UpdateError::ArtifactIntegrity {
+                target: digest.path.clone(),
+                detail: "duplicate bundle member in scanned set".into(),
+            }
+            .into());
+        }
+    }
     let mut tar = source.open()?;
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut delivered = 0_usize;
     while let Some(header) = tar.next_entry().map_err(|e| source.stream_error(e))? {
+        validate_archive_rel_path(&header.path)
+            .map_err(|e| AirgapCliError::InvalidInput(e.to_string()))?;
+        if header.kind != TarEntryKind::File {
+            continue;
+        }
+        if !seen.insert(header.path.clone()) {
+            return Err(UpdateError::ArtifactIntegrity {
+                target: header.path.clone(),
+                detail: "duplicate bundle member during replay".into(),
+            }
+            .into());
+        }
         let Some(expected) = by_path.get(header.path.as_str()).copied() else {
+            if !allowed_extra.contains(header.path.as_str()) {
+                return Err(UpdateError::ArtifactIntegrity {
+                    target: header.path.clone(),
+                    detail: "unexpected bundle member absent from scanned manifest set".into(),
+                }
+                .into());
+            }
             continue;
         };
-        if header.kind != TarEntryKind::File || !sink.wants(&header.path) {
+        if header.size != expected.length {
+            return Err(UpdateError::ArtifactIntegrity {
+                target: header.path.clone(),
+                detail: "member length changed between verification and staging".into(),
+            }
+            .into());
+        }
+        if !sink.wants(&header.path) {
             continue;
         }
         let mut member = MemberReader {
